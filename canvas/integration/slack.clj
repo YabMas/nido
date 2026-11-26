@@ -66,22 +66,24 @@
 
 (Module slack-socket
   "Slack's Socket Mode: an outbound websocket over which Slack pushes events. Hides the wire —
-   opening it with the app token, the hello and disconnect frames, and the ack every envelope
-   needs — and hands its caller only the reaction events it carried."
+   opening it with the app token, the hello and disconnect frames, reconnect backoff — and hands
+   its caller every reaction_added and message event an envelope carries, acking the envelope
+   only as the caller's answer for it says."
   {:child [AppToken]}
   (Operation app-token "The app-level token, or nil."
     {:signature [:=> [:catn] [:maybe AppToken]]})
   (Operation app-token-set! "Store or replace the app-level token."
     {:signature [:=> [:catn [:token AppToken]] :any]})
   (Operation normalise-envelope
-    "One Socket Mode frame as {:ack <envelope id or nil> :event <a kept reaction or nil>
+    "One Socket Mode frame as {:ack <envelope id or nil> :event <a reaction or message event, or nil>
      :control <:hello | :disconnect | nil>} — the one place a frame's shape is read."
     {:signature [:=> [:catn [:frame :string]] :map]})
   (Operation open-websocket "Open one websocket — the seam tests replace."
     {:signature [:=> [:catn [:opts :map]] :any]})
   (Operation connect!
-    "Open a connection and keep it open — acking every envelope on receipt, reopening with
-     backoff when it drops, and stopping on an auth refusal — calling `on-event` with each
-     reaction and `on-status` with every change of connection state. Answers a close function."
+    "Open a connection and keep it open — reopening with backoff when it drops, and stopping on
+     an auth refusal — calling `on-event` with each reaction or message event and acking its
+     envelope only once `on-event` answers that it may be, and `on-status` with every change of
+     connection state. Answers a close function."
     {:signature [:=> [:catn [:token AppToken] [:on-event :any] [:on-status :any]] :any]
      :delegates [normalise-envelope open-websocket http-request]}))

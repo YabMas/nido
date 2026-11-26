@@ -1,24 +1,27 @@
 (ns nido.coordinator.source.slack-events
-  "The :slack-events source plugin. Holds a Slack Socket Mode connection and emits one event per
-   newly owled thread, wherever the bot has been added — public channel, private channel, a
-   top-level message or a reply. Its config names no channel: what it hears is decided by where
-   a person has added the bot, and it never joins anything itself.
+  "The :slack-events source plugin, and the daemon's one Slack Socket Mode connection.
 
-   The connection lives between polls, so `start-instance!` opens it and the socket's callback
-   only queues what it delivered; `poll-once!` drains that queue on the daemon's tick — dropping
-   what it has already emitted, resolving each reacted message to its whole thread — so the
-   daemon still drives this source through its poll and stop pair alone.
+   THE CONNECTION is shared: it is open while any Slack instance — :slack-events or
+   :slack-channel — runs, whichever started first, and no instance holds it to another's
+   exclusion. Every reaction and message event it carries is handed to every running Slack
+   instance (`subscribe!`), each of which delivers under its own source-config what its config
+   admits; the envelope is acked only once every instance answered that it may be — that is,
+   once deliver! answered :delivered, :duplicate or :rejected for every event an instance took
+   from it. A :failed delivery leaves it unacked, and Slack redelivers it.
 
-   Identity is the reacted message (channel + ts), remembered in persisted state for a retention
-   age, so a redelivered reaction or a second owl on one message emits nothing new. The event is
-   keyed by the THREAD and carries :once-per-ref? true, so a thread nido already has a workstream
-   for is never triaged again (spawn/ref-has-pending-run?).
+   THE :slack-events PLUGIN delivers one event per newly owled message, wherever the bot has been
+   added — public channel, private channel, a top-level message or a reply. Its config names no
+   channel: what it hears is decided by where a person added the bot, and it never joins anything
+   itself. It delivers from the socket's callback thread, holding no inbox between arrival and
+   delivery: a thread that cannot be read yet is retried here, and the envelope it came in is
+   acked only once the thread is delivered. The event's id is the reacted message (channel and
+   ts), so a redelivered reaction is a duplicate the queue answers; its payload is keyed by the
+   THREAD and carries :once-per-ref? true, so a thread nido already has a workstream for is
+   never triaged again.
 
-   One connection per daemon: an owl must reach one project's triggers once, so the first
-   instance to start owns the connection and a second opens none, saying so in its state.
-
-   Reactions made while the connection is down are not recovered; the state says since when it
-   has been down, which the coordinator's source health shows."
+   It cannot catch up: a reaction made while the connection is down is not recovered. Its state
+   says so — :push-only? true, the connection's state and since when, and when it last held it —
+   which the coordinator's source health shows."
   (:require
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.source.registry :as sources]
@@ -26,23 +29,64 @@
    [nido.slack.client :as client]
    [nido.slack.socket :as socket]))
 
-(def ^:private retention-s (* 30 24 60 60))
+;; ── the one connection ───────────────────────────────────────────────────────
 
-(defonce ^:private !owner
-  ;; The config hash of the instance holding this daemon's connection, or nil.
-  (atom nil))
+(defonce ^:private !hub
+  ;; {:close <fn or nil> :connection {:state … :since …} :subscribers {key {:on-event :on-status}}}
+  (atom {:subscribers {}}))
 
-(defn- seconds-between [from-iso to-iso]
-  (try (.toSeconds (java.time.Duration/between (java.time.Instant/parse from-iso)
-                                               (java.time.Instant/parse to-iso)))
-       (catch Exception _ nil)))
+(defn- hub-event
+  "Hand `event` to every subscriber; whether the envelope may be acked — every one answered so."
+  [event]
+  (let [answers (doall (for [{:keys [on-event]} (vals (:subscribers @!hub))]
+                         (try (boolean (on-event event)) (catch Throwable _ false))))]
+    (every? true? answers)))
 
-(defn- seen-key [{:keys [channel ts]}] (str channel "|" ts))
+(defn- hub-status [{:keys [state] :as status}]
+  (let [now (clock/now-iso)
+        c   (:connection (swap! !hub update :connection
+                                (fn [c] (cond-> (merge (select-keys c [:last-connected-at])
+                                                       (dissoc status :state)
+                                                       {:state state :since now})
+                                          (= :open state) (assoc :last-connected-at now)))))]
+    (doseq [{:keys [on-status]} (vals (:subscribers @!hub)) :when on-status]
+      (try (on-status c) (catch Throwable _ nil)))))
 
-(defn- prune [seen now]
-  (into {} (filter (fn [[_ at]] (let [age (seconds-between at now)]
-                                  (and age (< age retention-s)))))
-        seen))
+(defn ^{:malli/schema [:=> [:cat :string :map [:maybe :string]] :map]}
+  subscribe!
+  "Hand every reaction and message event of the daemon's connection to `handlers` under `key` —
+   {:on-event (fn [event] → truthy when its envelope may be acked) :on-status (fn [connection])}
+   — opening the connection with `app-token` when none is open. Answers the connection's state.
+   With no app token and no open connection it answers a refused state and opens nothing."
+  [key handlers app-token]
+  (let [hub (swap! !hub assoc-in [:subscribers key] handlers)]
+    (cond
+      (:close hub) (:connection hub)
+
+      (nil? app-token)
+      {:state :refused :error :no-app-token :since (clock/now-iso)}
+
+      :else
+      (let [opened (promise)
+            hub    (swap! !hub (fn [h] (if (:close h)
+                                         h
+                                         (assoc h :close opened
+                                                :connection {:state :connecting :since (clock/now-iso)}))))]
+        (when (identical? opened (:close hub))
+          (deliver opened (socket/connect! app-token hub-event hub-status)))
+        (:connection @!hub)))))
+
+(defn ^{:malli/schema [:=> [:cat :string] :any]}
+  unsubscribe!
+  "Stop handing events to `key`; the last to go closes the connection."
+  [key]
+  (let [[before after]
+        (swap-vals! !hub (fn [h] (let [h (update h :subscribers dissoc key)]
+                                   (if (empty? (:subscribers h)) (dissoc h :close :connection) h))))]
+    (when (and (:close before) (not (:close after)))
+      (when-let [close (deref (:close before) 5000 nil)] (close)))))
+
+;; ── the :slack-events plugin ─────────────────────────────────────────────────
 
 (defn- thread-of
   "The thread a reacted message belongs to, oldest first, or {:error kw}. A reply's ts answers
@@ -63,101 +107,64 @@
                          [u (client/users-info u token)]))]
     (mapv #(cond-> % (get names (:user %)) (assoc :user-name (get names (:user %)))) messages)))
 
-(defn ^{:malli/schema [:=> [:cat :map :any :any :any] :map]}
-  poll-once!
-  "One iteration: take the reactions the connection queued since the last poll, keep those of
-   the configured emoji not already seen, resolve each to its thread and emit it; return the
-   state to persist. A reaction whose thread cannot be read yet stays queued for the next poll.
-   `inbox` is an atom holding {:reactions [...] :connection {...}}."
-  [source-config inbox token emit-fn]
-  (let [hash   (sources/config-hash source-config)
-        prior  (sst/read-state hash)
-        now    (clock/now-iso)
-        emoji  (or (:emoji source-config) "owl")
-        [{:keys [reactions connection]}] (swap-vals! inbox assoc :reactions [])
-        seen0  (prune (or (:seen prior) {}) now)
-        [seen retry]
-        (reduce (fn [[seen retry] r]
-                  (cond
-                    (not= emoji (:reaction r))      [seen retry]
-                    (contains? seen (seen-key r))   [seen retry]
-                    :else
-                    (let [thread (thread-of r token)]
-                      (if (or (:error thread) (empty? (:messages thread)))
-                        [seen (conj retry r)]
-                        (let [msgs      (with-names (:messages thread) token)
-                              root      (first msgs)
-                              permalink (client/chat-permalink (:channel r) (:ts root) token)]
-                          (emit-fn (assoc (client/normalise-thread (:channel r) msgs (:ts r) permalink)
-                                          :once-per-ref? true))
-                          [(assoc seen (seen-key r) now) retry])))))
-                [seen0 []]
-                reactions)]
-    (when (seq retry) (swap! inbox update :reactions #(into (vec retry) %)))
-    (cond-> (merge (dissoc prior :breaker :breaker-opened-at)
-                   {:type           :slack-events
-                    :source-config  source-config
-                    :last-polled-at now
-                    :seen           seen
-                    :connection     connection})
-      (= :refused (:state connection))
-      (assoc :breaker :open :breaker-opened-at (or (:since connection) now)
-             :last-poll-result {:error (or (:error connection) :refused)})
-      (not= :refused (:state connection))
-      (assoc :last-poll-result (if (seq retry) {:error :thread-unreadable :pending (count retry)} :ok)))))
+(defn ^{:malli/schema [:=> [:cat :map :map :any :any [:? :map]] :boolean]}
+  on-reaction!
+  "Deliver the thread a reaction owled, when it is a reaction of the configured emoji; answer
+   whether its envelope may be acked. A thread not readable yet is read again up to :attempts
+   times :retry-ms apart; one still unreadable answers false, leaving the envelope for Slack to
+   redeliver. An event not taken — another kind, another emoji — answers true."
+  [source-config event token deliver & [{:keys [attempts retry-ms] :or {attempts 3 retry-ms 2000}}]]
+  (if-not (and (= :reaction (:kind event))
+               (= (or (:emoji source-config) "owl") (:reaction event)))
+    true
+    (loop [n 1]
+      (let [thread (thread-of event token)]
+        (if (or (:error thread) (empty? (:messages thread)))
+          (if (< n attempts)
+            (do (Thread/sleep (long retry-ms)) (recur (inc n)))
+            false)
+          (let [msgs      (with-names (:messages thread) token)
+                root      (first msgs)
+                permalink (client/chat-permalink (:channel event) (:ts root) token)
+                payload   (assoc (client/normalise-thread (:channel event) msgs (:ts event) permalink)
+                                 :once-per-ref? true)]
+            (not= :failed
+                  (deliver {:type          :slack-events
+                            :source-config source-config
+                            ;; The reacted message: a second owl on another reply of one thread
+                            ;; is its own event, which the thread's once-per-ref guard answers.
+                            :event-id      (str (:channel event) "|" (:ts event))
+                            :payload       payload}))))))))
 
-(defn- status-fn
-  "The on-status callback: records the connection's state, when it entered it, and when it was
-   last open."
-  [inbox]
-  (fn [{:keys [state] :as status}]
-    (let [now (clock/now-iso)]
-      (swap! inbox update :connection
-             (fn [c] (cond-> (merge (select-keys c [:last-connected-at])
-                                    (dissoc status :state)
-                                    {:state state :since now})
-                       (= :open state) (assoc :last-connected-at now)))))))
+(defn- write-health!
+  "Record that this adapter is push-only, and the connection's state and since when."
+  [source-config connection]
+  (let [refused? (= :refused (:state connection))]
+    (sst/write-state! (sources/config-hash source-config)
+                      (cond-> {:type           :slack-events
+                               :source-config  source-config
+                               :push-only?     true
+                               :connection     connection
+                               :last-poll-result (if refused?
+                                                   {:error (or (:error connection) :refused)}
+                                                   :ok)}
+                        refused? (assoc :breaker :open
+                                        :breaker-opened-at (or (:since connection) (clock/now-iso)))))))
 
 (defn ^{:malli/schema [:=> [:cat :map :any :map] :map]}
   start-instance!
-  "Open the connection — unless another instance in this daemon already holds it — and answer
-   the poll and stop functions; stop closes it. Opts may carry :token and :app-token."
-  [source-config emit-fn {:keys [token app-token] :as opts}]
-  (let [hash      (sources/config-hash source-config)
+  "Subscribe this instance to the daemon's connection — opening it when no Slack instance has —
+   and answer {:stop!}, which unsubscribes it (the last to go closes the connection). Opts may
+   carry :token, :app-token, and :attempts / :retry-ms for reading an unready thread."
+  [source-config deliver {:keys [token app-token] :as opts}]
+  (let [k         (str "slack-events:" (sources/config-hash source-config))
         token     (or token (client/keychain-token))
         app-token (or app-token (socket/app-token))
-        inbox     (atom {:reactions [] :connection {:state :connecting :since (clock/now-iso)}})
-        owner?    (compare-and-set! !owner nil hash)
-        close     (cond
-                    (not owner?)
-                    (do (reset! inbox {:reactions []
-                                       :connection {:state :refused :error :another-instance-connected
-                                                    :since (clock/now-iso)}})
-                        nil)
-                    (nil? app-token)
-                    (do (reset! inbox {:reactions []
-                                       :connection {:state :refused :error :no-app-token
-                                                    :since (clock/now-iso)}})
-                        nil)
-                    :else
-                    (socket/connect! app-token
-                                     (fn [event] (swap! inbox update :reactions conj event))
-                                     (status-fn inbox)))
-        emit      (fn [payload]
-                    (emit-fn {:type :slack-events :source-config source-config
-                             ;; The reacted message: a second owl on another reply of one thread is
-                             ;; its own event, which the thread's once-per-ref guard answers.
-                             :event-id (str (:channel payload) "|" (or (:reacted-ts payload) (:ts payload)))
-                             :payload payload}))]
-    (let [drainer (sources/poller source-config
-                                  (fn [_] (let [st (poll-once! source-config inbox token emit)]
-                                            {:result (:last-poll-result st) :state st}))
-                                  (merge {:poll-ms 1000} opts))]
-      {:poll-now! (:poll-now! drainer)
-       :stop!     (fn []
-                    ((:stop! drainer))
-                    (when close (close))
-                    (compare-and-set! !owner hash nil))})))
+        c         (subscribe! k {:on-event  #(on-reaction! source-config % token deliver opts)
+                                 :on-status #(write-health! source-config %)}
+                              app-token)]
+    (write-health! source-config c)
+    {:stop! (fn [] (unsubscribe! k))}))
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []

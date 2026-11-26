@@ -17,22 +17,6 @@
   "The :slack-events source's config names no channel: it emits for a reaction of its :emoji on any message — top-level or reply — in any conversation whose events reach the bot, and it never joins a conversation or invites itself."
   {:about [events/source-slack-events slack/slack-socket] :evidence "round"})
 
-(Claim thread-is-the-unit
-  "An emitted event's :id is the thread's slack id — slack-<channel>-<root ts>, the root being the reacted message itself when it has no thread — and its brief text is the thread's transcript, root first then every reply in order, each under its author's Slack display name, resolved through users.info and falling back to the user id only when Slack answers no name; the reacted message's ts rides along beside it."
-  {:about [events/poll-once! slack/slack-client] :evidence "round"})
-
-(Claim socket-acks-everything
-  "Every envelope carrying an envelope_id is acknowledged on receipt, whether or not it is kept, so Slack never redelivers an envelope the source has seen; a dropped connection is reopened with backoff, and an auth refusal opens the source's breaker instead of retrying."
-  {:about [slack/slack-socket] :evidence "round"})
-
-(Claim one-connection-per-daemon
-  "Within one daemon at most one :slack-events instance holds a Socket Mode connection, and only that instance emits, under its own config's :project, so an owl is emitted under at most one project; the holder is always an instance some enabled trigger names, since no instance starts for a config only disabled triggers name. An instance started while another holds the connection opens none and emits nothing, and its state says it is refused, which the coordinator's source health shows."
-  {:about [events/source-slack-events] :evidence "round"})
-
-(Claim reaction-identity-is-reacted-message
-  "The source remembers each kept reaction by channel and reacted ts in persisted state for a retention age, and emits at most once per channel and reacted ts within it: a reaction Slack delivers again, or a second owl on the same message, inside that age emits nothing new. A reaction on a message whose entry has aged out is new to the source and is emitted again — an accepted limit of this design; it starts no second run, by fire-dedups-on-ref."
-  {:about [events/poll-once!] :evidence "round"})
-
 (Claim offline-gap-is-visible
   "While the source holds no connection its state says so with the time it was last connected, and the coordinator's source health shows it; reactions made while disconnected are not recovered."
   {:about [events/source-slack-events] :evidence "round"})

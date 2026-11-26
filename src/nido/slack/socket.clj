@@ -3,10 +3,12 @@
    reaction anywhere the bot has been added without polling any channel.
 
    Hides the wire. `connect!` opens the connection with the app-level token (xapp-, a different
-   credential from the bot token: it can open a connection and do nothing else), acks every
-   envelope on receipt — an unacked envelope is redelivered — reopens with backoff when the
-   connection drops or Slack asks for a refresh, and stops on an auth refusal rather than retry
-   a token that will never work. Its caller sees reaction events and connection states only.
+   credential from the bot token: it can open a connection and do nothing else), reopens with
+   backoff when the connection drops or Slack asks for a refresh, and stops on an auth refusal
+   rather than retry a token that will never work. Its caller sees reaction and message events
+   and connection states only, and decides when an envelope is acked: an envelope carrying an
+   event is acked only once the caller's callback answers that it may be — an unacked envelope
+   is redelivered by Slack — and one carrying nothing the caller takes is acked on receipt.
 
    `http-request` (from the client), `nido.platform.secrets/sh!` and `open-websocket` are the redef seams."
   (:require
@@ -31,21 +33,30 @@
 
 (defn ^{:malli/schema [:=> [:cat :string] :map]}
   normalise-envelope
-  "One Socket Mode frame as {:ack <envelope id or nil> :event <reaction or nil> :control
-   <:hello | :disconnect | nil>}. A kept event is a reaction added to a message:
-   {:channel :ts :user :reaction}. A frame that does not parse answers all three nil."
+  "One Socket Mode frame as {:ack <envelope id or nil> :event <reaction or message, or nil>
+   :control <:hello | :disconnect | nil>}. A kept event is a reaction added to a message —
+   {:kind :reaction :channel :ts :user :reaction} — or a message posted in a channel —
+   {:kind :message :channel :ts :thread-ts :subtype :user :text}, absent keys left out. A frame
+   that does not parse answers all three nil."
   [frame]
-  (let [m (try (json/parse-string frame true) (catch Exception _ nil))
-        e (get-in m [:payload :event])]
+  (let [m   (try (json/parse-string frame true) (catch Exception _ nil))
+        e   (get-in m [:payload :event])
+        api (= "events_api" (:type m))]
     {:ack     (:envelope_id m)
      :control (case (:type m) "hello" :hello "disconnect" :disconnect nil)
-     :event   (when (and (= "events_api" (:type m))
-                         (= "reaction_added" (:type e))
-                         (= "message" (get-in e [:item :type])))
-                {:channel  (get-in e [:item :channel])
+     :event   (cond
+                (and api (= "reaction_added" (:type e)) (= "message" (get-in e [:item :type])))
+                {:kind     :reaction
+                 :channel  (get-in e [:item :channel])
                  :ts       (get-in e [:item :ts])
                  :user     (:user e)
-                 :reaction (:reaction e)})}))
+                 :reaction (:reaction e)}
+
+                (and api (= "message" (:type e)) (:channel e) (:ts e))
+                (into {:kind :message}
+                      (remove (comp nil? val))
+                      {:channel (:channel e) :ts (:ts e) :thread-ts (:thread_ts e)
+                       :subtype (:subtype e) :user (:user e) :text (:text e)}))}))
 
 (defn- open-url
   "POST apps.connections.open → {:url wss} or {:error :auth|:network|…}."
@@ -74,20 +85,27 @@
 
 (defn ^{:malli/schema [:=> [:cat :AppToken :any :any] :any]}
   connect!
-  "Hold a Socket Mode connection on a background thread, calling `on-event` with each reaction
-   event and `on-status` with every change of connection state ({:state :connecting | :open |
-   :closed | :refused …}). Answers a no-argument function that closes it for good."
+  "Hold a Socket Mode connection on a background thread, calling `on-event` with each reaction or
+   message event and `on-status` with every change of connection state ({:state :connecting |
+   :open | :closed | :refused …}). An envelope carrying an event is acked only once `on-event`
+   answers truthy for it — a falsy answer, or a throw, leaves it unacked for Slack to redeliver —
+   and any other envelope is acked on receipt. Answers a no-argument function that closes it for
+   good."
   [token on-event on-status]
   (let [stopped? (atom false)
         current  (atom nil)
         handle   (fn [sock frame]
-                   (let [{:keys [ack event control]} (normalise-envelope frame)]
-                     (when ack (ws/send! sock (json/generate-string {:envelope_id ack})))
+                   (let [{:keys [ack event control]} (normalise-envelope frame)
+                         ack!  #(ws/send! sock (json/generate-string {:envelope_id ack}))]
                      (case control
                        :hello      (on-status {:state :open})
                        :disconnect (ws/close! sock)
                        nil)
-                     (when event (on-event event))))
+                     (cond
+                       (nil? ack)   (when event (on-event event))
+                       (nil? event) (ack!)
+                       :else        (when (try (on-event event) (catch Throwable _ false))
+                                      (ack!)))))
         worker   (future
                    (loop [backoff 1000]
                      (when-not @stopped?

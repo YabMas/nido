@@ -1,8 +1,9 @@
 (ns nido.coordinator.source.slack-events-test
-  (:require [clojure.test :refer [deftest is use-fixtures]]
+  "The daemon's one Socket Mode connection, shared by every Slack instance, and the :slack-events
+   adapter that delivers an owled thread from the socket's callback, acking only once delivered."
+  (:require [clojure.test :refer [deftest is use-fixtures testing]]
             [babashka.fs :as fs]
             [nido.platform.core :as core]
-            [nido.coordinator.record.clock :as clock]
             [nido.coordinator.record.state :as cstate]
             [nido.coordinator.source.registry :as sources]
             [nido.coordinator.source.state :as sst]
@@ -29,87 +30,76 @@
                 client/chat-permalink        (fn [_ _ _] "https://perma")]
     (f)))
 
-(defn- inbox [& reactions]
-  (atom {:reactions (vec reactions) :connection {:state :open :since "t"}}))
+(defn- owl [ts] {:kind :reaction :channel "C1" :ts ts :user "U9" :reaction "owl"})
 
-(defn- owl [ts] {:channel "C1" :ts ts :user "U9" :reaction "owl"})
+(defn- collecting [out answer] (fn [e] (swap! out conj e) answer))
 
-(deftest an-owl-on-a-reply-emits-the-whole-thread-keyed-by-its-root
+(deftest an-owl-on-a-reply-delivers-the-whole-thread-keyed-by-its-root
   (stubbed
    (fn []
      (let [out (atom [])]
-       (se/poll-once! sc (inbox (owl "1.2")) "tok" #(swap! out conj %))
+       (is (true? (se/on-reaction! sc (owl "1.2") "tok" (collecting out :delivered))))
        (is (= 1 (count @out)))
-       (let [p (first @out)]
-         (is (= "slack-C1-1.1" (:id p)))
-         (is (= "1.2" (:reacted-ts p)))
-         (is (true? (:once-per-ref? p)))
-         (is (= "ann: export hangs\n\nU2: me too" (:text p)))
-         (is (= "https://perma" (:url p))))))))
+       (let [{:keys [event-id payload] :as e} (first @out)]
+         (is (= :slack-events (:type e)))
+         (is (= "C1|1.2" event-id) "the event is the reacted message")
+         (is (= "slack-C1-1.1" (:id payload)) "its payload is keyed by the thread")
+         (is (= "1.2" (:reacted-ts payload)))
+         (is (true? (:once-per-ref? payload)))
+         (is (= "ann: export hangs\n\nU2: me too" (:text payload)))
+         (is (= "https://perma" (:url payload))))))))
 
-(deftest other-emoji-and-seen-reactions-emit-nothing
+(deftest a-duplicate-may-be-acked-and-a-failed-delivery-may-not
   (stubbed
    (fn []
-     (let [out (atom [])
-           ib  (inbox (owl "1.1") (assoc (owl "1.1") :reaction "eyes"))]
-       (sst/write-state! (sources/config-hash sc)
-                         (se/poll-once! sc ib "tok" #(swap! out conj %)))
-       (is (= 1 (count @out)))
-       ;; Slack redelivers, or a second person owls the same message.
-       (swap! ib update :reactions conj (owl "1.1"))
-       (se/poll-once! sc ib "tok" #(swap! out conj %))
-       (is (= 1 (count @out)) "a reaction already seen emits nothing")))))
+     (is (true? (se/on-reaction! sc (owl "1.1") "tok" (constantly :duplicate))))
+     (is (true? (se/on-reaction! sc (owl "1.1") "tok" (constantly :rejected))))
+     (is (false? (se/on-reaction! sc (owl "1.1") "tok" (constantly :failed)))
+         "unacked, so Slack redelivers it"))))
 
-(deftest seen-reactions-age-out-after-the-retention
-  (stubbed
-   (fn []
-     (let [out (atom [])
-           ib  (inbox (owl "1.1"))]
-       (with-redefs [clock/now-iso (fn [] "2026-01-01T00:00:00Z")]
-         (sst/write-state! (sources/config-hash sc) (se/poll-once! sc ib "tok" #(swap! out conj %))))
-       (swap! ib update :reactions conj (owl "1.1"))
-       (with-redefs [clock/now-iso (fn [] "2026-03-01T00:00:00Z")]
-         (let [st (se/poll-once! sc ib "tok" #(swap! out conj %))]
-           (is (= 2 (count @out)) "re-emitted; the spawn lane's once-per-ref drops the fire")
-           (is (= ["C1|1.1"] (keys (:seen st))))))))))
+(deftest other-emoji-and-other-events-deliver-nothing-and-are-acked
+  (let [out (atom [])]
+    (is (true? (se/on-reaction! sc (assoc (owl "1.1") :reaction "eyes") "tok" (collecting out :delivered))))
+    (is (true? (se/on-reaction! sc {:kind :message :channel "C1" :ts "3.0"} "tok" (collecting out :delivered))))
+    (is (empty? @out))))
 
-(deftest an-unreadable-thread-stays-queued
-  (with-redefs [client/conversations-replies (fn [_ _ _] {:error :rate-limit})]
-    (let [out (atom [])
-          ib  (inbox (owl "1.1"))
-          st  (se/poll-once! sc ib "tok" #(swap! out conj %))]
-      (is (empty? @out))
-      (is (= [(owl "1.1")] (:reactions @ib)))
-      (is (= :thread-unreadable (-> st :last-poll-result :error)))
-      (is (not (contains? (:seen st) "C1|1.1"))))))
+(deftest an-unreadable-thread-is-retried-then-left-unacked
+  (let [calls (atom 0) out (atom [])]
+    (with-redefs [client/conversations-replies (fn [_ _ _] (swap! calls inc) {:error :rate-limit})]
+      (is (false? (se/on-reaction! sc (owl "1.1") "tok" (collecting out :delivered)
+                                   {:attempts 3 :retry-ms 1})))
+      (is (= 3 @calls))
+      (is (empty? @out)))))
 
-(deftest a-refused-connection-opens-the-breaker-and-says-why
-  (let [ib (atom {:reactions [] :connection {:state :refused :error :auth :since "t0"}})
-        st (se/poll-once! sc ib "tok" (fn [_]))]
-    (is (= :open (:breaker st)))
-    (is (= :auth (-> st :last-poll-result :error)))
-    (is (= :refused (-> st :connection :state)))))
+(deftest one-connection-is-shared-by-every-slack-instance
+  (let [connects (atom 0) closes (atom 0) on-event (atom nil)]
+    (with-redefs [socket/connect! (fn [_ f _] (swap! connects inc) (reset! on-event f) #(swap! closes inc))]
+      (stubbed
+       (fn []
+         (let [got-a (atom []) got-b (atom [])
+               a (se/start-instance! sc (collecting got-a :delivered) {:token "t" :app-token "x"})
+               b (se/start-instance! (assoc sc :project :nido) (collecting got-b :delivered)
+                                     {:token "t" :app-token "x"})]
+           (is (= 1 @connects) "one connection, whichever instance started first")
+           (is (true? (@on-event (owl "1.1"))) "acked once every instance answered")
+           (is (= 1 (count @got-a)) "every running instance receives the event")
+           (is (= 1 (count @got-b)))
+           (testing "an envelope is not acked while one instance's delivery failed"
+             (let [c (se/start-instance! (assoc sc :project :third) (constantly :failed)
+                                         {:token "t" :app-token "x" :attempts 1})]
+               (is (false? (@on-event (owl "1.1"))))
+               ((:stop! c))))
+           ((:stop! a))
+           (is (zero? @closes) "the connection stays while an instance runs")
+           ((:stop! b))
+           (is (= 1 @closes) "the last to go closes it")))))))
 
-(deftest one-instance-per-daemon-holds-the-connection
-  (let [connects (atom 0)]
-    (with-redefs [socket/connect! (fn [_ _ _] (swap! connects inc) (fn []))]
-      (let [a  (se/start-instance! sc (fn [_]) {:token "t" :app-token "x" :manual? true})
-            b  (se/start-instance! (assoc sc :project :nido) (fn [_]) {:token "t" :app-token "x" :manual? true})]
-        (is (= 1 @connects))
-        ((:poll-now! b))
-        (let [st (sst/read-state (sources/config-hash (assoc sc :project :nido)))]
-          (is (= :another-instance-connected (-> st :connection :error)))
-          (is (= :open (:breaker st))))
-        ((:stop! a)) ((:stop! b))
-        ;; Once the owner stops, the next instance may connect.
-        (let [c (se/start-instance! sc (fn [_]) {:token "t" :app-token "x" :manual? true})]
-          (is (= 2 @connects))
-          ((:stop! c)))))))
-
-(deftest no-app-token-refuses-without-connecting
+(deftest it-says-it-is-push-only-and-how-its-connection-stands
   (with-redefs [socket/connect! (fn [_ _ _] (throw (ex-info "must not connect" {})))
                 socket/app-token (fn [] nil)]
-    (let [h (se/start-instance! sc (fn [_]) {:token "t" :manual? true})]
-      ((:poll-now! h))
-      (is (= :no-app-token (-> (sst/read-state (sources/config-hash sc)) :connection :error)))
+    (let [h  (se/start-instance! sc (fn [_]) {:token "t"})
+          st (sst/read-state (sources/config-hash sc))]
+      (is (true? (:push-only? st)) "it cannot catch up, and says so")
+      (is (= :no-app-token (-> st :connection :error)))
+      (is (= :open (:breaker st)) "a refused connection shows as an open breaker")
       ((:stop! h)))))

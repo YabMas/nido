@@ -1,31 +1,46 @@
 (ns nido.coordinator.source.slack
-  "The :slack-channel source plugin. Polls a Slack channel via
-   conversations.history, watermarks on message ts, and emits one event per
-   new top-level message.
+  "The :slack-channel source plugin: one event per new top-level message of a configured channel.
 
-   Cold start: the first poll seeds the watermark to the channel's newest ts
-   and emits nothing, so turning the trigger on does not replay the backlog.
-   Subsequent polls page (newest-first) until has_more is false, then emit
-   qualifying messages oldest-first and advance the watermark to the max ts.
+   It hears its channel's messages as message events of the daemon's one Socket Mode connection
+   (`slack-events/subscribe!`), and delivers each that qualifies — a top-level message of its
+   channel whose subtype is not skipped — identified by channel and ts. It reads channel history
+   only to catch up: when it starts and whenever the connection opens again, from its persisted
+   ts cursor to the present, delivering what it missed as the same events. With no cursor it
+   starts at the present, so turning a trigger on does not replay the channel's backlog.
+
+   The cursor advances only past a message deliver! did not answer :failed for; a live event
+   whose delivery failed is left unacked, and Slack redelivers it.
 
    See spec §Polling & identity mechanics."
   (:require
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.source.registry :as sources]
+   [nido.coordinator.source.slack-events :as slack-events]
    [nido.coordinator.source.state :as sst]
-   [nido.slack.client :as client]))
+   [nido.slack.client :as client]
+   [nido.slack.socket :as socket]))
 
 (def ^:private default-subtypes-skip #{"channel_join" "channel_leave" "channel_topic"
                                        "channel_purpose" "channel_name" "channel_archive"})
+
+(def ^:private event-only-subtypes
+  "Subtypes only a live event carries — an edit, a deletion, a reply's echo on its root. None is a
+   message posted, so none qualifies, whatever :subtypes-skip says: history never returned them."
+  #{"message_changed" "message_deleted" "message_replied"})
+
 (def ^:private max-pages 10)
 
 (defn- ts> [a b]
   (and a (or (nil? b) (pos? (compare (bigdec a) (bigdec b))))))
 
 (defn- qualifies?
-  "A top-level user/bot message that is not a skipped system subtype."
-  [skip {:keys [subtype ts]}]
-  (and ts (not (contains? skip subtype))))
+  "A top-level message — not a reply — whose subtype is not skipped."
+  [skip {:keys [subtype ts thread-ts thread_ts]}]
+  (let [thread (or thread-ts thread_ts)]
+    (and ts
+         (or (nil? thread) (= thread ts))
+         (not (contains? skip subtype))
+         (not (contains? event-only-subtypes subtype)))))
 
 (defn- fetch-since
   "Page conversations.history (newest-first) collecting all messages after
@@ -42,57 +57,99 @@
             (recur (:next_cursor resp) acc' (inc pages))
             {:messages acc'}))))))
 
-(defn ^{:malli/schema [:=> [:cat :map :any :any] :map]}
-  poll-once!
-  "One pass for a source-config: read the prior state (its ts cursor), and return the state to
-   persist, its :last-poll-result the pass's result for the poller helper's breaker. With no
-   cursor it seeds at the channel's newest ts and delivers nothing; else it delivers each
-   qualifying message after the cursor, oldest first, and advances the cursor only past what
-   deliver! did not answer :failed for. source-config must have :project, :channel."
-  [source-config token emit-fn]
-  (let [hash        (sources/config-hash source-config)
-        prior-state (or (sst/read-state hash) {})
-        channel     (:channel source-config)
-        skip        (or (:subtypes-skip source-config) default-subtypes-skip)
-        base        (assoc prior-state :type :slack-channel :source-config source-config
-                           :last-polled-at (clock/now-iso))
-        watermark   (:last-seen-ts prior-state)
-        resp        (fetch-since channel token watermark)]
-    (if (:error resp)
-      (assoc base :last-poll-result (cond-> {:error (:error resp)} (:detail resp) (assoc :detail (:detail resp))))
-      (let [msgs   (->> (:messages resp)
-                        (filter #(qualifies? skip %))
-                        ;; Exclude messages at or before the watermark: Slack's oldest param is
-                        ;; exclusive but stubs (and edge cases) may still return the boundary.
-                        (filter #(ts> (:ts %) watermark))
-                        (sort-by :ts #(compare (bigdec %1) (bigdec %2))))  ; oldest-first
-            newest (reduce (fn [m {:keys [ts]}] (if (ts> ts m) ts m)) watermark (:messages resp))]
-        (if (nil? watermark)
-          (assoc base :last-seen-ts (or newest "0") :last-poll-result :ok)
-          ;; Advance past each delivered message in order, stopping at the first :failed.
-          (let [cursor (reduce (fn [cursor m]
-                                 (let [permalink (client/chat-permalink channel (:ts m) token)]
-                                   (if (= :failed (emit-fn (client/normalise-message channel m permalink)))
-                                     (reduced [:failed cursor])
-                                     (:ts m))))
-                               watermark msgs)]
-            (if (vector? cursor)
-              (assoc base :last-seen-ts (second cursor) :last-poll-result {:error :deliver-failed})
-              (assoc base :last-seen-ts (or newest watermark) :last-poll-result :ok))))))))
+(defn- now-ts []
+  (let [ms (System/currentTimeMillis)] (format "%d.%06d" (quot ms 1000) (* 1000 (rem ms 1000)))))
 
-(defn ^{:malli/schema [:function [:=> [:cat :map :any] :map] [:=> [:cat :map :any :map] :map]]}
+(defn- state-key [source-config] (sources/config-hash source-config))
+
+(defn- read-state [source-config] (or (sst/read-state (state-key source-config)) {}))
+
+(defn- write-state! [source-config f]
+  (let [prior (read-state source-config)]
+    (sst/write-state! (state-key source-config)
+                      (merge (f prior) {:type :slack-channel :source-config source-config}))))
+
+(defn- deliver-message!
+  "Deliver one qualifying message; answers deliver!'s answer."
+  [source-config token deliver m]
+  (let [channel   (:channel source-config)
+        permalink (client/chat-permalink channel (:ts m) token)
+        payload   (client/normalise-message channel m permalink)]
+    (deliver {:type :slack-channel :source-config source-config
+              :event-id (:id payload) :payload payload})))
+
+(defn ^{:malli/schema [:=> [:cat :map :any :any] :map]}
+  catch-up!
+  "Read the channel's history from the cursor to the present and deliver every qualifying message
+   after it, oldest first, advancing the cursor past each one deliver! did not answer :failed for
+   and stopping at the first that it did. With no cursor it starts at the present and reads
+   nothing. Answers the state written."
+  [source-config token deliver]
+  (let [cursor (:last-seen-ts (read-state source-config))]
+    (if (nil? cursor)
+      (write-state! source-config #(assoc % :last-seen-ts (now-ts) :last-poll-result :ok
+                                          :last-polled-at (clock/now-iso)))
+      (let [skip (or (:subtypes-skip source-config) default-subtypes-skip)
+            resp (fetch-since (:channel source-config) token cursor)]
+        (if (:error resp)
+          (write-state! source-config #(assoc % :last-poll-result {:error (:error resp)}
+                                              :last-polled-at (clock/now-iso)))
+          (let [msgs   (->> (:messages resp)
+                            (filter #(qualifies? skip %))
+                            (filter #(ts> (:ts %) cursor))
+                            (sort-by :ts #(compare (bigdec %1) (bigdec %2))))
+                newest (reduce (fn [m {:keys [ts]}] (if (ts> ts m) ts m)) cursor (:messages resp))
+                [at failed?] (reduce (fn [[at _] m]
+                                       (if (= :failed (deliver-message! source-config token deliver m))
+                                         (reduced [at true])
+                                         [(:ts m) false]))
+                                     [cursor false] msgs)]
+            (write-state! source-config
+                          #(assoc % :last-seen-ts (if failed? at newest)
+                                  :last-poll-result (if failed? {:error :deliver-failed} :ok)
+                                  :last-polled-at (clock/now-iso)))))))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map :any :any] :boolean]}
+  on-message!
+  "Deliver a live message event when it qualifies for this channel; answer whether its envelope
+   may be acked — false only when deliver! answered :failed. A delivered message's ts advances
+   the cursor."
+  [source-config event token deliver]
+  (let [skip (or (:subtypes-skip source-config) default-subtypes-skip)]
+    (if-not (and (= :message (:kind event))
+                 (= (:channel source-config) (:channel event))
+                 (qualifies? skip event))
+      true
+      (let [answer (deliver-message! source-config token deliver event)]
+        (when (not= :failed answer)
+          (write-state! source-config
+                        #(cond-> % (ts> (:ts event) (:last-seen-ts %)) (assoc :last-seen-ts (:ts event)))))
+        (not= :failed answer)))))
+
+(defn ^{:malli/schema [:=> [:cat :map :any :map] :map]}
   start-instance!
-  "Start one instance on `deliver`: a poller of its own (`sources/poller`). `opts` are the
-   poller's; :token bypasses the keychain read (tests)."
-  ([source-config deliver] (start-instance! source-config deliver {}))
-  ([source-config deliver {:keys [token] :as opts}]
-   (let [token (or token (client/keychain-token))
-         emit  (fn [payload]
-                 (deliver {:type :slack-channel :source-config source-config :event-id (:id payload) :payload payload}))]
-     (sources/poller source-config
-                     (fn [_] (let [st (poll-once! source-config token emit)]
-                               {:result (:last-poll-result st) :state st}))
-                     opts))))
+  "Subscribe this instance to the daemon's Socket Mode connection and catch up from its cursor,
+   then again each time the connection opens; answer {:stop!}. Opts may carry :token and
+   :app-token."
+  [source-config deliver {:keys [token app-token]}]
+  (let [k         (str "slack-channel:" (state-key source-config))
+        token     (or token (client/keychain-token))
+        app-token (or app-token (socket/app-token))
+        lock      (Object.)
+        catch-up  #(locking lock
+                     (try (catch-up! source-config token deliver)
+                          (catch Throwable t
+                            (write-state! source-config (fn [s] (assoc s :last-poll-result
+                                                                       {:error :threw :detail (ex-message t)}))))))]
+    (slack-events/subscribe!
+     k
+     {:on-event  #(locking lock (on-message! source-config % token deliver))
+      :on-status (fn [c]
+                   (write-state! source-config #(assoc % :connection c))
+                   (when (= :open (:state c)) (catch-up)))}
+     app-token)
+    (catch-up)
+    {:stop! (fn [] (slack-events/unsubscribe! k))}))
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []

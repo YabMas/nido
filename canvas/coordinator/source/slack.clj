@@ -1,25 +1,32 @@
 (ns canvas.coordinator.source.slack
   "Self-spec: `nido.coordinator.source.slack` — a source plugin.
 
-   Every source plugin is the same three functions, and that IS the contract: `register!` at load
-   time, `start-instance!` to hand back a poll/stop pair, `poll-once!` for one iteration. A new
-   source is a namespace implementing these and nothing in the daemon changes."
+   It hears its channel over the daemon's one Socket Mode connection and reads history only to
+   catch up — the push contract with a cursor behind it."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.source.core :as source]
+            [canvas.coordinator.source.slack-events :as slack-events]
             [fukan.common.typing.malli]))
 
 (Module source-slack
-  "The `:slack-channel` source: poll a channel's history, watermark on message timestamp, emit one event per new top-level message."
-  (Operation poll-once!
-    "One iteration: read the prior state, ask the outside world, emit what is new, return the
-     state to persist. Separated from the loop so an iteration can be tested without one."
-    {:signature [:=> [:catn [:source-config :map] [:token :any] [:emit-fn :any]] :map]})
+  "The `:slack-channel` source: one event per new top-level message of its channel, received as
+   message events of the daemon's one Socket Mode connection. HIDES which message events qualify
+   (top-level, not a skipped subtype), the channel's ts cursor, and reading history back from it
+   after a restart or a reconnect."
+  (Operation catch-up!
+    "Deliver every qualifying message after the cursor, oldest first, advancing past each one
+     deliver! did not fail; with no cursor, start at the present and read nothing."
+    {:signature [:=> [:catn [:source-config :map] [:token :any] [:deliver :any]] :map]})
+  (Operation on-message!
+    "Deliver a live message event that qualifies for this channel; answer whether its envelope
+     may be acked."
+    {:signature [:=> [:catn [:source-config :map] [:event :map] [:token :any] [:deliver :any]] :boolean]})
   (Operation start-instance!
-    "Start one configured instance on its deliver function: a poller of its own runs each pass,
-     and the handle answers {:stop!} to the host (and :poll-now! to a test)."
-    {:signature [:function [:=> [:catn [:source-config :map] [:deliver :any]] :map] [:=> [:catn [:source-config :map] [:deliver :any] [:opts :map]] :map]]
-     :delegates [poll-once! source/poller]})
+    "Subscribe to the daemon's connection and catch up from the cursor, then again each time the
+     connection opens; answer {:stop!}."
+    {:signature [:=> [:catn [:source-config :map] [:deliver :any] [:opts :map]] :map]
+     :delegates [catch-up! on-message! slack-events/subscribe! slack-events/unsubscribe!]})
   (Operation register!
     "Register this plugin with the source registry, at load time."
     {:signature [:=> [:catn] :any]
