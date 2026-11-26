@@ -276,7 +276,7 @@
   start-instance!
   [source-config emit-fn]
   (let [hash (sources/config-hash source-config)
-        emit (fn [p] (emit-fn {:type :session-failure :source-config source-config :payload p}))]
+        emit (fn [p] (emit-fn {:type :session-failure :source-config source-config :event-id (:id p) :payload p}))]
     {:poll! (fn [] (sst/write-state! hash (poll-once! source-config emit)))
      :stop! (fn [] nil)}))
 

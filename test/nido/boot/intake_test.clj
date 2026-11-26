@@ -9,6 +9,7 @@
    [nido.boot.intake :as intake]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
+   [nido.coordinator.source.registry :as sources]
    [nido.coordinator.work :as work]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
@@ -144,3 +145,38 @@
     (let [err (java.io.StringWriter.)]
       (binding [*err* err] (#'intake/warn-db-user-conflicts! (take 1 declared)))
       (is (= "" (str err)) "no conflict, no warning"))))
+
+;; ── one event, one fire ──────────────────────────────────────────────────────
+
+(def ^:private watched
+  {:name :watch :skill :fix :payload "{{event/id}}" :source {:type :test-src :view :bugs}
+   :limits {:budget "1h"}})
+
+(defn- deliver-bug! []
+  (sources/emit-broadcast! {:type :test-src :source-config {:type :test-src :view :bugs :project :brian}
+                            :event-id "page-1@2026-11-26T10:00:00Z"
+                            :payload {:id "BR-9" :title "Crash"}}))
+
+(deftest one-external-event-delivered-twice-fires-once
+  (with-home
+    (fn [c]
+      (sources/register-source! {:type :test-src :schema [:map] :events [:map]
+                                 :start! (fn [_ _] {:stop! (fn [])})})
+      (let [tbp {:brian [watched]}
+            units #(count (:units (get @(:states c) (str "brian/" (:id (the-ws))))))]
+        (is (= :delivered (deliver-bug!)))
+        (is (= :duplicate (deliver-bug!)) "a retry of the delivery, a reconnect, push beside poll")
+        (intake/dispatch-claims! tbp)
+        (is (= 1 (units)) "one fire")
+        (is (= :duplicate (deliver-bug!)) "and its identity stays taken once dispatched")
+        (intake/dispatch-claims! tbp)
+        (is (= 1 (units)))
+        (testing "an envelope dispatched again whole — a host stopped part-way — repeats as a no-op"
+          (let [env {:id "page-1@2026-11-26T10:00:00Z"
+                     :broadcast {:type :test-src :source-config {:type :test-src :view :bugs :project :brian}
+                                 :payload {:id "BR-9" :title "Crash"}}}]
+            ;; the unit is closed meanwhile, so no :running guard stands in front of the key
+            (swap! (:states c) update (str "brian/" (:id (the-ws)))
+                   (fn [st] (update st :units update-vals #(assoc % :status :closed))))
+            (intake/dispatch! env tbp)
+            (is (= 1 (units)) "keyed by its target and the envelope's identity")))))))

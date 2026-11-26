@@ -15,6 +15,10 @@
     "Route one drained envelope: a drain fire to lane-drain, an envelope of the retired run
      machinery dropped with a word, anything else a source event for trigger matching."
     {:signature [:=> [:catn [:envelope :map] [:triggers-by-project :map]] :any]})
+  (Operation dispatch-claims!
+    "Claim what the queue holds and dispatch each envelope, retiring it only once its dispatch
+     returned; a host's first pass dispatches again, whole, what a previous host left claimed."
+    {:signature [:=> [:catn [:triggers-by-project :map]] :any] :delegates [dispatch!]})
   (Operation tick!
     "One pass of the loop. A halt stops intake — nothing is drained or polled — and nothing else."
     {:signature [:=> [:catn] :any]})

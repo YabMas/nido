@@ -17,6 +17,8 @@
    [:skill          keyword?]
    [:payload        string?]
    [:filter      {:optional true} [:map-of keyword? any?]]
+   ;; ⚠ INERT, as :preprocess is: configured triggers carry it and a closed schema would reject
+   ;; them, but nothing reads it — every event's id is the key a fire of it is admitted under.
    [:payload-key {:optional true} keyword?]
    [:agent       {:optional true} keyword?]
    ;; REQUIRED, and :budget inside it is required too. A trigger is the place a

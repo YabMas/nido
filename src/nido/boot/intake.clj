@@ -126,6 +126,26 @@
    :close!  (fn [project ws-id outcome]
               (work/core-resolve! project ws-id (if (= :done outcome) :done :drop) nil))})
 
+(defonce ^:private !resumed?
+  ;; Whether this host has dispatched again the envelopes a previous one left claimed.
+  (atom false))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  dispatch-claims!
+  "Claim what the queue holds and dispatch each envelope, retiring it only once its dispatch
+   returned. The first pass of a host first dispatches again, whole, every envelope a previous
+   host left claimed. An envelope whose dispatch throws stays claimed, said with a word, and is
+   dispatched again when the host next starts — every outcome it already produced repeats as a
+   no-op, being keyed by its target and the envelope's identity."
+  [triggers-by-project]
+  (let [left (when (compare-and-set! !resumed? false true) (queue/claimed))]
+    (doseq [env (concat left (queue/drain!))]
+      (try (dispatch! env triggers-by-project)
+           (queue/retire! env)
+           (catch Throwable t
+             (warn "dispatch failed, left claimed — " (or (:id env) (:queue/claim env)) " — "
+                   (ex-message t)))))))
+
 ;; ── sources ──────────────────────────────────────────────────────────────────
 
 (defonce ^:private !sources (atom {}))
@@ -253,9 +273,7 @@
     (off-the-loop :attention #(notify-attention! now-ms))
     (when-not (halt/read-halt-info)
       (reconcile-sources! tbp)
-      (off-the-loop :dispatch #(doseq [env (queue/drain!)]
-                                 (try (dispatch! env tbp)
-                                      (catch Throwable t (warn "dispatch failed — " (ex-message t))))))
+      (off-the-loop :dispatch #(dispatch-claims! tbp))
       (doseq [[k inst] @!sources :when (>= (- now-ms (:last-polled-ms inst)) (:poll-ms inst))]
         (off-the-loop [:source k] (:poll! inst))
         (swap! !sources assoc-in [k :last-polled-ms] now-ms))

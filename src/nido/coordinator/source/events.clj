@@ -10,7 +10,7 @@
    [nido.coordinator.record.triggers :as triggers]))
 
 (defn- route-direct
-  [{:keys [target payload]} triggers-by-project]
+  [{:keys [target payload] :as envelope} triggers-by-project]
   (let [{:keys [project trigger]} target
         ts (get triggers-by-project project)]
     (cond
@@ -19,9 +19,10 @@
 
       :else
       (if-let [t (triggers/find-by-name ts trigger)]
-        [{:project project :trigger t :payload payload :priority (or (:priority t) 0)
-          :session-profile (:session-profile t)
-          :uncapped? (boolean (:uncapped? t))}]
+        [(cond-> {:project project :trigger t :payload payload :priority (or (:priority t) 0)
+                  :session-profile (:session-profile t)
+                  :uncapped? (boolean (:uncapped? t))}
+           (:id envelope) (assoc :event-id (:id envelope)))]
         [{:error :unknown-trigger :project project :trigger trigger}]))))
 
 (defn- source-config-match?
@@ -33,7 +34,7 @@
   (= (dissoc a :type :project) (dissoc b :type :project)))
 
 (defn- route-broadcast
-  [{:keys [broadcast]} triggers-by-project]
+  [{:keys [broadcast] :as envelope} triggers-by-project]
   (let [{:keys [type source-config payload]} broadcast]
     (vec
       (for [[project ts] triggers-by-project
@@ -46,15 +47,17 @@
                       (= project (:project source-config)))
             :when (source-config-match? source-config (:source t))
             :when (f/accept? (:filter t) payload)]
-        {:project project :trigger t :payload payload
-         :priority (or (:priority payload) (:priority t) 0)
-         :session-profile (:session-profile t)
-         :uncapped? (boolean (:uncapped? t))}))))
+        (cond-> {:project project :trigger t :payload payload
+                 :priority (or (:priority payload) (:priority t) 0)
+                 :session-profile (:session-profile t)
+                 :uncapped? (boolean (:uncapped? t))}
+          (:id envelope) (assoc :event-id (:id envelope)))))))
 
 (defn ^{:malli/schema [:=> [:cat :Envelope :map] [:vector :FireRequest]]}
   route
   "Resolve an envelope to a vector of fire-requests:
-     [{:project <kw> :trigger <trigger-map> :payload <m> :priority <int>} ...]
+     [{:project <kw> :trigger <trigger-map> :payload <m> :priority <int> :event-id <id>} ...]
+   — :event-id the envelope's identity, which keys every outcome its dispatch produces.
    Or, on routing errors for :target envelopes, a vector of error maps:
      [{:error <kw> :project ... :trigger ...}]
    Broadcast envelopes with no matches return an empty vector; a trigger declaring

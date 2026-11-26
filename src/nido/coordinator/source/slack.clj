@@ -126,7 +126,7 @@
   (let [hash  (sources/config-hash source-config)
         token (or token (client/keychain-token))
         emit  (fn [payload]
-                (emit-fn {:type :slack-channel :source-config source-config :payload payload}))]
+                (emit-fn {:type :slack-channel :source-config source-config :event-id (:id payload) :payload payload}))]
     {:poll! (fn [] (sst/write-state! hash (poll-once! source-config token emit)))
      :stop! (fn [] nil)}))
 

@@ -1,9 +1,19 @@
 (ns nido.coordinator.source.queue
-  "The :manual event source — a filesystem queue of envelopes.
+  "The envelope queue: every arrival the intake host dispatches waits here, as one file.
 
-   - `enqueue!` writes an envelope file under ~/.nido/coordinator/queue/<uuid>.edn
-   - `drain!` reads, deletes, and returns all pending envelopes (skipping
-     malformed files, which are renamed `<file>.malformed` for inspection)."
+   An envelope has an identity, stamped as its :id when it is queued — a broadcast's event id, a
+   direct-target envelope's key when its caller names one, else a fresh id the queue gives it.
+   A KEYED envelope (every broadcast, and a direct-target one queued under a key) is admitted once
+   per key: the key stays taken while the envelope waits, while it is claimed and after it is
+   retired, so a second admission of it answers :duplicate however long apart the two arrive.
+
+   An envelope moves pending → claimed → retired. `drain!` claims what is pending; the host
+   dispatches each and `retire!`s it only once its dispatch returned, so an envelope still claimed
+   when the host starts again (`claimed`) is dispatched again in whole. A retired keyed envelope is
+   kept under fired-keys, which is what keeps its key taken; an unkeyed one is deleted.
+
+   A file in the queue that does not read as an envelope, and an event deliver! refused as
+   malformed, are moved to the quarantine for a person to read — never dispatched, never lost."
   (:require
    [babashka.fs :as fs]
    [clojure.edn :as edn]
@@ -11,6 +21,14 @@
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.record.state :as cstate]
    [nido.platform.io :as io]))
+
+(defn- claimed-dir [] (str (fs/path (cstate/coordinator-root) "claimed")))
+
+(defn ^{:malli/schema [:=> [:cat] :Path]}
+  quarantine-dir
+  "Where a malformed envelope file or a rejected event is kept for a person to read."
+  []
+  (str (fs/path (cstate/coordinator-root) "quarantine")))
 
 (defn- read-envelope-file [path]
   (try
@@ -21,8 +39,8 @@
     (catch Exception e [nil e])))
 
 (def ^:private keyed-prefix
-  "A keyed envelope's file is `keyed-<key>.edn` in the queue, so the name alone says the key is
-   taken while it waits to be drained."
+  "A keyed envelope's file is `keyed-<key>.edn` while it waits or is claimed, so the name alone
+   says the key is taken."
   "keyed-")
 
 (defn- keys-lock []
@@ -30,93 +48,150 @@
 
 (defn- keyed? [f] (str/starts-with? (str (fs/file-name f)) keyed-prefix))
 
-(defn- retire-keyed!
-  "Move a drained keyed envelope to fired-keys under its key, and return where it now is. The
-   rename is what keeps the key taken once the queue no longer holds it."
-  [f]
-  (let [k    (subs (str (fs/file-name f)) (count keyed-prefix))
-        dest (fs/path (cstate/fired-keys-dir) k)]
-    (fs/create-dirs (cstate/fired-keys-dir))
-    (io/with-file-lock (keys-lock)
-      (fn [] (fs/move f dest {:atomic-move true})))
-    dest))
+(defn- key-of [f]
+  (let [n (str (fs/file-name f))]
+    (subs n (count keyed-prefix) (- (count n) (count ".edn")))))
 
-(defn ^{:malli/schema [:=> [:cat] [:vector :Envelope]]}
-  drain!
-  "Read and remove all envelope files. Returns a vector of envelopes.
-   Malformed files are renamed `<file>.malformed` and skipped. A keyed envelope is moved to
-   fired-keys rather than deleted, so its key stays taken after it is drained."
-  []
-  (let [files (->> (fs/list-dir (cstate/queue-dir))
-                   (filter #(re-matches #".*\.edn$" (str (fs/file-name %))))
-                   (sort-by str))]
-    (reduce
-      (fn [acc f]
-        (let [f              (if (keyed? f) (retire-keyed! f) f)
-              [envelope err] (read-envelope-file f)]
-          (if err
-            (do
-              (fs/move f (str f ".malformed"))
-              (binding [*err* *err*]
-                (.println ^java.io.PrintWriter *err*
-                          (str "WARN: malformed queue file " f " — " (ex-message err))))
-              acc)
-            (do
-              (when-not (str/starts-with? (str f) (cstate/fired-keys-dir))
-                (fs/delete f))
-              (conj acc envelope)))))
-      []
-      files)))
+(defn- warn [& parts]
+  (binding [*out* *err*] (println (apply str "WARN: queue — " parts))))
 
-(defn- stamp [envelope]
+(defn- stamp [envelope id]
   (let [now (clock/now-iso)]
     (-> envelope
         (assoc :received-at now)
         (cond->
+          (not (contains? envelope :id))         (assoc :id id)
           (not (contains? envelope :created-at)) (assoc :created-at now)
           (not (contains? envelope :priority))   (assoc :priority 0)))))
 
-(defn ^{:malli/schema [:=> [:cat :string :Envelope] :map]}
-  enqueue-keyed!
-  "Queue `envelope` under `key` unless the key is taken — by an envelope still waiting, or by
-   one drained since. Returns `{:queued path}` or `{:already-queued key}`.
+(defn- ensure-dirs! []
+  (doseq [d [(cstate/queue-dir) (cstate/fired-keys-dir) (claimed-dir)]] (fs/create-dirs d)))
+
+(defn- taken? [key]
+  (or (fs/exists? (fs/path (cstate/fired-keys-dir) (str key ".edn")))
+      (fs/exists? (fs/path (claimed-dir) (str keyed-prefix key ".edn")))))
+
+(defn ^{:malli/schema [:=> [:cat :string :Envelope] [:enum :delivered :duplicate :failed]]}
+  admit!
+  "Queue `envelope` under `key` unless the key is taken — by an envelope waiting, claimed, or
+   retired. Answers :delivered once the envelope is durable, :duplicate when the key was taken
+   (writing nothing), :failed when nothing durable was written. Never throws.
 
    Queueing and taking the key are ONE write: the envelope is written whole to a temp file and
    then hard-linked to its keyed name, which fails when the name exists. So no stop leaves a key
    taken with no envelope, or an envelope with its key free. `key` must be a plain file name —
    letters, digits, `.`, `_` and `-`."
   [key envelope]
+  (if-not (re-matches #"[A-Za-z0-9._-]+" (str key))
+    (do (warn "refusing a key that is not a plain file name: " (pr-str key)) :failed)
+    (try
+      (ensure-dirs!)
+      (let [path (fs/path (cstate/queue-dir) (str keyed-prefix key ".edn"))
+            tmp  (fs/path (cstate/queue-dir) (str "." key "." (random-uuid) ".tmp"))]
+        (io/with-file-lock (keys-lock)
+          (fn []
+            (if (taken? key)
+              :duplicate
+              (try
+                (spit (str tmp) (str (pr-str (stamp envelope key)) "\n"))
+                (java.nio.file.Files/createLink (fs/path path) (fs/path tmp))
+                :delivered
+                (catch java.nio.file.FileAlreadyExistsException _ :duplicate)
+                (finally (try (fs/delete-if-exists tmp) (catch Exception _ nil))))))))
+      (catch Exception e
+        (warn "admitting " key " failed — " (ex-message e))
+        :failed))))
+
+(defn ^{:malli/schema [:=> [:cat :string :Envelope] :map]}
+  enqueue-keyed!
+  "Queue a direct-target `envelope` under `key` unless the key is taken (`admit!`); its identity
+   is the key. Returns `{:queued path}` or `{:already-queued key}`; throws when it could not be
+   written."
+  [key envelope]
   (when-not (re-matches #"[A-Za-z0-9._-]+" (str key))
     (throw (ex-info "an envelope key must be a plain file name" {:key key})))
-  (fs/create-dirs (cstate/queue-dir))
-  (fs/create-dirs (cstate/fired-keys-dir))
-  (let [path (fs/path (cstate/queue-dir) (str keyed-prefix key ".edn"))
-        tmp  (fs/path (cstate/queue-dir) (str "." key "." (java.util.UUID/randomUUID) ".tmp"))]
-    (io/with-file-lock (keys-lock)
-      (fn []
-        (if (fs/exists? (fs/path (cstate/fired-keys-dir) (str key ".edn")))
-          {:already-queued key}
-          (try
-            (spit (str tmp) (str (pr-str (stamp envelope)) "\n"))
-            (java.nio.file.Files/createLink (fs/path path) (fs/path tmp))
-            {:queued (str path)}
-            (catch java.nio.file.FileAlreadyExistsException _
-              {:already-queued key})
-            (finally (fs/delete-if-exists tmp))))))))
+  (case (admit! key envelope)
+    :delivered {:queued (str (fs/path (cstate/queue-dir) (str keyed-prefix key ".edn")))}
+    :duplicate {:already-queued key}
+    (throw (ex-info "the envelope could not be queued" {:key key}))))
 
 (defn ^{:malli/schema [:=> [:cat :Envelope] :any]}
   enqueue!
-  "Write an envelope to the queue with a fresh UUID filename.
-   Stamps :created-at (when the caller produced it), :received-at (when
-   we observed it), and defaults :priority to 0 if absent."
+  "Write an envelope to the queue under an id the queue gives it, which is its identity. Stamps
+   :created-at (when the caller produced it), :received-at (when we observed it), and defaults
+   :priority to 0. Returns its path."
   [envelope]
-  (let [uuid (str (java.util.UUID/randomUUID))
-        path (str (fs/path (cstate/queue-dir) (str uuid ".edn")))
-        now  (clock/now-iso)
-        env  (-> envelope
-                 (assoc :received-at now)
-                 (cond->
-                   (not (contains? envelope :created-at)) (assoc :created-at now)
-                   (not (contains? envelope :priority))   (assoc :priority 0)))]
-    (io/write-edn! path env)
+  (let [id   (str (random-uuid))
+        path (str (fs/path (cstate/queue-dir) (str id ".edn")))]
+    (io/write-edn! path (stamp envelope id))
     path))
+
+(defn ^{:malli/schema [:=> [:cat :any :any] :Path]}
+  quarantine!
+  "Keep `value` (a refused event, or a file's text) in the quarantine with why it was refused.
+   Returns the path it was written to; throws when it could not be."
+  [value why]
+  (fs/create-dirs (quarantine-dir))
+  (let [path (str (fs/path (quarantine-dir) (str (random-uuid) ".edn")))]
+    (io/write-edn! path {:refused-at (clock/now-iso) :why why :value value})
+    path))
+
+(defn- quarantine-file! [f err]
+  (fs/create-dirs (quarantine-dir))
+  (warn "malformed queue file " f " — " (ex-message err))
+  (fs/move f (fs/path (quarantine-dir) (str (fs/file-name f) ".malformed")) {:replace-existing true}))
+
+(defn- read-claims
+  "Read each claimed file `fs`, quarantining what does not read; each envelope carries the path of
+   its claim as :queue/claim."
+  [files]
+  (reduce (fn [acc f]
+            (let [[envelope err] (read-envelope-file f)]
+              (if err
+                (do (quarantine-file! f err) acc)
+                (conj acc (assoc envelope :queue/claim (str f))))))
+          [] files))
+
+(defn- envelope-files [dir]
+  (if (fs/exists? dir)
+    (->> (fs/list-dir dir)
+         (filter #(re-matches #"[^.].*\.edn$" (str (fs/file-name %))))
+         (sort-by str))
+    []))
+
+(defn ^{:malli/schema [:=> [:cat] [:vector :Envelope]]}
+  drain!
+  "Claim every pending envelope and return them, oldest file name first, each carrying its claim
+   as :queue/claim. A claimed envelope stays claimed — its key still taken — until `retire!`."
+  []
+  (ensure-dirs!)
+  (let [moved (io/with-file-lock (keys-lock)
+                (fn []
+                  (mapv (fn [f]
+                          (let [dest (fs/path (claimed-dir) (fs/file-name f))]
+                            (fs/move f dest {:atomic-move true :replace-existing true})
+                            dest))
+                        (envelope-files (cstate/queue-dir)))))]
+    (read-claims moved)))
+
+(defn ^{:malli/schema [:=> [:cat] [:vector :Envelope]]}
+  claimed
+  "The envelopes claimed and never retired — a host stopped while dispatching them — to be
+   dispatched again in whole when it starts."
+  []
+  (read-claims (envelope-files (claimed-dir))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  retire!
+  "Retire a claimed envelope once its dispatch returned: a keyed one is moved to fired-keys under
+   its key, which keeps the key taken; an unkeyed one is deleted. An envelope with no claim is
+   left alone."
+  [envelope]
+  (when-let [claim (:queue/claim envelope)]
+    (when (fs/exists? claim)
+      (if (keyed? claim)
+        (let [dest (fs/path (cstate/fired-keys-dir) (str (key-of claim) ".edn"))]
+          (fs/create-dirs (cstate/fired-keys-dir))
+          (io/with-file-lock (keys-lock)
+            (fn [] (fs/move claim dest {:atomic-move true :replace-existing true}))))
+        (fs/delete claim)))))

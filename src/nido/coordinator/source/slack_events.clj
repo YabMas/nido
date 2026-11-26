@@ -144,7 +144,11 @@
                                      (fn [event] (swap! inbox update :reactions conj event))
                                      (status-fn inbox)))
         emit      (fn [payload]
-                    (emit-fn {:type :slack-events :source-config source-config :payload payload}))]
+                    (emit-fn {:type :slack-events :source-config source-config
+                             ;; The reacted message: a second owl on another reply of one thread is
+                             ;; its own event, which the thread's once-per-ref guard answers.
+                             :event-id (str (:channel payload) "|" (or (:reacted-ts payload) (:ts payload)))
+                             :payload payload}))]
     {:poll! (fn [] (sst/write-state! hash (poll-once! source-config inbox token emit)))
      :stop! (fn []
               (when close (close))

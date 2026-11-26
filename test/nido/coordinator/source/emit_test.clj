@@ -1,8 +1,12 @@
 (ns nido.coordinator.source.emit-test
+  "deliver! — `registry/emit-broadcast!` — is where an adapter's event becomes trusted: it answers
+   :delivered, :duplicate, :rejected or :failed, never throws, and admits each (source-config,
+   event id) once however long apart two deliveries are."
   (:require
    [babashka.fs :as fs]
-   [clojure.test :refer [deftest is]]
+   [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
+   [nido.platform.io :as io]
    [nido.coordinator.source.queue :as queue]
    [nido.coordinator.source.registry :as sources]
    [nido.coordinator.record.state :as cstate]))
@@ -12,33 +16,59 @@
     (try
       (with-redefs [core/nido-root (constantly (str tmp))]
         (cstate/ensure-dirs!)
+        (sources/register-source! {:type :test-src :schema [:map] :events [:map]
+                                   :start! (fn [_ _] {:stop! (fn [])})})
         (f))
       (finally (fs/delete-tree tmp)))))
 
-(deftest emit-broadcast!-writes-envelope-to-queue
-  (with-tmp
-    (fn []
-      (sources/emit-broadcast!
-        {:type :notion-view :source-config {:database "x"} :payload {:page-id "p1"}})
-      (let [envelopes (queue/drain!)]
-        (is (= 1 (count envelopes)))
-        (is (= :notion-view (-> envelopes first :broadcast :type)))
-        (is (= "p1"         (-> envelopes first :broadcast :payload :page-id)))))))
+(defn- event [id & [sc]]
+  {:type :test-src :source-config (or sc {:database "x"}) :event-id id :payload {:page-id id}})
 
-(deftest emit-broadcast!-is-idempotent-by-content
+(deftest a-delivered-event-is-queued-under-its-identity
   (with-tmp
     (fn []
-      (sources/emit-broadcast!
-        {:type :notion-view :source-config {:database "x"} :payload {:page-id "p1"}})
-      (sources/emit-broadcast!
-        {:type :notion-view :source-config {:database "x"} :payload {:page-id "p1"}})
-      (is (= 1 (count (queue/drain!)))))))
+      (is (= :delivered (sources/emit-broadcast! (event "p1"))))
+      (let [[env & more] (queue/drain!)]
+        (is (nil? more))
+        (is (= "p1" (:id env)) "a broadcast's identity is its event id")
+        (is (= :test-src (-> env :broadcast :type)))
+        (is (= {:page-id "p1"} (-> env :broadcast :payload)))))))
 
-(deftest emit-broadcast!-different-payloads-produce-different-files
+(deftest an-identity-is-taken-once-waiting-claimed-or-retired
   (with-tmp
     (fn []
-      (sources/emit-broadcast!
-        {:type :notion-view :source-config {:database "x"} :payload {:page-id "p1"}})
-      (sources/emit-broadcast!
-        {:type :notion-view :source-config {:database "x"} :payload {:page-id "p2"}})
-      (is (= 2 (count (queue/drain!)))))))
+      (is (= :delivered (sources/emit-broadcast! (event "p1"))))
+      (is (= :duplicate (sources/emit-broadcast! (event "p1"))) "while it waits")
+      (let [[env] (queue/drain!)]
+        (is (= :duplicate (sources/emit-broadcast! (event "p1"))) "while it is claimed")
+        (queue/retire! env))
+      (is (= :duplicate (sources/emit-broadcast! (event "p1"))) "and once it is retired")
+      (is (empty? (queue/drain!)))
+      (testing "another id, or the same id under another source-config, is its own"
+        (is (= :delivered (sources/emit-broadcast! (event "p2"))))
+        (is (= :delivered (sources/emit-broadcast! (event "p1" {:database "y"}))))
+        (is (= 2 (count (queue/drain!))))))))
+
+(deftest a-malformed-event-is-rejected-into-the-quarantine
+  (with-tmp
+    (fn []
+      (doseq [bad [(dissoc (event "p1") :event-id)
+                   (assoc (event "p1") :event-id "  ")
+                   (assoc (event "p1") :type :nobody-registered-this)
+                   (assoc (event "p1") :payload "not a map")
+                   (dissoc (event "p1") :source-config)
+                   "not even a map"]]
+        (is (= :rejected (sources/emit-broadcast! bad)) (pr-str bad)))
+      (is (empty? (queue/drain!)) "nothing rejected is queued")
+      (is (= 6 (count (fs/list-dir (queue/quarantine-dir)))) "each is kept for a person to read")
+      (is (= #{:no-event-id :unregistered-type :no-payload :no-source-config :not-a-map}
+             (into #{} (map #(:why (io/read-edn (str %)))) (fs/list-dir (queue/quarantine-dir))))
+          "the quarantine says why"))))
+
+(deftest a-delivery-that-writes-nothing-answers-failed-and-does-not-throw
+  (with-tmp
+    (fn []
+      (with-redefs [io/with-file-lock (fn [& _] (throw (ex-info "disk full" {})))]
+        (is (= :failed (sources/emit-broadcast! (event "p1")))))
+      (is (empty? (queue/drain!)) "nothing durable was written")
+      (is (= :delivered (sources/emit-broadcast! (event "p1"))) "so its identity is still free"))))

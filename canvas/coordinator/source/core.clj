@@ -37,8 +37,18 @@
     "A stable short hash of a source config — the identity its poll state is filed under, so two
      identical configs share state and a changed one starts clean."
     {:signature [:=> [:catn [:source-config SourceConfig]] :string]})
-  (Operation emit-broadcast! "Write a broadcast envelope into the queue for the router to resolve."
-    {:signature [:=> [:catn [:broadcast :map]] :any] :delegates [cstate/queue-dir]}))
+  (Operation admission-key
+    "The key an event is admitted under: its source type, its source-config's hash and a hash of
+     its event id — one per (source-config, event id)."
+    {:signature [:=> [:catn [:event :map]] :string] :delegates [config-hash]})
+  (Operation emit-broadcast!
+    "deliver!, the function every adapter is handed: check one event against the event shape
+     ({:type :source-config :event-id :payload}) and admit it once per (source-config, event id).
+     Answers, never throwing, :delivered (durable), :duplicate (its identity already taken,
+     nothing written), :rejected (malformed, kept in the quarantine) or :failed (nothing durable
+     written) — and an adapter acks or advances past an event only on the first three."
+    {:signature [:=> [:catn [:event :map]] [:enum :delivered :duplicate :rejected :failed]]
+     :delegates [lookup admission-key]}))
 
 (Module source-state
   "Each source config's own state file: its last poll snapshot, its watermark, its breaker.
@@ -60,22 +70,41 @@
     {:signature [:=> [:catn] [:vector :string]] :delegates [sources-dir]}))
 
 (Module source-queue
-  "The manual event source: a filesystem queue of envelope files.
+  "The envelope queue every arrival waits in, one file per envelope, each with an identity.
 
    A directory rather than a channel, and that is the durability: an envelope written while the
-   daemon is down is picked up on the next drain rather than lost."
+   daemon is down is picked up on the next drain rather than lost. HIDES where envelopes, claims,
+   taken identities and quarantined events are kept. A keyed envelope — every broadcast, and a
+   direct-target one queued under a key — is admitted once per key: the key stays taken while it
+   waits, while it is claimed and once it is retired. An envelope stays claimed until its dispatch
+   returned, so one a stopped host left claimed is dispatched again in whole."
   {:child [Envelope]}
-  (Operation drain!
-    "Read and remove every queued envelope. A keyed one is moved to fired-keys rather than
-     removed, so its key stays taken once it is drained."
-    {:signature [:=> [:catn] [:vector Envelope]] :delegates [cstate/queue-dir cstate/fired-keys-dir]})
-  (Operation enqueue-keyed!
-    "Queue an envelope under a key unless the key is taken, waiting or drained. Queueing and
-     taking the key are one write — a whole temp file hard-linked to its keyed name — so no stop
-     leaves one without the other."
-    {:signature [:=> [:catn [:key :string] [:envelope Envelope]] :map]
+  (Operation admit!
+    "Queue an envelope under a key unless the key is taken — waiting, claimed or retired.
+     Queueing and taking the key are one write. Answers :delivered, :duplicate or :failed; never
+     throws."
+    {:signature [:=> [:catn [:key :string] [:envelope Envelope]] [:enum :delivered :duplicate :failed]]
      :delegates [cstate/queue-dir cstate/fired-keys-dir]})
-  (Operation enqueue! "Write an envelope into the queue."
+  (Operation quarantine-dir "Where malformed files and rejected events are kept."
+    {:signature [:=> [:catn] Path]})
+  (Operation quarantine! "Keep a refused value with why it was refused, for a person to read."
+    {:signature [:=> [:catn [:value :any] [:why :any]] Path] :delegates [quarantine-dir]})
+  (Operation drain!
+    "Claim every pending envelope and return them; a claimed one stays claimed, its key taken,
+     until it is retired."
+    {:signature [:=> [:catn] [:vector Envelope]] :delegates [cstate/queue-dir quarantine-dir]})
+  (Operation claimed
+    "The envelopes claimed and never retired, to be dispatched again when the host starts."
+    {:signature [:=> [:catn] [:vector Envelope]] :delegates [quarantine-dir]})
+  (Operation retire!
+    "Retire a claimed envelope once its dispatch returned: a keyed one moves to fired-keys, which
+     keeps its key taken; an unkeyed one is deleted."
+    {:signature [:=> [:catn [:envelope :map]] :any] :delegates [cstate/fired-keys-dir]})
+  (Operation enqueue-keyed!
+    "Queue a direct-target envelope under a key unless the key is taken; its identity is the key."
+    {:signature [:=> [:catn [:key :string] [:envelope Envelope]] :map]
+     :delegates [admit!]})
+  (Operation enqueue! "Write an envelope into the queue under an id the queue gives it."
     {:signature [:=> [:catn [:envelope Envelope]] :any] :delegates [cstate/queue-dir]}))
 
 (Module source-events

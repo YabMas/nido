@@ -428,20 +428,25 @@
     "The :open-unit command a trigger's fire opens as `unit` toward `goal`: its first turn is the
      trigger's skill on the rendered payload, run once the unit's session is up."
     {:signature [:=> [:catn [:routed :map] [:unit :string] [:goal :string]] :map]})
+  (Operation fire-key
+    "The core command key a fire is admitted under: its target and its envelope's identity, plus
+     the attempt number the retry rule issued it under — so an envelope dispatched again repeats as
+     a no-op. A fire made by hand, carrying no identity, is keyed by the fallback it names."
+    {:signature [:=> [:catn [:kind :string] [:project :any] [:trigger :string] [:routed :map] [:fallback :any]] :string]})
   (Operation open-fire!
     "Open the unit a spawning fire asks for, on the workstream its ref names or a new one, keyed by
-     the fire so a re-emit is answered rather than repeated. Answers :opened, :running, :settled or
-     :refused."
-    {:signature [:=> [:catn [:routed :map]] :keyword]})
+     the trigger and the fire's event identity so an envelope dispatched again is answered rather
+     than repeated. Answers :opened, :running, :settled or :refused."
+    {:signature [:=> [:catn [:routed :map]] :keyword] :delegates [fire-key]})
   (Operation start-run!
     "Start the run a fire of a `:run?` trigger asks for: no workstream, one turn of the trigger's
      skill with no ask tool, in a session of the trigger's profile, told where its artifacts go;
-     keyed by the trigger and payload so a re-emit starts no second run. Answers :opened or
-     :refused."
-    {:signature [:=> [:catn [:routed :map]] :keyword]})
+     keyed by the trigger and the fire's event identity so an envelope dispatched again starts no
+     second run. Answers :opened or :refused."
+    {:signature [:=> [:catn [:routed :map]] :keyword] :delegates [fire-key]})
   (Operation enqueue-inbox!
-    "Pen a queue-mode fire for the person, deduped on its ref and placed at :incoming. The core is
-     told nothing until the person promotes it."
+    "Pen a queue-mode fire for the person, found by its event identity or its ref before one is
+     made, and placed at :incoming. The core is told nothing until the person promotes it."
     {:signature [:=> [:catn [:routed :map]] Workstream]})
   (Operation expire-stale!
     "Drop every penned workstream still at :incoming and older than `max-age-ms`, in its work

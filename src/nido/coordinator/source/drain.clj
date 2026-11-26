@@ -302,7 +302,7 @@
   ([source-config emit-fn] (start-instance! source-config emit-fn run-counter))
   ([source-config emit-fn run]
    (let [hash (instance-key source-config)
-         emit (fn [p] (emit-fn {:type :drain :source-config source-config :payload p}))]
+         emit (fn [p] (emit-fn {:type :drain :source-config source-config :event-id (:id p) :payload p}))]
      {:poll! (fn []
                (when-not (some-> (get @!running hash) realized? not)
                  (swap! !running assoc hash

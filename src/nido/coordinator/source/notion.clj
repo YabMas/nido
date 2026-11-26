@@ -276,6 +276,13 @@
                                                 {:page-id page-id :error (:error p)}))))))))))
         (merge (unrecorded-pages prior-pages pages wss) prior-pages)))
 
+(defn- page-event-id
+  "A page's arrival in a view, identified by the page and the edit it was observed at: the same
+   arrival observed twice is one event, and a page that leaves and comes back — an edit — is a new
+   one."
+  [{:keys [page-id edited-time]}]
+  (str page-id "@" (or edited-time "unedited")))
+
 (defn ^{:malli/schema [:=> [:cat :map :any :map] :map]}
   start-instance!
   "Start one source-instance. Returns {:poll! :stop!} per the source-plugin
@@ -289,6 +296,7 @@
         emit   (fn [payload]
                  (emit-fn {:type          :notion-view
                            :source-config source-config
+                           :event-id      (page-event-id payload)
                            :payload       payload}))]
     {:poll! (fn []
               ;; The snapshot is the poll's cursor for which pages left the view, so it

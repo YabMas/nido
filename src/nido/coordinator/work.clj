@@ -3604,6 +3604,19 @@
 
 (declare core-open?)
 
+(defn ^{:malli/schema [:=> [:cat :string :any :string :map :any] :string]}
+  fire-key
+  "The core command key a fire `routed` of trigger `tname` is admitted under. A trigger-routed
+   fire carries its envelope's identity (:event-id), and is keyed by its target and that identity
+   — plus its attempt number when the retry rule issued it (:attempt) — so the same envelope
+   dispatched again repeats as a no-op. A fire made by hand carries none, and is keyed by
+   `fallback`, as it always was."
+  [kind project tname {:keys [event-id attempt]} fallback]
+  (if event-id
+    (cond-> (str kind "/" (name project) "/" tname "/event/" event-id)
+      attempt (str "/attempt/" attempt))
+    (str kind "/" (name project) "/" tname "/" fallback)))
+
 (defn- run-briefing
   "What a run's turn is told of where it stands: its run, and where its status and artifacts go."
   [run-id]
@@ -3615,11 +3628,11 @@
   start-run!
   "Start the run a fire `routed` ({:project :trigger :payload}) of a `:run?` trigger asks for: its
    id the trigger's session-name prefix (else its name) and a fresh suffix, its artifacts
-   directory made, and `:start-run` sent to the core keyed by the trigger and the payload's id, so
-   a fire re-emitted is answered rather than run twice. Its turn runs the trigger's skill on the
+   directory made, and `:start-run` sent to the core keyed by the trigger and the fire's event
+   identity (`fire-key`), so an envelope dispatched again is answered rather than run twice. Its turn runs the trigger's skill on the
    rendered payload, offered no ask tool, in a session of the trigger's profile. Answers :opened or
    :refused."
-  [{:keys [project trigger payload]}]
+  [{:keys [project trigger payload] :as routed}]
   (let [tname (name (:name trigger))
         id    (str (or (:session-name-prefix trigger) (str tname "-")) (subs (str (random-uuid)) 0 8))
         goal  (str/trim (str (name (:skill trigger)) " " (or (:title payload) (:id payload) "")))]
@@ -3628,7 +3641,7 @@
          (wcore/request!
           {:op      :command
            :ws      (core-client/run-key project id)
-           :key     (str "run/" (name project) "/" tname "/" (or (:id payload) id))
+           :key     (fire-key "run" project tname routed (or (:id payload) id))
            :command {:command :start-run
            :run     (cond-> {:id id :project (name project) :trigger tname :goal goal
                              :payload payload :fired-at (str (java.time.Instant/now))}
@@ -3644,8 +3657,9 @@
 (defn ^{:malli/schema [:=> [:cat :map] :keyword]}
   open-fire!
   "Open the unit a spawning fire `routed` ({:project :trigger :payload}) asks for: its workstream
-   found by the event's ref or made, then the trigger's unit opened in the core, keyed by the fire
-   so a re-emit is answered rather than repeated. Answers :opened, :running (a unit of this
+   found by the event's ref or made, then the trigger's unit opened in the core, keyed by the
+   trigger and the fire's event identity (`fire-key`) so an envelope dispatched again is answered
+   rather than repeated. Answers :opened, :running (a unit of this
    trigger is still open there), :settled (the source works a ref once, and it has a workstream)
    or :refused."
   [routed]
@@ -3662,8 +3676,10 @@
             unit (str tname "-" (subs (str (random-uuid)) 0 8))
             goal (str/trim (str (name (-> routed :trigger :skill)) " "
                                 (or (-> routed :payload :title) (-> routed :payload :id) "")))
-            k    (str "fire/" (wcore/ws-key project (:id w)) "/" tname "/"
-                      (or (:id ref) (random-uuid)) "/" (count (units (:id w))))]
+            k    (if (:event-id routed)
+                   (fire-key "fire" project tname routed nil)
+                   (str "fire/" (wcore/ws-key project (:id w)) "/" tname "/"
+                        (or (:id ref) (random-uuid)) "/" (count (units (:id w)))))]
         ;; A later fire on the ref of a workstream the core closed reopens it.
         (when (:closed? (wcore/state project (:id w)))
           (wcore/act! project (:id w) {:command :reopen-workstream} {:key (str k "/reopen")}))
@@ -3675,21 +3691,26 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :Workstream]}
   enqueue-inbox!
-  "Pen a queue-mode fire for the person: its workstream, deduped on the payload's ref, made with
+  "Pen a queue-mode fire for the person: its workstream, found by the fire's event identity or the
+   payload's ref before one is made, made with
    the trigger and payload under :intake so a promote opens what the fire would have, and placed
    at :incoming. The core is told nothing until the person promotes it."
-  [{:keys [project payload trigger]}]
+  [{:keys [project payload trigger event-id]}]
   (let [ref (external-ref payload)
         pen! #(cws/append-entry! project % {:kind :stage-set}
                                  (pr-str {:format :stage-set :stage :incoming :by :nido}))]
-    (if-let [existing (when ref (cws/find-by-ref project (:adapter ref) (:id ref)))]
+    (if-let [existing (or (when event-id
+                            (some #(when (= event-id (get-in % [:intake :event-id])) %)
+                                  (cws/project-records project)))
+                          (when ref (cws/find-by-ref project (:adapter ref) (:id ref))))]
       (if (empty? (:entries existing))
         (do (pen! (:id existing)) (cws/read-ws project (:id existing)))
         existing)
       (let [w (cws/create! project {:activated?    true
                                     :external-refs (if ref [ref] [])
                                     :facets (facets/select-facets (views/facet-properties project) payload)
-                                    :intake {:trigger (:name trigger) :payload payload}})]
+                                    :intake (cond-> {:trigger (:name trigger) :payload payload}
+                                              event-id (assoc :event-id event-id))})]
         (pen! (:id w))
         (cws/read-ws project (:id w))))))
 

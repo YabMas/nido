@@ -3,11 +3,8 @@
    time; the coordinator looks up by :type and calls :start! per distinct
    source-config. See spec §Plugin contract."
   (:require
-   [babashka.fs :as fs]
    [clojure.string :as str]
-   [nido.coordinator.record.clock :as clock]
-   [nido.coordinator.record.state :as cstate]
-   [nido.platform.io :as io])
+   [nido.coordinator.source.queue :as queue])
   (:import (java.security MessageDigest)))
 
 (defonce ^:private !registry (atom {}))
@@ -41,25 +38,40 @@
         canonical (pr-str (into (sorted-map) stripped))]
     (subs (sha1-hex canonical) 0 12)))
 
-(defn- envelope-filename
-  "Content-addressed filename for a broadcast envelope. The hash is over
-   the broadcast contents only (NOT the wrapping :created-at), so a
-   re-emission of the same broadcast lands on the same filename and is
-   a filesystem no-op."
-  [broadcast]
-  (let [canonical (pr-str (into (sorted-map) broadcast))]
-    (str (subs (sha1-hex canonical) 0 16) ".edn")))
+(defn- event-problem
+  "Why `event` is not an event the queue may trust, or nil when it is one: a registered :type, a
+   :source-config map, a non-blank string :event-id and a :payload map."
+  [event]
+  (cond
+    (not (map? event))                                    :not-a-map
+    (not (and (keyword? (:type event)) (lookup (:type event)))) :unregistered-type
+    (not (map? (:source-config event)))                   :no-source-config
+    (not (and (string? (:event-id event)) (not (str/blank? (:event-id event))))) :no-event-id
+    (not (map? (:payload event)))                         :no-payload))
 
-(defn ^{:malli/schema [:=> [:cat :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :map] :string]}
+  admission-key
+  "The key the queue admits `event` under: its source type, its source-config's hash and a hash of
+   its event id — so each (source-config, event id) is taken once, and instances of different
+   configs observing one change each take their own."
+  [{:keys [type source-config event-id]}]
+  (str "b-" (name type) "-" (config-hash source-config) "-" (subs (sha1-hex event-id) 0 24)))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:enum :delivered :duplicate :rejected :failed]]}
   emit-broadcast!
-  "Write a broadcast envelope into the queue dir. The filename is a hash
-   of the broadcast contents so re-emission of an identical broadcast is
-   an idempotent no-op. Crash-safety: the source writes the envelope FIRST
-   then updates its snapshot — if we crash between, the next poll detects
-   the same row, attempts to write the same filename (no-op), and updates
-   the snapshot cleanly."
-  [broadcast]
-  (let [env      {:broadcast broadcast :created-at (clock/now-iso)}
-        filename (envelope-filename broadcast)]
-    (fs/create-dirs (cstate/queue-dir))
-    (io/write-edn! (str (fs/path (cstate/queue-dir) filename)) env)))
+  "Deliver one event — the function every source adapter is handed. This is where an adapter's
+   event becomes trusted: it is checked against the event shape ({:type :source-config :event-id
+   :payload}) and admitted once per (source-config, event id). Answers, without throwing:
+     :delivered — written durably to the queue;
+     :duplicate — its identity was already taken, and nothing was written;
+     :rejected  — malformed, and kept in the queue's quarantine for a person to read;
+     :failed    — nothing durable was written; the adapter neither acks nor advances past it."
+  [event]
+  (try
+    (if-let [problem (event-problem event)]
+      (try (queue/quarantine! event problem) :rejected
+           (catch Exception _ :failed))
+      (queue/admit! (admission-key event)
+                    {:id        (:event-id event)
+                     :broadcast (select-keys event [:type :source-config :payload])}))
+    (catch Throwable _ :failed)))

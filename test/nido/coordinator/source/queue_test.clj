@@ -7,7 +7,7 @@
    [nido.coordinator.record.state :as cstate]
    [nido.platform.io :as io]))
 
-(deftest drain-reads-and-removes-files
+(deftest drain-claims-and-retire-removes
   (let [tmp (fs/create-temp-dir)]
     (try
       (with-redefs [core/nido-root (constantly (str tmp))]
@@ -19,8 +19,28 @@
           (let [envelopes (queue/drain!)]
             (is (= 2 (count envelopes)))
             (is (every? #(= :brian (-> % :target :project)) envelopes))
-            (is (not (fs/exists? f1)))
-            (is (not (fs/exists? f2))))))
+            (is (not (fs/exists? f1)) "claimed, so no longer pending")
+            (is (empty? (queue/drain!)) "a claimed envelope is not claimed twice")
+            (is (= 2 (count (queue/claimed))) "until retired it is still claimed")
+            (run! queue/retire! envelopes)
+            (is (empty? (queue/claimed))))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest an-envelope-left-claimed-is-dispatched-again-after-a-restart
+  (let [tmp (fs/create-temp-dir)]
+    (try
+      (with-redefs [core/nido-root (constantly (str tmp))]
+        (cstate/ensure-dirs!)
+        (queue/enqueue-keyed! "k-1" {:target {:project :brian :trigger :x} :payload {:id "1"}})
+        (is (= 1 (count (queue/drain!))))
+        ;; the host stops here, before dispatch returned
+        (let [[env & more] (queue/claimed)]
+          (is (nil? more))
+          (is (= "k-1" (:id env)) "a keyed direct-target envelope's identity is its key")
+          (is (= {:already-queued "k-1"} (queue/enqueue-keyed! "k-1" env)) "its key still taken")
+          (queue/retire! env)
+          (is (empty? (queue/claimed)))
+          (is (= {:already-queued "k-1"} (queue/enqueue-keyed! "k-1" env)) "and taken once retired")))
       (finally (fs/delete-tree tmp)))))
 
 (deftest drain-empty-queue
@@ -43,7 +63,8 @@
           (let [envelopes (queue/drain!)]
             (is (= 1 (count envelopes)))
             (is (not (fs/exists? good)))
-            (is (fs/exists? (str (fs/path (cstate/queue-dir) "bad.edn.malformed"))) "bad file renamed for inspection"))))
+            (is (fs/exists? (str (fs/path (queue/quarantine-dir) "bad.edn.malformed")))
+                "bad file kept in the quarantine for inspection"))))
       (finally (fs/delete-tree tmp)))))
 
 (deftest enqueue!-writes-an-envelope-file
@@ -98,9 +119,10 @@
               "taken while it waits")
           (let [drained (queue/drain!)]
             (is (= 1 (count drained)))
-            (is (= {:id "1"} (:payload (first drained)))))
+            (is (= {:id "1"} (:payload (first drained))))
+            (run! queue/retire! drained))
           (is (= {:already-queued "k-1"} (queue/enqueue-keyed! "k-1" env))
-              "and still taken once drained")
+              "and still taken once retired")
           (is (empty? (queue/drain!)))
           (is (:queued (queue/enqueue-keyed! "k-2" env)) "another key is its own")))
       (finally (fs/delete-tree tmp)))))

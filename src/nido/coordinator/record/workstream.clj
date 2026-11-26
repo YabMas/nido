@@ -43,7 +43,10 @@
   "What a queue-mode intake stores so promote can rebuild the triage fire."
   [:map {:closed true}
    [:trigger keyword?]
-   [:payload [:map-of keyword? any?]]])
+   [:payload [:map-of keyword? any?]]
+   ;; The identity of the envelope that penned it, by which a dispatch of that envelope again
+   ;; finds the pen rather than making a second.
+   [:event-id {:optional true} string?]])
 
 (def Workstream
   [:map {:closed true}
