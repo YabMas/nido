@@ -24,7 +24,11 @@
    naming it.")
 
 (Module source-registry
-  "The plugin registry: sources register at load time and the coordinator looks them up by type.
+  "The plugin registry and the push contract: sources register at load time, and the intake
+   host starts each configured instance on deliver! — start!(source-config, deliver!) answering
+   {:stop!} — and never calls into one to make it observe anything. HIDES how plugins are stored
+   and looked up, the poller helper's cadence, cursor and half-open breaker, and how a delivered
+   event is parsed and handed to the queue.
 
    Registration is idempotent so a reload replaces rather than duplicates — a source registered
    twice would poll twice and emit every event twice."
@@ -41,6 +45,19 @@
     "The key an event is admitted under: its source type, its source-config's hash and a hash of
      its event id — one per (source-config, event id)."
     {:signature [:=> [:catn [:event :map]] :string] :delegates [config-hash]})
+  (Operation duration-ms "A duration like \"30s\", \"5m\" or \"2h\" in milliseconds, or nil."
+    {:signature [:=> [:catn [:s [:maybe :string]]] [:maybe :int]]})
+  (Operation poll-pass!
+    "One pass of a poller: skip while its breaker is open and cooling down, else run the
+     adapter's pass on its persisted state and persist what it answers through the one set of
+     breaker rules — success closes, connectivity and rate limits never trip, auth opens at once,
+     other errors open at the threshold."
+    {:signature [:=> [:catn [:source-config :map] [:state-key :string] [:pass :any] [:opts [:? :map]]] :any]})
+  (Operation poller
+    "The handle of a polling adapter's instance: a thread of its own runs its pass at once and
+     then every :poll, until stopped. The host calls only :stop!."
+    {:signature [:=> [:catn [:source-config :map] [:pass :any] [:opts [:? :map]]] :map]
+     :delegates [poll-pass! duration-ms config-hash]})
   (Operation emit-broadcast!
     "deliver!, the function every adapter is handed: check one event against the event shape
      ({:type :source-config :event-id :payload}) and admit it once per (source-config, event id).

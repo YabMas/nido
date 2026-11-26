@@ -40,8 +40,7 @@
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.record.proposal :as proposal]
    [nido.coordinator.record.trend :as trend]
-   [nido.coordinator.source.registry :as sources]
-   [nido.coordinator.source.state :as sst]))
+   [nido.coordinator.source.registry :as sources]))
 
 (def ^:private title-cap
   "How much of a claim's statement rides in the ref title. The title labels the
@@ -169,13 +168,13 @@
      :owed             (count owed)
      :emitted          (when pick (get-in pick [:payload :id]))}))
 
-(defn ^{:malli/schema [:=> [:cat :map :any] :map]}
+(defn ^{:malli/schema [:function [:=> [:cat :map :any] :map] [:=> [:cat :map :any :map] :map]]}
   start-instance!
-  [source-config emit-fn]
-  (let [hash (sources/config-hash source-config)
-        emit (fn [p] (emit-fn {:type :improvement-sweep :source-config source-config :event-id (:id p) :payload p}))]
-    {:poll! (fn [] (sst/write-state! hash (poll-once! source-config emit)))
-     :stop! (fn [] nil)}))
+  "Start one instance on `deliver`: a poller of its own (`sources/poller`) runs `poll-once!`."
+  ([source-config deliver] (start-instance! source-config deliver {}))
+  ([source-config deliver opts]
+   (let [emit (fn [p] (deliver {:type :improvement-sweep :source-config source-config :event-id (:id p) :payload p}))]
+     (sources/poller source-config (fn [_] {:result :ok :state (poll-once! source-config emit)}) opts))))
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []

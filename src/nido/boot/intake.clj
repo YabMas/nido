@@ -9,8 +9,11 @@
    the core. It writes no coordination state of its own: work records (the ledger) and the poll
    snapshots are all it keeps.
 
-   One loop, one second apart: drain the envelope queue, poll the sources that are due, then the
-   throttled passes. A pass that waits on the network runs on its own thread, one at a time."
+   The sources are push-shaped: each instance is started on deliver! and delivers when it decides
+   to — a polling adapter on a thread of its own — so the host never calls into one to make it
+   observe anything. One loop, one second apart: start and stop the instances the triggers want,
+   dispatch what the queue holds, then the throttled passes. A pass that waits on the network runs
+   on its own thread, one at a time."
   (:refer-clojure :exclude [run!])
   (:require
    [clojure.set :as set]
@@ -184,9 +187,10 @@
   (let [want (into {} (map (juxt instance-key identity)) (source-configs triggers-by-project))]
     (doseq [k (set/difference (set (keys @!sources)) (set (keys want)))] (stop-source! k))
     (doseq [[k sc] want :when (not (contains? @!sources k))]
+      ;; Push-shaped: an instance is handed deliver! and decides for itself when it delivers.
+      ;; The host only ever starts and stops one.
       (let [handle ((:start! (sources/lookup (:type sc))) sc sources/emit-broadcast!)]
-        (swap! !sources assoc k (assoc handle :source-config sc :last-polled-ms 0
-                                       :poll-ms (or (parse-duration-ms (:poll sc)) 300000)))))))
+        (swap! !sources assoc k {:stop! (:stop! handle) :source-config sc})))))
 
 ;; ── throttled passes ─────────────────────────────────────────────────────────
 
@@ -265,18 +269,18 @@
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
   tick!
-  "One pass of the loop. A halt stops intake — nothing is drained or polled — and nothing else."
+  "One pass of the loop. A halt stops intake — every source instance is stopped and nothing is
+   dispatched — and nothing else."
   []
   (let [now-ms (System/currentTimeMillis)
         tbp    (load-all-triggers)]
     (heartbeat! (boolean (halt/read-halt-info)))
     (off-the-loop :attention #(notify-attention! now-ms))
+    ;; Halted, no instance observes anything; each catches up from its cursor once resumed.
+    (when (halt/read-halt-info) (doseq [k (keys @!sources)] (stop-source! k)))
     (when-not (halt/read-halt-info)
       (reconcile-sources! tbp)
       (off-the-loop :dispatch #(dispatch-claims! tbp))
-      (doseq [[k inst] @!sources :when (>= (- now-ms (:last-polled-ms inst)) (:poll-ms inst))]
-        (off-the-loop [:source k] (:poll! inst))
-        (swap! !sources assoc-in [k :last-polled-ms] now-ms))
       (off-the-loop :github-merges
                     #(per-project-poll! :github-merge now-ms gh-config/load-config "5m"
                                         (fn [p cfg] (github-merge/poll-and-react! p cfg core-settlement))))

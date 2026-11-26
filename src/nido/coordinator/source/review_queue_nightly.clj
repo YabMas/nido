@@ -28,8 +28,7 @@
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.record.review-queue :as rq]
    [nido.coordinator.source.queue :as queue]
-   [nido.coordinator.source.registry :as sources]
-   [nido.coordinator.source.state :as sst])
+   [nido.coordinator.source.registry :as sources])
   (:import
    (java.time Instant LocalTime ZoneId ZonedDateTime)))
 
@@ -100,14 +99,14 @@
      :plan-queued      (when (:queued planned) (plan-id day))
      :applied          applied}))
 
-(defn ^{:malli/schema [:=> [:cat :map :any] :map]}
+(defn ^{:malli/schema [:function [:=> [:cat :map :any] :map] [:=> [:cat :map :any :map] :map]]}
   start-instance!
-  "Start one configured instance. `emit-fn` is unused: both fires are keyed
-   envelopes this source queues itself (see the namespace doc)."
-  [source-config _emit-fn]
-  (let [hash (sources/config-hash source-config)]
-    {:poll! (fn [] (sst/write-state! hash (poll-once! source-config)))
-     :stop! (fn [] nil)}))
+  "Start one configured instance: a poller of its own (`sources/poller`) runs `poll-once!`.
+   `deliver` is unused: both fires are keyed envelopes this source queues itself (see the
+   namespace doc)."
+  ([source-config deliver] (start-instance! source-config deliver {}))
+  ([source-config _deliver opts]
+   (sources/poller source-config (fn [_] {:result :ok :state (poll-once! source-config)}) opts)))
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []

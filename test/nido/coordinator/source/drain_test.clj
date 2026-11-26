@@ -146,32 +146,33 @@
         (sd/poll-once! {:type :drain :project p} (partial swap! fired conj) (counting 1))
         (is (empty? @fired))))))
 
-(deftest a-poll-never-blocks-the-tick-on-a-counter
+(deftest a-drain-instance-polls-on-a-thread-of-its-own
   (with-tmp
     (fn [_]
       (let [_       (with-recipe)
             gate    (promise)
             started (atom 0)
             run     (fn [_ _] (swap! started inc) @gate {:remaining 1 :groups []})
-            inst    (#'sd/start-instance! {:type :drain :project p :poll "2m"} (fn [_]) run)
-            t0      (System/currentTimeMillis)]
-        (future (Thread/sleep 3000) (deliver gate :go))
-        ((:poll! inst))
-        (is (< (- (System/currentTimeMillis) t0) 2000) "poll! returned while the counter still ran")
-        ((:poll! inst))
-        (run! #(deref % 10000 nil) (vals @@#'sd/!running))
-        (is (= 1 @started) "a poll still in progress starts no second one")
-        (is (= [1] (map :remaining (drain/censuses (ws/read-ws p (first (sd/open-drains p))))))
-            "the background poll appended its reading")))))
+            t0      (System/currentTimeMillis)
+            inst    (#'sd/start-instance! {:type :drain :project p :poll "2m"} (fn [_]) run)]
+        (try
+          (is (< (- (System/currentTimeMillis) t0) 2000) "starting it waits on no counter")
+          (deliver gate :go)
+          (is (loop [n 0]
+                (cond (seq (drain/censuses (ws/read-ws p (first (sd/open-drains p))))) true
+                      (> n 200) false
+                      :else (do (Thread/sleep 50) (recur (inc n)))))
+              "its own thread took the census, with nothing calling into it")
+          (is (= 1 @started) "once, until its next poll is due")
+          (finally ((:stop! inst))))))))
 
 (deftest a-drain-source-keeps-its-state-apart-from-other-source-types
   (with-tmp
     (fn [_]
       (let [_    (with-recipe)
             cfg  {:type :drain :project p :poll "2m"}
-            inst (#'sd/start-instance! cfg (fn [_]) (counting 1))]
-        ((:poll! inst))
-        (run! #(deref % 10000 nil) (vals @@#'sd/!running))
+            inst (#'sd/start-instance! cfg (fn [_]) (counting 1) {:manual? true})]
+        ((:poll-now! inst))
         (is (nil? (sst/read-state (sources/config-hash {:type :improvement :project p :poll "2m"})))
             "an improvement source of the same project and poll does not find the drain's state")
         (is (= :drain (:type (sst/read-state (#'sd/instance-key cfg)))))))))
@@ -216,10 +217,9 @@
     (fn [_]
       (let [d    (with-recipe)
             cfg  {:type :drain :project p :poll "2m"}
-            inst (#'sd/start-instance! cfg (fn [_]) (counting 1))]
+            inst (#'sd/start-instance! cfg (fn [_]) (counting 1) {:manual? true})]
         (is (nil? (sd/last-poll p d)) "nothing before any poll")
-        ((:poll! inst))
-        (run! #(deref % 10000 nil) (vals @@#'sd/!running))
+        ((:poll-now! inst))
         (let [lp (sd/last-poll p d)]
           (is (string? (:at lp)))
           (is (:census (:outcome lp))))

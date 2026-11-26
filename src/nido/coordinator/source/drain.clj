@@ -289,32 +289,17 @@
        (sort-by :at)
        last))
 
-(defonce ^:private !running
-  ;; instance-key → the future of that source's poll in progress. Kept by key, not per instance,
-  ;; so an instance stopped and started again under the same config never overlaps its own poll.
-  (atom {}))
-
 (defn- start-instance!
-  "A drain source instance. Its `:poll!` never blocks the daemon's tick on a counter: it starts
-   the poll on a future of its own and returns, and while that poll is still running a `:poll!`
-   starts nothing — so a slow counter delays only its own drains' next reading. `run` (default
-   `run-counter`) is the seam a test substitutes."
-  ([source-config emit-fn] (start-instance! source-config emit-fn run-counter))
-  ([source-config emit-fn run]
-   (let [hash (instance-key source-config)
-         emit (fn [p] (emit-fn {:type :drain :source-config source-config :event-id (:id p) :payload p}))]
-     {:poll! (fn []
-               (when-not (some-> (get @!running hash) realized? not)
-                 (swap! !running assoc hash
-                        (future
-                          (try
-                            (sst/write-state! hash (poll-once! source-config emit run))
-                            (catch Throwable t
-                              (binding [*out* *err*]
-                                (println (str "nido drain source: poll of " (name (:project source-config))
-                                              " failed — " (ex-message t)))))))))
-               nil)
-      :stop! (fn [] nil)})))
+  "A drain source instance: a poller of its own (`sources/poller`) takes each open drain's census
+   and fires what it owes, so a slow counter delays only its own drains' next reading. `run`
+   (default `run-counter`) is the seam a test substitutes; `opts` are the poller's."
+  ([source-config deliver] (start-instance! source-config deliver run-counter))
+  ([source-config deliver run] (start-instance! source-config deliver run {}))
+  ([source-config deliver run opts]
+   (let [emit (fn [p] (deliver {:type :drain :source-config source-config :event-id (:id p) :payload p}))]
+     (sources/poller source-config
+                     (fn [_] {:result :ok :state (poll-once! source-config emit run)})
+                     (assoc opts :state-key (instance-key source-config))))))
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []

@@ -180,3 +180,26 @@
                    (fn [st] (update st :units update-vals #(assoc % :status :closed))))
             (intake/dispatch! env tbp)
             (is (= 1 (units)) "keyed by its target and the envelope's identity")))))))
+
+(deftest the-host-starts-and-stops-instances-and-never-calls-into-one
+  (with-home
+    (fn [_]
+      (let [started (atom []) stopped (atom 0)]
+        (sources/register-source! {:type :test-push :schema [:map] :events [:map]
+                                   :start! (fn [sc deliver]
+                                             (swap! started conj [sc deliver])
+                                             {:stop! #(swap! stopped inc)})})
+        (let [t   {:name :push :skill :fix :payload "{{event/id}}" :source {:type :test-push :x 1}
+                   :limits {:budget "1h"}}
+              tbp {:brian [t]}]
+          (#'intake/reconcile-sources! tbp)
+          (#'intake/reconcile-sources! tbp)
+          (is (= 1 (count @started)) "one instance per source-config, started once")
+          (let [[[sc deliver]] @started]
+            (is (= {:type :test-push :x 1 :project :brian} sc))
+            (is (= :delivered (deliver {:type :test-push :source-config sc :event-id "e1"
+                                        :payload {:id "BR-9"}}))
+                "the instance delivers when it decides to, through deliver!"))
+          (#'intake/reconcile-sources! {:brian []})
+          (is (= 1 @stopped) "a source no trigger wants any more is stopped")
+          (doseq [k (keys @@#'intake/!sources)] (#'intake/stop-source! k)))))))

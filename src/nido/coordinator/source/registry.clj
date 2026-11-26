@@ -1,10 +1,17 @@
 (ns nido.coordinator.source.registry
-  "Plugin registry for event sources. Sources register themselves at load
-   time; the coordinator looks up by :type and calls :start! per distinct
-   source-config. See spec §Plugin contract."
+  "Plugin registry for event sources, and the push contract they meet.
+
+   A plugin registers {:type :schema :events :start!}; the intake host looks it up by :type and
+   calls (start! source-config deliver!) once per distinct source-config, which answers {:stop!}.
+   From then on WHEN the instance delivers is its own decision: the host never calls into it to
+   make it observe anything. deliver! is `emit-broadcast!`, the one place an event is checked and
+   admitted. An adapter whose platform cannot push to the daemon composes `poller`, which owns
+   the cadence, the persisted state and the half-open breaker once for every poller."
   (:require
    [clojure.string :as str]
-   [nido.coordinator.source.queue :as queue])
+   [nido.coordinator.record.clock :as clock]
+   [nido.coordinator.source.queue :as queue]
+   [nido.coordinator.source.state :as sst])
   (:import (java.security MessageDigest)))
 
 (defonce ^:private !registry (atom {}))
@@ -75,3 +82,112 @@
                     {:id        (:event-id event)
                      :broadcast (select-keys event [:type :source-config :payload])}))
     (catch Throwable _ :failed)))
+
+;; ── the poller helper ────────────────────────────────────────────────────────
+;;
+;; A platform with no push that can reach the daemon is polled — by the adapter, never by the
+;; host. Every such adapter composes this helper, which owns the three things each used to copy:
+;; the cadence (a thread of its own), the state it persists between passes (the adapter's cursor
+;; among it) and the half-open breaker.
+
+(def ^:private failure-threshold 3)
+(def ^:private default-cooldown-s (* 5 60))
+(def ^:private transient-errors #{:network :rate-limit})
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:maybe :int]]}
+  duration-ms
+  "A duration like \"30s\", \"5m\" or \"2h\" in milliseconds, or nil."
+  [s]
+  (when-let [[_ n u] (re-matches #"(\d+)\s*([smh])" (str s))]
+    (* (parse-long n) (case u "s" 1000 "m" 60000 "h" 3600000))))
+
+(defn- seconds-since [iso]
+  (when iso
+    (try (.toSeconds (java.time.Duration/between (java.time.Instant/parse iso)
+                                                 (java.time.Instant/parse (clock/now-iso))))
+         (catch Exception _ nil))))
+
+(defn- cooldown-elapsed?
+  "Whether a tripped breaker is due its half-open probe — permissive when no opening is recorded,
+   so a source never stays dark forever."
+  [state cooldown-s]
+  (if-let [since (seconds-since (:breaker-opened-at state))]
+    (>= since cooldown-s)
+    true))
+
+(defn- settle
+  "The state a pass leaves, from the `prior` state, what the pass answered and the breaker rules:
+   success closes the breaker and clears the counters; a transient error (connectivity, a rate
+   limit) never trips it, re-arming the cooldown of one already open; an auth refusal opens it at
+   once; any other error opens it at the threshold, or re-arms one already open."
+  [prior {:keys [result state]} now]
+  (let [base (merge prior state {:last-polled-at now :last-poll-result result})
+        err  (when (map? result) (:error result))]
+    (cond
+      (= :ok result)
+      (-> base (assoc :consecutive-failures 0 :network-failures 0) (dissoc :breaker :breaker-opened-at))
+
+      (transient-errors err)
+      (cond-> (update base :network-failures (fnil inc 0))
+        (= :open (:breaker prior)) (assoc :breaker-opened-at now))
+
+      (= :auth err)
+      (-> base (update :consecutive-failures (fnil inc 0)) (assoc :breaker :open :breaker-opened-at now))
+
+      :else
+      (let [n (inc (or (:consecutive-failures prior) 0))]
+        (cond-> (assoc base :consecutive-failures n)
+          (or (= :open (:breaker prior)) (>= n failure-threshold))
+          (assoc :breaker :open :breaker-opened-at now))))))
+
+(defn ^{:malli/schema [:=> [:cat :map :string :any [:? :map]] :any]}
+  poll-pass!
+  "One pass of a poller: read the state kept under `state-key`, skip while its breaker is open and
+   cooling down, else call `pass` with that state and persist what it answers through the breaker
+   rules (`settle`). `pass` answers {:result :ok | {:error <kw> …}, :state <map to merge>}; it
+   advances its cursor in :state only past what deliver! answered other than :failed for. A pass
+   that throws is an error like any other. Answers the state written, or nil when skipped."
+  [source-config state-key pass & [{:keys [cooldown-s] :or {cooldown-s default-cooldown-s}}]]
+  (let [prior (or (sst/read-state state-key) {})]
+    (when-not (and (= :open (:breaker prior)) (not (cooldown-elapsed? prior cooldown-s)))
+      (let [r    (try (pass prior)
+                      (catch Throwable t {:result {:error :threw :detail (ex-message t)}}))
+            next (settle (assoc prior :type (:type source-config) :source-config source-config)
+                         r (clock/now-iso))]
+        (sst/write-state! state-key next)
+        next))))
+
+(defn ^{:malli/schema [:=> [:cat :map :any [:? :map]] :map]}
+  poller
+  "An instance handle for a polling adapter: a thread of its own runs `pass` (as `poll-pass!`
+   does) at once and then every :poll of `source-config` (`default-poll` when unset, or :poll-ms
+   in `opts`), until :stop!. The handle is {:stop! :poll-now!}: the host calls only :stop!; a
+   test drives :poll-now!, and passes :manual? true to start no thread.
+   `opts` may carry :state-key (default the config's hash), :cooldown-s and :default-poll."
+  [source-config pass {:keys [state-key poll-ms default-poll manual?] :as opts}]
+  (let [k        (or state-key (config-hash source-config))
+        every-ms (or poll-ms (duration-ms (:poll source-config)) (duration-ms default-poll) 300000)
+        once     #(poll-pass! source-config k pass opts)
+        stopped? (atom false)
+        worker   (when-not manual?
+                   (doto (Thread.
+                          ^Runnable
+                          (fn []
+                            (loop []
+                              (when-not @stopped?
+                                (try (once)
+                                     (catch Throwable t
+                                       (binding [*out* *err*]
+                                         (println "nido source:" (name (:type source-config))
+                                                  "pass threw —" (ex-message t)))))
+                                (when-not @stopped?
+                                  (try (Thread/sleep (long every-ms))
+                                       (catch InterruptedException _ nil))
+                                  (recur)))))
+                          (str "nido-source-" (name (:type source-config)) "-" k))
+                     (.setDaemon true)
+                     (.start)))]
+    {:poll-now! once
+     :stop!     (fn []
+                  (reset! stopped? true)
+                  (when worker (.interrupt ^Thread worker)))}))

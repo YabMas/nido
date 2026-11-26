@@ -10,7 +10,7 @@
   (sources/register-source! {:type    :test-src
                              :schema  [:map [:foo string?]]
                              :events  [:map [:bar string?]]
-                             :start!  (fn [_ _] {:poll! (fn []) :stop! (fn [])})})
+                             :start!  (fn [_ _] {:stop! (fn [])})})
   (let [src (sources/lookup :test-src)]
     (is (= [:map [:foo string?]] (:schema src)))
     (is (= [:map [:bar string?]] (:events src)))

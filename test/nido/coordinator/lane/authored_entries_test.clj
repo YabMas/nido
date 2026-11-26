@@ -67,8 +67,8 @@
                                            :external-refs [{:adapter :notion :id "BR-1" :page-id "p1"}]}))
             pages (atom {"p1" {:status "In progress" :br "BR-1"} "p2" {:status "In progress" :br "BR-2"}})
             fetch (atom {:properties {:Status {:type "status" :status {:name "Review"}}}})
-            poll! (:poll! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
-                                                      (fn [_]) {:token "t"}))]
+            poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
+                                                      (fn [_]) {:token "t" :manual? true}))]
         (with-redefs [notion-src/poll-once!  (fn [_ _ _] {:last-poll-result :ok :pages @pages})
                       notion-client/retrieve-page (fn [_ _] @fetch)]
           (poll!)
@@ -109,8 +109,8 @@
                                            :external-refs [{:adapter :notion :id "BR-1" :page-id "p1"}]}))
             view  (fn [v status]
                     (let [pages (atom {"p1" {:status status :br "BR-1"}})
-                          poll! (:poll! (notion-src/start-instance! {:type :notion-view :project :brian :view v}
-                                                                    (fn [_]) {:token "t"}))]
+                          poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view v}
+                                                                    (fn [_]) {:token "t" :manual? true}))]
                       [pages poll!]))
             [pa a!] (view :a "In progress")
             [pb b!] (view :b "Review")]
@@ -136,8 +136,8 @@
             pages (atom (into {} (map (fn [i] [(str "p" i) {:status "In progress" :br (str "BR-" i)}])) (range 3)))
             reads (atom 0)
             read-ws ws/read-ws
-            poll! (:poll! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
-                                                      (fn [_]) {:token "t"}))]
+            poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
+                                                      (fn [_]) {:token "t" :manual? true}))]
         (with-redefs [notion-src/poll-once!       (fn [_ _ _] {:last-poll-result :ok :pages @pages})
                       notion-client/retrieve-page (fn [_ _] {:properties {:Status {:type "status" :status {:name "Review"}}}})]
           (poll!)
@@ -155,8 +155,8 @@
   (with-tmp
     (fn []
       (let [pages (atom {"p1" {:status "In progress" :br "BR-1"}})
-            poll! (:poll! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
-                                                      (fn [_]) {:token "t"}))]
+            poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
+                                                      (fn [_]) {:token "t" :manual? true}))]
         (with-redefs [notion-src/poll-once!       (fn [_ _ _] {:last-poll-result :ok :pages @pages})
                       notion-client/retrieve-page (fn [_ _] {:properties {:Status {:type "status" :status {:name "Review"}}}})]
           (poll!)
@@ -178,8 +178,8 @@
                                            :external-refs [{:adapter :notion :id "BR-1" :page-id "p1"}]}))
             pages (atom {"p1" {:status "In progress" :br "BR-1"}})
             fail? (atom false)
-            poll! (:poll! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
-                                                      (fn [_]) {:token "t"}))
+            poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
+                                                      (fn [_]) {:token "t" :manual? true}))
             append ws/append-entry!]
         (with-redefs [notion-src/poll-once! (fn [_ _ _] {:last-poll-result :ok :pages @pages})
                       ws/append-entry!      (fn [& args]

@@ -65,8 +65,8 @@
           (let [handle (notion-src/start-instance!
                          sc
                          (fn [payload] (swap! emitted conj payload))
-                         {:token "t"})]
-            ((:poll! handle))
+                         {:token "t" :manual? true})]
+            ((:poll-now! handle))
             (is (empty? @emitted))
             (let [s (sst/read-state (sources/config-hash sc))]
               (is (= #{"p1"} (:last-rows s))))))))))
@@ -85,10 +85,10 @@
           (let [handle (notion-src/start-instance!
                          sc
                          (fn [payload] (swap! emitted conj payload))
-                         {:token "t"})]
-            ((:poll! handle))    ; seeds
+                         {:token "t" :manual? true})]
+            ((:poll-now! handle))    ; seeds
             (reset! query-result [(stub-page "p1") (stub-page "p2")])
-            ((:poll! handle))
+            ((:poll-now! handle))
             (is (= 1 (count @emitted)))
             (is (= "p2" (-> @emitted first :payload :page-id)))))))))
 
@@ -104,10 +104,10 @@
           (let [handle (notion-src/start-instance!
                          sc
                          (fn [p] (swap! emitted conj p))
-                         {:token "t"})]
-            ((:poll! handle))    ; seeds
-            ((:poll! handle))    ; no additions
-            ((:poll! handle))    ; no additions
+                         {:token "t" :manual? true})]
+            ((:poll-now! handle))    ; seeds
+            ((:poll-now! handle))    ; no additions
+            ((:poll-now! handle))    ; no additions
             (is (empty? @emitted))))))))
 
 (deftest row-leaves-and-returns-emits-again
@@ -124,19 +124,19 @@
           (let [handle (notion-src/start-instance!
                          sc
                          (fn [p] (swap! emitted conj p))
-                         {:token "t"})]
-            ((:poll! handle))    ; seeds with p1
+                         {:token "t" :manual? true})]
+            ((:poll-now! handle))    ; seeds with p1
             (reset! qr [])
-            ((:poll! handle))    ; p1 left (snapshot becomes empty set)
+            ((:poll-now! handle))    ; p1 left (snapshot becomes empty set)
             (reset! qr [(stub-page "p1")])
-            ((:poll! handle))    ; p1 returned — emit
+            ((:poll-now! handle))    ; p1 returned — emit
             (is (= 1 (count @emitted)))
             (is (= "p1" (-> @emitted first :payload :page-id)))))))))
 
-(deftest reconcile-mode-re-emits-all-members-every-poll
-  ;; With :reconcile? true the source re-emits ALL current members each poll
-  ;; (no diff dependence), so eligible/un-triaged tickets re-fire and failed
-  ;; triages retry. The coordinator gate drops the already-handled ones.
+(deftest reconcile-mode-delivers-every-member-on-its-first-listing-only
+  ;; With :reconcile? true the first listing delivers every member already in the view instead of
+  ;; seeding silently. After that it delivers what any view delivers: a failed reaction is the
+  ;; retry rule's to re-attempt, never a re-delivery's.
   (with-tmp
     (fn [tmp]
       (write-views! tmp default-views)
@@ -147,13 +147,32 @@
                       client/data-source-query
                       (stub-query-result [(stub-page "p1") (stub-page "p2")])]
           (let [handle (notion-src/start-instance!
-                         sc (fn [p] (swap! emitted conj p)) {:token "t"})]
-            ((:poll! handle))    ; reconcile mode emits even on the first poll
-            ((:poll! handle))    ; ...and again — no "emit once on appearance"
+                         sc (fn [p] (swap! emitted conj p)) {:token "t" :manual? true})]
+            ((:poll-now! handle))
             (is (= #{"p1" "p2"} (set (map #(-> % :payload :page-id) @emitted)))
-                "every current member emitted")
-            (is (= 4 (count @emitted))
-                "all members re-emitted each poll (2 polls × 2 members)")))))))
+                "every current member delivered on the first listing")
+            ((:poll-now! handle))
+            (is (= 2 (count @emitted)) "and nothing re-delivered after it")))))))
+
+(deftest a-failed-delivery-advances-no-cursor
+  (with-tmp
+    (fn [tmp]
+      (write-views! tmp default-views)
+      (let [answer (atom :failed)
+            seen   (atom [])
+            qr     (atom [])
+            sc     {:type :notion-view :project :brian :view :open-bugs :poll "5m"}]
+        (with-redefs [client/resolve-data-source-id (stub-resolve-ds)
+                      client/data-source-query (fn [_ _ _] {:status 200 :results @qr :has_more false})]
+          (let [handle (notion-src/start-instance!
+                         sc (fn [e] (swap! seen conj (:event-id e)) @answer) {:token "t" :manual? true})]
+            ((:poll-now! handle))                   ; seed
+            (reset! qr [(stub-page "p1")])
+            ((:poll-now! handle))                   ; delivery fails
+            (reset! answer :delivered)
+            ((:poll-now! handle))                   ; observed again, delivered
+            ((:poll-now! handle))                   ; and then not again
+            (is (= ["p1@t" "p1@t"] @seen))))))))
 
 (deftest breaker-opens-after-3-consecutive-failures
   (with-tmp
@@ -168,8 +187,8 @@
           (let [handle (notion-src/start-instance!
                          sc
                          (fn [p] (swap! emitted conj p))
-                         {:token "t"})]
-            (dotimes [_ 3] ((:poll! handle)))
+                         {:token "t" :manual? true})]
+            (dotimes [_ 3] ((:poll-now! handle)))
             (let [s (sst/read-state (sources/config-hash sc))]
               (is (= 3 (:consecutive-failures s)))
               (is (= :open (:breaker s))))))))))
@@ -184,8 +203,8 @@
                       (fn [_ds _token _opts]
                         {:status 401 :error :auth})]
           (let [handle (notion-src/start-instance!
-                         sc (fn [_]) {:token "t"})]
-            ((:poll! handle))
+                         sc (fn [_]) {:token "t" :manual? true})]
+            ((:poll-now! handle))
             (let [s (sst/read-state (sources/config-hash sc))]
               (is (= :open (:breaker s)))
               (is (= :auth (-> s :last-poll-result :error))))))))))
@@ -202,13 +221,13 @@
                         (swap! calls inc)
                         {:status 503 :error :server})]
           (let [handle (notion-src/start-instance!
-                         sc (fn [_]) {:token "t"})]
+                         sc (fn [_]) {:token "t" :manual? true})]
             ;; trip the breaker
-            (dotimes [_ 3] ((:poll! handle)))
+            (dotimes [_ 3] ((:poll-now! handle)))
             (let [trip-count @calls]
               ;; subsequent polls do nothing
-              ((:poll! handle))
-              ((:poll! handle))
+              ((:poll-now! handle))
+              ((:poll-now! handle))
               (is (= trip-count @calls)))))))))
 
 (deftest success-after-failures-clears-counter
@@ -221,11 +240,11 @@
                       client/data-source-query
                       (fn [_ds _token _opts] @outcome)]
           (let [handle (notion-src/start-instance!
-                         sc (fn [_]) {:token "t"})]
-            ((:poll! handle))    ; fail
-            ((:poll! handle))    ; fail
+                         sc (fn [_]) {:token "t" :manual? true})]
+            ((:poll-now! handle))    ; fail
+            ((:poll-now! handle))    ; fail
             (reset! outcome {:status 200 :results [] :has_more false})
-            ((:poll! handle))    ; ok
+            ((:poll-now! handle))    ; ok
             (let [s (sst/read-state (sources/config-hash sc))]
               (is (zero? (:consecutive-failures s)))
               (is (nil? (:breaker s))))))))))
@@ -245,8 +264,8 @@
                       (fn [_ds _token _opts]
                         (swap! calls inc)
                         {:status 0 :error :network})]
-          (let [handle (notion-src/start-instance! sc (fn [_]) {:token "t"})]
-            (dotimes [_ 5] ((:poll! handle)))
+          (let [handle (notion-src/start-instance! sc (fn [_]) {:token "t" :manual? true})]
+            (dotimes [_ 5] ((:poll-now! handle)))
             (let [s (sst/read-state (sources/config-hash sc))]
               (is (nil? (:breaker s)) "network errors must not open the breaker")
               (is (= 5 @calls) "polling must continue through connectivity failures")
@@ -267,17 +286,17 @@
                       client/resolve-data-source-id (stub-resolve-ds)
                       client/data-source-query
                       (fn [_ds _token _opts] (swap! calls inc) @outcome)]
-          (let [handle (notion-src/start-instance! sc (fn [_]) {:token "t"})]
-            (dotimes [_ 3] ((:poll! handle)))      ; trip the breaker
+          (let [handle (notion-src/start-instance! sc (fn [_]) {:token "t" :manual? true})]
+            (dotimes [_ 3] ((:poll-now! handle)))      ; trip the breaker
             (is (= :open (:breaker (sst/read-state (sources/config-hash sc)))))
             (let [tripped @calls]
               ;; within cooldown — poll is suppressed
-              ((:poll! handle))
+              ((:poll-now! handle))
               (is (= tripped @calls) "poll suppressed during cooldown")
               ;; advance past cooldown; connectivity recovers
               (swap! now #(.plusSeconds % 600))
               (reset! outcome {:status 200 :results [] :has_more false})
-              ((:poll! handle))                    ; probe → success
+              ((:poll-now! handle))                    ; probe → success
               (is (= (inc tripped) @calls) "probe polled once after cooldown")
               (let [s (sst/read-state (sources/config-hash sc))]
                 (is (nil? (:breaker s)) "successful probe closes the breaker")
@@ -298,20 +317,20 @@
                       (fn [_ds _token _opts]
                         (swap! calls inc)
                         {:status 503 :error :server})]
-          (let [handle (notion-src/start-instance! sc (fn [_]) {:token "t"})]
-            (dotimes [_ 3] ((:poll! handle)))      ; trip
+          (let [handle (notion-src/start-instance! sc (fn [_]) {:token "t" :manual? true})]
+            (dotimes [_ 3] ((:poll-now! handle)))      ; trip
             (let [tripped @calls]
               (swap! now #(.plusSeconds % 600))
-              ((:poll! handle))                    ; probe → fails again
+              ((:poll-now! handle))                    ; probe → fails again
               (is (= (inc tripped) @calls) "probe ran once after cooldown")
               (is (= :open (:breaker (sst/read-state (sources/config-hash sc))))
                   "still open after a failed probe")
               ;; immediately after, cooldown re-armed → suppressed again
-              ((:poll! handle))
+              ((:poll-now! handle))
               (is (= (inc tripped) @calls) "failed probe re-armed the cooldown")
               ;; advance again → probes once more
               (swap! now #(.plusSeconds % 600))
-              ((:poll! handle))
+              ((:poll-now! handle))
               (is (= (+ 2 tripped) @calls) "probes again after a second cooldown"))))))))
 
 ;; ---------------------------------------------------------------------------
@@ -388,14 +407,14 @@
           (let [handle (notion-src/start-instance!
                          sc
                          (fn [event] (swap! emitted conj event))
-                         {:token "token"})]
-            ((:poll! handle))   ; seed with empty — no emission
+                         {:token "token" :manual? true})]
+            ((:poll-now! handle))   ; seed with empty — no emission
             (reset! pages [{:id "page-1" :url "u"
                             :created_time "t" :last_edited_time "t"
                             :properties {"severity-calc"
                                          {:type "formula"
                                           :formula {:type "number" :number 5}}}}])
-            ((:poll! handle))   ; page-1 newly appears → emit
+            ((:poll-now! handle))   ; page-1 newly appears → emit
             (is (= 1 (count @emitted)))
             (is (= 5 (-> @emitted first :payload :priority))
                 "envelope :priority should come from the Notion formula property")))))))
@@ -415,12 +434,12 @@
           (let [handle (notion-src/start-instance!
                          sc
                          (fn [event] (swap! emitted conj event))
-                         {:token "token"})]
-            ((:poll! handle))   ; seed with empty
+                         {:token "token" :manual? true})]
+            ((:poll-now! handle))   ; seed with empty
             (reset! pages [{:id "page-1" :url "u"
                             :created_time "t" :last_edited_time "t"
                             :properties {}}])
-            ((:poll! handle))   ; page-1 appears → emit
+            ((:poll-now! handle))   ; page-1 appears → emit
             (is (= 1 (count @emitted)))
             (is (nil? (-> @emitted first :payload :priority))
                 "no :priority-from => no :priority stamped on event")))))))

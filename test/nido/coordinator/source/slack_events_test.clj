@@ -93,23 +93,23 @@
 (deftest one-instance-per-daemon-holds-the-connection
   (let [connects (atom 0)]
     (with-redefs [socket/connect! (fn [_ _ _] (swap! connects inc) (fn []))]
-      (let [a  (se/start-instance! sc (fn [_]) {:token "t" :app-token "x"})
-            b  (se/start-instance! (assoc sc :project :nido) (fn [_]) {:token "t" :app-token "x"})]
+      (let [a  (se/start-instance! sc (fn [_]) {:token "t" :app-token "x" :manual? true})
+            b  (se/start-instance! (assoc sc :project :nido) (fn [_]) {:token "t" :app-token "x" :manual? true})]
         (is (= 1 @connects))
-        ((:poll! b))
+        ((:poll-now! b))
         (let [st (sst/read-state (sources/config-hash (assoc sc :project :nido)))]
           (is (= :another-instance-connected (-> st :connection :error)))
           (is (= :open (:breaker st))))
         ((:stop! a)) ((:stop! b))
         ;; Once the owner stops, the next instance may connect.
-        (let [c (se/start-instance! sc (fn [_]) {:token "t" :app-token "x"})]
+        (let [c (se/start-instance! sc (fn [_]) {:token "t" :app-token "x" :manual? true})]
           (is (= 2 @connects))
           ((:stop! c)))))))
 
 (deftest no-app-token-refuses-without-connecting
   (with-redefs [socket/connect! (fn [_ _ _] (throw (ex-info "must not connect" {})))
                 socket/app-token (fn [] nil)]
-    (let [h (se/start-instance! sc (fn [_]) {:token "t"})]
-      ((:poll! h))
+    (let [h (se/start-instance! sc (fn [_]) {:token "t" :manual? true})]
+      ((:poll-now! h))
       (is (= :no-app-token (-> (sst/read-state (sources/config-hash sc)) :connection :error)))
       ((:stop! h)))))

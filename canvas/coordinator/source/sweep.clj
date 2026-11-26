@@ -34,9 +34,10 @@
     {:signature [:=> [:catn [:source-config :map] [:emit-fn :any]] :map]
      :delegates [day-of plan-for latest-plan next-claim claim-payload plan-payload]})
   (Operation start-instance!
-    "Start one configured instance: its poll writes what poll-once! returns as the source's state."
-    {:signature [:=> [:catn [:source-config :map] [:emit-fn :any]] :map]
-     :delegates [poll-once! source/config-hash source/write-state!]})
+    "Start one configured instance on its deliver function: a poller of its own runs each pass,
+     and the handle answers {:stop!} to the host (and :poll-now! to a test)."
+    {:signature [:function [:=> [:catn [:source-config :map] [:deliver :any]] :map] [:=> [:catn [:source-config :map] [:deliver :any] [:opts :map]] :map]]
+     :delegates [poll-once! source/poller]})
   (Operation register! "Register this plugin with the source registry, at load time."
     {:signature [:=> [:catn] :any]
      :delegates [source/register-source! start-instance!]}))

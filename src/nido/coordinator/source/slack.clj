@@ -15,23 +15,9 @@
    [nido.coordinator.source.state :as sst]
    [nido.slack.client :as client]))
 
-(def ^:private failure-threshold 3)
-(def ^:private breaker-cooldown-s (* 5 60))
 (def ^:private default-subtypes-skip #{"channel_join" "channel_leave" "channel_topic"
                                        "channel_purpose" "channel_name" "channel_archive"})
 (def ^:private max-pages 10)
-
-(defn- seconds-since [iso]
-  (when iso
-    (try (.toSeconds (java.time.Duration/between
-                       (java.time.Instant/parse iso)
-                       (java.time.Instant/parse (clock/now-iso))))
-         (catch Exception _ nil))))
-
-(defn- cooldown-elapsed? [state]
-  (if-let [since (seconds-since (:breaker-opened-at state))]
-    (>= since breaker-cooldown-s)
-    true))
 
 (defn- ts> [a b]
   (and a (or (nil? b) (pos? (compare (bigdec a) (bigdec b))))))
@@ -58,77 +44,55 @@
 
 (defn ^{:malli/schema [:=> [:cat :map :any :any] :map]}
   poll-once!
-  "One iteration for a source-config. Reads prior state, returns updated state
-   (caller persists). source-config must have :project, :channel."
+  "One pass for a source-config: read the prior state (its ts cursor), and return the state to
+   persist, its :last-poll-result the pass's result for the poller helper's breaker. With no
+   cursor it seeds at the channel's newest ts and delivers nothing; else it delivers each
+   qualifying message after the cursor, oldest first, and advances the cursor only past what
+   deliver! did not answer :failed for. source-config must have :project, :channel."
   [source-config token emit-fn]
   (let [hash        (sources/config-hash source-config)
-        prior-state (sst/read-state hash)
+        prior-state (or (sst/read-state hash) {})
         channel     (:channel source-config)
         skip        (or (:subtypes-skip source-config) default-subtypes-skip)
-        base        {:type :slack-channel :source-config source-config
-                     :last-polled-at (clock/now-iso)}]
-    (if (and (= :open (:breaker prior-state)) (not (cooldown-elapsed? prior-state)))
-      prior-state
-      (let [resp (fetch-since channel token (:last-seen-ts prior-state))]
-        (cond
-          ;; success
-          (not (:error resp))
-          (let [watermark (:last-seen-ts prior-state)
-                msgs (->> (:messages resp)
-                          (filter #(qualifies? skip %))
-                          ;; Exclude messages at or before the watermark: Slack's
-                          ;; oldest param is exclusive but stubs (and edge cases)
-                          ;; may still return the boundary message.
-                          (filter #(ts> (:ts %) watermark))
-                          (sort-by :ts #(compare (bigdec %1) (bigdec %2))))  ; oldest-first
-                newest (reduce (fn [m {:keys [ts]}] (if (ts> ts m) ts m))
-                               watermark
-                               (:messages resp))]
-            ;; Cold start (no prior watermark): seed, emit nothing.
-            (when (some? watermark)
-              (doseq [m msgs]
-                (let [permalink (client/chat-permalink channel (:ts m) token)]
-                  (emit-fn (client/normalise-message channel m permalink)))))
-            (-> base
-                (assoc :last-seen-ts        (or newest (:last-seen-ts prior-state) "0")
-                       :last-poll-result    :ok
-                       :consecutive-failures 0
-                       :network-failures    0)
-                (dissoc :breaker :breaker-opened-at)))
+        base        (assoc prior-state :type :slack-channel :source-config source-config
+                           :last-polled-at (clock/now-iso))
+        watermark   (:last-seen-ts prior-state)
+        resp        (fetch-since channel token watermark)]
+    (if (:error resp)
+      (assoc base :last-poll-result (cond-> {:error (:error resp)} (:detail resp) (assoc :detail (:detail resp))))
+      (let [msgs   (->> (:messages resp)
+                        (filter #(qualifies? skip %))
+                        ;; Exclude messages at or before the watermark: Slack's oldest param is
+                        ;; exclusive but stubs (and edge cases) may still return the boundary.
+                        (filter #(ts> (:ts %) watermark))
+                        (sort-by :ts #(compare (bigdec %1) (bigdec %2))))  ; oldest-first
+            newest (reduce (fn [m {:keys [ts]}] (if (ts> ts m) ts m)) watermark (:messages resp))]
+        (if (nil? watermark)
+          (assoc base :last-seen-ts (or newest "0") :last-poll-result :ok)
+          ;; Advance past each delivered message in order, stopping at the first :failed.
+          (let [cursor (reduce (fn [cursor m]
+                                 (let [permalink (client/chat-permalink channel (:ts m) token)]
+                                   (if (= :failed (emit-fn (client/normalise-message channel m permalink)))
+                                     (reduced [:failed cursor])
+                                     (:ts m))))
+                               watermark msgs)]
+            (if (vector? cursor)
+              (assoc base :last-seen-ts (second cursor) :last-poll-result {:error :deliver-failed})
+              (assoc base :last-seen-ts (or newest watermark) :last-poll-result :ok))))))))
 
-          ;; transient: rate-limit / network -- never trip
-          (#{:rate-limit :network} (:error resp))
-          (cond-> (-> (merge prior-state base)
-                      (assoc :last-poll-result {:error (:error resp)})
-                      (update :network-failures (fnil inc 0)))
-            (= :open (:breaker prior-state)) (assoc :breaker-opened-at (clock/now-iso)))
-
-          ;; auth: open immediately
-          (= :auth (:error resp))
-          (-> (merge prior-state base)
-              (assoc :last-poll-result {:error :auth}
-                     :breaker :open :breaker-opened-at (clock/now-iso))
-              (update :consecutive-failures (fnil inc 0)))
-
-          ;; other (server / api): trip after threshold
-          :else
-          (let [next-failures ((fnil inc 0) (:consecutive-failures prior-state))
-                tripped?      (or (= :open (:breaker prior-state))
-                                  (>= next-failures failure-threshold))]
-            (cond-> (-> (merge prior-state base)
-                        (assoc :last-poll-result {:error (:error resp) :detail (:detail resp)}
-                               :consecutive-failures next-failures))
-              tripped? (assoc :breaker :open :breaker-opened-at (clock/now-iso)))))))))
-
-(defn ^{:malli/schema [:=> [:cat :map :any :map] :map]}
+(defn ^{:malli/schema [:function [:=> [:cat :map :any] :map] [:=> [:cat :map :any :map] :map]]}
   start-instance!
-  [source-config emit-fn {:keys [token] :as _opts}]
-  (let [hash  (sources/config-hash source-config)
-        token (or token (client/keychain-token))
-        emit  (fn [payload]
-                (emit-fn {:type :slack-channel :source-config source-config :event-id (:id payload) :payload payload}))]
-    {:poll! (fn [] (sst/write-state! hash (poll-once! source-config token emit)))
-     :stop! (fn [] nil)}))
+  "Start one instance on `deliver`: a poller of its own (`sources/poller`). `opts` are the
+   poller's; :token bypasses the keychain read (tests)."
+  ([source-config deliver] (start-instance! source-config deliver {}))
+  ([source-config deliver {:keys [token] :as opts}]
+   (let [token (or token (client/keychain-token))
+         emit  (fn [payload]
+                 (deliver {:type :slack-channel :source-config source-config :event-id (:id payload) :payload payload}))]
+     (sources/poller source-config
+                     (fn [_] (let [st (poll-once! source-config token emit)]
+                               {:result (:last-poll-result st) :state st}))
+                     opts))))
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []
@@ -141,5 +105,4 @@
              [:poll    {:optional true} string?]
              [:subtypes-skip {:optional true} [:set string?]]]
     :events [:map [:source [:= :slack-channel]] [:id string?]]
-    :start! (fn [source-config emit-fn]
-              (start-instance! source-config emit-fn {}))}))
+    :start! (fn [source-config deliver] (start-instance! source-config deliver {}))}))

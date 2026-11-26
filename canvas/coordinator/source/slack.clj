@@ -16,9 +16,10 @@
      state to persist. Separated from the loop so an iteration can be tested without one."
     {:signature [:=> [:catn [:source-config :map] [:token :any] [:emit-fn :any]] :map]})
   (Operation start-instance!
-    "Start one configured instance, answering with its poll and stop functions."
-    {:signature [:=> [:catn [:source-config :map] [:emit-fn :any] [:opts :map]] :map]
-     :delegates [poll-once!]})
+    "Start one configured instance on its deliver function: a poller of its own runs each pass,
+     and the handle answers {:stop!} to the host (and :poll-now! to a test)."
+    {:signature [:function [:=> [:catn [:source-config :map] [:deliver :any]] :map] [:=> [:catn [:source-config :map] [:deliver :any] [:opts :map]] :map]]
+     :delegates [poll-once! source/poller]})
   (Operation register!
     "Register this plugin with the source registry, at load time."
     {:signature [:=> [:catn] :any]

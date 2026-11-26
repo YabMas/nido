@@ -122,7 +122,7 @@
   start-instance!
   "Open the connection — unless another instance in this daemon already holds it — and answer
    the poll and stop functions; stop closes it. Opts may carry :token and :app-token."
-  [source-config emit-fn {:keys [token app-token] :as _opts}]
+  [source-config emit-fn {:keys [token app-token] :as opts}]
   (let [hash      (sources/config-hash source-config)
         token     (or token (client/keychain-token))
         app-token (or app-token (socket/app-token))
@@ -149,10 +149,15 @@
                              ;; its own event, which the thread's once-per-ref guard answers.
                              :event-id (str (:channel payload) "|" (or (:reacted-ts payload) (:ts payload)))
                              :payload payload}))]
-    {:poll! (fn [] (sst/write-state! hash (poll-once! source-config inbox token emit)))
-     :stop! (fn []
-              (when close (close))
-              (compare-and-set! !owner hash nil))}))
+    (let [drainer (sources/poller source-config
+                                  (fn [_] (let [st (poll-once! source-config inbox token emit)]
+                                            {:result (:last-poll-result st) :state st}))
+                                  (merge {:poll-ms 1000} opts))]
+      {:poll-now! (:poll-now! drainer)
+       :stop!     (fn []
+                    ((:stop! drainer))
+                    (when close (close))
+                    (compare-and-set! !owner hash nil))})))
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []
@@ -164,5 +169,4 @@
              [:emoji   {:optional true} string?]
              [:poll    {:optional true} string?]]
     :events [:map [:source [:= :slack-events]] [:id string?]]
-    :start! (fn [source-config emit-fn]
-              (start-instance! source-config emit-fn {}))}))
+    :start! (fn [source-config deliver] (start-instance! source-config deliver {}))}))
