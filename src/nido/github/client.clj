@@ -15,10 +15,11 @@
 (defn- auth-error? [err]
   (boolean (and err (re-find #"(?i)auth" err))))
 
-(defn ^{:malli/schema [:=> [:cat :string [:? :int]] :map]}
+(defn ^{:malli/schema [:=> [:cat :string [:? :int] [:? [:maybe :string]]] :map]}
   list-merged-prs
   "Most-recent merged PRs for a repo (newest first), capped at `limit`
-   (default 50). Returns {:status :ok :prs [{:number :url :title :merged-at :base}]}
+   (default 50) — with `since` (an ISO instant), only those merged at or after it, which gh pages
+   for up to `limit`. Returns {:status :ok :prs [{:number :url :title :merged-at :base}]}
    or {:error :auth|:gh}.
 
    `:base` is the branch the PR merged INTO, and it is not decoration: `gh pr
@@ -27,12 +28,14 @@
    nothing on the default branch, so a caller reacting to \"merged\" without
    reading this closes work that never shipped."
   ([repo] (list-merged-prs repo 50))
-  ([repo limit]
+  ([repo limit] (list-merged-prs repo limit nil))
+  ([repo limit since]
    (let [{:keys [exit out err]}
-         (sh! ["gh" "pr" "list" "--repo" repo
-               "--state" "merged"
-               "--json" "number,url,title,mergedAt,baseRefName"
-               "--limit" (str limit)])]
+         (sh! (cond-> ["gh" "pr" "list" "--repo" repo
+                       "--state" "merged"
+                       "--json" "number,url,title,mergedAt,baseRefName"
+                       "--limit" (str limit)]
+                since (into ["--search" (str "merged:>=" since)])))]
      (if (zero? exit)
        {:status :ok
         :prs    (->> (json/parse-string out true)
@@ -46,7 +49,7 @@
 (defn ^{:malli/schema [:=> [:cat :string :string [:? :int]] :map]}
   list-assigned-issues
   "Open issues in `repo` assigned to `assignee` (e.g. \"@me\"), capped at `limit`
-   (default 100). Returns {:status :ok :issues [{:number :url :title}]}
+   (default 100). Returns {:status :ok :issues [{:number :url :title :updated-at}]}
    or {:error :auth|:gh}."
   ([repo assignee] (list-assigned-issues repo assignee 100))
   ([repo assignee limit]
@@ -54,14 +57,15 @@
          (sh! ["gh" "issue" "list" "--repo" repo
                "--assignee" assignee
                "--state" "open"
-               "--json" "number,url,title"
+               "--json" "number,url,title,updatedAt"
                "--limit" (str limit)])]
      (if (zero? exit)
        {:status :ok
         :issues (->> (json/parse-string out true)
-                     (mapv (fn [m] {:number (:number m)
-                                    :url    (:url m)
-                                    :title  (:title m)})))}
+                     (mapv (fn [m] (cond-> {:number (:number m)
+                                            :url    (:url m)
+                                            :title  (:title m)}
+                                     (:updatedAt m) (assoc :updated-at (:updatedAt m))))))}
        {:error (if (auth-error? err) :auth :gh) :detail (str/trim (or err ""))}))))
 
 (defn ^{:malli/schema [:=> [:cat :string :any] :map]}

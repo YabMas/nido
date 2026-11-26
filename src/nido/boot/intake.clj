@@ -6,8 +6,9 @@
    commands. A fire whose trigger spawns opens a unit in the core, which provisions its session
    and starts the trigger's skill as the unit's first turn; a queue-mode fire pens a workstream for
    the person and opens nothing; a merge or a ticket's terminal status settles the workstream in
-   the core. It writes no coordination state of its own: work records (the ledger) and the poll
-   snapshots are all it keeps.
+   the core; a GitHub or Notion page event is handed to its project's Lane consumers. It reads no
+   external system on a timer — its sources do, inside their adapters — and writes no
+   coordination state of its own.
 
    The sources are push-shaped: each instance is started on deliver! and delivers when it decides
    to — a polling adapter on a thread of its own — so the host never calls into one to make it
@@ -34,8 +35,10 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.source.drain :as drain-source]
    [nido.coordinator.source.events :as events]
+   [nido.coordinator.source.github :as github-source]
    [nido.coordinator.source.improvement :as improvement-source]
    [nido.coordinator.source.notion :as nsource]
+   [nido.coordinator.source.notion-pages :as notion-pages-source]
    [nido.coordinator.source.queue :as queue]
    [nido.coordinator.source.registry :as sources]
    [nido.coordinator.source.review-queue-nightly :as review-queue-nightly-source]
@@ -71,10 +74,6 @@
 (defn- warn [& parts]
   (binding [*out* *err*] (println (apply str "nido intake: " parts))))
 
-(defn- parse-duration-ms [s]
-  (when-let [[_ n u] (re-matches #"(\d+)\s*([smh])" (str s))]
-    (* (parse-long n) (case u "s" 1000 "m" 60000 "h" 3600000))))
-
 (defn- registered-projects []
   (mapv keyword (keys (project/list-projects))))
 
@@ -104,12 +103,42 @@
               (when (#{:opened :running} r)
                 (println "nido intake:" label (name r) (or (-> routed :payload :id) "")))))))
 
+(def ^:private core-settlement
+  "How the Lane consumers read and settle a workstream: in the core."
+  {:open?   (fn [project ws-id] (work/core-open? project ws-id))
+   :merged! (fn [project ws-id] (work/core-merged! project ws-id "github"))
+   :close!  (fn [project ws-id outcome]
+              (work/core-resolve! project ws-id (if (= :done outcome) :done :drop) nil))})
+
+(defn- consume!
+  "Hand a broadcast to the Lane consumers of its kind, for its project — every GitHub and Notion
+   page event, whether or not a trigger also matches it. Each consumer acts only through a
+   settlement that answers an already-settled state unchanged, so an envelope dispatched again
+   changes nothing."
+  [{{:keys [type source-config payload]} :broadcast}]
+  (let [project (:project source-config)]
+    (case [type (:kind payload)]
+      [:github "pr-merged"]
+      (when-let [cfg (gh-config/load-config project)]
+        (github-merge/on-merged! project cfg payload core-settlement))
+
+      ([:github "issue-assigned"] [:github "issue-unassigned"])
+      (github-issue-intake/on-assignment! project payload)
+
+      [:notion-pages "page-changed"]
+      (notion-sync/on-page-changed! project payload (notion-sync/load-config project) core-settlement)
+
+      [:notion-view "page-status"]
+      (notion-sync/on-page-status! project payload)
+
+      nil)))
+
 (defn ^{:malli/schema [:=> [:cat :map :map] :any]}
   dispatch!
   "Route one drained envelope: a drain source's fire to lane-drain, which no trigger names; an
    envelope of the retired run machinery — a ship, a run to submit, a restore's continuation — is
    dropped with a word, since the core runs every turn; everything else is a source event for
-   trigger matching."
+   trigger matching, and — a GitHub or Notion page event — for its project's Lane consumers."
   [env triggers-by-project]
   (cond
     (#{:ship :submit-run :execute-run :resume-turn} (:type env))
@@ -118,16 +147,8 @@
     (= :drain (get-in env [:broadcast :type]))
     (work/drain-fire! (get-in env [:broadcast :payload]))
 
-    :else (doseq [routed (events/route env triggers-by-project)] (route-fire! routed))))
-
-(def ^:private core-settlement
-  "How a merge poll and a ticket sync read and settle a workstream — and whether it is landing: in
-   the core."
-  {:open?   (fn [project ws-id] (work/core-open? project ws-id))
-   :merged! (fn [project ws-id] (work/core-merged! project ws-id "github"))
-   :landing? (fn [project ws-id] (work/core-landing? project ws-id))
-   :close!  (fn [project ws-id outcome]
-              (work/core-resolve! project ws-id (if (= :done outcome) :done :drop) nil))})
+    :else (do (consume! env)
+              (doseq [routed (events/route env triggers-by-project)] (route-fire! routed)))))
 
 (defonce ^:private !resumed?
   ;; Whether this host has dispatched again the envelopes a previous one left claimed.
@@ -157,8 +178,9 @@
 
 (defn- source-configs
   "The sources to run: every enabled trigger's registered source, each project's board views no
-   trigger polls (their page snapshot is what the board reads), and one drain census per project
-   — a trigger's own before the default."
+   trigger polls (their page snapshot is what the board reads), one drain census per project — a
+   trigger's own before the default — and, for each project whose github.edn names a repo or
+   whose notion-sync is on, its :github or :notion-pages adapter."
   [triggers-by-project]
   (let [polled (into #{} (for [[p ts] triggers-by-project, t ts
                                :when (= :notion-view (:type (:source t)))]
@@ -174,7 +196,19 @@
                         :when (not (polled [p v]))]
                     {:type :notion-view :view v :project p :poll (views/board-poll p)})
                   (when (sources/lookup :drain)
-                    (for [p (keys triggers-by-project)] {:type :drain :project p :poll "2m"}))))
+                    (for [p (keys triggers-by-project)] {:type :drain :project p :poll "2m"}))
+                  (when (sources/lookup :github)
+                    (for [p (keys triggers-by-project)
+                          :let [c (try (gh-config/load-config p)
+                                       (catch Throwable t (warn "github config for " p " — " (ex-message t))))]
+                          :when (:repo c)]
+                      {:type :github :project p :poll (or (:poll c) "5m")}))
+                  (when (sources/lookup :notion-pages)
+                    (for [p (keys triggers-by-project)
+                          :let [c (try (notion-sync/load-config p)
+                                       (catch Throwable t (warn "notion-sync config for " p " — " (ex-message t))))]
+                          :when c]
+                      {:type :notion-pages :project p :poll (or (:poll c) "10m")}))))
         first-drain (into {} (comp (filter #(= :drain (:type %))) (map (juxt :project identity)))
                           (reverse configs))]
     (remove #(and (= :drain (:type %)) (not (identical? % (first-drain (:project %))))) configs)))
@@ -214,15 +248,6 @@
       (let [prior (get @!background k)]
         (when (or (nil? prior) (realized? prior))
           (swap! !background assoc k (future (run))))))))
-
-(defn- per-project-poll!
-  "Poll `poll!` for each project whose config `load` answers, at most once per its :poll
-   (`default-poll` when unset)."
-  [k now-ms load default-poll poll!]
-  (doseq [p (registered-projects)
-          :let [cfg (try (load p) (catch Throwable t (warn (name k) " config for " p " — " (ex-message t))))]
-          :when (and cfg (due? [k p] now-ms (or (parse-duration-ms (or (:poll cfg) default-poll)) 300000)))]
-    (try (poll! p cfg) (catch Throwable t (warn (name k) " poll threw for " p " — " (ex-message t))))))
 
 (defn- hygiene! [now-ms]
   (when (due? :reclaim now-ms (:reclaim-interval-ms defaults))
@@ -281,17 +306,6 @@
     (when-not (halt/read-halt-info)
       (reconcile-sources! tbp)
       (off-the-loop :dispatch #(dispatch-claims! tbp))
-      (off-the-loop :github-merges
-                    #(per-project-poll! :github-merge now-ms gh-config/load-config "5m"
-                                        (fn [p cfg] (github-merge/poll-and-react! p cfg core-settlement))))
-      (off-the-loop :github-issues
-                    #(per-project-poll! :github-issues now-ms
-                                        (fn [p] (let [c (gh-config/load-config p)]
-                                                  (when (and (:issues c) (not (false? (:enabled (:issues c))))) c)))
-                                        "5m" github-issue-intake/poll-and-reconcile!))
-      (off-the-loop :notion-sync
-                    #(per-project-poll! :notion-sync now-ms notion-sync/load-config "10m"
-                                        (fn [p cfg] (notion-sync/poll-and-react! p cfg core-settlement))))
       (off-the-loop :titles #(when (due? :titles now-ms (:titles-interval-ms defaults))
                                (let [ps (registered-projects)]
                                  (doseq [p ps] (titles/refresh-project! p))
@@ -373,7 +387,8 @@
   [& {:keys [poll-ms] :or {poll-ms (:poll-ms defaults)}}]
   (cstate/ensure-dirs!)
   (println "nido intake: starting (poll" poll-ms "ms)")
-  (doseq [register! [nsource/register! slack-source/register! slack-events-source/register!
+  (doseq [register! [nsource/register! notion-pages-source/register! github-source/register!
+                     slack-source/register! slack-events-source/register!
                      improvement-source/register! sweep-source/register!
                      review-queue-nightly-source/register! start-failures-source/register!
                      drain-source/register!]]

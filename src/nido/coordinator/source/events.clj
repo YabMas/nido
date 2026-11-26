@@ -39,6 +39,9 @@
     (vec
       (for [[project ts] triggers-by-project
             t ts
+            ;; an event for the Lane's consumers alone — a Notion page's recorded status —
+            ;; reaches no trigger
+            :when (not (:lane-only? payload))
             :when (= type (-> t :source :type))
             ;; a trigger declaring :enabled? false hears its source and fires nothing
             :when (not (false? (:enabled? t)))

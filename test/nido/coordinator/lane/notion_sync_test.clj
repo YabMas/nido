@@ -3,13 +3,19 @@
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is are testing]]
    [nido.platform.core :as core]
-   [nido.coordinator.record.clock :as clock]
    [nido.coordinator.lane.notion-sync :as ns-sync]
-   [nido.coordinator.source.state :as sstate]
+   [nido.coordinator.source.notion-pages :as np]
    [nido.coordinator.record.workstream :as ws]
    [nido.notion.client :as notion]))
 
 (def ^:private me "me-id")
+
+(defn- poll-and-react!
+  "One :notion-pages pass over the project's linked pages, each event handed to the Lane's
+   consumer as the intake host hands it — every page, since no pass has been seen before."
+  [project cfg]
+  (np/pass {:type :notion-pages :project project} {} "tok"
+           (fn [{:keys [payload]}] (ns-sync/on-page-changed! project payload cfg) :delivered)))
 
 (defn- action
   "Convenience: run sync-action with the defaults and a given status/ballholders/stage."
@@ -151,7 +157,7 @@
             pages   {"P-done" page-done "P-claimed" page-claimed "P-mine" page-mine}]
         (with-redefs [notion/keychain-token (constantly "tok")
                       notion/retrieve-page  (fn [pid _] (get pages pid))]
-          (ns-sync/poll-and-react! :brian cfg))
+          (poll-and-react! :brian cfg))
         (is (= :done (:outcome (ws/closure (ws/read-ws :brian (:id done))))))
         (is (= :dropped (:outcome (ws/closure (ws/read-ws :brian (:id claimed))))))
         (let [w (ws/read-ws :brian (:id mine))]
@@ -167,9 +173,9 @@
             pages {"P-mine" page-mine}]
         (with-redefs [notion/keychain-token (constantly "tok")
                       notion/retrieve-page  (fn [pid _] (get pages pid))]
-          (ns-sync/poll-and-react! :brian cfg)
+          (poll-and-react! :brian cfg)
           (let [after-first (count (:entries (ws/read-ws :brian (:id mine))))]
-            (ns-sync/poll-and-react! :brian cfg)
+            (poll-and-react! :brian cfg)
             (let [w (ws/read-ws :brian (:id mine))]
               (is (= :in-progress (:stage (ws/newest-choice w))))
               (is (= after-first (count (:entries w))) "second poll is a no-op, appends nothing"))))))))
@@ -181,7 +187,7 @@
             pages {"P-mine" page-mine}]
         (with-redefs [notion/keychain-token (constantly "tok")
                       notion/retrieve-page  (fn [pid _] (get pages pid))]
-          (ns-sync/poll-and-react! :brian (assoc cfg :dry-run? true)))
+          (poll-and-react! :brian (assoc cfg :dry-run? true)))
         (let [w (ws/read-ws :brian (:id mine))]
           (is (nil? (ws/newest-choice w)) "dry-run chooses no stage")
           (is (empty? (:entries w))))))))
@@ -193,29 +199,8 @@
             pages {"P-mine" {:error :http :status 404}}]
         (with-redefs [notion/keychain-token (constantly "tok")
                       notion/retrieve-page  (fn [pid _] (get pages pid))]
-          (ns-sync/poll-and-react! :brian cfg))
+          (poll-and-react! :brian cfg))
         (is (nil? (ws/newest-choice (ws/read-ws :brian (:id mine)))) "unreadable page → untouched")))))
-
-(deftest poll-auth-error-opens-breaker
-  (with-tmp
-    (fn [_]
-      (let [_mine (ws-with :brian :triage "P-mine")]
-        (with-redefs [notion/keychain-token (constantly "tok")
-                      notion/retrieve-page  (fn [_ _] {:error :auth})]
-          (ns-sync/poll-and-react! :brian cfg))
-        (is (= :open (:breaker (sstate/read-state "notion-sync-brian"))))))))
-
-(deftest poll-open-breaker-skips-until-cooldown
-  (with-tmp
-    (fn [_]
-      (sstate/write-state! "notion-sync-brian"
-                           {:type :notion-sync :project :brian
-                            :breaker :open :breaker-opened-at (clock/now-iso)})
-      (let [called (atom 0)]
-        (with-redefs [notion/keychain-token (constantly "tok")
-                      notion/retrieve-page  (fn [_ _] (swap! called inc) {:error :auth})]
-          (ns-sync/poll-and-react! :brian cfg))
-        (is (zero? @called) "open breaker within cooldown skips the poll entirely")))))
 
 (deftest load-config-warns-missing-me-only-once
   (with-tmp

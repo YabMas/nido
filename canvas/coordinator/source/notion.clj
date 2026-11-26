@@ -16,11 +16,11 @@
     "One iteration: read the prior state, ask the outside world, emit what is new, return the
      state to persist. Separated from the loop so an iteration can be tested without one."
     {:signature [:=> [:catn [:source-config :map] [:token :any] [:emit-fn :any]] :map]})
-  (Operation record-status-changes!
-    "Append a :notion-status entry to each workstream whose page this poll observed, when its
-     newest Notion entry names another status — compared with the ledger, never with an earlier
-     poll; the only way a Notion edit reaches a workstream."
-    {:signature [:=> [:catn [:project ProjectName] [:pages :any]] :any]})
+  (Operation status-events
+    "The page-status event of each observed page whose workstream's newest :notion-status names
+     another status — compared with the ledger, never with an earlier poll. Lane-only: they reach
+     notion-sync, which records them, and no trigger."
+    {:signature [:=> [:catn [:project ProjectName] [:pages :any] [:wss :any]] [:vector :map]]})
   (Operation start-instance!
     "Start one configured instance on its deliver function: a poller of its own runs each pass,
      and the handle answers {:stop!} to the host (and :poll-now! to a test)."

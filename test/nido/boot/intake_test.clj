@@ -203,3 +203,28 @@
           (#'intake/reconcile-sources! {:brian []})
           (is (= 1 @stopped) "a source no trigger wants any more is stopped")
           (doseq [k (keys @@#'intake/!sources)] (#'intake/stop-source! k)))))))
+
+(deftest a-lane-consumer-receives-its-projects-events-whether-or-not-a-trigger-matches
+  (with-home
+    (fn [_]
+      (let [merged (atom []) assigned (atom []) changed (atom []) status (atom [])]
+        (with-redefs [nido.github.config/load-config               (fn [_] {:repo "o/r"})
+                      nido.coordinator.lane.github-merge/on-merged!  (fn [p _ pr & _] (swap! merged conj [p (:pr pr)]))
+                      nido.coordinator.lane.github-issue-intake/on-assignment! (fn [p i] (swap! assigned conj [p (:kind i)]))
+                      nido.coordinator.lane.notion-sync/load-config   (fn [_] nil)
+                      nido.coordinator.lane.notion-sync/on-page-changed! (fn [p e _ & _] (swap! changed conj [p (:page-id e)]))
+                      nido.coordinator.lane.notion-sync/on-page-status!  (fn [p e] (swap! status conj [p (:ws-id e)]))]
+          (doseq [[type payload] [[:github {:kind "pr-merged" :pr "o/r#1"}]
+                                  [:github {:kind "issue-assigned" :issue "o/r#2"}]
+                                  [:github {:kind "issue-unassigned" :issue "o/r#2"}]
+                                  [:notion-pages {:kind "page-changed" :page-id "p1"}]
+                                  [:notion-view {:kind "page-status" :lane-only? true :ws-id "ws-1"}]
+                                  [:notion-view {:id "BR-1" :title "a view arrival"}]]]
+            (intake/dispatch! {:id (str type (:kind payload))
+                               :broadcast {:type type :source-config {:type type :project :brian}
+                                           :payload payload}}
+                              {}))
+          (is (= [[:brian "o/r#1"]] @merged) "no trigger is configured, and the merge still reaches the Lane")
+          (is (= [[:brian "issue-assigned"] [:brian "issue-unassigned"]] @assigned))
+          (is (= [[:brian "p1"]] @changed))
+          (is (= [[:brian "ws-1"]] @status) "a view's page-status reaches the Lane; its arrival does not"))))))

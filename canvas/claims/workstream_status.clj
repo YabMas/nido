@@ -5,7 +5,7 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.lane.drive :refer [intake-kind lane-pipeline of status]]
-            [canvas.coordinator.lane.github-issue-intake :refer [poll-and-reconcile!]]
+            [canvas.coordinator.lane.github-issue-intake :refer [on-assignment!]]
             [canvas.coordinator.lane.notion-sync :refer [lane-notion-sync]]
             [canvas.coordinator.record.activity :refer [read-live]]
             [canvas.coordinator.record.records :refer [record-records]]
@@ -52,7 +52,7 @@
 
 (Claim issue-is-an-intake-entry
   "A workstream raised from a GitHub issue holds an :issue entry naming the issue: a registered kind the issue intake appends as it mints the workstream, and the backfill appends for one minted before this change. The position vocabulary reads it as an intake record, as it reads :triage and :scratch: :issue is a member of the kinds of tells an empty ledger from an illegible one by, belongs to the intent stage, and carries no position of its own, so a workstream whose only entry is its :issue places at :intake. intake-kind answers :issue from that kind. The position level reads no external ref of a workstream and calls no view function: intake-kind stops asking ws-source, and of's diagnostic :read stops reading the ticket status it reached through the workstream's Notion ref."
-  {:about [poll-and-reconcile! intake-kind of coordinator-report] :evidence "round"})
+  {:about [on-assignment! intake-kind of coordinator-report] :evidence "round"})
 
 (Claim control-reads-runs
   "The coordinator's control decisions — the trigger budget, resume's precondition, the review sweep, the driver's park — read run records and status, never a session phase."

@@ -16,8 +16,10 @@
    this adapter needs no Keychain module of its own."
   (Operation sh! "Shell out to gh. A redef seam."
     {:signature [:=> [:catn [:args :any]] :map]})
-  (Operation list-merged-prs "A repo's most recently merged pull requests."
-    {:signature [:=> [:catn [:repo :string] [:limit [:? :int]]] :map] :delegates [sh!]})
+  (Operation list-merged-prs
+    "A repo's most recently merged pull requests — with a cursor, those merged at or after it."
+    {:signature [:=> [:catn [:repo :string] [:limit [:? :int]] [:since [:? [:maybe :string]]]] :map]
+     :delegates [sh!]})
   (Operation list-assigned-issues "Open issues assigned to someone."
     {:signature [:=> [:catn [:repo :string] [:assignee :string] [:limit [:? :int]]] :map]
      :delegates [sh!]})

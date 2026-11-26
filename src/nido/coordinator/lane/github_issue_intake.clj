@@ -1,45 +1,15 @@
 (ns nido.coordinator.lane.github-issue-intake
-  "Coordinator housekeeping: poll a project's GitHub repo for OPEN issues
-   assigned to you and reconcile a workstream per issue — born at stage :ready,
-   NO session spawn (you promote it manually — Phase 4's workstream-level
-   promote). Snapshot-free: idempotent upsert by the :github-issue ref, plus a
-   reverse pass that DROPs the queue entry when an issue is no longer assigned AND
-   its workstream is still unpromoted (stage :ready, no sessions). Unlike the
-   merge poller the FIRST poll surfaces the whole backlog — nothing auto-fires, so
-   the backlog IS the queue.
-
-   Half-open breaker mirrors github-merge: an :auth failure (or >=3 consecutive
-   failures) opens it; while open the poll is skipped until breaker-cooldown-s,
-   then one probe runs (success clears, failure re-arms)."
+  "The consumer of a project's GitHub issue events, which the :github source adapter delivers:
+   a workstream per OPEN issue assigned to you — born at stage :ready, NO session spawn (you
+   promote it manually) — upserted by the :github-issue ref, and DROPPED when the issue is no
+   longer assigned AND its workstream is still unpromoted (stage :ready, no sessions). The
+   adapter's first listing delivers the whole backlog — nothing auto-fires, so the backlog IS the
+   queue. It reads GitHub on no timer."
   (:require
-   [nido.coordinator.record.clock :as clock]
    [nido.coordinator.record.standing :as standing]
-   [nido.coordinator.source.state :as sstate]
-   [nido.coordinator.record.workstream :as ws]
-   [nido.github.client :as gh]))
-
-(defn- warn [msg]
-  (binding [*err* *err*]
-    (.println ^java.io.PrintWriter *err* (str "WARN: " msg))))
-
-(defn- state-key [project] (str "github-issues-" (name project)))
-
-(def ^:private breaker-cooldown-s (* 30 60))
-
-(defn- cooldown-elapsed? [state]
-  (if-let [opened (:breaker-opened-at state)]
-    (try
-      (>= (.toSeconds (java.time.Duration/between
-                        (java.time.Instant/parse opened)
-                        (java.time.Instant/parse (clock/now-iso))))
-          breaker-cooldown-s)
-      (catch Exception _ true))
-    true))
+   [nido.coordinator.record.workstream :as ws]))
 
 (defn- issue-id [repo number] (str repo "#" number))
-
-(defn- issue-ref-id [w]
-  (some #(when (= :github-issue (:adapter %)) (:id %)) (:external-refs w)))
 
 (defn- unpromoted?
   "A github-issue workstream still in the queue: open, never put in progress, and no sessions
@@ -72,38 +42,17 @@
         (entry (:id w))
         (ws/read-ws project (:id w))))))
 
-(defn- reverse-reconcile!
-  "Delete queue entries whose issue is no longer in `assigned-ids` AND that are
-   still unpromoted. delete! (not close!) so a re-assigned issue re-creates a
-   fresh :ready entry next poll. Promoted workstreams are left untouched."
-  [project assigned-ids]
-  (doseq [{ws-id :id :as w} (ws/project-records project)
-          :let  [id (issue-ref-id w)]
-          :when (and id (not (contains? assigned-ids id)) (unpromoted? project w))]
-    (ws/delete! project ws-id)))
-
 (defn ^{:malli/schema [:=> [:cat :ProjectName :map] :any]}
-  poll-and-reconcile!
-  "One reconcile poll for a project. Reverse-reconcile runs only on a SUCCESSFUL
-   poll (an error never drops the queue). Returns nil."
-  [project {:keys [repo issues]}]
-  (let [k        (state-key project)
-        prior    (sstate/read-state k)
-        assignee (or (:assignee issues) "@me")]
-    (when-not (and (= :open (:breaker prior)) (not (cooldown-elapsed? prior)))
-      (let [res (gh/list-assigned-issues repo assignee)]
-        (if (:error res)
-          (let [auth? (= :auth (:error res))
-                fails (inc (or (:consecutive-failures prior) 0))
-                open? (or auth? (>= fails 3) (= :open (:breaker prior)))]
-            (sstate/write-state! k (merge (or prior {:type :github-issues :project project})
-                                          (cond-> {:consecutive-failures fails
-                                                   :breaker (if open? :open (:breaker prior))}
-                                            open? (assoc :breaker-opened-at (clock/now-iso)))))
-            (warn (str "github-issues: gh poll failed for " project " — " (:error res))))
-          (let [assigned-ids (into #{} (map #(issue-id repo (:number %))) (:issues res))]
-            (doseq [iss (:issues res)] (upsert-issue! project repo iss))
-            (reverse-reconcile! project assigned-ids)
-            (sstate/write-state! k {:type :github-issues :project project
-                                    :consecutive-failures 0 :breaker nil})))))
+  on-assignment!
+  "Consume one GitHub issue event of `project`, which the :github source adapter delivers: an
+   issue that became an open issue assigned to you gets its :ready workstream (`upsert-issue!`);
+   one that stopped being one has its workstream dropped while it is still unpromoted — delete!,
+   not close!, so a re-assigned issue re-creates a fresh :ready entry. A promoted workstream is
+   left untouched. Idempotent, so an event dispatched again changes nothing. Returns nil."
+  [project {:keys [kind repo number] :as issue}]
+  (case kind
+    "issue-assigned"   (do (upsert-issue! project repo issue) nil)
+    "issue-unassigned" (when-let [w (ws/find-by-ref project :github-issue (issue-id repo number))]
+                         (when (unpromoted? project w) (ws/delete! project (:id w)))
+                         nil)
     nil))

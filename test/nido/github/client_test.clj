@@ -42,7 +42,7 @@
   (with-redefs [gh/sh! (fn [args]
                          (is (= ["gh" "issue" "list" "--repo" "o/r"
                                  "--assignee" "@me" "--state" "open"
-                                 "--json" "number,url,title" "--limit" "100"] args))
+                                 "--json" "number,url,title,updatedAt" "--limit" "100"] args))
                          {:exit 0
                           :out "[{\"number\":42,\"url\":\"u\",\"title\":\"t\"}]"
                           :err ""})]

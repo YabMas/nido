@@ -5,7 +5,6 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [WorkstreamId]]
             [canvas.coordinator.record.workstream :as workstream :refer [Workstream]]
-            [canvas.integration.notion :as notion]
             [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
@@ -31,6 +30,17 @@
   (Operation open-notion-workstreams "Every open workstream carrying a Notion page: open as the core says when `core` is given, else as the ledger's closure does."
     {:signature [:=> [:catn [:project ProjectName] [:core [:? [:maybe :map]]]] [:sequential Workstream]]
      :delegates [notion-page-id workstream/project-records]})
-  (Operation poll-and-react! "One reconcile poll for a project."
-    {:signature [:=> [:catn [:project ProjectName] [:opts :map]] :any]
-     :delegates [open-notion-workstreams sync-action page-status page-ballholder-ids page-ballholder-name notion/retrieve-page workstream/advance-stage!]}))
+  (Operation record-status!
+    "Append a :notion-status to a workstream when its newest one names another status — the
+     only way a Notion edit reaches a workstream, and its only writer; whether it appended."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:page-id [:maybe :string]] [:status [:maybe :string]]] :boolean]
+     :delegates [workstream/append-entry!]})
+  (Operation on-page-status!
+    "Consume a Notion view's page-status event of a project, by recording it."
+    {:signature [:=> [:catn [:project ProjectName] [:event :map]] :any]
+     :delegates [record-status!]})
+  (Operation on-page-changed!
+    "Consume a linked page's status-or-ball-holder change, which the :notion-pages adapter
+     delivers: record its status and, sync being on, apply `sync-action`. Idempotent."
+    {:signature [:=> [:catn [:project ProjectName] [:event :map] [:cfg [:maybe :map]] [:core [:? [:maybe :map]]]] :any]
+     :delegates [open-notion-workstreams record-status! sync-action page-ballholder-ids page-ballholder-name workstream/advance-stage!]}))

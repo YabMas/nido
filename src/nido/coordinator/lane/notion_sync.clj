@@ -1,19 +1,16 @@
 (ns nido.coordinator.lane.notion-sync
-  "Coordinator housekeeping: reconcile a project's open workstreams against their
-   Notion tickets. Read-only against Notion (Notion is source of truth); mutates
-   only nido's own workstream records. Sibling of nido.coordinator.lane.github-merge —
-   a throttled, breaker-guarded poll that spawns NO agent session.
-
-   Gated by ~/.nido/projects/<project>/notion-sync.edn (absent ⇒ off)."
+  "Keep a project's open workstreams in step with their Notion tickets, as a consumer of Notion
+   page events: a Notion view's page-status events and the :notion-pages adapter's page-changed
+   events. It records a changed status on the page's workstream for every project; given the
+   project's sync config — ~/.nido/projects/<project>/notion-sync.edn, absent ⇒ off — it also
+   acts on status and ball holder. Mutates only nido's own workstream records, reads Notion on no
+   timer, and spawns NO agent session."
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [nido.coordinator.record.clock :as clock]
-   [nido.coordinator.source.state :as sstate]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
-   [nido.platform.io :as io]
-   [nido.notion.client :as notion]))
+   [nido.platform.io :as io]))
 
 (def default-terminal
   "Notion statuses that terminally close a workstream :done."
@@ -125,25 +122,6 @@
         (filter #(and (if core ((:open? core) project (:id %)) (nil? (ws/closure %)))
                       (notion-page-id %))))))
 
-(defn- state-key [project] (str "notion-sync-" (name project)))
-
-;; Half-open breaker (mirrors github-merge): once tripped, suppress polling for
-;; this long, then allow one probe poll.
-(def ^:private breaker-cooldown-s (* 30 60))
-
-(defn- cooldown-elapsed?
-  "True if a tripped breaker is due for a half-open probe. Permissive when no
-   :breaker-opened-at is recorded, so the poller never stays dark forever."
-  [state]
-  (if-let [opened (:breaker-opened-at state)]
-    (try
-      (>= (.toSeconds (java.time.Duration/between
-                        (java.time.Instant/parse opened)
-                        (java.time.Instant/parse (clock/now-iso))))
-          breaker-cooldown-s)
-      (catch Exception _ true))
-    true))
-
 (defn- current-stage
   "The stage newest chosen for `w`, whatever has been recorded since — what an advance moves it
    from, and what makes a second advance to the same stage a no-op."
@@ -176,45 +154,58 @@
           (ws/append-entry! project (:id w) {:kind :note} desc)
           (println (str "notion-sync: " (:id w) " · " desc)))))))
 
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string] [:maybe :string]] :boolean]}
+  record-status!
+  "Append a :notion-status to workstream `ws-id` when its newest one names another status than
+   `status`, the page `page-id` was observed at; whether it appended. The only way a person's
+   edit of a Notion page reaches a workstream — status reads the ledger, never a source's cache —
+   and the only writer of it, for every project whether or not its sync is on. Idempotent: an
+   observation already recorded records nothing."
+  [project ws-id page-id status]
+  (boolean
+   (when (and ws-id status
+              (not= status (:status (last (ws/entries-of project ws-id :notion-status)))))
+     (ws/append-entry! project ws-id {:kind :notion-status}
+                       (pr-str {:format :notion-status :page-id page-id :status status :by :poller}))
+     true)))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :map] :any]}
-  poll-and-react!
-  "One reconcile poll for a project. For each open Notion-linked workstream, read
-   its ticket's Status + Ball Holder and apply sync-action. Read-only against
-   Notion; fail-safe per workstream. A token-wide :auth failure opens the
-   half-open breaker (skips polling until cooldown). Persists state under
-   (state-key project) with :type :notion-sync so it shows under coordinator:status
-   Sources:. Never throws. `core`, when given, is {:open? (fn [project ws-id]) :close! (fn
-   [project ws-id outcome])}: which workstreams are open, and a ticket's terminal status closing
-   one, are the core's."
-  [project {:keys [me terminal status->stage dry-run?] :as _cfg} & [core]]
-  (let [k     (state-key project)
-        prior (sstate/read-state k)]
-    (when-not (and (= :open (:breaker prior)) (not (cooldown-elapsed? prior)))
-      (if-let [token (notion/keychain-token)]
-        (let [auth-failed? (atom false)]
-          (doseq [w (open-notion-workstreams project core)
-                  :while (not @auth-failed?)]
-            (let [page (notion/retrieve-page (notion-page-id w) token)]
-              (cond
-                (= :auth (:error page)) (reset! auth-failed? true)
-                (:error page)           (warn (str "notion-sync: read failed for " (:id w)
-                                                   " (" (notion-page-id w) ") — " (:error page)
-                                                   "; skipping"))
-                :else
-                (let [status (page-status page)
-                      action (sync-action {:status         status
-                                           :ballholder-ids (page-ballholder-ids page)
-                                           :me             me
-                                           :terminal       terminal
-                                           :status->stage  status->stage
-                                           :current-stage  (current-stage w)})]
-                  (apply-action! project w action status page me dry-run? core)))))
-          (sstate/write-state!
-            k (if @auth-failed?
-                (merge (or prior {:type :notion-sync :project project})
-                       {:breaker :open :breaker-opened-at (clock/now-iso)
-                        :last-poll-result {:error :auth} :last-polled-at (clock/now-iso)})
-                {:type :notion-sync :project project
-                 :breaker nil :last-polled-at (clock/now-iso)})))
-        (warn (str "notion-sync: no Notion token; skipping poll for " project))))
+  on-page-status!
+  "Consume a Notion view's page-status event of `project` — {:ws-id :page-id :status}, a linked
+   page whose status differs from what its workstream last recorded — by recording it."
+  [project {:keys [ws-id page-id status]}]
+  (record-status! project ws-id page-id status)
+  nil)
+
+(defn- as-page
+  "A page-changed event's facts in the shape the page readers above take."
+  [{:keys [status ballholders]}]
+  {:properties {:Status {:status (when status {:name status})}
+                (keyword "Ball Holder") {:people (vec ballholders)}}})
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :map [:maybe :map] [:? [:maybe :map]]] :any]}
+  on-page-changed!
+  "Consume a linked page's status-or-ball-holder change of `project`, which the :notion-pages
+   source adapter delivers ({:page-id :status :ballholders}): record a changed status on each
+   open workstream linked to the page, and — given the project's sync config, when it is on —
+   apply `sync-action` to it; a :dry-run? config records nothing. Read-only against Notion; fail-safe per workstream. `core`, when
+   given, is {:open? :close!}: which workstreams are open, and a ticket's terminal status closing
+   one, are the core's. Idempotent: an advance to the stage held, and a close of a closed
+   workstream, are no-ops."
+  [project {:keys [page-id status] :as event} cfg & [core]]
+  (let [page (as-page event)]
+    (doseq [w (open-notion-workstreams project core) :when (= page-id (notion-page-id w))]
+      (try
+        (when-not (:dry-run? cfg) (record-status! project (:id w) page-id status))
+        (when-let [{:keys [me terminal status->stage dry-run?]} cfg]
+          (apply-action! project w
+                         (sync-action {:status         status
+                                       :ballholder-ids (page-ballholder-ids page)
+                                       :me             me
+                                       :terminal       terminal
+                                       :status->stage  status->stage
+                                       :current-stage  (current-stage (ws/read-ws project (:id w)))})
+                         status page me dry-run? core))
+        (catch Throwable t
+          (warn (str "notion-sync: " (:id w) " (" page-id ") — " (ex-message t) "; skipping")))))
     nil))

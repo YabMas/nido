@@ -3,9 +3,7 @@
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is]]
    [nido.platform.core :as core]
-   [nido.coordinator.record.clock :as clock]
    [nido.coordinator.lane.github-merge :as gm]
-   [nido.coordinator.source.state :as sstate]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.lane.reentry :as reentry]
    [nido.coordinator.record.workstream :as ws]
@@ -15,6 +13,13 @@
 (def ^:private cfg
   {:repo "brian-study/brian" :poll "5m"
    :on-merge {:notion-status "Code Review" :remove-ball-holder "jaap"}})
+
+(defn- poll-and-react!
+  "What the :github adapter and the intake host do with a listing: each merged pull request is
+   one pr-merged event, handed to the Lane's consumer."
+  [project {:keys [repo] :as cfg}]
+  (doseq [{:keys [number] :as pr} (:prs (gh/list-merged-prs repo))]
+    (gm/on-merged! project cfg (assoc pr :repo repo :pr (str repo "#" number)))))
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -31,22 +36,9 @@
   (ws/append-entry-at! :brian id (count (:entries (ws/read-ws :brian id))) {:kind :design-cleared}
                        (pr-str {:format :design-cleared :design {:seq d}})))
 
-(deftest first-poll-seeds-and-reacts-to-nothing
-  (with-tmp
-    (fn [_]
-      (let [closed (atom [])]
-        (with-redefs [gh/list-merged-prs (fn [_] {:status :ok
-                                                  :prs [{:number 1 :url "u1" :title "t" :merged-at "x" :base "main"}]})
-                      ws/find-by-ref     (fn [& _] (do (swap! closed conj :looked) nil))]
-          (gm/poll-and-react! :brian cfg)
-          (is (empty? @closed) "first poll must not correlate/react")
-          (is (contains? (:reacted (sstate/read-state "github-brian")) "brian-study/brian#1")
-              "first poll seeds the reacted set"))))))
-
 (deftest new-merge-closes-workstream-and-nudges-notion
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [w (ws/create! :brian {:external-refs [{:adapter :notion :id "BR-7" :page-id "PAGE7"}
                                                   {:adapter :github :id "brian-study/brian#2"}]})
             props (atom nil)]
@@ -55,7 +47,7 @@
                       notion/keychain-token (constantly "tok")
                       notion/retrieve-page  (fn [_ _] {:properties {(keyword "Ball Holder") {:people [{:id "jaap"} {:id "other"}]}}})
                       notion/update-page-properties! (fn [pg p _] (reset! props {:page pg :props p}) {:ok true})]
-          (gm/poll-and-react! :brian cfg)
+          (poll-and-react! :brian cfg)
           (is (= :done (:outcome (ws/closure (ws/read-ws :brian (:id w))))) "workstream closed")
           (is (= "PAGE7" (:page @props)))
           (is (= {:status {:name "Code Review"}} (get-in @props [:props "Status"])))
@@ -66,13 +58,12 @@
 (deftest merge-appends-the-terminal-ledger-event
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [w (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#5"}]})]
         (with-redefs [gh/list-merged-prs (fn [_] {:status :ok
                                                   :prs [{:number 5 :url "https://gh/5"
                                                          :title "Fix rounding" :merged-at "2026-08-20T10:00:00Z" :base "main"}]})
                       notion/keychain-token (constantly nil)]
-          (gm/poll-and-react! :brian cfg)
+          (poll-and-react! :brian cfg)
           (is (= {:format :merged :pr "brian-study/brian#5" :url "https://gh/5"
                   :title "Fix rounding" :merged-at "2026-08-20T10:00:00Z"}
                  (dissoc (ws/latest-entry :brian (:id w) :merged) :seq :at))))))))
@@ -115,7 +106,6 @@
   ;; newest would record D1's work as shipping D2.
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [id   (:id (ws/create! :brian {:external-refs []}))
             add! #(ws/append-entry! :brian id {:kind %1} (pr-str %2))]
         (add! :intent {:format    :intent
@@ -133,7 +123,7 @@
                                                          :title "Fix rounding" :merged-at "2026-09-11T10:00:00Z"
                                                          :base "main"}]})
                       notion/keychain-token (constantly nil)]
-          (gm/poll-and-react! :brian cfg)
+          (poll-and-react! :brian cfg)
           (is (= {:seq 3} (:design (ws/latest-entry :brian id :merged)))
               "D1, which the PR's own :pr-opened names — not D2, the newest when the poll saw it"))))))
 
@@ -143,7 +133,6 @@
   ;; fall through to the newest design for it.
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [id   (:id (ws/create! :brian {:external-refs []}))
             add! #(ws/append-entry! :brian id {:kind %1} (pr-str %2))]
         (add! :intent {:format    :intent
@@ -164,7 +153,7 @@
                                                          :merged-at "2026-09-11T10:00:00Z"
                                                          :base "main"}]})
                       notion/keychain-token (constantly nil)]
-          (gm/poll-and-react! :brian cfg)
+          (poll-and-react! :brian cfg)
           (is (= {:seq 3} (:design (ws/latest-entry :brian id :merged)))
               "D1, which the shipment's :pr-opened names — not D2, the newest when the poll saw it"))))))
 
@@ -175,7 +164,6 @@
   ;; warning says why.
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [id   (:id (ws/create! :brian {:external-refs []}))
             add! #(ws/append-entry! :brian id {:kind %1} (pr-str %2))]
         (add! :intent {:format    :intent
@@ -193,7 +181,7 @@
                                                            :title "Fix rounding" :merged-at "2026-09-11T10:00:00Z"
                                                            :base "main"}]})
                         notion/keychain-token (constantly nil)]
-            (binding [*err* (java.io.PrintWriter. sw true)] (gm/poll-and-react! :brian cfg)))
+            (binding [*err* (java.io.PrintWriter. sw true)] (poll-and-react! :brian cfg)))
           (is (= :done (:outcome (ws/closure (ws/read-ws :brian id)))) "the close does not wait on a citation")
           (is (nil? (ws/latest-entry :brian id :merged))
               "no :merged under D2, which nothing says the PR was made under")
@@ -205,133 +193,55 @@
   ;; already-closed no-op — so the timeline reads as one shipment, not N.
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [w (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#8"}
                                                   {:adapter :github :id "brian-study/brian#9"}]})]
         (with-redefs [gh/list-merged-prs (fn [_] {:status :ok
                                                   :prs [{:number 8 :url "u8" :title "layer 1" :merged-at "z" :base "main"}
                                                         {:number 9 :url "u9" :title "layer 2" :merged-at "z" :base "main"}]})
                       notion/keychain-token (constantly nil)]
-          (gm/poll-and-react! :brian cfg)
+          (poll-and-react! :brian cfg)
           (is (= 1 (count (filter #(= :merged (:kind %))
                                   (:entries (ws/read-ws :brian (:id w))))))))))))
 
 (deftest ledger-failure-does-not-cost-the-close
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [w (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#6"}]})]
         (with-redefs [gh/list-merged-prs (fn [_] {:status :ok
                                                   :prs [{:number 6 :url "u6" :title "t6" :merged-at "y" :base "main"}]})
                       notion/keychain-token (constantly nil)
                       ws/append-entry-once! (fn [& _] (throw (ex-info "disk full" {})))]
-          (gm/poll-and-react! :brian cfg)
+          (poll-and-react! :brian cfg)
           (is (= :done (:outcome (ws/closure (ws/read-ws :brian (:id w)))))
               "the close is the important write; a failed append must not undo it"))))))
 
 (deftest already-closed-workstream-is-noop
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [w (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#3"}]})]
         (ws/close! :brian (:id w) :done)
         (let [calls (atom 0)]
           (with-redefs [gh/list-merged-prs (fn [_] {:status :ok :prs [{:number 3 :url "u" :title "t" :merged-at "z" :base "main"}]})
                         notion/keychain-token (fn [] (swap! calls inc) "tok")]
-            (gm/poll-and-react! :brian cfg)
+            (poll-and-react! :brian cfg)
             (is (zero? @calls) "already-closed ⇒ no Notion work")))))))
 
-(deftest uncorrelated-merge-is-skipped-and-marked-seen
+(deftest uncorrelated-merge-is-skipped
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (with-redefs [gh/list-merged-prs (fn [_] {:status :ok :prs [{:number 9 :url "u" :title "t" :merged-at "z" :base "main"}]})]
-        (gm/poll-and-react! :brian cfg)
-        (is (contains? (:reacted (sstate/read-state "github-brian")) "brian-study/brian#9")
-            "uncorrelated PR still marked seen so we don't re-log it")))))
-
-(deftest gh-auth-error-trips-breaker
-  (with-tmp
-    (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
-      (with-redefs [gh/list-merged-prs (fn [_] {:error :auth})]
-        (gm/poll-and-react! :brian cfg)
-        (is (= :open (:breaker (sstate/read-state "github-brian"))))))))
-
-(deftest gh-generic-error-trips-breaker-after-three
-  (with-tmp
-    (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian
-                                           :reacted #{} :consecutive-failures 2})
-      (with-redefs [gh/list-merged-prs (fn [_] {:error :gh})]
-        (gm/poll-and-react! :brian cfg)
-        (let [s (sstate/read-state "github-brian")]
-          (is (= 3 (:consecutive-failures s)) "counter incremented")
-          (is (= :open (:breaker s)) "tripped at the 3rd consecutive failure"))))))
-
-(deftest gh-generic-error-below-threshold-does-not-trip
-  (with-tmp
-    (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian
-                                           :reacted #{} :consecutive-failures 0})
-      (with-redefs [gh/list-merged-prs (fn [_] {:error :gh})]
-        (gm/poll-and-react! :brian cfg)
-        (let [s (sstate/read-state "github-brian")]
-          (is (= 1 (:consecutive-failures s)) "counter incremented")
-          (is (nil? (:breaker s)) "single non-auth failure stays below threshold"))))))
-
-(deftest breaker-open-within-cooldown-skips-poll
-  (with-tmp
-    (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}
-                                           :breaker :open :breaker-opened-at "2026-06-12T10:00:00Z"
-                                           :consecutive-failures 1})
-      (let [called (atom false)]
-        (with-redefs [clock/now-iso       (constantly "2026-06-12T10:10:00Z")   ; 10m < 30m cooldown
-                      gh/list-merged-prs  (fn [_] (reset! called true) {:status :ok :prs []})]
-          (gm/poll-and-react! :brian cfg)
-          (is (false? @called) "breaker open + cooldown not elapsed ⇒ no gh poll, no warn")
-          (is (= :open (:breaker (sstate/read-state "github-brian"))) "stays open, state untouched"))))))
-
-(deftest breaker-half-open-probe-after-cooldown-clears-on-success
-  (with-tmp
-    (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}
-                                           :breaker :open :breaker-opened-at "2026-06-12T10:00:00Z"
-                                           :consecutive-failures 5})
-      (let [called (atom false)]
-        (with-redefs [clock/now-iso       (constantly "2026-06-12T11:00:00Z")   ; 60m > 30m cooldown
-                      gh/list-merged-prs  (fn [_] (reset! called true) {:status :ok :prs []})]
-          (gm/poll-and-react! :brian cfg)
-          (is (true? @called) "cooldown elapsed ⇒ one probe poll runs")
-          (let [s (sstate/read-state "github-brian")]
-            (is (nil? (:breaker s)) "successful probe clears the breaker")
-            (is (zero? (:consecutive-failures s)) "failures reset")))))))
-
-(deftest breaker-half-open-probe-failure-rearms-cooldown
-  (with-tmp
-    (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}
-                                           :breaker :open :breaker-opened-at "2026-06-12T10:00:00Z"
-                                           :consecutive-failures 5})
-      (with-redefs [clock/now-iso      (constantly "2026-06-12T11:00:00Z")   ; probe time
-                    gh/list-merged-prs (fn [_] {:error :auth})]
-        (gm/poll-and-react! :brian cfg)
-        (let [s (sstate/read-state "github-brian")]
-          (is (= :open (:breaker s)) "failed probe keeps the breaker open")
-          (is (= "2026-06-12T11:00:00Z" (:breaker-opened-at s))
-              "cooldown re-armed to the probe time, so the next probe waits another full cooldown"))))))
+        (is (nil? (poll-and-react! :brian cfg)) "a merge no workstream carries changes nothing")
+        (is (empty? (ws/list-ids :brian)))))))
 
 (deftest correlation-is-case-insensitive
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [w (ws/create! :brian {;; stored ref lower-cased ...
                                   :external-refs [{:adapter :github :id "brian-study/brian#5"}]})]
         (with-redefs [gh/list-merged-prs (fn [_] {:status :ok :prs [{:number 5 :url "u" :title "t" :merged-at "z" :base "main"}]})
                       notion/keychain-token (constantly nil)]   ; no notion work needed for this assertion
           ;; ... config repo is mixed-case; correlation must still match
-          (gm/poll-and-react! :brian (assoc cfg :repo "Brian-Study/Brian"))
+          (poll-and-react! :brian (assoc cfg :repo "Brian-Study/Brian"))
           (is (= :done (:outcome (ws/closure (ws/read-ws :brian (:id w)))))
               "merge correlates despite repo-slug case mismatch"))))))
 
@@ -345,7 +255,6 @@
 (deftest stack-internal-merge-leaves-the-workstream-open
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [w (ws/create! :brian {:external-refs [{:adapter :notion :id "BR-5559" :page-id "PAGE"}
                                                   {:adapter :github :id "brian-study/brian#4693"}]})
             nudged (atom false)]
@@ -354,14 +263,12 @@
                                                          :merged-at "2026-08-26T15:22:57Z"
                                                          :base "impl-br-5559--enable-type-dropdown"}]})
                       notion/keychain-token (fn [] (reset! nudged true) "tok")]
-          (gm/poll-and-react! :brian cfg)
+          (poll-and-react! :brian cfg)
           (is (nil? (ws/closure (ws/read-ws :brian (:id w))))
               "a merge into the layer beneath ships nothing; the workstream stays open")
           (is (nil? (ws/latest-entry :brian (:id w) :merged))
               "and no :merged event claims otherwise in the ledger")
-          (is (false? @nudged) "no Notion nudge for a merge that did not land")
-          (is (contains? (:reacted (sstate/read-state "github-brian")) "brian-study/brian#4693")
-              "still marked seen, so the warning fires once rather than every poll"))))))
+          (is (false? @nudged) "no Notion nudge for a merge that did not land"))))))
 
 (deftest merge-with-no-reported-base-leaves-the-workstream-open
   ;; The guard reads a positive signal, so absence must withhold the close —
@@ -369,25 +276,23 @@
   ;; whole defect.
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [w (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#11"}]})]
         (with-redefs [gh/list-merged-prs (fn [_] {:status :ok
                                                   :prs [{:number 11 :url "u" :title "t" :merged-at "z"}]})
                       notion/keychain-token (constantly nil)]
-          (gm/poll-and-react! :brian cfg)
+          (poll-and-react! :brian cfg)
           (is (nil? (ws/closure (ws/read-ws :brian (:id w))))
               "no base reported ⇒ no close"))))))
 
 (deftest landing-branch-is-configurable
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [w (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#12"}]})]
         (with-redefs [gh/list-merged-prs (fn [_] {:status :ok
                                                   :prs [{:number 12 :url "u" :title "t" :merged-at "z"
                                                          :base "master"}]})
                       notion/keychain-token (constantly nil)]
-          (gm/poll-and-react! :brian (assoc cfg :base "master"))
+          (poll-and-react! :brian (assoc cfg :base "master"))
           (is (= :done (:outcome (ws/closure (ws/read-ws :brian (:id w)))))
               "a repo whose default branch is master closes on a merge into master"))))))
 
@@ -401,7 +306,6 @@
 (deftest notion-nudge-falls-back-to-the-ref-url
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [w (ws/create! :brian
                 {:stage :in-progress
                  :external-refs
@@ -415,7 +319,7 @@
                       notion/keychain-token (constantly "tok")
                       notion/retrieve-page  (fn [_ _] {:properties {}})
                       notion/update-page-properties! (fn [pg p _] (reset! props {:page pg :props p}) {:ok true})]
-          (gm/poll-and-react! :brian cfg)
+          (poll-and-react! :brian cfg)
           (is (= "37afca9f-403c-80e4-b658-d113caf5fef6" (:page @props))
               "the page-id comes out of the ref's URL when the ref does not store one")
           (is (= {:status {:name "Code Review"}} (get-in @props [:props "Status"]))))))))
@@ -423,7 +327,6 @@
 (deftest unresolvable-notion-ref-is-reported-not-swallowed
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [w (ws/create! :brian {:external-refs [{:adapter :notion :id "BR-5477"}
                                                   {:adapter :github :id "brian-study/brian#21"}]})
             sw (java.io.StringWriter.)
@@ -434,7 +337,7 @@
                       notion/keychain-token (constantly "tok")
                       notion/update-page-properties! (fn [& _] (is false "must not write with no page-id"))]
           (binding [*err* pw]
-            (gm/poll-and-react! :brian cfg)
+            (poll-and-react! :brian cfg)
             (.flush pw))
           (is (= :done (:outcome (ws/closure (ws/read-ws :brian (:id w)))))
               "the merge is real; the close stands")
@@ -444,7 +347,6 @@
 (deftest workstream-without-a-notion-ref-nudges-nothing-quietly
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [w (ws/create! :brian {:external-refs [{:adapter :github-issue :id "brian-study/brian#99"}
                                                   {:adapter :github :id "brian-study/brian#22"}]})
             sw (java.io.StringWriter.)
@@ -454,7 +356,7 @@
                                                          :base "main"}]})
                       notion/keychain-token (constantly "tok")]
           (binding [*err* pw]
-            (gm/poll-and-react! :brian cfg)
+            (poll-and-react! :brian cfg)
             (.flush pw))
           (is (= :done (:outcome (ws/closure (ws/read-ws :brian (:id w))))))
           (is (nil? (re-find #"page-id" (str sw)))
@@ -471,7 +373,6 @@
 (deftest ball-holder-is-skipped-when-the-page-has-no-such-property
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (ws/create! :brian {:external-refs [{:adapter :notion :id "FU-4" :page-id "FUPAGE"}
                                           {:adapter :github :id "brian-study/brian#9"}]})
       (let [props (atom nil)]
@@ -481,7 +382,7 @@
                       ;; A follow-up page: no Ball Holder anywhere in :properties.
                       notion/retrieve-page  (fn [_ _] {:properties {:Status {:type "select" :select {:name "Open"}}}})
                       notion/update-page-properties! (fn [pg p _] (reset! props {:page pg :props p}) {:ok true})]
-          (gm/poll-and-react! :brian cfg)
+          (poll-and-react! :brian cfg)
           (is (nil? (get-in @props [:props "Ball Holder"]))
               "a property the page's database does not define is never written")
           (is (= {:status {:name "Code Review"}} (get-in @props [:props "Status"]))
@@ -490,7 +391,6 @@
 (deftest nothing-to-write-writes-nothing
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [w (ws/create! :brian {:external-refs [{:adapter :notion :id "FU-4" :page-id "FUPAGE"}
                                                   {:adapter :github :id "brian-study/brian#9"}]})
             called (atom false)]
@@ -502,7 +402,7 @@
                       notion/keychain-token (constantly "tok")
                       notion/retrieve-page  (fn [_ _] {:properties {:Status {:type "select"}}})
                       notion/update-page-properties! (fn [_ _ _] (reset! called true) {:ok true})]
-          (gm/poll-and-react! :brian
+          (poll-and-react! :brian
                               {:repo "brian-study/brian" :poll "5m"
                                :on-merge {:remove-ball-holder "jaap"}})
           ;; Asserted BEFORE the negative one: without it, a workstream that
@@ -524,7 +424,6 @@
 (deftest a-phase-that-is-not-the-last-lands-between-phases-and-delivers-no-ticket
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [id    (:id (ws/create! :brian {:external-refs [{:adapter :notion :id "BR-9" :page-id "PAGE9"}]}))
             add!  #(ws/append-entry! :brian id {:kind %1} (pr-str %2))
             nudged (atom false)]
@@ -540,7 +439,7 @@
                       notion/keychain-token (constantly "tok")
                       notion/update-page-properties! (fn [& _] (reset! nudged true) {:ok true})
                       notion/retrieve-page (fn [& _] {:properties {}})]
-          (gm/poll-and-react! :brian cfg)
+          (poll-and-react! :brian cfg)
           (is (= :between-phases (:outcome (ws/closure (ws/read-ws :brian id)))))
           (is (ws/latest-entry :brian id :merged) "the landing is still recorded")
           (is (not @nudged) "phase 1 of 2 moves no ticket"))))))
@@ -551,7 +450,6 @@
   ;; ticket on what is only phase 1 of D1.
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [id    (:id (ws/create! :brian {:external-refs [{:adapter :notion :id "BR-9" :page-id "PAGE9"}]}))
             add!  #(ws/append-entry! :brian id {:kind %1} (pr-str %2))
             nudged (atom false)]
@@ -568,7 +466,7 @@
                       notion/keychain-token (constantly "tok")
                       notion/update-page-properties! (fn [& _] (reset! nudged true) {:ok true})
                       notion/retrieve-page (fn [& _] {:properties {}})]
-          (gm/poll-and-react! :brian cfg)
+          (poll-and-react! :brian cfg)
           (is (= :between-phases (:outcome (ws/closure (ws/read-ws :brian id))))
               "D1's plan, which the landing is attributed to, decides — not D2")
           (is (= {:seq 3} (:design (ws/closure (ws/read-ws :brian id))))
@@ -580,7 +478,6 @@
   ;; nothing — and a retry written later could land behind the next phase's gate.
   (with-tmp
     (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
       (let [w   (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#6"}]})
             prs (fn [_] {:status :ok
                          :prs [{:number 6 :url "u6" :title "t6" :merged-at "y" :base "main"}]})]
@@ -588,96 +485,8 @@
                       notion/keychain-token (constantly nil)
                       ws/append-entry-once! (fn [& _] (throw (ex-info "disk full" {})))]
           (binding [*err* (java.io.PrintWriter. (java.io.StringWriter.))]
-            (gm/poll-and-react! :brian cfg)))
+            (poll-and-react! :brian cfg)))
         (is (= :done (:outcome (ws/closure (ws/read-ws :brian (:id w))))) "closed regardless")
         (with-redefs [gh/list-merged-prs prs notion/keychain-token (constantly nil)]
-          (gm/poll-and-react! :brian cfg))
-        (is (nil? (ws/latest-entry :brian (:id w) :merged)) "and nothing retries the record")
-        (is (nil? (:unrecorded (sstate/read-state "github-brian"))))))))
-
-(defn- landing-steps [id]
-  (->> (ws/entries-of :brian id :landing) (remove #(= :submitted (:step %))) (mapv #(dissoc % :seq :at))))
-
-(defn- submitted! [id pr]
-  (ws/append-entry! :brian id {:kind :landing} (pr-str {:format :landing :step :submitted :pr pr :via :queue})))
-
-(deftest a-landing-workstreams-queue-steps-are-recorded-once-each
-  (with-tmp
-    (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
-      (let [landing (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#7"}]})
-            idle    (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#8"}]})
-            _       (submitted! (:id landing) "brian-study/brian#7")
-            _       (submitted! (:id idle) "brian-study/brian#8")
-            reads   (atom [])
-            tl      {:status :ok :merged? false
-                     :events [{:type :added :id "A1" :at "t1"}
-                              {:type :removed :id "R1" :at "t2" :reason "CI failed"}
-                              {:type :added :id "A2" :at "t3"}]}
-            core    {:open? (constantly true) :merged! (constantly true)
-                     :landing? (fn [_ id] (= id (:id landing)))}]
-        (with-redefs [gh/list-merged-prs        (fn [_] {:status :ok :prs []})
-                      gh/merge-queue-timeline   (fn [repo n] (swap! reads conj [repo n]) tl)]
-          (gm/poll-and-react! :brian cfg core)
-          (gm/poll-and-react! :brian cfg core)
-          (is (= [["brian-study/brian" 7] ["brian-study/brian" 7]] @reads)
-              "only the workstream the core says is landing has its queue read")
-          (is (= [{:format :landing :step :queued :pr "brian-study/brian#7" :event-id "A1" :event-at "t1"}
-                  {:format :landing :step :ejected :pr "brian-study/brian#7" :event-id "R1" :event-at "t2"
-                   :reason "CI failed"}
-                  {:format :landing :step :queued :pr "brian-study/brian#7" :event-id "A2" :event-at "t3"}]
-                 (landing-steps (:id landing)))
-              "each event once, however many polls read it; the ejection kept beside the re-queue")
-          (is (empty? (landing-steps (:id idle)))))))))
-
-(deftest a-removal-beside-the-merge-is-not-an-ejection
-  (with-tmp
-    (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
-      (let [w    (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#9"}]})
-            _    (submitted! (:id w) "brian-study/brian#9")
-            core {:open? (constantly true) :merged! (constantly true) :landing? (constantly true)}]
-        (with-redefs [gh/list-merged-prs      (fn [_] {:status :ok :prs []})
-                      gh/merge-queue-timeline (fn [_ _] {:status :ok :merged? true
-                                                         :events [{:type :added :id "A1" :at "t1"}
-                                                                  {:type :removed :id "R1" :at "t2" :reason "CI failed"}]})]
-          (gm/poll-and-react! :brian cfg core)
-          (is (= [:queued :ejected] (map :step (landing-steps (:id w))))
-              "an ejection the PR merged after is still an ejection, read on the same poll as the merge"))
-        (with-redefs [gh/list-merged-prs      (fn [_] {:status :ok :prs []})
-                      gh/merge-queue-timeline (fn [_ _] {:status :ok :merged? false
-                                                         :events [{:type :removed :id "R2" :at "t3" :reason "MERGED"}]})]
-          (gm/poll-and-react! :brian cfg core)
-          (is (= [:queued :ejected] (map :step (landing-steps (:id w))))
-              "a removal GitHub says was the merge is not an ejection, even read before the merge"))))))
-
-(deftest only-the-current-landings-pr-has-its-queue-read
-  (with-tmp
-    (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
-      (let [w     (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#3"}
-                                                      {:adapter :github :id "brian-study/brian#4"}]})
-            reads (atom [])
-            core  {:open? (constantly true) :merged! (constantly true) :landing? (constantly true)}
-            poll! #(with-redefs [gh/list-merged-prs      (fn [_] {:status :ok :prs []})
-                                 gh/merge-queue-timeline (fn [repo n] (swap! reads conj n)
-                                                           {:status :ok :merged? false :events []})]
-                     (gm/poll-and-react! :brian cfg core))]
-        (poll!)
-        (is (empty? @reads) "a landing that submitted nothing has no PR to read")
-        (submitted! (:id w) "brian-study/brian#3")
-        (ws/append-entry! :brian (:id w) {:kind :reopened} (pr-str {:format :reopened}))
-        (poll!)
-        (is (empty? @reads) "a PR an earlier landing submitted is never read again")
-        (submitted! (:id w) "brian-study/brian#4")
-        (poll!)
-        (is (= [4] @reads) "only the PR the current landing submitted")))))
-
-(deftest no-landing-reading-reads-no-queue
-  (with-tmp
-    (fn [_]
-      (sstate/write-state! "github-brian" {:type :github-merge :project :brian :reacted #{}})
-      (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#9"}]})
-      (with-redefs [gh/list-merged-prs      (fn [_] {:status :ok :prs []})
-                    gh/merge-queue-timeline (fn [_ _] (throw (ex-info "read" {})))]
-        (is (nil? (gm/poll-and-react! :brian cfg)))))))
+          (poll-and-react! :brian cfg))
+        (is (nil? (ws/latest-entry :brian (:id w) :merged)) "and nothing retries the record")))))

@@ -6,7 +6,7 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.lane.drive :refer [next-action of]]
-            [canvas.coordinator.lane.github :refer [poll-and-react!]]
+            [canvas.coordinator.lane.github :refer [on-merged!]]
             [canvas.coordinator.lane.reentry :refer [lane-reentry]]
             [canvas.coordinator.lane.work :refer [advance! file! resolve!]]
             [canvas.coordinator.record.phase :refer [landing-outcome progress]]
@@ -29,7 +29,7 @@
 
 (Claim landing-closes-by-plan
   "Both landing paths close the workstream with the outcome record-phase/landing-outcome gives over the design the landing is attributed to — :between-phases while that plan has a phase after the one that landed, :done otherwise — and a :between-phases close names that design. Each path appends its :merged before it closes, never after: the append is attempted once and is best-effort, so a failed one leaves no :merged and the close still happens, and nothing waits on it or retries it. Because open-phase! requires that close, every :merged a landing writes precedes the :phase-gate that opens the next phase."
-  {:about [poll-and-react! record landing-outcome] :evidence "round"})
+  {:about [on-merged! record landing-outcome] :evidence "round"})
 
 (Claim advance-opens-next-phase
   "lane-phase/advance! is the only operation that opens a phase: it is the only caller of record-workstream's open-phase!, the one writer of a :phase-gate; it refuses a workstream not closed :between-phases and blank evidence, and otherwise has open-phase! append a :phase-gate for the next phase of the design the close names and reopen the workstream. restore! refuses a workstream closed :between-phases. A findings round filed on one keeps the design its close named on the round's tracker, and when lane-findings/resolve! resolves the round's last open item with no fix published since the round, it closes the workstream :between-phases under that design again; a fix published since closes it so when it lands."

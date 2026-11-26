@@ -6,6 +6,7 @@
    [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
    [nido.coordinator.lane.findings :as findings]
+   [nido.coordinator.lane.notion-sync :as ns-sync]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.tickets :as tickets]
@@ -20,6 +21,19 @@
     (try (with-redefs [core/nido-root (constantly (str tmp))]
            (cstate/ensure-dirs!) (f))
          (finally (fs/delete-tree tmp)))))
+
+(defn- lane-deliver
+  "A deliver! that hands each page-status event to the Lane, as the intake host does."
+  [{:keys [payload]}]
+  (when (= "page-status" (:kind payload)) (ns-sync/on-page-status! :brian payload))
+  :delivered)
+
+(defn- record-status-changes!
+  "What one view's pages record: the workstreams whose page-status event the Lane recorded."
+  [project pages]
+  (vec (keep (fn [{{:keys [ws-id page-id status]} :payload}]
+               (when (ns-sync/record-status! project ws-id page-id status) ws-id))
+             (notion-src/status-events project pages (ws/project-records project)))))
 
 (defn- kinds [id] (mapv :kind (:entries (ws/read-ws :brian id))))
 
@@ -47,16 +61,16 @@
                                            :external-refs [{:adapter :notion :id "BR-1" :page-id "p1"}]}))
             prior {"p1" {:status "In progress" :br "BR-1"}}
             now   {"p1" {:status "Review" :br "BR-1"}}]
-        (is (= [id] (notion-src/record-status-changes! :brian prior))
+        (is (= [id] (record-status-changes! :brian prior))
             "the workstream records no status yet — a page that gained it after a poll")
-        (is (= [] (notion-src/record-status-changes! :brian prior)) "no change, nothing recorded")
-        (is (= [id] (notion-src/record-status-changes! :brian now)))
+        (is (= [] (record-status-changes! :brian prior)) "no change, nothing recorded")
+        (is (= [id] (record-status-changes! :brian now)))
         (is (= "Review" (:status (last (ws/entries-of :brian id :notion-status)))))
         (testing "a second view reporting the same change records nothing"
-          (is (= [] (notion-src/record-status-changes! :brian now))))
+          (is (= [] (record-status-changes! :brian now))))
         (testing "a view whose status is unchanged still records a change another view moved past"
-          (is (= [id] (notion-src/record-status-changes! :brian {"p1" {:status "Done" :br "BR-1"}})))
-          (is (= [id] (notion-src/record-status-changes! :brian now)))
+          (is (= [id] (record-status-changes! :brian {"p1" {:status "Done" :br "BR-1"}})))
+          (is (= [id] (record-status-changes! :brian now)))
           (is (= ["In progress" "Review" "Done" "Review"]
                  (mapv :status (ws/entries-of :brian id :notion-status)))))))))
 
@@ -68,7 +82,7 @@
             pages (atom {"p1" {:status "In progress" :br "BR-1"} "p2" {:status "In progress" :br "BR-2"}})
             fetch (atom {:properties {:Status {:type "status" :status {:name "Review"}}}})
             poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
-                                                      (fn [_]) {:token "t" :manual? true}))]
+                                                      lane-deliver {:token "t" :manual? true}))]
         (with-redefs [notion-src/poll-once!  (fn [_ _ _] {:last-poll-result :ok :pages @pages})
                       notion-client/retrieve-page (fn [_ _] @fetch)]
           (poll!)
@@ -110,7 +124,7 @@
             view  (fn [v status]
                     (let [pages (atom {"p1" {:status status :br "BR-1"}})
                           poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view v}
-                                                                    (fn [_]) {:token "t" :manual? true}))]
+                                                                    lane-deliver {:token "t" :manual? true}))]
                       [pages poll!]))
             [pa a!] (view :a "In progress")
             [pb b!] (view :b "Review")]
@@ -137,7 +151,7 @@
             reads (atom 0)
             read-ws ws/read-ws
             poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
-                                                      (fn [_]) {:token "t" :manual? true}))]
+                                                      lane-deliver {:token "t" :manual? true}))]
         (with-redefs [notion-src/poll-once!       (fn [_ _ _] {:last-poll-result :ok :pages @pages})
                       notion-client/retrieve-page (fn [_ _] {:properties {:Status {:type "status" :status {:name "Review"}}}})]
           (poll!)
@@ -156,7 +170,7 @@
     (fn []
       (let [pages (atom {"p1" {:status "In progress" :br "BR-1"}})
             poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
-                                                      (fn [_]) {:token "t" :manual? true}))]
+                                                      lane-deliver {:token "t" :manual? true}))]
         (with-redefs [notion-src/poll-once!       (fn [_ _ _] {:last-poll-result :ok :pages @pages})
                       notion-client/retrieve-page (fn [_ _] {:properties {:Status {:type "status" :status {:name "Review"}}}})]
           (poll!)
@@ -179,7 +193,7 @@
             pages (atom {"p1" {:status "In progress" :br "BR-1"}})
             fail? (atom false)
             poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
-                                                      (fn [_]) {:token "t" :manual? true}))
+                                                      lane-deliver {:token "t" :manual? true}))
             append ws/append-entry!]
         (with-redefs [notion-src/poll-once! (fn [_ _ _] {:last-poll-result :ok :pages @pages})
                       ws/append-entry!      (fn [& args]

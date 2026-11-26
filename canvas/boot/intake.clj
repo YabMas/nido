@@ -9,11 +9,16 @@
   "The intake host: the supervised bb process that runs the sources and triggers and turns each
    arrival into core commands.
 
+   It reads no external system on a timer: every source is started on deliver! and stopped,
+   and polls, where it must, inside its own adapter.
+
    HIDES which sources and triggers run, their limits and breakers, and how an arrival becomes
    commands."
   (Operation dispatch!
     "Route one drained envelope: a drain fire to lane-drain, an envelope of the retired run
-     machinery dropped with a word, anything else a source event for trigger matching."
+     machinery dropped with a word, anything else a source event for trigger matching — and a
+     GitHub or Notion page event, whether or not a trigger matches it, for its project's Lane
+     consumers."
     {:signature [:=> [:catn [:envelope :map] [:triggers-by-project :map]] :any]})
   (Operation dispatch-claims!
     "Claim what the queue holds and dispatch each envelope, retiring it only once its dispatch

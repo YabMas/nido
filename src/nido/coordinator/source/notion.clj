@@ -53,7 +53,8 @@
 (defn ^{:malli/schema [:=> [:cat :map :any :any] :map]}
   poll-once!
   "One pass for a given source-config: resolve :view via the views registry, query the Notion
-   data source, and deliver one event per page newly in the view — with :reconcile? true, the
+   data source, and deliver one event per page newly in the view (its id the page at the edit it
+   was observed at) — with :reconcile? true, the
    first listing delivers every member already in it instead of seeding silently. Never a
    re-delivery to cause a retry: that is the retry rule's, beside the intake.
 
@@ -112,33 +113,31 @@
           {}
           wss))
 
-(defn- record-status-changes-in!
-  "`record-status-changes!` over `wss`, the project's workstreams as the poll already read them
-   (`read-all`)."
+(defn ^{:malli/schema [:=> [:cat :ProjectName :any :any] [:vector :map]]}
+  status-events
+  "The page-status event of every page in `pages` whose workstream's newest :notion-status names
+   another status — each {:event-id :payload}, its payload {:kind \"page-status\" :lane-only?
+   true :ws-id :page-id :br :status}. `wss` is the project's workstreams as the pass read them
+   (`read-all`). This adapter writes no work record: recording the status is the Lane's
+   notion-sync, which these events reach and no trigger does (:lane-only?).
+
+   Each observation is compared with the ledger alone — never with what this view saw before —
+   so a change another view recorded in between, a page that gained its workstream after it was
+   first polled, and a restart all compare against the one record that says what the workstream
+   last saw. The event id names the page, the workstream, the status and the ledger position it
+   was compared at, so the same unrecorded change delivered again is a duplicate, and a status
+   that returns after another was recorded is a new event."
   [project pages wss]
   (let [carrying (by-ref wss)]
     (into []
           (keep (fn [[page-id {:keys [status br stale?]}]]
                   (when-let [w (and status br (not stale?) (carrying br))]
-                    (when-not (= status (:status (last (ws/entries-of project (:id w) :notion-status))))
-                      (ws/append-entry! project (:id w) {:kind :notion-status}
-                                        (pr-str {:format :notion-status :page-id page-id
-                                                 :status status :by :poller}))
-                      (:id w)))))
+                    (let [newest (last (ws/entries-of project (:id w) :notion-status))]
+                      (when-not (= status (:status newest))
+                        {:event-id (str "page-status:" page-id "|" (:id w) "|" status "|" (or (:seq newest) 0))
+                         :payload  {:kind "page-status" :lane-only? true :ws-id (:id w)
+                                    :page-id page-id :br br :status status}})))))
           pages)))
-
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any] :any]}
-  record-status-changes!
-  "Append a :notion-status entry to the workstream of every page this poll observed, when that
-   workstream's newest :notion-status names another status. Returns the workstreams recorded on.
-
-   The only way a person's edit of a Notion page reaches a workstream: status reads the ledger,
-   never this cache. Each observation is compared with the ledger alone — never with what this
-   view saw before — so a change another view recorded in between, a page that gained its
-   workstream after it was first polled, and a restart all compare against the one record that
-   says what the workstream last saw, and each change is recorded once."
-  [project pages]
-  (record-status-changes-in! project pages (read-all project)))
 
 (defn- ref-page-id
   "The page a Notion ref names: its :page-id, else the one its :url names."
@@ -214,10 +213,10 @@
       source-config
       (fn [prior-state]
         ;; The snapshot is the pass's cursor for which pages left the view, so it advances only
-        ;; once their statuses are recorded. A failed record keeps the pages it started from as
-        ;; :status-baseline, and the next pass asks about the same departures again — the ledger
-        ;; check in `record-status-changes!` keeps what did land from landing twice. Pages
-        ;; already outside the view are carried in :departed.
+        ;; once their status events are delivered. A failed delivery keeps the pages it started
+        ;; from as :status-baseline, and the next pass asks about the same departures again —
+        ;; what was delivered is a duplicate the queue answers. Pages already outside the view
+        ;; are carried in :departed.
         (let [baseline (merge (:departed prior-state)
                               (or (:status-baseline prior-state) (:pages prior-state)))
               next     (poll-once! source-config token emit)
@@ -225,11 +224,17 @@
                          (let [project  (:project source-config)
                                departed (try (let [wss (read-all project)
                                                    d   (departed-pages baseline (:pages next) token wss)]
-                                               (record-status-changes-in! project (merge (:pages next) d) wss)
+                                               (when (some #{:failed}
+                                                           (doall
+                                                            (for [{:keys [event-id payload]}
+                                                                  (status-events project (merge (:pages next) d) wss)]
+                                                              (deliver {:type :notion-view :source-config source-config
+                                                                        :event-id event-id :payload payload}))))
+                                                 (throw (ex-info "a page-status delivery failed" {})))
                                                d)
                                              (catch Exception e
                                                (binding [*out* *err*]
-                                                 (println "notion source: recording status changes failed —"
+                                                 (println "notion source: delivering status changes failed —"
                                                           (ex-message e)))
                                                nil))]
                            (if departed

@@ -1,9 +1,8 @@
 (ns nido.coordinator.lane.github-merge
-  "Coordinator housekeeping: poll a project's GitHub repo for merged PRs and
-   react (close the matching workstream, append its terminal :merged ledger
-   event, nudge its Notion ticket) — and, for a workstream the core says is
-   landing, record its PR's merge-queue steps as :landing entries. No agent
-   session is spawned — this is a direct state mutation, parallel to reclaim.
+  "The consumer of a project's pull-request-merged events, which the :github source adapter
+   delivers: react to each (close the matching workstream, append its terminal :merged ledger
+   event, nudge its Notion ticket). No agent session is spawned — this is a direct state mutation,
+   parallel to reclaim. It reads GitHub on no timer; its outbound Notion nudge is its own.
 
    Correlation is by the workstream's :github external-ref, stamped at
    PR-creation time by the prepare-draft-pr skill, AND by the branch the PR
@@ -11,40 +10,14 @@
    Best-effort throughout."
   (:require
    [clojure.string :as str]
-   [nido.coordinator.record.clock :as clock]
    [nido.coordinator.record.phase :as phase]
-   [nido.coordinator.source.state :as sstate]
    [nido.coordinator.record.workstream :as ws]
-   [nido.github.client :as gh]
    [nido.github.react :as react]
    [nido.notion.client :as notion]))
 
 (defn- warn [msg]
   (binding [*err* *err*]
     (.println ^java.io.PrintWriter *err* (str "WARN: " msg))))
-
-(defn- state-key [project] (str "github-" (name project)))
-
-;; Half-open breaker: once tripped, suppress polling for this long, then allow
-;; one probe poll — success clears it, failure re-arms the cooldown. Auth
-;; failures need a human to re-auth `gh`, so this backs off (30m) instead of
-;; hammering gh + warning every 5m poll, and self-heals once the token is fixed.
-;; Mirrors the :notion-view source's breaker (nido.coordinator.source.notion).
-(def ^:private breaker-cooldown-s (* 30 60))
-
-(defn- cooldown-elapsed?
-  "True if a tripped breaker is due for a half-open probe. Permissive when no
-   :breaker-opened-at is recorded (legacy/hand-edited state) so the poller never
-   stays dark forever."
-  [state]
-  (if-let [opened (:breaker-opened-at state)]
-    (try
-      (>= (.toSeconds (java.time.Duration/between
-                        (java.time.Instant/parse opened)
-                        (java.time.Instant/parse (clock/now-iso))))
-          breaker-cooldown-s)
-      (catch Exception _ true))
-    true))
 
 (defn- pr-id [repo number] (str repo "#" number))
 
@@ -264,116 +237,16 @@
                              (:id ref) ") with no resolvable page-id — closed on " id
                              ", but the ticket was NOT nudged."))))))))
 
-(defn- landing-pr
-  "The number of the pull request on `repo` that workstream `w`'s current landing submitted: the PR
-   its newest :landing :submitted names, when that entry was written after the workstream's newest
-   :phase-gate and :reopened — an earlier landing's PR is never read again. nil when the current
-   landing has submitted none, or one on another repo."
-  [project repo w]
-  (let [newest (fn [k] (->> (:entries w) (filter #(= k (:kind %))) (map :seq) (reduce max 0)))
-        cut    (max (newest :phase-gate) (newest :reopened))
-        sub    (->> (ws/entries-of project (:id w) :landing)
-                    (filter #(and (= :submitted (:step %)) (> (:seq %) cut)))
-                    last)
-        prefix (str (str/lower-case repo) "#")
-        id     (some-> (:pr sub) str/lower-case)]
-    (when (and id (str/starts-with? id prefix))
-      (parse-long (subs id (count prefix))))))
+(defn ^{:malli/schema [:=> [:cat :ProjectName :map :map [:? [:maybe :map]]] :any]}
+  on-merged!
+  "Consume one pull-request-merged event of `project` — `pr` its payload {:repo :number :url
+   :title :merged-at :base}, `cfg` the project's github.edn — reacting to a merge that landed on
+   the config's :base (default \"main\"): close its workstream, record the :merged, nudge its
+   Notion ticket. A merge onto another branch is warned about and leaves the workstream open.
 
-(defn- record-step!
-  "Append one queue step of a landing — once per GitHub event id."
-  [project ws-id step]
-  (ws/append-entry-once! project ws-id {:kind :landing} (pr-str step)
-                         #(= (:event-id step) (:event-id %))))
-
-(defn- merge-removal?
-  "Whether a merge-queue removal is the PR's own merge leaving the queue, by the reason GitHub gives."
-  [{:keys [reason]}]
-  (= "merged" (some-> reason str/lower-case)))
-
-(defn- record-queue-steps!
-  "The landing steps GitHub's merge-queue timeline shows for the PR workstream `w`'s current
-   landing submitted on `repo` (`landing-pr`): :queued for each add, :ejected for each removal
-   whose reason is not the PR's merge — whether or not this read found it merged, since an
-   ejection followed by a merge before the next poll is still an ejection."
-  [project repo w]
-  (when-let [n (landing-pr project repo w)]
-    (let [id  (pr-id repo n)
-          res (gh/merge-queue-timeline repo n)]
-      (if (:error res)
-        (warn (str "github-merge: merge-queue timeline of " id " unread — " (:error res) " " (:detail res)))
-        (doseq [{:keys [type] :as e} (:events res)
-                :when (or (= :added type) (not (merge-removal? e)))]
-          (try
-            (record-step! project (:id w)
-                          (cond-> {:format   :landing
-                                   :step     (if (= :added type) :queued :ejected)
-                                   :pr       id
-                                   :event-id (:id e)
-                                   :event-at (:at e)}
-                            (and (= :removed type) (:reason e)) (assoc :reason (:reason e))))
-            (catch Throwable t
-              (warn (str "github-merge: landing step of " id " unrecorded on " (:id w) " — " (.getMessage t))))))))))
-
-(defn- observe-landings!
-  "Record the merge-queue steps of every open workstream the core reports, at this poll, as
-   landing — holding the person's :merge grant — for the PR its current landing submitted.
-   `landing?` is that reading, `(fn [project ws-id])`; nothing is read without it. Writes nothing outside the ledger."
-  [project repo landing?]
-  (when landing?
-    (doseq [w (ws/project-records project {:open? true})
-            :when (and (not (ws/closure w))
-                       (try (landing? project (:id w)) (catch Throwable _ false)))]
-      (record-queue-steps! project repo w))))
-
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :any]}
-  poll-and-react!
-  "One poll for a project. Lists merged PRs, dedups against the snapshot
-   (first poll seeds + reacts to nothing), reacts to genuinely-new merges that
-   landed on the config's :base (default \"main\"), persists the new snapshot.
-
-   The snapshot holds every merged PR the poll saw, INCLUDING the ones that
-   landed somewhere other than :base. They are seen rather than reacted to, so
-   a stack-internal merge is warned about exactly once instead of once per poll
-   for as long as it stays in the repo's last fifty merges.
-
-   Half-open breaker: an :auth failure (or ≥3 consecutive failures) opens it.
-   While open the poll is SKIPPED — no `gh` call, no warning — until
-   breaker-cooldown-s has elapsed since :breaker-opened-at, then exactly one
-   probe runs: success clears the breaker, failure re-arms the cooldown. So a
-   broken `gh` auth backs off to one retry per cooldown instead of warning every
-   poll, and self-heals once the token is fixed.
-
-   `core` is what `react-to-merge!` reads closure from and tells the merge to, and its
-   `:landing?` which workstreams are landing, whose PRs' merge-queue steps the poll records
-   (`observe-landings!`) — none, without it."
-  [project {:keys [repo on-merge base]} & [core]]
-  (let [k     (state-key project)
-        prior (sstate/read-state k)]
-    (when-not (and (= :open (:breaker prior)) (not (cooldown-elapsed? prior)))
-      (let [res (gh/list-merged-prs repo)]
-        (if (:error res)
-          (let [auth? (= :auth (:error res))
-                fails (inc (or (:consecutive-failures prior) 0))
-                ;; open on auth, on crossing the threshold, or re-arm a failed
-                ;; half-open probe (breaker was already open).
-                open? (or auth? (>= fails 3) (= :open (:breaker prior)))]
-            (sstate/write-state! k (merge (or prior {:type :github-merge :project project :reacted #{}})
-                                          (cond-> {:consecutive-failures fails
-                                                   :breaker (if open? :open (:breaker prior))}
-                                            open? (assoc :breaker-opened-at (clock/now-iso)))))
-            (warn (str "github-merge: gh poll failed for " project " — " (:error res))))
-          (let [ids    (into #{} (map #(pr-id repo (:number %))) (:prs res))
-                first? (nil? prior)
-                seen   (or (:reacted prior) #{})]
-            ;; Before the merges: a removal read now beside the merge it was is answered by the
-            ;; same read's merged flag, and the merge then spends the grant this reads.
-            (observe-landings! project repo (:landing? core))
-            (when-not first?
-              (doseq [pr (:prs res)
-                      :when (not (contains? seen (pr-id repo (:number pr))))]
-                (react-to-merge! project on-merge (or base default-landing-base) repo pr core)))
-            ;; success clears the breaker (fresh map drops :breaker-opened-at).
-            (sstate/write-state! k {:type :github-merge :project project
-                                    :reacted ids :consecutive-failures 0 :breaker nil})))))
-    nil))
+   Idempotent, so an event dispatched again changes nothing: a workstream already settled — as
+   the core holds it, when `core` is given — is left alone, and the :merged is appended once.
+   `core` is {:open? :merged!}, what `react-to-merge!` reads closure from and tells the merge to."
+  [project {:keys [on-merge base repo] :as _cfg} pr & [core]]
+  (react-to-merge! project on-merge (or base default-landing-base) (or (:repo pr) repo) pr core)
+  nil)
