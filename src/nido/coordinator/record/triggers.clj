@@ -21,6 +21,14 @@
    ;; them, but nothing reads it — every event's id is the key a fire of it is admitted under.
    [:payload-key {:optional true} keyword?]
    [:agent       {:optional true} keyword?]
+   ;; Opts this trigger's reactions into the retry rule (lane.reaction-retry): a reaction that
+   ;; failed while its item did not change is attempted again with backoff, and past the cap put
+   ;; to the person. true takes the defaults (5 attempts, 5m doubling, 2h ceiling).
+   [:retry       {:optional true} [:or boolean?
+                                   [:map {:closed true}
+                                    [:attempts {:optional true} pos-int?]
+                                    [:backoff  {:optional true} string?]
+                                    [:ceiling  {:optional true} string?]]]]
    ;; REQUIRED, and :budget inside it is required too. A trigger is the place a
    ;; unit of autonomous work declares its brakes, and this schema used to
    ;; constrain neither whether they were declared nor what they contained — so

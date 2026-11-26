@@ -24,6 +24,12 @@
     "Claim what the queue holds and dispatch each envelope, retiring it only once its dispatch
      returned; a host's first pass dispatches again, whole, what a previous host left claimed."
     {:signature [:=> [:catn [:triggers-by-project :map]] :any] :delegates [dispatch!]})
+  (Operation retry-pass!
+    "One pass of the retry rule beside dispatch: hear how each awaited reaction ended, put each
+     exhausted one to the person on its owner, read the answers to the blockers it kept, and
+     dispatch each attempt due — through the trigger's breaker, not the triage gate, only while
+     its reaction is idle and unsettled. A closed or deactivated owner settles its reaction."
+    {:signature [:=> [:catn [:triggers-by-project :map]] :any]})
   (Operation tick!
     "One pass of the loop. A halt stops intake — nothing is drained or polled — and nothing else."
     {:signature [:=> [:catn] :any]})

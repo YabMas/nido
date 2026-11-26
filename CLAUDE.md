@@ -783,6 +783,18 @@ Keep the view narrow. Widening it to "Code Review" would put every merged-and-
 closed workstream back on the Active band, because a Notion-driven row ignores
 nido's own `:closed`.
 
+**Retrying a failed reaction (`:retry`).** Intake admits each event once, so a reaction that
+failed — a triage whose turn failed and left no verdict — is never re-fired by its source. A
+trigger opts its reactions into the retry rule (`nido.coordinator.lane.reaction-retry`) with
+`:retry true`, or `{:attempts 5 :backoff "5m" :ceiling "2h"}` (the defaults): a reaction idle and
+unsettled is attempted again on its own unit (or as a new run), the delay doubling to the
+ceiling, through the trigger's breaker and the halt but not the triage gate. Past the cap a
+:blocker on its owner workstream asks the person — **Try again** starts a fresh count, **Let it
+be** stops it. A newer change to the item supersedes a pending retry; a closed or deactivated
+owner settles it. Retry state lives under `~/.nido/coordinator/retry/`. A skill may register a
+settled? predicate reading nido's own records; `:triage-bug` does (a standing verdict, or a ticket
+status past investigating).
+
 **Safety brakes:** per-trigger circuit breaker (`:limits.max-failures`, default 3) and the kill switch (`bb nido:halt` + `bb nido:coordinator:resume`), which stops intake. On the TUI, `s` opens the ops overlay: `h` halts, `c` clears a breaker, `f` fires a trigger.
 
 **Restart recovery:** the core keeps every turn and attempt in its store, so a core that starts again takes back the turns that were running and makes again any session bring-up a kill interrupted.

@@ -3624,44 +3624,65 @@
        (cstate/run-status-path run-id) " and its artifacts directory " (cstate/run-artifacts-dir run-id)
        "; whatever this run leaves for others to read goes there."))
 
-(defn ^{:malli/schema [:=> [:cat :map] :keyword]}
-  start-run!
+(defn- digest8
+  "Eight hex characters of `s`'s SHA-1: the suffix a reaction's unit or run is named by when its
+   fire carries an envelope identity, so the same fire names the same reaction."
+  [^String s]
+  (let [md (java.security.MessageDigest/getInstance "SHA-1")]
+    (subs (apply str (map #(format "%02x" (bit-and % 0xff)) (.digest md (.getBytes s "UTF-8")))) 0 8)))
+
+(defn- run-spec [trigger payload id]
+  (cond-> {:ask?         false
+           :instructions (str "/" (name (:skill trigger)) " "
+                              (triggers/render-payload (:payload trigger) payload)
+                              "\n\n" (run-briefing id))}
+    (:agent trigger) (assoc :executor (:agent trigger))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  start-reaction!
   "Start the run a fire `routed` ({:project :trigger :payload}) of a `:run?` trigger asks for: its
-   id the trigger's session-name prefix (else its name) and a fresh suffix, its artifacts
-   directory made, and `:start-run` sent to the core keyed by the trigger and the fire's event
-   identity (`fire-key`), so an envelope dispatched again is answered rather than run twice. Its turn runs the trigger's skill on the
-   rendered payload, offered no ask tool, in a session of the trigger's profile. Answers :opened or
-   :refused."
+   id the trigger's session-name prefix (else its name) and a suffix — derived from the fire's
+   key when it carries an envelope identity, else fresh — its artifacts directory made, and
+   `:start-run` sent to the core keyed by the trigger and the fire's event identity (`fire-key`),
+   so an envelope dispatched again is answered rather than run twice. Its turn runs the trigger's
+   skill on the rendered payload, offered no ask tool, in a session of the trigger's profile.
+   Answers {:result :opened|:refused :run-id}."
   [{:keys [project trigger payload] :as routed}]
   (let [tname (name (:name trigger))
-        id    (str (or (:session-name-prefix trigger) (str tname "-")) (subs (str (random-uuid)) 0 8))
+        k     (fire-key "run" project tname routed nil)
+        id    (str (or (:session-name-prefix trigger) (str tname "-"))
+                   (if (:event-id routed) (digest8 k) (subs (str (random-uuid)) 0 8)))
         goal  (str/trim (str (name (:skill trigger)) " " (or (:title payload) (:id payload) "")))]
     (fs/create-dirs (cstate/run-artifacts-dir id))
-    (if (wcore/admitted?
-         (wcore/request!
-          {:op      :command
-           :ws      (core-client/run-key project id)
-           :key     (fire-key "run" project tname routed (or (:id payload) id))
-           :command {:command :start-run
-           :run     (cond-> {:id id :project (name project) :trigger tname :goal goal
-                             :payload payload :fired-at (str (java.time.Instant/now))}
-                      (:session-profile trigger) (assoc :profile (:session-profile trigger)))
-           :spec    (cond-> {:ask?         false
-                             :instructions (str "/" (name (:skill trigger)) " "
-                                                (triggers/render-payload (:payload trigger) payload)
-                                                "\n\n" (run-briefing id))}
-                      (:agent trigger) (assoc :executor (:agent trigger)))}}))
-      :opened
-      :refused)))
+    {:run-id id
+     :result
+     (if (wcore/admitted?
+          (wcore/request!
+           {:op      :command
+            :ws      (core-client/run-key project id)
+            :key     (fire-key "run" project tname routed (or (:id payload) id))
+            :command {:command :start-run
+                      :run     (cond-> {:id id :project (name project) :trigger tname :goal goal
+                                        :payload payload :fired-at (str (java.time.Instant/now))}
+                                 (:session-profile trigger) (assoc :profile (:session-profile trigger)))
+                      :spec    (run-spec trigger payload id)}}))
+       :opened
+       :refused)}))
 
 (defn ^{:malli/schema [:=> [:cat :map] :keyword]}
-  open-fire!
+  start-run!
+  "`start-reaction!`, answering :opened or :refused."
+  [routed]
+  (:result (start-reaction! routed)))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  open-reaction!
   "Open the unit a spawning fire `routed` ({:project :trigger :payload}) asks for: its workstream
    found by the event's ref or made, then the trigger's unit opened in the core, keyed by the
    trigger and the fire's event identity (`fire-key`) so an envelope dispatched again is answered
-   rather than repeated. Answers :opened, :running (a unit of this
-   trigger is still open there), :settled (the source works a ref once, and it has a workstream)
-   or :refused."
+   rather than repeated — its unit named from that key, so the same fire names the same unit.
+   Answers {:result :ws-id :unit}, :result one of :opened, :running (a unit of this trigger is
+   still open there), :settled (the source works a ref once, and it has a workstream) or :refused."
   [routed]
   (let [project (:project routed)
         ref     (external-ref (:payload routed))
@@ -3669,25 +3690,108 @@
         tname   (name (-> routed :trigger :name))
         units   #(vals (:units (wcore/state project %)))]
     (cond
-      (and pre (true? (:once-per-ref? (:payload routed)))) :settled
-      (and pre (some #(and (= :open (:status %)) (= tname (:trigger %))) (units (:id pre)))) :running
+      (and pre (true? (:once-per-ref? (:payload routed)))) {:result :settled :ws-id (:id pre)}
+      (and pre (some #(and (= :open (:status %)) (= tname (:trigger %))) (units (:id pre))))
+      {:result :running :ws-id (:id pre)}
       :else
       (let [w    (or pre (ensure-workstream! project (:payload routed)))
-            unit (str tname "-" (subs (str (random-uuid)) 0 8))
-            goal (str/trim (str (name (-> routed :trigger :skill)) " "
-                                (or (-> routed :payload :title) (-> routed :payload :id) "")))
             k    (if (:event-id routed)
                    (fire-key "fire" project tname routed nil)
                    (str "fire/" (wcore/ws-key project (:id w)) "/" tname "/"
-                        (or (:id ref) (random-uuid)) "/" (count (units (:id w)))))]
+                        (or (:id ref) (random-uuid)) "/" (count (units (:id w)))))
+            unit (str tname "-" (if (:event-id routed) (digest8 k) (subs (str (random-uuid)) 0 8)))
+            goal (str/trim (str (name (-> routed :trigger :skill)) " "
+                                (or (-> routed :payload :title) (-> routed :payload :id) "")))]
         ;; A later fire on the ref of a workstream the core closed reopens it.
         (when (:closed? (wcore/state project (:id w)))
           (wcore/act! project (:id w) {:command :reopen-workstream} {:key (str k "/reopen")}))
-        (if (wcore/admitted? (wcore/act! project (:id w)
-                                         (fire-unit routed unit goal)
-                                         {:key k}))
-          :opened
-          :refused)))))
+        {:ws-id (:id w)
+         :unit  unit
+         :result (if (wcore/admitted? (wcore/act! project (:id w)
+                                                  (fire-unit routed unit goal)
+                                                  {:key k}))
+                   :opened
+                   :refused)}))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :keyword]}
+  open-fire!
+  "`open-reaction!`, answering its :result."
+  [routed]
+  (:result (open-reaction! routed)))
+
+;; ── a reaction, as the retry rule reads and attempts it ──────────────────────
+
+(def ^:private busy-turn #{:running :asked :resolved})
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :map]}
+  reaction-reading
+  "How the reaction at `target` stands in the core — {:kind :unit :ws-id :unit :turn} or {:kind
+   :run :run-id :turn} — as {:idle? :outcome :owner-closed?}. Idle when no turn of it runs and no
+   ask awaits the person on it, and it has ended: its awaited turn ended, its unit is no longer
+   open, or its session failed to come up. A unit whose first turn has not started — its session
+   still coming up — is underway. :outcome is how its awaited turn ended (:failed when its session
+   failed), nil when it never ran."
+  [project {:keys [kind ws-id unit run-id turn]}]
+  (let [st      (if (= :run kind)
+                  (:state (wcore/request! {:op :state :ws (core-client/run-key project run-id)}))
+                  (wcore/state project ws-id))
+        u-id    (if (= :run kind) run-id unit)
+        u       (get-in st [:units u-id])
+        turns   (filter #(= u-id (:unit %)) (vals (:turns st)))
+        t       (get-in st [:turns turn])
+        asking? (some #(= :open (:status %)) (vals (:operator-asks st)))
+        busy?   (some #(busy-turn (:status %)) turns)
+        failed? (= :failed (get-in u [:session :status]))]
+    {:owner-closed? (boolean (and (not= :run kind) (:closed? st)))
+     :idle?   (boolean (and (not asking?) (not busy?)
+                            (or (nil? u) (not= :open (:status u)) failed?
+                                (and t (not (busy-turn (:status t)))))))
+     :outcome (cond (and t (not (busy-turn (:status t)))) (:status t)
+                    failed? :failed)}))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] :map]}
+  attempt!
+  "Dispatch attempt `(:attempt routed)` of the reaction at `target` for fire `routed`, keyed by
+   its target, the envelope's identity and that attempt number (`fire-key`): a new turn of the
+   trigger's skill on the reaction's own unit while it is open, else a new unit on the item's
+   workstream, or for a run reaction a new run. Answers {:result :opened|:refused :target}, the
+   target the attempt's outcome is read from. A refusal — the unit's session not up, say — is an
+   attempt not made, which the caller dispatches again."
+  [{:keys [project trigger payload] :as routed} {:keys [kind ws-id unit] :as target}]
+  (let [tname (name (:name trigger))]
+    (if (= :run kind)
+      (let [{:keys [result run-id]} (start-reaction! routed)]
+        {:result result :target {:kind :run :run-id run-id :turn (str run-id " first")}})
+      (let [k  (fire-key "fire" project tname routed nil)
+            st (wcore/state project ws-id)]
+        (if (= :open (get-in st [:units unit :status]))
+          (let [turn (str unit " attempt " (:attempt routed))
+                spec (get-in (fire-unit routed unit "") [:first-turn :spec])]
+            {:result (if (wcore/admitted? (wcore/act! project ws-id {:command :start-turn :turn turn
+                                                                     :unit unit :spec spec}
+                                                      {:key k}))
+                       :opened :refused)
+             :target (assoc target :turn turn)})
+          (let [unit' (str tname "-" (digest8 k))
+                goal  (str/trim (str (name (:skill trigger)) " " (or (:title payload) (:id payload) "")))]
+            {:result (if (wcore/admitted? (wcore/act! project ws-id (fire-unit routed unit' goal) {:key k}))
+                       :opened :refused)
+             :target {:kind :unit :ws-id ws-id :unit unit' :turn (str unit' " first")}}))))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :map [:set :int]] :boolean]}
+  triage-settled?
+  "Whether a bug-report triage reaction to `payload` is settled, over the ticket's workstream with
+   the entries the retry rule caused (`caused`) left out: a standing verdict holds, or the
+   ticket's status is :triaged, :dismissed, :planning or :implementing. No workstream, no status,
+   or :investigating with no verdict is unsettled — so a failed triage whose unit is still open
+   and idle counts as unsettled. :triage-bug registers it with the retry rule."
+  [project payload caused]
+  (boolean
+   (when-let [ref (external-ref payload)]
+     (when-let [w (cws/find-by-ref project (:adapter ref) (:id ref))]
+       (let [w' (update w :entries (fn [es] (vec (remove #(caused (:seq %)) es))))]
+         (or (some? (standing/verdict project (:id w) w'))
+             (contains? #{:triaged :dismissed :planning :implementing} (tickets/status-of project w'))))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :Workstream]}
   enqueue-inbox!

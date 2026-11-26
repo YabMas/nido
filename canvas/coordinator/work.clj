@@ -433,17 +433,38 @@
      the attempt number the retry rule issued it under — so an envelope dispatched again repeats as
      a no-op. A fire made by hand, carrying no identity, is keyed by the fallback it names."
     {:signature [:=> [:catn [:kind :string] [:project :any] [:trigger :string] [:routed :map] [:fallback :any]] :string]})
-  (Operation open-fire!
+  (Operation open-reaction!
     "Open the unit a spawning fire asks for, on the workstream its ref names or a new one, keyed by
      the trigger and the fire's event identity so an envelope dispatched again is answered rather
-     than repeated. Answers :opened, :running, :settled or :refused."
-    {:signature [:=> [:catn [:routed :map]] :keyword] :delegates [fire-key]})
-  (Operation start-run!
+     than repeated, its unit named from that key. Answers {:result :ws-id :unit}, :result one of
+     :opened, :running, :settled or :refused."
+    {:signature [:=> [:catn [:routed :map]] :map] :delegates [fire-key]})
+  (Operation open-fire!
+    "`open-reaction!`, answering its :result."
+    {:signature [:=> [:catn [:routed :map]] :keyword] :delegates [open-reaction!]})
+  (Operation reaction-reading
+    "How a reaction stands in the core: whether it is idle — no turn running, no ask awaiting the
+     person, and ended — how its awaited turn ended, and whether its workstream is closed."
+    {:signature [:=> [:catn [:project ProjectName] [:target :map]] :map]})
+  (Operation attempt!
+    "Dispatch one attempt of a reaction, keyed by its target, the envelope's identity and the
+     attempt number: a new turn on its own unit while open, else a new unit on the item's
+     workstream, or a new run. Answers {:result :target}."
+    {:signature [:=> [:catn [:routed :map] [:target :map]] :map] :delegates [fire-key start-reaction!]})
+  (Operation triage-settled?
+    "Whether a bug-report triage reaction is settled, over the ticket's workstream with the retry
+     rule's own entries left out: a standing verdict, or a status past investigating."
+    {:signature [:=> [:catn [:project ProjectName] [:payload :map] [:caused [:set :int]]] :boolean]
+     :delegates [standing/verdict]})
+  (Operation start-reaction!
     "Start the run a fire of a `:run?` trigger asks for: no workstream, one turn of the trigger's
      skill with no ask tool, in a session of the trigger's profile, told where its artifacts go;
      keyed by the trigger and the fire's event identity so an envelope dispatched again starts no
-     second run. Answers :opened or :refused."
-    {:signature [:=> [:catn [:routed :map]] :keyword] :delegates [fire-key]})
+     second run, its id named from that key. Answers {:result :opened|:refused :run-id}."
+    {:signature [:=> [:catn [:routed :map]] :map] :delegates [fire-key]})
+  (Operation start-run!
+    "`start-reaction!`, answering its :result."
+    {:signature [:=> [:catn [:routed :map]] :keyword] :delegates [start-reaction!]})
   (Operation enqueue-inbox!
     "Pen a queue-mode fire for the person, found by its event identity or its ref before one is
      made, and placed at :incoming. The core is told nothing until the person promotes it."

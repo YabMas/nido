@@ -27,6 +27,7 @@
    [nido.coordinator.lane.github-issue-intake :as github-issue-intake]
    [nido.coordinator.lane.github-merge :as github-merge]
    [nido.coordinator.lane.notion-sync :as notion-sync]
+   [nido.coordinator.lane.reaction-retry :as retry]
    [nido.coordinator.lane.titles :as titles]
    [nido.coordinator.record.loop-import :as loop-import]
    [nido.coordinator.record.state :as cstate]
@@ -82,6 +83,36 @@
 
 ;; ── a fire, as core commands ─────────────────────────────────────────────────
 
+;; ── the retry rule's reactions ───────────────────────────────────────────────
+
+(defn- owner-ended?
+  "Whether owner workstream `ws-id` is closed or a person deactivated it — their word that
+   nothing more is owed there, which settles a reaction it owns."
+  [project ws-id]
+  (let [w (ws/read-ws project ws-id)]
+    (boolean (or (nil? w) (:closed? (wcore/state project ws-id)) (ws/closure w)
+                 (= :deactivated (ws/activation w))))))
+
+(defn- answer-superseded!
+  "Answer, as nido, each kept blocker a superseded record left standing unanswered."
+  [project identity blockers]
+  (doseq [{:keys [owner seq]} blockers
+          :when (and owner (not-any? #(= seq (:blocker-seq %)) (ws/entries-of project owner :blocker-answered)))]
+    (ws/append-entry! project owner {:kind :blocker-answered}
+                       (pr-str {:format :blocker-answered :blocker-seq seq :by :nido
+                                :summary (str "A newer change to the item (" identity ") reacts on its own;"
+                                              " this one is no longer retried.")}))))
+
+(defn- arm-reaction!
+  "Arm the reaction an opted-in fire just opened, and supersede every older identity's record
+   for its item."
+  [{:keys [project trigger payload event-id]} target owner]
+  (when-let [p (and event-id (retry/policy (:retry trigger)))]
+    (let [ref (:id (work/external-ref payload))]
+      (retry/arm! {:project project :trigger (:name trigger) :identity event-id :ref ref
+                   :payload payload :skill (:skill trigger) :policy p :target target :owner owner})
+      (answer-superseded! project event-id (retry/supersede! project (:name trigger) ref event-id)))))
+
 (defn- route-fire!
   "One routed fire: dropped with a word when its breaker is open or it is a dry run, penned when
    its trigger queues, skipped when its ticket is settled, else started in the core — as a run
@@ -98,10 +129,106 @@
            (some->> (-> routed :payload :id) (tickets/gate-decision (:project routed)) (not= :spawn)))
       (println "nido intake: triage gate skip —" label (-> routed :payload :id))
       (-> routed :trigger :run?)
-      (println "nido intake:" label "run" (name (work/start-run! routed)) (or (-> routed :payload :id) ""))
-      :else (let [r (work/open-fire! routed)]
-              (when (#{:opened :running} r)
-                (println "nido intake:" label (name r) (or (-> routed :payload :id) "")))))))
+      (let [{:keys [result run-id]} (work/start-reaction! routed)]
+        (println "nido intake:" label "run" (name result) (or (-> routed :payload :id) ""))
+        (when (= :opened result)
+          (arm-reaction! routed {:kind :run :run-id run-id :turn (str run-id " first")}
+                         (some->> (work/external-ref (:payload routed))
+                                  ((fn [r] (ws/find-by-ref (:project routed) (:adapter r) (:id r))))
+                                  :id))))
+      :else (let [{:keys [result ws-id unit]} (work/open-reaction! routed)]
+              (when (#{:opened :running} result)
+                (println "nido intake:" label (name result) (or (-> routed :payload :id) "")))
+              (when (= :opened result)
+                (arm-reaction! routed {:kind :unit :ws-id ws-id :unit unit :turn (str unit " first")}
+                               ws-id))))))
+
+(defn- trigger-of [triggers-by-project project tname]
+  (some #(when (= (name tname) (name (:name %))) %) (get triggers-by-project (keyword project))))
+
+(defn- reaction-settled?
+  "Whether reaction `r`, idle as `reading` read it, is settled: its skill's settled? over the
+   owner's ledger with the rule's own entries left out, or — no predicate registered — its last
+   turn did not end :failed."
+  [r reading]
+  (if-let [pred (retry/settled-fn (:skill r))]
+    (let [answers (when (:owner r) (ws/entries-of (:project r) (:owner r) :blocker-answered))]
+      (boolean (pred (keyword (:project r)) (:payload r) (retry/caused-seqs r answers))))
+    (not= :failed (:outcome reading))))
+
+(defn- ask-exhausted!
+  "Put an exhausted reaction to the person: a :blocker on its owner — held from arming, or for a
+   run reaction with none the workstream its payload's ref names or a new one — whose seq the
+   record keeps. A closed or deactivated owner settles it instead; a never-activated one is
+   activated by nido first."
+  [r]
+  (let [project (keyword (:project r))
+        owner   (or (:owner r) (:id (work/ensure-workstream! project (:payload r))))]
+    (if (owner-ended? project owner)
+      (retry/settle! r)
+      (let [body (retry/exhausted! r owner)]
+        (when (nil? (ws/activation (ws/read-ws project owner)))
+          (ws/append-entry! project owner {:kind :activated} (pr-str {:format :activated :by :nido})))
+        (retry/blocker-kept! r (ws/append-entry! project owner {:kind :blocker} (pr-str body)))))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  retry-pass!
+  "One pass of the retry rule beside dispatch: hear how each awaited reaction ended, put each
+   exhausted one to the person, read the person's answers to the blockers it kept, and dispatch
+   each attempt now due — through the trigger's breaker, not the triage gate, admitted only while
+   its reaction is idle and unsettled. An attempt held back waits and is not counted. A reaction
+   whose owner closed or was deactivated is settled, neither attempted nor asked."
+  [triggers-by-project]
+  (doseq [r (retry/records)]
+    (try
+      (let [project (keyword (:project r))]
+        (cond
+          (and (#{:pending :exhausted} (:state r)) (:owner r) (owner-ended? project (:owner r)))
+          (retry/settle! r)
+
+          (and (= :pending (:state r)) (:awaiting? r))
+          (let [reading (work/reaction-reading project (:target r))]
+            (when (:idle? reading)
+              (when (= :exhausted (retry/ended! r (if (reaction-settled? r reading) :settled :failed)
+                                                (:outcome reading)))
+                (ask-exhausted! (retry/record project (:trigger r) (:identity r))))))
+
+          (and (= :pending (:state r)) (:at-cap? r))
+          (ask-exhausted! r)
+
+          (and (= :exhausted (:state r)) (empty? (:blockers r)))
+          (ask-exhausted! r)
+
+          (= :exhausted (:state r))
+          (let [kept   (last (:blockers r))
+                answer (some #(when (= kept (:blocker-seq %)) %)
+                             (ws/entries-of project (:owner r) :blocker-answered))]
+            (when answer
+              (let [out (retry/answered! r (:label answer))]
+                (when (map? out)
+                  (retry/blocker-kept! r (ws/append-entry! project (:owner r) {:kind :blocker}
+                                                            (pr-str (:blocker out))))))))))
+      (catch Throwable t
+        (warn "retry of " (:trigger r) " / " (:identity r) " — " (ex-message t)))))
+  (doseq [{:keys [record attempt]} (retry/due)]
+    (try
+      (let [project (keyword (:project record))
+            trigger (trigger-of triggers-by-project project (:trigger record))
+            reading (work/reaction-reading project (:target record))]
+        (cond
+          (nil? (retry/policy (:retry trigger))) nil          ; no longer opted in: waits
+          (breakers/tripped? project (:name trigger)) nil
+          (not (:idle? reading)) nil
+          (reaction-settled? record reading) (retry/settle! record)
+          :else
+          (let [routed {:project project :trigger trigger :payload (:payload record)
+                        :event-id (:identity record) :attempt attempt}
+                {:keys [result target]} (work/attempt! routed (:target record))]
+            (println "nido intake: retry" (str (name project) "/" (:trigger record))
+                     "attempt" attempt (name result) (or (:ref record) ""))
+            (when (= :opened result) (retry/attempted! record attempt target)))))
+      (catch Throwable t
+        (warn "retry attempt of " (:trigger record) " / " (:identity record) " — " (ex-message t))))))
 
 (def ^:private core-settlement
   "How the Lane consumers read and settle a workstream: in the core."
@@ -305,7 +432,7 @@
     (when (halt/read-halt-info) (doseq [k (keys @!sources)] (stop-source! k)))
     (when-not (halt/read-halt-info)
       (reconcile-sources! tbp)
-      (off-the-loop :dispatch #(dispatch-claims! tbp))
+      (off-the-loop :dispatch #(do (dispatch-claims! tbp) (retry-pass! tbp)))
       (off-the-loop :titles #(when (due? :titles now-ms (:titles-interval-ms defaults))
                                (let [ps (registered-projects)]
                                  (doseq [p ps] (titles/refresh-project! p))
@@ -398,6 +525,7 @@
         _ (warn-db-user-conflicts! declared)
         stop-collector! (collector/start! {:db-user-by-home (cluster-db-users declared)})]
     (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable stop-collector!)))
+  (retry/register-settled! :triage-bug work/triage-settled?)
   (.addShutdownHook (Runtime/getRuntime) (Thread. #(doseq [k (keys @!sources)] (stop-source! k))))
   (reset! !in-background? true)
   (loop []
