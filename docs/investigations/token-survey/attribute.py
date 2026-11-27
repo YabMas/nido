@@ -264,10 +264,6 @@ def main():
         for rid in e.get("run-ids") or []:
             run_ws[rid].add(e["ws"])
 
-    # Units: a session name names a unit's worktree and session home.
-    units_by_name = collections.defaultdict(list)
-    for u in by_table["unit"]:
-        units_by_name[u["unit"]].append(u["ws"])
     # The time each workstream's units' turns ran, for picking among workstreams
     # that reused one session name.
     ws_turn_ms = collections.defaultdict(list)
@@ -292,47 +288,22 @@ def main():
                 best, bestd = c, d
         return best or cands[0]
 
-    def session_names_of(cwd):
-        """(project, [candidate session names]) for a worktree or session-home cwd.
-        A nested brian worktree (.worktrees/explore/<name>) may be named either way."""
-        if not cwd:
-            return None, []
-        m = re.match(r".*/Code/([^/]+)-worktrees/([^/]+)", cwd)
-        if m:
-            return m.group(1), [m.group(2)]
-        m = re.match(r".*/Code/([^/]+)/\.worktrees/([^/]+)(?:/([^/]+))?", cwd)
-        if m:
-            names = ([f"{m.group(2)}/{m.group(3)}", m.group(3)] if m.group(3) else []) + [m.group(2)]
-            return m.group(1), names
-        m = re.match(r".*/\.nido/sessions/([^/]+)/([^/]+)", cwd)
-        if m:
-            return m.group(1), [m.group(2), m.group(2).replace("~", "/")]
-        return None, []
-
     unit_cwd_ws = collections.defaultdict(set)
     for u in by_table["unit_cwd"]:
         unit_cwd_ws[u["cwd"].rstrip("/")].add(u["ws"])
 
     def operator_ws(cwd, ms):
-        """The workstream of the unit whose worktree a session ran in. Returns (ws, how)."""
-        proj, names = session_names_of(cwd)
-        if not names:
+        """The workstream of the unit whose worktree a session ran in: the unit
+        provisioned at the longest path that is cwd or contains it. The core's
+        provision records are the only evidence. Returns (ws, how)."""
+        cwd = (cwd or "").rstrip("/")
+        best = None
+        for ucwd in unit_cwd_ws:
+            if (cwd == ucwd or cwd.startswith(ucwd + "/")) and (best is None or len(ucwd) > len(best)):
+                best = ucwd
+        if best is None:
             return None, None
-        def scoped(c):
-            c = set(c)
-            return sorted(w for w in c if w.startswith(proj + "/")) or sorted(c)
-        root = re.sub(r"(/(worktree|\.worktrees/[^/]+|[^/]+-worktrees/[^/]+)).*$", r"\1", cwd or "")
-        # Only a unit's worktree names its workstream: a session name, a briefing
-        # or a ticket ref is no evidence the rule admits.
-        tiers = [("unit worktree cwd", lambda n: unit_cwd_ws.get(root) or units_by_name.get(n))]
-        for how, look in tiers:
-            for name in names:
-                cands = look(name)
-                if cands:
-                    w = pick_ws(scoped(cands), ms)
-                    if w:
-                        return w, how
-        return None, None
+        return pick_ws(sorted(unit_cwd_ws[best]), ms), "unit worktree cwd"
 
     # When each unit came into service: its first turn's launch. The core's
     # provision record carries no time of its own.
@@ -438,21 +409,28 @@ def main():
         return cur
 
     # ---------------------------------------------------------- codex links
-    rollout_log = {}
+    rollout_log = collections.defaultdict(list)   # rollout -> its log launches, in order
     aggregates = []
     for t in totals:
         if t["kind"] == "rollout-link":
-            rollout_log[t["rollout"]] = t
+            rollout_log[t["rollout"]].append(t)
         elif t["kind"] == "aggregate":
             aggregates.append(t)
 
     # Output correction for log-only stream launches: the stream records usage
     # at each message's first content block; the launch's result event carries
     # the true output total.
+    # Responses a transcript also holds already carry their true output, so
+    # only what the launch total leaves after them is spread over the rest.
     stream_out = collections.defaultdict(int)
+    held_out = collections.defaultdict(int)
     for r in responses:
-        if r["src"] == "run-stream" and "transcript" not in r["copies"]:
-            stream_out[(r["file"], r["launch"])] += r.get("out") or 0
+        if r["src"] == "run-stream":
+            k = (r["file"], r["launch"])
+            if "transcript" in r["copies"]:
+                held_out[k] += r.get("out") or 0
+            else:
+                stream_out[k] += r.get("out") or 0
 
     # Fresh launches: first response of each launch whose record shows a fresh start.
     seen_sid_in_run = collections.defaultdict(set)
@@ -462,6 +440,25 @@ def main():
     # Responses in file order so 'first response of a launch' is well defined.
     responses.sort(key=lambda r: (r.get("run_dir") or "", log_mtime.get((r.get("run_dir"), os.path.basename(r["file"])), 0),
                                   r["file"], r["ord"]))
+    # Each codex rollout row to the log launch it belongs to. Launches of one log
+    # sharing a rollout are told apart by its tasks when it has one per launch;
+    # otherwise nothing separates them and the attempt is unknown.
+    for r in responses:
+        links = rollout_log.get(r["file"]) if r["src"] == "codex-rollout" else None
+        if not links:
+            continue
+        links.sort(key=lambda t: (t["file"], t["launch"]))
+        if len(links) == 1:
+            r["_link"], r["_link_launch"] = links[0], links[0]["launch"]
+        elif links[0].get("rollout_tasks") == len(links):
+            k = min(r.get("task") or 0, len(links) - 1)
+            r["_link"], r["_link_launch"] = links[k], links[k]["launch"]
+            r["launch"] = k   # a separate launch of the session
+        else:
+            r["_link"], r["_link_launch"] = links[0], None
+            # Launches in different logs name different rounds: the round is unknown too.
+            r["_link_round_unknown"] = len({t["file"] for t in links}) > 1
+
     launch_first = set()
     for r in responses:
         lk = (r["file"], r.get("launch"))
@@ -479,11 +476,10 @@ def main():
         run_id = None
         attempt = 1
         rnd = None
-        fresh = None
         prompt_tok_chars = None
         # Subagent transcripts take their parent session's role (resolved after the pass).
         if r.get("subagent_of") and r["src"] == "transcript":
-            return "__subagent__", None, None, None, 1, None, None, None
+            return "__subagent__", None, None, None, 1, None, None
         # 1. A core turn, by its directory or its session id.
         t = turn_by_dir.get(r.get("turn_dir")) if r.get("turn_dir") else None
         if t is None and sid in turn_by_sid and not r.get("run_dir"):
@@ -517,19 +513,13 @@ def main():
                 sr = skill_at(fp, r.get("transcript_ord", r["ord"]) if r.get("transcript") else r["ord"])
                 if sr:
                     role = sr
-            run_n = r.get("turn_run")
-            if r.get("_first_in_launch"):
-                if r["src"] == "turn-stream":
-                    fresh = (run_n == 1)
-                elif r.get("file_first_parent_null"):
-                    fresh = True
             prompt_tok_chars = first_prompt.get(r.get("transcript") or r["file"])
-            return role, ws_id, rule, run_id, attempt, rnd, fresh, prompt_tok_chars
+            return role, ws_id, rule, run_id, attempt, rnd, prompt_tok_chars
         # 2. A review-loop log in a run directory (claude stream or codex rollout).
         run_dir = r.get("run_dir")
         log_file = None
-        if r["src"] == "codex-rollout" and r["file"] in rollout_log:
-            link = rollout_log[r["file"]]
+        if r.get("_link"):
+            link = r["_link"]
             run_dir, log_file = link["run_dir"], os.path.basename(link["file"])
         elif run_dir:
             log_file = os.path.basename(r["file"]) if r["src"] == "run-stream" else None
@@ -552,8 +542,10 @@ def main():
                 # A launch after the first in one log is a further attempt: a
                 # stream's init ordinal, or the codex launch its rollout is.
                 li = (r.get("launch") if r["src"] == "run-stream"
-                      else rollout_log[r["file"]].get("launch") if r["src"] == "codex-rollout" else 0)
-                if got and (li or 0) > 0:
+                      else r["_link_launch"] if r.get("_link") else 0)
+                if got and li is None:
+                    got = (got[0], None, None if r.get("_link_round_unknown") else got[2])   # attempt unknown
+                elif got and (li or 0) > 0:
                     got = (got[0], got[1] + li, got[2])
                 if got and r.get("_first_in_launch"):
                     stem = STAND_IN.sub("", log_file[:-4])
@@ -572,50 +564,57 @@ def main():
             else:
                 # Neither run rule claims it: unattributed, its review role kept aside.
                 r["_review_role"], role, rule = role, "unattributed", None
-            if r.get("_first_in_launch"):
-                if sid in seen_sid_in_run[run_id]:
-                    fresh = False
-                else:
-                    fresh = True
-                if sid:
-                    seen_sid_in_run[run_id].add(sid)
-            return role, ws_id, rule, run_id, attempt, rnd, fresh, prompt_tok_chars
+            r["_review_run"] = run_id
+            return role, ws_id, rule, run_id, attempt, rnd, prompt_tok_chars
         # 3. A triggered run's session, by run.edn.
         if sid in run_edn_by_sid:
             re_ = run_edn_by_sid[sid]
             role = run_skill_role(re_.get("skill") or re_.get("trigger"))
             w = re_.get("workstream_id")
             ws_id = f"{re_.get('project')}/{w}" if w and re_.get("project") else w
-            if r.get("_first_in_launch") and r.get("file_first_parent_null"):
-                fresh = True
-            return role, ws_id, "run.edn session id", re_["run_id"], 1, None, fresh, first_prompt.get(r["file"])
+            return role, ws_id, "run.edn session id", re_["run_id"], 1, None, first_prompt.get(r["file"])
         # 4. Subagent of an attributed parent session: resolved after the pass.
         if r.get("subagent_of"):
-            return "__subagent__", None, None, None, 1, None, None, None
+            return "__subagent__", None, None, None, 1, None, None
         # 5. A session in a unit's worktree or session home: operator chat.
         w, how = operator_ws(r.get("cwd"), ms)
         if w:
-            if r.get("_first_in_launch") and r.get("file_first_parent_null"):
-                fresh = True
-            return "operator chat", w, how, None, 1, None, fresh, first_prompt.get(r["file"])
+            return "operator chat", w, how, None, 1, None, first_prompt.get(r["file"])
         # 6. The board-title sweep: haiku, headless, no nido key.
-        # Freshness and the first prompt are the launch's own record, claimed or not.
-        if r.get("_first_in_launch") and r.get("file_first_parent_null"):
-            fresh = True
         if "haiku" in (r.get("model") or "") and (r.get("entrypoint") in ("sdk-cli", None)):
-            return "title sweep", None, "haiku headless, no key", None, 1, None, fresh, first_prompt.get(r["file"])
-        return "unattributed", None, None, None, 1, None, fresh, first_prompt.get(r["file"])
+            return "title sweep", None, "haiku headless, no key", None, 1, None, first_prompt.get(r["file"])
+        return "unattributed", None, None, None, 1, None, first_prompt.get(r["file"])
+
+    def launch_freshness(r):
+        """Whether a launch started fresh (True), carried a conversation (False) or
+        shows neither (None), from the launch's own record alone, whatever rule
+        claims its rows: a core turn's run number, a review run's sessions, or
+        the transcript file's first message."""
+        if not r.get("_first_in_launch"):
+            return None
+        if r["src"] == "turn-stream":
+            return r.get("turn_run") == 1
+        run = r.get("_review_run")
+        if run:
+            sid = r.get("sid")
+            carried = sid in seen_sid_in_run[run]
+            if sid:
+                seen_sid_in_run[run].add(sid)
+            return not carried
+        return {"fresh": True, "carried": False}.get(r.get("file_start"))
 
     pending_sub = []
     for r in responses:
-        role, ws_id, rule, run_id, attempt, rnd, fresh, pchars = attribute(r)
+        role, ws_id, rule, run_id, attempt, rnd, pchars = attribute(r)
+        fresh = launch_freshness(r)
         row = make_row(r, role, ws_id, rule, run_id, attempt, rnd, fresh, pchars)
         # Output correction for log-only launches (claude reviewer).
         if r["src"] == "run-stream" and "transcript" not in r["copies"]:
             k = (r["file"], r["launch"])
             true_out, seen = results_out.get(k), stream_out.get(k)
-            if true_out and seen and true_out > seen:
-                row["out"] = round((r.get("out") or 0) * true_out / seen)
+            left = true_out - held_out.get(k, 0) if true_out else None
+            if left and seen and left > seen:
+                row["out"] = round((r.get("out") or 0) * left / seen)
                 row["out_scaled"] = True
         row["total"] = sum(row[c] or 0 for c in ("inp", "cr", "cw", "out"))
         if role == "__subagent__":
@@ -627,11 +626,9 @@ def main():
     for v in parent_role_ts.values():
         v.sort(key=lambda x: x[0])
     for row in pending_sub:
-        # A subagent launch's freshness and first prompt are its own transcript's.
+        # A subagent launch's first prompt is its own transcript's.
         if row["first_in_launch"]:
             row["first_prompt_chars"] = first_prompt.get(row["file"])
-            if row["file_first_parent_null"]:
-                row["fresh"] = True
         par = parent_role_ts.get(row["subagent_of"])
         if par:
             ms = iso_ms(row.get("ts")) or 0
@@ -722,7 +719,7 @@ def make_row(r, role, ws_id, rule, run_id, attempt, rnd, fresh, pchars):
         "first_in_launch": bool(r.get("_first_in_launch")),
         "sidechain": bool(r.get("sidechain")), "subagent_of": r.get("subagent_of"),
         "file": r["file"], "sid": r.get("sid"), "launch_key": f'{r["file"]}#{r.get("launch")}',
-        "file_first_parent_null": bool(r.get("file_first_parent_null")),
+        "file_start": r.get("file_start"),
         "_turn_dir": r.get("turn_dir"), "turn_run": r.get("turn_run"),
     }
 

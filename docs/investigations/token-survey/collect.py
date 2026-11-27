@@ -168,7 +168,10 @@ def parse_claude_jsonl(path, source, keys):
                                "head": text[:200], "chars": len(text),
                                "sidechain": sidechain, "ts": o.get("timestamp")})
     for r in responses:
-        r["file_first_parent_null"] = (first_parent is None)
+        # The file's own start: no parent is a fresh conversation, a parent is one
+        # carried over from before the file, and no message at all shows neither.
+        r["file_start"] = ("unknown" if first_parent == "unseen"
+                           else "fresh" if first_parent is None else "carried")
     return responses, events, failures
 
 
@@ -207,6 +210,7 @@ def parse_codex_rollout(path):
     last_total = None
     have_records = False
     rows_tc = []
+    tasks = []
     try:
         f = open(path, "r", encoding="utf-8", errors="replace")
     except OSError as e:
@@ -216,7 +220,7 @@ def parse_codex_rollout(path):
             if ('"token_' not in line and '"session_meta"' not in line
                     and '"turn_context"' not in line and '"function_call"' not in line
                     and '"custom_tool_call"' not in line and '"function_call_output"' not in line
-                    and '"custom_tool_call_output"' not in line):
+                    and '"custom_tool_call_output"' not in line and '"task_started"' not in line):
                 continue
             try:
                 o = json.loads(line)
@@ -230,6 +234,8 @@ def parse_codex_rollout(path):
                 cwd = p.get("cwd")
             elif t == "turn_context":
                 model = p.get("model") or model
+            elif t == "event_msg" and p.get("type") == "task_started":
+                tasks.append(ord_)
             elif t == "token_usage_record":
                 have_records = True
                 u = p.get("usage") or {}
@@ -257,6 +263,9 @@ def parse_codex_rollout(path):
             responses.append(_codex_row(path, ord_, ts, sid, cwd, model, f"{path}#{ord_}", u))
     # A codex response's usage record follows the items it emitted, so a call
     # belongs to the first response recorded after it in the rollout.
+    # Each task_started opens a turn of the session; a resumed launch opens one.
+    for r in responses:
+        r["task"] = max(0, bisect.bisect_right(tasks, r["ord"]) - 1)
     by_ord = sorted((r["ord"], r["mid"]) for r in responses)
     ords = [o for o, _ in by_ord]
     for e in events:
@@ -267,7 +276,7 @@ def parse_codex_rollout(path):
         r["sid"] = sid
         r["cwd"] = cwd
         r["model"] = r["model"] or model
-    return responses, events, failures, {"rollout": path, "sid": sid, "cwd": cwd}
+    return responses, events, failures, {"rollout": path, "sid": sid, "cwd": cwd, "tasks": len(tasks)}
 
 
 def _codex_output_chars(output):
@@ -288,7 +297,7 @@ def _codex_row(path, ord_, ts, sid, cwd, model, mid, u):
             # 'inp' means uncached input in every source.
             "inp": (inp - (cached or 0) - (cw or 0)) if inp is not None else None,
             "cr": cached, "cw": cw, "cw5": None, "cw1h": None,
-            "out": u.get("output_tokens"), "file_first_parent_null": False}
+            "out": u.get("output_tokens"), "file_start": "unknown"}
 
 
 # ---------------------------------------------------------------- work items
@@ -528,6 +537,7 @@ def main():
         if sid and sid in rollouts:
             # Hand the log's attribution keys to the rollout's rows.
             c["rollout"] = rollouts[sid]["rollout"]
+            c["rollout_tasks"] = rollouts[sid]["tasks"]
             totals.append({**c, "kind": "rollout-link"})
         elif c["rounded_total"] is not None:
             totals.append({**c, "kind": "aggregate",
@@ -605,7 +615,7 @@ def merge_copy(copies, row):
     if row["src"] == "transcript":
         prev["transcript"] = row["file"]
         prev["transcript_ord"] = row["ord"]
-        prev["file_first_parent_null"] = row.get("file_first_parent_null")
+        prev["file_start"] = row.get("file_start")
         prev["subagent_of"] = prev.get("subagent_of") or row.get("subagent_of")
     # Keep the identical message id's position in every file it was read from,
     # so its events in either file can be read against it.

@@ -24,10 +24,10 @@ Every response is in exactly one row. Categories a source does not record are le
 | local CI/fix | 296 | 23.6M | 0 | 158.3k | 0 | 36.8k | 0 | 23.8M | 0.1% |
 | landing | 190 | 7.5M | 0 | 266.0k | 0 | 40.4k | 0 | 7.8M | 0.0% |
 | conductor turns | 26.7k | 294.6M | 0 | 65.0M | 0 | 2.6M | 0 | 362.2M | 2.2% |
-| operator chat | 1.8k | 46.8M | 0 | 3.1M | 0 | 205.4k | 0 | 50.1M | 0.3% |
+| operator chat | 1.7k | 45.4M | 0 | 3.0M | 0 | 200.1k | 0 | 48.6M | 0.3% |
 | other nido runs | 9.0k | 380.2M | 0 | 22.9M | 0 | 2.6M | 0 | 405.7M | 2.5% |
 | title sweep | 1.1k | 25.9M | 0 | 8.8M | 0 | 20.6k | 0 | 34.7M | 0.2% |
-| unattributed | 8.3M | 4.00B | 16.8M | 67.1M | 0 | 12.9M | 540.6k | 4.10B | 25.2% |
+| unattributed | 8.3M | 4.00B | 16.8M | 67.2M | 0 | 12.9M | 540.6k | 4.11B | 25.2% |
 | **all** | 154.4M | 15.16B | 31.2M | 569.4M | 0 | 122.1M | 260.9M | 16.30B | 100.0% |
 
 By role within each phase:
@@ -49,14 +49,14 @@ By role within each phase:
 | local CI/fix | local CI/fix | 140 | 0 | 296 | 23.6M | 0 | 158.3k | 0 | 36.8k | 0 | 23.8M | 0.1% |
 | landing | landing | 91 | 0 | 190 | 7.5M | 0 | 266.0k | 0 | 40.4k | 0 | 7.8M | 0.0% |
 | conductor turns | conductor turns | 10,603 | 0 | 26.7k | 294.6M | 0 | 65.0M | 0 | 2.6M | 0 | 362.2M | 2.2% |
-| operator chat | operator chat | 797 | 0 | 1.8k | 46.8M | 0 | 3.1M | 0 | 205.4k | 0 | 50.1M | 0.3% |
+| operator chat | operator chat | 775 | 0 | 1.7k | 45.4M | 0 | 3.0M | 0 | 200.1k | 0 | 48.6M | 0.3% |
 | other nido runs | review-loop analysis | 4,339 | 0 | 8.5k | 357.4M | 0 | 21.9M | 0 | 2.4M | 0 | 381.8M | 2.3% |
 | other nido runs | improvement sweep | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.0% |
 | other nido runs | review-queue grooming | 249 | 0 | 483 | 22.8M | 0 | 930.4k | 0 | 147.2k | 0 | 23.9M | 0.1% |
 | other nido runs | other triggered runs | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.0% |
 | other nido runs | review: unrecognised | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.0% |
 | title sweep | title sweep | 527 | 0 | 1.1k | 25.9M | 0 | 8.8M | 0 | 20.6k | 0 | 34.7M | 0.2% |
-| unattributed | unattributed | 23,283 | 8 | 8.3M | 4.00B | 16.8M | 67.1M | 0 | 12.9M | 540.6k | 4.10B | 25.2% |
+| unattributed | unattributed | 23,305 | 8 | 8.3M | 4.00B | 16.8M | 67.2M | 0 | 12.9M | 540.6k | 4.11B | 25.2% |
 
 Check: the role rows sum to 16.30B; the collected total is 16.30B — equal.
 
@@ -83,7 +83,7 @@ Model by phase (total tokens):
 | local CI/fix | 23.8M | 0 | 0 | 0 | 0 | 0 |
 | landing | 7.8M | 0 | 0 | 0 | 0 | 0 |
 | conductor turns | 362.2M | 0 | 0 | 0 | 0 | 0 |
-| operator chat | 50.1M | 0 | 0 | 0 | 0 | 0 |
+| operator chat | 48.6M | 0 | 0 | 0 | 0 | 0 |
 | other nido runs | 405.7M | 0 | 0 | 0 | 0 | 0 |
 | title sweep | 0 | 0 | 0 | 34.7M | 0 | 0 |
 | unattributed | 4.02B | 63.7M | 22.5M | 852.7k | 0 | 584.8k |
@@ -107,7 +107,7 @@ A response is typed by the workstream it is attributed to; responses with no wor
 | work type | workstreams | input | cache-read | cache-write 5m | cache-write 1h | cache-write (no split) | output | aggregate-only (est.) | total | share |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | refactor/design-band | 65 | 50.1M | 3.94B | 3.5M | 171.8M | 0 | 43.5M | 154.8M | 4.37B | 26.8% |
-| (no workstream) | — | 8.3M | 4.19B | 16.8M | 86.4M | 0 | 14.3M | 540.6k | 4.32B | 26.5% |
+| (no workstream) | — | 8.3M | 4.19B | 16.8M | 86.5M | 0 | 14.3M | 540.6k | 4.32B | 26.5% |
 | bug fix | 38 | 32.4M | 2.65B | 6.0M | 76.4M | 0 | 19.2M | 20.7M | 2.81B | 17.2% |
 | feature | 61 | 21.4M | 1.70B | 4.3M | 57.8M | 0 | 13.3M | 29.9M | 1.83B | 11.2% |
 | review-machinery | 146 | 33.9M | 1.56B | 581.9k | 74.3M | 0 | 17.3M | 20.8M | 1.71B | 10.5% |
@@ -118,9 +118,9 @@ A response is typed by the workstream it is attributed to; responses with no wor
 
 | project | workstreams | input | cache-read | cache-write 5m | cache-write 1h | cache-write (no split) | output | aggregate-only (est.) | total | share |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| brian | 191 | 54.4M | 5.80B | 13.8M | 195.5M | 0 | 47.7M | 155.3M | 6.26B | 38.4% |
-| nido | 2,049 | 90.2M | 5.02B | 581.9k | 275.9M | 0 | 57.8M | 91.4M | 5.54B | 34.0% |
-| (no workstream) | — | 8.3M | 4.19B | 16.8M | 86.4M | 0 | 14.3M | 540.6k | 4.32B | 26.5% |
+| brian | 191 | 54.4M | 5.80B | 13.8M | 195.4M | 0 | 47.7M | 155.3M | 6.26B | 38.4% |
+| nido | 2,049 | 90.2M | 5.02B | 581.9k | 275.8M | 0 | 57.8M | 91.4M | 5.54B | 34.0% |
+| (no workstream) | — | 8.3M | 4.19B | 16.8M | 86.5M | 0 | 14.3M | 540.6k | 4.32B | 26.5% |
 | fukan | 5 | 1.5M | 123.1M | 0 | 9.3M | 0 | 1.9M | 9.1M | 144.8M | 0.9% |
 | babel | 2 | 778 | 27.9M | 0 | 2.3M | 0 | 486.9k | 4.7M | 35.4M | 0.2% |
 
@@ -128,9 +128,9 @@ A response is typed by the workstream it is attributed to; responses with no wor
 
 | diff size | workstreams | input | cache-read | cache-write 5m | cache-write 1h | cache-write (no split) | output | aggregate-only (est.) | total | share |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| no landing recorded | 2,135 | 75.6M | 6.51B | 12.2M | 281.6M | 0 | 60.5M | 152.1M | 7.10B | 43.5% |
-| (no workstream) | — | 8.3M | 4.19B | 16.8M | 86.4M | 0 | 14.3M | 540.6k | 4.32B | 26.5% |
-| landed, diff unknown | 31 | 11.9M | 1.25B | 2.0M | 56.5M | 0 | 12.4M | 44.1M | 1.38B | 8.5% |
+| no landing recorded | 2,135 | 75.6M | 6.51B | 12.2M | 281.5M | 0 | 60.5M | 152.1M | 7.10B | 43.5% |
+| (no workstream) | — | 8.3M | 4.19B | 16.8M | 86.5M | 0 | 14.3M | 540.6k | 4.32B | 26.5% |
+| landed, diff unknown | 31 | 11.9M | 1.25B | 2.0M | 56.4M | 0 | 12.4M | 44.1M | 1.38B | 8.5% |
 | 301–1500 lines | 36 | 18.7M | 1.07B | 0 | 50.8M | 0 | 12.3M | 23.3M | 1.17B | 7.2% |
 | 51–300 lines | 22 | 15.6M | 880.6M | 0 | 30.9M | 0 | 7.1M | 7.1M | 941.3M | 5.8% |
 | >1500 lines | 16 | 12.5M | 695.7M | 149.1k | 45.7M | 0 | 11.0M | 33.5M | 798.5M | 4.9% |
@@ -140,11 +140,11 @@ A response is typed by the workstream it is attributed to; responses with no wor
 
 | review rounds | workstreams | input | cache-read | cache-write 5m | cache-write 1h | cache-write (no split) | output | aggregate-only (est.) | total | share |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| >30 rounds | 33 | 53.5M | 4.49B | 8.5M | 169.3M | 0 | 42.3M | 115.2M | 4.88B | 29.9% |
-| 11–30 rounds | 83 | 71.5M | 4.45B | 5.0M | 174.7M | 0 | 43.2M | 108.6M | 4.85B | 29.8% |
-| (no workstream) | — | 8.3M | 4.19B | 16.8M | 86.4M | 0 | 14.3M | 540.6k | 4.32B | 26.5% |
+| >30 rounds | 34 | 54.6M | 4.58B | 8.7M | 171.5M | 0 | 43.0M | 115.2M | 4.97B | 30.5% |
+| 11–30 rounds | 82 | 70.3M | 4.36B | 4.8M | 172.4M | 0 | 42.5M | 108.6M | 4.76B | 29.2% |
+| (no workstream) | — | 8.3M | 4.19B | 16.8M | 86.5M | 0 | 14.3M | 540.6k | 4.32B | 26.5% |
 | 4–10 rounds | 95 | 16.6M | 1.24B | 850.4k | 62.9M | 0 | 15.3M | 27.1M | 1.36B | 8.4% |
-| 0 rounds | 1,940 | 134.8k | 551.4M | 0 | 59.4M | 0 | 3.7M | 1.1M | 615.7M | 3.8% |
+| 0 rounds | 1,940 | 134.8k | 550.8M | 0 | 59.4M | 0 | 3.7M | 1.1M | 615.1M | 3.8% |
 | 1–3 rounds | 96 | 4.4M | 240.4M | 0 | 16.6M | 0 | 3.4M | 8.4M | 273.2M | 1.7% |
 
 ## 4. Drivers of token use
@@ -183,11 +183,11 @@ The context a call sends is its input + cache-read + cache-write tokens. Per rol
 | local CI/fix | 140 | 190.9k | 215.4k | 50 | 99.2% |
 | landing | 91 | 84.0k | 118.3k | 30 | 96.1% |
 | conductor turns | 10,603 | 30.3k | 45.9k | 3 | 81.3% |
-| operator chat | 797 | 64.1k | 74.2k | 4 | 93.4% |
+| operator chat | 775 | 64.1k | 74.0k | 4 | 93.4% |
 | review-loop analysis | 4,339 | 86.2k | 113.7k | 15 | 93.6% |
 | review-queue grooming | 249 | 93.1k | 124.6k | 28 | 95.5% |
 | title sweep | 527 | 78.0k | 89.0k | 1 | 74.7% |
-| unattributed | 23,283 | 162.7k | 311.4k | 14 | 97.4% |
+| unattributed | 23,305 | 162.5k | 311.4k | 14 | 97.4% |
 
 Calls whose context exceeds 200k tokens: 17,264 (11.4% of calls), carrying **28.3%** of all tokens.
 
@@ -209,7 +209,7 @@ Responses made inside subagents: **1.48B tokens (9.1%)** over 193 subagent launc
 
 ### System-prompt size
 
-Read only from launches whose own record shows a fresh start: a core turn's run-1, the first launch of a session in a review run, or a transcript whose first record has no parent. Of 12,519 launches, 11,303 (90.3%) are fresh, 637 (5.1%) resume a carried conversation and 579 (4.6%) show neither (freshness unknown); only the fresh ones are measured here. A fresh launch's starting context (its first call's input + cache-write + cache-read) holds the system prompt, the tool definitions and the first prompt; the first prompt is estimated from its recorded text at 4 characters per token, and the remainder is reported as the harness's system prompt and tools (an estimate).
+Read only from launches whose own record shows a fresh start: a core turn's run-1, the first launch of a session in a review run, or a transcript whose first record has no parent. Of 12,519 launches, 11,304 (90.3%) are fresh, 1,178 (9.4%) resume a carried conversation and 37 (0.3%) show neither (freshness unknown); only the fresh ones are measured here. A fresh launch's starting context (its first call's input + cache-write + cache-read) holds the system prompt, the tool definitions and the first prompt; the first prompt is estimated from its recorded text at 4 characters per token, and the remainder is reported as the harness's system prompt and tools (an estimate).
 
 | role | fresh launches | median starting context (measured) | median first prompt (est.) | median harness system prompt + tools (est.) |
 |---|---:|---:|---:|---:|
@@ -232,7 +232,7 @@ Read only from launches whose own record shows a fresh start: a core turn's run-
 | title sweep | 514 | 78.0k | 61 | 78.0k |
 | unattributed | 210 | 28.5k | 923 | 24.4k |
 
-87 fresh launches have no recorded first prompt (its text is in neither a prompt file nor the transcript), so their first prompt cannot be separated from the harness; they are left out of the estimate above.
+88 fresh launches have no recorded first prompt (its text is in neither a prompt file nor the transcript), so their first prompt cannot be separated from the harness; they are left out of the estimate above.
 
 Median harness estimate per model: claude-opus-5-5: 27.7k (8,857 launches); gpt-6.1-sol: 22.9k (1,763 launches); claude-haiku-5-5: 78.0k (519 launches); claude-fable-5-2: 29.3k (69 launches); claude-sonnet-5-5: 27.5k (6 launches); claude-opus-5: 23.8k (2 launches).
 
@@ -261,7 +261,7 @@ Tool results add an estimated 201.8M tokens on the call that first receives them
 
 ### Retries
 
-Launches whose provenance marks them as a retry (a `-reask-N` file, a warden relaunch, a launch after the first in one review log) used **208.7M tokens (1.3%)**. Core turns that ended failed or cancelled used 1.06B (6.5%). Retries by role: design rounds: amend 205.8M; baseline rounds: amend 2.5M; design rounds: judge 424.7k.
+Launches whose provenance marks them as a retry (a `-reask-N` file, a warden relaunch, a launch after the first in one review log) used **208.7M tokens (1.3%)**. Core turns that ended failed or cancelled used 1.06B (6.5%). Retries by role: design rounds: amend 205.8M; baseline rounds: amend 2.5M; design rounds: judge 424.7k. A further 0 came from codex launches of one log that share a rollout with nothing separating them, so their attempt is unknown and they are not counted as retries.
 
 ## 5. The ten workstreams and runs that used the most tokens
 
@@ -277,8 +277,8 @@ An entity is a workstream, or a run that names no workstream. Its reason is the 
 | 6 | `brian/ws-20261116-325d89` | LaTeX in generated PDFs renders as maths | implementation seats (44.0%) | 277.7M | 1.7% | tool-output share: 18.8% vs median 1.0% (19.6×) |
 | 7 | `brian/ws-20261125-e58316` | Teacher views label Oral AI Dialogue apart from Written activities | implementation seats (74.2%) | 273.3M | 1.7% | tool-output share: 55.4% vs median 1.0% (57.6×) |
 | 8 | `nido/ws-20261123-0ee6ff` | Surface all open asks, isolate unit turns | design rounds (58.0%) | 244.9M | 1.5% | tool-output share: 19.1% vs median 1.0% (19.9×) |
-| 9 | `brian/ws-20261124-35a103` | Teacher quiz pictures and AI Dialogue changes | implementation seats (45.5%) | 236.2M | 1.4% | tool-output share: 22.6% vs median 1.0% (23.5×) |
-| 10 | `brian/ws-20261119-1c9605` | Sync toggle for dialogue course materials | implementation seats (51.3%) | 235.8M | 1.4% | tool-output share: 27.5% vs median 1.0% (28.6×) |
+| 9 | `brian/ws-20261119-1c9605` | Sync toggle for dialogue course materials | implementation seats (51.3%) | 235.8M | 1.4% | tool-output share: 27.5% vs median 1.0% (28.6×) |
+| 10 | `brian/ws-20261124-35a103` | Teacher quiz pictures and AI Dialogue changes | implementation seats (45.7%) | 235.3M | 1.4% | tool-output share: 22.6% vs median 1.0% (23.6×) |
 
 ## 6. Candidate levers, ranked by tokens saved
 
@@ -298,7 +298,7 @@ The savings overlap (a late round's calls are also long-context calls), so they 
 
 ## 7. Data-quality caveats
 
-- **Unattributed: 25.2% of all tokens** (4.10B). Per source store:
+- **Unattributed: 25.2% of all tokens** (4.11B). Per source store:
 
 | store | tokens | unattributed | unattributed share | first response | last response |
 |---|---:|---:|---:|---|---|
@@ -322,7 +322,7 @@ The savings overlap (a late round's calls are also long-context calls), so they 
 | subagent of an unattributed session | 757.5M | 4.6% |
 | run.edn session id | 236.6M | 1.5% |
 | review run directory · unit provisioned at the run's target cwd | 55.8M | 0.3% |
-| unit worktree cwd | 50.1M | 0.3% |
+| unit worktree cwd | 48.6M | 0.3% |
 | haiku headless, no key | 34.7M | 0.2% |
 
 - **Pre-core work is unattributed.** Before the core ran unit turns, a session's implementation ran as a person-launched agent in a worktree no unit was provisioned at, so no rule claims it: 3.43B of the unattributed tokens predate the first core turn stream (2026-11-23).

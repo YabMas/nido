@@ -570,6 +570,8 @@ def main():
     # Retries.
     retry = [r for r in rows if (r.get("attempt") or 1) > 1]
     retry_tok = sum(r["total"] for r in retry)
+    # Launches of one log sharing a codex rollout that nothing separates.
+    unknown_attempt_tok = sum(r["total"] for r in rows if "attempt" in r and r["attempt"] is None)
     failed = [r for r in rows if r.get("turn_status") in ("failed", "cancelled")]
     failed_tok = sum(r["total"] for r in failed)
     retry_by_role = collections.defaultdict(int)
@@ -581,7 +583,9 @@ def main():
       f"launch after the first in one review log) used "
       f"**{M(retry_tok)} tokens ({pct(retry_tok, grand)})**. Core turns that ended failed or cancelled used "
       f"{M(failed_tok)} ({pct(failed_tok, grand)}). Retries by role: "
-      + "; ".join(f"{k} {M(v)}" for k, v in sorted(retry_by_role.items(), key=lambda kv: -kv[1])) + ".")
+      + "; ".join(f"{k} {M(v)}" for k, v in sorted(retry_by_role.items(), key=lambda kv: -kv[1])) + ". "
+      f"A further {M(unknown_attempt_tok)} came from codex launches of one log that share a rollout with nothing "
+      f"separating them, so their attempt is unknown and they are not counted as retries.")
     w("")
     drivers["retries"] = retry_tok
 
