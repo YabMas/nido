@@ -281,9 +281,9 @@ what was upgraded, or why the previous release still serves.
 
 **A Surface-only landing reloads in place instead.** The gate classifies the arc
 from the paths it changes, read against the bands `canvas/` declares
-(`nido.design.footprint`): when every path is a Surface source file, a resource
-only Surface names, or a test file only the tests that reach Surface reach, the
-gate runs exactly the test namespaces whose requires reach `nido.ui.*`, and after
+(`nido.design.footprint`): when every path is a Surface source file or a test
+namespace whose requires reach Surface — never a resource, a fixture or a test
+helper, since who reads those cannot be told from the ns forms — the gate runs exactly the test namespaces whose requires reach `nido.ui.*`, and after
 the push the landing rebases the root checkout and asks the running dashboard to
 reload the changed namespaces in place — the core, the intake host and the
 dashboard keep running, and no core upgrade runs. The core's release then names an
