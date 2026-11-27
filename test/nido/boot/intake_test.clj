@@ -9,6 +9,7 @@
    [nido.boot.intake :as intake]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
+   [nido.coordinator.source.queue :as queue]
    [nido.coordinator.source.registry :as sources]
    [nido.coordinator.work :as work]
    [nido.platform.core :as core]
@@ -180,6 +181,30 @@
                    (fn [st] (update st :units update-vals #(assoc % :status :closed))))
             (intake/dispatch! env tbp)
             (is (= 1 (units)) "keyed by its target and the envelope's identity")))))))
+
+(deftest a-failed-dispatch-holds-its-source-back-only-until-the-next-pass
+  (with-home
+    (fn [_]
+      (sources/register-source! {:type :test-src :schema [:map] :events [:map]
+                                 :start! (fn [_ _] {:stop! (fn [])})})
+      (let [sc       {:type :test-src :view :bugs :project :brian}
+            other    {:type :test-src :view :other :project :brian}
+            deliver! (fn [sc id] (sources/emit-broadcast! {:type :test-src :source-config sc
+                                                           :event-id id :payload {:id id}}))
+            seen     (atom [])
+            fail?    (atom true)]
+        (deliver! sc "a") (deliver! other "x") (deliver! sc "b")
+        (with-redefs [intake/dispatch! (fn [env _]
+                                         (when (and (= "a" (:id env)) @fail?)
+                                           (reset! fail? false)
+                                           (throw (ex-info "transient" {})))
+                                         (swap! seen conj (:id env)))]
+          (intake/dispatch-claims! {})
+          (is (= ["x"] @seen) "b waits behind a; another source-config is not held")
+          (is (= #{"a" "b"} (set (map :id (queue/claimed)))) "both stay claimed")
+          (intake/dispatch-claims! {})
+          (is (= ["x" "a" "b"] @seen) "the next pass of the same host dispatches them, in admission order")
+          (is (empty? (queue/claimed))))))))
 
 (deftest the-host-starts-and-stops-instances-and-never-calls-into-one
   (with-home

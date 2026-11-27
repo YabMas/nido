@@ -343,29 +343,22 @@
     :else (do (consume! env)
               (doseq [routed (events/route env triggers-by-project)] (route-fire! routed)))))
 
-(defonce ^:private !resumed?
-  ;; Whether this host has dispatched again the envelopes a previous one left claimed.
-  (atom false))
-
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   dispatch-claims!
   "Claim what the queue holds and dispatch each envelope, retiring it only once its dispatch
-   returned. The first pass of a host first dispatches again, whole, every envelope a previous
-   host left claimed. An envelope whose dispatch throws stays claimed, said with a word, and is
-   dispatched again when the host next starts — every outcome it already produced repeats as a
-   no-op, being keyed by its target and the envelope's identity. Envelopes are dispatched in the
-   order they were admitted, and one whose dispatch threw holds back every later one of its
-   source-config, left claimed with it — in this pass and every later one, until the host starts
-   again and dispatches them in order — so a source's later change never overtakes its earlier."
+   returned. Every pass first dispatches again, whole and in the order they were admitted, the
+   envelopes still claimed — left by a previous host, or by an earlier pass whose dispatch of them
+   threw — and only then what it newly claims; every outcome an envelope already produced repeats
+   as a no-op, being keyed by its target and the envelope's identity. An envelope whose dispatch
+   throws stays claimed, said with a word, and holds back every later one of its source-config,
+   left claimed with it until a later pass dispatches them in order — so a source's later change
+   never overtakes its earlier, and a failure that clears is passed on the next pass rather than
+   at the next host start."
   [triggers-by-project]
-  (let [first? (compare-and-set! !resumed? false true)
-        held   (queue/claimed)
-        left   (when first? held)
-        source #(when-let [{:keys [type source-config]} (:broadcast %)]
-                  [type (sources/config-hash source-config)])
-        ;; Past the first pass, what is still claimed was held back: its sources wait behind it.
-        stalled (volatile! (if first? #{} (set (keep source held))))]
-    (doseq [env (concat left (queue/drain!))]
+  (let [source  #(when-let [{:keys [type source-config]} (:broadcast %)]
+                   [type (sources/config-hash source-config)])
+        stalled (volatile! #{})]
+    (doseq [env (concat (queue/claimed) (queue/drain!))]
       (if (some-> (source env) (@stalled))
         (warn "left claimed behind an earlier envelope of its source — " (or (:id env) (:queue/claim env)))
         (try (dispatch! env triggers-by-project)
