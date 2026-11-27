@@ -544,3 +544,18 @@
       (let [r (reload/reload! [base])]
         (is (= base (:failed r)))
         (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")))))
+
+(deftest a-namespace-whose-loaded-once-forms-are-unknown-refuses
+  (testing "a baseline remember-loaded! could not take refuses the reload, leaving every defonce"
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base")]
+      (write! "base" "(def v 1)\n(defonce kept (atom :initial))\n(when false (defonce hidden nil))\n")
+      (require base)
+      (reload/remember-loaded!)
+      (reset! @(ns-resolve base 'kept) :mutated)
+      (write! "base" "(def v 2)\n(defonce kept (atom :initial))\n")
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= [] (:reloaded r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")
+        (is (= :mutated @@(ns-resolve base 'kept)) "the unchanged defonce kept its value")))))

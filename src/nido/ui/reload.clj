@@ -516,8 +516,11 @@
 
 (defonce ^:private loaded-forms
   ;; ns -> the once-forms its loaded code was evaluated from: every Surface namespace loaded when
-  ;; `remember-loaded!` ran, and each one a reload loaded for the first time. A namespace absent
-  ;; here was loaded by neither, so what its once-forms were is unknown and each is unmapped.
+  ;; `remember-loaded!` ran whose once-forms its source showed, and each one a reload loaded for
+  ;; the first time whose once-forms its source showed. A namespace absent here — loaded by
+  ;; neither, its source missing or its once-forms unsure, or dropped by a reload of it that
+  ;; failed — has once-forms the reload cannot tell changed or not, so a reload that would
+  ;; re-evaluate it is refused.
   (atom {}))
 
 (defonce ^:private reload-lock (Object.))
@@ -599,21 +602,25 @@
 (defn- reload-one!
   "Unmap the once-forms `now` (`once-forms`) of `n` that changed, then re-evaluate it. nil, or why it failed. A Surface
    namespace its reload loads for the first time is remembered as it loaded, whether or not the
-   reload of `n` completed."
+   reload of `n` completed. A namespace whose loaded once-forms are not remembered is neither
+   unmapped nor re-evaluated."
   [n now]
-  (let [was    (get @loaded-forms n ::unknown)
+  (let [was    (get @loaded-forms n)
         before (conj (loaded-surface) n)]
-    (doseq [[sym src] now
-            :when (or (= ::unknown was) (not= src (get was sym)))]
-      (ns-unmap n sym))
-    (try
-      (require n :reload)
-      (swap! loaded-forms assoc n now)
-      nil
-      (catch Throwable t
-        (swap! loaded-forms dissoc n)
-        (or (ex-message t) (str (class t))))
-      (finally (remember-new! before)))))
+    (if (nil? was)
+      "what its loaded defonce and defmulti forms were is not known, so which changed cannot be told"
+      (do
+        (doseq [[sym src] now
+                :when (not= src (get was sym))]
+          (ns-unmap n sym))
+        (try
+          (require n :reload)
+          (swap! loaded-forms assoc n now)
+          nil
+          (catch Throwable t
+            (swap! loaded-forms dissoc n)
+            (or (ex-message t) (str (class t))))
+          (finally (remember-new! before)))))))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :symbol]] :map]}
   reload!
@@ -627,7 +634,8 @@
    at the first that was not. Refused before any reload: a name outside `nido.ui.` among them; a
    namespace the reload would load for the first time that it cannot check (`first-loads`); and a
    namespace it would re-evaluate or first load whose defonce and defmulti forms its text cannot
-   show (`once-forms`) — the caller then restarts the process, which is always correct."
+   show (`once-forms`), or one it would re-evaluate whose loaded ones are not remembered
+   (`loaded-forms`) — the caller then restarts the process, which is always correct."
   [names]
   (locking reload-lock
     (if-let [bad (first (remove surface? names))]
@@ -656,6 +664,10 @@
           (some #(nil? (get texts %)) plan)
           {:failed (some #(when (nil? (get texts %)) %) plan) :why "its source is not on the classpath" :reloaded []}
           (map? fresh) (assoc fresh :reloaded [])
+          (some #(not (contains? @loaded-forms %)) plan)
+          {:failed (some #(when-not (contains? @loaded-forms %) %) plan)
+           :why "what its loaded defonce and defmulti forms were is not known, so which changed cannot be told"
+           :reloaded []}
           :else
           (if-let [[n o] (first (filter (comp :unsure val) (sort-by key onces)))]
             ;; refused before any reload, so nothing is left half-reloaded
