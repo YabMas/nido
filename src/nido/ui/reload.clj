@@ -130,29 +130,36 @@
              [(second f) f])))
 
 (defn- definition-kind
-  "Whether the definition form `form` makes a macro, as loading it will: :macro for a defmacro, or a
-   def, defn or defn- whose name or attribute map carries :macro; :fn for any other of those and for
-   defonce, defmulti and declare; :unknown for a form of any other head, whose expansion may make
-   one."
-  [form]
-  (let [[h nm & more] form
+  "Whether the definition form `form` of `sym` makes a macro, as loading it will: :macro when the
+   def its expansion holds for `sym` carries :macro on its name, whichever position of the form
+   put it there; :fn when every such def carries none; :unknown for a form whose head is no
+   clojure.core definer, whose expansion fails or holds no def of `sym`. A defmacro is :macro by
+   its head, since babashka's expansion of it does not carry the mark."
+  [sym form]
+  (let [h     (first form)
         core? (contains? #{nil "clojure.core"} (namespace h))
-        kind  (when core? (name h))
-        attr  (when (#{"defn" "defn-" "defmacro"} kind) (first (filter map? (take 2 more))))]
+        kind  (when core? (name h))]
     (cond
-      (not core?)                                  :unknown
-      (= "defmacro" kind)                          :macro
-      (and (#{"def" "defn" "defn-"} kind)
-           (or (:macro (meta nm)) (:macro attr)))  :macro
-      (#{"def" "defn" "defn-" "defonce" "defmulti" "declare"} kind) :fn
-      :else                                        :unknown)))
+      (not (#{"def" "defn" "defn-" "defmacro" "defonce" "defmulti" "declare"} kind)) :unknown
+      (= "defmacro" kind) :macro
+      :else
+      (let [x    (try (binding [*ns* (the-ns 'clojure.core)]
+                        (macroexpand (cons (if (= "def" kind) 'def (symbol "clojure.core" kind)) (rest form))))
+                      (catch Throwable _ ::failed))
+            defs (when (not= ::failed x)
+                   (filter #(and (seq? %) (= 'def (first %)) (= sym (second %)))
+                           (tree-seq coll? seq [x])))]
+        (cond
+          (empty? defs)                               :unknown
+          (some #(:macro (meta (second %))) defs)     :macro
+          :else                                       :fn)))))
 
 (defn- landed-doubt
   "Why `sym`, defined in `defs` (`definers` of the landed source of `lib`), may be a macro the
    loaded definition does not show, or nil."
   [lib sym defs]
   (if-let [form (get defs sym)]
-    (case (definition-kind form)
+    (case (definition-kind sym form)
       :fn      nil
       :macro   (str lib "/" sym " is a macro in its landed source, which may define a defonce or defmulti")
       :unknown (str lib "/" sym " is defined by a " (first form) " form, which may make it a macro"))
@@ -228,9 +235,10 @@
     (seq? f)
     (let [h (first f)
           j (when (symbol? h)
-              (if (once-name? h)
+              (cond
+                (once-name? h)
                 (str "its " h " is a defonce or defmulti that is not a plain top-level form")
-                (judge-head n env own h top?)))]
+                :else (judge-head n env own h top?)))]
       (cond
         (string? j) j
         (and (:macro j) top? (not= 'clojure.core (ns-name (:ns (meta (:macro j))))))

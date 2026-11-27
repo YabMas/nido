@@ -271,3 +271,20 @@
       (let [r (reload/reload! [base])]
         (is (= base (:failed r)))
         (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")))))
+
+(deftest a-macro-made-any-way-a-definition-allows-refuses-its-callers
+  (doseq [[label helper] [["by a trailing attribute map"
+                           "(defn mk ([_ _] nil) ([_ _ v] (list 'clojure.core/defonce 'state v)) {:macro true})\n"]
+                          ["by ^:macro on a def" "(def ^:macro mk (fn [_ _ v] (list 'clojure.core/defonce 'state v)))\n"]]]
+    (let [{:keys [write! ns]} (fixture!)
+          base (ns "base") top (ns "top")]
+      (write! "base" "(defn mk [v] v)\n")
+      (write! "top" (str "(:require [" base " :as b])") "(defonce state :old)\n")
+      (require top)
+      (reload/remember-loaded!)
+      (write! "base" helper)
+      (write! "top" (str "(:require [" base " :as b])") "(b/mk :new)\n")
+      (let [r (reload/reload! [base top])]
+        (is (#{base top} (:failed r)) label)
+        (is (= [] (:reloaded r)) label)
+        (is (= :old @(ns-resolve top 'state)) (str label ": nothing was re-evaluated"))))))
