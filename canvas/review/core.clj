@@ -519,6 +519,20 @@
     {:signature [:=> [:catn [:opts :map]] :any]
      :delegates [plain? emit-fn with-live-frame recording-interruption]}))
 
+(Module review-replay
+  "Recorded record loops replayed through the engine as it stands, to see where today's stopping
+   rules would have ended them. It hides where a recorded loop's rounds are read from and how they
+   are driven back through the round loop."
+  (Operation replay-recent!
+    "The replay of every record loop run in the last `days` days."
+    {:signature [:=> [:catn [:days :int]] [:vector :map]]})
+  (Operation diverged?
+    "Whether today's engine would have ended a run before its recorded end."
+    {:signature [:=> [:catn [:r :map]] :boolean]})
+  (Operation replay-line
+    "One divergence as a line."
+    {:signature [:=> [:catn [:r :map]] :string]}))
+
 (Module review-loop
   "The generic round loop: run the pipeline, judge, repeat until it converges or the cap is hit.
 
