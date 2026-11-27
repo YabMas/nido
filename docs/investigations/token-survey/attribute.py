@@ -217,6 +217,8 @@ def main():
     totals = load(f"{D}/totals.jsonl")
     jk = load(f"{D}/joinkeys.jsonl")
     diffs = {d["commit"]: d for d in load(f"{D}/diffs.jsonl")} if os.path.exists(f"{D}/diffs.jsonl") else {}
+    # Stream launches whose result total the collector dropped, and why.
+    dropped = {(d["file"], d["launch"]): d["why"] for d in load(f"{D}/dropped.jsonl")}
 
     by_table = collections.defaultdict(list)
     for r in jk:
@@ -282,7 +284,7 @@ def main():
 
     def pick_ws(cands, ms):
         cands = sorted(set(cands))
-        if len(cands) <= 1 or ms is None:
+        if len(cands) <= 1:
             return cands[0] if cands else None
         best, bestd = None, None
         for c in cands:
@@ -478,6 +480,14 @@ def main():
                 r["_launch_key"] = launch_of(anchor)
                 r["_stream_launch"] = (anchor["file"], anchor["launch"])
                 r["_launch_ord"] = (anchor["ord"], r["transcript_ord"])
+        # One after the transcript's last stream-held response has no stream
+        # response after it: it may belong to a later launch whose stream holds
+        # nothing of it, not to the anchor's. The report states its share.
+        for r in reversed(rs):
+            if r["src"] != "transcript":
+                break
+            if r.get("_stream_launch"):
+                r["_flags"] = r.get("_flags", []) + ["after last stream response"]
 
     # Output correction for log-only stream launches: the stream records usage
     # at each message's first content block; the launch's result event carries
@@ -533,11 +543,26 @@ def main():
     for r in launch_first.values():
         r["_first_in_launch"] = True
 
+    # A response only its transcript holds carries no run directory, so one of
+    # a review run's session falls to the session-id rules or to unattributed.
+    # It is told by its session: one a review run's own log also holds.
+    review_sids = {r["sid"] for r in responses
+                   if r.get("sid") and r.get("run_dir")
+                   and run_kind_of(os.path.basename(r["run_dir"])) in REVIEW_KINDS}
+    for r in responses:
+        if r["src"] == "transcript" and not r.get("run_dir") and r.get("sid") in review_sids:
+            r["_flags"] = r.get("_flags", []) + ["review-run session, transcript only"]
+        # A stream-only response of a launch whose result total was dropped
+        # keeps the stream's short output: no correction applies to it.
+        k = (r["file"], r["launch"])
+        if "transcript" not in r["copies"] and k in dropped:
+            r["_flags"] = r.get("_flags", []) + ["output uncorrected: " + dropped[k]]
+
     # Subagent responses inherit the role their parent session held at the time.
     parent_role_ts = collections.defaultdict(list)
 
     def attribute(r):
-        ms = iso_ms(r.get("ts"))
+        ms = iso_ms(r["ts"])   # the collector passes on no undated response
         sid = r.get("sid")
         role = ws_id = rule = None
         run_id = None
@@ -574,9 +599,12 @@ def main():
                 rs_ = run_trigger.get(key[len("run:"):]) or {}
                 trig = rs_.get("trigger")
                 role = run_skill_role(trigger_skill.get((rs_.get("project"), trig)) or trig)
+                # The skill is read from today's triggers.edn: a trigger since
+                # renamed or removed is not there, and its name stands in.
+                renamed = bool(trig) and (rs_.get("project"), trig) not in trigger_skill
             else:
                 ws_id = key
-                start = min([x["launched_ms"] for x in t["runs"] if x.get("launched_ms")] or [ms or 0])
+                start = min([x["launched_ms"] for x in t["runs"] if x.get("launched_ms")] or [ms])
                 if t["turn"].startswith("conductor-"):
                     role = "conductor turns"
                 else:
@@ -591,6 +619,8 @@ def main():
             sr = skill_of(r)
             if sr:
                 role = sr
+            elif key.startswith("run:") and renamed:
+                r["_flags"] = r.get("_flags", []) + ["trigger not in today's triggers.edn"]
             prompt_tok_chars = first_prompt.get(r.get("transcript") or r["file"])
             return role, ws_id, rule, run_id, attempt, rnd, prompt_tok_chars
         # 2. A review-loop log in a run directory (claude stream or codex rollout).
@@ -702,7 +732,7 @@ def main():
             pending_sub.append(row)
             continue
         if not r.get("sidechain") and sid_of(r):
-            parent_role_ts[sid_of(r)].append((iso_ms(r.get("ts")) or 0, role, ws_id, rule, run_id))
+            parent_role_ts[sid_of(r)].append((iso_ms(r["ts"]), role, ws_id, rule, run_id))
         out_rows.append(row)
     for v in parent_role_ts.values():
         v.sort(key=lambda x: x[0])
@@ -712,7 +742,7 @@ def main():
             row["first_prompt_chars"] = first_prompt.get(row["file"])
         par = parent_role_ts.get(row["subagent_of"])
         if par:
-            ms = iso_ms(row.get("ts")) or 0
+            ms = iso_ms(row["ts"])
             i = max(0, bisect.bisect_right([p[0] for p in par], ms) - 1)
             _, role, ws_id, rule, run_id = par[i]
             row.update(role=role, ws=ws_id, rule=(rule or "") + " · subagent of parent session",
@@ -815,6 +845,7 @@ def make_row(r, role, ws_id, rule, run_id, attempt, rnd, fresh, pchars):
         "launch_ord": list(r["_launch_ord"]),
         "file_start": r.get("file_start"),
         "_turn_dir": r.get("turn_dir"), "turn_run": r.get("turn_run"),
+        "flags": r.get("_flags", []),
     }
 
 

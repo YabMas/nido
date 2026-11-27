@@ -2,7 +2,7 @@
 """Stage 1 of the token survey: the collector.
 
 Reads, and only reads, the stores nido's launches write into and parses them into
-five flat tables under the data directory. Untrusted shape is parsed here and
+six flat tables under the data directory. Untrusted shape is parsed here and
 nowhere else; the attributor and the reporter read only these tables.
 
   responses.jsonl   one row per model response, deduplicated by message id
@@ -12,7 +12,9 @@ nowhere else; the attributor and the reporter read only these tables.
                     units, and every EDN record (run.edn, the ledger, the core's
                     entry and provision events) read by ledger_export.clj
   totals.jsonl      aggregate-only observations (a codex log's rounded total)
-  failures.jsonl    every file, line or record the collector could not read
+  dropped.jsonl     every stream launch whose result total was dropped, and why
+  failures.jsonl    every file, line or record the collector could not read,
+                    and every response or marker that carries no readable time
 
 Token categories a source does not carry are null (unknown), never zero.
 
@@ -28,6 +30,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+from datetime import datetime
 from multiprocessing import Pool
 
 HOME = os.path.expanduser("~")
@@ -52,6 +55,7 @@ STR = (str, type(None))
 COUNT = "count"          # a token or character count: a non-negative int, or None (unknown)
 INT = "int"              # an int that is not a bool
 STRS = "strs"            # a list of strings
+TS = "ts"                # an ISO-8601 time datetime.fromisoformat reads: never None
 _KEYS = {"subagent_of": STR, "turn_dir": STR, "turn_run": INT, "run_dir": STR}
 SCHEMA = {
     "response": {"mid": str, "ts": STR, "model": STR, "src": str, "file": str, "ord": INT,
@@ -97,12 +101,37 @@ SCHEMA = {
     "trigger_def": {"table": str, "project": str, "name": str, "skill": STR},
 }
 
+# What a row must carry to be passed on, beyond its table's SCHEMA. A copy of a
+# response may lack a time another copy supplies, so a parser's row may be
+# undated; the merged response may not. A prompt or a tool call is a marker the
+# attributor places by its time, so it may not either. A row that fails this is
+# a failure row, like any record the collector cannot read: the attributor never
+# sees an undated response or marker, and keeps no fallback for one.
+DATED_EVENTS = ("prompt", "meta_prompt", "tool_call")
+PASSED_ON = {"response": {"ts": TS}, "event": {"ts": TS}}
+
+
+def undated(table, row):
+    """Why `row` may not be passed on as `table`, or None when it may."""
+    for k, t in PASSED_ON[table].items():
+        if not _fits(row.get(k), t):
+            return f"undated: {row.get('kind') or table} {row.get('mid') or ''} has {k} {row.get(k)!r}"[:200]
+    return None
+
 
 def _fits(v, t):
     if t == COUNT:
         return v is None or (type(v) is int and v >= 0)
     if t == INT:
         return type(v) is int
+    if t == TS:
+        if not isinstance(v, str):
+            return False
+        try:
+            datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", v).replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        return True
     if t == STRS:
         return isinstance(v, list) and all(isinstance(x, str) for x in v)
     if t is float:
@@ -387,7 +416,7 @@ def parse_codex_rollout(path):
         elif t == "response_item" and p.get("type") in ("function_call", "custom_tool_call"):
             es.append(checked("event", {"file": path, "ord": ord_, "kind": "tool_call",
                                         "name": p.get("name"), "tool_use_id": p.get("call_id"),
-                                        "sidechain": False}))
+                                        "sidechain": False, "ts": o.get("timestamp")}))
         elif t == "response_item" and p.get("type") in ("function_call_output", "custom_tool_call_output"):
             es.append(checked("event", {"file": path, "ord": ord_, "kind": "tool_result",
                                         "tool_use_id": p.get("call_id"),
@@ -665,6 +694,29 @@ def main():
         stream_launches[mid] = {(r["file"], r["launch"]) for r in by_mid[mid]
                                 if r["src"] in ("run-stream", "turn-stream")}
     del by_mid
+    # A merged response no copy dates is a failure row, not a response. Its
+    # launch loses its result total, as a cut response's does below: the total
+    # covers it, and spread over the rest it would count its output after all.
+    # A transcript-only one cannot be placed in a launch without its time, so
+    # every stream launch of its session loses it.
+    # `dropped` names each launch whose result total goes, and why.
+    dropped = {}
+    undated_sids = set()
+    for mid in sorted(copies):
+        why = undated("response", copies[mid])
+        if not why:
+            continue
+        r = copies.pop(mid)
+        failures.append({"file": r["file"], "line": r["ord"], "why": why})
+        sl = stream_launches.pop(mid)
+        for l in sl:
+            dropped.setdefault(l, "undated response")
+        if not sl and r.get("sid"):
+            undated_sids.add(r["sid"])
+    for mid, sl in stream_launches.items():
+        if copies[mid].get("sid") in undated_sids:
+            for l in sl:
+                dropped.setdefault(l, "undated transcript-only response")
     # The cutoff reads the merged response, whose timestamp any copy may carry:
     # a stream copy without one must not outlive its transcript copy's exclusion.
     # A launch that loses a response to it loses its result total too: that
@@ -672,23 +724,23 @@ def main():
     # count their output after all.
     # A response only its transcript holds belongs to the stream launch of its
     # session that began last before it, as the attributor reads it.
-    cut_launches = set()
     if a.until:
-        cut = {mid for mid, r in copies.items() if r.get("ts") and r["ts"] >= a.until}
+        cut = {mid for mid, r in copies.items() if r["ts"] >= a.until}
         began = collections.defaultdict(dict)   # sid -> stream launch -> its first time
         for mid, sl in stream_launches.items():
             r = copies[mid]
             for l in sl:
-                if r.get("sid") and r.get("ts") and (l not in began[r["sid"]] or r["ts"] < began[r["sid"]][l]):
+                if r.get("sid") and (l not in began[r["sid"]] or r["ts"] < began[r["sid"]][l]):
                     began[r["sid"]][l] = r["ts"]
         for mid in sorted(cut):
             r = copies.pop(mid)
             if stream_launches[mid]:
-                cut_launches |= stream_launches[mid]
+                for l in stream_launches[mid]:
+                    dropped.setdefault(l, "cut response")
             elif r.get("sid"):
                 before = [(t, l) for l, t in began[r["sid"]].items() if t <= r["ts"]]
                 if before:
-                    cut_launches.add(max(before)[1])
+                    dropped.setdefault(max(before)[1], "cut transcript-only response")
     del stream_launches
 
     # Codex logs: per-call rows come from the rollout their header names; only
@@ -696,7 +748,6 @@ def main():
     totals = []
     until_s = None
     if a.until:
-        from datetime import datetime
         until_s = datetime.fromisoformat(a.until.replace("Z", "+00:00")).timestamp()
     for c in sorted(codex_logs, key=lambda c: (c["file"], c["launch"])):
         sid = c["codex_sid"]
@@ -721,13 +772,24 @@ def main():
     with open(os.path.join(a.out, "responses.jsonl"), "w") as f:
         for mid in sorted(copies):
             f.write(json.dumps(copies[mid], separators=(",", ":")) + "\n")
+    with open(os.path.join(a.out, "dropped.jsonl"), "w") as f:
+        for (fp, launch), why in sorted(dropped.items()):
+            f.write(json.dumps({"file": fp, "launch": launch, "why": why}, separators=(",", ":")) + "\n")
     with open(os.path.join(a.out, "totals.jsonl"), "w") as f:
         for t in totals:
             f.write(json.dumps(t, separators=(",", ":")) + "\n")
     # Events sorted by file then order, so the attributor reads them in file order.
     with open(os.path.join(a.out, "events.jsonl.tmp")) as f:
         evs = [json.loads(l) for l in f]
-    evs = [e for e in evs if not (e["kind"] == "result" and (e["file"], e["launch"]) in cut_launches)]
+    evs = [e for e in evs if not (e["kind"] == "result" and (e["file"], e["launch"]) in dropped)]
+    kept_evs = []
+    for e in evs:
+        why = undated("event", e) if e["kind"] in DATED_EVENTS else None
+        if why:
+            failures.append({"file": e["file"], "line": e["ord"], "why": why})
+        else:
+            kept_evs.append(e)
+    evs = kept_evs
     evs.sort(key=lambda e: (e["file"], e["ord"], e["kind"]))
     with open(os.path.join(a.out, "events.jsonl"), "w") as f:
         for e in evs:

@@ -835,6 +835,41 @@ def main():
     for k, v in rule_tok.most_common():
         w(f"| {k} | {M(v)} | {pct(v, grand)} |")
     w("")
+    def flagged(prefix):
+        return [r for r in rows if any(f.startswith(prefix) for f in r.get("flags") or [])]
+
+    renamed = flagged("trigger not in today's triggers.edn")
+    w(f"- **A run's trigger skill is read from today's triggers.edn.** A core run's role comes from the skill "
+      f"its trigger fires, looked up in the project's triggers.edn as it stands now; a trigger renamed or removed "
+      f"since is not there, and the role falls back to the trigger's name. {len(renamed):,} responses "
+      f"({M(sum(r['total'] for r in renamed))}, {pct(sum(r['total'] for r in renamed), grand)} of all tokens) "
+      f"took their role that way.")
+    rev = flagged("review-run session, transcript only")
+    rev_tok = sum(r["total"] for r in rev)
+    rev_rule = collections.Counter()
+    for r in rev:
+        rev_rule[r.get("rule") or "unattributed"] += r["total"]
+    w(f"- **Transcript-only review-run responses have no run directory.** A response that only a review run's "
+      f"session transcript holds — its stream log never recorded it — carries no `run_dir`, so the review-run rule "
+      f"cannot claim it and it falls to the session-id rules or to unattributed. Told by their session, "
+      f"{len(rev):,} responses ({M(rev_tok)}, {pct(rev_tok, grand)} of all tokens) are such: "
+      + ("; ".join(f"{M(v)} by {k}" for k, v in rev_rule.most_common()) or "none")
+      + ". One whose session no review log holds at all cannot be told, and is not counted here.")
+    late = flagged("after last stream response")
+    late_tok = sum(r["total"] for r in late)
+    w(f"- **A transcript-only response after a stream's last response goes to that stream's launch.** A response "
+      f"only its transcript holds joins the launch of the nearest stream-held response before it; after the last "
+      f"one, that may be a later launch whose stream holds none of it. {len(late):,} responses ({M(late_tok)}, "
+      f"{pct(late_tok, grand)} of all tokens) are placed so; their launch, and the attempt, round and freshness "
+      f"read from it, may be wrong.")
+    unc = flagged("output uncorrected: cut transcript-only response")
+    unc_launches = {r["launch_key"] for r in unc}
+    unc_out = sum(r["out"] or 0 for r in unc)
+    w(f"- **A cut transcript-only response disables its launch's output correction.** The cutoff drops a launch's "
+      f"`result` total when it removes any response of the launch, so a launch that loses only a response its "
+      f"transcript alone holds keeps its stream-only responses at the stream's short output count. "
+      f"{len(unc_launches):,} launches ({len(unc):,} responses, {M(unc_out)} output tokens as recorded) are left "
+      f"uncorrected that way; their output under-reports.")
     first_turn = first_by_store.get('turn-stream') or ''
     pre_core = sum(r["total"] for r in rows if r["role"] == "unattributed" and (r["ts"] or "") < first_turn)
     w(f"- **Pre-core work is unattributed.** Before the core ran unit turns, a session's implementation ran as a "
