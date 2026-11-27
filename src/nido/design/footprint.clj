@@ -12,8 +12,9 @@
    namespaces that NAME it: their text holds its path — under its source root or the repo — or a
    string that is exactly one of its directories, below the root. A test-tree namespace that is no
    test is attributed to the namespaces that reach it, by their requires or by naming it. A
-   namespace that reads such a file through a path its forms do not resolve to a literal — a
-   parameter, a computed name, a whole classpath root — may read it, so it counts against the
+   namespace that reads such a file through a path its forms do not resolve to a literal in the
+   scope of the read — a parameter, a name a scope rebinds, a computed name, a value from another
+   namespace, a whole classpath root — may read it, so it counts against the
    file as a namer would; it never counts as the namer a resource needs."
   (:require [babashka.fs :as fs]
             [clojure.set :as set]
@@ -140,47 +141,156 @@
   [names form]
   (and (seq? form) (symbol? (first form)) (contains? names (name (first form)))))
 
-(defn- bound-literals
-  "{sym string} for each `def` whose value is a string literal, and each `let` binding to one, in
-   `forms`."
+(def ^:private readers
+  "The names of the calls that read a file, or build the path or URL one is read through: the
+   classpath's `resource`, and the filesystem's."
+  {:classpath #{"resource"}
+   :fs        #{"file" "path" "glob" "list-dir" "list-dirs" "file-seq" "slurp" "reader" "input-stream"
+                "as-file" "as-url" "read-all-lines" "read-all-bytes" "copy" "copy-tree" "File."
+                "FileInputStream." "FileReader."}})
+
+(defn- reader-kind
+  "`:classpath` or `:fs` when `sym` names a reader (`readers`), else nil. A constructor is read by
+   its class's simple name (`java.io.File.` is `File.`), and `Paths/get` and `Path/of` as `path`."
+  [sym]
+  (when (symbol? sym)
+    (let [n (name sym)
+          n (if (#{"Paths/get" "Path/of" "java.nio.file.Paths/get" "java.nio.file.Path/of"} (str sym)) "path" n)
+          n (if (str/ends-with? n ".") (str (last (str/split (subs n 0 (dec (count n))) #"\.")) ".") n)]
+      (some (fn [[k names]] (when (contains? names n) k)) readers))))
+
+(def ^:private binding-heads
+  "Forms that bind each name of their vector to the value beside it, in order."
+  #{"let" "let*" "loop" "loop*" "when-let" "if-let" "when-some" "if-some" "when-first" "binding"
+    "with-open" "with-redefs" "with-local-vars" "dotimes" "for" "doseq"})
+
+(def ^:private fn-heads
+  "Forms whose vectors are parameters: every name in them is bound to a value nobody can read."
+  #{"fn" "fn*" "defn" "defn-" "defmacro" "bound-fn" "letfn" "reify" "proxy" "deftype" "defrecord"
+    "extend-type" "extend-protocol" "defmethod"})
+
+(defn- pattern-names
+  "Every symbol a binding pattern binds, destructuring included."
+  [pat]
+  (filter #(and (symbol? %) (not= '& %)) (tree-seq coll? seq pat)))
+
+(defn- literal-value
+  "What `form` is, as text the reader would be given, in `env` (symbol -> string, or ::unknown):
+   {:lit s} for a literal, a `str` of literals or a symbol its scope binds to one; {:prefix s} for
+   a `str` led by one; nil for anything else."
+  [env form]
+  (cond
+    (string? form) {:lit form}
+    (symbol? form) (let [v (get env form ::unknown)] (when (string? v) {:lit v}))
+    (call-named? #{"str"} form)
+    (let [parts (map #(literal-value env %) (rest form))]
+      (cond
+        (every? :lit parts) {:lit (apply str (map :lit parts))}
+        (:lit (first parts)) {:prefix (apply str (map :lit (take-while :lit parts)))}
+        :else nil))
+    :else nil))
+
+(defn- reads-of
+  "Each read the forms `forms` make, scope by scope: {:all true} for a reader whose argument is not
+   provably a literal in its own scope, or a reader named without being called (threaded, passed as
+   a value); {:root r :name s :prefix? b} for a filesystem path resolved under classpath root `r`;
+   {:name s :prefix? b} for a classpath name resolved."
   [forms]
-  (into {}
-        (for [f (tree-seq coll? seq forms)
-              pair (cond
-                     (and (call-named? #{"def"} f) (symbol? (second f)) (string? (last f)) (> (count f) 2))
-                     [[(second f) (last f)]]
-                     (and (call-named? #{"let" "loop" "binding" "when-let" "if-let"} f) (vector? (second f)))
-                     (for [[k v] (partition 2 (second f)) :when (and (symbol? k) (string? v))] [k v])
-                     :else nil)]
-          pair)))
+  (let [out  (transient [])
+        emit (fn [x] (conj! out x))
+        top  (into {} (for [f forms
+                            :when (and (call-named? #{"def"} f) (symbol? (second f)))]
+                        [(second f) (if (and (> (count f) 2) (string? (last f))) (last f) ::unknown)]))]
+    (letfn [(walk [env f]
+              (cond
+                (seq? f)    (walk-call env f)
+                ;; a local of a reader's name is that local, not the reader
+                (symbol? f) (when (and (not (contains? env f)) (reader-kind f)) (emit {:all true}))
+                (coll? f)   (doseq [x f] (walk env x))
+                :else       nil))
+            (bind-pairs [env pairs]
+              (reduce (fn [env [k v]]
+                        (cond
+                          (keyword? k) (do (if (vector? v)
+                                             (bind-pairs env (partition 2 v))
+                                             (do (walk env v) env)))
+                          :else (do (walk env v)
+                                    (if (and (symbol? k) (string? v))
+                                      (assoc env k v)
+                                      (into env (map (fn [s] [s ::unknown])) (pattern-names k))))))
+                      env pairs))
+            (walk-call [env f]
+              (let [head  (first f)
+                    hname (when (symbol? head) (name head))
+                    kind  (when-not (contains? env head) (reader-kind head))]
+                (cond
+                  (and (binding-heads hname) (vector? (second f)))
+                  (let [env' (bind-pairs env (partition 2 (second f)))
+                        ;; a pair the vector leaves open is a key whose value comes later
+                        env' (if (odd? (count (second f)))
+                               (into env' (map (fn [s] [s ::unknown])) (pattern-names (last (second f))))
+                               env')]
+                    (doseq [x (drop 2 f)] (walk env' x)))
+
+                  (fn-heads hname)
+                  (let [params (concat (filter vector? (rest f))
+                                       (keep #(when (and (seq? %) (vector? (first %))) (first %)) (rest f)))
+                        env'   (into env (map (fn [s] [s ::unknown])) (mapcat pattern-names params))]
+                    (doseq [x (rest f)
+                            :when (not (vector? x))]
+                      (walk env' (if (and (seq? x) (vector? (first x))) (rest x) x))))
+
+                  (and (= "catch" hname) (symbol? (nth f 2 nil)))
+                  (let [env' (assoc env (nth f 2) ::unknown)] (doseq [x (drop 3 f)] (walk env' x)))
+
+                  (= "as->" hname)
+                  (let [env' (assoc env (nth f 2 nil) ::unknown)] (doseq [x (rest f)] (walk env' x)))
+
+                  kind
+                  (let [args (loop [xs (rest f) acc []]
+                               (if-let [[a & more] (seq xs)]
+                                 (cond
+                                   ;; an option and its value: `:encoding \"UTF-8\"`
+                                   (keyword? a) (recur (rest more) acc)
+                                   (or (map? a) (number? a) (boolean? a) (nil? a)) (recur more acc)
+                                   :else (recur more (conj acc a)))
+                                 acc))
+                        ;; an argument that is itself a reader is read where it stands
+                        args (remove #(and (seq? %) (not (contains? env (first %))) (reader-kind (first %))) args)
+                        vals (map #(literal-value env %) args)]
+                    (doseq [x (rest f)] (walk env x))
+                    (cond
+                      (empty? args) nil
+                      (not (every? :lit (butlast vals))) (emit {:all true})
+                      (not (or (:lit (last vals)) (:prefix (last vals)))) (emit {:all true})
+                      :else
+                      (let [path    (str/join "/" (map #(or (:lit %) (:prefix %)) vals))
+                            prefix? (boolean (:prefix (last vals)))]
+                        (if (= :classpath kind)
+                          (emit {:name path :prefix? prefix?})
+                          (when-let [r (some #(when (or (= path %) (str/starts-with? path (str % "/"))) %)
+                                             classpath-roots)]
+                            (let [rest-path (str/replace (subs path (count r)) #"^/" "")]
+                              (if (str/blank? rest-path)
+                                (emit {:all true :root r})
+                                (emit {:root r :name rest-path :prefix? prefix?}))))))))
+
+                  :else (doseq [x f] (walk env x)))))]
+      (doseq [f forms] (walk top f)))
+    (persistent! out)))
 
 (defn- reads-unresolved
   "What `text` reads through a path it does not write as a literal, so its target cannot be told
-   from its text: {:roots #{root …} :names [{:name s :prefix? bool} …]}, read from its forms. A
-   `resource` call reads under every classpath root (`:roots`) unless its argument is a literal —
-   which `names?` sees — a `str` led by one, a prefix of what it reads, or a symbol bound to one
-   (`bound-literals`); those two are kept in `:names`. A path call reads under every file of a
-   classpath root it names last, or before an argument that is not a literal
-   (`(io/file \"resources\" d)`, `(fs/path dir \"resources\")`). A text that does not read as
-   forms reads under every classpath root."
+   from its text: {:roots #{root …} :names [{:name s :prefix? bool :root r?} …]}, from its forms
+   (`reads-of`). A read whose argument is not provably a literal in its own scope — a parameter, a
+   name a scope rebinds, a value from a call or another namespace — reads under every classpath
+   root; a filesystem read of a whole classpath root reads under that root. A text that does not
+   read as forms reads under every classpath root."
   [text]
   (if-let [forms (try (e/parse-string-all text parse-opts) (catch Exception _ nil))]
-    (let [bound (bound-literals forms)
-          calls (filter seq? (tree-seq coll? seq forms))
-          res   (for [f calls :when (call-named? #{"resource"} f)
-                      :let [arg (second f)]
-                      :when (not (string? arg))]
-                  (cond
-                    (and (call-named? #{"str"} arg) (string? (second arg))) {:name (second arg) :prefix? true}
-                    (and (symbol? arg) (bound arg)) {:name (bound arg)}
-                    :else {:all true}))
-          fs-root (for [f calls :when (call-named? #{"file" "path" "glob" "list-dir" "file-seq" "resource"} f)
-                        [a b] (partition 2 1 [nil] (rest f))
-                        :when (and (string? a) (contains? classpath-roots (str/replace a #"/$" ""))
-                                   (not (string? b)))]
-                    (str/replace a #"/$" ""))]
-      {:roots (into (set fs-root) (when (some :all res) classpath-roots))
-       :names (vec (remove :all res))})
+    (let [rs (reads-of forms)]
+      {:roots (into #{} (mapcat #(when (:all %) (if (:root %) [(:root %)] classpath-roots))) rs)
+       :names (vec (remove :all rs))})
     {:roots classpath-roots :names []}))
 
 (def ^:private reads-unresolved* (memoize reads-unresolved))
@@ -194,11 +304,12 @@
         in-root (str (fs/relativize root rel))]
     (boolean
      (or (contains? roots root)
-         (some (fn [{:keys [name prefix?]}]
+         (some (fn [{:keys [name prefix?] r :root}]
                  (let [n (str/replace name #"/$" "")]
-                   (if prefix?
-                     (str/starts-with? in-root name)
-                     (or (= n in-root) (str/starts-with? in-root (str n "/"))))))
+                   (and (or (nil? r) (= r root))
+                        (if prefix?
+                          (str/starts-with? in-root name)
+                          (or (= n in-root) (str/starts-with? in-root (str n "/")))))))
                names)))))
 
 (defn- reading

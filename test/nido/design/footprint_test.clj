@@ -117,3 +117,28 @@
     (let [t (tree! (assoc base "test/app/core/model_test.clj"
                           "(ns app.core.model-test (:require [app.core.model]))\n(defn fx [f] (slurp (io/file \"test\" f)))"))]
       (is (false? (:surface-only? (fp/footprint t ["test/fixtures/ui/one.json"])))))))
+
+(deftest a-name-is-a-literal-only-in-the-scope-that-binds-it
+  (testing "a non-Surface read through a name some scope rebinds, or a root it holds in a name"
+    (doseq [reader ["(def d \"elsewhere\")\n(defn read-one [d] (slurp (io/resource d)))"
+                    "(def d \"elsewhere\")\n(defn read-one [m] (let [d (:p m)] (io/resource d)))"
+                    "(def root \"resources\")\n(defn read-one [p] (slurp (io/file root p)))"
+                    "(def root \"resources\")\n(def all (file-seq (io/file root)))"
+                    "(defn read-one [p] (-> p io/resource slurp))"
+                    "(def all (map io/resource [\"x\" \"y\"]))"
+                    "(defn read-one [p] (slurp (str (Paths/get \"resources\" (into-array String [p])))))"]]
+      (let [t (tree! (assoc base "src/app/core/model.clj" (str "(ns app.core.model)\n" reader)))]
+        (is (false? (:surface-only? (fp/footprint t ["resources/app/ui.edn"]))) reader))))
+  (testing "a name bound to a literal in its scope, naming another resource, spoils nothing"
+    (doseq [reader ["(def d \"app/shared.edn\")\n(def v (io/resource d))"
+                    "(defn v [] (let [d \"app/shared.edn\"] (slurp (io/resource d))))"
+                    "(def root \"resources\")\n(def v (slurp (io/file root \"app\" \"shared.edn\")))"
+                    "(defn v [path] (str path))"]]
+      (let [t (tree! (assoc base "src/app/core/model.clj" (str "(ns app.core.model)\n" reader)))]
+        (is (true? (:surface-only? (fp/footprint t ["resources/app/ui.edn"]))) reader)))))
+
+(deftest a-read-s-options-and-a-leading-prefix-are-no-path
+  (doseq [reader ["(def p \"resources/app/ui.edn\")\n(def v (slurp p :encoding \"UTF-8\"))"
+                  "(defn v [x] (io/file (str \"resources/\" x) \"shared.edn\"))"]]
+    (let [t (tree! (assoc base "src/app/core/model.clj" (str "(ns app.core.model)\n" reader)))]
+      (is (false? (:surface-only? (fp/footprint t ["resources/app/ui.edn"]))) reader))))
