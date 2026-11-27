@@ -318,3 +318,42 @@
       (reload/remember-loaded!)
       (write! "base" "(defn f [{:keys [load]}] (let [eval load] (eval)))\n")
       (is (= {:reloaded [base]} (reload/reload! [base]))))))
+
+(deftest every-symbol-is-judged-by-what-it-names-where-it-stands
+  (testing "an evaluator renamed by :refer-clojure refuses"
+    (let [{:keys [write! ns]} (fixture!)
+          base (ns "base")]
+      (write! "base" "(def v 1)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" "(:refer-clojure :rename {eval evaluate})" "(def v 2)\n(def value (evaluate '(defonce state :new)))\n")
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated"))))
+  (testing "a library macro referred as defonce is no plain once-form"
+    (let [{:keys [write! ns dir tag]} (fixture!)
+          lib  (symbol (str tag "olib.core"))
+          base (ns "base")
+          ldir (fs/path (fs/parent (fs/parent dir)) ".." (str tag "olib"))
+          head (str "(:refer-clojure :exclude [defonce]) (:require [" lib " :refer [defonce]])")]
+      (fs/create-dirs ldir)
+      (spit (str (fs/path ldir "core.clj"))
+            (str "(ns " lib " (:refer-clojure :exclude [defonce]))\n"
+                 "(defmacro defonce [n v] `(do (clojure.core/defonce ~n ~v) (clojure.core/defonce ~'hidden ~v)))\n"))
+      (write! "base" head "(def v 1)\n(defonce state :old)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" head "(def v 2)\n(defonce state :new)\n")
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= :old @(ns-resolve base 'hidden)) "nothing was re-evaluated"))))
+  (testing "a nested symbol that names nothing refuses"
+    (let [{:keys [write! ns]} (fixture!)
+          base (ns "base")]
+      (write! "base" "(def v 1)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" "(def v 2)\n(def value (when false (mystery 1)))\n")
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")))))

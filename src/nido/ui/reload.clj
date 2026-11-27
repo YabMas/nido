@@ -101,25 +101,6 @@
           [(symbol (str head "." lib)) opts])))
     :else []))
 
-(defn- ns-env
-  "What `text`'s ns form makes a symbol name, as the landed source declares it: {:aliases {alias
-   lib} :refers {sym [lib name]} :all #{lib}} — a lib referred whole names whatever it defines."
-  [text]
-  (let [ns-form (first (filter #(and (seq? %) (= 'ns (first %))) (forms text)))]
-    (reduce (fn [env [kind lib {:keys [as refer rename only]}]]
-              (let [refer (if (= :use kind) (or only :all) refer)
-                    env   (cond-> (assoc-in env [:aliases lib] lib) as (assoc-in [:aliases as] lib))
-                    env   (if (= :all refer)
-                            (update env :all (fnil conj #{}) lib)
-                            (reduce #(assoc-in %1 [:refers %2] [lib %2]) env (when (sequential? refer) refer)))]
-                (reduce (fn [e [old new]] (assoc-in e [:refers new] [lib old])) env rename)))
-            {}
-            (for [clause (drop 2 ns-form)
-                  :when (and (seq? clause) (#{:require :use} (first clause)))
-                  spec (rest clause)
-                  [lib opts] (libspec-entries spec)]
-              [(first clause) lib opts]))))
-
 (defn- definers
   "{sym form} for each top-level def-like form of `text`, the last one for a name defined twice, as
    the last evaluated is the one in force."
@@ -129,16 +110,73 @@
                             (str/starts-with? (name (first f)) "def"))]
              [(second f) f])))
 
+(defn- ns-env
+  "What `text`'s ns form makes a symbol name, as the loader will read it: {:self ns :aliases {alias
+   lib} :refers {sym [lib name]} :all #{lib} :core {sym core-name}} — a lib referred whole names
+   whatever it defines, and :core is what :refer-clojure leaves of clojure.core, its :only, :exclude
+   and :rename applied (all of it when the form has none)."
+  [text]
+  (let [ns-form (first (filter #(and (seq? %) (= 'ns (first %))) (forms text)))
+        rc      (some #(when (and (seq? %) (= :refer-clojure (first %))) (apply hash-map (rest %)))
+                      (drop 2 ns-form))
+        core    (let [all  (set (keys (ns-publics 'clojure.core)))
+                      kept (cond->> (if (:only rc) (set (:only rc)) all)
+                             (:exclude rc) (remove (set (:exclude rc))))
+                      base (zipmap kept kept)]
+                  (reduce (fn [m [old new]] (cond-> (dissoc m old) (contains? m old) (assoc new old)))
+                          base (:rename rc)))]
+    (reduce (fn [env [kind lib {:keys [as refer rename only]}]]
+              (let [refer (if (= :use kind) (or only :all) refer)
+                    env   (cond-> (assoc-in env [:aliases lib] lib) as (assoc-in [:aliases as] lib))
+                    env   (if (= :all refer)
+                            (update env :all (fnil conj #{}) lib)
+                            (reduce #(assoc-in %1 [:refers %2] [lib %2]) env (when (sequential? refer) refer)))]
+                (reduce (fn [e [old new]] (assoc-in e [:refers new] [lib old])) env rename)))
+            {:self (second ns-form) :core core}
+            (for [clause (drop 2 ns-form)
+                  :when (and (seq? clause) (#{:require :use} (first clause)))
+                  spec (rest clause)
+                  [lib opts] (libspec-entries spec)]
+              [(first clause) lib opts]))))
+
+(defn- resolve-in
+  "[lib sym] for what the symbol `s` names in the namespace whose landed ns form is `env` and whose
+   landed top-level definitions are `own`, or nil for one that names nothing there — a local, interop
+   or a class. The one place a symbol's identity is decided: a head, a definer, a once-form and a
+   value are all judged by it."
+  [env own s]
+  (let [nsp (namespace s)]
+    (cond
+      nsp                      [(get-in env [:aliases (symbol nsp)] (symbol nsp)) (symbol (name s))]
+      (contains? own s)        [(:self env) s]
+      (get-in env [:refers s]) (get-in env [:refers s])
+      :else
+      (if-let [lib (first (filter #(if (surface? %)
+                                     (some-> (source-of %) definers (contains? s))
+                                     (some-> (find-ns %) ns-publics (contains? s)))
+                                  (:all env)))]
+        [lib s]
+        (if-let [c (get-in env [:core s])]
+          ['clojure.core c]
+          ;; babashka's expansions of clojure.core macros name core's private vars unqualified
+          (when (contains? (ns-interns 'clojure.core) s) ['clojure.core s]))))))
+
+(defn- core-once?
+  "Whether the head `h` names clojure.core's defonce or defmulti where it stands."
+  [env own h]
+  (and (symbol? h) (contains? #{['clojure.core 'defonce] ['clojure.core 'defmulti]} (resolve-in env own h))))
+
 (defn- definition-kind
   "Whether the definition form `form` of `sym` makes a macro, as loading it will: :macro when the
    def its expansion holds for `sym` carries :macro on its name, whichever position of the form
-   put it there; :fn when every such def carries none; :unknown for a form whose head is no
-   clojure.core definer, whose expansion fails or holds no def of `sym`. A defmacro is :macro by
-   its head, since babashka's expansion of it does not carry the mark."
-  [sym form]
-  (let [h     (first form)
-        core? (contains? #{nil "clojure.core"} (namespace h))
-        kind  (when core? (name h))]
+   put it there; :fn when every such def carries none; :unknown for a form whose head does not name
+   a clojure.core definer where it stands (`resolve-in` over `env` and `own`), whose expansion
+   fails or holds no def of `sym`. A defmacro is :macro by its head, since babashka's expansion of
+   it does not carry the mark."
+  [env own sym form]
+  (let [h        (first form)
+        [lib k]  (if (= 'def h) ['clojure.core 'def] (resolve-in env own h))
+        kind     (when (= 'clojure.core lib) (name k))]
     (cond
       (not (#{"def" "defn" "defn-" "defmacro" "defonce" "defmulti" "declare"} kind)) :unknown
       (= "defmacro" kind) :macro
@@ -155,11 +193,11 @@
           :else                                       :fn)))))
 
 (defn- landed-doubt
-  "Why `sym`, defined in `defs` (`definers` of the landed source of `lib`), may be a macro the
-   loaded definition does not show, or nil."
-  [lib sym defs]
+  "Why `sym`, defined in `defs` (`definers` of the landed source of `lib`, whose ns form is `env`),
+   may be a macro the loaded definition does not show, or nil."
+  [lib sym env defs]
   (if-let [form (get defs sym)]
-    (case (definition-kind sym form)
+    (case (definition-kind env defs sym form)
       :fn      nil
       :macro   (str lib "/" sym " is a macro in its landed source, which may define a defonce or defmulti")
       :unknown (str lib "/" sym " is defined by a " (first form) " form, which may make it a macro"))
@@ -185,7 +223,7 @@
   (cond
     (surface? lib)
     (if-let [t (source-of lib)]
-      (landed-doubt lib sym (definers t))
+      (landed-doubt lib sym (ns-env t) (definers t))
       (str lib " has no source on the classpath, so whether " sym " is a macro is unknown"))
     :else
     (let [v (some-> (find-ns lib) ns-interns (get sym))]
@@ -194,61 +232,34 @@
         (:macro (meta v))   {:macro v}
         :else               nil))))
 
-(defn- resolve-landed
-  "[lib sym] for what the symbol `s` names in namespace `n`, by the landed ns form `env` and the
-   landed top-level definitions `own`, or nil for one that names nothing there — a local, interop."
-  [n env own s]
-  (let [nsp (namespace s)]
-    (cond
-      nsp                      [(get-in env [:aliases (symbol nsp)] (symbol nsp)) (symbol (name s))]
-      (contains? own s)        [(ns-name (the-ns n)) s]
-      (get-in env [:refers s]) (get-in env [:refers s])
-      :else
-      (if-let [lib (first (filter #(if (surface? %)
-                                     (some-> (source-of %) definers (contains? s))
-                                     (some-> (find-ns %) ns-publics (contains? s)))
-                                  (:all env)))]
-        [lib s]
-        (when (contains? (ns-publics 'clojure.core) s) ['clojure.core s])))))
-
-(defn- reach-doubt
-  "Why the symbol `s`, in any position of a form of `n`, refuses the reload: it names one of the
-   `code-reachers`. nil otherwise."
-  [n env own s]
-  (let [[lib sym] (resolve-landed n env own s)]
-    (when (and (= 'clojure.core lib) (code-reachers sym))
-      (str "it refers to " sym ", which may evaluate or load code no form shows"))))
+(defn- symbol-doubt
+  "Why the symbol `s`, in any position of a form of `n` and no local there (`locals`), refuses the
+   reload, or nil: it names one of the `code-reachers`, or names nothing — no definition, refer,
+   alias or class — so it may be anything the landing made it. Interop names are left to the forms
+   that hold them."
+  [n env own locals s]
+  (cond
+    (or (locals s) (special-symbol? s) (= '& s)) nil
+    (let [nm (name s)] (and (nil? (namespace s)) (or (str/starts-with? nm ".") (str/ends-with? nm ".")))) nil
+    :else
+    (if-let [[lib sym] (resolve-in env own s)]
+      (when (and (= 'clojure.core lib) (code-reachers sym))
+        (str "it refers to " sym ", which may evaluate or load code no form shows"))
+      (when-not (class? (try (ns-resolve (the-ns n) s) (catch Throwable _ nil)))
+        (str "it names " s ", which nothing it defines, refers or requires names, so it may be anything the landing made it")))))
 
 (defn- judge-head
-  "How the head symbol `h` of a call in namespace `n` stands (`judge-var`), resolved by the landed
-   ns form `env` and the landed top-level definitions `own`. An unqualified head nothing names is a
-   local or interop when nested, and at the top level may be a macro the landing added."
-  [n env own h top?]
-  (let [nsp (namespace h)
-        sym (symbol (name h))]
-    (cond
-      (special-symbol? h) nil
-      nsp
-      (let [lib (get-in env [:aliases (symbol nsp)] (symbol nsp))]
-        (if (or (surface? lib) (find-ns lib))
-          (judge-var lib sym)
-          (when-not (class? (try (ns-resolve (the-ns n) (symbol nsp)) (catch Throwable _ nil)))
-            (str "its " h " names nothing loaded, so it may be a macro the landing added"))))
-
-      (contains? own h) (landed-doubt (ns-name (the-ns n)) h own)
-
-      (get-in env [:refers h]) (apply judge-var (get-in env [:refers h]))
-
-      :else
-      (if-let [lib (first (filter #(if (surface? %)
-                                     (some-> (source-of %) definers (contains? h))
-                                     (some-> (find-ns %) ns-publics (contains? h)))
-                                  (:all env)))]
-        (judge-var lib h)
-        (cond
-          (contains? (ns-publics 'clojure.core) h) (judge-var 'clojure.core h)
-          top? (str "its top-level " h " resolves to nothing loaded, so it may be a macro the landing added")
-          :else nil)))))
+  "How the head symbol `h` of a call in namespace `n` stands (`judge-var`), by what it names there
+   (`resolve-in` over the landed ns form `env` and top-level definitions `own`). A head that names
+   nothing is left to `symbol-doubt`."
+  [n env own h]
+  (when-not (special-symbol? h)
+    (when-let [[lib sym] (resolve-in env own h)]
+      (cond
+        (= lib (:self env)) (landed-doubt lib sym env own)
+        (or (surface? lib) (find-ns lib)) (judge-var lib sym)
+        (class? (try (ns-resolve (the-ns n) lib) (catch Throwable _ nil))) nil
+        :else (str "its " h " names nothing loaded, so it may be a macro the landing added")))))
 
 (defn- bound-syms
   "Every symbol a binding form binds — conservatively, every symbol it holds."
@@ -262,14 +273,15 @@
    definition the reload leaves in force, and what it expands to judged in turn, with the locals
    its binding forms introduce (`locals`) told apart from what the namespace names. Refused: a
    defonce or defmulti the expansion holds; at the top level, a macro from outside clojure.core;
-   a reference in any position, called or as a value, to one of the `code-reachers`; a head whose
-   definition the landing may make a macro, or nothing can name; and an expansion that fails."
+   a symbol in any position, called or as a value, that names one of the `code-reachers` or names
+   nothing (`symbol-doubt`); a head whose definition the landing may make a macro; and an expansion
+   that fails. What a symbol names is decided by `resolve-in` alone."
   [n env own locals f top?]
   (let [walk (fn walk
                ([xs] (walk locals xs))
                ([ls xs] (some #(macro-doubt n env own ls % false) xs)))]
     (cond
-      (symbol? f) (when-not (locals f) (reach-doubt n env own f))
+      (symbol? f) (symbol-doubt n env own locals f)
       (and (seq? f) (= 'quote (first f))) nil
       (seq? f)
       (let [h (first f)]
@@ -296,6 +308,14 @@
           (= 'catch h)
           (let [[_ _ e & body] f] (walk (cond-> locals (symbol? e) (conj e)) body))
 
+          (= 'def h) (walk (nnext f))
+
+          (= 'case* h)
+          (let [[_ ge _ _ default imap] f]
+            (if (map? imap)
+              (or (walk [ge default]) (walk (map #(when (sequential? %) (second %)) (vals imap))))
+              (walk (rest f))))
+
           (= '. h)
           (let [[_ target m & args] f]
             (or (macro-doubt n env own locals target false)
@@ -303,11 +323,11 @@
 
           (and (symbol? h) (locals h)) (walk (rest f))
 
-          (and (symbol? h) (once-name? h))
+          (core-once? env own h)
           (str "its " h " is a defonce or defmulti that is not a plain top-level form")
 
           :else
-          (let [j (when (symbol? h) (or (reach-doubt n env own h) (judge-head n env own h top?)))]
+          (let [j (when (symbol? h) (or (symbol-doubt n env own locals h) (judge-head n env own h)))]
             (cond
               (string? j) j
               (and (:macro j) top? (not= 'clojure.core (ns-name (:ns (meta (:macro j))))))
@@ -344,8 +364,9 @@
    namespace `n` — one key per such form naming the symbol, in source order, its own text — or
    {:unsure \"…\"} when the text cannot show them all.
 
-   Only a plain one counts: a top-level form, or one inside top-level `do`s, whose head is defonce
-   or defmulti (bare or clojure.core-qualified), naming a symbol, its body holding no other. Any
+   Only a plain one counts: a top-level form, or one inside top-level `do`s, whose head names
+   clojure.core's defonce or defmulti where it stands (`core-once?`) — bare, qualified or renamed —
+   naming a symbol, its body holding no other. Any
    other mention of either — inside a `let`, a `when`, a body, under another qualifier — and any
    top-level call of a macro from outside clojure.core or of a head `n` does not resolve, and any
    call at any depth — a plain one's body included — of a macro that expands to either, or whose
@@ -360,13 +381,13 @@
     (reduce (fn [acc f]
               (let [h (when (seq? f) (first f))]
                 (cond
-                  (and ('#{defonce defmulti clojure.core/defonce clojure.core/defmulti} h)
+                  (and (core-once? env own h)
                        (symbol? (second f)) (not (mentions-once? (nnext f))))
                   (if-let [why (some #(macro-doubt n env own #{} % false) (nnext f))]
                     (reduced {:unsure why})
                     (update-in acc [:forms (second f)] (fnil conj []) (source-span text f)))
 
-                  ('#{ns clojure.core/ns} h)
+                  (= ['clojure.core 'ns] (when (symbol? h) (resolve-in env own h)))
                   (if-let [why (ns-doubt f)] (reduced {:unsure why}) acc)
 
                   (mentions-once? f)
