@@ -4264,6 +4264,10 @@
    [:format  [:= :notion-status]]
    [:page-id string?]
    [:status  string?]
+   ;; the report it records — its event id and the page's edit time — which notion-sync orders
+   ;; later reports against; absent on one recorded before reports carried them
+   [:event-id    {:optional true} string?]
+   [:edited-time {:optional true} string?]
    [:by      {:optional true} [:enum :poller :backfill]]])
 
 (def Issue

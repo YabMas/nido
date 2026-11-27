@@ -237,7 +237,7 @@
                       nido.coordinator.lane.github-issue-intake/on-assignment! (fn [p i] (swap! assigned conj [p (:kind i)]))
                       nido.coordinator.lane.notion-sync/load-config   (fn [_] nil)
                       nido.coordinator.lane.notion-sync/on-page-changed! (fn [p e _ & _] (swap! changed conj [p (:page-id e)]))
-                      nido.coordinator.lane.notion-sync/on-page-status!  (fn [p e] (swap! status conj [p (:ws-id e)]))]
+                      nido.coordinator.lane.notion-sync/on-page-status!  (fn [p e & _] (swap! status conj [p (:ws-id e)]))]
           (doseq [[type payload] [[:github {:kind "pr-merged" :pr "o/r#1"}]
                                   [:github {:kind "issue-assigned" :issue "o/r#2"}]
                                   [:github {:kind "issue-unassigned" :issue "o/r#2"}]

@@ -367,14 +367,17 @@
         (once :github-merge #(github-merge/on-merged! project cfg payload core-settlement)))
 
       ([:github "issue-assigned"] [:github "issue-unassigned"])
-      (once :github-issue-intake #(github-issue-intake/on-assignment! project payload))
+      (once :github-issue-intake #(github-issue-intake/on-assignment! project (assoc payload :event-id eid)))
 
       [:notion-pages "page-changed"]
       (once :notion-sync
-            #(notion-sync/on-page-changed! project payload (notion-sync/load-config project) core-settlement))
+            #(notion-sync/on-page-changed! project (assoc payload :event-id eid)
+                                           (notion-sync/load-config project) core-settlement))
 
       [:notion-view "page-status"]
-      (once :notion-sync #(notion-sync/on-page-status! project payload))
+      (once :notion-sync
+            #(notion-sync/on-page-status! project (assoc payload :event-id eid)
+                                          (notion-sync/load-config project) core-settlement))
 
       nil)))
 

@@ -4,6 +4,7 @@
   (:require
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
+   [malli.core :as m]
    [nido.platform.core :as core]
    [nido.coordinator.lane.findings :as findings]
    [nido.coordinator.lane.notion-sync :as ns-sync]
@@ -24,16 +25,15 @@
 
 (defn- lane-deliver
   "A deliver! that hands each page-status event to the Lane, as the intake host does."
-  [{:keys [payload]}]
-  (when (= "page-status" (:kind payload)) (ns-sync/on-page-status! :brian payload))
+  [{:keys [payload event-id]}]
+  (when (= "page-status" (:kind payload))
+    (ns-sync/on-page-status! :brian (assoc payload :event-id event-id) nil))
   :delivered)
 
-(defn- record-status-changes!
-  "What one view's pages record: the workstreams whose page-status event the Lane recorded."
-  [project pages]
-  (vec (keep (fn [{{:keys [ws-id page-id status]} :payload}]
-               (when (ns-sync/record-status! project ws-id page-id status) ws-id))
-             (notion-src/status-events project pages (ws/project-records project)))))
+(defn- at [n] (format "2026-11-27T10:%02d:00Z" n))
+
+(defn- fetched [status n]
+  {:last_edited_time (at n) :properties {:Status {:type "status" :status {:name status}}}})
 
 (defn- kinds [id] (mapv :kind (:entries (ws/read-ws :brian id))))
 
@@ -54,33 +54,47 @@
               (findings/resolve! :brian id ["unknown"] "PR #9")
               (is (= 1 (count (ws/entries-of :brian id :findings-resolved)))))))))))
 
-(deftest a-notion-status-change-is-recorded-once
+(deftest a-view-reports-a-status-its-own-cursor-has-not-seen
   (with-tmp
     (fn []
       (let [id    (:id (ws/create! :brian {:stage :in-progress
                                            :external-refs [{:adapter :notion :id "BR-1" :page-id "p1"}]}))
-            prior {"p1" {:status "In progress" :br "BR-1"}}
-            now   {"p1" {:status "Review" :br "BR-1"}}]
-        (is (= [id] (record-status-changes! :brian prior))
-            "the workstream records no status yet — a page that gained it after a poll")
-        (is (= [] (record-status-changes! :brian prior)) "no change, nothing recorded")
-        (is (= [id] (record-status-changes! :brian now)))
-        (is (= "Review" (:status (last (ws/entries-of :brian id :notion-status)))))
-        (testing "a second view reporting the same change records nothing"
-          (is (= [] (record-status-changes! :brian now))))
-        (testing "a view whose status is unchanged still records a change another view moved past"
-          (is (= [id] (record-status-changes! :brian {"p1" {:status "Done" :br "BR-1"}})))
-          (is (= [id] (record-status-changes! :brian now)))
-          (is (= ["In progress" "Review" "Done" "Review"]
-                 (mapv :status (ws/entries-of :brian id :notion-status)))))))))
+            page  {"p1" {:status "In progress" :br "BR-1" :ws-id id :edited-time (at 1)}}
+            moved {"p1" {:status "Review" :br "BR-1" :ws-id id :edited-time (at 2)}}]
+        (is (= 1 (count (notion-src/status-events :brian page {}))) "a page the cursor never saw")
+        (is (empty? (notion-src/status-events :brian page page)) "no change since the cursor, nothing")
+        (let [[{:keys [payload]}] (notion-src/status-events :brian moved page)]
+          (is (= {:kind "page-status" :ws-id id :status "Review" :edited-time (at 2)}
+                 (select-keys payload [:kind :ws-id :status :edited-time])))
+          (is (m/validate notion-src/events payload)))))))
+
+(deftest notion-sync-orders-reports-by-the-pages-edit-time
+  (with-tmp
+    (fn []
+      (let [id     (:id (ws/create! :brian {:stage :in-progress
+                                            :external-refs [{:adapter :notion :id "BR-1" :page-id "p1"}]}))
+            report (fn [eid status n] {:event-id eid :page-id "p1" :ws-id id :br "BR-1" :status status
+                                       :edited-time (at n) :ballholders []})
+            statuses #(mapv :status (ws/entries-of :brian id :notion-status))]
+        (ns-sync/on-page-status! :brian (report "a" "In progress" 1) nil)
+        (ns-sync/on-page-status! :brian (report "a" "In progress" 1) nil)
+        (is (= ["In progress"] (statuses)) "a replay finds its own write, and writes nothing more")
+        (ns-sync/on-page-status! :brian (report "b" "Review" 3) nil)
+        (ns-sync/on-page-changed! :brian (report "c" "Not Started" 2) nil)
+        (is (= ["In progress" "Review"] (statuses))
+            "an older report from another watcher, under another event id, changes nothing")
+        (ns-sync/on-page-changed! :brian (report "d" "Review" 4) nil)
+        (is (= ["In progress" "Review" "Review"] (statuses))
+            "a newer report is recorded whatever status it names")))))
 
 (deftest a-page-leaving-a-status-filtered-view-has-its-new-status-recorded
   (with-tmp
     (fn []
       (let [id    (:id (ws/create! :brian {:stage :in-progress
                                            :external-refs [{:adapter :notion :id "BR-1" :page-id "p1"}]}))
-            pages (atom {"p1" {:status "In progress" :br "BR-1"} "p2" {:status "In progress" :br "BR-2"}})
-            fetch (atom {:properties {:Status {:type "status" :status {:name "Review"}}}})
+            pages (atom {"p1" {:status "In progress" :br "BR-1" :edited-time (at 1)}
+                         "p2" {:status "In progress" :br "BR-2" :edited-time (at 1)}})
+            fetch (atom (fetched "Review" 2))
             poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
                                                       lane-deliver {:token "t" :manual? true}))]
         (with-redefs [notion-src/poll-once!  (fn [_ _ _] {:last-poll-result :ok :pages @pages})
@@ -91,13 +105,13 @@
           (reset! fetch {:error :network})
           (binding [*err* (java.io.StringWriter.)] (poll!))
           (is (= 1 (count (ws/entries-of :brian id :notion-status))) "a failed fetch records nothing")
-          (reset! fetch {:properties {:Status {:type "status" :status {:name "Review"}}}})
+          (reset! fetch (fetched "Review" 2))
           (poll!)
           (is (= ["In progress" "Review"] (mapv :status (ws/entries-of :brian id :notion-status)))
               "the page that left the view is fetched, and its new status recorded")
           (poll!)
           (is (= 2 (count (ws/entries-of :brian id :notion-status))) "and only once")
-          (reset! fetch {:properties {:Status {:type "status" :status {:name "Done"}}}})
+          (reset! fetch (fetched "Done" 3))
           (poll!)
           (is (= ["In progress" "Review" "Done"] (mapv :status (ws/entries-of :brian id :notion-status)))
               "a page that stays outside the view still has its next edit recorded")
@@ -107,7 +121,7 @@
           (is (= 3 (count (ws/entries-of :brian id :notion-status)))
               "once its workstream closes, the page is no longer fetched")
           (ws/reopen! :brian id :in-progress)
-          (reset! fetch {:properties {:Status {:type "status" :status {:name "In progress"}}}})
+          (reset! fetch (fetched "In progress" 4))
           (poll!)
           (is (= ["In progress" "Review" "Done" "In progress"]
                  (mapv :status (ws/entries-of :brian id :notion-status)))
@@ -147,13 +161,14 @@
       (let [ids   (mapv #(:id (ws/create! :brian {:stage :in-progress
                                                   :external-refs [{:adapter :notion :id (str "BR-" %) :page-id (str "p" %)}]}))
                         (range 3))
-            pages (atom (into {} (map (fn [i] [(str "p" i) {:status "In progress" :br (str "BR-" i)}])) (range 3)))
+            pages (atom (into {} (map (fn [i] [(str "p" i) {:status "In progress" :br (str "BR-" i)
+                                                             :edited-time (at 1)}])) (range 3)))
             reads (atom 0)
             read-ws ws/read-ws
             poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
                                                       lane-deliver {:token "t" :manual? true}))]
         (with-redefs [notion-src/poll-once!       (fn [_ _ _] {:last-poll-result :ok :pages @pages})
-                      notion-client/retrieve-page (fn [_ _] {:properties {:Status {:type "status" :status {:name "Review"}}}})]
+                      notion-client/retrieve-page (fn [_ _] (fetched "Review" 2))]
           (poll!)
           (reset! pages {})
           (with-redefs [ws/read-ws (fn [& args] (swap! reads inc) (apply read-ws args))]
@@ -168,11 +183,11 @@
 (deftest a-page-that-left-the-view-before-its-workstream-existed-is-recorded
   (with-tmp
     (fn []
-      (let [pages (atom {"p1" {:status "In progress" :br "BR-1"}})
+      (let [pages (atom {"p1" {:status "In progress" :br "BR-1" :edited-time (at 1)}})
             poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
                                                       lane-deliver {:token "t" :manual? true}))]
         (with-redefs [notion-src/poll-once!       (fn [_ _ _] {:last-poll-result :ok :pages @pages})
-                      notion-client/retrieve-page (fn [_ _] {:properties {:Status {:type "status" :status {:name "Review"}}}})]
+                      notion-client/retrieve-page (fn [_ _] (fetched "Review" 2))]
           (poll!)
           (reset! pages {})
           (poll!)
@@ -190,7 +205,7 @@
     (fn []
       (let [id    (:id (ws/create! :brian {:stage :in-progress
                                            :external-refs [{:adapter :notion :id "BR-1" :page-id "p1"}]}))
-            pages (atom {"p1" {:status "In progress" :br "BR-1"}})
+            pages (atom {"p1" {:status "In progress" :br "BR-1" :edited-time (at 1)}})
             fail? (atom false)
             poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
                                                       lane-deliver {:token "t" :manual? true}))
@@ -199,7 +214,7 @@
                       ws/append-entry!      (fn [& args]
                                               (if @fail? (throw (ex-info "disk full" {})) (apply append args)))]
           (poll!)
-          (reset! pages {"p1" {:status "Review" :br "BR-1"}})
+          (reset! pages {"p1" {:status "Review" :br "BR-1" :edited-time (at 2)}})
           (reset! fail? true)
           (binding [*err* (java.io.StringWriter.)] (poll!))
           (is (= ["In progress"] (mapv :status (ws/entries-of :brian id :notion-status))) "the append failed")

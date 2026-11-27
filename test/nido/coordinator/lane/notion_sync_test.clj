@@ -15,7 +15,12 @@
    consumer as the intake host hands it — every page, since no pass has been seen before."
   [project cfg]
   (np/pass {:type :notion-pages :project project} {} "tok"
-           (fn [{:keys [payload]}] (ns-sync/on-page-changed! project payload cfg) :delivered)))
+           (fn [{:keys [payload event-id]}]
+             ;; the fixture pages carry no edit time; a pass of one edit is what this reads
+             (ns-sync/on-page-changed! project (assoc payload :event-id event-id
+                                                      :edited-time (or (:edited-time payload) "2026-11-27T10:00:00Z"))
+                                       cfg)
+             :delivered)))
 
 (defn- action
   "Convenience: run sync-action with the defaults and a given status/ballholders/stage."
@@ -209,12 +214,13 @@
     (fn [_]
       (let [a (ws-with :brian :triage "P-mine")
             b (ws/create! :brian {:external-refs [{:adapter :notion :id "BR-other" :page-id "P-mine"}]})
-            real ns-sync/record-status!]
-        (with-redefs [ns-sync/record-status! (fn [p id pg st] (if (= id (:id a))
-                                                                (throw (ex-info "store down" {}))
-                                                                (real p id pg st)))]
+            real ws/append-entry!]
+        (with-redefs [ws/append-entry! (fn [p id e c] (if (= id (:id a))
+                                                        (throw (ex-info "store down" {}))
+                                                        (real p id e c)))]
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"not settled"
-                                (ns-sync/on-page-changed! :brian {:page-id "P-mine" :status "Code Review"
+                                (ns-sync/on-page-changed! :brian {:event-id "e1" :page-id "P-mine" :status "Code Review"
+                                                                  :edited-time "2026-11-27T10:00:00Z"
                                                                   :ballholders [{:id me}]}
                                                           cfg))))
         (is (= :in-progress (:stage (ws/newest-choice (ws/read-ws :brian (:id b)))))

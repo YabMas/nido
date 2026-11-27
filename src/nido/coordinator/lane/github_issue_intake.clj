@@ -6,8 +6,11 @@
    adapter's first listing delivers the whole backlog — nothing auto-fires, so the backlog IS the
    queue. It reads GitHub on no timer."
   (:require
+   [babashka.fs :as fs]
    [nido.coordinator.record.standing :as standing]
-   [nido.coordinator.record.workstream :as ws]))
+   [nido.coordinator.record.state :as cstate]
+   [nido.coordinator.record.workstream :as ws]
+   [nido.platform.io :as io]))
 
 (defn- issue-id [repo number] (str repo "#" number))
 
@@ -37,18 +40,50 @@
         (entry (:id w))
         (ws/read-ws project (:id w))))))
 
+(defn- versions-path
+  "Where issue intake keeps, per issue of `project`, the newest event it applied — a record of its
+   own, apart from any workstream, so it outlives the one an unassignment deletes."
+  [project]
+  (str (fs/path (cstate/coordinator-root) "issue-intake" (str (name project) ".edn"))))
+
+(defn- applied-version [project issue] (get (io/read-edn (versions-path project)) issue))
+
+(defn- applied-version! [project issue v]
+  (let [p (versions-path project)]
+    (fs/create-dirs (fs/parent p))
+    (io/write-edn! p (assoc (or (io/read-edn p) {}) issue v))))
+
+(defn- later? [a b]
+  (let [i #(try (java.time.Instant/parse %) (catch Exception _ nil))
+        ia (i a) ib (i b)]
+    (boolean (and ia ib (.isAfter ia ib)))))
+
+(defn- admitted?
+  "Whether issue event `issue` is applied: the issue holds no applied version, its applied version
+   is this very event — a replay — or the issue's update time is later than the one applied from
+   another event."
+  [project {:keys [issue event-id updated-at]}]
+  (let [v (applied-version project issue)]
+    (or (nil? v) (= event-id (:event-id v)) (later? updated-at (:updated-at v)))))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :map] :any]}
   on-assignment!
-  "Consume one GitHub issue event of `project`, which the :github source adapter delivers: an
-   issue that became an open issue assigned to you gets its :ready workstream (`upsert-issue!`);
-   one that stopped being one has its workstream dropped while it is still unpromoted — delete!,
-   not close!, so a re-assigned issue re-creates a fresh :ready entry. A promoted workstream is
-   left untouched. A repeat of the event is the intake host's guard and its keyed writes; this
-   keeps no rule of its own against one. Returns nil."
-  [project {:keys [kind repo number] :as issue}]
-  (case kind
-    "issue-assigned"   (do (upsert-issue! project repo issue) nil)
-    "issue-unassigned" (when-let [w (ws/find-by-ref project :github-issue (issue-id repo number))]
-                         (when (unpromoted? project w) (ws/delete! project (:id w)))
-                         nil)
-    nil))
+  "Consume one GitHub issue event of `project` ({:kind :issue :event-id :updated-at …}), which
+   the :github source adapter delivers — applied only when it is newer, by the issue's update
+   time, than the newest applied to that issue from another event (`admitted?`), so an older
+   assignment dispatched after a later unassignment changes nothing. An applied assigned issue
+   gets its :ready workstream (`upsert-issue!`); an applied unassigned one has its workstream
+   dropped while it is still unpromoted — delete!, not close!, so a re-assigned issue re-creates
+   a fresh :ready entry. A promoted workstream is left untouched. The applied version is written
+   after the event's workstream writes, so a dispatch cut off before it repeats those keyed
+   writes and then records it. A repeat of the event is the intake host's guard and its keyed
+   writes; this keeps no rule of its own against one. Returns nil."
+  [project {:keys [kind repo number issue event-id updated-at] :as ev}]
+  (when (admitted? project ev)
+    (case kind
+      "issue-assigned"   (upsert-issue! project repo ev)
+      "issue-unassigned" (when-let [w (ws/find-by-ref project :github-issue (issue-id repo number))]
+                           (when (unpromoted? project w) (ws/delete! project (:id w))))
+      nil)
+    (applied-version! project issue {:event-id event-id :updated-at updated-at}))
+  nil)

@@ -10,8 +10,11 @@
   "Keep a project's assigned issues as workstreams, from the :github source adapter's
    issue-assigned and issue-unassigned events."
   (Operation on-assignment!
-    "Consume one issue event of a project. An assigned issue gets its :ready workstream; one no
-     longer assigned is deleted while it is still unpromoted — read past its conductor's record.
-     Idempotent, since dispatch is at least once."
+    "Consume one issue event of a project, applied by the issue's update time as
+     [lane-settles-by-version] states — held in a record of its own that outlives the workstream
+     an unassignment deletes, and written after the event's workstream writes. An applied
+     assigned issue gets its :ready workstream; an applied unassigned one is deleted while it is
+     still unpromoted — read past its conductor's record. A repeat of the event is dispatch's
+     guard ([applied-once-per-identity])."
     {:signature [:=> [:catn [:project ProjectName] [:issue :map]] :any]
      :delegates [workstream/find-by-ref workstream/create! workstream/delete!]}))

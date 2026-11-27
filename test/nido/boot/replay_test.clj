@@ -51,7 +51,8 @@
                      (for [u units] {:command :open-unit :unit u :project "brian" :goal "g"}))
     (:id w)))
 
-(defn- kinds [ws-id kind] (count (ws/entries-of :brian ws-id kind)))
+(defn- kinds [ws-id kind]
+  (count (filter #(= kind (:kind %)) (:entries (ws/read-ws :brian ws-id)))))
 
 (defn- core-state [c ws-id] (get @(:states c) (str "brian/" ws-id)))
 
@@ -159,3 +160,96 @@
         (intake/dispatch! assigned {})
         (is (= 1 (count (ws/list-ids :brian))) "a replay with its mark lost creates nothing")
         (is (= 1 (kinds (:id (ws/find-by-ref :brian :github-issue "o/r#3")) :issue)))))))
+
+;; ── Notion reports, and ordering an item's changes ───────────────────────────
+
+(def ^:private sync-cfg
+  {:me "me" :terminal #{"Done" "Not Done"} :status->stage {"In progress" :in-progress}
+   :dry-run? false})
+
+(defn- notion-ws!
+  "A workstream linked to page `pg`, its unit open in the core."
+  [c]
+  (let [w (ws/create! :brian {:external-refs [{:adapter :notion :id "BR-5" :page-id "pg"}]})]
+    (fake-core/seed! c :brian (:id w) [{:command :open-unit :unit "u1" :project "brian" :goal "g"}])
+    (:id w)))
+
+(defn- page-changed [eid status t]
+  {:id eid
+   :broadcast {:type :notion-pages :source-config {:type :notion-pages :project :brian}
+               :payload {:kind "page-changed" :project "brian" :page-id "pg" :edited-time t
+                         :status status :ballholders []}}})
+
+(defn- page-status [eid ws-id status t]
+  {:id eid
+   :broadcast {:type :notion-view :source-config {:type :notion-view :project :brian :view :v}
+               :payload {:kind "page-status" :lane-only? true :ws-id ws-id :page-id "pg" :br "BR-5"
+                         :status status :edited-time t :ballholders []}}})
+
+(defmacro ^:private with-sync [& body]
+  `(with-redefs [nido.coordinator.lane.notion-sync/load-config (fn [_#] sync-cfg)]
+     ~@body))
+
+(deftest a-notion-page-change-dispatched-again-completes-and-commits-nothing-twice
+  (with-home
+    (fn [c]
+      (with-sync
+        (let [id  (notion-ws! c)
+              env (page-changed "page:pg@t2|Done|" "Done" "2026-11-27T10:02:00Z")
+]
+          (with-redefs [work/core-resolve! (fn [& _] (throw (ex-info "core away" {})))]
+            (is (thrown? Exception (intake/dispatch! env {}))))
+          (is (= 1 (kinds id :notion-status)) "recorded before the throw")
+          (intake/dispatch! env {})
+          (is (= 1 (kinds id :notion-status)) "a replay finds its own report, and records nothing more")
+          (is (:closed? (core-state c id)) "and completes the sync action the first left undone")
+          (is (= 1 (kinds id :note)))
+          (forget-marks!)
+          (intake/dispatch! env {})
+          (is (= 1 (kinds id :notion-status)))
+          (is (= 1 (kinds id :note)) "its writes committed and its mark lost, nothing is committed twice"))))))
+
+(deftest a-notion-view-status-dispatched-again-completes-and-commits-nothing-twice
+  (with-home
+    (fn [c]
+      (with-sync
+        (let [id  (notion-ws! c)
+              env (page-status "page-status:pg@t2|In progress" id "In progress" "2026-11-27T10:02:00Z")]
+          (with-redefs [ws/advance-stage! (fn [& _] (throw (ex-info "cut off" {})))]
+            (is (thrown? Exception (intake/dispatch! env {}))))
+          (is (= 1 (kinds id :notion-status)))
+          (intake/dispatch! env {})
+          (is (= :in-progress (:stage (ws/newest-choice (ws/read-ws :brian id))))
+              "the view's report applies the sync action too, completed by the later dispatch")
+          (is (= 1 (kinds id :notion-status)))
+          (is (= 1 (kinds id :note)))
+          (forget-marks!)
+          (intake/dispatch! env {})
+          (is (= 1 (kinds id :stage-set)))
+          (is (= 1 (kinds id :note))))))))
+
+(deftest a-status-older-than-one-another-watcher-recorded-changes-nothing
+  (with-home
+    (fn [c]
+      (with-sync
+        (let [id (notion-ws! c)]
+          (intake/dispatch! (page-status "page-status:pg@t3|In progress" id "In progress" "2026-11-27T10:03:00Z") {})
+          (intake/dispatch! (page-changed "page:pg@t1|Done|" "Done" "2026-11-27T10:01:00Z") {})
+          (is (= ["In progress"] (mapv :status (ws/entries-of :brian id :notion-status)))
+              "no new :notion-status")
+          (is (not (:closed? (core-state c id))) "and no sync action: the older Done closes nothing"))))))
+
+(deftest an-assignment-older-than-its-later-unassignment-makes-no-workstream
+  (with-home
+    (fn [_]
+      (let [ev (fn [kind eid t]
+                 {:id eid
+                  :broadcast {:type :github :source-config {:type :github :project :brian :repo "o/r"}
+                              :payload {:kind kind :project "brian" :repo "o/r" :issue "o/r#4" :number 4
+                                        :url "https://gh/i4" :title "Four" :updated-at t}}})]
+        (intake/dispatch! (ev "issue-unassigned" "issue-unassigned:o/r#4@t2" "2026-11-27T10:02:00Z") {})
+        (intake/dispatch! (ev "issue-assigned" "issue-assigned:o/r#4@t1" "2026-11-27T10:01:00Z") {})
+        (is (nil? (ws/find-by-ref :brian :github-issue "o/r#4"))
+            "the older assignment, dispatched after, under another event id, changes nothing")
+        (intake/dispatch! (ev "issue-assigned" "issue-assigned:o/r#4@t3" "2026-11-27T10:03:00Z") {})
+        (is (some? (ws/find-by-ref :brian :github-issue "o/r#4")) "a newer one is applied")))))

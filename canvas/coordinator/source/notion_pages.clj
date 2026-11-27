@@ -14,8 +14,8 @@
   "The `:notion-pages` source: started for a project whose notion-sync config is on, it delivers
    one event per linked page whose status or ball holder changed. It writes no work record."
   (Operation pass
-    "One pass over the instance's prior state: deliver a page-changed event for every linked
-     page whose facts changed, and answer {:result :state} for the poller. A page's facts
+    "One pass over the instance's prior state: deliver a page-changed event, carrying the page's
+     edit time, for every linked page whose facts changed, and answer {:result :state} for the poller. A page's facts
      advance only once its delivery did not answer :failed."
     {:signature [:=> [:catn [:source-config :map] [:prior :map] [:token :any] [:deliver :any]] :map]
      :delegates [notion/retrieve-page]})

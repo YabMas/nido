@@ -1,10 +1,13 @@
 (ns nido.coordinator.lane.notion-sync
-  "Keep a project's open workstreams in step with their Notion tickets, as a consumer of Notion
+  "Keep a project's Notion-linked workstreams in step with their tickets, as a consumer of Notion
    page events: a Notion view's page-status events and the :notion-pages adapter's page-changed
-   events. It records a changed status on the page's workstream for every project; given the
-   project's sync config — ~/.nido/projects/<project>/notion-sync.edn, absent ⇒ off — it also
-   acts on status and ball holder. Mutates only nido's own workstream records, reads Notion on no
-   timer, and spawns NO agent session."
+   events, each a report of a linked page's status and ball holders at an edit. It orders the
+   reports by the page's edit time (`newer-report?`), so a late report of an older change from
+   another watcher changes nothing, and records each one it admits on the page's workstream for
+   every project; given the project's sync config — ~/.nido/projects/<project>/notion-sync.edn,
+   absent ⇒ off — it also acts on status and ball holder. A repeat of one event is the intake
+   host's guard, not this. Mutates only nido's own workstream records, reads Notion on no timer,
+   and spawns NO agent session."
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
@@ -62,7 +65,7 @@
 ;; not on every tick (load-config runs each tick, upstream of the poll throttle).
 (defonce ^:private !warned-missing-me (atom #{}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :map]}
+(defn ^{:malli/schema [:=> [:cat :ProjectName] [:maybe :map]]}
   load-config
   "Read + default-merge notion-sync.edn for a project. Returns nil when the file
    is absent (feature off) or when :me is missing (logs a WARN — the poller cannot
@@ -154,66 +157,121 @@
           (ws/append-entry! project (:id w) {:kind :note} desc)
           (println (str "notion-sync: " (:id w) " · " desc)))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string] [:maybe :string]] :boolean]}
-  record-status!
-  "Append a :notion-status to workstream `ws-id` when its newest one names another status than
-   `status`, the page `page-id` was observed at; whether it appended. The only way a person's
-   edit of a Notion page reaches a workstream — status reads the ledger, never a source's cache —
-   and the only writer of it, for every project whether or not its sync is on. Idempotent: an
-   observation already recorded records nothing."
-  [project ws-id page-id status]
+(defn- instant [s]
+  (try (java.time.Instant/parse s) (catch Exception _ nil)))
+
+(defn- later?
+  "Whether edit time `a` is later than `b`; an edit time that does not read is never later."
+  [a b]
+  (let [ia (instant a) ib (instant b)]
+    (boolean (and ia ib (.isAfter ia ib)))))
+
+(defn- recorded [project ws-id] (ws/entries-of project ws-id :notion-status))
+
+(defn- admits?
+  "Whether recorded :notion-status entries `rs` admit report `event` (`newer-report?`)."
+  [rs {:keys [event-id edited-time]}]
   (boolean
-   (when (and ws-id status
-              (not= status (:status (last (ws/entries-of project ws-id :notion-status)))))
+   (or (some #(= event-id (:event-id %)) rs)
+       (let [newest (->> rs (remove #(= event-id (:event-id %))) (keep :edited-time)
+                         (filter instant)
+                         (reduce (fn [m t] (if (or (nil? m) (later? t m)) t m)) nil))]
+         (or (nil? newest) (later? edited-time newest))))))
+
+(defn ^{:malli/schema [:=> [:cat :Workstream :map] :boolean]}
+  newer-report?
+  "Whether `event`, a report of a linked page at an edit ({:event-id :edited-time}), is admitted to
+   workstream `w`: its own event id already recorded there — a replay finds its earlier write as
+   its own — or its edit time later than the newest recorded by another event. One recorded
+   before reports carried an edit time is older than any report. So a late or interleaved report
+   of an older change, from another watcher or source-config, changes nothing."
+  [w event]
+  (admits? (recorded (:project w) (:id w)) event))
+
+(defn- record-admitted!
+  "Append `event`'s :notion-status to `ws-id` unless `rs` already records it or it names no status;
+   whether it appended."
+  [project ws-id rs {:keys [event-id edited-time page-id status]}]
+  (boolean
+   (when (and status (not-any? #(= event-id (:event-id %)) rs))
      (ws/append-entry! project ws-id {:kind :notion-status}
-                       (pr-str {:format :notion-status :page-id page-id :status status :by :poller}))
+                       (pr-str {:format :notion-status :page-id page-id :status status
+                                :event-id event-id :edited-time edited-time :by :poller}))
      true)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :any]}
-  on-page-status!
-  "Consume a Notion view's page-status event of `project` — {:ws-id :page-id :status}, a linked
-   page whose status differs from what its workstream last recorded — by recording it."
-  [project {:keys [ws-id page-id status]}]
-  (record-status! project ws-id page-id status)
-  nil)
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :any]}
+  record-status!
+  "Append a :notion-status carrying `event`'s status, event id and edit time to workstream
+   `ws-id`, for a report `newer-report?` admits and not yet recorded there — whatever status it
+   names; whether it appended. The only way a person's edit of a Notion page reaches a workstream
+   — status reads the ledger, never a source's cache — and the only writer of it, for every
+   project whether or not its sync is on. A report naming no status records nothing."
+  [project ws-id event]
+  (let [rs (recorded project ws-id)]
+    (boolean (and (admits? rs event) (record-admitted! project ws-id rs event)))))
 
 (defn- as-page
-  "A page-changed event's facts in the shape the page readers above take."
+  "A report's facts in the shape the page readers above take."
   [{:keys [status ballholders]}]
   {:properties {:Status {:status (when status {:name status})}
                 (keyword "Ball Holder") {:people (vec ballholders)}}})
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map [:maybe :map] [:? [:maybe :map]]] :any]}
-  on-page-changed!
-  "Consume a linked page's status-or-ball-holder change of `project`, which the :notion-pages
-   source adapter delivers ({:page-id :status :ballholders}): record a changed status on each
-   open workstream linked to the page, and — given the project's sync config, when it is on —
-   apply `sync-action` to it; a :dry-run? config records nothing. Read-only against Notion; fail-safe per workstream —
-   one failing does not stop the rest, and any failing throws once all were tried. `core`, when
-   given, is {:open? :close!}: which workstreams are open, and a ticket's terminal status closing
-   one, are the core's. Idempotent: an advance to the stage held, and a close of a closed
-   workstream, are no-ops."
-  [project {:keys [page-id status] :as event} cfg & [core]]
+(defn- settle-report!
+  "Settle one report of a linked page — {:event-id :page-id :edited-time :status :ballholders} —
+   on every open workstream linked to the page (and `also`, a workstream the report names): for a
+   report `newer-report?` admits, record it and, given the project's sync config, apply
+   `sync-action` to its status and ball holders — on a replay of its own recorded report too, so a
+   dispatch cut off between the two completes the action. A :dry-run? config records nothing.
+   Fail-safe per workstream — one failing does not stop the rest, and any failing throws once all
+   were tried."
+  [project {:keys [page-id status] :as event} cfg core also]
   (let [page   (as-page event)
-        failed (volatile! [])]
-    (doseq [w (open-notion-workstreams project core) :when (= page-id (notion-page-id w))]
+        failed (volatile! [])
+        targets (distinct (concat (keep #(when (= page-id (notion-page-id %)) (:id %))
+                                        (open-notion-workstreams project core))
+                                  (when (and also (if core ((:open? core) project also)
+                                                      (let [w (ws/read-ws project also)] (and w (nil? (ws/closure w))))))
+                                    [also])))]
+    (doseq [ws-id targets]
       (try
-        (when-not (:dry-run? cfg) (record-status! project (:id w) page-id status))
-        (when-let [{:keys [me terminal status->stage dry-run?]} cfg]
-          (apply-action! project w
-                         (sync-action {:status         status
-                                       :ballholder-ids (page-ballholder-ids page)
-                                       :me             me
-                                       :terminal       terminal
-                                       :status->stage  status->stage
-                                       :current-stage  (current-stage (ws/read-ws project (:id w)))})
-                         status page me dry-run? core))
+        (let [rs (recorded project ws-id)]
+          (when (admits? rs event)
+            (when-not (:dry-run? cfg) (record-admitted! project ws-id rs event))
+            (when-let [{:keys [me terminal status->stage dry-run?]} cfg]
+              (let [w (ws/read-ws project ws-id)]
+                (apply-action! project w
+                               (sync-action {:status         status
+                                             :ballholder-ids (page-ballholder-ids page)
+                                             :me             me
+                                             :terminal       terminal
+                                             :status->stage  status->stage
+                                             :current-stage  (current-stage w)})
+                               status page me dry-run? core)))))
         (catch Throwable t
-          (vswap! failed conj (:id w))
-          (warn (str "notion-sync: " (:id w) " (" page-id ") — " (ex-message t) "; skipping")))))
+          (vswap! failed conj ws-id)
+          (warn (str "notion-sync: " ws-id " (" page-id ") — " (ex-message t) "; skipping")))))
     ;; The rest settled; an incomplete settlement fails the dispatch, so the envelope stays
-    ;; claimed and is dispatched again — every settlement here repeats as a no-op.
+    ;; claimed and is dispatched again — its committed writes answered by their keys.
     (when (seq @failed)
       (throw (ex-info (str "notion-sync: " page-id " not settled on " (pr-str @failed))
                       {:page-id page-id :ws-ids @failed})))
     nil))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :map [:maybe :map] [:? [:maybe :map]]] :any]}
+  on-page-status!
+  "Consume a Notion view's page-status event of `project` — a linked page's report of its status
+   and ball holders at an edit, the same sync facts the :notion-pages report of that edit carries:
+   settled as `settle-report!` says, on the workstream it names among the page's. So whichever
+   watcher's report of an edit is recorded first, the edit's sync action is the one both reports
+   call for, and it is applied. `core`, when given, is {:open? :close!}."
+  [project {:keys [ws-id] :as event} cfg & [core]]
+  (settle-report! project event cfg core ws-id))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :map [:maybe :map] [:? [:maybe :map]]] :any]}
+  on-page-changed!
+  "Consume a linked page's status-or-ball-holder change of `project`, which the :notion-pages
+   source adapter delivers ({:event-id :page-id :edited-time :status :ballholders}): settled as
+   `settle-report!` says. Read-only against Notion. `core`, when given, is {:open? :close!}: which
+   workstreams are open, and a ticket's terminal status closing one, are the core's."
+  [project event cfg & [core]]
+  (settle-report! project event cfg core nil))

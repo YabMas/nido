@@ -137,32 +137,41 @@
           {}
           wss))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any :any] [:vector :map]]}
-  status-events
-  "The page-status event of every page in `pages` whose workstream's newest :notion-status names
-   another status — each {:event-id :payload}, its payload {:kind \"page-status\" :lane-only?
-   true :ws-id :page-id :br :status}. `wss` is the project's workstreams as the pass read them
-   (`read-all`). This adapter writes no work record: recording the status is the Lane's
-   notion-sync, which these events reach and no trigger does (:lane-only?).
-
-   Each observation is compared with the ledger alone — never with what this view saw before —
-   so a change another view recorded in between, a page that gained its workstream after it was
-   first polled, and a restart all compare against the one record that says what the workstream
-   last saw. The event id names the page, the workstream, the status and the ledger position it
-   was compared at, so the same unrecorded change delivered again is a duplicate, and a status
-   that returns after another was recorded is a new event."
-  [project pages wss]
+(defn- carried
+  "`pages` with each page's :ws-id set to the workstream of `wss` carrying its BR — unless it is
+   :stale? or no workstream carries it, when it holds none."
+  [pages wss]
   (let [carrying (by-ref wss)]
-    (into []
-          (keep (fn [[page-id {:keys [status br stale? edited-time ballholders]}]]
-                  (when-let [w (and status br (not stale?) (carrying br))]
-                    (let [newest (last (ws/entries-of project (:id w) :notion-status))]
-                      (when-not (= status (:status newest))
-                        {:event-id (str "page-status:" page-id "|" (:id w) "|" status "|" (or (:seq newest) 0))
-                         :payload  {:kind "page-status" :lane-only? true :ws-id (:id w)
-                                    :page-id page-id :br br :status status
-                                    :edited-time (str edited-time) :ballholders (vec ballholders)}})))))
+    (into {}
+          (map (fn [[page-id {:keys [br stale?] :as facts}]]
+                 [page-id (if-let [w (and br (not stale?) (carrying br))]
+                            (assoc facts :ws-id (:id w))
+                            (dissoc facts :ws-id))]))
           pages)))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :any :map] [:vector :map]]}
+  status-events
+  "The page-status event of every page in `pages` whose status differs from the one this
+   instance's own cursor `prior` last saw for it — each {:event-id :payload}, its payload
+   {:kind page-status :lane-only? true :ws-id :page-id :br :status :edited-time :ballholders},
+   the page's edit time and the same sync facts a :notion-pages report of that edit carries.
+   `pages` and `prior` are page-id → facts, each carrying the :ws-id of the workstream its BR
+   names (`carried`); a page that gained its workstream since the cursor saw it is reported to it
+   too. Compared with the cursor alone, never with a ledger: ordering a report against what a
+   workstream already recorded is the Lane's notion-sync, which these events reach and no trigger
+   does (:lane-only?). This adapter writes no work record. The event id names the page, the edit
+   it was observed at, its status and the workstream it is reported to."
+  [_project pages prior]
+  (into []
+        (keep (fn [[page-id {:keys [status br ws-id edited-time ballholders]}]]
+                (let [seen (get prior page-id)]
+                  (when (and status br ws-id
+                             (or (not= status (:status seen)) (not= ws-id (:ws-id seen))))
+                    {:event-id (str "page-status:" page-id "@" edited-time "|" status "|" ws-id)
+                     :payload  {:kind "page-status" :lane-only? true :ws-id ws-id
+                                :page-id page-id :br br :status status
+                                :edited-time (str edited-time) :ballholders (vec ballholders)}}))))
+        pages))
 
 (defn- ref-page-id
   "The page a Notion ref names: its :page-id, else the one its :url names."
@@ -247,12 +256,14 @@
               next     (poll-once! source-config token emit)
               final    (if (= :ok (:last-poll-result next))
                          (let [project  (:project source-config)
-                               departed (try (let [wss (read-all project)
-                                                   d   (departed-pages baseline (:pages next) token wss)]
+                               wss      (try (read-all project) (catch Exception _ nil))
+                               departed (try (let [d (carried (departed-pages baseline (:pages next) token wss) wss)]
                                                (when (some #{:failed}
                                                            (doall
                                                             (for [{:keys [event-id payload]}
-                                                                  (status-events project (merge (:pages next) d) wss)]
+                                                                  (status-events project
+                                                                                 (merge (carried (:pages next) wss) d)
+                                                                                 baseline)]
                                                               (deliver {:type :notion-view :source-config source-config
                                                                         :event-id event-id :payload payload}))))
                                                  (throw (ex-info "a page-status delivery failed" {})))
@@ -263,7 +274,10 @@
                                                           (ex-message e)))
                                                nil))]
                            (if departed
-                             (-> next (dissoc :status-baseline) (assoc :departed departed))
+                             ;; nil, not dissoc: the poller merges a pass's state over the prior
+                             ;; one, so a removed key would keep the failed pass's baseline
+                             (assoc next :status-baseline nil
+                                    :departed departed :pages (carried (:pages next) wss))
                              (assoc next :status-baseline baseline :departed (:departed prior-state))))
                          next)]
           {:result (:last-poll-result final) :state final}))
