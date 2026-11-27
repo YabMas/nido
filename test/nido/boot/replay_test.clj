@@ -11,6 +11,7 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.work :as work]
    [nido.core.client :as client]
+   [nido.core.domain :as d]
    [nido.github.config :as gh-config]
    [nido.notion.client :as notion]
    [nido.platform.core :as core]
@@ -325,3 +326,43 @@
           (is (= 0 (kinds id :note)))
           (intake/dispatch! env {})
           (is (= 1 (kinds id :note)) "the later dispatch settles the workstream its own close took off the open ones"))))))
+
+(defn- run-turn! [c ws-id unit turn]
+  (swap! (:states c) update (str "brian/" ws-id)
+         (fn [st] (let [st (assoc-in st [:units unit :session] {:status :ready :cwd "/w"})
+                        [st2 _ r] (d/step st {:command :start-turn :turn turn :unit unit
+                                              :spec {:executor :claude :instructions "go"}})]
+                    (when r (throw (ex-info "refused" r)))
+                    st2))))
+
+(defn- end-turn! [c ws-id turn]
+  (swap! (:states c) update (str "brian/" ws-id)
+         (fn [st] (first (d/step st {:command :record-outcome :turn turn :outcome :completed})))))
+
+(deftest a-notion-close-the-core-refuses-fails-the-dispatch-and-is-decided-afresh
+  (with-home
+    (fn [c]
+      (with-sync
+        (let [id  (notion-ws! c)
+              env (page-changed "page:pg@t2|Done|" "Done" "2026-11-27T10:02:00Z")]
+          (run-turn! c id "u1" "t1")
+          (is (thrown? Exception (intake/dispatch! env {}))
+              "a turn running on its unit, the core refuses the close: the dispatch fails, not marked applied")
+          (is (not (:closed? (core-state c id))))
+          (end-turn! c id "t1")
+          (intake/dispatch! env {})
+          (is (:closed? (core-state c id)) "dispatched again once the turn ended, the close is decided afresh")
+          (is (= 1 (kinds id :note))))))))
+
+(deftest a-failed-merged-append-is-not-attempted-again
+  (with-home
+    (fn [c]
+      (let [id (merge-ws! c ["u1"]) nudges (atom 0) append ws/append-entry!]
+        (with-notion nudges
+          (with-redefs [ws/append-entry! (fn [p w {:keys [kind] :as e} body]
+                                           (if (= :merged kind) (throw (ex-info "disk" {})) (append p w e body)))
+                        work/core-merged! (fn [& _] (throw (ex-info "core away" {})))]
+            (is (thrown? Exception (intake/dispatch! merged-pr {}))))
+          (intake/dispatch! merged-pr {})
+          (is (:closed? (core-state c id)) "the later dispatch completes the landing")
+          (is (= 0 (kinds id :merged)) "the best-effort :merged was attempted once, and is not made after the close"))))))

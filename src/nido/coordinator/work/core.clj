@@ -66,13 +66,21 @@
    {:refused {...}} (or {:error ...} from the socket). Options: :key, to name the act so a retry
    is answered rather than repeated. Inside a bound write key (record-workstream's
    with-write-key) the command is keyed from that key, the workstream and the write — its kind and
-   the unit or ask it acts on, else the workstream — instead."
+   the unit or ask it acts on, else the workstream — instead, and a refusal is not an answer: it
+   is counted (record-workstream's refused!) and thrown, so the Lane dispatch that caused it fails,
+   is not marked applied, and issues that command afresh when it is dispatched again."
   ([project ws-id command] (act! project ws-id command {}))
   ([project ws-id command {:keys [key]}]
    (let [k  (ws-key project ws-id)
          ck (cws/command-key k (:command command) (or (:unit command) (:ask command) ws-id)
-                             (or key (str "person/" k "/" (random-uuid))))]
-     (request! {:op :command :key (:key ck) :ws k :command command :input? true}))))
+                             (or key (str "person/" k "/" (random-uuid))))
+         o  (request! {:op :command :key (:key ck) :ws k :command command :input? true})]
+     (when (and (:base ck) (contains? o :refused))
+       (cws/refused! ck)
+       (throw (ex-info (str "The core refused " (name (:command command)) " on " ws-id ": "
+                            (pr-str (:refused o)))
+                       {:ws-id ws-id :command (:command command) :outcome o})))
+     o)))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} admitted?
   "Whether an outcome `act!` answered was admitted."

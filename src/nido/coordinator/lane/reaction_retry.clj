@@ -276,6 +276,18 @@
   (update-record! (:project r) (:trigger r) (:identity r)
                   #(update-in % [:refusals n] (fnil inc 0))))
 
+(defn ^{:malli/schema [:=> [:cat :map :int :int :map] :map]}
+  plan!
+  "The plan — which command and which target — the attempt of ordinal `n`, issued under refusal
+   count `refusals`, is dispatched with: the one recorded for it, else `plan`, recorded before it
+   is answered. Written before the attempt's command is issued, so an attempt cut off after its
+   admission and dispatched again issues the same command for the same target under its own key,
+   whatever the core's state has become."
+  [r n refusals plan]
+  (get-in (update-record! (:project r) (:trigger r) (:identity r)
+                          #(update-in % [:plans [n refusals]] (fn [p] (or p plan))))
+          [:plans [n refusals]]))
+
 (defn ^{:malli/schema [:=> [:cat :map :int] :int]}
   refusals
   "How often the core refused the attempt of ordinal `n` of record `r` (`refused!`)."

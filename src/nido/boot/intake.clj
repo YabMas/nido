@@ -292,7 +292,8 @@
           (let [routed {:project project :trigger trigger :payload (:payload record)
                         :event-id (:identity record) :attempt attempt
                         :refusals (retry/refusals record attempt)}
-                {:keys [result target]} (work/attempt! routed (:target record))]
+                {:keys [result target]} (work/attempt! routed (:target record)
+                                                       #(retry/plan! record attempt (:refusals routed) %))]
             (println "nido intake: retry" (str (name project) "/" (:trigger record))
                      "attempt" attempt (name result) (or (:ref record) ""))
             (if (= :opened result)

@@ -468,3 +468,12 @@
                 ":pages carries parsed per-page facts")
             (is (contains? (:last-rows new-state) "p1")
                 ":last-rows stays a set of page-ids (unchanged)")))))))
+
+(deftest a-cleared-status-is-a-page-status-event
+  (let [evs (notion-src/status-events :brian
+                                      {"p1" {:status nil :br "BR-1" :ws-id "ws-1" :edited-time "2026-11-27T10:03:00Z"
+                                             :ballholders []}}
+                                      {"p1" {:status "Done" :br "BR-1" :ws-id "ws-1"}})]
+    (is (= 1 (count evs)) "clearing a linked page's status is a change the view reports")
+    (is (nil? (-> evs first :payload :status)))
+    (is (m/validate notion-src/events (-> evs first :payload)) "a variant of the source's union")))

@@ -568,3 +568,25 @@
           (is (= 1 (:attempts (the-record)))
               "once the session is ready the core decides the attempt afresh, not by its recorded refusal")
           (is (some #(.startsWith ^String % (str (:unit target) " attempt 1 ")) (turns-of c k))))))))
+
+(deftest an-attempt-cut-off-after-its-admission-keeps-the-command-and-target-it-chose
+  (with-home
+    (fn [c]
+      (let [t (tbp watched)]
+        (deliver! "page-1@E1")
+        (intake/dispatch-claims! t)
+        (let [{:keys [target]} (the-record)
+              k (wcore/ws-key :brian (:ws-id target))]
+          (end-turn! c target :failed)
+          (intake/retry-pass! t)
+          (make-due!)
+          (with-redefs [retry/attempted! (fn [& _] (throw (ex-info "stopped" {})))]
+            (intake/retry-pass! t))
+          (let [turn (first (filter #(.startsWith ^String % (str (:unit target) " attempt 1 ")) (turns-of c k)))]
+            (is (some? turn) "the attempt's turn was admitted before the stop")
+            (end-turn! c {:kind :unit :ws-id (:ws-id target) :unit (:unit target) :turn turn} :failed)
+            (step! c k (:unit target) [{:command :retract-unit-goal :unit (:unit target)}])
+            (intake/retry-pass! t)
+            (is (= 1 (:attempts (the-record))))
+            (is (= {:unit (:unit target) :turn turn} (select-keys (:target (the-record)) [:unit :turn]))
+                "dispatched again, it records the turn it admitted, not a unit the core never made")))))))

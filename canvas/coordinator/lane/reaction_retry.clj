@@ -45,6 +45,8 @@
     {:signature [:=> [:catn [:record :map] [:n :int] [:target :map]] :map]})
   (Operation refused! "Count a refusal of the attempt of an ordinal, so it is next issued under its key extended by that count and decided afresh; the ordinal and the budget are untouched."
     {:signature [:=> [:catn [:record :map] [:n :int]] :map]})
+  (Operation plan! "The plan — command and target — an attempt of an ordinal under a refusal count is dispatched with: the one recorded for it, else the one handed, recorded before the command is issued."
+    {:signature [:=> [:catn [:record :map] [:n :int] [:refusals :int] [:plan :map]] :map]})
   (Operation refusals "How often the core refused the attempt of an ordinal of a record."
     {:signature [:=> [:catn [:record :map] [:n :int]] :int]})
   (Operation settle! "Settle a reaction whose owner closed or was deactivated."

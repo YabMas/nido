@@ -135,8 +135,8 @@
    and best-effort: a failure is warned about and swallowed, because nothing waits
    on the record. The close is the landing's record for the gate, and appending
    first is what keeps every :merged a landing writes ahead of the :phase-gate that
-   opens the next phase. A dispatch of the same event again is answered by the
-   write key it runs under, so it never writes two.
+   opens the next phase. It is attempted once under the write key (`outbound-once!`):
+   a dispatch of the same event again never writes two, nor retries one that failed.
 
    `d` is the design the merge is attributed to (`merge-design`). Skipped (loudly)
    on a ledger holding a design when nothing names the one the PR was made under —
@@ -148,13 +148,18 @@
       (warn (str "github-merge: merged PR " id " on " ws-id " names no :design —"
                  " neither its own records nor the shipment's :pr-opened cite one, and"
                  " append order is not evidence; skipping the :merged ledger event"))
-      (ws/append-entry! project ws-id {:kind :merged}
-                        (pr-str (cond-> {:format    :merged
-                                         :pr        id
-                                         :url       url
-                                         :title     title
-                                         :merged-at merged-at}
-                                  d (assoc :design {:seq d})))))
+      ;; Attempted once, under the write key: marked before the append, so a dispatch again
+      ;; after a failed one — whose landing it re-enters past the close, maybe past a next
+      ;; phase's :phase-gate — never makes it.
+      (ws/outbound-once!
+       (str "merged/" ws-id "/" id)
+       #(ws/append-entry! project ws-id {:kind :merged}
+                          (pr-str (cond-> {:format    :merged
+                                           :pr        id
+                                           :url       url
+                                           :title     title
+                                           :merged-at merged-at}
+                                    d (assoc :design {:seq d}))))))
     (catch Throwable t
       (warn (str "github-merge: ledger append failed for " ws-id " (" id ") — " (.getMessage t)
                  "; the close still happens, and the landing goes unrecorded")))))

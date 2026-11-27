@@ -3805,37 +3805,53 @@
      :outcome (cond (and t (not (busy-turn (:status t)))) (:status t)
                     failed? :failed)}))
 
-(defn ^{:malli/schema [:=> [:cat :map :map] :map]}
+(defn ^{:malli/schema [:function [:=> [:cat :map :map] :map] [:=> [:cat :map :map fn?] :map]]}
   attempt!
   "Dispatch the attempt of ordinal `(:attempt routed)` of the reaction at `target` for fire
    `routed`, keyed by its target, the envelope's identity and that ordinal (`fire-key`): a new turn of the
    trigger's skill on the reaction's own unit while it is open, else a new unit on the item's
-   workstream, or for a run reaction a new run. Answers {:result :opened|:refused :target}, the
-   target the attempt's outcome is read from. A refusal — the unit's session not up, say — is an
-   attempt not made, which the caller counts on its record and dispatches again under the key that
-   count extends (:refusals), so the core decides it afresh."
-  [{:keys [project trigger payload] :as routed} {:keys [kind ws-id unit] :as target}]
-  (let [tname (name (:name trigger))]
-    (if (= :run kind)
-      (let [{:keys [result run-id]} (start-reaction! routed)]
-        {:result result :target {:kind :run :run-id run-id :turn (str run-id " first")}})
-      (let [k  (fire-key "fire" project tname routed nil)
-            st (wcore/state project ws-id)]
-        (if (= :open (get-in st [:units unit :status]))
-          ;; Named from the key: a newer identity that took the reaction over attempts on the
-          ;; same unit under ordinals the older one also used.
-          (let [turn (str unit " attempt " (:attempt routed) " " (digest8 k))
-                spec (get-in (fire-unit routed unit "") [:first-turn :spec])]
-            {:result (if (wcore/admitted? (wcore/act! project ws-id {:command :start-turn :turn turn
-                                                                     :unit unit :spec spec}
-                                                      {:key k}))
-                       :opened :refused)
-             :target (assoc target :turn turn)})
-          (let [unit' (str tname "-" (digest8 k))
-                goal  (str/trim (str (name (:skill trigger)) " " (or (:title payload) (:id payload) "")))]
-            {:result (if (wcore/admitted? (wcore/act! project ws-id (fire-unit routed unit' goal) {:key k}))
-                       :opened :refused)
-             :target {:kind :unit :ws-id ws-id :unit unit' :turn (str unit' " first")}}))))))
+   workstream, or for a run reaction a new run. Which of them, and on what target, is a plan
+   {:branch :target} decided from the core's state and handed to `choose` before any command is
+   issued; `choose` answers the plan to dispatch — the caller's recorded one for this attempt,
+   else the one handed it, recorded — so an attempt dispatched again after its admission issues
+   the same command for the same target, never another branch under the same key. Answers
+   {:result :opened|:refused :target}, the target the attempt's outcome is read from. A refusal —
+   the unit's session not up, say — is an attempt not made, which the caller counts on its record
+   and dispatches again under the key that count extends (:refusals), so the core decides it
+   afresh."
+  ([routed target] (attempt! routed target identity))
+  ([{:keys [project trigger payload] :as routed} {:keys [kind ws-id unit] :as target} choose]
+   (let [tname (name (:name trigger))
+         k     (fire-key "fire" project tname routed nil)
+         plan  (choose
+                (cond
+                  (= :run kind)
+                  (let [id (run-id-of routed)]
+                    {:branch :run :target {:kind :run :run-id id :turn (str id " first")}})
+
+                  (= :open (get-in (wcore/state project ws-id) [:units unit :status]))
+                  ;; Named from the key: a newer identity that took the reaction over attempts on
+                  ;; the same unit under ordinals the older one also used.
+                  {:branch :turn
+                   :target (assoc target :turn (str unit " attempt " (:attempt routed) " " (digest8 k)))}
+
+                  :else
+                  (let [unit' (str tname "-" (digest8 k))]
+                    {:branch :unit
+                     :target {:kind :unit :ws-id ws-id :unit unit' :turn (str unit' " first")}})))
+         t     (:target plan)]
+     {:target t
+      :result
+      (case (:branch plan)
+        :run  (:result (start-reaction! routed))
+        :turn (let [spec (get-in (fire-unit routed (:unit t) "") [:first-turn :spec])]
+                (if (wcore/admitted? (wcore/act! project (:ws-id t) {:command :start-turn :turn (:turn t)
+                                                                     :unit (:unit t) :spec spec}
+                                                 {:key k}))
+                  :opened :refused))
+        :unit (let [goal (str/trim (str (name (:skill trigger)) " " (or (:title payload) (:id payload) "")))]
+                (if (wcore/admitted? (wcore/act! project (:ws-id t) (fire-unit routed (:unit t) goal) {:key k}))
+                  :opened :refused)))})))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :map [:set :int]] :boolean]}
   triage-settled?
@@ -3957,7 +3973,8 @@
   "Tell the core that what `ws-id`'s open units built has landed — `landing` names the landing, so
    a retry is answered rather than repeated — and close it. Whether it is closed. Inside a bound
    write key each command is keyed from it instead, and the units recorded merged are the ones
-   `chosen-targets` answers — chosen once, before any is acted on — not the ones open now."
+   `chosen-targets` answers — chosen once, before any is acted on — not the ones open now — and a
+   refused command throws (`wcore/act!`) rather than answering false."
   [project ws-id landing]
   (let [k (wcore/ws-key project ws-id)]
     (doseq [u (cws/chosen-targets ws-id :record-merge

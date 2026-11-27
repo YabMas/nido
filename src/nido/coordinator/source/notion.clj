@@ -154,7 +154,8 @@
   "The page-status event of every page in `pages` whose status differs from the one this
    instance's own cursor `prior` last saw for it — each {:event-id :payload}, its payload
    {:kind page-status :lane-only? true :ws-id :page-id :br :status :edited-time :ballholders},
-   the page's edit time and the same sync facts a :notion-pages report of that edit carries.
+   the page's edit time and the same sync facts a :notion-pages report of that edit carries — a
+   :status of nil when the page's status was cleared.
    `pages` and `prior` are page-id → facts, each carrying the :ws-id of the workstream its BR
    names (`carried`); a page that gained its workstream since the cursor saw it is reported to it
    too. Compared with the cursor alone, never with a ledger: ordering a report against what a
@@ -165,7 +166,8 @@
   (into []
         (keep (fn [[page-id {:keys [status br ws-id edited-time ballholders]}]]
                 (let [seen (get prior page-id)]
-                  (when (and status br ws-id
+                  ;; A cleared status (nil) is a change too, delivered like any other.
+                  (when (and br ws-id
                              (or (not= status (:status seen)) (not= ws-id (:ws-id seen))))
                     {:event-id (str "page-status:" page-id "@" edited-time "|" status "|" ws-id)
                      :payload  {:kind "page-status" :lane-only? true :ws-id ws-id
@@ -288,14 +290,14 @@
 (def events
   "What this source delivers, tagged by :kind. A page entering the view carries the normalised
    page, its own fields first; a linked page whose status changed carries the page's edit time and
-   the same sync facts a :notion-pages report of that edit carries — its status and its ball
-   holders — and is for the Lane alone (:lane-only?)."
+   the same sync facts a :notion-pages report of that edit carries — its status (nil once
+   cleared) and its ball holders — and is for the Lane alone (:lane-only?)."
   [:or
    [:map [:kind [:= "page-entered"]] [:page-id :string] [:url :string]
     [:title [:maybe :string]] [:created-time :string] [:edited-time :string]
     [:properties [:map-of :keyword :any]] [:priority {:optional true} :any]]
    [:map [:kind [:= "page-status"]] [:lane-only? [:= true]] [:ws-id :string]
-    [:page-id :string] [:br :string] [:status :string] [:edited-time :string]
+    [:page-id :string] [:br :string] [:status [:maybe :string]] [:edited-time :string]
     [:ballholders ballholders]]])
 
 (defn ^{:malli/schema [:=> [:cat] :any]}

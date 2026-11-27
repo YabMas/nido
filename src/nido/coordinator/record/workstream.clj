@@ -327,7 +327,8 @@
 
 (defn ^{:malli/schema [:=> [:cat :string fn?] :any]}
   outbound-once!
-  "Make outbound write `f` (a Notion nudge or page write) at most once under the bound write key:
+  "Make write `f` — an outbound one (a Notion nudge or page write), or a best-effort ledger write
+   attempted only once (a landing's :merged) — at most once under the bound write key:
    marked as `mark` in the applied store before its call, and not made once marked — so a crash
    between the mark and the call loses that best-effort write. Outside a bound key it is made."
   [mark f]

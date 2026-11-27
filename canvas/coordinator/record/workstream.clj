@@ -108,7 +108,8 @@
      ([applied-once-per-identity])."
     {:signature [:=> [:catn [:target :string] [:kind :keyword]] [:maybe [:sequential :string]]]})
   (Operation outbound-once!
-    "Make an outbound write (a Notion nudge, a page write) at most once under the bound write key:
+    "Make an outbound write (a Notion nudge, a page write), or a best-effort write attempted only
+     once (a landing's :merged), at most once under the bound write key:
      marked in the applied store before it is made, never made once marked — a crash between the
      two loses that best-effort write. Outside a bound key it is made."
     {:signature [:=> [:catn [:mark :string] [:f fn?]] :any]})

@@ -62,7 +62,7 @@
              [:title [:maybe :string]] [:created-time :string] [:edited-time :string]
              [:properties [:map-of :keyword :any]] [:priority {:optional true} :any]]
        [:map [:kind [:= "page-status"]] [:lane-only? [:= true]] [:ws-id :string]
-             [:page-id :string] [:br :string] [:status :string] [:edited-time :string]
+             [:page-id :string] [:br :string] [:status [:maybe :string]] [:edited-time :string]
              [:ballholders [:vector [:map [:id :string] [:name {:optional true} [:maybe :string]]]]]]])
 
 (Kind NotionPagesPayload

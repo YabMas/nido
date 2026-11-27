@@ -460,8 +460,12 @@
   (Operation attempt!
     "Dispatch one attempt of a reaction, keyed by its target, the envelope's identity and the
      attempt ordinal: a new turn on its own unit while open, else a new unit on the item's
-     workstream, or a new run. Answers {:result :target}."
-    {:signature [:=> [:catn [:routed :map] [:target :map]] :map] :delegates [fire-key start-reaction!]})
+     workstream, or a new run — that plan handed to the caller's choose before any command is
+     issued, which answers the plan recorded for this attempt, so a replay issues the same command
+     for the same target. Answers {:result :target}."
+    {:signature [:function [:=> [:catn [:routed :map] [:target :map]] :map]
+                 [:=> [:catn [:routed :map] [:target :map] [:choose fn?]] :map]]
+     :delegates [fire-key start-reaction!]})
   (Operation triage-settled?
     "Whether a bug-report triage reaction is settled, over the ticket's workstream with the retry
      rule's own entries left out: a standing verdict, or a status past investigating."
