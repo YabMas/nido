@@ -54,7 +54,7 @@
 (deftest re-poll-is-idempotent
   (with-tmp
     (fn [_]
-      (with-redefs [gh/list-assigned-issues (fn [_ _] {:status :ok :issues [{:number 1}]})]
+      (with-redefs [gh/list-assigned-issues (fn [_ _] {:status :ok :issues [{:number 1 :url "u1" :title "t1"}]})]
         (poll-and-reconcile! :brian cfg)
         (poll-and-reconcile! :brian cfg)
         (is (= 1 (count (ws/list-ids :brian))))))))
@@ -64,7 +64,7 @@
     (fn [_]
       (let [kinds #(->> (ws/find-by-ref :brian :github-issue "o/r#1") :entries
                         (filter (comp #{:issue} :kind)) count)]
-        (with-redefs [gh/list-assigned-issues (fn [_ _] {:status :ok :issues [{:number 1}]})]
+        (with-redefs [gh/list-assigned-issues (fn [_ _] {:status :ok :issues [{:number 1 :url "u1" :title "t1"}]})]
           (with-redefs [ws/append-entry! (fn [& _] (throw (ex-info "died after the mint" {})))]
             (try (poll-and-reconcile! :brian cfg) (catch Exception _)))
           (is (= 1 (count (ws/list-ids :brian))))
@@ -77,7 +77,7 @@
 (deftest unassigned-unpromoted-issue-is-dropped
   (with-tmp
     (fn [_]
-      (with-redefs [gh/list-assigned-issues (fn [_ _] {:status :ok :issues [{:number 1}]})]
+      (with-redefs [gh/list-assigned-issues (fn [_ _] {:status :ok :issues [{:number 1 :url "u1" :title "t1"}]})]
         (poll-and-reconcile! :brian cfg))
       (with-redefs [gh/list-assigned-issues (fn [_ _] {:status :ok :issues []})]
         (poll-and-reconcile! :brian cfg))
@@ -86,7 +86,7 @@
 (deftest unassigned-promoted-issue-is-kept
   (with-tmp
     (fn [_]
-      (with-redefs [gh/list-assigned-issues (fn [_ _] {:status :ok :issues [{:number 1}]})]
+      (with-redefs [gh/list-assigned-issues (fn [_ _] {:status :ok :issues [{:number 1 :url "u1" :title "t1"}]})]
         (poll-and-reconcile! :brian cfg))
       (let [ws-id (:id (ws/find-by-ref :brian :github-issue "o/r#1"))]
         (ws/advance-stage! :brian ws-id :in-progress)
@@ -97,7 +97,7 @@
 (deftest unpromoted-considers-sessions-not-just-stage
   (with-tmp
     (fn [_]
-      (with-redefs [gh/list-assigned-issues (fn [_ _] {:status :ok :issues [{:number 1}]})]
+      (with-redefs [gh/list-assigned-issues (fn [_ _] {:status :ok :issues [{:number 1 :url "u1" :title "t1"}]})]
         (poll-and-reconcile! :brian cfg))
       (let [ws-id (:id (ws/find-by-ref :brian :github-issue "o/r#1"))]
         ;; still :ready but now has a unit's session ⇒ promoted ⇒ must be kept on unassign

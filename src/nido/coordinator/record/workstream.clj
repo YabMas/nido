@@ -246,14 +246,109 @@
                                       (not (closure (record-of id st))))
                              id)))))
 
+;; ── write keys ───────────────────────────────────────────────────────────────
+;;
+;; A Lane consumer is run by the intake host under a write key — its name and the event id it
+;; applies — bound here beside the host's applied store. While one is bound, every core command a
+;; workstream write or a core-settlement function issues is keyed from the write key, the
+;; workstream and the write (its kind and what it acts on, counted in order among writes of that
+;; kind to that one target), so a dispatch of the same event again is answered by the core with
+;; what it recorded instead of committing twice. See [applied-once-per-identity].
+
+(def ^:dynamic ^:private *write*
+  "The bound write: {:write-key :store :counts (atom {})}, or nil outside one."
+  nil)
+
+(defn- digest [s]
+  (let [md (java.security.MessageDigest/getInstance "SHA-1")]
+    (apply str (map #(format "%02x" %) (.digest md (.getBytes (str s) "UTF-8"))))))
+
+(defn ^{:malli/schema [:=> [:cat :string :map fn?] :any]}
+  with-write-key
+  "Run `f` with `write-key` bound beside `store`, the intake host's applied store for it — a map
+   of functions: :refusals (fn [cmd-key] count), :refused! (fn [cmd-key]), :choice (fn [target
+   kind] ids-or-nil) and :choose! (fn [target kind ids]), :marked? (fn [mark]) and :mark! (fn
+   [mark]). Every core command issued in `f` — by a workstream write, or by the work plane's
+   core-settlement — is keyed from the write key, the workstream and the write (`command-key`),
+   and a create in it mints its id from that key."
+  [write-key store f]
+  (binding [*write* {:write-key write-key :store store :counts (atom {})}]
+    (f)))
+
+(defn ^{:malli/schema [:=> [:cat :any :any :any [:? [:maybe :string]]] [:maybe :map]]}
+  command-key
+  "The key of the next core command of `kind` on `target` of workstream `ws-key`: under a bound
+   write key {:key :base} — :base made of the write key, the workstream, the kind, the target and
+   its place among this dispatch's writes of that kind to that target, and :key that base
+   extended by how often a dispatch threw its refusal, when it ever did; outside one, `default`
+   as {:key default} (nil when no default)."
+  ([ws-key kind target] (command-key ws-key kind target nil))
+  ([ws-key kind target default]
+   (if-let [{:keys [write-key store counts]} *write*]
+     (let [slot [ws-key kind target]
+           n    (get (swap! counts update slot (fnil inc -1)) slot)
+           base (str "w/" (subs (digest write-key) 0 20) "/" ws-key "/" (name kind) "/" target "/" n)
+           c    (or ((:refusals store) base) 0)]
+       {:key (if (pos? c) (str base "/r" c) base) :base base})
+     (when default {:key default}))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] :any]}
+  refused!
+  "Count, in the bound applied store, a refusal the caller is about to throw for the command keyed
+   `k` (`command-key`'s answer), so the next dispatch issues that one command afresh under its key
+   extended by the count. Outside a bound write key it does nothing."
+  [k]
+  (when-let [{:keys [store]} *write*]
+    (when-let [base (:base k)] ((:refused! store) base))))
+
+(defn ^{:malli/schema [:=> [:cat :string :keyword fn?] [:sequential :string]]}
+  chosen-targets
+  "The units or asks of `target` (a workstream id, or another write's own name) a command `kind` acts on: under
+   a bound write key holding a choice for that target and kind, exactly the recorded ones, whatever
+   is open now; under one holding none, those `choose` answers, recorded in the applied store
+   before any is acted on; outside a bound key, those `choose` answers."
+  [target kind choose]
+  (if-let [{:keys [store]} *write*]
+    (or ((:choice store) (str target) kind)
+        (let [ids (vec (choose))]
+          ((:choose! store) (str target) kind ids)
+          ids))
+    (vec (choose))))
+
+(defn ^{:malli/schema [:=> [:cat :string fn?] :any]}
+  outbound-once!
+  "Make outbound write `f` (a Notion nudge or page write) at most once under the bound write key:
+   marked as `mark` in the applied store before its call, and not made once marked — so a crash
+   between the mark and the call loses that best-effort write. Outside a bound key it is made."
+  [mark f]
+  (if-let [{:keys [store]} *write*]
+    (when-not ((:marked? store) mark)
+      ((:mark! store) mark)
+      (f))
+    (f)))
+
+(defn- keyed-id
+  "Under a bound write key, the id the next create of `project` mints: dated by its first minting —
+   recorded as a choice, so a create issued again later mints the same id — and suffixed from the
+   write key and its place among this dispatch's creates. Nil outside one."
+  [project]
+  (when *write*
+    (let [{:keys [base]} (command-key (str project) :create-workstream (str project))
+          date (first (chosen-targets (str "mint/" base) :date
+                                      #(vector (-> (clock/now-iso) (subs 0 10) (str/replace "-" "")))))]
+      (str "ws-" date "-" (subs (digest base) 0 6)))))
+
 (defn- create-command!
-  "Send `command` on workstream `ws-id` under `key`, and throw unless the core admits it."
+  "Send `command` on workstream `ws-id` under `key` — or, under a bound write key, the key
+   `command-key` makes of it — and throw unless the core admits it, counting the refusal it throws."
   [project ws-id key command]
-  (let [k (client/ws-key project ws-id)
-        o (client/command! k key command)]
+  (let [k  (client/ws-key project ws-id)
+        ck (command-key k (:command command) ws-id key)
+        o  (client/command! k (:key ck) command)]
     (forget! project ws-id)
     (when (client/unavailable? o) (client/value! o :events))
     (when-not (contains? o :events)
+      (refused! ck)
       (throw (ex-info (str "The core refused " (name (:command command)) " on " ws-id ": "
                            (pr-str (or (:refused o) (:error o))))
                       {:ws-id ws-id :command (:command command) :outcome o})))
@@ -300,7 +395,7 @@
    one-off a person starts by hand (`scratch`), which is born plain; without it the ledger starts
    empty."
   [project {:keys [external-refs intake facets activated? fired-by]}]
-  (let [w (validate (cond-> {:id            (mint-id)
+  (let [w (validate (cond-> {:id            (or (keyed-id project) (mint-id))
                              :project       project
                              :external-refs (vec (or external-refs []))
                              :created-at    (clock/now-iso)
@@ -1855,16 +1950,18 @@
   [project ws-id w row payload how]
   (let [after (or (:seq (peek (vec (:entries w)))) 0)
         k     (client/ws-key project ws-id)
-        o     (client/command! k (str "append/" k "/" (random-uuid))
+        ck    (command-key k (:kind row) ws-id (str "append/" k "/" (random-uuid)))
+        o     (client/command! k (:key ck)
                                (merge {:command :append-entry :after after :row row :content payload}
                                       how))]
     (forget! project ws-id)
     (when (client/unavailable? o) (client/value! o :events))
     (if (contains? o :events)
       (:seq (:row (first (:events o))))
-      (throw (ex-info (str "The core refused the " (name (:kind row)) " append on " ws-id ": "
-                           (pr-str (or (:refused o) (:error o))))
-                      {:ws-id ws-id :kind (:kind row) :outcome o})))))
+      (do (refused! ck)
+          (throw (ex-info (str "The core refused the " (name (:kind row)) " append on " ws-id ": "
+                               (pr-str (or (:refused o) (:error o))))
+                          {:ws-id ws-id :kind (:kind row) :outcome o}))))))
 
 (defn- append-locked!
   "The append, for a caller already holding the append lock over `w`: make every check, then

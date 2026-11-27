@@ -20,23 +20,18 @@
        (empty? (ws/sessions project (:id w)))))
 
 (defn- upsert-issue!
-  "Ensure a :ready workstream exists for one assigned issue, holding the :issue entry that records
-   its arrival. Idempotent via find-by-ref on the :github-issue adapter — and an existing one
-   lacking the entry, which an append interrupted after the mint leaves, gets it now: the next
-   poll is the only writer that would ever complete it."
+  "Ensure a :ready workstream exists for one assigned issue — one per issue, found by its
+   :github-issue ref — holding the :issue entry that records its arrival; one lacking it, which an
+   append cut off after the create leaves, gets it now."
   [project repo {:keys [number url title]}]
   (let [id    (issue-id repo number)
         entry #(ws/append-entry! project % {:kind :issue}
-                                 (pr-str (cond-> {:format :issue :id id}
-                                           url   (assoc :url url)
-                                           title (assoc :title title))))]
+                                 (pr-str {:format :issue :id id :url url :title title}))]
     (if-let [w (ws/find-by-ref project :github-issue id)]
       (when-not (some #(= :issue (:kind %)) (:entries w))
         (entry (:id w))
         nil)
-      (let [w (ws/create! project {:external-refs [(cond-> {:adapter :github-issue :id id}
-                                                      url   (assoc :url url)
-                                                      title (assoc :title title))]
+      (let [w (ws/create! project {:external-refs [{:adapter :github-issue :id id :url url :title title}]
                                    :activated? true})]
         ;; How it arrived, on the ledger: the position reads the arrival by kind, never off refs.
         (entry (:id w))
@@ -48,7 +43,8 @@
    issue that became an open issue assigned to you gets its :ready workstream (`upsert-issue!`);
    one that stopped being one has its workstream dropped while it is still unpromoted — delete!,
    not close!, so a re-assigned issue re-creates a fresh :ready entry. A promoted workstream is
-   left untouched. Idempotent, so an event dispatched again changes nothing. Returns nil."
+   left untouched. A repeat of the event is the intake host's guard and its keyed writes; this
+   keeps no rule of its own against one. Returns nil."
   [project {:keys [kind repo number] :as issue}]
   (case kind
     "issue-assigned"   (do (upsert-issue! project repo issue) nil)

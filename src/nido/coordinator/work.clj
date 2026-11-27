@@ -3948,12 +3948,17 @@
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :string] :boolean]}
   core-merged!
   "Tell the core that what `ws-id`'s open units built has landed — `landing` names the landing, so
-   a retry is answered rather than repeated — and close it. Whether it is closed."
+   a retry is answered rather than repeated — and close it. Whether it is closed. Inside a bound
+   write key each command is keyed from it instead, and the units recorded merged are the ones
+   `chosen-targets` answers — chosen once, before any is acted on — not the ones open now."
   [project ws-id landing]
   (let [k (wcore/ws-key project ws-id)]
-    (doseq [u (vals (:units (wcore/state project ws-id))) :when (= :open (:status u))]
-      (wcore/act! project ws-id {:command :record-merge :unit (:id u)}
-                  {:key (str "merged/" k "/" (:id u) "/" landing)}))
+    (doseq [u (cws/chosen-targets ws-id :record-merge
+                                  #(->> (vals (:units (wcore/state project ws-id)))
+                                        (filter (fn [u] (= :open (:status u))))
+                                        (map :id)))]
+      (wcore/act! project ws-id {:command :record-merge :unit u}
+                  {:key (str "merged/" k "/" u "/" landing)}))
     (wcore/admitted? (wcore/act! project ws-id {:command :close-workstream}
                                  {:key (str "merged/" k "/close/" landing)}))))
 
@@ -4064,8 +4069,9 @@
                        :promoted))
 
       (#{:done :drop} action-id)
-      (do (doseq [u (vals (:units w)) :when (= :open (:status u))]
-            (act! {:command :retract-unit-goal :unit (:id u)}))
+      (do (doseq [u (cws/chosen-targets ws-id :retract-unit-goal
+                                        #(->> (vals (:units w)) (filter (fn [u] (= :open (:status u)))) (map :id)))]
+            (act! {:command :retract-unit-goal :unit u}))
           (core-decision (act! {:command :close-workstream}) (if (= :done action-id) :done :dropped)))
 
       :else nil)))

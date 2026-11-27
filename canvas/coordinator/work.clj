@@ -396,7 +396,9 @@
      question, rendered to one string — answers the oldest open ask, a withdrawal takes
      it back, Land grants the landing, Retry sends the core its :retry-provision of the unit whose
      session failed to start, Promote opens the workstream's unit, Done and Drop retract
-     its open units and close it."
+     its open units and close it. Inside a bound write key (record-workstream's with-write-key) each
+     core command it issues is keyed from that key, the workstream and the write instead, and the
+     units or ask it acts on are the ones record-workstream's chosen-targets answers."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:action-id :any] [:payload [:? :any]]]
                  [:maybe :map]]})
   (Operation core-landing?
@@ -405,7 +407,10 @@
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :boolean]})
   (Operation core-merged!
     "Tell the core that what a workstream's open units built has landed, keyed by the landing so a
-     retry is answered rather than repeated, and close it. Whether it is closed."
+     retry is answered rather than repeated, and close it. Whether it is closed. Inside a bound
+     write key (record-workstream's with-write-key) each core command it issues is keyed from that
+     key, the workstream and the write instead, and the units it records merged are the ones
+     record-workstream's chosen-targets answers, not the ones open now."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:landing :string]] :boolean]})
   (Operation person-says!
     "What a person said to a workstream outside a gate — from a bb verb, or passed on by the

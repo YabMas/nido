@@ -11,9 +11,9 @@
   "React to a merged pull request nido raised: close its workstream, record the :merged, nudge
    its ticket.
 
-   Idempotent rather than deduped, because dispatch is at least once: a workstream already
-   settled is left alone and the :merged is appended once, so the same event dispatched again
-   files nothing twice."
+   It keeps no rule of its own against a repeat: the same event dispatched again is answered by
+   dispatch's guard and its keyed writes ([applied-once-per-identity]), and a pull request merges
+   once, so there is nothing older to order against."
   (Operation on-merged! "Consume one pr-merged event of a project."
     {:signature [:=> [:catn [:project ProjectName] [:cfg :map] [:pr :map] [:core [:? [:maybe :map]]]] :any]
      :delegates [workstream/append-entry!]}))

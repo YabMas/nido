@@ -135,8 +135,8 @@
    and best-effort: a failure is warned about and swallowed, because nothing waits
    on the record. The close is the landing's record for the gate, and appending
    first is what keeps every :merged a landing writes ahead of the :phase-gate that
-   opens the next phase. Keyed on the PR, so a re-run completes an interrupted
-   append and never writes two.
+   opens the next phase. A dispatch of the same event again is answered by the
+   write key it runs under, so it never writes two.
 
    `d` is the design the merge is attributed to (`merge-design`). Skipped (loudly)
    on a ledger holding a design when nothing names the one the PR was made under —
@@ -148,14 +148,13 @@
       (warn (str "github-merge: merged PR " id " on " ws-id " names no :design —"
                  " neither its own records nor the shipment's :pr-opened cite one, and"
                  " append order is not evidence; skipping the :merged ledger event"))
-      (ws/append-entry-once! project ws-id {:kind :merged}
-                             (pr-str (cond-> {:format    :merged
-                                              :pr        id
-                                              :url       url
-                                              :title     title
-                                              :merged-at merged-at}
-                                       d (assoc :design {:seq d})))
-                             #(= id (:pr %))))
+      (ws/append-entry! project ws-id {:kind :merged}
+                        (pr-str (cond-> {:format    :merged
+                                         :pr        id
+                                         :url       url
+                                         :title     title
+                                         :merged-at merged-at}
+                                  d (assoc :design {:seq d})))))
     (catch Throwable t
       (warn (str "github-merge: ledger append failed for " ws-id " (" id ") — " (.getMessage t)
                  "; the close still happens, and the landing goes unrecorded")))))
@@ -203,7 +202,7 @@
         w  (find-ws-by-github-id project id)]
     (cond
       (nil? w)      (warn (str "github-merge: merged PR " id " has no workstream; skipping"))
-      ;; Idempotent: a workstream already settled is left alone — settled as the core holds it.
+      ;; A workstream nothing holds open any more is not one this merge settles.
       (if core (not ((:open? core) project (:id w))) (ws/closure w)) nil
       ;; A stack merges its layers into each other while it is being restacked,
       ;; and every one of those is a genuine `merged` PR carrying a ref this
@@ -221,12 +220,17 @@
                   ;; A phase that is not the plan's last closes between phases,
                   ;; naming its plan, and delivers no ticket: the nudge is for the
                   ;; landing that ends the plan.
-                  outcome (phase/landing-outcome (landing-design project w d) (:entries w))]
+                  ;; Chosen once: a dispatch of this event again closes as this one decided, not
+                  ;; as a ledger moved on since (a next phase opened) would decide.
+                  outcome (keyword (first (ws/chosen-targets
+                                           (:id w) :landing-outcome
+                                           #(vector (name (phase/landing-outcome (landing-design project w d)
+                                                                                 (:entries w)))))))]
               (record-merge! project (:id w) id pr d)
               (ws/close! project (:id w) outcome (when (= :between-phases outcome) d))
               (when core ((:merged! core) project (:id w)))
               (if-let [page-id (when (= :done outcome) (ref-page-id ref))]
-                (nudge-notion! page-id on-merge)
+                (ws/outbound-once! (str "nudge/" page-id) #(nudge-notion! page-id on-merge))
                 ;; No :notion ref at all (a GitHub-issue or Slack workstream)
                 ;; means there is no ticket to nudge, and silence is right. A ref
                 ;; we could not resolve is a gap: the workstream is now closed
@@ -244,9 +248,10 @@
    the config's :base (default \"main\"): close its workstream, record the :merged, nudge its
    Notion ticket. A merge onto another branch is warned about and leaves the workstream open.
 
-   Idempotent, so an event dispatched again changes nothing: a workstream already settled — as
-   the core holds it, when `core` is given — is left alone, and the :merged is appended once.
-   `core` is {:open? :merged!}, what `react-to-merge!` reads closure from and tells the merge to."
-  [project {:keys [on-merge base repo] :as _cfg} pr & [core]]
-  (react-to-merge! project on-merge (or base default-landing-base) (or (:repo pr) repo) pr core)
+   It keeps no rule of its own against a repeat: the same event dispatched again is answered by
+   the intake host's guard and the write key its writes are keyed by, and a pull request merges
+   once. `core` is {:open? :merged!}, what `react-to-merge!` reads closure from and tells the
+   merge to."
+  [project {:keys [on-merge base] :as _cfg} pr & [core]]
+  (react-to-merge! project on-merge (or base default-landing-base) (:repo pr) pr core)
   nil)

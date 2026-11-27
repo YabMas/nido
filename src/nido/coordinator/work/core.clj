@@ -18,7 +18,8 @@
    IMAGES. A chat message names its images by digest. The side chat keeps what a person attached
    in a store of its own (`keep-chat-image!`); a relay copies the images it names into the core's
    (`relay-image!`) before the message naming them is sent."
-  (:require [nido.core.api :as api]
+  (:require [nido.coordinator.record.workstream :as cws]
+            [nido.core.api :as api]
             [nido.core.client :as client]
             [nido.core.domain :as d]
             [nido.core.images :as images]
@@ -63,12 +64,15 @@
 (defn ^{:malli/schema [:=> [:cat :any :string :map [:? :map]] :map]} act!
   "Send `command` on workstream `ws-id` for a person. Answers the outcome: {:events [...]} or
    {:refused {...}} (or {:error ...} from the socket). Options: :key, to name the act so a retry
-   is answered rather than repeated."
+   is answered rather than repeated. Inside a bound write key (record-workstream's
+   with-write-key) the command is keyed from that key, the workstream and the write — its kind and
+   the unit or ask it acts on, else the workstream — instead."
   ([project ws-id command] (act! project ws-id command {}))
   ([project ws-id command {:keys [key]}]
-   (let [k (ws-key project ws-id)]
-     (request! {:op :command :key (or key (str "person/" k "/" (random-uuid))) :ws k
-                :command command :input? true}))))
+   (let [k  (ws-key project ws-id)
+         ck (cws/command-key k (:command command) (or (:unit command) (:ask command) ws-id)
+                             (or key (str "person/" k "/" (random-uuid))))]
+     (request! {:op :command :key (:key ck) :ws k :command command :input? true}))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} admitted?
   "Whether an outcome `act!` answered was admitted."

@@ -58,15 +58,61 @@
 
    Reads go through the READ contract, not the write one: an entry that was legitimately
    writable when it was written stays readable after the schema moves on, and a reader that
-   cannot parse one gets nil rather than a throw."
+   cannot parse one gets nil rather than a throw.
+
+   HIDES how a write's core command key is made: a fresh random one, or — while a write key is
+   bound (with-write-key) — one of the write key, the workstream and the write, that command's
+   key alone extended by how often a dispatch threw its refusal, and the id a create mints from it;
+   and, under a bound write key, which units or asks a core-settlement function acts on — the
+   ones recorded under the key when it holds a choice, else the ones it chose, recorded before
+   any is acted on. The writes a
+   Lane consumer makes (append-entry!, append-entry-once!, create!, advance-stage!, close!,
+   delete!) keep their signatures and are keyed so inside a bound body
+   ([applied-once-per-identity])."
 
   {:child [Workstream LedgerEntry UnitSession WorkstreamUnit]}
+  (Operation with-write-key
+    "Run a body with a write key bound beside the intake host's applied store for it — the counts
+     of thrown refusals, one per refused core command key, and the choices of units or asks
+     recorded under it: every core command issued in it — by a workstream write, or by the work
+     plane's core-settlement (core-merged!, core-resolve!) — is keyed from the write key, the
+     workstream and the write (its entry or command kind and what it acts on — the unit or ask,
+     for a command on one, else the workstream — counted in order only among writes of that kind
+     to that one target), and only a command whose key holds a count is extended by it, so a
+     command that committed before is issued under the key it committed under; a create in it
+     mints its id from that key ([applied-once-per-identity])."
+    {:signature [:=> [:catn [:write-key :string] [:store :map] [:f fn?]] :any]})
+  (Operation chosen-targets
+    "The units or asks of a target — a workstream, or another choice a write makes once (the date a
+     create mints its id under, a landing's outcome) — a command kind acts on: under a bound write
+     key holding a choice for that target and kind, exactly the recorded ones, whatever is open
+     now; under one holding none, those `choose` answers from the core's state, recorded in the
+     applied store before any is acted on; outside a bound key, those `choose` answers
+     ([applied-once-per-identity])."
+    {:signature [:=> [:catn [:target :string] [:kind :keyword] [:choose fn?]] [:sequential :string]]})
+  (Operation command-key
+    "The key of the next core command of a kind on a target of a workstream: under a bound write
+     key, {:key :base} — :base made of the write key, the workstream, the kind, the target and its
+     place among this dispatch's writes of that kind to that target, :key that base extended by
+     the count of thrown refusals the applied store holds for it; outside one, the default as
+     {:key}, or nil ([applied-once-per-identity])."
+    {:signature [:=> [:catn [:ws-key :any] [:kind :any] [:target :any] [:default [:? [:maybe :string]]]] [:maybe :map]]})
+  (Operation refused!
+    "Count, in the bound applied store, a refusal about to be thrown for a command-key, so the next
+     dispatch issues that one command afresh; nothing outside a bound write key."
+    {:signature [:=> [:catn [:k [:maybe :map]]] :any]})
+  (Operation outbound-once!
+    "Make an outbound write (a Notion nudge, a page write) at most once under the bound write key:
+     marked in the applied store before it is made, never made once marked — a crash between the
+     two loses that best-effort write. Outside a bound key it is made."
+    {:signature [:=> [:catn [:mark :string] [:f fn?]] :any]})
   (Operation validate
     "The record, or a throw carrying malli's explanation."
     {:signature [:=> [:catn [:w Workstream]] Workstream]})
   (Operation mint-id
-    "A fresh workstream id — dated, with enough randomness that two minted in the same second
-     do not collide."
+    "A workstream id, dated: outside a bound write key, with enough randomness that two minted in
+     the same second do not collide; inside one (with-write-key), made from that key, so a create
+     issued again under it mints the same id."
     {:signature [:=> [:catn] WorkstreamId]
      :delegates [clock/now-iso]})
   (Operation turn-ws
@@ -117,7 +163,8 @@
     {:signature [:=> [:catn [:ws-id WorkstreamId] [:state :map]] [:maybe Workstream]]})
   (Operation create!
     "Mint an id and persist a fresh workstream, holding no status — where it is placed, chosen to
-     be or settled is what its ledger comes to record."
+     be or settled is what its ledger comes to record. Inside a bound write key (with-write-key)
+     the id is minted from that key and the command keyed from it."
     {:signature [:=> [:catn [:project ProjectName] [:base :map]] Workstream]
      :delegates [mint-id validate client/command! clock/now-iso]})
   (Operation advance-stage!

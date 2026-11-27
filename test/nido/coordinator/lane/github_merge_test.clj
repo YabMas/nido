@@ -210,7 +210,7 @@
         (with-redefs [gh/list-merged-prs (fn [_] {:status :ok
                                                   :prs [{:number 6 :url "u6" :title "t6" :merged-at "y" :base "main"}]})
                       notion/keychain-token (constantly nil)
-                      ws/append-entry-once! (fn [& _] (throw (ex-info "disk full" {})))]
+                      ws/append-entry! (fn [& _] (throw (ex-info "disk full" {})))]
           (poll-and-react! :brian cfg)
           (is (= :done (:outcome (ws/closure (ws/read-ws :brian (:id w)))))
               "the close is the important write; a failed append must not undo it"))))))
@@ -483,7 +483,7 @@
                          :prs [{:number 6 :url "u6" :title "t6" :merged-at "y" :base "main"}]})]
         (with-redefs [gh/list-merged-prs prs
                       notion/keychain-token (constantly nil)
-                      ws/append-entry-once! (fn [& _] (throw (ex-info "disk full" {})))]
+                      ws/append-entry! (fn [& _] (throw (ex-info "disk full" {})))]
           (binding [*err* (java.io.PrintWriter. (java.io.StringWriter.))]
             (poll-and-react! :brian cfg)))
         (is (= :done (:outcome (ws/closure (ws/read-ws :brian (:id w))))) "closed regardless")

@@ -26,7 +26,14 @@
      only once its dispatch returned; one that throws stays claimed and stops no other. No order
      is promised ([dispatch-at-least-once]). A Lane consumer is run through the applied store's
      guard ([applied-once-per-identity])."
-    {:signature [:=> [:catn [:triggers-by-project :map]] :any] :delegates [dispatch!]})
+    {:signature [:=> [:catn [:triggers-by-project :map]] :any] :delegates [dispatch! apply-once!]})
+  (Operation apply-once!
+    "Run one Lane consumer on one event once: not at all when the applied store holds its mark;
+     else under its write key (record-workstream's with-write-key) — the consumer and the event id
+     without its source-config — the mark committed once it returns. One that throws, or is cut
+     off, is run again whole by the next dispatch, its committed writes answered by the core with
+     what they recorded ([applied-once-per-identity])."
+    {:signature [:=> [:catn [:consumer :keyword] [:event-id :string] [:f fn?]] :any]})
   (Operation retry-pass!
     "One pass of the retry rule beside dispatch: hear how each awaited reaction ended, put each
      exhausted one to the person on its owner, read the answers to the blockers it kept, and

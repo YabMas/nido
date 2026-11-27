@@ -17,6 +17,7 @@
    on its own thread, one at a time."
   (:refer-clojure :exclude [run!])
   (:require
+   [babashka.fs :as fs]
    [clojure.set :as set]
    [clojure.string :as str]
    [nido.boot.attention :as attention]
@@ -52,6 +53,7 @@
    [nido.github.config :as gh-config]
    [nido.notion.views :as views]
    [nido.platform.desk :as desk]
+   [nido.platform.io :as io]
    [nido.platform.project :as project]
    [nido.review.reconcile :as review-reconcile]
    [nido.review.tree :as review-tree]
@@ -303,26 +305,76 @@
    :close!  (fn [project ws-id outcome]
               (work/core-resolve! project ws-id (if (= :done outcome) :done :drop) nil))})
 
+;; ── the applied store ────────────────────────────────────────────────────────
+;;
+;; One guard for every Lane consumer against applying one event twice: a mark per consumer and
+;; event id, committed once the consumer returned, kept under nido's home apart from the core, the
+;; source queue and every adapter's state. Beside the mark, what a dispatch under that write key
+;; must issue the same way again: how often a dispatch threw each refused core command, the units
+;; or asks a core-settlement chose, and which outbound writes it made. Only the dispatch thread
+;; writes it.
+
+(defn- applied-dir [] (str (fs/path (cstate/coordinator-root) "applied")))
+
+(defn- applied-path [write-key]
+  (let [md (java.security.MessageDigest/getInstance "SHA-1")
+        h  (apply str (map #(format "%02x" %) (.digest md (.getBytes (str write-key) "UTF-8"))))]
+    (str (fs/path (applied-dir) (str h ".edn")))))
+
+(defn- applied-read [write-key] (or (io/read-edn (applied-path write-key)) {:write-key write-key}))
+
+(defn- applied-update! [write-key f & args]
+  (fs/create-dirs (applied-dir))
+  (io/write-edn! (applied-path write-key) (apply f (applied-read write-key) args)))
+
+(defn- applied-store
+  "The applied store's functions for one write key, as record-workstream's with-write-key takes
+   them."
+  [write-key]
+  {:refusals (fn [k] (get-in (applied-read write-key) [:refusals k]))
+   :refused! (fn [k] (applied-update! write-key update-in [:refusals k] (fnil inc 0)))
+   :choice   (fn [target kind] (get-in (applied-read write-key) [:choices [target kind]]))
+   :choose!  (fn [target kind ids] (applied-update! write-key assoc-in [:choices [target kind]] (vec ids)))
+   :marked?  (fn [mark] (contains? (:marks (applied-read write-key)) mark))
+   :mark!    (fn [mark] (applied-update! write-key update :marks (fnil conj #{}) mark))})
+
+(defn- write-key [consumer event-id] (str (name consumer) "|" event-id))
+
+(defn ^{:malli/schema [:=> [:cat :keyword :string fn?] :any]}
+  apply-once!
+  "Run Lane consumer `consumer` on event `event-id` once: not at all when the applied store holds
+   its mark; else under its write key (record-workstream's with-write-key), the mark committed once
+   it returns. One that throws, or is cut off, is run again whole by the next dispatch — its
+   committed writes answered by the core with what they recorded."
+  [consumer event-id f]
+  (let [k (write-key consumer event-id)]
+    (when-not (:applied? (applied-read k))
+      (ws/with-write-key k (applied-store k) f)
+      (applied-update! k assoc :applied? true))))
+
 (defn- consume!
   "Hand a broadcast to the Lane consumers of its kind, for its project — every GitHub and Notion
-   page event, whether or not a trigger also matches it. Each consumer acts only through a
-   settlement that answers an already-settled state unchanged, so an envelope dispatched again
-   changes nothing."
-  [{{:keys [type source-config payload]} :broadcast}]
-  (let [project (:project source-config)]
+   page event, whether or not a trigger also matches it — each through the applied store's guard
+   (`apply-once!`), keyed by the consumer and the event id without its source-config. No consumer
+   keeps a rule of its own against a repeat."
+  [{{:keys [type source-config payload]} :broadcast :as env}]
+  (let [project (:project source-config)
+        eid     (:id env)
+        once    (fn [consumer f] (apply-once! consumer eid f))]
     (case [type (:kind payload)]
       [:github "pr-merged"]
       (when-let [cfg (gh-config/load-config project)]
-        (github-merge/on-merged! project cfg payload core-settlement))
+        (once :github-merge #(github-merge/on-merged! project cfg payload core-settlement)))
 
       ([:github "issue-assigned"] [:github "issue-unassigned"])
-      (github-issue-intake/on-assignment! project payload)
+      (once :github-issue-intake #(github-issue-intake/on-assignment! project payload))
 
       [:notion-pages "page-changed"]
-      (notion-sync/on-page-changed! project payload (notion-sync/load-config project) core-settlement)
+      (once :notion-sync
+            #(notion-sync/on-page-changed! project payload (notion-sync/load-config project) core-settlement))
 
       [:notion-view "page-status"]
-      (notion-sync/on-page-status! project payload)
+      (once :notion-sync #(notion-sync/on-page-status! project payload))
 
       nil)))
 
