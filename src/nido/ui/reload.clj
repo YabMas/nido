@@ -525,8 +525,16 @@
 
 (defonce ^:private reload-lock (Object.))
 
-(defn- loaded-surface []
-  (set (filter surface? (map ns-name (all-ns)))))
+(defn- loaded-lib?
+  "Whether the loader holds `n` as loaded — so a plain require of it evaluates nothing. A namespace
+   existing is not that: one made by create-ns, in-ns or an :as-alias was never loaded from source."
+  [n]
+  (contains? (loaded-libs) n))
+
+(defn- loaded-surface
+  "Every Surface namespace the loader loaded and that exists now."
+  []
+  (set (filter #(and (surface? %) (find-ns %)) (loaded-libs))))
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
   remember-loaded!
@@ -574,7 +582,7 @@
     (order closed reach)))
 
 (defn- first-loads
-  "Every namespace re-evaluating `plan` will load for the first time — not loaded now, reached
+  "Every namespace re-evaluating `plan` will load for the first time — not loaded now (`loaded-lib?`), reached
    from a namespace of `plan` through the requires of the landed sources (`text`), transitively —
    in name order, or {:failed ns :why} for one the reload cannot check before it loads: a
    namespace outside Surface, one with no source, one whose requires cannot be read."
@@ -582,7 +590,7 @@
   (loop [todo (vec (mapcat #(requires % (text %)) plan)) seen #{}]
     (if-let [[x & more] (seq todo)]
       (cond
-        (or (seen x) (find-ns x)) (recur (vec more) seen)
+        (or (seen x) (loaded-lib? x)) (recur (vec more) seen)
         (not (surface? x))
         {:failed x :why "the reload would load it for the first time, and it is outside Surface"}
         (nil? (text x)) {:failed x :why "the reload would load it, and its source is not on the classpath"}

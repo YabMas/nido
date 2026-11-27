@@ -559,3 +559,21 @@
         (is (= [] (:reloaded r)))
         (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")
         (is (= :mutated @@(ns-resolve base 'kept)) "the unchanged defonce kept its value")))))
+
+(deftest a-namespace-that-exists-but-was-never-loaded-is-a-first-load
+  (testing "an outside-Surface library whose namespace exists unloaded refuses the reload that would load it"
+    (let [{:keys [write! nsym dir tag]} (fixture!)
+          lib  (symbol (str tag "olib.core"))
+          ldir (fs/path (fs/parent (fs/parent dir)) ".." (str tag "olib"))
+          base (nsym "base")]
+      (fs/create-dirs ldir)
+      (spit (str (fs/path ldir "core.clj")) (str "(ns " lib ")\n(def evaluated true)\n"))
+      (create-ns lib)
+      (write! "base" "(def v 1)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" (str "(:require [" lib " :as o])") "(def v 2)\n")
+      (let [r (reload/reload! [base])]
+        (is (= lib (:failed r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")
+        (is (nil? (ns-resolve lib 'evaluated)) "the library outside Surface was not evaluated")))))
