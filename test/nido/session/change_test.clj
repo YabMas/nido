@@ -126,3 +126,44 @@
               (is (= merge sealed) (str "the merge, not its parents" (when above? ", under an empty working copy")))
               (is (= merge (rev wt "@-")) "the agent's next edits go on a change above it")
               (is (= #{"a.txt" "b.txt"} (set (map :path (:files (change/landing :nido "s" sealed)))))))))))))
+
+(defn- fake-land!
+  "A directory whose bb.edn's nido:land prints a line with no newline after a UTF-8 one, writes
+   `started`, waits a second, then writes `finished` and exits 3."
+  []
+  (let [dir (fs/create-temp-dir {:prefix "publish-test"})]
+    (spit (str (fs/path dir "bb.edn"))
+          (pr-str {:tasks {'nido:land
+                           (list 'do
+                                 '(println "land · één")
+                                 (list 'spit (str (fs/path dir "started")) "")
+                                 '(Thread/sleep 1000)
+                                 (list 'spit (str (fs/path dir "finished")) "")
+                                 '(print "land last") '(flush)
+                                 '(System/exit 3))}}))
+    (str dir)))
+
+(defn- wait-for [f ms]
+  (loop [n 0] (cond (fs/exists? f) true (>= n ms) false :else (do (Thread/sleep 50) (recur (+ n 50))))))
+
+(deftest publish-forwards-each-line-and-the-exit
+  (let [dir (fake-land!) lines (atom [])]
+    (with-redefs [change/worktree (fn [_ _] dir)]
+      (is (= 3 (change/publish! :p "s" "rev" #(swap! lines conj %)))))
+    (is (= ["land · één" "land last"] @lines))))
+
+(deftest a-landing-outlives-the-process-that-published-it
+  (testing "the dashboard a landing ends is its publisher: ending it does not end the landing"
+    (let [dir (fake-land!)
+          cp  (str/join ":" [(str/trim (:out (p/sh "bb" "print-deps" "--format" "classpath"))) "src"])
+          publisher (p/process ["bb" "-cp" cp "-e"
+                                (pr-str (list 'do '(require 'nido.session.change)
+                                              (list 'alter-var-root '#'nido.session.change/worktree
+                                                    (list 'constantly (list 'constantly dir)))
+                                              '(nido.session.change/publish! :p "s" "rev" println)))]
+                               {:out :discard :err :discard})]
+      (is (wait-for (fs/path dir "started") 60000) "the landing started")
+      (p/destroy publisher)
+      (deref publisher 10000 nil)
+      (is (not (p/alive? publisher)) "its publisher has ended")
+      (is (wait-for (fs/path dir "finished") 10000) "and the landing ran on to its end"))))

@@ -69,8 +69,9 @@
              [(second f) f])))
 
 (defonce ^:private loaded-forms
-  ;; ns -> the once-forms its loaded code was evaluated from. A namespace absent here was loaded
-  ;; after `remember-loaded!` ran, so what its once-forms were is unknown and each is unmapped.
+  ;; ns -> the once-forms its loaded code was evaluated from: every Surface namespace loaded when
+  ;; `remember-loaded!` ran, and each one a reload loaded for the first time. A namespace absent
+  ;; here was loaded by neither, so what its once-forms were is unknown and each is unmapped.
   (atom {}))
 
 (defonce ^:private reload-lock (Object.))
@@ -111,11 +112,23 @@
                  (let [s' (dependents s)] (if (= s s') s (recur s'))))]
     (order closed graph)))
 
+(defn- remember-new!
+  "Remember the once-forms of each Surface namespace loaded now and not in `before`: one the reload
+   of another loaded for the first time, from the source the classpath holds now."
+  [before]
+  (doseq [m (remove before (loaded-surface))
+          :let [t (source-of m)]
+          :when t]
+    (swap! loaded-forms assoc m (once-forms t))))
+
 (defn- reload-one!
-  "Unmap the once-forms of `n` that changed, then re-evaluate it. nil, or why it failed."
+  "Unmap the once-forms of `n` that changed, then re-evaluate it. nil, or why it failed. A Surface
+   namespace its reload loads for the first time is remembered as it loaded, whether or not the
+   reload of `n` completed."
   [n text]
-  (let [now  (once-forms text)
-        was  (get @loaded-forms n ::unknown)]
+  (let [now    (once-forms text)
+        was    (get @loaded-forms n ::unknown)
+        before (conj (loaded-surface) n)]
     (doseq [[sym form] now
             :when (or (= ::unknown was) (not= form (get was sym)))]
       (ns-unmap n sym))
@@ -125,7 +138,8 @@
       nil
       (catch Throwable t
         (swap! loaded-forms dissoc n)
-        (or (ex-message t) (str (class t)))))))
+        (or (ex-message t) (str (class t))))
+      (finally (remember-new! before)))))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :symbol]] :map]}
   reload!

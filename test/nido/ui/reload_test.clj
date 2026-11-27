@@ -71,3 +71,21 @@
     (write! "never" "(def v 1)\n")
     (is (= {:reloaded []} (reload/reload! [n])))
     (is (nil? (find-ns n)))))
+
+(deftest a-namespace-a-reload-first-loads-keeps-its-unchanged-defonces
+  (testing "a dependency a landing gives an existing namespace is remembered as the reload loaded it,
+            so the next reload unmaps only the defonces whose forms changed"
+    (let [{:keys [write! ns]} (fixture!)
+          top (ns "top") fresh (ns "fresh")]
+      (write! "top" "(def v 1)\n")
+      (require top)
+      (reload/remember-loaded!)
+      (write! "fresh" "(defonce kept (atom :old))\n(def w 1)\n")
+      (write! "top" (str "(:require [" fresh "])") "(def v 2)\n")
+      (is (= {:reloaded [top]} (reload/reload! [top])))
+      (reset! @(ns-resolve fresh 'kept) :mutated)
+      (write! "fresh" "(defonce kept (atom :old))\n(def w 2)\n")
+      (is (= {:reloaded [fresh top]} (reload/reload! [fresh])))
+      (is (= 2 @(ns-resolve fresh 'w)))
+      (is (= :mutated @@(ns-resolve fresh 'kept))
+          "its unchanged defonce keeps the value it held"))))

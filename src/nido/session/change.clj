@@ -16,7 +16,8 @@
 
    Origin's main is read as the last fetch left it, so a change based on an older main still reads
    as only its own commits; publishing fetches for itself."
-  (:require [babashka.process :as p]
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.session.lifecycle :as lifecycle]))
@@ -151,16 +152,57 @@
     (jj! dir "abandon" (str "main@origin.." old))
     nil))
 
+(def ^:private own-session
+  "Becomes the command in its argv: a session and process group of its own, so neither a signal to
+   the publisher's group nor a supervisor ending the publisher's process group reaches it."
+  "import os,sys\nos.setsid()\nos.execvp(sys.argv[1],sys.argv[1:])\n")
+
+(defn- own-scope
+  "On Linux under a user systemd manager, what to run in front of a command so it is in a transient
+   scope of its own — outside the cgroup of the service that started it, which systemd empties when
+   that service's main process exits; empty where no manager can start one, and on macOS, where a
+   session of its own is what takes it out of the service launchd ends."
+  []
+  (if-let [sr (when (str/starts-with? (str/lower-case (System/getProperty "os.name")) "linux")
+                (some-> (fs/which "systemd-run") str))]
+    (let [argv [sr "--user" "--scope" "--quiet" "--collect" "--"]]
+      (if (try (zero? (:exit (deref (p/process (conj argv "true") {:out :discard :err :discard})
+                                   10000 {:exit -1})))
+               (catch Exception _ false))
+        argv
+        []))
+    []))
+
 (defn ^{:malli/schema [:=> [:cat :any :string :string :any] :int]}
   publish!
   "Land `session`'s sealed revision `rev` on origin's main by running `bb nido:land :rev <rev>` in
    its worktree, calling `on-line` with each line it prints as it prints it; returns its exit code
    once it has finished. The verb is the worktree's own and loads before it prints its first line,
    so its code is the tree the worktree held then. Zero is not the sign of a landing: a landing
-   whose recording or owed restart failed exits non-zero after printing `land pushed · `."
+   whose recording or owed restart failed exits non-zero after printing `land pushed · `.
+
+   The landing outlives the process that publishes it — the dashboard, which the landing itself
+   restarts or ends after the push: it runs in a session and scope of its own and writes to a file
+   this follows, so the end of its publisher neither kills it nor breaks the pipe it prints to."
   [project session rev on-line]
-  (let [proc (p/process ["bb" "nido:land" ":rev" rev]
-                        {:dir (worktree project session) :err :out :shutdown p/destroy-tree})]
-    (with-open [r (io/reader (:out proc))]
-      (doseq [line (line-seq r)] (on-line line)))
-    (:exit @proc)))
+  (let [log (fs/file (fs/create-temp-file {:prefix "nido-publish-" :suffix ".log"}))]
+    (try
+      (let [proc (p/process (into (into ["python3" "-c" own-session] (own-scope))
+                                  ["bb" "nido:land" ":rev" rev])
+                            {:dir (worktree project session) :in :inherit :out :write :out-file log :err :out})]
+        ;; Bytes, decoded a whole line at a time: a character the landing has half written when the
+        ;; file's end is reached is read whole on the next pass.
+        (with-open [in (io/input-stream log)]
+          (let [line (java.io.ByteArrayOutputStream.)
+                emit! #(do (on-line (.toString line "UTF-8")) (.reset line))]
+            (loop []
+              (let [ended? (not (p/alive? proc))
+                    b      (.read in)]
+                (cond
+                  (= b -1) (if ended?
+                             (when (pos? (.size line)) (emit!))
+                             (do (Thread/sleep 100) (recur)))
+                  (= b 10) (do (emit!) (recur))
+                  :else    (do (.write line (int b)) (recur)))))))
+        (:exit @proc))
+      (finally (fs/delete-if-exists log)))))
