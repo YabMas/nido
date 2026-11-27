@@ -1,5 +1,7 @@
 (ns tasks.nido-test
-  "Run unit tests under test/. Optional :only <ns-prefix> filter.
+  "Run unit tests under test/. Optional :only <ns-prefix> filter, or :namespaces [ns …] — a named
+   set of test namespaces, which the landing gate passes for a Surface-only arc. Either narrows the
+   bb and the JVM suite alike.
 
    Every run is against a nido home of its own. A test that reaches the home it
    was given — a coordinator tick, a session lookup, a registry prune — acts on
@@ -22,21 +24,36 @@
    child it is the child; its value is what the child checks NIDO_HOME against."
   "NIDO_TEST_HOME")
 
-(defn- discover-test-namespaces
-  "Find test namespaces under test/, optionally filtered by prefix."
-  [prefix]
-  (->> (fs/glob "test" "**/*_test.clj")
-       (map str)
+(defn- test-namespaces-under
+  "The test namespaces under `dir` (relative to `root`), by their file names."
+  [root dir]
+  (->> (fs/glob (fs/path root dir) "**/*_test.clj")
+       (map #(str (fs/relativize (fs/path root dir) %)))
        (map #(-> %
-                 (str/replace #"^test/" "")
                  (str/replace #"\.clj$" "")
                  (str/replace "_" "-")
                  (str/replace "/" ".")
                  symbol))
-       (filter (fn [ns-sym]
-                 (or (str/blank? prefix)
-                     (str/starts-with? (str ns-sym) prefix))))
        sort))
+
+(defn- narrow
+  "`nses` kept by the prefix `prefix` and the named set `named`, each only when given."
+  [nses prefix named]
+  (filter (fn [ns-sym]
+            (and (or (str/blank? prefix) (str/starts-with? (str ns-sym) prefix))
+                 (or (nil? named) (contains? named ns-sym))))
+          nses))
+
+(defn- named-set
+  "The named set of test namespaces in `opts`, or nil when none is named."
+  [opts]
+  (when-let [v (:namespaces opts)]
+    (set (map (comp symbol str) (if (sequential? v) v [v])))))
+
+(defn- discover-test-namespaces
+  "Find test namespaces under test/, narrowed by prefix and by a named set."
+  [prefix named]
+  (narrow (test-namespaces-under "." "test") prefix named))
 
 (def ^:private marker
   "The file `run` writes into every home it makes. The real ~/.nido never holds
@@ -94,7 +111,7 @@
   ;; over the same domain, one per nido home a test points at.
   (client/use-local!)
   (let [only (some-> (:only opts) str)
-        nses (discover-test-namespaces only)]
+        nses (discover-test-namespaces only (named-set opts))]
     (when (empty? nses)
       (println "No test namespaces found." (when only (str "filter: " only)))
       (System/exit 0))
@@ -118,13 +135,17 @@
   "Run the JVM suite (test-jvm/, through deps.edn's :core-test alias) in the same fresh home, and
    answer its exit code. These are the coordination core's tests, which need a classpath bb cannot
    give them; a checkout with no test-jvm/ has none and answers 0. `only` narrows them by namespace
-   prefix, as it narrows the bb suite."
-  [root env tmp only]
-  (if-not (fs/exists? (fs/path root "test-jvm"))
-    0
-    (:exit (apply p/shell {:continue true :dir root :env (suite-env env)}
-                  "clojure" (str "-J-Djava.io.tmpdir=" tmp) "-M:core-test"
-                  (when only ["-r" (str "^" (java.util.regex.Pattern/quote only) ".*")])))))
+   prefix and `named` by a named set, as they narrow the bb suite; a named set holding none of them
+   runs none."
+  [root env tmp only named]
+  (let [nses (when named (narrow (test-namespaces-under root "test-jvm") only named))]
+    (if (or (not (fs/exists? (fs/path root "test-jvm"))) (and named (empty? nses)))
+      0
+      (:exit (apply p/shell {:continue true :dir root :env (suite-env env)}
+                    "clojure" (str "-J-Djava.io.tmpdir=" tmp) "-M:core-test"
+                    (cond
+                      named (mapcat (fn [n] ["-n" (str n)]) nses)
+                      only  ["-r" (str "^" (java.util.regex.Pattern/quote only) ".*")]))))))
 
 (defn- run-in-fresh-home!
   "The parent: make a fresh home, run the suite in a child bb pointed at it,
@@ -147,7 +168,8 @@
               test-home-env home
               "CODEX_HOME"  (str (fs/path home "codex"))
               "TMPDIR"      tmp}
-        only (some-> (:only (second (task-args/split-args args))) str)
+        opts (second (task-args/split-args args))
+        only (some-> (:only opts) str)
         exit (try
                (seed-home! home)
                (fs/create-dirs tmp)
@@ -155,7 +177,7 @@
                                            "bb" (str "-Djava.io.tmpdir=" tmp)
                                            "--config" (str (fs/path root "bb.edn")) "nido:test"
                                            (map str args)))]
-                 (max bb-exit (run-jvm-tests! root env tmp only)))
+                 (max bb-exit (run-jvm-tests! root env tmp only (named-set opts))))
                (finally (fs/delete-tree home)))]
     (System/exit exit)))
 

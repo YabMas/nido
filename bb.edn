@@ -377,7 +377,7 @@
 
   nido:test
   {:requires ([tasks.nido-test :as nido-test])
-   :doc "Run unit tests. Optional :only <ns-prefix> to filter."
+   :doc "Run unit tests, bb and JVM, in a nido home made for the run. Optional :only <ns-prefix>, or :namespaces [ns …] — a named set — narrows both suites."
    :task (apply nido-test/run *command-line-args*)}
 
 

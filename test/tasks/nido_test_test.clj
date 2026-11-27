@@ -38,3 +38,15 @@
       (testing "the real home is refused by name, marker or not"
         (is (re-find #"is the real one" (nido-test/home-refusal real-home real-home))))
       (finally (fs/delete-tree tmp)))))
+
+(deftest a-named-set-narrows-the-suite
+  (let [narrow    #'tasks.nido-test/narrow
+        named-set #'tasks.nido-test/named-set
+        nses      '[a.x-test a.y-test b.z-test]]
+    (is (= '[a.x-test b.z-test] (narrow nses nil (named-set {:namespaces '[a.x-test b.z-test]})))
+        "only the named namespaces")
+    (is (= '[a.x-test] (narrow nses "a." (named-set {:namespaces '[a.x-test b.z-test]})))
+        "a prefix and a set narrow together")
+    (is (= [] (vec (narrow nses nil (named-set {:namespaces []}))))
+        "an empty set names nothing, which is not the same as naming no set")
+    (is (= nses (vec (narrow nses nil (named-set {})))) "no set runs everything")))

@@ -11,7 +11,8 @@
 
 (Module nido-test
   "Run unit tests under test/, against a nido home made for the run — never the caller's.
-   Optional :only <ns-prefix> filter."
+   Optional :only <ns-prefix> filter, or a named set of test namespaces; either narrows the bb
+   and the JVM suite alike."
   (Operation run
     "The `run` entry point: make a fresh test home and run the suite in a child bb whose
      NIDO_HOME is that home; in the child, refuse a home it was not given, then run the suite."
