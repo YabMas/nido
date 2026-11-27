@@ -9,6 +9,8 @@
    the cadence, the persisted state and the half-open breaker once for every poller."
   (:require
    [clojure.string :as str]
+   [malli.core :as m]
+   [malli.error :as me]
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.source.queue :as queue]
    [nido.coordinator.source.state :as sst])
@@ -16,16 +18,22 @@
 
 (defonce ^:private !registry (atom {}))
 
-(defn ^{:malli/schema [:=> [:cat :map] :any]}
+(defn ^{:malli/schema [:=> [:cat [:map [:type :keyword] [:schema :any] [:events :any] [:start! :any]]] :any]}
   register-source!
-  "Register a source plugin. Idempotent (a re-registration replaces the
-   previous entry — useful for REPL development)."
+  "Register a source plugin {:type :schema :events :start!}: its config schema; its :events — the
+   malli schema of the payloads it delivers, a union tagged by the payload's :kind with one
+   variant per change it reports, each with its required fields (its slice of the Event union
+   deliver! parses against); and start!, taking a source-config and deliver! and answering
+   {:stop!}. Idempotent (a re-registration replaces the previous entry — useful for REPL
+   development). The :events schema is compiled here, so a malformed one is refused at
+   registration rather than at the first delivery."
   [{:keys [type schema events start!] :as src}]
   (assert (keyword? type)        "source :type must be a keyword")
   (assert (some? schema)         "source :schema is required")
   (assert (some? events)         "source :events is required")
   (assert (fn? start!)           "source :start! must be a function")
-  (swap! !registry assoc type (select-keys src [:schema :events :start!]))
+  (swap! !registry assoc type (-> (select-keys src [:schema :events :start!])
+                                  (assoc :events-valid? (m/validator events))))
   type)
 
 (defn ^{:malli/schema [:=> [:cat :keyword] [:maybe :map]]}
@@ -70,14 +78,21 @@
 
 (defn- event-problem
   "Why `event` is not an event the queue may trust, or nil when it is one: a registered :type, a
-   :source-config map, a non-blank string :event-id and a :payload map."
+   :source-config map carrying its :type and :project, a non-blank string :event-id, and a
+   :payload its plugin's :events union accepts. This is the one parse an event gets: nothing
+   after deliver! checks one again."
   [event]
-  (cond
-    (not (map? event))                                    :not-a-map
-    (not (and (keyword? (:type event)) (lookup (:type event)))) :unregistered-type
-    (not (map? (:source-config event)))                   :no-source-config
-    (not (and (string? (:event-id event)) (not (str/blank? (:event-id event))))) :no-event-id
-    (not (map? (:payload event)))                         :no-payload))
+  (let [plugin (when (map? event) (some-> (:type event) (#(when (keyword? %) (lookup %)))))]
+    (cond
+      (not (map? event))                                    :not-a-map
+      (nil? plugin)                                         :unregistered-type
+      (not (and (map? (:source-config event))
+                (keyword? (get-in event [:source-config :type]))
+                (some? (get-in event [:source-config :project])))) :no-source-config
+      (not (and (string? (:event-id event)) (not (str/blank? (:event-id event))))) :no-event-id
+      (not (map? (:payload event)))                         :no-payload
+      (not ((:events-valid? plugin) (:payload event)))
+      {:payload (me/humanize (m/explain (:events plugin) (:payload event)))})))
 
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   admission-key
@@ -89,9 +104,11 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] [:enum :delivered :duplicate :rejected :failed]]}
   emit-broadcast!
-  "Deliver one event — the function every source adapter is handed. This is where an adapter's
-   event becomes trusted: it is checked against the event shape ({:type :source-config :event-id
-   :payload}) and admitted once per (source-config, event id). Answers, without throwing:
+  "Deliver one event — the function every source adapter is handed, and the only place an event
+   is parsed. This is where an adapter's event becomes trusted: it is checked against the event
+   shape ({:type :source-config :event-id :payload}) and its payload against the :events union its
+   plugin registered (`event-problem`), then admitted once per (source-config, event id). What it
+   admits is read by everything after it as parsed. Answers, without throwing:
      :delivered — written durably to the queue;
      :duplicate — its identity was already taken, and nothing was written;
      :rejected  — malformed, and kept in the queue's quarantine for a person to read;

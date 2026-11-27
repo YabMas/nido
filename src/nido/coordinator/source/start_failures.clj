@@ -234,7 +234,8 @@
                 tried   (count (filter #(= cause (:cause %)) recoveries))]
          :when (and (not (in-flight? recoveries cause))
                     (due? (pacing-runs recoveries cause) now pacing))]
-     {:adapter  adapter
+     {:kind     "start-failures"
+      :adapter  adapter
       :id       (cond-> (str cause "@" (:id first-f)) (pos? tried) (str "#" tried))
       :title    (clamp (str "recover " (:project first-f) "/" (:session first-f) ": "
                             (innermost-message first-f))
@@ -279,6 +280,12 @@
    (let [emit (fn [p] (deliver {:type :session-failure :source-config source-config :event-id (:id p) :payload p}))]
      (sources/poller source-config (fn [_] {:result :ok :state (poll-once! source-config emit)}) opts))))
 
+(def events
+  "What this source delivers: one variant, a due cause of kept start failures."
+  [:map [:kind [:= "start-failures"]] [:adapter [:= adapter]] [:id :string]
+   [:title :string] [:cause :string] [:project :string] [:session :string]
+   [:message :string] [:failures :string] [:count :string]])
+
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []
   (sources/register-source!
@@ -288,5 +295,5 @@
              [:project keyword?]
              [:poll    {:optional true} string?]
              [:ceiling {:optional true} string?]]
-    :events [:map [:adapter [:= adapter]] [:id string?]]
+    :events events
     :start! start-instance!}))

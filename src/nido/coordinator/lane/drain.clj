@@ -571,19 +571,19 @@
    logged, not thrown: the next poll decides again. One refused because its plan's rested-on work
    cannot be merged is recorded refused (:start-refused), which source-drain then fires no more,
    and wakes the coordinator, once per plan, to withdraw or replace it."
-  [core {:keys [what drain plan cause detail] :as fire}]
+  [core {:keys [kind drain plan cause detail] :as fire}]
   (let [project (keyword (:project fire))]
     (try
-      (case what
-        :start-slice   (start-slice! core project drain plan)
-        :census-failed (when (has-coordinator? core project drain)
+      (case kind
+        "start-slice"   (start-slice! core project drain plan)
+        "census-failed" (when (has-coordinator? core project drain)
                          (wake! core project drain
                                 {:key (str "wake:" (:id fire))
                                  :text (str "The census could not be read (" (name cause) "): " detail
                                             ". Propose a recipe change to its counter, or escalate.")})))
       (catch clojure.lang.ExceptionInfo e
         (binding [*out* *err*]
-          (println (str "nido drain: " (name what) " on " drain " refused — " (ex-message e))))
+          (println (str "nido drain: " kind " on " drain " refused — " (ex-message e))))
         ;; A plan whose rested-on work cannot be merged is recorded refused, so source-drain fires
         ;; it no more, and the coordinator is told once, keyed by the fire, to replace or withdraw it.
         (when (= :base-failed (:reason (ex-data e)))

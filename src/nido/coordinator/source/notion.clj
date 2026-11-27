@@ -63,6 +63,19 @@
         (and has_more next_cursor) (recur next_cursor (into acc results))
         :else                    {:status 200 :results (into acc results)}))))
 
+(def ^:private own-fields
+  "The fields a page-entered payload holds of its own, beside the promoted properties."
+  [:source :page-id :url :title :created-time :edited-time :properties])
+
+(defn- entered-payload
+  "The page-entered payload of normalised page `page`: each property promoted to the top level
+   beside :properties for trigger filters — a promoted property never replacing one of the
+   payload's own fields — tagged :kind, with the rank `priority` read from :priority-from when
+   there is one."
+  [page priority]
+  (cond-> (merge (:properties page) (select-keys page own-fields) {:kind "page-entered"})
+    priority (assoc :priority priority)))
+
 (defn ^{:malli/schema [:=> [:cat :map :any :any] :map]}
   poll-once!
   "One pass for a given source-config: resolve :view via the views registry, query the Notion
@@ -98,8 +111,7 @@
                            :else                     (constantly false))
             answers      (doall
                           (for [page pages :when (entered? page)]
-                            (let [ev-priority (priority-from-page page priority-from)]
-                              (emit-fn (cond-> page ev-priority (assoc :priority ev-priority))))))]
+                            (emit-fn (entered-payload page (priority-from-page page priority-from)))))]
         (if (some #{:failed} answers)
           (assoc base :last-poll-result {:error :deliver-failed})
           (assoc base
@@ -142,13 +154,14 @@
   [project pages wss]
   (let [carrying (by-ref wss)]
     (into []
-          (keep (fn [[page-id {:keys [status br stale?]}]]
+          (keep (fn [[page-id {:keys [status br stale? edited-time ballholders]}]]
                   (when-let [w (and status br (not stale?) (carrying br))]
                     (let [newest (last (ws/entries-of project (:id w) :notion-status))]
                       (when-not (= status (:status newest))
                         {:event-id (str "page-status:" page-id "|" (:id w) "|" status "|" (or (:seq newest) 0))
                          :payload  {:kind "page-status" :lane-only? true :ws-id (:id w)
-                                    :page-id page-id :br br :status status}})))))
+                                    :page-id page-id :br br :status status
+                                    :edited-time (str edited-time) :ballholders (vec ballholders)}})))))
           pages)))
 
 (defn- ref-page-id
@@ -194,7 +207,7 @@
                       [page-id (assoc (select-keys prior [:status :br]) :stale? true)]
                       (let [p (notion/retrieve-page page-id token)]
                         (cond
-                          (not (:error p))    [page-id {:status (:status (notion/normalise-page p)) :br br}]
+                          (not (:error p))    [page-id (assoc (notion-cache/page-facts (notion/normalise-page p)) :br br)]
                           (= 404 (:status p)) nil
                           :else (throw (ex-info (str "fetching departed page " page-id " failed")
                                                 {:page-id page-id :error (:error p)}))))))))))
@@ -256,6 +269,21 @@
           {:result (:last-poll-result final) :state final}))
       opts))))
 
+(def ^:private ballholders [:vector [:map [:id :string] [:name {:optional true} [:maybe :string]]]])
+
+(def events
+  "What this source delivers, tagged by :kind. A page entering the view carries the normalised
+   page, its own fields first; a linked page whose status changed carries the page's edit time and
+   the same sync facts a :notion-pages report of that edit carries — its status and its ball
+   holders — and is for the Lane alone (:lane-only?)."
+  [:or
+   [:map [:kind [:= "page-entered"]] [:page-id :string] [:url :string]
+    [:title [:maybe :string]] [:created-time :string] [:edited-time :string]
+    [:properties [:map-of :keyword :any]] [:priority {:optional true} :any]]
+   [:map [:kind [:= "page-status"]] [:lane-only? [:= true]] [:ws-id :string]
+    [:page-id :string] [:br :string] [:status :string] [:edited-time :string]
+    [:ballholders ballholders]]])
+
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []
   (sources/register-source!
@@ -268,5 +296,5 @@
              [:reconcile? {:optional true} boolean?]
              [:additional-filter {:optional true} [:map-of keyword? any?]]
              [:priority-from     {:optional true} [:map [:property string?]]]]
-    :events [:map [:source [:= :notion-view]] [:page-id string?]]
+    :events events
     :start! (fn [source-config deliver] (start-instance! source-config deliver {}))}))

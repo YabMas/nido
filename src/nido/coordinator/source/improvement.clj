@@ -68,7 +68,8 @@
   [{:keys [ws-id analysis-seq observation kind where summary evidence
            proposal run-id reviewed] :as p}]
   (let [addr (proposal/address p)]
-    (cond-> {:adapter      :improvement
+    (cond-> {:kind         "proposal"
+             :adapter      :improvement
              :id           addr
              :title        (str "improve: " (if (> (count (str summary)) title-cap)
                                               (str (subs (str summary) 0 title-cap) "…")
@@ -79,7 +80,7 @@
              :address      addr
              :summary      (str summary)
              :fix          (str proposal)}
-      kind     (assoc :kind (name kind))
+      kind     (assoc :proposal-kind (name kind))
       where    (assoc :where (str where))
       evidence (assoc :evidence (str evidence))
       run-id   (assoc :run-id (str run-id))
@@ -122,6 +123,16 @@
                 (deliver {:type :improvement :source-config source-config :event-id (:id p) :payload p}))]
      (sources/poller source-config (fn [_] {:result :ok :state (poll-once! source-config emit)}) opts))))
 
+(def events
+  "What this source delivers: one variant, a proposal carried whole — :observation is the
+   observation's index in its analysis. The proposal's own kind is :proposal-kind, since :kind is
+   the union's tag."
+  [:map [:kind [:= "proposal"]] [:adapter [:= :improvement]] [:id :string] [:title :string]
+   [:ws-id :string] [:analysis-seq :int] [:observation :int] [:address :string]
+   [:summary :string] [:fix :string] [:proposal-kind {:optional true} :string]
+   [:where {:optional true} :string] [:evidence {:optional true} :string]
+   [:run-id {:optional true} :string]])
+
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []
   (sources/register-source!
@@ -130,5 +141,5 @@
              [:type    [:= :improvement]]
              [:project keyword?]
              [:poll    {:optional true} string?]]
-    :events [:map [:adapter [:= :improvement]] [:id string?]]
+    :events events
     :start! start-instance!}))

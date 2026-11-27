@@ -310,7 +310,7 @@
                 (with-redefs [lane/jj-repo? (constantly false)
                               lane/sh (fn [dir argv] (if (some #{"merge-tree"} argv) {:exit 1 :out "CONFLICT" :err ""} (st dir argv)))]
                   (is (= :base-failed (refused #(start-slice! d x))))
-                  (dotimes [_ 2] (lane/handle-fire! *core* {:what :start-slice :project "brian" :drain d :plan x
+                  (dotimes [_ 2] (lane/handle-fire! *core* {:kind "start-slice" :project "brian" :drain d :plan x
                                                      :id (str d "/start/" x)})))
                 (is (= n (count (drain/slices (ws/read-ws p d)))))
                 (is (= #{x} (drain/refused-plans (ws/read-ws p d)))

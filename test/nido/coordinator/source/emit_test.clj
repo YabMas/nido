@@ -16,13 +16,15 @@
     (try
       (with-redefs [core/nido-root (constantly (str tmp))]
         (cstate/ensure-dirs!)
-        (sources/register-source! {:type :test-src :schema [:map] :events [:map]
+        (sources/register-source! {:type :test-src :schema [:map]
+                                   :events [:map [:kind [:= "seen"]] [:page-id :string]]
                                    :start! (fn [_ _] {:stop! (fn [])})})
         (f))
       (finally (fs/delete-tree tmp)))))
 
 (defn- event [id & [sc]]
-  {:type :test-src :source-config (or sc {:database "x"}) :event-id id :payload {:page-id id}})
+  {:type :test-src :source-config (merge {:type :test-src :project :p} (or sc {:database "x"}))
+   :event-id id :payload {:kind "seen" :page-id id}})
 
 (deftest a-delivered-event-is-queued-under-its-identity
   (with-tmp
@@ -32,7 +34,7 @@
         (is (nil? more))
         (is (= "p1" (:id env)) "a broadcast's identity is its event id")
         (is (= :test-src (-> env :broadcast :type)))
-        (is (= {:page-id "p1"} (-> env :broadcast :payload)))))))
+        (is (= {:kind "seen" :page-id "p1"} (-> env :broadcast :payload)))))))
 
 (deftest an-identity-is-taken-once-waiting-claimed-or-retired
   (with-tmp
@@ -57,13 +59,19 @@
                    (assoc (event "p1") :type :nobody-registered-this)
                    (assoc (event "p1") :payload "not a map")
                    (dissoc (event "p1") :source-config)
+                   (update (event "p1") :source-config dissoc :project)
+                   (assoc-in (event "p1") [:payload :kind] "never-registered")
+                   (update (event "p1") :payload dissoc :page-id)
                    "not even a map"]]
         (is (= :rejected (sources/emit-broadcast! bad)) (pr-str bad)))
       (is (empty? (queue/drain!)) "nothing rejected is queued")
-      (is (= 6 (count (fs/list-dir (queue/quarantine-dir)))) "each is kept for a person to read")
-      (is (= #{:no-event-id :unregistered-type :no-payload :no-source-config :not-a-map}
-             (into #{} (map #(:why (io/read-edn (str %)))) (fs/list-dir (queue/quarantine-dir))))
-          "the quarantine says why"))))
+      (is (= 9 (count (fs/list-dir (queue/quarantine-dir)))) "each is kept for a person to read")
+      (let [whys (map #(:why (io/read-edn (str %))) (fs/list-dir (queue/quarantine-dir)))]
+        (is (= #{:no-event-id :unregistered-type :no-payload :no-source-config :not-a-map}
+               (set (filter keyword? whys)))
+            "the quarantine says why")
+        (is (= 2 (count (filter :payload whys)))
+            "a payload its plugin's :events union refuses is rejected, with malli's explanation")))))
 
 (deftest a-delivery-that-writes-nothing-answers-failed-and-does-not-throw
   (with-tmp

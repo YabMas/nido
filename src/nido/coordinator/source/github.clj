@@ -112,7 +112,7 @@
             prior (or prior {})
             ev    (fn [kind {:keys [number] :as i}]
                     (merge {:kind kind :repo repo :issue (pr-id repo number)}
-                           (select-keys i [:number :url :title])))
+                           (select-keys i [:number :url :title :updated-at])))
             step  (fn [acc [kind id-of n i]]
                     (if (= :failed (deliver (id-of i) (ev kind i)))
                       (assoc acc :failed? true)
@@ -164,6 +164,16 @@
    (sources/poller source-config #(pass source-config % deliver)
                    (merge {:cooldown-s breaker-cooldown-s :default-poll "5m"} opts))))
 
+(def events
+  "What this source delivers, tagged by :kind: a merge carries its pull request's merge time; an
+   assignment change carries the issue's update time, which issue intake orders by."
+  [:or
+   [:map [:kind [:= "pr-merged"]] [:project :string] [:repo :string] [:pr :string]
+    [:number :int] [:url :string] [:title :string] [:merged-at :string]
+    [:base {:optional true} :string]]
+   [:map [:kind [:enum "issue-assigned" "issue-unassigned"]] [:project :string] [:repo :string]
+    [:issue :string] [:number :int] [:url :string] [:title :string] [:updated-at :string]]])
+
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []
   (sources/register-source!
@@ -173,5 +183,5 @@
              [:project keyword?]
              [:repo    string?]
              [:poll    {:optional true} string?]]
-    :events [:map [:kind [:enum "pr-merged" "issue-assigned" "issue-unassigned"]] [:repo string?]]
+    :events events
     :start! (fn [source-config deliver] (start-instance! source-config deliver {}))}))

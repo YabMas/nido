@@ -86,6 +86,13 @@
                    #(pass source-config % (or token (notion/keychain-token)) deliver)
                    (merge {:cooldown-s breaker-cooldown-s :default-poll "10m"} opts))))
 
+(def events
+  "What this source delivers: one variant, a linked page whose status or ball holders changed,
+   with the edit time it was read at."
+  [:map [:kind [:= "page-changed"]] [:project :string] [:page-id :string] [:edited-time :string]
+   [:status [:maybe :string]]
+   [:ballholders [:vector [:map [:id :string] [:name {:optional true} [:maybe :string]]]]]])
+
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []
   (sources/register-source!
@@ -94,5 +101,5 @@
              [:type    [:= :notion-pages]]
              [:project keyword?]
              [:poll    {:optional true} string?]]
-    :events [:map [:kind [:= "page-changed"]] [:page-id string?]]
+    :events events
     :start! (fn [source-config deliver] (start-instance! source-config deliver {}))}))

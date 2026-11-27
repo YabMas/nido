@@ -27,10 +27,12 @@
                {:page-id "p3"}]                                  ; no props at all
         snap  (nc/pages-snapshot pages)]
     (is (= {:status "Not started" :priority 2 :ball-ids #{"u1" "u2"}
+            :ballholders [{:id "u1"} {:id "u2"}] :edited-time nil
             :title "Firefox loading" :br "BR-4659"} (get snap "p1")))
-    (is (= {:status "In progress" :priority 0 :ball-ids #{}
+    (is (= {:status "In progress" :priority 0 :ball-ids #{} :ballholders [] :edited-time nil
             :title "Modal" :br "BR-1"} (get snap "p2")))
-    (is (= {:status nil :priority nil :ball-ids #{} :title nil :br nil} (get snap "p3")))))
+    (is (= {:status nil :priority nil :ball-ids #{} :ballholders [] :edited-time nil
+            :title nil :br nil} (get snap "p3")))))
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]

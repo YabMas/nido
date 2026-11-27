@@ -127,7 +127,7 @@
                 root      (first msgs)
                 permalink (client/chat-permalink (:channel event) (:ts root) token)
                 payload   (assoc (client/normalise-thread (:channel event) msgs (:ts event) permalink)
-                                 :once-per-ref? true)]
+                                 :once-per-ref? true :kind "thread-owled")]
             (not= :failed
                   (deliver {:type          :slack-events
                             :source-config source-config
@@ -167,6 +167,13 @@
     (write-health! source-config c)
     {:stop! (fn [] (unsubscribe! k))}))
 
+(def events
+  "What this source delivers: one variant, an owled thread — keyed by its root, its text the
+   transcript, the reacted message's ts beside it."
+  [:map [:kind [:= "thread-owled"]] [:adapter [:= :slack-message]] [:id :string] [:ts :string]
+   [:reacted-ts :string] [:channel :string] [:url [:maybe :string]] [:title :string]
+   [:text :string] [:user [:maybe :string]] [:once-per-ref? [:= true]]])
+
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []
   (sources/register-source!
@@ -176,5 +183,5 @@
              [:project keyword?]
              [:emoji   {:optional true} string?]
              [:poll    {:optional true} string?]]
-    :events [:map [:source [:= :slack-events]] [:id string?]]
+    :events events
     :start! (fn [source-config deliver] (start-instance! source-config deliver {}))}))

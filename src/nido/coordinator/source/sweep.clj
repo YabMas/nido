@@ -103,7 +103,8 @@
    one-at-a-time rule would be broken by the very envelope meant to honour it.
    A trigger filter keys on this to take only its own leg."
   [claim plan-ws-id plan-seq {:keys [index]}]
-  {:leg       "claim"
+  {:kind      "claim"
+   :leg       "claim"
    :adapter   :improvement
    :id        (proposal/claim-address plan-ws-id plan-seq index)
    :title     (str "improve: " (clamp (:statement claim)))
@@ -118,7 +119,8 @@
   plan-payload
   "The envelope payload for a day's planning pass."
   [day owed-count]
-  {:leg     "plan"
+  {:kind    "plan"
+   :leg     "plan"
    :adapter :improvement
    :id      (str "plan/" day)
    :title   (str "plan improvements for " day)
@@ -176,6 +178,16 @@
    (let [emit (fn [p] (deliver {:type :improvement-sweep :source-config source-config :event-id (:id p) :payload p}))]
      (sources/poller source-config (fn [_] {:result :ok :state (poll-once! source-config emit)}) opts))))
 
+(def events
+  "What this source delivers, tagged by :kind: the day's plan or one claim of it. Each also carries
+   :leg, equal to its :kind, which its triggers' filters read."
+  [:or
+   [:map [:kind [:= "plan"]] [:leg [:= "plan"]] [:adapter [:= :improvement]] [:id :string]
+    [:title :string] [:date :string] [:owed :string]]
+   [:map [:kind [:= "claim"]] [:leg [:= "claim"]] [:adapter [:= :improvement]] [:id :string]
+    [:title :string] [:statement :string] [:addresses :string] [:plan-ws :string]
+    [:plan-seq :int] [:claim :int] [:covers :string]]])
+
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []
   (sources/register-source!
@@ -184,5 +196,5 @@
              [:type    [:= :improvement-sweep]]
              [:project keyword?]
              [:poll    {:optional true} string?]]
-    :events [:map [:adapter [:= :improvement]] [:id string?]]
+    :events events
     :start! start-instance!}))

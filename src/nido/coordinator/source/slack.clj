@@ -83,7 +83,7 @@
   [source-config token deliver m]
   (let [channel   (:channel source-config)
         permalink (client/chat-permalink channel (:ts m) token)
-        payload   (client/normalise-message channel m permalink)]
+        payload   (assoc (client/normalise-message channel m permalink) :kind "message")]
     (deliver {:type :slack-channel :source-config source-config
               :event-id (:id payload) :payload payload})))
 
@@ -184,6 +184,12 @@
       (catch-up)
       {:stop! (fn [] (reset! stopped? true) (slack-events/unsubscribe! k))})))
 
+(def events
+  "What this source delivers: one variant, a qualifying top-level message."
+  [:map [:kind [:= "message"]] [:adapter [:= :slack-message]] [:id :string] [:ts :string]
+   [:channel :string] [:url [:maybe :string]] [:title :string] [:text :string]
+   [:user [:maybe :string]]])
+
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []
   (sources/register-source!
@@ -194,5 +200,5 @@
              [:channel string?]
              [:poll    {:optional true} string?]
              [:subtypes-skip {:optional true} [:set string?]]]
-    :events [:map [:source [:= :slack-channel]] [:id string?]]
+    :events events
     :start! (fn [source-config deliver] (start-instance! source-config deliver {}))}))

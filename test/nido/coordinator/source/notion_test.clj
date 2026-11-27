@@ -2,6 +2,7 @@
   (:require
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is]]
+   [malli.core :as m]
    [nido.platform.core :as core]
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.source.registry :as sources]
@@ -443,7 +444,9 @@
             ((:poll-now! handle))   ; page-1 appears → emit
             (is (= 1 (count @emitted)))
             (is (nil? (-> @emitted first :payload :priority))
-                "no :priority-from => no :priority stamped on event")))))))
+                "no :priority-from => no :priority stamped on event")
+            (is (m/validate notion-src/events (-> @emitted first :payload))
+                "a page entering the view is the page-entered variant of the source's union")))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Tests — :pages cache in the source snapshot (Task 3)
@@ -460,8 +463,8 @@
         (with-redefs [client/data-source-query (stub-query-result pages)
                       client/resolve-data-source-id (constantly "ds1")]
           (let [new-state (notion-src/poll-once! source-config "tok" (constantly nil))]
-            (is (= {:status "Not started" :priority 2 :ball-ids #{} :title nil :br nil}
-                   (get-in new-state [:pages "p1"]))
+            (is (= {:status "Not started" :priority 2 :ball-ids #{} :ballholders [] :title nil :br nil}
+                   (dissoc (get-in new-state [:pages "p1"]) :edited-time))
                 ":pages carries parsed per-page facts")
             (is (contains? (:last-rows new-state) "p1")
                 ":last-rows stays a set of page-ids (unchanged)")))))))

@@ -5,6 +5,7 @@
   (:require
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
+   [malli.core :as m]
    [nido.platform.core :as core]
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.workstream :as ws]
@@ -103,7 +104,8 @@
             fired (atom [])
             poll! #(sd/poll-once! {:type :drain :project p :max-in-flight 1} (partial swap! fired conj) (counting 4))]
         (poll!)
-        (is (= [{:what :start-slice :plan a}] (map #(select-keys % [:what :plan]) @fired)))
+        (is (= [{:kind "start-slice" :plan a}] (map #(select-keys % [:kind :plan]) @fired)))
+        (is (m/validate sd/events (first @fired)) "a fire is one variant of the source's payload union")
         (let [s (drain/start-slice! p d a :nido)]
           (reset! fired [])
           (poll!)
@@ -134,8 +136,9 @@
       (let [d (with-recipe)
             fired (atom [])]
         (sd/poll-once! {:type :drain :project p} (partial swap! fired conj) (fn [_ _] {:failed :unreadable}))
-        (is (= [{:what :census-failed :cause :unreadable :drain d}]
-               (map #(select-keys % [:what :cause :drain]) @fired)))
+        (is (= [{:kind "census-failed" :cause :unreadable :drain d}]
+               (map #(select-keys % [:kind :cause :drain]) @fired)))
+        (is (m/validate sd/events (first @fired)))
         (is (empty? (drain/censuses (ws/read-ws p d))))))))
 
 (deftest a-drain-without-a-recipe-fires-nothing

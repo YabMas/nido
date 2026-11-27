@@ -21,7 +21,124 @@
 (Kind SourceConfig
   "One configured instance of a source plugin: its type and whatever that type needs. Identified
    by a stable hash of itself, which is how its poll state survives a restart without anyone
-   naming it.")
+   naming it. A trigger's :source map with the trigger's :project added: a map carrying its
+   plugin's :type and its :project, and beside them whatever keys that type needs, which the
+   plugin's own :schema states (the map is open)."
+  [:map [:type :keyword] [:project ProjectName]])
+
+;; ---------------------------------------------------------------------------------------------
+;; The event and its payload union — the one schema deliver! parses against.
+;;
+;; Declared here whole so the union reads in one place. In code each source plugin registers its
+;; own slice as :events (register-source!), and the registry names none of them: adding a source
+;; adds its variants by registering, not by editing this module's code.
+;; ---------------------------------------------------------------------------------------------
+
+(Kind EventId
+  "An event's identity within its source-config: a non-blank string — one holding at least one
+   character that is not whitespace — that is a function of the external change alone."
+  [:and :string [:re #"\S"]])
+
+(Kind GithubPayload
+  "What the `:github` source delivers, tagged by :kind. A merge carries its PR's merge time; an
+   assignment change carries the issue's update time, which issue intake orders by
+   ([lane-settles-by-version])."
+  [:or [:map [:kind [:= "pr-merged"]] [:project :string] [:repo :string] [:pr :string]
+             [:number :int] [:url :string] [:title :string] [:merged-at :string]
+             [:base {:optional true} :string]]
+       [:map [:kind [:enum "issue-assigned" "issue-unassigned"]] [:project :string] [:repo :string]
+             [:issue :string] [:number :int] [:url :string] [:title :string]
+             [:updated-at :string]]])
+
+(Kind NotionViewPayload
+  "What the `:notion-view` source delivers, tagged by :kind. A page entering the view carries the
+   normalised page — its own fields, then each property promoted to the top level beside
+   :properties for trigger filters; a promoted property never replaces one of the payload's own
+   fields. A linked page whose status changed carries the page's edit time, which notion-sync
+   orders by ([lane-settles-by-version]), and the same sync facts a :notion-pages report of that
+   edit carries — its status and its ball holders — so whichever of the two is recorded first
+   decides the same sync action; it is for the Lane alone (:lane-only?)."
+  [:or [:map [:kind [:= "page-entered"]] [:page-id :string] [:url :string]
+             [:title [:maybe :string]] [:created-time :string] [:edited-time :string]
+             [:properties [:map-of :keyword :any]] [:priority {:optional true} :any]]
+       [:map [:kind [:= "page-status"]] [:lane-only? [:= true]] [:ws-id :string]
+             [:page-id :string] [:br :string] [:status :string] [:edited-time :string]
+             [:ballholders [:vector [:map [:id :string] [:name {:optional true} [:maybe :string]]]]]]])
+
+(Kind NotionPagesPayload
+  "What the `:notion-pages` source delivers: one variant, a linked page whose status or ball
+   holders changed, with the edit time it was read at."
+  [:map [:kind [:= "page-changed"]] [:project :string] [:page-id :string] [:edited-time :string]
+        [:status [:maybe :string]]
+        [:ballholders [:vector [:map [:id :string] [:name {:optional true} [:maybe :string]]]]]])
+
+(Kind SlackChannelPayload
+  "What the `:slack-channel` source delivers: one variant, a qualifying top-level message."
+  [:map [:kind [:= "message"]] [:adapter [:= :slack-message]] [:id :string] [:ts :string]
+        [:channel :string] [:url [:maybe :string]] [:title :string] [:text :string]
+        [:user [:maybe :string]]])
+
+(Kind SlackEventsPayload
+  "What the `:slack-events` source delivers: one variant, an owled thread — keyed by its root,
+   its text the transcript, the reacted message's ts beside it."
+  [:map [:kind [:= "thread-owled"]] [:adapter [:= :slack-message]] [:id :string] [:ts :string]
+        [:reacted-ts :string] [:channel :string] [:url [:maybe :string]] [:title :string]
+        [:text :string] [:user [:maybe :string]] [:once-per-ref? [:= true]]])
+
+(Kind SessionFailurePayload
+  "What the `:session-failure` source delivers: one variant, a due cause of kept start failures."
+  [:map [:kind [:= "start-failures"]] [:adapter [:= :session-recovery]] [:id :string]
+        [:title :string] [:cause :string] [:project :string] [:session :string]
+        [:message :string] [:failures :string] [:count :string]])
+
+(Kind ImprovementPayload
+  "What the `:improvement` source delivers: one variant, a proposal carried whole — :observation
+   is the observation's index in its analysis. The proposal's own kind is :proposal-kind, since
+   :kind is the union's tag."
+  [:map [:kind [:= "proposal"]] [:adapter [:= :improvement]] [:id :string] [:title :string]
+        [:ws-id :string] [:analysis-seq :int] [:observation :int] [:address :string]
+        [:summary :string] [:fix :string] [:proposal-kind {:optional true} :string]
+        [:where {:optional true} :string] [:evidence {:optional true} :string]
+        [:run-id {:optional true} :string]])
+
+(Kind ImprovementSweepPayload
+  "What the `:improvement-sweep` source delivers, tagged by :kind: the day's plan or one claim of
+   it. Each also carries :leg, equal to its :kind, which its triggers' filters read."
+  [:or [:map [:kind [:= "plan"]] [:leg [:= "plan"]] [:adapter [:= :improvement]] [:id :string]
+             [:title :string] [:date :string] [:owed :string]]
+       [:map [:kind [:= "claim"]] [:leg [:= "claim"]] [:adapter [:= :improvement]] [:id :string]
+             [:title :string] [:statement :string] [:addresses :string] [:plan-ws :string]
+             [:plan-seq :int] [:claim :int] [:covers :string]]])
+
+(Kind DrainPayload
+  "What the `:drain` source delivers, tagged by :kind (which replaces the :what it carried):
+   the start of a planned slice, or a failed census reading with its cause (a census with no
+   recipe fires nothing)."
+  [:or [:map [:kind [:= "start-slice"]] [:adapter [:= :drain]] [:id :string] [:project :string]
+             [:drain :string] [:plan :int]]
+       [:map [:kind [:= "census-failed"]] [:adapter [:= :drain]] [:id :string] [:project :string]
+             [:drain :string] [:cause [:enum :unreadable :invalid :counter-failed]] [:detail :string]]])
+
+(Kind Event
+  "One external change as an adapter hands it to deliver!, tagged by :type — the source plugin
+   that registered its payload union — and within that by its payload's :kind. This is the whole
+   payload union: every event deliver! admits is one of these alternatives, and deliver! refuses
+   (:rejected, quarantined) any value that is none of them. deliver! is the only place an event
+   is parsed ([event-parsed-once]): everything after it — the queue, the drain, routing, trigger
+   filters and templates, the Lane consumers, the retry rule — reads the admitted payload's
+   fields as this schema states them and checks none of them again. Malli maps are open, so a
+   variant's extra keys pass; only those named here are promised. A direct-target envelope
+   (enqueue-keyed!, enqueue!) is not an event: deliver! never sees it, and its payload is its
+   caller's, read only by the trigger it names."
+  [:or [:map [:type [:= :github]]            [:source-config SourceConfig] [:event-id EventId] [:payload GithubPayload]]
+       [:map [:type [:= :notion-view]]       [:source-config SourceConfig] [:event-id EventId] [:payload NotionViewPayload]]
+       [:map [:type [:= :notion-pages]]      [:source-config SourceConfig] [:event-id EventId] [:payload NotionPagesPayload]]
+       [:map [:type [:= :slack-channel]]     [:source-config SourceConfig] [:event-id EventId] [:payload SlackChannelPayload]]
+       [:map [:type [:= :slack-events]]      [:source-config SourceConfig] [:event-id EventId] [:payload SlackEventsPayload]]
+       [:map [:type [:= :session-failure]]   [:source-config SourceConfig] [:event-id EventId] [:payload SessionFailurePayload]]
+       [:map [:type [:= :improvement]]       [:source-config SourceConfig] [:event-id EventId] [:payload ImprovementPayload]]
+       [:map [:type [:= :improvement-sweep]] [:source-config SourceConfig] [:event-id EventId] [:payload ImprovementSweepPayload]]
+       [:map [:type [:= :drain]]             [:source-config SourceConfig] [:event-id EventId] [:payload DrainPayload]]])
 
 (Module source-registry
   "The plugin registry and the push contract: sources register at load time, and the intake
@@ -33,8 +150,13 @@
    Registration is idempotent so a reload replaces rather than duplicates — a source registered
    twice would poll twice and emit every event twice."
   {:child [SourceConfig]}
-  (Operation register-source! "Register a source plugin. Idempotent."
-    {:signature [:=> [:catn [:plugin :map]] :any]})
+  (Operation register-source!
+    "Register a source plugin {:type :schema :events :start!}: its config schema, its :events —
+     the malli schema of its payloads, its slice of the union [Event] writes out (GithubPayload
+     for :github, and so on), tagged by :kind with one variant per change it reports, each with
+     its required fields — and start!, taking a source-config and deliver! and answering
+     {:stop!}. Idempotent."
+    {:signature [:=> [:catn [:plugin [:map [:type :keyword] [:schema :any] [:events :any] [:start! :any]]]] :any]})
   (Operation lookup "The plugin for a source type, or nil."
     {:signature [:=> [:catn [:type :keyword]] [:maybe :map]]})
   (Operation config-hash
@@ -68,11 +190,11 @@
     {:signature [:=> [:catn [:source-config :map] [:pass :any] [:opts [:? :map]]] :map]
      :delegates [poll-pass! duration-ms adopt-state!]})
   (Operation emit-broadcast!
-    "deliver!, the function every adapter is handed: check one event against the event shape
-     ({:type :source-config :event-id :payload}) and admit it once per (source-config, event id).
-     Answers, never throwing, :delivered (durable), :duplicate (its identity already taken,
-     nothing written), :rejected (malformed, kept in the quarantine) or :failed (nothing durable
-     written) — and an adapter acks or advances past an event only on the first three."
+    "deliver!, the function every adapter is handed and the only place an event is parsed
+     ([event-parsed-once]): parse one untrusted value against [Event] — a registered :type, a
+     :source-config map, a non-blank string :event-id, and a :payload its plugin's :events union
+     accepts — then admit the parsed event once per (source-config, event id). Answers, never
+     throwing, as [deliver-parses-and-answers] states."
     {:signature [:=> [:catn [:event :map]] [:enum :delivered :duplicate :rejected :failed]]
      :delegates [lookup admission-key]}))
 
@@ -102,8 +224,9 @@
    daemon is down is picked up on the next drain rather than lost. HIDES where envelopes, claims,
    taken identities and quarantined events are kept. A keyed envelope — every broadcast, and a
    direct-target one queued under a key — is admitted once per key: the key stays taken while it
-   waits, while it is claimed and once it is retired. An envelope stays claimed until its dispatch
-   returned, so one a stopped host left claimed is dispatched again in whole."
+   waits, while it is claimed and once it is retired. An envelope is retired only once its
+   dispatch returned; until then every dispatch pass takes it back, as [dispatch-at-least-once]
+   states."
   {:child [Envelope]}
   (Operation admit!
     "Queue an envelope under a key unless the key is taken — waiting, claimed or retired.
@@ -117,10 +240,12 @@
     {:signature [:=> [:catn [:value :any] [:why :any]] Path] :delegates [quarantine-dir]})
   (Operation drain!
     "Claim every pending envelope and return them; a claimed one stays claimed, its key taken,
-     until it is retired."
+     until it is retired. It reads back what admit! wrote and checks no event against a schema
+     again ([event-parsed-once]); a file that does not read at all is quarantined."
     {:signature [:=> [:catn] [:vector Envelope]] :delegates [cstate/queue-dir quarantine-dir]})
   (Operation claimed
-    "The envelopes claimed and never retired, to be dispatched again when the host starts."
+    "The envelopes claimed and not retired, by this host or one before it — taken back by every
+     dispatch pass, in no order."
     {:signature [:=> [:catn] [:vector Envelope]] :delegates [quarantine-dir]})
   (Operation retire!
     "Retire a claimed envelope once its dispatch returned: a keyed one moves to fired-keys, which
@@ -160,8 +285,12 @@
   (Operation parse-priority-rank
     "The leading integer of a priority label, for ordering. A label without one sorts last."
     {:signature [:=> [:catn [:s [:maybe :string]]] :int]})
+  (Operation page-facts
+    "What a pass keeps of one normalised page: its status, priority rank, Ball Holder ids and
+     people, title, ticket number and the edit time Notion stamped on it."
+    {:signature [:=> [:catn [:p :map]] :map] :delegates [parse-priority-rank]})
   (Operation pages-snapshot "The per-page facts a poll observed."
-    {:signature [:=> [:catn [:pages :any]] :map] :delegates [parse-priority-rank]})
+    {:signature [:=> [:catn [:pages :any]] :map] :delegates [page-facts]})
   (Operation project-page-facts
     "Every page fact across a project's Notion sources, merged."
     {:signature [:=> [:catn [:project ProjectName]] :map]}))

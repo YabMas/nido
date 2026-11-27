@@ -17,7 +17,7 @@
    plan whose rested-on slices stand as its plan asks (started, for :on-top; landed, for
    :after-landing), while fewer of the drain's slices are in flight than the source's cap. Or,
    when the census reading failed, that failure. Each fire is a broadcast like every source's,
-   {:adapter :drain :id … :project :drain :what :start-slice|:census-failed …}, consumed by
+   {:kind start-slice|census-failed :adapter :drain :id … :project :drain …} (`events`), consumed by
    lane-drain; repeating a fire starts nothing twice, because a consumed plan starts no slice."
   (:require
    [babashka.process :as process]
@@ -232,13 +232,13 @@
     (cond
       (and (:failed taken) (not= :no-recipe (:failed taken)))
       {:adapter adapter :id (str ws-id "/census-failed/" (or (some-> (drain/newest-census w) :seq) 0))
-       :project (name project) :drain ws-id :what :census-failed
+       :project (name project) :drain ws-id :kind "census-failed"
        :cause (:failed taken) :detail (str (:detail taken))}
 
       :else
       (when-let [p (next-start project w cap)]
         {:adapter adapter :id (str ws-id "/start/" (:seq p))
-         :project (name project) :drain ws-id :what :start-slice :plan (:seq p)}))))
+         :project (name project) :drain ws-id :kind "start-slice" :plan (:seq p)}))))
 
 (defn ^{:malli/schema [:function [:=> [:cat :any :any] :any] [:=> [:cat :any :any :any] :any]]}
   poll-once!
@@ -300,6 +300,15 @@
                      (fn [_] {:result :ok :state (poll-once! source-config emit run)})
                      (assoc opts :state-key (instance-key source-config))))))
 
+(def events
+  "What this source delivers, tagged by :kind: the start of a planned slice, or a failed census
+   reading with its cause (a census with no recipe fires nothing)."
+  [:or
+   [:map [:kind [:= "start-slice"]] [:adapter [:= adapter]] [:id :string] [:project :string]
+    [:drain :string] [:plan :int]]
+   [:map [:kind [:= "census-failed"]] [:adapter [:= adapter]] [:id :string] [:project :string]
+    [:drain :string] [:cause [:enum :unreadable :invalid :counter-failed]] [:detail :string]]])
+
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []
   (sources/register-source!
@@ -309,5 +318,5 @@
              [:project       keyword?]
              [:poll          {:optional true} string?]
              [:max-in-flight {:optional true} pos-int?]]
-    :events [:map [:adapter [:= adapter]] [:id string?] [:what [:enum :start-slice :census-failed]]]
+    :events events
     :start! start-instance!}))
