@@ -182,11 +182,9 @@
                   [lib opts] (libspec-entries spec)]
               [(first clause) lib opts]))))
 
-(defn- resolve-in
-  "[lib sym] for what the symbol `s` names in the namespace whose landed ns form is `env` and whose
-   landed top-level definitions are `own`, or nil for one that names nothing there — a local, interop
-   or a class. The one place a symbol's identity is decided: a head, a definer, a once-form and a
-   value are all judged by it."
+(defn- landed-resolve
+  "[lib sym] for what the symbol `s` names by the landed ns form `env` and landed top-level
+   definitions `own` alone, or nil for one that names nothing there — a local, interop or a class."
   [env own s]
   (let [nsp (namespace s)]
     (cond
@@ -203,8 +201,37 @@
         [lib s]
         (if-let [c (get-in env [:core s])]
           ['clojure.core c]
-          ;; babashka's expansions of clojure.core macros name core's private vars unqualified
-          (when (contains? (ns-interns 'clojure.core) s) ['clojure.core s]))))))
+          ;; babashka's expansions of clojure.core macros name core's private vars unqualified;
+          ;; a public one absent from `:core` was excluded or renamed, so it names nothing here
+          (when (and (contains? (ns-interns 'clojure.core) s)
+                     (not (contains? (ns-publics 'clojure.core) s)))
+            ['clojure.core s]))))))
+
+(defn- resolve-in
+  "[lib sym] for what the symbol `s` names in the namespace whose landed ns form is `env` and whose
+   landed top-level definitions are `own`, or nil for one that names nothing there — a local, interop
+   or a class. The one place a symbol's identity is decided: a head, a definer, a once-form and a
+   value are all judged by it. It is the binding loading meets: a loaded namespace keeps every
+   mapping and alias it holds now across its reload, so where what it maps `s` (or `s`'s alias) to
+   now is not what the landed source names, it throws rather than answer either. A name the landed
+   source defines is answered as defined; what a call before that definition meets is judged by
+   `landed-doubt`."
+  [env own s]
+  (let [b      (landed-resolve env own s)
+        loaded (find-ns (:self env))
+        nsp    (namespace s)
+        split! #(throw (ex-info (str "its " s " names " (pr-str b) " in its landed source but " %
+                                     " in the namespace loaded now, which keeps that mapping") {}))]
+    (cond
+      (or (nil? loaded) (and (nil? nsp) (contains? own s))) b
+      nsp
+      (let [a (get (ns-aliases loaded) (symbol nsp))]
+        (if (and a (not= (ns-name a) (first b))) (split! (str "alias " nsp " of " (ns-name a))) b))
+      :else
+      (let [v (get (ns-map loaded) s)]
+        (if (and (var? v) (not= [(ns-name (:ns (meta v))) (:name (meta v))] b))
+          (split! (str (ns-name (:ns (meta v))) "/" (:name (meta v))))
+          b)))))
 
 (defn- core-once?
   "Whether the head `h` names clojure.core's defonce or defmulti where it stands."
@@ -246,7 +273,7 @@
    (remove nil?
            [(let [v (some-> (find-ns (:self env)) ns-map (get s))]
               (when (var? v) [(ns-name (:ns (meta v))) (:name (meta v))]))
-            (resolve-in env {} s)])))
+            (landed-resolve env {} s)])))
 
 (declare judge-var)
 

@@ -508,3 +508,39 @@
       (let [r (reload/reload! [base])]
         (is (= base (:failed r)))
         (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")))))
+
+(deftest a-mapping-the-loaded-namespace-keeps-is-the-one-loading-meets
+  (testing "a macro whose landed definition was removed is still the one a call meets"
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base")
+          head "(:refer-clojure :exclude [inc])"]
+      (write! "base" head "(def v 1)\n(defmacro inc [_] '(clojure.core/defonce hidden :new))\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" head "(def v 2)\n(inc 1)\n")
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")
+        (is (nil? (ns-resolve base 'hidden)) "no defonce was made"))))
+  (testing "a name the landed ns form no longer refers still names what the loaded one referred"
+    (let [{:keys [write! nsym dir tag]} (fixture!)
+          lib  (macro-lib! dir tag)
+          base (nsym "base")]
+      (write! "base" (str "(:require [" lib " :refer [mk]])") "(def v 1)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" (str "(:require [" lib "])") "(def v 2)\n(mk)\n")
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated"))))
+  (testing "an alias the landed ns form drops still names what the loaded one aliased"
+    (let [{:keys [write! nsym dir tag]} (fixture!)
+          lib  (macro-lib! dir tag)
+          base (nsym "base")]
+      (write! "base" (str "(:require [" lib " :as m])") "(def v 1)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" "(def v 2)\n(m/mk)\n")
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")))))
