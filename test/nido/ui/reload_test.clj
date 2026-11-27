@@ -1,0 +1,73 @@
+(ns nido.ui.reload-test
+  "The dashboard's in-place reload, over throwaway Surface namespaces on a classpath of the test's
+   own: what is swept in and in which order, which defonce values survive, and what a failure and
+   a name outside Surface answer."
+  (:require [babashka.classpath :as cp]
+            [babashka.fs :as fs]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [nido.ui.reload :as reload]))
+
+(defn- fixture!
+  "A classpath root holding three namespaces under nido.ui.<tag>.: base, top (which requires base
+   and caches a value computed from it) and aside (which requires nothing of them). Answers
+   {:tag :write! :ns}."
+  []
+  (let [tag  (str "rlfx" (str/replace (subs (str (random-uuid)) 0 8) #"[^a-z0-9]" "x"))
+        root (fs/create-temp-dir {:prefix "nido-reload-"})
+        dir  (fs/create-dirs (fs/path root "nido" "ui" tag))
+        nsn  (fn [leaf] (symbol (str "nido.ui." tag "." leaf)))
+        write! (fn write!
+                 ([leaf body] (write! leaf "" body))
+                 ([leaf requires body]
+                  (spit (str (fs/path dir (str leaf ".clj")))
+                        (str "(ns " (nsn leaf) " " requires ")\n" body))))]
+    (cp/add-classpath (str root))
+    {:tag tag :write! write! :ns nsn}))
+
+(deftest a-reload-sweeps-dependents-after-what-they-require
+  (let [{:keys [write! ns]} (fixture!)
+        base (ns "base") top (ns "top") aside (ns "aside")]
+    (write! "base" "(defn v [] 1)\n(defonce kept (atom :old))\n(defonce changed (atom :old))\n")
+    (write! "top" (str "(:require [" base " :as b])") "(def cached (b/v))\n")
+    (write! "aside" "(def stamp (Object.))\n")
+    (doseq [n [base top aside]] (require n))
+    (reload/remember-loaded!)
+    (reset! @(ns-resolve base 'kept) :mutated)
+    (let [stamp @(ns-resolve aside 'stamp)]
+      (write! "base" "(defn v [] 2)\n(defonce kept (atom :old))\n(defonce changed (atom :new))\n")
+      (let [r (reload/reload! [base])]
+        (is (= {:reloaded [base top]} r)
+            "the named namespace, then the loaded Surface namespace that requires it — and nothing else")
+        (is (= 2 @(ns-resolve top 'cached))
+            "a value a dependent computed from the old definition is computed again")
+        (is (= :mutated @@(ns-resolve base 'kept))
+            "a defonce whose form the landing left alone keeps its value")
+        (is (= :new @@(ns-resolve base 'changed))
+            "a defonce whose form changed is unmapped, so its new form takes effect")
+        (is (identical? stamp @(ns-resolve aside 'stamp))
+            "a namespace requiring none of them is not re-evaluated")))))
+
+(deftest a-reload-that-throws-names-the-namespace
+  (let [{:keys [write! ns]} (fixture!)
+        base (ns "base")]
+    (write! "base" "(def v 1)\n")
+    (require base)
+    (reload/remember-loaded!)
+    (write! "base" "(def v (throw (ex-info \"boom\" {})))\n")
+    (let [r (reload/reload! [base])]
+      (is (= base (:failed r)))
+      (is (str/includes? (:why r) "boom")))))
+
+(deftest only-surface-namespaces-reload
+  (testing "a name outside nido.ui. is refused before anything is re-evaluated"
+    (let [r (reload/reload! ['clojure.string])]
+      (is (= 'clojure.string (:failed r)))
+      (is (= [] (:reloaded r))))))
+
+(deftest a-namespace-not-loaded-is-left-unloaded
+  (let [{:keys [write! ns]} (fixture!)
+        n (ns "never")]
+    (write! "never" "(def v 1)\n")
+    (is (= {:reloaded []} (reload/reload! [n])))
+    (is (nil? (find-ns n)))))

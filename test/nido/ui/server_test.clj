@@ -1,9 +1,12 @@
 (ns nido.ui.server-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.edn]
+            [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [hiccup2.core]
             [nido.session.chat]
             [nido.ui.server :as server]
+            [nido.ui.reload]
+            [org.httpkit.server]
             [nido.ui.views :as views]
             [nido.coordinator.control]
             [nido.ui.dev :as dev]
@@ -898,3 +901,38 @@
       (is (= "image/webp" (get-in resp [:headers "Content-Type"])))
       (is (= "bytes" (slurp (:body resp)))))
     (is (= 404 (:status (server/handle-request {:request-method :get :uri "/qa/screenshot/nope"}))))))
+
+(deftest the-server-dispatches-through-the-vars
+  ;; A reload redefines handle-request; the handler start! hands http-kit must find the new one on
+  ;; the next request rather than the value it was started with.
+  (let [handler (atom nil)]
+    (with-redefs [org.httpkit.server/run-server (fn [h _] (reset! handler h) (fn [] nil))
+                  nido.coordinator.work/hold! (fn [] nil)
+                  nido.ui.reload/remember-loaded! (fn [] nil)]
+      (with-out-str (server/start! {:port 0}))
+      (with-redefs [server/handle-request (fn [_] {:status 299 :body "redefined"})]
+        (is (= 299 (:status (@handler {:request-method :get :uri "/"})))
+            "a request after the redefinition is answered by the new definition"))
+      (server/stop!))))
+
+(deftest the-reload-route-answers-names-only
+  (testing "GET answers the pid of the process that would reload"
+    (let [r (server/handle-request {:request-method :get :uri "/_reload"})]
+      (is (= 200 (:status r)))
+      (is (= (.pid (java.lang.ProcessHandle/current))
+             (:pid (clojure.edn/read-string (:body r)))))))
+  (testing "a POST without the reload header reloads nothing"
+    (let [r (server/handle-request {:request-method :post :uri "/_reload"
+                                    :body (java.io.ByteArrayInputStream.
+                                           (.getBytes "{:namespaces [nido.ui.views]}"))})]
+      (is (= 400 (:status r)))))
+  (testing "a POST with the header hands the names to the reload and answers its result"
+    (let [asked (atom nil)]
+      (with-redefs [nido.ui.reload/reload! (fn [nses] (reset! asked nses) {:reloaded nses})]
+        (let [r (server/handle-request {:request-method :post :uri "/_reload"
+                                        :headers {"x-nido-reload" "1"}
+                                        :body (java.io.ByteArrayInputStream.
+                                               (.getBytes "{:namespaces [nido.ui.views]}"))})]
+          (is (= 200 (:status r)))
+          (is (= '[nido.ui.views] @asked))
+          (is (= '{:reloaded [nido.ui.views]} (clojure.edn/read-string (:body r)))))))))

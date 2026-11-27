@@ -17,6 +17,7 @@
             [canvas.libraries.ui :as lib]
             [canvas.session.chat :as chat]
             [canvas.ui.presentation :as presentation]
+            [canvas.ui.reload :as reload]
             [canvas.ui.structure :as structure]
             [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
@@ -467,7 +468,9 @@
      instance of it is found — and every route it answers that is not one, with why. Kept by
      hand beside handle-get; what a census measures."
     {:signature [:=> [:catn] :map] :delegates [work/newest-workstream]})
-  (Operation handle-request "One request, routed."
+  (Operation handle-request
+    "One request, routed — /_reload among them: on the loopback interface a landing reads this
+     process's pid there, and asks it, by namespace names alone, to reload in place."
     {:signature [:=> [:catn [:req :map]] :map]
      :delegates [derive-screen parse-findings-lines resolve-failure-msg
                  work/session-recovery
@@ -475,8 +478,11 @@
                  work/with-request-read
                  structure/ensure! structure/forward
                  presentation/target presentation/forward]})
-  (Operation start! "Start the dashboard server."
-    {:signature [:=> [:catn [:opts :map]] :any] :delegates [handle-request]})
+  (Operation start!
+    "Start the dashboard server. It calls handle-request, and the slow-request wrapper around it,
+     through their vars on every request, so a reload's definitions answer the next request."
+    {:signature [:=> [:catn [:opts :map]] :any]
+     :delegates [handle-request wrap-slow-request-log reload/remember-loaded!]})
   (Operation stop! "Stop it."
     {:signature [:=> [:catn] :any]}))
 

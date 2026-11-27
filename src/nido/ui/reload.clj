@@ -1,0 +1,152 @@
+(ns nido.ui.reload
+  "Reload Surface namespaces inside the running dashboard, from the checkout it loaded them from.
+
+   A landing that changed only the Surface band names the namespaces it changed, and this
+   re-evaluates them in place, so the dashboard serves the landed code without a restart that
+   would drop every connection and chat stream it holds.
+
+   HIDES three decisions. Which namespaces are swept in: every loaded Surface namespace that
+   transitively requires a named one, because a Surface namespace may hold a value computed from
+   another's definitions (the registry's assembled stylesheet is the case). The order: each after
+   the namespaces it requires, read from the ns forms on disk, one reload at a time. And which forms
+   are unmapped first: a var whose defonce or defmulti form changed since it was loaded, because
+   re-evaluating either form keeps the old value; every other defonce keeps its value, which is what
+   keeps the chat registries alive across a reload.
+
+   Only names cross into it, never code, and it re-evaluates nothing outside `nido.ui.`. A reload
+   that throws stops there and says which namespace and why: babashka has already dropped that
+   namespace, state and all, so nothing is put back — the caller restarts the process."
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [edamame.core :as e]))
+
+(def ^:private surface-prefix "nido.ui.")
+
+(defn- surface? [ns-sym] (str/starts-with? (str ns-sym) surface-prefix))
+
+(defn- source-of
+  "The source text the classpath holds for `ns-sym` now, or nil."
+  [ns-sym]
+  (some-> (str (-> (str ns-sym) (str/replace "-" "_") (str/replace "." "/")) ".clj")
+          io/resource
+          slurp))
+
+(def ^:private parse-opts
+  {:all true :read-cond :allow :features #{:bb :clj}
+   :auto-resolve (fn [a] (if (= :current a) 'user a))})
+
+(defn- forms [text] (e/parse-string-all text parse-opts))
+
+(defn- libspec-names
+  "The namespaces one :require libspec names: a symbol, a vector naming one, or a prefix list."
+  [spec]
+  (cond
+    (symbol? spec) [spec]
+    (and (sequential? spec) (symbol? (first spec)))
+    (let [[head & more] spec]
+      (if (or (empty? more) (keyword? (first more)))
+        [head]
+        (for [s more
+              n (libspec-names s)]
+          (symbol (str head "." n)))))
+    :else []))
+
+(defn- requires
+  "The namespaces `text`'s ns form requires."
+  [text]
+  (let [ns-form (first (filter #(and (seq? %) (= 'ns (first %))) (forms text)))]
+    (set (for [clause (drop 2 ns-form)
+               :when (and (seq? clause) (#{:require :use} (first clause)))
+               spec (rest clause)
+               n (libspec-names spec)]
+           n))))
+
+(defn- once-forms
+  "{var-symbol form} for each defonce and defmulti form in `text`."
+  [text]
+  (into {} (for [f (forms text)
+                 :when (and (seq? f) (#{'defonce 'defmulti} (first f)) (symbol? (second f)))]
+             [(second f) f])))
+
+(defonce ^:private loaded-forms
+  ;; ns -> the once-forms its loaded code was evaluated from. A namespace absent here was loaded
+  ;; after `remember-loaded!` ran, so what its once-forms were is unknown and each is unmapped.
+  (atom {}))
+
+(defonce ^:private reload-lock (Object.))
+
+(defn- loaded-surface []
+  (set (filter surface? (map ns-name (all-ns)))))
+
+(defn ^{:malli/schema [:=> [:cat] :any]}
+  remember-loaded!
+  "Remember the defonce and defmulti forms of every loaded Surface namespace, as their source
+   holds them now. Called once the dashboard has loaded its code, so a later reload can tell a
+   form a landing changed from one it left alone."
+  []
+  (reset! loaded-forms
+          (into {} (for [n (loaded-surface)
+                         :let [t (source-of n)]
+                         :when t]
+                     [n (once-forms t)]))))
+
+(defn- order
+  "`nses` each after the ones among them it requires, by `graph` (ns -> requires)."
+  [nses graph]
+  (loop [todo (set nses) done []]
+    (if (empty? todo)
+      done
+      (let [ready (sort (filter #(empty? (disj (into #{} (filter todo) (graph %)) %)) todo))
+            ;; a cycle cannot load at all; take the rest in name order rather than loop
+            batch (if (seq ready) ready (sort todo))]
+        (recur (reduce disj todo batch) (into done batch))))))
+
+(defn- sweep
+  "`seeds` that are loaded, with every loaded Surface namespace that transitively requires one,
+   in reload order."
+  [seeds loaded graph]
+  (let [dependents (fn [targets]
+                     (into targets (filter #(some targets (graph %))) loaded))
+        closed (loop [s (set (filter loaded seeds))]
+                 (let [s' (dependents s)] (if (= s s') s (recur s'))))]
+    (order closed graph)))
+
+(defn- reload-one!
+  "Unmap the once-forms of `n` that changed, then re-evaluate it. nil, or why it failed."
+  [n text]
+  (let [now  (once-forms text)
+        was  (get @loaded-forms n ::unknown)]
+    (doseq [[sym form] now
+            :when (or (= ::unknown was) (not= form (get was sym)))]
+      (ns-unmap n sym))
+    (try
+      (require n :reload)
+      (swap! loaded-forms assoc n now)
+      nil
+      (catch Throwable t
+        (swap! loaded-forms dissoc n)
+        (or (ex-message t) (str (class t)))))))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :symbol]] :map]}
+  reload!
+  "Reload the Surface namespaces `names` and every loaded Surface namespace that transitively
+   requires one of them, each after the ones it requires, one reload at a time. A named namespace
+   that is not loaded is not loaded by it: whatever later requires it reads it from disk.
+
+   {:reloaded [ns …]} once every one was re-evaluated, or {:failed ns :why \"…\" :reloaded [ns …]}
+   at the first that was not — a name outside `nido.ui.` among them is refused before any reload."
+  [names]
+  (locking reload-lock
+    (if-let [bad (first (remove surface? names))]
+      {:failed bad :why "not a Surface namespace — only nido.ui.* reloads" :reloaded []}
+      (let [loaded (loaded-surface)
+            texts  (into {} (keep (fn [n] (when-let [t (source-of n)] [n t]))) loaded)
+            graph  (fn [n] (if-let [t (get texts n)] (requires t) #{}))
+            plan   (sweep (map symbol names) loaded (memoize graph))]
+        (loop [[n & more] plan done []]
+          (cond
+            (nil? n) {:reloaded done}
+            (nil? (get texts n)) {:failed n :why "its source is not on the classpath" :reloaded done}
+            :else (if-let [why (reload-one! n (get texts n))]
+                    {:failed n :why why :reloaded done}
+                    (recur more (conj done n)))))))))

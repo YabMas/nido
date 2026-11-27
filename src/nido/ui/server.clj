@@ -1,6 +1,7 @@
 (ns nido.ui.server
   "HTTP server for the nido dashboard."
   (:require [cheshire.core :as json]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.notion.client :as client]
@@ -16,6 +17,7 @@
             [nido.ui.catalog.chat :as catalog-chat]
             [nido.ui.side-chat :as side-chat]
             [nido.ui.presentation :as presentation]
+            [nido.ui.reload :as reload]
             [nido.ui.structure :as structure]
             [nido.libraries.ui.block :as block]
             [nido.ui.components.ask :as ask]
@@ -1195,10 +1197,37 @@
                                :body         (some-> body slurp)
                                :content-type (get headers "content-type")})))))
 
+(def ^:private reload-header
+  "The header a reload request must carry. A browser sends a custom header cross-origin only
+   after a preflight this server never answers, so no page elsewhere can ask for a reload."
+  "x-nido-reload")
+
+(defn- edn-response [status value]
+  {:status status :headers {"Content-Type" "application/edn"} :body (pr-str value)})
+
+(defn- reload-route
+  "/_reload, for a landing on the loopback interface: GET answers this process's pid, which the
+   landing reads before it asks, so it knows which process to end when the reload is not
+   confirmed; POST, with the header and an EDN body {:namespaces [sym …]}, reloads them
+   (`reload/reload!`) and answers its result — names only, never code. nil for any other path."
+  [{:keys [uri request-method headers body]}]
+  (when (= "/_reload" uri)
+    (case request-method
+      :get  (edn-response 200 {:pid (.pid (java.lang.ProcessHandle/current))})
+      :post (let [nses (when (get headers reload-header)
+                         (try (:namespaces (edn/read-string (some-> body slurp)))
+                              (catch Exception _ nil)))]
+              (if (and (sequential? nses) (every? symbol? nses))
+                (let [r (reload/reload! (vec nses))]
+                  (edn-response (if (:failed r) 500 200) r))
+                (edn-response 400 {:failed nil :why "a reload names its namespaces as {:namespaces [sym …]}, with the reload header"})))
+      {:status 405 :headers {"Allow" "GET, POST"} :body ""})))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   handle-request [{:keys [request-method] :as req}]
   ;; The chats' requests first: their streams are the responses that stay open.
-  (or (catalog-chat/handle! req)
+  (or (reload-route req)
+      (catalog-chat/handle! req)
       (side-chat/handle! req)
       (presentation-forward req)
       (case request-method
@@ -1273,7 +1302,11 @@
     (old))
   ;; The dashboard renders the board on every poll, so it holds its rows (`work/hold!`).
   (work/hold!)
-  (let [stop-fn (http/run-server (wrap-slow-request-log handle-request) {:ip "127.0.0.1" :port port})]
+  ;; Through the vars, on every request: a reload redefines them, and a value captured here would
+  ;; go on answering with the code the server started on.
+  (let [stop-fn (http/run-server (fn [req] ((#'wrap-slow-request-log #'handle-request) req))
+                                 {:ip "127.0.0.1" :port port})]
+    (reload/remember-loaded!)
     (reset! server-atom stop-fn)
     (println (str "[nido] Dashboard running at http://localhost:" port))
     stop-fn))
