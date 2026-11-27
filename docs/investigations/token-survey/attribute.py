@@ -64,7 +64,7 @@ def skill_role(skill):
     return SKILL_ROLE.get(skill)
 
 
-# A run's own skill (run.edn :skill, or a run: turn's run kind) names its role.
+# A run's own skill (run.edn :skill, or the skill a run: turn's trigger fires) names its role.
 def run_skill_role(skill):
     s = (skill or "").split(":")[-1]
     r = skill_role(s)
@@ -80,11 +80,6 @@ def run_skill_role(skill):
         return "review-queue grooming"
     return "other triggered runs"
 
-
-RUN_TURN_SKILL = [  # a run: turn's run id prefix -> its skill
-    ("review-analysis-", "analyze-review-loop"), ("recover-", "recover-session"),
-    ("review-queue-", "review-queue"), ("triage-", "triage-slack"),
-]
 
 STAND_IN = re.compile(r"-(claude|codex|opus|sonnet)$")
 
@@ -230,6 +225,10 @@ def main():
             turn_by_sid[t["claude_session_id"]] = t
     turn_status = {(t["ws"], t["turn"]): t["status"] for t in by_table["turn"]}
     run_edn_by_sid = {r["claude_session_id"]: r for r in by_table["run_edn"] if r.get("claude_session_id")}
+    # A core run's trigger, from its :run-started event, and the skill that
+    # trigger fires, from its project's triggers.edn.
+    trigger_skill = {(t["project"], t["name"]): t.get("skill") for t in by_table["trigger_def"]}
+    run_trigger = {r["ws"][len("run:"):]: r for r in by_table["run_started"]}
     report_by_run = {r["run_id"]: r for r in by_table["report_json"]}
 
     # Workstreams and their ledgers.
@@ -496,8 +495,11 @@ def main():
             rule = "core turn"
             if key.startswith("run:"):
                 run_id = key.split("/", 1)[1]
-                skill = next((s for p, s in RUN_TURN_SKILL if run_id.startswith(p)), run_id)
-                role = run_skill_role(skill)
+                # The run's own record names its trigger, and the trigger its
+                # skill; a run with neither recorded takes the role that says so.
+                rs_ = run_trigger.get(key[len("run:"):]) or {}
+                trig = rs_.get("trigger")
+                role = run_skill_role(trigger_skill.get((rs_.get("project"), trig)) or trig)
             else:
                 ws_id = key
                 start = min([x["launched_ms"] for x in t["runs"] if x.get("launched_ms")] or [ms or 0])
@@ -742,7 +744,7 @@ def make_row(r, role, ws_id, rule, run_id, attempt, rnd, fresh, pchars):
         "first_prompt_chars": pchars if r.get("_first_in_launch") else None,
         "first_in_launch": bool(r.get("_first_in_launch")),
         "sidechain": bool(r.get("sidechain")), "subagent_of": r.get("subagent_of"),
-        "file": r["file"], "sid": r.get("sid"), "launch_key": launch_of(r),
+        "file": r["file"], "ord": r["ord"], "sid": r.get("sid"), "launch_key": launch_of(r),
         "file_start": r.get("file_start"),
         "_turn_dir": r.get("turn_dir"), "turn_run": r.get("turn_run"),
     }

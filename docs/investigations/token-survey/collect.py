@@ -32,6 +32,7 @@ from multiprocessing import Pool
 HOME = os.path.expanduser("~")
 CLAUDE_PROJECTS = f"{HOME}/.claude/projects"
 NIDO_RUNS = f"{HOME}/.nido/runs"
+NIDO_PROJECTS = f"{HOME}/.nido/projects"
 CORE_TURNS = f"{HOME}/.nido/core/turns"
 CORE_DB = f"{HOME}/.nido/core/core.db"
 CODEX_SESSIONS = f"{HOME}/.codex/sessions"
@@ -91,6 +92,8 @@ SCHEMA = {
     "run_edn": {"table": str, "run_dir": str, "run_id": str, "claude_session_id": STR,
                 "workstream_id": STR, "trigger": STR, "skill": STR, "project": STR,
                 "fired_at": STR},
+    "run_started": {"table": str, "ws": str, "run_id": str, "project": STR, "trigger": STR},
+    "trigger_def": {"table": str, "project": str, "name": str, "skill": STR},
 }
 
 
@@ -579,8 +582,15 @@ def join_keys(out, until):
     # not in the entries. The LIKE only picks the events; their fields are read
     # by ledger_export.clj.
     for ws, data in db.execute("select ws, data from events where data like '{:event :entry-appended%' "
-                               "or data like '{:event :provision-recorded%'"):
+                               "or data like '{:event :provision-recorded%' "
+                               "or data like '{:event :run-started%'"):
         edn_raw.append({"event": True, "ws": ws, "content": data})
+    # Each project's triggers, for the skill a run's trigger fires.
+    for tf in sorted(glob.glob(f"{NIDO_PROJECTS}/*/triggers.edn")):
+        text = read_text(tf)
+        if text is not None:
+            edn_raw.append({"triggers": True, "file": tf,
+                            "project": os.path.basename(os.path.dirname(tf)), "content": text})
     # The ledger: EDN, so it is read by Clojure's reader (ledger_export.clj).
     tmp = os.path.join(out, "ledger-raw.jsonl")
     with open(tmp, "w") as f:

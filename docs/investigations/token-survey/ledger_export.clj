@@ -1,6 +1,6 @@
 ;; Part of the token survey's collector. Reads every EDN record collect.py
-;; hands it — ledger entries and summaries, the core's entry and provision
-;; events, and run.edn files — with Clojure's reader, and prints, per record,
+;; hands it — ledger entries and summaries, the core's entry, provision and
+;; run-started events, run.edn files and each project's triggers.edn — with Clojure's reader, and prints, per record,
 ;; the fields the attributor needs, as JSON lines. Every attribution key is a
 ;; top-level field of the parsed record, never a match in its serialized text.
 ;; Reads only; prints to stdout.
@@ -70,7 +70,20 @@
                              :amended-by (s (:amended-by row))}))
     :provision-recorded (when (and (s (:cwd m)) (s (:unit m)))
                           {:table "unit_cwd" :ws ws :unit (:unit m) :cwd (:cwd m)})
+    :run-started        (let [run (:run m)]
+                          (when (and (map? run) (s (:id run)))
+                            {:table "run_started" :ws ws :run_id (:id run)
+                             :project (or (s (:project run)) (kw (:project run)))
+                             :trigger (or (s (:trigger run)) (kw (:trigger run)))}))
     nil))
+
+(defn trigger-rows
+  "A project's triggers.edn: each trigger's name and the skill it fires."
+  [{:strs [project]} m]
+  (vec (for [t (:triggers m)
+             :when (and (map? t) (kw (:name t)))]
+         {:table "trigger_def" :project project :name (kw (:name t))
+          :skill (or (kw (:skill t)) (s (:skill t)))})))
 
 (defn run-edn-row
   "A run.edn's keys, as the run wrote them."
@@ -87,25 +100,45 @@
 
 (defn source-of
   "Where record `row` was read from, for its failure row."
-  [{:strs [ws seq file summary event run_edn run_dir]}]
-  (cond run_edn  (str run_dir "/run.edn")
+  [{:strs [ws seq file summary event run_edn run_dir triggers]}]
+  (cond triggers file
+        run_edn  (str run_dir "/run.edn")
         event    (str "core.db events " ws)
         summary  (str "core.db summaries " ws)
         file     (str "core.db legacy_entries " ws "/" file)
         :else    (str "core.db entries " ws "#" seq)))
 
-(with-open [r (io/reader (first *command-line-args*))]
-  (doseq [line (line-seq r)
-          :when (not (str/blank? line))]
-    (let [row (json/parse-string line)
-          m   (read-edn (get row "content"))
+(defn record-lines
+  "The JSON lines record `row` prints as: its data rows, none for an event that
+   is not one of those read, or one failure row naming where it was read from.
+   Reading, converting and serializing all happen inside one catch, so a record
+   that fails any of them costs only itself."
+  [row]
+  (try
+    (let [m   (read-edn (get row "content"))
           ;; Every record is read here, once: one the reader cannot make a map of
           ;; is a failure naming it, never a data row.
-          out (cond (not (map? m))    {:table "failure" :file (source-of row)
-                                       :why "edn: unreadable record"}
+          out (cond (not (map? m))      {:table "failure" :file (source-of row)
+                                         :why "edn: unreadable record"}
                     (get row "summary") (summary-row row m)
                     (get row "event")   (event-row row m)
                     (get row "run_edn") (run-edn-row row m)
+                    (get row "triggers") (trigger-rows row m)
                     :else               (entry-row row m))]
-      (when out
-        (println (json/generate-string (into {} (remove (comp nil? val)) out)))))))
+      (mapv #(json/generate-string (into {} (remove (comp nil? val)) %))
+            (cond (map? out) [out] out out :else [])))
+    (catch Exception e
+      (let [why (str "edn: unconvertible record: " (.getName (class e)) " " (ex-message e))]
+        [(json/generate-string {:table "failure" :file (source-of row)
+                                :why (subs why 0 (min 200 (count why)))})]))))
+
+(with-open [r (io/reader (first *command-line-args*))]
+  (doseq [[i line] (map-indexed vector (line-seq r))
+          :when (not (str/blank? line))]
+    (let [row (try (json/parse-string line)
+                   (catch Exception _ ::unparsed))
+          out (if (map? row)
+                (record-lines row)
+                [(json/generate-string {:table "failure" :file "ledger-raw.jsonl" :line (inc i)
+                                        :why "json: unreadable hand-off line"})])]
+      (run! println out))))
