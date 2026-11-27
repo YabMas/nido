@@ -105,7 +105,8 @@
                         ; :profile :payload :fired-at}: absent on a workstream, so a workstream's
                         ; state reads as it did before runs were a kind.
                         ; A journal's carries :journal {:project :name}, and it and a run's carry
-                        ; :records, in append order, each its record with the :seq it was given.
+                        ; :records, in append order, each its record with the :seq it was given,
+                        ; :record-count, and :record-newest {kind seq}: each kind's newest record.
 
 (def person-input-kinds
   "The inbox items that carry a person's input. A wake for an inbox holding one is never capped."
@@ -411,8 +412,20 @@
 (defmethod evolve :journal-opened [state {:keys [journal]}]
   (assoc state :journal journal))
 
-(defmethod evolve :record-appended [state {:keys [record]}]
-  (update state :records (fnil conj []) (assoc record :seq (inc (count (:records state))))))
+(defn ^{:malli/schema [:=> [:cat :map] :int]} record-count
+  "How many records stream `state` holds. A state folded before streams counted their records
+   counts the records it carries."
+  [state]
+  (or (:record-count state) (count (:records state))))
+
+(defmethod evolve :record-appended [state {:keys [record seq]}]
+  ;; An event committed before records were kept by seq carries none: it is the next.
+  (let [n (or seq (inc (record-count state)))
+        r (assoc record :seq n)]
+    (-> state
+        (update :records (fnil conj []) r)
+        (assoc :record-count n)
+        (assoc-in [:record-newest (:kind record)] n))))
 
 (defmethod evolve :run-started [state {:keys [run spec]}]
   (-> state
@@ -794,7 +807,7 @@
     :else (accept {:event :journal-opened :journal journal})))
 
 (defmethod decide :append-record [state {:keys [record after]}]
-  (let [n (count (:records state))]
+  (let [n (record-count state)]
     (cond
       (not (or (:journal state) (:run state)))      (refuse :records-are-a-journals-or-a-runs)
       (and (:run state) (not= :open (get-in state [:units (:id (:run state)) :status])))
@@ -802,7 +815,7 @@
       (not (and (map? record) (keyword? (:kind record)))) (refuse :record-needs-a-kind)
       (contains? record :seq)                      (refuse :record-names-its-own-seq)
       (not= after n)                               (refuse :stale :seq n)
-      :else (accept {:event :record-appended :record record}))))
+      :else (accept {:event :record-appended :record record :seq (inc n)}))))
 
 (defmethod decide :record-provision-attempt [state {:keys [unit attempt want]}]
   (cond
@@ -1234,7 +1247,7 @@
                :records (vec (:records state))}
         (seq (refused-sessions state)) (assoc :refused-sessions (refused-sessions state))))
     (if-let [j (:journal state)]
-      {:project (:project j) :journal j :last-seq (count (:records state)) :closed? false
+      {:project (:project j) :journal j :last-seq (record-count state) :closed? false
        :asking? false}
       (workstream-summary state))))
 

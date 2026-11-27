@@ -119,6 +119,10 @@
    [:state       [:map [:op [:= :state]] [:ws :string]]]
    [:states      [:map [:op [:= :states]] [:prefix :string]]]
    [:entries     [:map [:op [:= :entries]] [:ws :string] [:seqs [:vector :int]]]]
+   [:records     [:map [:op [:= :records]] [:ws {:optional true} :string]
+                  [:prefix {:optional true} :string]
+                  [:from {:optional true} :int] [:to {:optional true} :int]
+                  [:kinds {:optional true} [:vector :keyword]]]]
    [:summaries   [:map [:op [:= :summaries]] [:project :string]]]
    [:stamp       [:map [:op [:= :stamp]] [:ws :string]]]
    [:stamps      [:map [:op [:= :stamps]] [:project :string]]]
@@ -150,6 +154,7 @@
        [:map [:stamps [:map-of :string :int]]]
        [:map [:asking [:map-of :string :map]]]
        [:map [:records [:vector :map]]]
+       [:map [:streams [:map-of :string [:vector :map]]]]
        [:map [:states [:map-of :string :map]]
         [:summaries {:optional true} [:map-of :string :map]]
         [:contents {:optional true} [:map-of :string [:map-of :int :string]]]]
@@ -339,12 +344,33 @@
 
 ;; ── records: what a run did, and journals ────────────────────────────────────
 
-(defn ^{:malli/schema [:=> [:cat :string] ReadReply]} records
-  "{:records [record …]} of the run or journal `k`, in append order, each with its `:seq` — empty
-   for a stream that holds none — or `Unavailable`."
+(defn ^{:malli/schema [:=> [:cat :string [:? :map]] ReadReply]} records
+  "{:records [record …]} of the run, journal or loop `k`, in append order, each with its `:seq` —
+   empty for a stream that holds none — or `Unavailable`. `opts` narrows them: `:from`/`:to` a seq
+   range, `:kinds` the kinds kept. Read from the store's records table, never from a state."
+  ([k] (records k {}))
+  ([k opts]
+   (let [r (request! (merge {:op :records :ws k}
+                            (select-keys opts [:from :to])
+                            (when (:kinds opts) {:kinds (vec (:kinds opts))})))]
+     (if (unavailable? r) r (update r :records #(vec (or % [])))))))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:or [:map [:count :int]] Unavailable]]} record-count
+  "{:count n}: how many records stream `k` holds, read off its bounded state — or `Unavailable`."
   [k]
   (let [r (state k)]
-    (if (unavailable? r) r {:records (vec (get-in r [:state :records]))})))
+    (if (unavailable? r)
+      r
+      {:count (or (get-in r [:state :record-count]) (count (get-in r [:state :records])))})))
+
+(defn ^{:malli/schema [:=> [:cat :string [:? :map]] ReadReply]} prefix-records
+  "{:streams {key [record …]}} for every stream whose key starts with `prefix` and holds records —
+   one request, for a reader folding many — or `Unavailable`. `:kinds` keeps only those."
+  ([prefix] (prefix-records prefix {}))
+  ([prefix opts]
+   (let [r (request! (merge {:op :records :prefix prefix}
+                            (when (:kinds opts) {:kinds (vec (:kinds opts))})))]
+     (if (unavailable? r) r (update r :streams #(or % {}))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :string :map :int] CommandOutcome]} append-record!
   "Append `record` ({:kind k …}) to the run or journal `k` under `key`, having read `after` of its

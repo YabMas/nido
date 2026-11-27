@@ -28,7 +28,9 @@
    A workstream's work records are entries on its ledger: each one's index row is part of the
    state, and its content is kept once more in the entries table, by workstream and seq, so an
    entry is read without reading the events. Both are written from the :entry-appended event in
-   the transaction that commits it, and an entry is never rewritten.
+   the transaction that commits it, and an entry is never rewritten. A run's, journal's or loop's
+   records are kept the same way, by (stream, seq) in the records table, from the
+   :record-appended event that commits each.
 
    One writer only. core-writer holds the connection `open` returns; readers use `open-reader`,
    which never writes and, under WAL, never waits on the writer."
@@ -120,6 +122,12 @@
       seq     INTEGER NOT NULL,
       content TEXT NOT NULL,
       PRIMARY KEY (ws, seq))"
+   "CREATE TABLE IF NOT EXISTS records(
+      stream  TEXT NOT NULL,
+      seq     INTEGER NOT NULL,
+      kind    TEXT NOT NULL,
+      content TEXT NOT NULL,
+      PRIMARY KEY (stream, seq))"
    "CREATE TABLE IF NOT EXISTS summaries(
       ws      TEXT PRIMARY KEY,
       project TEXT,
@@ -127,7 +135,7 @@
       data    TEXT NOT NULL)"
    "CREATE INDEX IF NOT EXISTS summaries_by_project ON summaries(project, asking)"])
 
-(declare backfill-summaries! entry-contents)
+(declare backfill-summaries! backfill-records! entry-contents)
 
 (defn- exec! [^Connection c sql] (with-open [st (.createStatement c)] (.execute st sql)))
 
@@ -171,6 +179,7 @@
     (widen-unit-status! c)
     (doseq [s schema] (exec! c s))
     (backfill-summaries! c)
+    (backfill-records! c)
     {:conn c :path (str path) :id (store-id path)}))
 
 (defn ^{:malli/schema [:=> [:cat :string] :map]} open-reader
@@ -223,6 +232,38 @@
   [c ws events]
   (doseq [{:keys [event row content]} events :when (= :entry-appended event)]
     (jdbc/execute! c ["INSERT INTO entries(ws,seq,content) VALUES (?,?,?)" ws (:seq row) content])))
+
+(defn- appended-records
+  "The records `events` append, each with the seq it was given. An event committed before records
+   were kept by seq carries none; it is numbered back from `count-after`, the stream's record
+   count once `events` are folded."
+  [events count-after]
+  (let [evs (filter #(= :record-appended (:event %)) events)
+        n0  (- count-after (count evs))]
+    (map-indexed (fn [i {:keys [record seq]}] (assoc record :seq (or seq (+ n0 i 1)))) evs)))
+
+(defn- insert-records!
+  "Keep every record `events` append to stream `ws` by (stream, seq). A record already kept under
+   its seq refuses the insert, so nothing can rewrite one."
+  [c ws events count-after]
+  (doseq [r (appended-records events count-after)]
+    (jdbc/execute! c ["INSERT INTO records(stream,seq,kind,content) VALUES (?,?,?,?)"
+                      ws (:seq r) (str (symbol (:kind r))) (pr-str r)])))
+
+(defn- backfill-records!
+  "Give every stream whose state holds records and the records table none its rows, from that
+   state: a store written before the table existed reads its records from the first open."
+  [c]
+  (let [missing (jdbc/execute! c ["SELECT w.ws, w.state FROM workstreams w
+                                   WHERE (w.ws LIKE 'run:%' OR w.ws LIKE 'journal:%' OR w.ws LIKE 'loop:%')
+                                     AND NOT EXISTS (SELECT 1 FROM records r WHERE r.stream = w.ws)"]
+                               {:builder-fn rs/as-unqualified-lower-maps})]
+    (when (seq missing)
+      (jdbc/with-transaction [tx c]
+        (doseq [{:keys [ws state]} missing
+                r (:records (edn/read-string state))]
+          (jdbc/execute! tx ["INSERT INTO records(stream,seq,kind,content) VALUES (?,?,?,?)"
+                             ws (:seq r) (str (symbol (:kind r))) (pr-str r)]))))))
 
 (defn- project-of
   "The project a workstream key names: what precedes its first slash, or nil."
@@ -277,6 +318,7 @@
             (vreset! last-pos (:pos (jdbc/execute-one! tx ["SELECT last_insert_rowid() AS pos"]
                                                        {:builder-fn rs/as-unqualified-lower-maps}))))
           (insert-entries! tx ws events)
+          (insert-records! tx ws events (d/record-count state))
           (jdbc/execute! tx ["INSERT INTO commands(key,ws,outcome) VALUES (?,?,?)" key ws (pr-str outcome)])
           (when (seq events)
             (jdbc/execute! tx ["INSERT INTO workstreams(ws,state,pos) VALUES (?,?,?)
@@ -416,6 +458,38 @@
               :when r]
           [n (:content r)])))
 
+(defn ^{:malli/schema [:=> [:cat :map :string [:? :map]] [:vector :map]]} records
+  "The records of stream `ws` by seq, oldest first, each with its `:seq`; with `:from` and `:to`
+   only those whose seq lies in [from, to], and with `:kinds` only those of those kinds. Read from
+   the records table, never from the stream's state."
+  ([store ws] (records store ws {}))
+  ([store ws {:keys [from to kinds]}]
+   (let [ks (seq (map #(str (symbol %)) kinds))]
+     (mapv (comp edn/read-string :content)
+           (jdbc/execute! (:conn store)
+                          (into [(str "SELECT content FROM records WHERE stream = ? AND seq >= ? AND seq <= ?"
+                                      (when ks (str " AND kind IN (" (str/join "," (repeat (count ks) "?")) ")"))
+                                      " ORDER BY seq")
+                                 ws (or from 0) (or to Long/MAX_VALUE)]
+                                ks)
+                          {:builder-fn rs/as-unqualified-lower-maps})))))
+
+(defn ^{:malli/schema [:=> [:cat :map :string [:? :map]] [:map-of :string [:vector :map]]]} prefix-records
+  "The records of every stream whose key starts with `prefix`, by key, as `records` reads one;
+   `:kinds` keeps only those of those kinds. One read for a reader folding many streams."
+  ([store prefix] (prefix-records store prefix {}))
+  ([store prefix {:keys [kinds]}]
+   (let [ks (seq (map #(str (symbol %)) kinds))]
+     (reduce (fn [m {:keys [stream content]}] (update m stream (fnil conj []) (edn/read-string content)))
+             {}
+             (jdbc/execute! (:conn store)
+                            (into [(str "SELECT stream, content FROM records WHERE substr(stream, 1, ?) = ?"
+                                        (when ks (str " AND kind IN (" (str/join "," (repeat (count ks) "?")) ")"))
+                                        " ORDER BY stream, seq")
+                                   (count prefix) prefix]
+                                  ks)
+                            {:builder-fn rs/as-unqualified-lower-maps})))))
+
 (defn ^{:malli/schema [:=> [:cat :map :string] [:sequential :map]]} events
   "Workstream `ws`'s events, in commit order."
   [store ws]
@@ -468,6 +542,11 @@
                              {:builder-fn rs/as-unqualified-lower-maps})
           :data edn/read-string))
 
+(defn- stored-records [c ws]
+  (mapv (comp edn/read-string :content)
+        (jdbc/execute! c ["SELECT content FROM records WHERE stream = ? ORDER BY seq" ws]
+                       {:builder-fn rs/as-unqualified-lower-maps})))
+
 (defn- expected-entries [events]
   (into {} (for [{:keys [event row content]} events :when (= :entry-appended event)]
              [(:seq row) content])))
@@ -488,6 +567,9 @@
                       [{:ws ws :problem :rows-differ-from-state}])
                     (when (not= (stored-entries c ws) (expected-entries (events store ws)))
                       [{:ws ws :problem :entries-differ-from-events}])
+                    (when (not= (stored-records c ws)
+                                (vec (appended-records (events store ws) (d/record-count folded))))
+                      [{:ws ws :problem :records-differ-from-events}])
                     (when (not= (stored-summary c ws) (d/summary stored))
                       [{:ws ws :problem :summary-differs-from-state}])
                     (for [v (d/violations folded)] {:ws ws :problem :violation :violation v}))]
@@ -507,7 +589,9 @@
           (replace-rows! tx ws s)
           (put-summary! tx ws s)
           (jdbc/execute! tx ["DELETE FROM entries WHERE ws = ?" ws])
-          (insert-entries! tx ws evs))))
+          (insert-entries! tx ws evs)
+          (jdbc/execute! tx ["DELETE FROM records WHERE stream = ?" ws])
+          (insert-records! tx ws evs (d/record-count s)))))
     ;; States were rewritten in place, positions unmoved: nothing parsed before holds.
     (reset! parsed {})
     (count wss)))

@@ -14,7 +14,18 @@
   (atom {}))
 
 (def ^:private empty-core
-  {:states {} :entries {} :outcomes {} :pos 0})
+  {:states {} :entries {} :records {} :outcomes {} :pos 0})
+
+(defn- kept-records
+  "The records `evs` append, with their seqs, as the store keeps them (`nido.core.store/records`)."
+  [evs]
+  (for [{:keys [event record seq]} evs :when (= :record-appended event)] (assoc record :seq seq)))
+
+(defn- records-in [rs {:keys [from to kinds]}]
+  (let [ks (some-> kinds set)]
+    (filterv #(and (>= (:seq %) (or from 0)) (<= (:seq %) (or to Long/MAX_VALUE))
+                   (or (nil? ks) (ks (:kind %))))
+             rs)))
 
 (defn- decide-command
   "`c` with the command `req` decided against it, and the outcome."
@@ -29,7 +40,8 @@
                        (update :pos + (count evs))
                        (update :entries into (for [{:keys [event row content]} evs
                                                    :when (= :entry-appended event)]
-                                               [[ws (:seq row)] content]))))
+                                               [[ws (:seq row)] content]))
+                       (update-in [:records ws] (fnil into []) (kept-records evs))))
        o])))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]} answer
@@ -50,6 +62,14 @@
                                             :let [t (get-in (c) [:entries [(:ws req) n]])]
                                             :when t]
                                         [n t]))}
+      :records     (let [opts (select-keys req [:from :to :kinds])]
+                     (if (:ws req)
+                       {:records (records-in (get-in (c) [:records (:ws req)] []) opts)}
+                       {:streams (into {} (for [[k rs] (:records (c))
+                                                :when (str/starts-with? k (str (:prefix req)))
+                                                :let [rs (records-in rs opts)]
+                                                :when (seq rs)]
+                                            [k rs]))}))
       :summaries   {:summaries (into {} (for [[k st] (:states (c))
                                                   :when (str/starts-with? k (str (:project req) "/"))]
                                               [k (d/summary st)]))}
@@ -89,5 +109,9 @@
    (swap! cores update (str (core/nido-root))
           (fn [c] (-> (or c empty-core)
                       (update-in [:states k] #(f (or % d/empty-state)))
+                      ;; A planted stream's records are what its state carries.
+                      (as-> c' (if-let [rs (seq (get-in c' [:states k :records]))]
+                                 (assoc-in c' [:records k] (vec rs))
+                                 c'))
                       (update :entries into (for [[n t] contents] [[k n] t])))))
    nil))

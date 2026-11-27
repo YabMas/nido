@@ -7,6 +7,10 @@
      {:op :state :ws ws}            -> {:state ...}, read from committed state
      {:op :states :prefix p}        -> {:states {ws state}}, every workstream whose key starts with p
      {:op :entries :ws ws :seqs [n]} -> {:entries {n content}}, the content of ledger entries
+     {:op :records :ws ws [:from n :to m :kinds [k]]}
+                                    -> {:records [record]}, a stream's records by seq
+     {:op :records :prefix p [:kinds [k]]}
+                                    -> {:streams {ws [record]}}, every stream under p's records
      {:op :summaries :project p}   -> {:summaries {ws summary}}, every workstream of project p
                                        summarised (`nido.core.domain/summary`)
      {:op :asking :project p}      -> {:asking {ws state}}, the states of project p's workstreams
@@ -24,6 +28,7 @@
    The server is given what it serves as functions, and requires nothing of the daemon:
      :submit        (fn [envelope]) -> a promise of the outcome (`nido.core.writer/submit!`)
      :open-session  (fn []) -> {:state (fn [ws]) :states (fn [prefix]) :entries (fn [ws seqs])
+                     :records (fn [ws opts]) :prefix-records (fn [prefix opts])
                      :summaries (fn [project]) :asking (fn [project])
                      :project-states (fn [project opts])
                      :workstreams (fn []) :subscribe (fn [from]) :close (fn [])}, one per connection, opened on its first read; :subscribe
@@ -78,6 +83,11 @@
     :entries     (if (and (string? (:ws req)) (sequential? (:seqs req)) (every? int? (:seqs req)))
                    {:entries ((:entries @session) (:ws req) (:seqs req))}
                    {:error :entries-need-a-workstream-and-seqs})
+    :records     (let [opts (select-keys req [:from :to :kinds])]
+                   (cond
+                     (string? (:ws req))     {:records ((:records @session) (:ws req) opts)}
+                     (string? (:prefix req)) {:streams ((:prefix-records @session) (:prefix req) opts)}
+                     :else                   {:error :records-need-a-stream-or-prefix}))
     :summaries   (if (string? (:project req))
                    {:summaries ((:summaries @session) (:project req))}
                    {:error :project-missing})

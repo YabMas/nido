@@ -84,9 +84,12 @@
     (binding [*request-read* (atom {})] (f))))
 
 (defn- runs-read [project]
-  (->> (client/value! (client/runs project) :runs)
-       (mapv (fn [[id sm]] (assoc sm :id id :key (client/run-key project id)
-                                  :records (into [] (keep parse) (:records sm)))))))
+  (let [held (client/value! (client/prefix-records (client/run-key project "")) :streams)]
+    (->> (client/value! (client/runs project) :runs)
+         (mapv (fn [[id sm]]
+                 (let [k (client/run-key project id)]
+                   (assoc (dissoc sm :records) :id id :key k
+                          :records (into [] (keep parse) (get held k)))))))))
 
 (defn- once-in
   "Deref the delay atom `a` holds at `k`, putting one there that calls `read` when there is none,
@@ -118,10 +121,10 @@
    under their seq on the workstream that held them, `:run` the ref it was minted by as its
    payload and its first record's time as its fire's. Oldest first."
   [project]
-  (->> (client/value! (client/states (str (journal project archive-name) "/")) :states)
+  (->> (client/value! (client/prefix-records (str (journal project archive-name) "/")) :streams)
        vals
-       (keep (fn [st]
-               (let [rs (into [] (keep parse) (:records st))]
+       (keep (fn [held]
+               (let [rs (into [] (keep parse) held)]
                  (when-let [{:keys [holder ref]} (:from (first rs))]
                    {:id holder :archived? true :status :done :closed? true
                     :run {:payload ref :fired-at (:at (first rs))}
@@ -163,7 +166,7 @@
   [run-key r]
   (let [r (stamped r)]
    (loop [tries 5]
-    (let [n (count (client/value! (client/records run-key) :records))
+    (let [n (client/value! (client/record-count run-key) :count)
           o (outcome! (client/append-record! run-key (str "rec/" run-key "/" (random-uuid)) r n))]
       (cond
         (:events o) (inc n)

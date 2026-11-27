@@ -31,7 +31,7 @@
     (with-redefs [client/request!
                   (fn [req]
                     (cond
-                      (and (= :states (:op req)) (str/includes? (str (:prefix req)) "/archive"))
+                      (and (= :records (:op req)) (str/includes? (str (:prefix req)) "/archive"))
                       (swap! seen update :archive inc)
                       (and (= :summaries (:op req)) (str/starts-with? (str (:project req)) "run:"))
                       (swap! seen update :runs inc))

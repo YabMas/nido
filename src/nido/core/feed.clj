@@ -100,6 +100,8 @@
      :asking      #(store/asking reader %)
      :project-states #(store/project-states reader %1 %2)
      :entries     #(store/entry-contents reader %1 %2)
+     :records     #(store/records reader %1 %2)
+     :prefix-records #(store/prefix-records reader %1 %2)
      :workstreams #(store/workstreams reader)
      :subscribe   (fn [from]
                     (let [sub (subscribe! feed reader from {})]

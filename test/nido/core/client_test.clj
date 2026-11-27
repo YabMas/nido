@@ -88,3 +88,16 @@
             "an author that read nothing behind the first is refused")
         (is (:events (client/append-record! k "a3" {:kind :landing :commit "c"} 1)))
         (is (= [[1 :decision] [2 :landing]] (map (juxt :seq :kind) (:records (client/records k)))))))))
+
+(deftest records-are-read-by-seq-range-kind-and-prefix
+  (let [tmp (str (java.nio.file.Files/createTempDirectory "records" (make-array java.nio.file.attribute.FileAttribute 0)))]
+    (with-redefs [core/nido-root (constantly tmp)]
+      (let [k (client/journal-key :nido "a")]
+        (client/append-record! k "a1" {:kind :decision :address "x"} 0)
+        (client/append-record! k "a2" {:kind :landing :commit "c"} 1)
+        (client/append-record! k "a3" {:kind :decision :address "y"} 2)
+        (is (= {:count 3} (client/record-count k)))
+        (is (= [2 3] (map :seq (:records (client/records k {:from 2})))))
+        (is (= [1 3] (map :seq (:records (client/records k {:kinds [:decision]})))))
+        (is (= [k] (keys (:streams (client/prefix-records "journal:nido/")))))
+        (is (= {} (:streams (client/prefix-records "journal:brian/"))))))))

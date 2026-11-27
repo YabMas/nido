@@ -256,3 +256,54 @@
                        (do (jdbc/execute! (:conn s) ["INSERT INTO units(ws,id,status,held) VALUES ('w','h','open',1)"])
                            (jdbc/execute! (:conn s) ["INSERT INTO turns(ws,id,unit,status) VALUES ('w','t','h','running')"])))))
         (finally (store/close s))))))
+
+(deftest a-record-is-kept-by-stream-and-seq-in-the-commit-that-appends-it
+  (with-store [s]
+    (let [j "journal:nido/notes"]
+      (is (nil? (commit-command! s j "o" {:command :open-journal :journal {:project "nido" :name "notes"}})))
+      (is (nil? (commit-command! s j "r1" {:command :append-record :after 0 :record {:kind :note :text "a"}})))
+      (is (nil? (commit-command! s j "r2" {:command :append-record :after 1 :record {:kind :plan :text "b"}})))
+      (is (nil? (commit-command! s j "r3" {:command :append-record :after 2 :record {:kind :note :text "c"}})))
+      (is (= [1 2 3] (map :seq (store/records s j))))
+      (is (= ["b" "c"] (map :text (store/records s j {:from 2}))))
+      (is (= ["a" "c"] (map :text (store/records s j {:kinds [:note]}))))
+      (testing "state counts its records and names each kind's newest"
+        (is (= 3 (:record-count (store/state s j))))
+        (is (= {:note 3 :plan 2} (:record-newest (store/state s j)))))
+      (is (= {j (store/records s j)} (store/prefix-records s "journal:nido/")))
+      (is (empty? (store/prefix-records s "journal:brian/")))
+      (testing "nothing rewrites a record"
+        (is (thrown? Exception (jdbc/execute! (:conn s) ["INSERT INTO records(stream,seq,kind,content) VALUES (?,1,'note','{}')" j]))))
+      (is (empty? (store/verify s)))
+      (testing "the records table is a cache the events rebuild"
+        (jdbc/execute! (:conn s) ["DELETE FROM records"])
+        (is (= #{:records-differ-from-events} (set (map :problem (store/verify s)))))
+        (store/rebuild! s)
+        (is (empty? (store/verify s)))
+        (is (= [1 2 3] (map :seq (store/records s j))))))))
+
+(deftest a-store-without-records-rows-is-filled-from-state-when-opened
+  (let [path (str (temp-dir) "/core.db")
+        s    (store/open path)
+        j    "journal:nido/notes"]
+    (commit-command! s j "o" {:command :open-journal :journal {:project "nido" :name "notes"}})
+    (commit-command! s j "r1" {:command :append-record :after 0 :record {:kind :note :text "a"}})
+    (jdbc/execute! (:conn s) ["DELETE FROM records"])
+    (store/close s)
+    (let [s (store/open path)]
+      (try
+        (is (= ["a"] (map :text (store/records s j))))
+        (is (empty? (store/verify s)))
+        (finally (store/close s))))))
+
+(deftest an-event-appended-before-records-carried-a-seq-is-numbered-in-order
+  (with-store [s]
+    (let [j "journal:nido/old"
+          evs [{:event :journal-opened :journal {:project "nido" :name "old"}}
+               {:event :record-appended :record {:kind :note :text "a"}}
+               {:event :record-appended :record {:kind :note :text "b"}}]
+          st  (d/fold evs)]
+      (store/commit! s [{:key "old" :ws j :events evs :state st :outcome {:events 3}}])
+      (is (= [[1 "a"] [2 "b"]] (map (juxt :seq :text) (store/records s j))))
+      (is (= 2 (d/record-count st)))
+      (is (empty? (store/verify s))))))
