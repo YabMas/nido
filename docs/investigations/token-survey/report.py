@@ -1,0 +1,771 @@
+#!/usr/bin/env python3
+"""Stage 3 of the token survey: the reporter.
+
+Derives every figure from the attributor's tables (attributed.jsonl,
+wstypes.jsonl) and the collector's events and failures, and writes the
+markdown report. Nothing in the report is typed in by hand: prose that states a
+number is a template filled from the tables. Tokens only; no cost figure.
+
+usage: report.py --data DIR --until ISO --out REPORT.md
+"""
+import argparse
+import collections
+import json
+import statistics
+
+CHARS_PER_TOKEN = 4.0   # the printed rate for estimating tokens from recorded text
+
+PHASES = [  # (intent phase, roles in it)
+    ("intake/triage", ["intake/triage"]),
+    ("baseline rounds", ["baseline authoring", "baseline rounds: judge", "baseline rounds: amend"]),
+    ("design rounds", ["design authoring", "design rounds: judge", "design rounds: amend"]),
+    ("review-loop amend/judge", ["review loop: judge", "review loop: fix", "review loop: warden",
+                                 "review loop: verdict"]),
+    ("implementation seats", ["implementation seats"]),
+    ("local CI/fix", ["local CI/fix"]),
+    ("landing", ["landing"]),
+    ("conductor turns", ["conductor turns"]),
+    ("operator chat", ["operator chat"]),
+    ("other nido runs", ["review-loop analysis", "improvement sweep", "review-queue grooming",
+                         "other triggered runs", "review: unrecognised"]),
+    ("title sweep", ["title sweep"]),
+    ("unattributed", ["unattributed"]),
+]
+ROLES = [r for _, rs in PHASES for r in rs]
+LOOP_ROLES = {"baseline rounds: judge", "baseline rounds: amend", "design rounds: judge",
+              "design rounds: amend", "review loop: judge", "review loop: fix",
+              "review loop: warden", "review loop: verdict"}
+STORE = {"transcript": "~/.claude/projects (transcripts)",
+         "turn-stream": "~/.nido/core/turns (turn streams)",
+         "run-stream": "~/.nido/runs (review-loop stream logs)",
+         "codex-rollout": "~/.codex/sessions (codex rollouts)",
+         "codex-log-footer": "~/.nido/runs (codex log footers, estimates)"}
+
+
+def load(p):
+    with open(p) as f:
+        return [json.loads(l) for l in f if l.strip()]
+
+
+def M(n):
+    if n is None:
+        return "—"
+    if abs(n) >= 1e9:
+        return f"{n / 1e9:,.2f}B"
+    if abs(n) >= 1e6:
+        return f"{n / 1e6:,.1f}M"
+    if abs(n) >= 1e3:
+        return f"{n / 1e3:,.1f}k"
+    return f"{n:,.0f}"
+
+
+def pct(a, b):
+    return f"{100 * a / b:.1f}%" if b else "—"
+
+
+def ctx(r):
+    return (r["inp"] or 0) + (r["cr"] or 0) + (r["cw"] or 0)
+
+
+class Acc:
+    """Per-category sums. Aggregate rows count only in 'agg' and the total."""
+    def __init__(self):
+        self.inp = self.cr = self.cw5 = self.cw1h = self.cwx = self.out = self.agg = 0
+        self.n = 0
+        self.unknown = collections.Counter()
+
+    def add(self, r):
+        self.n += 1
+        if not r["measured"]:
+            self.agg += r["total"]
+            return
+        self.inp += r["inp"] or 0
+        self.cr += r["cr"] or 0
+        self.out += r["out"] or 0
+        if r["cw"] is not None:
+            if r["cw5"] is not None or r["cw1h"] is not None:
+                c5, c1 = r["cw5"] or 0, r["cw1h"] or 0
+                if c5 + c1 > r["cw"]:
+                    # The split can exceed the total it splits; keep the total exact.
+                    c5 = r["cw"] * c5 // (c5 + c1)
+                    c1 = r["cw"] - c5
+                self.cw5 += c5
+                self.cw1h += c1
+                self.cwx += r["cw"] - c5 - c1
+            else:
+                self.cwx += r["cw"]
+        for c in ("inp", "cr", "cw", "out"):
+            if r[c] is None:
+                self.unknown[c] += 1
+
+    @property
+    def total(self):
+        return self.inp + self.cr + self.cw5 + self.cw1h + self.cwx + self.out + self.agg
+
+
+CAT_HEAD = "| input | cache-read | cache-write 5m | cache-write 1h | cache-write (no split) | output | aggregate-only (est.) | total |"
+CAT_SEP = "|---:|---:|---:|---:|---:|---:|---:|---:|"
+
+
+def cat_cells(a):
+    return (f"| {M(a.inp)} | {M(a.cr)} | {M(a.cw5)} | {M(a.cw1h)} | {M(a.cwx)} | {M(a.out)} "
+            f"| {M(a.agg)} | {M(a.total)} |")
+
+
+def table(lines, first_cols, rows, grand):
+    """rows: list of (label cells list, Acc)."""
+    lines.append("| " + " | ".join(first_cols) + " " + CAT_HEAD + " share |")
+    lines.append("|" + "---|" * len(first_cols) + CAT_SEP[1:] + "---:|")
+    for cells, a in rows:
+        lines.append("| " + " | ".join(cells) + " " + cat_cells(a) + f" {pct(a.total, grand)} |")
+
+
+def median(xs):
+    return statistics.median(xs) if xs else 0
+
+
+def p90(xs):
+    if not xs:
+        return 0
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, int(0.9 * len(xs)))]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", required=True)
+    ap.add_argument("--until", required=True)
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    D = a.data
+    rows = load(f"{D}/attributed.jsonl")
+    wst = {w["ws"]: w for w in load(f"{D}/wstypes.jsonl")}
+    rules = json.load(open(f"{D}/typerules.json"))
+    failures = load(f"{D}/failures.jsonl")
+    grand = sum(r["total"] for r in rows)
+    measured = [r for r in rows if r["measured"]]
+    L = []
+    w = L.append
+
+    # ---------------------------------------------------------------- launches
+    by_launch = collections.defaultdict(list)
+    for r in measured:
+        by_launch[r["launch_key"]].append(r)
+    pos = {}
+    # A tool result stays in the context it entered until the context is
+    # compacted: a call whose context is under half the previous call's.
+    carry_until = {}
+    for k, rs in by_launch.items():
+        rs.sort(key=lambda r: (r["ts"] or "", r["mid"]))
+        cuts = [i for i in range(1, len(rs)) if ctx(rs[i]) < 0.5 * ctx(rs[i - 1])]
+        for i, r in enumerate(rs):
+            pos[r["mid"]] = (k, i, len(rs))
+            nxt = next((c for c in cuts if c > i), len(rs))
+            carry_until[r["mid"]] = nxt - i - 1
+    mid_row = {r["mid"]: r for r in measured}
+
+    # ---------------------------------------------------------------- events
+    calls, results = {}, {}
+    with open(f"{D}/events.jsonl") as f:
+        for l in f:
+            e = json.loads(l)
+            if e["kind"] == "tool_call" and e.get("tool_use_id"):
+                calls.setdefault(e["tool_use_id"], e)
+            elif e["kind"] == "tool_result" and e.get("tool_use_id"):
+                prev = results.get(e["tool_use_id"])
+                if prev is None or e["chars"] > prev:
+                    results[e["tool_use_id"]] = e["chars"]
+
+    # Tool calls joined to the response that made them.
+    tool_rows = []   # (call, row, chars, later)
+    for tid, c in calls.items():
+        r = mid_row.get(c.get("mid"))
+        if r is None:
+            continue
+        tool_rows.append((c, r, results.get(tid, 0), carry_until[r["mid"]]))
+
+    dates = sorted(r["ts"] for r in rows if r.get("ts"))
+    first_by_store = collections.defaultdict(lambda: "9999")
+    last_by_store = collections.defaultdict(str)
+    acc_store = collections.defaultdict(Acc)
+    unattr_store = collections.defaultdict(int)
+    for r in rows:
+        s = r["src"]
+        acc_store[s].add(r)
+        if r.get("ts"):
+            first_by_store[s] = min(first_by_store[s], r["ts"])
+            last_by_store[s] = max(last_by_store[s], r["ts"])
+        if r["role"] == "unattributed":
+            unattr_store[s] += r["total"]
+    unattributed = sum(r["total"] for r in rows if r["role"] == "unattributed")
+    agg_total = sum(r["total"] for r in rows if not r["measured"])
+
+    # ================================================================ header
+    w("# Where nido's tokens go — a survey of the recorded history")
+    w("")
+    w(f"*Generated by `docs/investigations/token-survey/run.sh` (UNTIL={a.until}). Every figure below is printed by "
+      f"`report.py` from the tables `collect.py` and `attribute.py` write; re-run the script over unchanged stores "
+      f"to reproduce it. Tokens only — no cost figure appears anywhere.*")
+    w("")
+    w(f"**Window covered:** {dates[0][:10]} to {dates[-1][:10]} (the newest response before the cutoff). "
+      f"**Total:** {M(grand)} tokens over {len(measured):,} model responses counted once each, plus "
+      f"{len(rows) - len(measured):,} codex runs known only by a rounded total.")
+    w("")
+
+    # ================================================================ headline
+    role_acc = collections.defaultdict(Acc)
+    for r in rows:
+        role_acc[r["role"]].add(r)
+    phase_acc = {}
+    for ph, rs in PHASES:
+        acc = Acc()
+        for r in rows:
+            if r["role"] in rs:
+                acc.add(r)
+        phase_acc[ph] = acc
+    tot = Acc()
+    for r in rows:
+        tot.add(r)
+    loop_tokens = sum(role_acc[r].total for r in LOOP_ROLES)
+    top_phases = sorted(phase_acc.items(), key=lambda kv: -kv[1].total)[:3]
+    w("## Summary")
+    w("")
+    w(f"- The review loops (baseline, design and code-review judges, amenders, fixers, wardens, verdicts) use "
+      f"**{pct(loop_tokens, grand)}** of all tokens. The three largest phases are "
+      + ", ".join(f"{ph} ({pct(acc.total, grand)})" for ph, acc in top_phases) + ".")
+    w(f"- **Cache-read is {pct(tot.cr, grand)} of every token**, cache-write {pct(tot.cw5 + tot.cw1h + tot.cwx, grand)}, "
+      f"uncached input {pct(tot.inp, grand)} and output {pct(tot.out, grand)}. Token volume is dominated by context "
+      f"re-read on every call, not by what the models write.")
+    w(f"- Unattributed: **{pct(unattributed, grand)}** of tokens. Counted only from labelled codex aggregate "
+      f"totals: **{pct(agg_total, grand)}**.")
+    w("")
+
+    # ================================================================ by phase / role
+    w("## 1. Totals by lifecycle phase and role")
+    w("")
+    w("Every response is in exactly one row. Categories a source does not record are left out of that "
+      "category, never counted as zero (see caveats); aggregate-only rows count only in their own column and "
+      "the total.")
+    w("")
+    table(L, ["phase"], [([ph], acc) for ph, acc in phase_acc.items()] + [(["**all**"], tot)], grand)
+    w("")
+    w("By role within each phase:")
+    w("")
+    table(L, ["phase", "role", "responses"],
+          [([ph, r, f"{role_acc[r].n:,}"], role_acc[r]) for ph, rs in PHASES for r in rs], grand)
+    w("")
+    check = sum(role_acc[r].total for r in ROLES)
+    w(f"Check: the role rows sum to {M(check)}; the collected total is {M(grand)}"
+      + (" — equal." if check == grand else f" — off by {check - grand:,}."))
+    w("")
+
+    # ================================================================ by model
+    w("## 2. Totals per model")
+    w("")
+    model_acc = collections.defaultdict(Acc)
+    for r in rows:
+        model_acc[r.get("model") or "unknown"].add(r)
+    table(L, ["model", "responses"], [([m, f"{acc.n:,}"], acc)
+                                       for m, acc in sorted(model_acc.items(), key=lambda kv: -kv[1].total)], grand)
+    w("")
+    w("Model by phase (total tokens):")
+    w("")
+    models = [m for m, _ in sorted(model_acc.items(), key=lambda kv: -kv[1].total)]
+    pm = collections.defaultdict(int)
+    for r in rows:
+        ph = next(p for p, rs in PHASES if r["role"] in rs)
+        pm[(ph, r.get("model") or "unknown")] += r["total"]
+    w("| phase | " + " | ".join(models) + " |")
+    w("|---|" + "---:|" * len(models))
+    for ph, _ in PHASES:
+        w(f"| {ph} | " + " | ".join(M(pm[(ph, m)]) for m in models) + " |")
+    w("")
+
+    # ================================================================ work types
+    w("## 3. Totals by inferred work type")
+    w("")
+    w("A response is typed by the workstream it is attributed to; responses with no workstream (runs that "
+      "name none, the title sweep, unattributed rows) are one row of their own. The rules:")
+    w("")
+    for name, rule in rules:
+        w(f"- **{name}** — {rule}.")
+    w("- **unclassified** — none of the rules above matched.")
+    w("- The rules are tried in that order; the first that matches wins.")
+    w("- **Diff size** — lines added plus removed across the commits of the workstream's `:merged` entries, "
+      "read with `git show --numstat` from the project's local repository.")
+    w("- **Review rounds** — the sum of `rounds` over the `report.json` of every review-loop run attributed to "
+      "the workstream.")
+    w("")
+    ws_rows = collections.defaultdict(list)
+    for r in rows:
+        ws_rows[r.get("ws")].append(r)
+
+    def axis(title, keyf):
+        accs = collections.defaultdict(Acc)
+        nws = collections.defaultdict(set)
+        for wsid, rs in ws_rows.items():
+            k = keyf(wsid)
+            for r in rs:
+                accs[k].add(r)
+            nws[k].add(wsid)
+        w(f"**By {title}:**")
+        w("")
+        table(L, [title, "workstreams"],
+              [([k, f"{len(nws[k]):,}" if k != "(no workstream)" else "—"], acc)
+               for k, acc in sorted(accs.items(), key=lambda kv: -kv[1].total)], grand)
+        w("")
+
+    def ty(wsid, field):
+        if wsid is None:
+            return "(no workstream)"
+        return (wst.get(wsid) or {}).get(field) or "(workstream not in the store)"
+
+    axis("work type", lambda x: ty(x, "type"))
+    axis("project", lambda x: ty(x, "project"))
+    axis("diff size", lambda x: ty(x, "diff"))
+    axis("review rounds", lambda x: ty(x, "rounds_bucket"))
+
+    # ================================================================ drivers
+    w("## 4. Drivers of token use")
+    w("")
+    drivers = {}
+
+    # Rounds.
+    loop_rows = [r for r in rows if r["role"] in LOOP_ROLES and r.get("round")]
+    by_round = collections.defaultdict(int)
+    for r in loop_rows:
+        n = r["round"]
+        b = "1" if n == 1 else "2" if n == 2 else "3" if n == 3 else "4–5" if n <= 5 else "6–10" if n <= 10 else ">10"
+        by_round[b] += r["total"]
+    loop_sum = sum(by_round.values())
+    late = sum(v for k, v in by_round.items() if k not in ("1", "2", "3"))
+    runs_rounds = collections.defaultdict(set)
+    for r in loop_rows:
+        runs_rounds[r["run_id"]].add(r["round"])
+    nr = [len(v) for v in runs_rounds.values()]
+    w("### Rounds")
+    w("")
+    w(f"Review-loop tokens by the round they were spent in ({len(runs_rounds):,} runs; median {median(nr):.0f} "
+      f"rounds per run, 90th percentile {p90(nr):.0f}). **{pct(late, loop_sum)} of round-numbered review-loop "
+      f"tokens are spent in round 4 or later.**")
+    w("")
+    w("| round | tokens | share of round-numbered loop tokens |")
+    w("|---|---:|---:|")
+    for b in ("1", "2", "3", "4–5", "6–10", ">10"):
+        w(f"| {b} | {M(by_round[b])} | {pct(by_round[b], loop_sum)} |")
+    w("")
+    drivers["rounds"] = late
+
+    # Context size per call.
+    w("### Context size per call")
+    w("")
+    w("The context a call sends is its input + cache-read + cache-write tokens. Per role, over responses "
+      "measured per call:")
+    w("")
+    w("| role | responses | median context | p90 context | median responses per launch | cache-read share of the role's tokens |")
+    w("|---|---:|---:|---:|---:|---:|")
+    per_role_ctx = collections.defaultdict(list)
+    per_role_launch = collections.defaultdict(set)
+    for r in measured:
+        per_role_ctx[r["role"]].append(ctx(r))
+        per_role_launch[r["role"]].add(r["launch_key"])
+    for role in ROLES:
+        xs = per_role_ctx.get(role)
+        if not xs:
+            continue
+        lens = [len(by_launch[k]) for k in per_role_launch[role]]
+        w(f"| {role} | {len(xs):,} | {M(median(xs))} | {M(p90(xs))} | {median(lens):.0f} | "
+          f"{pct(role_acc[role].cr, role_acc[role].total)} |")
+    big = [r for r in measured if ctx(r) > 200_000]
+    big_tok = sum(r["total"] for r in big)
+    w("")
+    w(f"Calls whose context exceeds 200k tokens: {len(big):,} ({pct(len(big), len(measured))} of calls), "
+      f"carrying **{pct(big_tok, grand)}** of all tokens.")
+    w("")
+    drivers["context"] = big_tok
+
+    # Repeated reads.
+    seen = collections.defaultdict(int)
+    rep_n = rep_tok = rep_carry = 0
+    read_n = 0
+    for c, r, chars, later in sorted(tool_rows, key=lambda t: (t[1]["launch_key"], pos[t[1]["mid"]][1])):
+        if c.get("name") != "Read" or not c.get("path"):
+            continue
+        read_n += 1
+        k = (r["launch_key"], c["path"])
+        seen[k] += 1
+        if seen[k] > 1:
+            rep_n += 1
+            t = chars / CHARS_PER_TOKEN
+            rep_tok += t
+            rep_carry += t * later
+    w("### Repeated reads")
+    w("")
+    w(f"Of {read_n:,} `Read` calls, **{rep_n:,} ({pct(rep_n, read_n)}) re-read a path already read in the same "
+      f"launch**. Their results come to an estimated {M(rep_tok)} tokens when first added, and "
+      f"{M(rep_carry)} more as cache-read, because every later call in the launch re-sends them until the "
+      f"context is compacted "
+      f"(estimated at {CHARS_PER_TOKEN:g} characters per token).")
+    w("")
+    drivers["repeated reads"] = rep_tok + rep_carry
+
+    # Subagent fan-out.
+    side = [r for r in rows if r.get("sidechain")]
+    side_tok = sum(r["total"] for r in side)
+    spawns = [c for c, r, _, _ in tool_rows if c.get("name") in ("Agent", "Task")]
+    side_launches = {r["launch_key"] for r in side}
+    side_by_role = collections.defaultdict(int)
+    for r in side:
+        side_by_role[r["role"]] += r["total"]
+    w("### Subagent fan-out")
+    w("")
+    w(f"Responses made inside subagents: **{M(side_tok)} tokens ({pct(side_tok, grand)})** over "
+      f"{len(side_launches):,} subagent launches; {len(spawns):,} `Agent`/`Task` calls were recorded. "
+      f"By role:")
+    w("")
+    w("| role | subagent tokens | share of the role |")
+    w("|---|---:|---:|")
+    for role, v in sorted(side_by_role.items(), key=lambda kv: -kv[1])[:10]:
+        w(f"| {role} | {M(v)} | {pct(v, role_acc[role].total)} |")
+    w("")
+    drivers["fan-out"] = side_tok
+
+    # System-prompt size.
+    firsts = [r for r in measured if r.get("first_in_launch")]
+    fresh = [r for r in firsts if r.get("fresh") is True]
+    carried = [r for r in firsts if r.get("fresh") is False]
+    unknown = [r for r in firsts if r.get("fresh") is None]
+    w("### System-prompt size")
+    w("")
+    w(f"Read only from launches whose own record shows a fresh start: a core turn's run-1, the first launch of "
+      f"a session in a review run, or a transcript whose first record has no parent. Of {len(firsts):,} launches, "
+      f"{len(fresh):,} ({pct(len(fresh), len(firsts))}) are fresh, {len(carried):,} ({pct(len(carried), len(firsts))}) "
+      f"resume a carried conversation and {len(unknown):,} ({pct(len(unknown), len(firsts))}) show neither "
+      f"(freshness unknown); only the fresh ones are measured here. A fresh launch's starting context (its first "
+      f"call's input + cache-write + cache-read) holds the system prompt, the tool definitions and the first "
+      f"prompt; the first prompt is estimated from its recorded text at {CHARS_PER_TOKEN:g} characters per token, "
+      f"and the remainder is reported as the harness's system prompt and tools (an estimate).")
+    w("")
+    w("| role | fresh launches | median starting context (measured) | median first prompt (est.) | median harness system prompt + tools (est.) |")
+    w("|---|---:|---:|---:|---:|")
+    harness = {}
+    fr_by_role = collections.defaultdict(list)
+    no_prompt = [r for r in fresh if r.get("first_prompt_chars") is None]
+    for r in fresh:
+        if r.get("first_prompt_chars") is not None:
+            fr_by_role[r["role"]].append(r)
+    for role in ROLES:
+        rs = fr_by_role.get(role)
+        if not rs:
+            continue
+        sc = [ctx(r) for r in rs]
+        fp = [(r.get("first_prompt_chars") or 0) / CHARS_PER_TOKEN for r in rs]
+        hs = [max(ctx(r) - (r.get("first_prompt_chars") or 0) / CHARS_PER_TOKEN, 0) for r in rs]
+        for r, h in zip(rs, hs):
+            harness[r["mid"]] = h
+        w(f"| {role} | {len(rs):,} | {M(median(sc))} | {M(median(fp))} | {M(median(hs))} |")
+    by_model_h = collections.defaultdict(list)
+    for r in fresh:
+        if r["mid"] in harness:
+            by_model_h[r.get("model")].append(harness[r["mid"]])
+    w("")
+    w(f"{len(no_prompt):,} fresh launches have no recorded first prompt (its text is in neither a prompt file nor "
+      f"the transcript), so their first prompt cannot be separated from the harness; they are left out of the "
+      f"estimate above.")
+    w("")
+    w("Median harness estimate per model: " + "; ".join(f"{m}: {M(median(v))} ({len(v):,} launches)"
+                                                       for m, v in sorted(by_model_h.items(), key=lambda kv: -len(kv[1]))) + ".")
+    carry_h = sum(h * (pos[m][2]) for m, h in harness.items())
+    w("")
+    w(f"Because the prefix is re-sent on every call of the launch, the harness estimate summed over every call "
+      f"of the fresh launches comes to **{M(carry_h)} tokens ({pct(carry_h, grand)})**, almost all of it cache-read.")
+    w("")
+    drivers["system prompt"] = carry_h
+
+    # Tool output volume.
+    by_tool = collections.defaultdict(lambda: [0, 0, 0])
+    for c, r, chars, later in tool_rows:
+        t = chars / CHARS_PER_TOKEN
+        b = by_tool[c.get("name") or "?"]
+        b[0] += 1
+        b[1] += t
+        b[2] += t * later
+    tool_first = sum(v[1] for v in by_tool.values())
+    tool_carry = sum(v[2] for v in by_tool.values())
+    w("### Tool output volume")
+    w("")
+    w(f"Tool results add an estimated {M(tool_first)} tokens when first returned and {M(tool_carry)} as "
+      f"cache-read on the calls after them in the same launch, up to the next compaction (a call whose context is "
+      f"under half the previous call's; {CHARS_PER_TOKEN:g} characters per token). "
+      f"Largest tools:")
+    w("")
+    w("| tool | calls | result tokens when returned (est.) | re-sent on later calls (est.) |")
+    w("|---|---:|---:|---:|")
+    for name, v in sorted(by_tool.items(), key=lambda kv: -(kv[1][1] + kv[1][2]))[:12]:
+        w(f"| {name} | {v[0]:,} | {M(v[1])} | {M(v[2])} |")
+    big_results = [(c, r, ch, later) for c, r, ch, later in tool_rows if ch > 20_000]
+    excess = sum((ch - 20_000) / CHARS_PER_TOKEN * (1 + later) for _, _, ch, later in big_results)
+    w("")
+    w(f"{len(big_results):,} results exceed 20,000 characters; the part above that line accounts for an estimated "
+      f"{M(excess)} tokens including re-sends.")
+    w("")
+    drivers["tool output"] = tool_first + tool_carry
+
+    # Retries.
+    retry = [r for r in rows if (r.get("attempt") or 1) > 1]
+    retry_tok = sum(r["total"] for r in retry)
+    failed = [r for r in rows if r.get("turn_status") in ("failed", "cancelled")]
+    failed_tok = sum(r["total"] for r in failed)
+    retry_by_role = collections.defaultdict(int)
+    for r in retry:
+        retry_by_role[r["role"]] += r["total"]
+    w("### Retries")
+    w("")
+    w(f"Launches whose provenance marks them as a retry (a `-reask-N` file, a warden relaunch) used "
+      f"**{M(retry_tok)} tokens ({pct(retry_tok, grand)})**. Core turns that ended failed or cancelled used "
+      f"{M(failed_tok)} ({pct(failed_tok, grand)}). Retries by role: "
+      + "; ".join(f"{k} {M(v)}" for k, v in sorted(retry_by_role.items(), key=lambda kv: -kv[1])) + ".")
+    w("")
+    drivers["retries"] = retry_tok
+
+    # ================================================================ top ten
+    w("## 5. The ten workstreams and runs that used the most tokens")
+    w("")
+    w("An entity is a workstream, or a run that names no workstream. Its reason is the driver by which it most "
+      "exceeds the median entity (over entities where that driver is non-zero), each driver measured so that size "
+      "alone does not count: review rounds; mean context per call; and the share of the entity's tokens that is "
+      "subagent work, harness prompt re-sent, tool output re-sent, repeated reads, or retries.")
+    w("")
+    ent = collections.defaultdict(lambda: {"rows": []})
+    for r in rows:
+        k = r.get("ws") or (f"run {r['run_id']}" if r.get("run_id") else None)
+        if k:
+            ent[k]["rows"].append(r)
+    tool_by_ent = collections.defaultdict(lambda: collections.Counter())
+    for c, r, chars, later in tool_rows:
+        k = r.get("ws") or (f"run {r['run_id']}" if r.get("run_id") else None)
+        if k:
+            tool_by_ent[k]["tool output"] += chars / CHARS_PER_TOKEN * (1 + later)
+    rep_seen = collections.defaultdict(int)
+    for c, r, chars, later in sorted(tool_rows, key=lambda t: (t[1]["launch_key"], pos[t[1]["mid"]][1])):
+        if c.get("name") == "Read" and c.get("path"):
+            kk = (r["launch_key"], c["path"])
+            rep_seen[kk] += 1
+            if rep_seen[kk] > 1:
+                k = r.get("ws") or (f"run {r['run_id']}" if r.get("run_id") else None)
+                if k:
+                    tool_by_ent[k]["repeated reads"] += chars / CHARS_PER_TOKEN * (1 + later)
+    harness_by_ent = collections.Counter()
+    for m_, h in harness.items():
+        r = mid_row[m_]
+        k = r.get("ws") or (f"run {r['run_id']}" if r.get("run_id") else None)
+        if k:
+            harness_by_ent[k] += h * pos[m_][2]
+    # Intensive measures, so a large entity is not 'unusual' merely for being large.
+    DRIVERS = {
+        "review rounds": lambda k, rs, t: len({(r["run_id"], r["round"]) for r in rs
+                                               if r["role"] in LOOP_ROLES and r.get("round")}),
+        "mean context per call": lambda k, rs, t: (sum(ctx(r) for r in rs if r["measured"])
+                                                   / max(1, sum(1 for r in rs if r["measured"]))),
+        "subagent share": lambda k, rs, t: sum(r["total"] for r in rs if r.get("sidechain")) / t,
+        "harness re-sent share": lambda k, rs, t: harness_by_ent[k] / t,
+        "tool-output share": lambda k, rs, t: tool_by_ent[k]["tool output"] / t,
+        "repeated-read share": lambda k, rs, t: tool_by_ent[k]["repeated reads"] / t,
+        "retry share": lambda k, rs, t: sum(r["total"] for r in rs if (r.get("attempt") or 1) > 1) / t,
+    }
+    metrics = {}
+    for k, e in ent.items():
+        rs = e["rows"]
+        t = sum(r["total"] for r in rs) or 1
+        metrics[k] = {d: f(k, rs, t) for d, f in DRIVERS.items()}
+    meds = {d: median([m[d] for m in metrics.values() if m[d] > 0]) for d in DRIVERS}
+    top = sorted(ent.items(), key=lambda kv: -sum(r["total"] for r in kv[1]["rows"]))[:10]
+    w("| # | workstream / run | title | phase with most tokens | tokens | share | reason |")
+    w("|---:|---|---|---|---:|---:|---|")
+    for i, (k, e) in enumerate(top, 1):
+        t = sum(r["total"] for r in e["rows"])
+        m = metrics[k]
+        best = max(((m[d] / meds[d]) if meds[d] else 0, d) for d in meds)
+        ratio, d = best
+        val = m[d]
+        fmt = ((lambda x: f"{x:,.0f}") if d == "review rounds" else
+               (lambda x: f"{100 * x:.1f}%") if d.endswith("share") else M)
+        title = (wst.get(k) or {}).get("title") or ""
+        phc = collections.Counter()
+        for r in e["rows"]:
+            phc[next(p for p, rs in PHASES if r["role"] in rs)] += r["total"]
+        ph, phv = phc.most_common(1)[0]
+        w(f"| {i} | `{k}` | {title[:70]} | {ph} ({pct(phv, t)}) | {M(t)} | {pct(t, grand)} | "
+          f"{d}: {fmt(val)} vs median {fmt(meds[d])} ({ratio:.1f}×) |")
+    w("")
+
+    # ================================================================ levers
+    w("## 6. Candidate levers, ranked by tokens saved")
+    w("")
+    w("Each saving is computed from the rows of the driver it targets, under the assumption stated beside it; "
+      "categories show where the saving falls. **Confidence rule:** the share of the lever's base tokens that is "
+      "both attributed (not `unattributed`) and measured per response (not an aggregate estimate) — ≥ 95% high, "
+      "≥ 80% medium, otherwise low. Levers whose saving is itself estimated from recorded text (tool output, "
+      "repeated reads, harness prompt) are capped at medium, because the characters-per-token rate is an "
+      "assumption.")
+    w("")
+    levers = []
+
+    def conf(base_rows, estimated):
+        bt = sum(r["total"] for r in base_rows) or 1
+        good = sum(r["total"] for r in base_rows if r["measured"] and r["role"] != "unattributed")
+        s = good / bt
+        c = "high" if s >= 0.95 else "medium" if s >= 0.80 else "low"
+        if estimated and c == "high":
+            c = "medium"
+        return c, s
+
+    # L: cap rounds at 3.
+    late_rows = [r for r in rows if r["role"] in LOOP_ROLES and (r.get("round") or 0) > 3]
+    acc = Acc()
+    for r in late_rows:
+        acc.add(r)
+    levers.append(("Cap every review loop at 3 rounds (park instead of running round 4+)", "rounds",
+                   "every token spent in rounds 4 and later is not spent", acc, conf(late_rows, False)))
+    # L: halve harness prompt.
+    acc = Acc()
+    base = []
+    for m, h in harness.items():
+        k, i, n = pos[m]
+        acc.cw1h += 0.5 * h          # the first call writes the prefix to cache
+        acc.cr += 0.5 * h * (n - 1)  # every later call re-reads it
+        base.append(mid_row[m])
+    levers.append(("Halve the system prompt + tool definitions fresh launches carry (fewer tools, "
+                   "shorter briefings)", "system-prompt size",
+                   "half of each fresh launch's harness estimate, on its first call (cache-write) and every later call (cache-read)",
+                   acc, conf(base, True)))
+    # L: cap tool results.
+    acc = Acc()
+    base = []
+    for c, r, ch, later in big_results:
+        t = (ch - 20_000) / CHARS_PER_TOKEN
+        acc.cwx += t
+        acc.cr += t * later
+        base.append(r)
+    levers.append(("Truncate tool results to 20,000 characters (page the rest on request)", "tool output volume",
+                   "the part of each result above 20,000 characters, when returned (cache-write) and on every later call (cache-read)",
+                   acc, conf(base, True)))
+    # L: repeated reads.
+    acc = Acc()
+    base = []
+    rs2 = collections.defaultdict(int)
+    for c, r, chars, later in sorted(tool_rows, key=lambda t: (t[1]["launch_key"], pos[t[1]["mid"]][1])):
+        if c.get("name") == "Read" and c.get("path"):
+            kk = (r["launch_key"], c["path"])
+            rs2[kk] += 1
+            if rs2[kk] > 1:
+                t = chars / CHARS_PER_TOKEN
+                acc.cwx += t
+                acc.cr += t * later
+                base.append(r)
+    levers.append(("Stop re-reading files already in context (read once per launch, or diff-only re-reads)",
+                   "repeated reads", "every repeated read's result, when returned and on every later call", acc,
+                   conf(base, True)))
+    # L: eliminate retries.
+    acc = Acc()
+    for r in retry:
+        acc.add(r)
+    levers.append(("Remove the causes of reasks and relaunches (schema-valid first answers)", "retries",
+                   "every retry launch's tokens", acc, conf(retry, False)))
+    # L: compact long contexts.
+    acc = Acc()
+    for r in big:
+        acc.cr += max(ctx(r) - 100_000, 0) * (r["cr"] or 0) / max(ctx(r), 1)
+        acc.cw1h += max(ctx(r) - 100_000, 0) * (r["cw"] or 0) / max(ctx(r), 1)
+        acc.inp += max(ctx(r) - 100_000, 0) * (r["inp"] or 0) / max(ctx(r), 1)
+    levers.append(("Compact or restart a launch once its context passes 200k (back to 100k)", "context size",
+                   "each call above 200k sends 100k instead, split across its own categories", acc, conf(big, False)))
+    # L: fan-out.
+    acc = Acc()
+    for r in side:
+        if r["measured"]:
+            acc.inp += 0.5 * (r["inp"] or 0)
+            acc.cr += 0.5 * (r["cr"] or 0)
+            acc.cwx += 0.5 * (r["cw"] or 0)
+            acc.out += 0.5 * (r["out"] or 0)
+    levers.append(("Halve subagent fan-out (answer narrow lookups in the parent)", "subagent fan-out",
+                   "half of all subagent tokens", acc, conf(side, False)))
+    levers.sort(key=lambda l: -l[3].total)
+    w("| rank | lever | driver | assumption | input | cache-read | cache-write | output | saving | share of all tokens | confidence |")
+    w("|---:|---|---|---|---:|---:|---:|---:|---:|---:|---|")
+    for i, (name, drv, assume, acc, (c, s)) in enumerate(levers, 1):
+        w(f"| {i} | {name} | {drv} | {assume} | {M(acc.inp)} | {M(acc.cr)} | {M(acc.cw5 + acc.cw1h + acc.cwx)} | "
+          f"{M(acc.out)} | **{M(acc.total)}** | {pct(acc.total, grand)} | {c} ({100 * s:.0f}% attributed & measured) |")
+    w("")
+    w("The savings overlap (a late round's calls are also long-context calls), so they do not add up.")
+    w("")
+
+    # ================================================================ caveats
+    w("## 7. Data-quality caveats")
+    w("")
+    w(f"- **Unattributed: {pct(unattributed, grand)} of all tokens** ({M(unattributed)}). Per source store:")
+    w("")
+    w("| store | tokens | unattributed | unattributed share | first response | last response |")
+    w("|---|---:|---:|---:|---|---|")
+    for s, acc in sorted(acc_store.items(), key=lambda kv: -kv[1].total):
+        w(f"| {STORE.get(s, s)} | {M(acc.total)} | {M(unattr_store[s])} | {pct(unattr_store[s], acc.total)} | "
+          f"{first_by_store[s][:10]} | {last_by_store[s][:10]} |")
+    w("")
+    n_agg = sum(1 for r in rows if not r["measured"])
+    w(f"- **Labelled aggregate estimates: {pct(agg_total, grand)} of all tokens** ({M(agg_total)}) come only from "
+      f"{n_agg:,} codex reviewer logs whose rollout no longer survives under ~/.codex/sessions; each is the log's "
+      f"rounded 'tokens used' footer. They count in the totals and the aggregate column and in no per-category "
+      f"figure.")
+    fc = collections.Counter(f["why"].split(":")[0] for f in failures)
+    w(f"- **Parse failures:** {len(failures):,} files or lines could not be read — "
+      + "; ".join(f"{v:,} × {k}" for k, v in fc.most_common()) + ". They contribute no tokens.")
+    scaled = sum(1 for r in rows if r.get("out_scaled"))
+    w(f"- **Output in log-only launches is rescaled.** A stream log records each message's usage at its first "
+      f"content block, so its output counts fall short; where no transcript completes them (the claude reviewer, "
+      f"and launches whose transcript has expired) each response's output is scaled to the launch's `result` "
+      f"total. {scaled:,} responses ({pct(scaled, len(measured))}) were scaled.")
+    unk = collections.Counter()
+    for r in measured:
+        for c in ("inp", "cr", "cw", "out"):
+            if r[c] is None:
+                unk[(r["src"], c)] += 1
+    nosplit_src = collections.Counter(r["src"] for r in measured
+                                      if r["cw"] is not None and r["cw5"] is None and r["cw1h"] is None)
+    nosplit = sum(nosplit_src.values())
+    w(f"- **Categories a source does not record are unknown, not zero:** "
+      + ("; ".join(f"{n:,} {STORE.get(s, s)} rows have no {c}" for (s, c), n in sorted(unk.items())) or "none")
+      + f". {nosplit:,} rows carry cache-write without a 5m/1h split ("
+      + ", ".join(f"{n:,} from {STORE.get(k, k)}" for k, n in nosplit_src.most_common())
+      + f"); they are in the 'no split' column. Codex counts cached tokens inside its input; the collector subtracts them so 'input' "
+      f"means uncached input in every source.")
+    rule_tok = collections.Counter()
+    for r in rows:
+        rule_tok[(r.get("rule") or "none").split(" · subagent")[0] or "subagent of an unattributed session"] += r["total"]
+    w("- **Attribution by rule** (the rule that claimed each token):")
+    w("")
+    w("| rule | tokens | share |")
+    w("|---|---:|---:|")
+    for k, v in rule_tok.most_common():
+        w(f"| {k} | {M(v)} | {pct(v, grand)} |")
+    w("")
+    op = [r for r in rows if r["role"] == "operator chat"]
+    op_rules = collections.Counter(r.get("rule") for r in op)
+    w(f"- **Operator chat includes pre-core implementation work.** Before the core ran unit turns, a session's "
+      f"implementation ran as a person-launched agent in its worktree, which the rules can only read as operator "
+      f"chat: {M(sum(r['total'] for r in op))} tokens, of which "
+      f"{M(sum(r['total'] for r in op if (r['ts'] or '') < (first_by_store.get('turn-stream') or '')))} predate the "
+      f"first core turn stream ({(first_by_store.get('turn-stream') or '')[:10]}).")
+    w(f"- **Retention bounds the window.** Claude transcripts survive from {first_by_store['transcript'][:10]} and "
+      f"codex rollouts from {first_by_store.get('codex-rollout', '')[:10]}; review-loop stream logs reach back to "
+      f"{first_by_store.get('run-stream', '')[:10]}. Interactive and headless sessions before the transcript "
+      f"horizon are missing entirely unless a review-loop log holds them.")
+    w(f"- **Estimates from text** (first prompt, harness, tool output, repeated reads) use {CHARS_PER_TOKEN:g} "
+      f"characters per token; code and JSON usually tokenize denser, so they lean low.")
+    w("- **Work types are keyword rules**, not judgements; read the type tables as a coarse split.")
+    w("")
+    with open(a.out, "w") as f:
+        f.write("\n".join(L) + "\n")
+
+
+if __name__ == "__main__":
+    main()
