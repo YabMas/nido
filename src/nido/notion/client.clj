@@ -152,14 +152,15 @@
 (defn ^{:malli/schema [:=> [:cat :string :NotionToken :map] :map]}
   data-source-query
   "POST /v1/data_sources/<ds-id>/query with a body containing optional
-   :filter (Notion filter map), :sorts, and :page-size. Returns
-   {:status 200 :results :has_more} on success or {:status :error :kw}.
+   :filter (Notion filter map), :sorts, :page-size and :start-cursor. Returns
+   {:status 200 :results :has_more :next_cursor} on success or {:status :error :kw}.
    Hard 10s timeout."
-  [data-source-id token {:keys [filter sorts page-size]
+  [data-source-id token {:keys [filter sorts page-size start-cursor]
                          :or   {page-size 100}}]
   (let [body (cond-> {:page_size page-size}
-               filter (assoc :filter filter)
-               sorts  (assoc :sorts sorts))
+               filter       (assoc :filter filter)
+               sorts        (assoc :sorts sorts)
+               start-cursor (assoc :start_cursor start-cursor))
         resp (try
                (http-request
                  :post
@@ -174,7 +175,8 @@
         {:keys [status body]} resp]
     (cond
       (= status 200)  (let [parsed (json/parse-string body true)]
-                        {:status 200 :results (:results parsed) :has_more (:has_more parsed)})
+                        {:status 200 :results (:results parsed) :has_more (:has_more parsed)
+                         :next_cursor (:next_cursor parsed)})
       (= status 401)  {:status status :error :auth}
       (>= status 500) {:status status :error :server}
       (= status 0)    {:status 0 :error :network}

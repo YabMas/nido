@@ -36,7 +36,7 @@
 (deftest merges-since-the-cursor-are-delivered-oldest-first-and-advance-it
   (let [asked (atom nil)]
     (with-redefs [gh-config/load-config (fn [_] {:repo "o/r"})
-                  gh/list-merged-prs    (fn [_ _ since] (reset! asked since)
+                  gh/list-merged-prs    (fn [_ _ since & _] (reset! asked since)
                                           {:status :ok :prs [(pr 5 "2026-11-26T12:00:00Z")
                                                              (pr 4 "2026-11-26T11:00:00Z")]})]
       (let [out (atom [])
@@ -49,6 +49,43 @@
                 :merged-at "2026-11-26T11:00:00Z" :base "main" :project "brian"}
                (:payload (first @out))))
         (is (= "2026-11-26T12:00:00Z" (:merged-cursor state)))))))
+
+(deftest merges-past-a-full-listing-are-paged-back-to-the-cursor
+  ;; A listing holds only the newest `limit` merges of the interval: the pass lists again below
+  ;; the oldest one it held, so the older merges are delivered before the cursor moves past them.
+  (let [all   [(pr 1 "2026-11-26T11:00:00Z") (pr 2 "2026-11-26T12:00:00Z")
+               (pr 3 "2026-11-26T13:00:00Z") (pr 4 "2026-11-26T14:00:00Z")]
+        asked (atom [])]
+    (with-redefs [gh-config/load-config (fn [_] {:repo "o/r"})
+                  src/merged-page-limit 2
+                  gh/list-merged-prs    (fn [_ limit since & [until]]
+                                          (swap! asked conj [since until])
+                                          {:status :ok
+                                           :prs (->> all
+                                                     (filter #(and (>= (compare (:merged-at %) since) 0)
+                                                                   (or (nil? until) (<= (compare (:merged-at %) until) 0))))
+                                                     (sort-by :merged-at #(compare %2 %1))
+                                                     (take limit) vec)})]
+      (let [out (atom [])
+            {:keys [result state]} (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"}
+                                             (collecting out :delivered))]
+        (is (= :ok result))
+        (is (= ["o/r#1" "o/r#2" "o/r#3" "o/r#4"] (mapv :event-id @out))
+            "every merge of the interval, oldest first — none left out by the listing's cap")
+        (is (= "2026-11-26T14:00:00Z" (:merged-cursor state)))
+        (is (= [nil "2026-11-26T13:00:00Z" "2026-11-26T12:00:00Z" "2026-11-26T11:00:00Z"] (mapv second @asked))
+            "each listing again below the oldest it held, its bound inclusive")))))
+
+(deftest a-full-assigned-listing-unassigns-nothing-it-left-out
+  (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
+                gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
+                src/assigned-limit      1
+                gh/list-assigned-issues (fn [& _] {:status :ok :issues [{:number 2 :updated-at "T2"}]})]
+    (let [out (atom [])
+          s   (:state (src/pass sc {:merged-cursor "c" :assigned {1 {:number 1 :updated-at "T1"}}}
+                                (collecting out :delivered)))]
+      (is (= ["issue-assigned:o/r#2@T2"] (mapv :event-id @out)) "#1 may only be past the listing's cap")
+      (is (contains? (:assigned s) 1)))))
 
 (deftest a-failed-delivery-leaves-the-cursor-before-it
   (with-redefs [gh-config/load-config (fn [_] {:repo "o/r"})

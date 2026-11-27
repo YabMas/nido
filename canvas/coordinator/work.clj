@@ -421,9 +421,10 @@
     "The external ref an event payload names, or nil when it carries no usable id."
     {:signature [:=> [:catn [:payload :map]] [:maybe :map]]})
   (Operation ensure-workstream!
-    "The workstream an arrival's payload is for: the one its ref already names, or a new one
-     stamped with the payload's facets, born running nido's recipe."
-    {:signature [:=> [:catn [:project ProjectName] [:payload :map]] Workstream]})
+    "The workstream an arrival's payload is for: the one its ref already names — or, naming no
+     ref, the one the arrival's key (:fired-by) already made — or a new one stamped with the
+     payload's facets, born running nido's recipe."
+    {:signature [:=> [:catn [:project ProjectName] [:payload :map] [:opts [:? [:maybe :map]]]] Workstream]})
   (Operation fire-unit
     "The :open-unit command a trigger's fire opens as `unit` toward `goal`: its first turn is the
      trigger's skill on the rendered payload, run once the unit's session is up."

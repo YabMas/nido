@@ -180,20 +180,44 @@
       (boolean (pred (keyword (:project r)) (:payload r) (retry/caused-seqs r answers))))
     (not= :failed (:outcome reading))))
 
-(defn- ask-exhausted!
-  "Put an exhausted reaction to the person: a :blocker on its owner — held from arming, or for a
-   run reaction with none the workstream its payload's ref names or a new one — whose seq the
-   record keeps. A closed or deactivated owner settles it instead; a never-activated one is
-   activated by nido first."
+(defn- keep-blocker!
+  "Append blocker `body` on `owner` for record `r` and keep its seq — or, where a blocker of the
+   same ask (`:retry :key`) already stands there, unkept by a pass a stop cut short, keep that
+   one's seq instead of asking twice."
+  [r project owner body]
+  (let [k   (get-in body [:retry :key])
+        old (some #(when (= k (get-in % [:retry :key])) (:seq %)) (ws/entries-of project owner :blocker))]
+    (retry/blocker-kept! r (or old (ws/append-entry! project owner {:kind :blocker} (pr-str body))))))
+
+(defn- unsettled-now?
+  "Read again, just before acting for reaction `r`: true while it is idle and unsettled; false
+   while a turn runs or an ask is open on it — it waits — and, settled meanwhile, it is settled
+   and false."
   [r]
-  (let [project (keyword (:project r))
-        owner   (or (:owner r) (:id (work/ensure-workstream! project (:payload r))))]
-    (if (owner-ended? project owner)
-      (retry/settle! r)
-      (let [body (retry/exhausted! r owner)]
-        (when (nil? (ws/activation (ws/read-ws project owner)))
-          (ws/append-entry! project owner {:kind :activated} (pr-str {:format :activated :by :nido})))
-        (retry/blocker-kept! r (ws/append-entry! project owner {:kind :blocker} (pr-str body)))))))
+  (let [reading (work/reaction-reading (keyword (:project r)) (:target r))]
+    (cond
+      (not (:idle? reading)) false
+      (reaction-settled? r reading) (do (retry/settle! r) false)
+      :else true)))
+
+(defn- ask-exhausted!
+  "Put an exhausted reaction to the person, once it is read again idle and unsettled: a :blocker on
+   its owner — held from arming, or for a run reaction with none the workstream its payload's ref
+   names or a new one — whose seq the record keeps. A closed or deactivated owner settles it
+   instead; a never-activated one is activated by nido first."
+  [r]
+  (when (unsettled-now? r)
+    (let [project (keyword (:project r))
+          owner   (or (:owner r)
+                      (:id (work/ensure-workstream! project (:payload r)
+                                                    {:fired-by (str "retry-owner/" (:project r) "/" (:trigger r)
+                                                                    "/" (:identity r))})))]
+      (if (owner-ended? project owner)
+        (retry/settle! r)
+        (let [body (retry/exhausted! r owner)]
+          (when (nil? (ws/activation (ws/read-ws project owner)))
+            (ws/append-entry! project owner {:kind :activated} (pr-str {:format :activated :by :nido})))
+          (keep-blocker! (retry/record project (:trigger r) (:identity r)) project owner body))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   retry-pass!
@@ -233,10 +257,12 @@
                 answer (some #(when (= kept (:blocker-seq %)) %)
                              (ws/entries-of project (:owner r) :blocker-answered))]
             (when answer
-              (let [out (retry/answered! r (:label answer))]
-                (when (map? out)
-                  (retry/blocker-kept! r (ws/append-entry! project (:owner r) {:kind :blocker}
-                                                            (pr-str (:blocker out))))))))))
+              (let [label (some-> (:label answer) str/trim)]
+                (if (#{"Try again" "Let it be"} label)
+                  (retry/answered! r label)
+                  ;; Restated only to a reaction still idle and unsettled.
+                  (when (unsettled-now? r)
+                    (keep-blocker! r project (:owner r) (:blocker (retry/answered! r label))))))))))
       (catch Throwable t
         (warn "retry of " (:trigger r) " / " (:identity r) " — " (ex-message t)))))
   (doseq [{:keys [record attempt]} (retry/due)]

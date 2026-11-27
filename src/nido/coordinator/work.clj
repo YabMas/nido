@@ -3589,18 +3589,28 @@
         (:url payload)     (assoc :url (:url payload))
         (:page-id payload) (assoc :page-id (:page-id payload))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :Workstream]}
+(defn- fired-workstream
+  "The workstream of `project` the arrival keyed `k` made, or nil."
+  [project k]
+  (some #(when (= k (:fired-by %)) %) (cws/project-records project)))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :map [:? [:maybe :map]]] :Workstream]}
   ensure-workstream!
   "The workstream an arrival's `payload` is for: the one its ref already names, or a new one
-   stamped with the payload's facets, born running nido's recipe. Not atomic: arrivals are
+   stamped with the payload's facets, born running nido's recipe. A payload naming no ref is
+   found by `:fired-by`, the key of the arrival making it, when one is given — so that arrival
+   made again finds its own workstream — and stamped with it when made. Not atomic: arrivals are
    dispatched one at a time."
-  [project payload]
-  (let [facets (facets/select-facets (views/facet-properties project) payload)
-        base   {:facets facets :activated? true}]
-    (if-let [ref (external-ref payload)]
-      (or (cws/find-by-ref project (:adapter ref) (:id ref))
-          (cws/create! project (assoc base :external-refs [ref])))
-      (cws/create! project (assoc base :external-refs [])))))
+  ([project payload] (ensure-workstream! project payload nil))
+  ([project payload {:keys [fired-by]}]
+   (let [facets (facets/select-facets (views/facet-properties project) payload)
+         base   {:facets facets :activated? true}]
+     (if-let [ref (external-ref payload)]
+       (or (cws/find-by-ref project (:adapter ref) (:id ref))
+           (cws/create! project (assoc base :external-refs [ref])))
+       (or (when fired-by (fired-workstream project fired-by))
+           (cws/create! project (cond-> (assoc base :external-refs [])
+                                  fired-by (assoc :fired-by fired-by))))))))
 
 (declare core-open?)
 
@@ -3686,21 +3696,24 @@
   [routed]
   (let [project (:project routed)
         ref     (external-ref (:payload routed))
-        pre     (when ref (cws/find-by-ref project (:adapter ref) (:id ref)))
         tname   (name (-> routed :trigger :name))
+        fk      (when (:event-id routed) (fire-key "fire" project tname routed nil))
+        pre     (when ref (cws/find-by-ref project (:adapter ref) (:id ref)))
+        ;; Naming no ref, the workstream this very fire made, found by its key.
+        mine    (when (and (nil? ref) fk) (fired-workstream project fk))
         units   #(vals (:units (wcore/state project %)))
         ;; The unit this very fire names: dispatched again, it finds its own unit open, which is
         ;; its own outcome repeating, not another reaction underway.
-        own     (when (:event-id routed)
-                  (str tname "-" (digest8 (fire-key "fire" project tname routed nil))))]
+        own     (when fk (str tname "-" (digest8 fk)))
+        home    (or pre mine)]
     (cond
-      (and pre own (some #(and (= own (:id %)) (= :open (:status %))) (units (:id pre))))
-      {:result :opened :ws-id (:id pre) :unit own}
+      (and home own (some #(and (= own (:id %)) (= :open (:status %))) (units (:id home))))
+      {:result :opened :ws-id (:id home) :unit own}
       (and pre (true? (:once-per-ref? (:payload routed)))) {:result :settled :ws-id (:id pre)}
       (and pre (some #(and (= :open (:status %)) (= tname (:trigger %))) (units (:id pre))))
       {:result :running :ws-id (:id pre)}
       :else
-      (let [w    (or pre (ensure-workstream! project (:payload routed)))
+      (let [w    (or home (ensure-workstream! project (:payload routed) {:fired-by fk}))
             k    (if (:event-id routed)
                    (fire-key "fire" project tname routed nil)
                    (str "fire/" (wcore/ws-key project (:id w)) "/" tname "/"

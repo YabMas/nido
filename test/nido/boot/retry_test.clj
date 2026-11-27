@@ -361,3 +361,71 @@
           (is (= 1 (count (filter #(= kept (:blocker-seq %))
                                   (ws/entries-of :brian owner :blocker-answered))))
               "a later pass answers nothing twice"))))))
+
+(deftest a-newer-triage-is-not-settled-by-the-older-reactions-ask
+  ;; The older triage exhausted its budget: its blocker and the supersession's answer stand on the
+  ;; owner the newer identity takes over. They are the retry rule's own entries, so they settle
+  ;; nothing — the newer change is attempted, not read as settled by them.
+  (with-home
+    (fn [c]
+      (retry/register-settled! :triage-bug work/triage-settled?)
+      (let [t (tbp triage)]
+        (deliver-as! "page-1@E1")
+        (intake/dispatch-claims! t)
+        (fail-through-cap! c t)
+        (let [old (the-record)]
+          (is (= :exhausted (:state old)))
+          (deliver-as! "page-1@E2")
+          (intake/dispatch-claims! t)
+          (intake/retry-pass! t)
+          (let [newer (retry/record "brian" "triage-new" "page-1@E2")]
+            (is (= (:blockers old) (:inherited-blockers newer)))
+            (is (= :pending (:state newer)) "not settled by the older reaction's ask and its answer")
+            (is (= 1 (:ordinal newer)) "attempted")))))))
+
+(deftest an-ask-a-stop-left-unkept-is-found-again-not-asked-twice
+  (with-home
+    (fn [c]
+      (let [t (tbp watched)]
+        (deliver! "page-1@E1")
+        (intake/dispatch-claims! t)
+        (fail-through-cap! c t)
+        (let [r     (the-record)
+              owner (:owner r)
+              kept  (first (:blockers r))]
+          ;; The host stopped after the blocker's append committed, before its seq was kept.
+          (#'retry/update-record! (:project r) (:trigger r) (:identity r) #(assoc % :blockers []))
+          (intake/retry-pass! t)
+          (is (= 1 (count (ws/entries-of :brian owner :blocker))) "one question on the owner")
+          (is (= [kept] (:blockers (the-record))) "the one already written is the one kept"))))))
+
+(deftest an-interrupted-exhaustion-settled-meanwhile-is-not-asked
+  (with-home
+    (fn [c]
+      (let [t (tbp watched)]
+        (deliver! "page-1@E1")
+        (intake/dispatch-claims! t)
+        ;; A stop between the outcome at the cap and its ask leaves the record :at-cap? pending.
+        (with-redefs [intake/ask-exhausted! (fn [_] (throw (ex-info "stopped" {})))]
+          (fail-through-cap! c t))
+        (is (:at-cap? (the-record)))
+        (retry/register-settled! :fix (fn [_ _ _] true))
+        (try (intake/retry-pass! t)
+             (is (= :settled (:state (the-record))) "settled meanwhile, it is settled")
+             (is (empty? (ws/entries-of :brian (:owner (the-record)) :blocker)) "and nobody is asked")
+             (finally (retry/register-settled! :fix nil)))))))
+
+(deftest a-ref-less-fire-dispatched-again-finds-the-workstream-it-made
+  (with-home
+    (fn [_]
+      (let [t (tbp (dissoc watched :retry))]
+        (is (= :delivered (sources/emit-broadcast! {:type :test-src :event-id "msg-1" :payload {:title "No ref"}
+                                                    :source-config {:type :test-src :view :bugs :project :brian}})))
+        (let [env  (first (nido.coordinator.source.queue/drain!))
+              _    (intake/dispatch! env t)
+              made (ws/project-records :brian)]
+          (is (= 1 (count made)))
+          ;; Dispatched again whole, as a restart does with an envelope it left claimed.
+          (intake/dispatch! env t)
+          (is (= (map :id made) (map :id (ws/project-records :brian)))
+              "the replay finds the workstream its first dispatch made, and makes none"))))))

@@ -9,7 +9,8 @@
    starts at the present, so turning a trigger on does not replay the channel's backlog.
 
    The cursor advances only past a message deliver! did not answer :failed for; a live event
-   whose delivery failed is left unacked, and Slack redelivers it.
+   whose delivery failed is left unacked, and Slack redelivers it. A live message moves the
+   cursor only while catch-up has reached the present; until one does, catch-up is tried again.
 
    See spec §Polling & identity mechanics."
   (:require
@@ -28,7 +29,9 @@
    message posted, so none qualifies, whatever :subtypes-skip says: history never returned them."
   #{"message_changed" "message_deleted" "message_replied"})
 
-(def ^:private max-pages 10)
+(def ^:private catch-up-retry-ms
+  "How long a catch-up that did not reach the present waits before it reads history again."
+  60000)
 
 (defn- ts> [a b]
   (and a (or (nil? b) (pos? (compare (bigdec a) (bigdec b))))))
@@ -44,17 +47,17 @@
 
 (defn- fetch-since
   "Page conversations.history (newest-first) collecting all messages after
-   `oldest`. Returns {:messages [...]} (newest-first) or {:error :kw}."
+   `oldest`, until Slack reports no more. Returns {:messages [...]} (newest-first) or {:error :kw}."
   [channel token oldest]
-  (loop [cursor nil, acc [], pages 0]
+  (loop [cursor nil, acc []]
     (let [resp (client/conversations-history channel token
                                              (cond-> {} oldest (assoc :oldest oldest)
                                                         cursor (assoc :cursor cursor)))]
       (if (:error resp)
         resp
         (let [acc' (into acc (:messages resp))]
-          (if (and (:has_more resp) (:next_cursor resp) (< (inc pages) max-pages))
-            (recur (:next_cursor resp) acc' (inc pages))
+          (if (and (:has_more resp) (:next_cursor resp))
+            (recur (:next_cursor resp) acc')
             {:messages acc'}))))))
 
 (defn- now-ts []
@@ -83,17 +86,18 @@
   "Read the channel's history from the cursor to the present and deliver every qualifying message
    after it, oldest first, advancing the cursor past each one deliver! did not answer :failed for
    and stopping at the first that it did. With no cursor it starts at the present and reads
-   nothing. Answers the state written."
+   nothing. :caught-up? says whether the cursor reached the present — only then may a live
+   message move it (`on-message!`). Answers the state written."
   [source-config token deliver]
   (let [cursor (:last-seen-ts (read-state source-config))]
     (if (nil? cursor)
       (write-state! source-config #(assoc % :last-seen-ts (now-ts) :last-poll-result :ok
-                                          :last-polled-at (clock/now-iso)))
+                                          :caught-up? true :last-polled-at (clock/now-iso)))
       (let [skip (or (:subtypes-skip source-config) default-subtypes-skip)
             resp (fetch-since (:channel source-config) token cursor)]
         (if (:error resp)
           (write-state! source-config #(assoc % :last-poll-result {:error (:error resp)}
-                                              :last-polled-at (clock/now-iso)))
+                                              :caught-up? false :last-polled-at (clock/now-iso)))
           (let [msgs   (->> (:messages resp)
                             (filter #(qualifies? skip %))
                             (filter #(ts> (:ts %) cursor))
@@ -106,6 +110,7 @@
                                      [cursor false] msgs)]
             (write-state! source-config
                           #(assoc % :last-seen-ts (if failed? at newest)
+                                  :caught-up? (not failed?)
                                   :last-poll-result (if failed? {:error :deliver-failed} :ok)
                                   :last-polled-at (clock/now-iso)))))))))
 
@@ -113,7 +118,8 @@
   on-message!
   "Deliver a live message event when it qualifies for this channel; answer whether its envelope
    may be acked — false only when deliver! answered :failed. A delivered message's ts advances
-   the cursor."
+   the cursor only while it is caught up: behind history not yet read, the cursor stays where
+   catch-up left it, and a failed delivery puts it behind, so catch-up reads it again."
   [source-config event token deliver]
   (let [skip (or (:subtypes-skip source-config) default-subtypes-skip)]
     (if-not (and (= :message (:kind event))
@@ -121,35 +127,51 @@
                  (qualifies? skip event))
       true
       (let [answer (deliver-message! source-config token deliver event)]
-        (when (not= :failed answer)
-          (write-state! source-config
-                        #(cond-> % (ts> (:ts event) (:last-seen-ts %)) (assoc :last-seen-ts (:ts event)))))
+        (write-state! source-config
+                      #(cond
+                         (= :failed answer) (assoc % :caught-up? false)
+                         (and (:caught-up? %) (ts> (:ts event) (:last-seen-ts %))) (assoc % :last-seen-ts (:ts event))
+                         :else %))
         (not= :failed answer)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :any :map] :map]}
   start-instance!
   "Subscribe this instance to the daemon's Socket Mode connection and catch up from its cursor,
-   then again each time the connection opens; answer {:stop!}. Opts may carry :token and
-   :app-token."
-  [source-config deliver {:keys [token app-token]}]
+   then again each time the connection opens, and — while a catch-up has not reached the present,
+   or a live delivery failed — again every `catch-up-retry-ms` until one does; answer {:stop!}.
+   Opts may carry :token, :app-token and :retry-ms."
+  [source-config deliver {:keys [token app-token retry-ms]}]
   (let [k         (str "slack-channel:" (state-key source-config))
         token     (or token (client/keychain-token))
         app-token (or app-token (socket/app-token))
+        retry-ms  (or retry-ms catch-up-retry-ms)
         lock      (Object.)
-        catch-up  #(locking lock
-                     (try (catch-up! source-config token deliver)
-                          (catch Throwable t
-                            (write-state! source-config (fn [s] (assoc s :last-poll-result
-                                                                       {:error :threw :detail (ex-message t)}))))))]
-    (slack-events/subscribe!
-     k
-     {:on-event  #(locking lock (on-message! source-config % token deliver))
-      :on-status (fn [c]
-                   (write-state! source-config #(assoc % :connection c))
-                   (when (= :open (:state c)) (catch-up)))}
-     app-token)
-    (catch-up)
-    {:stop! (fn [] (slack-events/unsubscribe! k))}))
+        stopped?  (atom false)
+        retrying  (atom false)]
+    (letfn [(catch-up []
+              (locking lock
+                (try (catch-up! source-config token deliver)
+                     (catch Throwable t
+                       (write-state! source-config (fn [s] (assoc s :caught-up? false :last-poll-result
+                                                                  {:error :threw :detail (ex-message t)}))))))
+              (when-not (:caught-up? (read-state source-config)) (retry-later!)))
+            ;; Behind the present: read history again later, whatever arrives live meanwhile.
+            (retry-later! []
+              (when (and (not @stopped?) (compare-and-set! retrying false true))
+                (future (Thread/sleep (long retry-ms))
+                        (reset! retrying false)
+                        (when-not @stopped? (catch-up)))))]
+      (slack-events/subscribe!
+       k
+       {:on-event  #(let [ack? (locking lock (on-message! source-config % token deliver))]
+                      (when-not ack? (retry-later!))
+                      ack?)
+        :on-status (fn [c]
+                     (write-state! source-config #(assoc % :connection c))
+                     (when (= :open (:state c)) (catch-up)))}
+       app-token)
+      (catch-up)
+      {:stop! (fn [] (reset! stopped? true) (slack-events/unsubscribe! k))})))
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []

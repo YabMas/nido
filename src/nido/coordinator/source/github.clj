@@ -30,8 +30,8 @@
    [nido.github.config :as gh-config]))
 
 (def ^:private merged-page-limit
-  "How many merges one pass reads back to its cursor. gh pages for it; a downtime longer than
-   this many merges says so in the state rather than skipping silently."
+  "How many merges one listing reads. A listing that fills it is newest-first and may have left
+   out older merges of the interval, so the pass lists again below its oldest until one does not."
   1000)
 
 (def ^:private breaker-cooldown-s
@@ -43,16 +43,34 @@
 (defn- issue-on [issues]
   (into {} (map (fn [i] [(:number i) i])) issues))
 
+(defn- merged-since
+  "Every pull request merged at or after `cursor`: listed newest-first, and listed again below
+   the oldest one a full listing held until a listing comes back short, so no merge of the
+   interval is left out however many there were. Answers {:prs} or {:error}."
+  [repo cursor]
+  (loop [until nil, acc {}]
+    (let [res (gh/list-merged-prs repo merged-page-limit cursor until)]
+      (if (:error res)
+        res
+        (let [prs    (:prs res)
+              acc    (into acc (map (juxt :number identity)) prs)
+              oldest (some->> (keep :merged-at prs) seq (apply min-key #(.toEpochMilli (java.time.Instant/parse %))))]
+          (cond
+            (< (count prs) merged-page-limit) {:prs (vals acc)}
+            ;; A full listing all at one instant cannot be paged below: say so, cursor kept.
+            (or (nil? oldest) (= oldest until)) {:error :merged-unpageable :detail oldest}
+            :else (recur oldest acc)))))))
+
 (defn- merges!
   "Deliver every pull request merged at or after `cursor`, oldest first; answer {:cursor
-   :failed? :error :truncated?}."
+   :failed? :error}."
   [repo cursor deliver]
   (if (nil? cursor)
     (let [res (gh/list-merged-prs repo 1)]
       (if (:error res)
         res
         {:cursor (or (:merged-at (first (:prs res))) (clock/now-iso))}))
-    (let [res (gh/list-merged-prs repo merged-page-limit cursor)]
+    (let [res (merged-since repo cursor)]
       (if (:error res)
         res
         (let [prs (sort-by :merged-at (:prs res))]
@@ -62,18 +80,22 @@
                                                    (select-keys pr [:number :url :title :merged-at :base]))))
                       (reduced (assoc acc :failed? true))
                       (assoc acc :cursor (or merged-at (:cursor acc)))))
-                  {:cursor cursor :truncated? (>= (count prs) merged-page-limit)}
+                  {:cursor cursor}
                   prs))))))
+
+(def ^:private assigned-limit 1000)
 
 (defn- assignments!
   "Deliver an assigned event per issue newly assigned and an unassigned one per issue no longer
    assigned, against `prior` ({number issue}, nil before the first listing); answer {:assigned
    <the set as delivered> :failed?}."
   [repo assignee prior deliver]
-  (let [res (gh/list-assigned-issues repo assignee 1000)]
+  (let [res (gh/list-assigned-issues repo assignee assigned-limit)]
     (if (:error res)
       res
       (let [now   (issue-on (:issues res))
+            ;; A full listing may have left assigned issues out: none it omits is unassigned.
+            whole? (< (count (:issues res)) assigned-limit)
             prior (or prior {})
             ev    (fn [kind {:keys [number] :as i}]
                     (merge {:kind kind :repo repo :issue (pr-id repo number)}
@@ -86,7 +108,7 @@
                       ["issue-assigned"
                        #(str "issue-assigned:" (pr-id repo (:number %)) "@" (or (:updated-at %) "unknown"))
                        n i])
-            removed (for [[n i] prior :when (not (contains? now n))]
+            removed (for [[n i] prior :when (and whole? (not (contains? now n)))]
                       ["issue-unassigned"
                        #(str "issue-unassigned:" (pr-id repo (:number %)) "@" (or (:updated-at %) "unknown"))
                        n i])]
@@ -114,7 +136,6 @@
                        :else :ok)
          :state  (cond-> {}
                    (:cursor m)       (assoc :merged-cursor (:cursor m))
-                   (contains? m :truncated?) (assoc :merged-truncated? (:truncated? m))
                    (:assigned a)     (assoc :assigned (:assigned a))
                    (not issues?)     (assoc :assigned nil)
                    cfg               (assoc :repo repo))}))))

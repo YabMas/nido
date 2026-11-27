@@ -15,11 +15,11 @@
 (defn- auth-error? [err]
   (boolean (and err (re-find #"(?i)auth" err))))
 
-(defn ^{:malli/schema [:=> [:cat :string [:? :int] [:? [:maybe :string]]] :map]}
+(defn ^{:malli/schema [:=> [:cat :string [:? :int] [:? [:maybe :string]] [:? [:maybe :string]]] :map]}
   list-merged-prs
   "Most-recent merged PRs for a repo (newest first), capped at `limit`
-   (default 50) — with `since` (an ISO instant), only those merged at or after it, which gh pages
-   for up to `limit`. Returns {:status :ok :prs [{:number :url :title :merged-at :base}]}
+   (default 50) — with `since` (an ISO instant), only those merged at or after it, and with
+   `until` too only those merged at or before that, which gh pages for up to `limit`. Returns {:status :ok :prs [{:number :url :title :merged-at :base}]}
    or {:error :auth|:gh}.
 
    `:base` is the branch the PR merged INTO, and it is not decoration: `gh pr
@@ -29,13 +29,15 @@
    reading this closes work that never shipped."
   ([repo] (list-merged-prs repo 50))
   ([repo limit] (list-merged-prs repo limit nil))
-  ([repo limit since]
+  ([repo limit since] (list-merged-prs repo limit since nil))
+  ([repo limit since until]
    (let [{:keys [exit out err]}
          (sh! (cond-> ["gh" "pr" "list" "--repo" repo
                        "--state" "merged"
                        "--json" "number,url,title,mergedAt,baseRefName"
                        "--limit" (str limit)]
-                since (into ["--search" (str "merged:>=" since)])))]
+                (and since until) (into ["--search" (str "merged:" since ".." until)])
+                (and since (not until)) (into ["--search" (str "merged:>=" since)])))]
      (if (zero? exit)
        {:status :ok
         :prs    (->> (json/parse-string out true)

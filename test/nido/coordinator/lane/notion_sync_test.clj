@@ -202,6 +202,24 @@
           (poll-and-react! :brian cfg))
         (is (nil? (ws/newest-choice (ws/read-ws :brian (:id mine)))) "unreadable page → untouched")))))
 
+(deftest a-failed-settlement-fails-the-dispatch-after-settling-the-rest
+  ;; Two workstreams on one page: the first one's settlement throws. The second is still settled,
+  ;; and the consumer then throws, so dispatch leaves the envelope claimed to be dispatched again.
+  (with-tmp
+    (fn [_]
+      (let [a (ws-with :brian :triage "P-mine")
+            b (ws/create! :brian {:external-refs [{:adapter :notion :id "BR-other" :page-id "P-mine"}]})
+            real ns-sync/record-status!]
+        (with-redefs [ns-sync/record-status! (fn [p id pg st] (if (= id (:id a))
+                                                                (throw (ex-info "store down" {}))
+                                                                (real p id pg st)))]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"not settled"
+                                (ns-sync/on-page-changed! :brian {:page-id "P-mine" :status "Code Review"
+                                                                  :ballholders [{:id me}]}
+                                                          cfg))))
+        (is (= :in-progress (:stage (ws/newest-choice (ws/read-ws :brian (:id b)))))
+            "the other workstream was settled all the same")))))
+
 (deftest load-config-warns-missing-me-only-once
   (with-tmp
     (fn [tmp]

@@ -188,12 +188,14 @@
   "Consume a linked page's status-or-ball-holder change of `project`, which the :notion-pages
    source adapter delivers ({:page-id :status :ballholders}): record a changed status on each
    open workstream linked to the page, and — given the project's sync config, when it is on —
-   apply `sync-action` to it; a :dry-run? config records nothing. Read-only against Notion; fail-safe per workstream. `core`, when
+   apply `sync-action` to it; a :dry-run? config records nothing. Read-only against Notion; fail-safe per workstream —
+   one failing does not stop the rest, and any failing throws once all were tried. `core`, when
    given, is {:open? :close!}: which workstreams are open, and a ticket's terminal status closing
    one, are the core's. Idempotent: an advance to the stage held, and a close of a closed
    workstream, are no-ops."
   [project {:keys [page-id status] :as event} cfg & [core]]
-  (let [page (as-page event)]
+  (let [page   (as-page event)
+        failed (volatile! [])]
     (doseq [w (open-notion-workstreams project core) :when (= page-id (notion-page-id w))]
       (try
         (when-not (:dry-run? cfg) (record-status! project (:id w) page-id status))
@@ -207,5 +209,11 @@
                                        :current-stage  (current-stage (ws/read-ws project (:id w)))})
                          status page me dry-run? core))
         (catch Throwable t
+          (vswap! failed conj (:id w))
           (warn (str "notion-sync: " (:id w) " (" page-id ") — " (ex-message t) "; skipping")))))
+    ;; The rest settled; an incomplete settlement fails the dispatch, so the envelope stays
+    ;; claimed and is dispatched again — every settlement here repeats as a no-op.
+    (when (seq @failed)
+      (throw (ex-info (str "notion-sync: " page-id " not settled on " (pr-str @failed))
+                      {:page-id page-id :ws-ids @failed})))
     nil))

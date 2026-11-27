@@ -23,7 +23,8 @@
 
    STATE is one record per reaction under nido's home, keyed by (project, trigger, envelope
    identity) — never by ref — holding its ordinal and budget, when the next is due, the item's ref, the
-   owner workstream once it has one, the blockers it kept, and one :state of :pending, :settled,
+   owner workstream once it has one, the blockers it kept (and those of the reactions it took
+   over, :inherited-blockers), and one :state of :pending, :settled,
    :exhausted, :superseded or :dropped. A :pending record is either awaiting its reaction's outcome
    (:awaiting? true) or due at :due-at. A restart resumes every :pending record where it was.
 
@@ -161,6 +162,11 @@
                    (#{:pending :exhausted} (:state %)))
              (records))))
 
+(defn- caused-blockers
+  "The blockers the rule kept for record `r` and for every reaction it took over."
+  [r]
+  (into (vec (:inherited-blockers r)) (:blockers r)))
+
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]}
   supersede!
   "A newer identity's reaction to an item whose older reactions are :pending or :exhausted —
@@ -183,6 +189,9 @@
                                                     :attempts 0 :ordinal 0 :first-fire? false :blockers []
                                                     :target (:target newest) :owner (:owner newest)
                                                     :supersedes (mapv :identity olds)
+                                                    ;; The older reactions' asks stand on the owner
+                                                    ;; it takes over: still the rule's own entries.
+                                                    :inherited-blockers (vec (distinct (mapcat caused-blockers olds)))
                                                     :armed-at (clock/now-iso) :due-at (clock/now-iso))))))]
         ;; The older files are rewritten after, for whoever reads one alone; `heal!` completes a
         ;; rewrite a crash cut short.
@@ -270,10 +279,12 @@
   [r]
   (update-record! (:project r) (:trigger r) (:identity r) #(assoc % :stale-answered? true)))
 
-(defn- blocker-body [{:keys [trigger ref identity ordinal first-fire? last-outcome]}]
+(defn- blocker-body [{:keys [project trigger ref identity ordinal first-fire? last-outcome blockers]}]
   (let [item  (or ref identity)
         tries (+ (or ordinal 0) (if (false? first-fire?) 0 1))]
     {:format  :blocker
+     ;; Which ask of which record this is: the host finds a blocker it wrote and did not keep by it.
+     :retry   {:key (str project "|" trigger "|" identity "#" (count blockers))}
      :summary (str "nido's " trigger " trigger reacted to " item " and the reaction failed "
                    tries " time" (when (not= 1 tries) "s")
                    (if (false? first-fire?)
@@ -327,8 +338,9 @@
 
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] [:set :int]]}
   caused-seqs
-  "The seqs of the owner's entries the rule itself caused for record `r`: its kept blockers and
-   every :blocker-answered naming one. `answers` are the owner's :blocker-answered entries."
+  "The seqs of the owner's entries the rule itself caused for record `r`: its kept blockers, those
+   of every reaction it took over (:inherited-blockers), and every :blocker-answered naming one.
+   `answers` are the owner's :blocker-answered entries."
   [r answers]
-  (let [kept (set (:blockers r))]
+  (let [kept (set (caused-blockers r))]
     (into kept (keep #(when (kept (:blocker-seq %)) (:seq %))) answers)))

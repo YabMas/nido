@@ -56,6 +56,9 @@
    [:created-at    string?]
    [:entries       [:vector [:map-of keyword? any?]]]
    [:intake        {:optional true} [:maybe IntakePayload]]
+   ;; The key of the arrival that made a workstream naming no ref — by which that arrival,
+   ;; dispatched again, finds it rather than making a second.
+   [:fired-by      {:optional true} string?]
    [:facets        {:optional true} [:map-of keyword? any?]]
    ;; The board's display name for the work, generated rather than authored.
    ;; :basis is the text it was generated FROM, so a reader can tell a title
@@ -291,20 +294,22 @@
 (defn ^{:malli/schema [:=> [:cat :ProjectName :map] :Workstream]}
   create!
   "Mint an id and persist a fresh workstream. `base` may carry :external-refs (default []),
-   :intake {:trigger <kw> :payload <map>} (default absent) and :facets <map> (default absent).
+   :intake {:trigger <kw> :payload <map>} (default absent), :fired-by <the key of the arrival
+   that made it> (default absent) and :facets <map> (default absent).
    Where it is placed, chosen to be or settled is what its ledger comes to record.
 
    `:activated? true` births it with nido's recipe running — its first entry an :activated by
    :nido. Every workstream nido starts runs the recipe, so every birth path passes it but the
    one-off a person starts by hand (`scratch`), which is born plain; without it the ledger starts
    empty."
-  [project {:keys [external-refs intake facets activated?]}]
+  [project {:keys [external-refs intake facets activated? fired-by]}]
   (let [w (validate (cond-> {:id            (mint-id)
                              :project       project
                              :external-refs (vec (or external-refs []))
                              :created-at    (clock/now-iso)
                              :entries       []}
                       intake       (assoc :intake intake)
+                      fired-by     (assoc :fired-by fired-by)
                       (seq facets) (assoc :facets facets)))]
     (create-command! project (:id w) (str "create/" (client/ws-key project (:id w)))
                      {:command :create-workstream :identity (dissoc w :id :entries)})

@@ -1973,7 +1973,11 @@
    ;; about that run, so picking one answers nothing about the design (`nido.review.record`).
    [:standing-ask {:optional true} [:map {:closed true}
                                     [:run-id       [:string {:min 1}]]
-                                    [:decision-seq int?]]]]
+                                    [:decision-seq int?]]]
+   ;; The retry rule's ask this blocker is: its reaction's record and how many asks the record
+   ;; kept before it. Absent on every other blocker. One blocker is written per key, so an ask
+   ;; whose seq the record did not keep before a stop is found again rather than asked twice.
+   [:retry   {:optional true} [:map {:closed true} [:key string?]]]]
    [:fn {:error/message "a blocker asks in :needs or in :questions, exactly one of them, and top-level :options only beside :needs"}
     (fn [b] (and (one-question-form? b) (not (and (:questions b) (:options b)))))]])
 

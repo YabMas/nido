@@ -50,6 +50,19 @@
     (nil? view-filter)       additional-filter
     :else                    {:and [view-filter additional-filter]}))
 
+(defn- query-all
+  "Every row of the view, paged until Notion reports no more — the rows a pass keeps as its cursor
+   are the whole view, never its first page. Answers data-source-query's shape: {:status 200
+   :results} or its error."
+  [ds-id token filter]
+  (loop [cursor nil, acc []]
+    (let [{:keys [status results has_more next_cursor] :as resp}
+          (notion/data-source-query ds-id token (cond-> {:filter filter} cursor (assoc :start-cursor cursor)))]
+      (cond
+        (not= 200 status)        resp
+        (and has_more next_cursor) (recur next_cursor (into acc results))
+        :else                    {:status 200 :results (into acc results)}))))
+
 (defn ^{:malli/schema [:=> [:cat :map :any :any] :map]}
   poll-once!
   "One pass for a given source-config: resolve :view via the views registry, query the Notion
@@ -72,8 +85,7 @@
         {:keys [database filter]}  (views/resolve-view project view)
         combined-filter            (merge-filters filter additional-filter)
         ds-id                      (notion/resolve-data-source-id database token)
-        {:keys [status results error]} (notion/data-source-query ds-id token
-                                                                  {:filter combined-filter})
+        {:keys [status results error]} (query-all ds-id token combined-filter)
         base (assoc prior-state :type :notion-view :source-config source-config
                     :last-polled-at (clock/now-iso))]
     (if (= status 200)
