@@ -202,8 +202,11 @@
         w  (find-ws-by-github-id project id)]
     (cond
       (nil? w)      (warn (str "github-merge: merged PR " id " has no workstream; skipping"))
-      ;; A workstream nothing holds open any more is not one this merge settles.
-      (if core (not ((:open? core) project (:id w))) (ws/closure w)) nil
+      ;; A workstream nothing holds open any more is not one this merge settles — unless this
+      ;; event's own interrupted dispatch closed it (its outcome chosen under this write key):
+      ;; then what it left undone, the Notion nudge among it, is completed below.
+      (and (nil? (ws/chosen (:id w) :landing-outcome))
+           (if core (not ((:open? core) project (:id w))) (ws/closure w))) nil
       ;; A stack merges its layers into each other while it is being restacked,
       ;; and every one of those is a genuine `merged` PR carrying a ref this
       ;; workstream stamped. Only the merge into `base` shipped anything. Warn

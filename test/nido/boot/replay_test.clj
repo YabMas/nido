@@ -76,6 +76,23 @@
           (is (:closed? (core-state c id)) "the core is told the merge by the later dispatch")
           (is (= 1 @nudges) "the ticket nudged once"))))))
 
+(deftest a-merge-cut-off-after-the-core-closed-it-still-nudges-its-ticket
+  (with-home
+    (fn [c]
+      (let [id (merge-ws! c ["u1"]) nudges (atom 0)]
+        (with-notion nudges
+          (with-redefs [ws/outbound-once! (fn [& _] (throw (ex-info "cut off" {})))]
+            (is (thrown? Exception (intake/dispatch! merged-pr {}))))
+          (is (:closed? (core-state c id)) "the core heard the merge before the cut")
+          (is (= 0 @nudges))
+          (intake/dispatch! merged-pr {})
+          (is (= 1 @nudges) "the later dispatch completes the nudge its own close left undone")
+          (is (= 1 (kinds id :closed)) "no second close")
+          (is (= 1 (kinds id :merged)) "no second :merged")
+          (forget-marks!)
+          (intake/dispatch! merged-pr {})
+          (is (= 1 @nudges) "marked, the nudge is not made again"))))))
+
 (deftest a-merge-dispatched-again-after-a-later-unit-opened-acts-on-what-it-chose
   (with-home
     (fn [c]
@@ -283,3 +300,28 @@
           (is (some? (ws/find-by-ref :brian :github-issue "o/r#4")))
           (is (some? (ws/find-by-ref :other :github-issue "o/r#4"))
               "the second project's consumer is not taken as applied by the first's"))))))
+
+(deftest a-report-clearing-the-status-orders-an-older-done-after-it
+  (with-home
+    (fn [c]
+      (with-sync
+        (let [id (notion-ws! c)]
+          (intake/dispatch! (page-changed "page:pg@t3||" nil "2026-11-27T10:03:00Z") {})
+          (intake/dispatch! (page-status "page-status:pg@t1|Done" id "Done" "2026-11-27T10:01:00Z") {})
+          (is (not (:closed? (core-state c id)))
+              "the cleared status is recorded with its edit time, so the older Done closes nothing"))))))
+
+(deftest a-notion-close-cut-off-before-its-note-is-completed-by-the-later-dispatch
+  (with-home
+    (fn [c]
+      (with-sync
+        (let [id     (notion-ws! c)
+              env    (page-changed "page:pg@t2|Done|" "Done" "2026-11-27T10:02:00Z")
+              append ws/append-entry!]
+          (with-redefs [ws/append-entry! (fn [p w {:keys [kind] :as e} body]
+                                           (if (= :note kind) (throw (ex-info "cut off" {})) (append p w e body)))]
+            (is (thrown? Exception (intake/dispatch! env {}))))
+          (is (:closed? (core-state c id)) "the close committed before the cut")
+          (is (= 0 (kinds id :note)))
+          (intake/dispatch! env {})
+          (is (= 1 (kinds id :note)) "the later dispatch settles the workstream its own close took off the open ones"))))))

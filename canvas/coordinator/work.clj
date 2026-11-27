@@ -436,7 +436,8 @@
     {:signature [:=> [:catn [:routed :map] [:unit :string] [:goal :string]] :map]})
   (Operation fire-key
     "The core command key a fire is admitted under: its target and its envelope's identity, plus
-     the attempt ordinal the retry rule issued it under — so an envelope dispatched again repeats as
+     the attempt ordinal the retry rule issued it under and how often the core refused that
+     attempt, so a refused attempt is decided afresh — so an envelope dispatched again repeats as
      a no-op. A fire made by hand, carrying no identity, is keyed by the fallback it names."
     {:signature [:=> [:catn [:kind :string] [:project :any] [:trigger :string] [:routed :map] [:fallback :any]] :string]})
   (Operation own-reaction

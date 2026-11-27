@@ -190,11 +190,12 @@
   (admits? (recorded (:project w) (:id w)) event))
 
 (defn- record-admitted!
-  "Append `event`'s :notion-status to `ws-id` unless `rs` already records it or it names no status;
-   whether it appended."
+  "Append `event`'s :notion-status to `ws-id` unless `rs` already records it; whether it
+   appended. A report naming no status — the page's status cleared — is recorded too, with a nil
+   :status, so its edit time is the version a later report is ordered against (`admits?`)."
   [project ws-id rs {:keys [event-id edited-time page-id status]}]
   (boolean
-   (when (and status (not-any? #(= event-id (:event-id %)) rs))
+   (when (not-any? #(= event-id (:event-id %)) rs)
      (ws/append-entry! project ws-id {:kind :notion-status}
                        (pr-str {:format :notion-status :page-id page-id :status status
                                 :event-id event-id :edited-time edited-time :by :poller}))
@@ -206,7 +207,8 @@
    `ws-id`, for a report `newer-report?` admits and not yet recorded there — whatever status it
    names; whether it appended. The only way a person's edit of a Notion page reaches a workstream
    — status reads the ledger, never a source's cache — and the only writer of it, for every
-   project whether or not its sync is on. A report naming no status records nothing."
+   project whether or not its sync is on. A report naming no status is recorded with a nil
+   :status: the page shows none since that edit."
   [project ws-id event]
   (let [rs (recorded project ws-id)]
     (boolean (and (admits? rs event) (record-admitted! project ws-id rs event)))))
@@ -222,17 +224,24 @@
    on every open workstream linked to the page (and `also`, a workstream the report names): for a
    report `newer-report?` admits, record it and, given the project's sync config, apply
    `sync-action` to its status and ball holders — on a replay of its own recorded report too, so a
-   dispatch cut off between the two completes the action. A :dry-run? config records nothing.
+   dispatch cut off between the two completes the action. Which workstreams it settles is chosen
+   once under the bound write key, so a dispatch again settles those, one its own close took off
+   the open ones included. A :dry-run? config records nothing.
    Fail-safe per workstream — one failing does not stop the rest, and any failing throws once all
    were tried."
   [project {:keys [page-id status] :as event} cfg core also]
   (let [page   (as-page event)
         failed (volatile! [])
-        targets (distinct (concat (keep #(when (= page-id (notion-page-id %)) (:id %))
-                                        (open-notion-workstreams project core))
-                                  (when (and also (if core ((:open? core) project also)
-                                                      (let [w (ws/read-ws project also)] (and w (nil? (ws/closure w))))))
-                                    [also])))]
+        ;; Chosen once under the write key: a dispatch of this event again settles the
+        ;; workstreams its interrupted one chose — one it closed itself among them, so what that
+        ;; close left undone is completed — not those open now.
+        targets (ws/chosen-targets
+                 (str "notion-sync/" page-id) :settle
+                 #(distinct (concat (keep (fn [w] (when (= page-id (notion-page-id w)) (:id w)))
+                                          (open-notion-workstreams project core))
+                                    (when (and also (if core ((:open? core) project also)
+                                                        (let [w (ws/read-ws project also)] (and w (nil? (ws/closure w))))))
+                                      [also]))))]
     (doseq [ws-id targets]
       (try
         (let [rs (recorded project ws-id)]

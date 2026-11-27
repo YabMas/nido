@@ -290,11 +290,14 @@
           (reaction-settled? record reading) (retry/settle! record)
           :else
           (let [routed {:project project :trigger trigger :payload (:payload record)
-                        :event-id (:identity record) :attempt attempt}
+                        :event-id (:identity record) :attempt attempt
+                        :refusals (retry/refusals record attempt)}
                 {:keys [result target]} (work/attempt! routed (:target record))]
             (println "nido intake: retry" (str (name project) "/" (:trigger record))
                      "attempt" attempt (name result) (or (:ref record) ""))
-            (when (= :opened result) (retry/attempted! record attempt target)))))
+            (if (= :opened result)
+              (retry/attempted! record attempt target)
+              (retry/refused! record attempt)))))
       (catch Throwable t
         (warn "retry attempt of " (:trigger record) " / " (:identity record) " — " (ex-message t))))))
 

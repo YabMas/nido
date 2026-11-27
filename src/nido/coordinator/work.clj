@@ -3618,13 +3618,15 @@
   fire-key
   "The core command key a fire `routed` of trigger `tname` is admitted under. A trigger-routed
    fire carries its envelope's identity (:event-id), and is keyed by its target and that identity
-   — plus its attempt ordinal when the retry rule issued it (:attempt) — so the same envelope
+   — plus its attempt ordinal when the retry rule issued it (:attempt), and how often the core
+   refused that attempt (:refusals), so a refused attempt is decided afresh — so the same envelope
    dispatched again repeats as a no-op. A fire made by hand carries none, and is keyed by
    `fallback`, as it always was."
-  [kind project tname {:keys [event-id attempt]} fallback]
+  [kind project tname {:keys [event-id attempt refusals]} fallback]
   (if event-id
     (cond-> (str kind "/" (name project) "/" tname "/event/" event-id)
-      attempt (str "/attempt/" attempt))
+      attempt (str "/attempt/" attempt)
+      (and attempt refusals (pos? refusals)) (str "/r" refusals))
     (str kind "/" (name project) "/" tname "/" fallback)))
 
 (defn- run-briefing
@@ -3810,7 +3812,8 @@
    trigger's skill on the reaction's own unit while it is open, else a new unit on the item's
    workstream, or for a run reaction a new run. Answers {:result :opened|:refused :target}, the
    target the attempt's outcome is read from. A refusal — the unit's session not up, say — is an
-   attempt not made, which the caller dispatches again."
+   attempt not made, which the caller counts on its record and dispatches again under the key that
+   count extends (:refusals), so the core decides it afresh."
   [{:keys [project trigger payload] :as routed} {:keys [kind ws-id unit] :as target}]
   (let [tname (name (:name trigger))]
     (if (= :run kind)

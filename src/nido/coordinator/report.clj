@@ -4263,7 +4263,8 @@
   [:map {:closed true}
    [:format  [:= :notion-status]]
    [:page-id string?]
-   [:status  string?]
+   ;; nil when the page shows no status since that edit
+   [:status  [:maybe string?]]
    ;; the report it records — its event id and the page's edit time — which notion-sync orders
    ;; later reports against; absent on one recorded before reports carried them
    [:event-id    {:optional true} string?]
@@ -5720,7 +5721,7 @@
                                note])))
 
 (defn- notion-status->markdown [{:keys [page-id status by]}]
-  (str/join "\n" (remove nil? [(str "# Notion status: " status) (str "_page " page-id "_")
+  (str/join "\n" (remove nil? [(str "# Notion status: " (or status "none")) (str "_page " page-id "_")
                                 (when by (str "_observed by " (name by) "_"))])))
 
 (defn- layer-completed->markdown [{:keys [design layer of seat bookmark commit]}]
@@ -6730,7 +6731,7 @@
     :deactivated              "Pipeline deactivated"
     :paused                   "Paused"
     :resumed                  "Resumed"
-    :notion-status            (str "Notion status: " (:status report))
+    :notion-status            (str "Notion status: " (or (:status report) "none"))
     :layer-completed          (str "Layer " (:layer report) "/" (:of report)
                                    (some->> (:seat report) (str " of "))  " done")
     :qa-plan                  (if (= :none (:surface report))

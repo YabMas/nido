@@ -43,6 +43,10 @@
     {:signature [:=> [:catn [:now-ms [:? :any]]] [:vector :map]]})
   (Operation attempted! "Record an attempt admitted under its ordinal, counted once however often it is recorded."
     {:signature [:=> [:catn [:record :map] [:n :int] [:target :map]] :map]})
+  (Operation refused! "Count a refusal of the attempt of an ordinal, so it is next issued under its key extended by that count and decided afresh; the ordinal and the budget are untouched."
+    {:signature [:=> [:catn [:record :map] [:n :int]] :map]})
+  (Operation refusals "How often the core refused the attempt of an ordinal of a record."
+    {:signature [:=> [:catn [:record :map] [:n :int]] :int]})
   (Operation settle! "Settle a reaction whose owner closed or was deactivated."
     {:signature [:=> [:catn [:record :map]] :map]})
   (Operation supersede! "In one write, arm a newer identity's record over its item's older :pending or :exhausted ones, taking over their reaction's target and owner and making them :superseded; nil where there are none."

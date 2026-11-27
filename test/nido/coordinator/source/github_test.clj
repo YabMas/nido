@@ -6,6 +6,7 @@
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [malli.core :as m]
+   [nido.coordinator.record.clock :as clock]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.source.github :as src]
    [nido.coordinator.source.registry :as sources]
@@ -27,12 +28,19 @@
 
 (deftest the-first-listing-sets-the-cursor-and-delivers-nothing
   (with-redefs [gh-config/load-config (fn [_] {:repo "o/r"})
-                gh/list-merged-prs    (fn [& _] {:status :ok :prs [(pr 3 "2026-11-26T10:00:00Z")]})]
+                gh/list-merged-prs    (fn [& _] {:status :ok :prs [(pr 3 "2026-11-26T10:00:00Z")]})
+                clock/now-iso         (constantly "2026-11-27T09:00:00Z")]
     (let [out (atom [])
           {:keys [result state]} (src/pass sc {} (collecting out :delivered))]
       (is (= :ok result))
       (is (empty? @out) "the backlog of merges is history, not events")
-      (is (= "2026-11-26T10:00:00Z" (:merged-cursor state))))))
+      (is (= "2026-11-27T09:00:00Z" (:merged-cursor state)) "seeded at the present")
+      (testing "the next pass, nothing merged since, delivers no historical merge"
+        (with-redefs [gh/list-merged-prs (fn [_ _ since & _]
+                                           {:status :ok :prs (filterv #(>= (compare (:merged-at %) since) 0)
+                                                                      [(pr 3 "2026-11-26T10:00:00Z")])})]
+          (src/pass sc state (collecting out :delivered))
+          (is (empty? @out)))))))
 
 (deftest merges-since-the-cursor-are-delivered-oldest-first-and-advance-it
   (let [asked (atom nil)]

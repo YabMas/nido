@@ -315,6 +315,16 @@
           ids))
     (vec (choose))))
 
+(defn ^{:malli/schema [:=> [:cat :string :keyword] [:maybe [:sequential :string]]]}
+  chosen
+  "What the bound write key already chose for `target` and `kind` (`chosen-targets`), or nil —
+   none chosen yet, or no write key bound. What tells a dispatch of an event again that its own
+   interrupted dispatch already began acting on `target`, so it completes that work rather than
+   reading the state its own writes changed as a reason to stop."
+  [target kind]
+  (when-let [{:keys [store]} *write*]
+    ((:choice store) (str target) kind)))
+
 (defn ^{:malli/schema [:=> [:cat :string fn?] :any]}
   outbound-once!
   "Make outbound write `f` (a Notion nudge or page write) at most once under the bound write key:

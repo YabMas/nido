@@ -67,13 +67,15 @@
 
 (defn- merges!
   "Deliver every pull request merged at or after `cursor`, oldest first; answer {:cursor
-   :failed? :error}."
+   :failed? :error}. With no cursor it seeds at the present — the listing only says the
+   repository answers — so no merge from before the seed is delivered, on this pass or the next:
+   a cursor at the newest historical merge would be met again by the inclusive bound."
   [repo cursor deliver]
   (if (nil? cursor)
     (let [res (gh/list-merged-prs repo 1)]
       (if (:error res)
         res
-        {:cursor (or (:merged-at (first (:prs res))) (clock/now-iso))}))
+        {:cursor (clock/now-iso)}))
     (let [res (merged-since repo cursor)]
       (if (:error res)
         res

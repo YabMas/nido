@@ -548,3 +548,23 @@
           (is (:idle? reading))
           (is (= :completed (:outcome reading))
               "a turn that succeeded after the failed one the target names is how the reaction ended"))))))
+
+(deftest a-refused-attempt-is-decided-afresh-once-the-unit-can-take-it
+  (with-home
+    (fn [c]
+      (let [t (tbp watched)]
+        (deliver! "page-1@E1")
+        (intake/dispatch-claims! t)
+        (let [{:keys [target]} (the-record)
+              k (wcore/ws-key :brian (:ws-id target))]
+          (end-turn! c target :failed)
+          (intake/retry-pass! t)
+          (make-due!)
+          (swap! (:states c) assoc-in [k :units (:unit target) :session] {:status :starting})
+          (intake/retry-pass! t)
+          (is (= 0 (:attempts (the-record))) "refused — the session not ready — the attempt is not counted")
+          (swap! (:states c) assoc-in [k :units (:unit target) :session] {:status :ready :cwd "/w"})
+          (intake/retry-pass! t)
+          (is (= 1 (:attempts (the-record)))
+              "once the session is ready the core decides the attempt afresh, not by its recorded refusal")
+          (is (some #(.startsWith ^String % (str (:unit target) " attempt 1 ")) (turns-of c k))))))))

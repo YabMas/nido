@@ -266,6 +266,22 @@
                           (dissoc :due-at))
                       rec))))
 
+(defn ^{:malli/schema [:=> [:cat :map :int] :map]}
+  refused!
+  "Count that the core refused the attempt of ordinal `n`: the core answers a repeated key with
+   the outcome it recorded, so the attempt is next issued under its key extended by this count
+   (`refusals`) and decided afresh, while one it admitted stays answered under its own key. A
+   refusal is no attempt: the ordinal and the budget are untouched."
+  [r n]
+  (update-record! (:project r) (:trigger r) (:identity r)
+                  #(update-in % [:refusals n] (fnil inc 0))))
+
+(defn ^{:malli/schema [:=> [:cat :map :int] :int]}
+  refusals
+  "How often the core refused the attempt of ordinal `n` of record `r` (`refused!`)."
+  [r n]
+  (get-in r [:refusals n] 0))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   settle!
   "Settle a reaction whose owner closed or a person deactivated: it is neither attempted nor asked."

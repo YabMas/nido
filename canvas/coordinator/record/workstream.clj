@@ -101,6 +101,12 @@
     "Count, in the bound applied store, a refusal about to be thrown for a command-key, so the next
      dispatch issues that one command afresh; nothing outside a bound write key."
     {:signature [:=> [:catn [:k [:maybe :map]]] :any]})
+  (Operation chosen
+    "What the bound write key already chose for a target and kind (chosen-targets), or nil — none
+     chosen yet, or no key bound: what tells a dispatch again that its own interrupted one began
+     acting there, so it completes that work rather than stopping on state its own writes changed
+     ([applied-once-per-identity])."
+    {:signature [:=> [:catn [:target :string] [:kind :keyword]] [:maybe [:sequential :string]]]})
   (Operation outbound-once!
     "Make an outbound write (a Notion nudge, a page write) at most once under the bound write key:
      marked in the applied store before it is made, never made once marked — a crash between the
