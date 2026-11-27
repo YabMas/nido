@@ -9,6 +9,7 @@
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.activity :as activity]
+   [nido.coordinator.record.records :as records]
    [nido.test.claims :as claims]
    [nido.platform.core :as core]
    [nido.review.frontend :as frontend]
@@ -79,21 +80,41 @@
 
 (deftest claiming-runs-the-body-when-nothing-holds-it
   (let [ran (atom false)]
-    (is (= :ok (review/claiming {:cwd "/nowhere/at/all" :kind :diff-review
-                                 :run-id "r" :report-path "/p"}
-                                (fn [] (reset! ran true) :ok))))
+    (with-redefs [review/claimed-workstream (constantly [:nido "ws-1"])]
+      (is (= :ok (review/claiming {:cwd "/in/a/session" :kind :diff-review
+                                   :run-id "r" :report-path "/p"}
+                                  (fn [] (reset! ran true) :ok)))))
     (is (true? @ran))))
 
-(deftest a-review-outside-a-session-takes-no-claim-and-still-runs
-  (testing "there is no workstream to be the singleton of, so there is nothing to
-            exclude and nothing for a second caller to join — the run proceeds
-            exactly as it does today"
-    (let [ran (atom 0)]
-      (dotimes [_ 3]
-        (review/claiming {:cwd "/definitely/not/a/session" :kind :diff-review
-                          :run-id "r" :report-path "/p"}
-                         (fn [] (swap! ran inc))))
-      (is (= 3 @ran) "every invocation runs; none is refused"))))
+(deftest a-loop-that-resolves-no-workstream-runs-no-round
+  (testing "a loop's claim and its stream are a workstream's: where none resolves — a cwd
+            outside any session, or a core that cannot answer — nothing runs, and it says so"
+    (let [ran (atom 0)
+          err (java.io.StringWriter.)]
+      (binding [*err* err]
+        (dotimes [_ 2]
+          (is (= :refused (review/claiming {:cwd "/definitely/not/a/session" :kind :diff-review
+                                            :run-id "r" :report-path "/p"}
+                                           (fn [] (swap! ran inc)))))))
+      (is (zero? @ran))
+      (is (str/includes? (str err) "no workstream resolves")))))
+
+(deftest a-claimed-loop-writes-its-stream-and-ends-it
+  (let [ra   (frontend/report-atom {:run-id "review-s" :status "running" :rounds []})
+        emit (frontend/emit-fn ra "/nonexistent/report.json" (constantly nil) false)]
+    (with-redefs [review/claimed-workstream (constantly [:nido "ws-1"])
+                  nido.review.report/persist! (fn [& _] nil)]
+      (review/claiming {:cwd "/in/a/session" :kind :diff-review :run-id "review-s"
+                        :report-path nil :report-atom ra}
+                       (fn []
+                         (emit {:event :run-started :run-id "review-s" :cwd "/w" :base "main" :at "t0"})
+                         (frontend/amend! ra assoc :status "converged")
+                         :done)))
+    (let [k (records/loop-key :nido "review-s")]
+      (is (= [:report-opened :run-started :report-amended] (map :kind (records/loop-records k))))
+      (is (= :converged (:status (records/loop-of k))))
+      (is (= "converged" (:status (frontend/stream-report k)))
+          "the stream folds to the report the loop held"))))
 
 (deftest the-claim-vocabulary-covers-every-record-loop
   (testing "a loop whose claim nobody enumerated must fail loudly rather than
@@ -387,3 +408,13 @@
   (with-redefs [stages/project+ws-from-cwd (constantly [:brian "ws-1"])
                 pipeline/of (constantly {:at :shipped :next nil})]
     (is (nil? (review/off-position-line "/w" :diff-review)))))
+
+(deftest a-joiner-answers-the-holders-status-from-its-stream
+  (let [k (records/open-loop! :nido "holder-run" {:ws "nido/ws-1" :kind :design-round :target {:seq 3}})]
+    (records/end-loop! k :sufficient "t1")
+    (let [out (with-out-str
+                (is (= :sufficient
+                       (review/join-or-refuse! {:kind :design-round :target {:seq 3}}
+                                               {:run-id "holder-run" :kind :design-round :target {:seq 3}}
+                                               :nido "ws-1"))))]
+      (is (str/includes? out "ended sufficient")))))

@@ -1,14 +1,22 @@
 (ns nido.review.frontend
   "Terminal driver for the review loop. Holds the report in an atom; `emit`
-   folds each engine event into it and persists report.json. In a TTY it runs
-   an ~8 fps render thread that owns stdout (spinner/elapsed animate
-   independently of events — so a long stage never looks stuck). In a non-TTY
-   it degrades to one narrated line per event."
+   folds each engine event into it, appends it to the loop's stream in the core
+   and persists report.json. In a TTY it runs an ~8 fps render thread that owns
+   stdout (spinner/elapsed animate independently of events — so a long stage
+   never looks stuck). In a non-TTY it degrades to one narrated line per event.
+
+   A loop's stream holds its report as records a reader folds back: the report
+   it opened with (:report-opened), each event it emitted under the event's name
+   as :kind, and each change made to the report outside an event (:report-amended,
+   the top-level keys it changed). `stream-report` is that fold, and `follow!`
+   paints it as it grows."
   (:require
    [babashka.fs :as fs]
    [babashka.process :as process]
    [cheshire.core :as json]
    [clojure.string :as str]
+   [clojure.walk :as walk]
+   [nido.coordinator.record.records :as records]
    [nido.platform.process :as nprocess]
    [nido.review.report :as report]
    [nido.review.render :as render])
@@ -22,7 +30,96 @@
   (or (= "1" (System/getenv "NIDO_REVIEW_PLAIN"))
       (nil? (System/console))))
 
-(defn ^{:malli/schema [:=> [:cat :any :Path :any :boolean] :any]}
+(defn- data
+  "`x` as EDN data the core can keep: keywords, strings, numbers, booleans, nil and collections
+   of them pass; anything else — an Instant, a Throwable — is kept as its string."
+  [x]
+  (walk/postwalk
+   (fn [v]
+     (cond
+       (or (nil? v) (keyword? v) (string? v) (number? v) (boolean? v) (symbol? v)
+           (map? v) (vector? v) (set? v) (seq? v) (map-entry? v)) v
+       :else (str v)))
+   x))
+
+(defn ^{:malli/schema [:=> [:cat] :any]}
+  sink
+  "Where a loop's records go once its stream is open: records sent before then are held and
+   written, in order, when `open-sink!` gives it its stream. One per loop."
+  []
+  (atom {:append nil :pending []}))
+
+(defn- sink-append! [sink r]
+  (when sink
+    (let [r (data r)
+          [old _] (swap-vals! sink (fn [{:keys [append] :as st}]
+                                     (if append st (update st :pending conj r))))]
+      (when-let [a (:append old)] (a r)))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  report-atom
+  "The atom a loop holds its report in, carrying the `sink` its records go to: what `emit-fn` and
+   `amend!` write through, and what a claim gives the loop's stream."
+  [report]
+  (atom report :meta {::sink (sink)}))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  sink-of
+  "The sink `report-atom` carries, or nil for an atom that carries none."
+  [ra]
+  (::sink (meta ra)))
+
+(defn ^{:malli/schema [:=> [:cat :any [:=> [:cat :map] :any]] :nil]}
+  open-sink!
+  "Give `sink` the `append` its records are written with from now on, after the ones it held."
+  [sink append]
+  (let [[old _] (swap-vals! sink assoc :append append :pending [])]
+    (run! #(append %) (:pending old))
+    nil))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  event->record
+  "Emitted `event` as the record its loop's stream keeps: its :event as :kind."
+  [event]
+  (-> event (dissoc :event) (assoc :kind (:event event))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  record->event
+  "A loop stream's record as the event it was emitted as."
+  [r]
+  (-> r (dissoc :kind :seq :at) (assoc :event (:kind r))))
+
+(defn ^{:malli/schema [:=> [:cat :any [:=> [:cat :any] :any] [:* :any]] :any]}
+  amend!
+  "Change `ra` by `(apply f report args)` outside any event, and record the top-level keys that
+   changed in the loop's stream through the sink `ra` carries, so the report its stream folds to
+   is the report this process holds. Answers the new report."
+  [ra f & args]
+  (let [[old new] (swap-vals! ra #(apply f % args))
+        changes   (into {} (filter (fn [[k v]] (not= v (get old k)))) new)]
+    (when (seq changes) (sink-append! (sink-of ra) {:kind :report-amended :changes changes}))
+    new))
+
+(defn ^{:malli/schema [:=> [:cat :any [:sequential :map]] :any]}
+  fold-records
+  "The report `rs` — a loop stream's records, oldest first — fold to over `report`: nil when
+   neither holds a report yet."
+  [report rs]
+  (reduce (fn [r rec]
+            (case (:kind rec)
+              :report-opened  (:report rec)
+              :report-amended (merge r (:changes rec))
+              (report/apply-event r (record->event rec) nil)))
+          report rs))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :map]]}
+  stream-report
+  "The report loop stream `k` folds to, or nil when it holds none. Throws when the core cannot be
+   reached."
+  [k]
+  (fold-records nil (records/loop-records k)))
+
+(defn ^{:malli/schema [:=> [:cat :any :Path :any :boolean [:? :any]] :any]}
   emit-fn
   "Build the emit fn: fold event → atom, persist, and in plain mode print a
    narration line.
@@ -38,15 +135,18 @@
    Folds the value `swap!` returned rather than re-dereferencing: the atom may
    already hold a newer report, and an event's own line should describe the
    report that event produced."
-  [report-atom report-path clock plain?]
-  (let [lock (Object.)]
-    (fn [event]
-      (locking lock
-        (let [r (swap! report-atom report/apply-event event clock)]
-          (report/persist! r report-path)
-          (when plain?
-            (when-let [line (render/plain-line r event)]
-              (println line))))))))
+  ([report-atom report-path clock plain?]
+   (emit-fn report-atom report-path clock plain? (sink-of report-atom)))
+  ([report-atom report-path clock plain? sink]
+   (let [lock (Object.)]
+     (fn [event]
+       (locking lock
+         (let [r (swap! report-atom report/apply-event event clock)]
+           (sink-append! sink (event->record event))
+           (report/persist! r report-path)
+           (when plain?
+             (when-let [line (render/plain-line r event)]
+               (println line)))))))))
 
 (defn ^{:malli/schema [:function [:=> [:cat :any :any [:=> [:cat] :any]] :any]
                          [:=> [:cat :any :any [:maybe [:=> [:cat] [:maybe :map]]] [:=> [:cat] :any]] :any]]}
@@ -346,10 +446,21 @@
    watched, because the holder's liveness is a lock and a lock has no event.
    Interrupting the follower unwinds through the animator's own `finally`, so
    the screen is restored and the holder never learns it was watched."
-  [{:keys [report-path stop? clock poll-ms geom-fn render-fn] :as opts
+  [{:keys [report-path loop-key stop? clock poll-ms geom-fn render-fn] :as opts
     :or   {clock #(Instant/now) poll-ms 400 render-fn render/frame}}]
-  (let [frame-fn (fn [now]
-                   (if-let [r (read-report report-path)]
+  (let [;; A loop stream is read as it grows: only the records past the last one folded.
+        folded   (atom {:report nil :seq 0})
+        read!    (fn []
+                   (if loop-key
+                     (try (let [{report :report n :seq} @folded
+                                rs (records/loop-records loop-key {:from (inc n)})]
+                            (when (seq rs)
+                              (reset! folded {:report (fold-records report rs) :seq (:seq (peek rs))}))
+                            (:report @folded))
+                          (catch Exception _ (:report @folded)))
+                     (read-report report-path)))
+        frame-fn (fn [now]
+                   (if-let [r (read!)]
                      (render-fn r now)
                      "  waiting for the run to report …"))]
     (with-live-frame
@@ -386,10 +497,10 @@
    that ran fourteen rounds must still be able to report all fourteen.
 
    `:geom-fn` is passed through for tests; live it defaults to `tty-size`."
-  [{:keys [report-atom report-path clock geom-fn] :as opts
+  [{:keys [report-atom report-path clock geom-fn sink] :as opts
     :or   {clock #(Instant/now) geom-fn tty-size}} f]
   (let [plain (if (contains? opts :plain?) (:plain? opts) (plain?))
-        emit  (emit-fn report-atom report-path clock plain)]
+        emit  (emit-fn report-atom report-path clock plain (or sink (sink-of report-atom)))]
     (try
       (with-live-frame {:frame-fn    #(render/frame @report-atom %)
                         :clock       clock

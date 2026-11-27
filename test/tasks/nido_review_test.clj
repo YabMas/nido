@@ -75,7 +75,14 @@
   [f]
   (with-redefs [tree/reading (fn [_ _ cwd _] {:dir cwd})] (f)))
 
-(use-fixtures :each with-tmp-nido-root with-a-design-record with-a-readable-tree)
+(defn- with-a-claimed-workstream
+  "Give every loop these tests drive a workstream to claim. A loop resolving none runs no round,
+   and nearly every test here drives the real command from a path that belongs to no session; a
+   test about that resolution redefines `claimed-workstream` itself."
+  [f]
+  (with-redefs [t/claimed-workstream (constantly [:nido "ws-1"])] (f)))
+
+(use-fixtures :each with-tmp-nido-root with-a-design-record with-a-readable-tree with-a-claimed-workstream)
 
 (defn- queued-envelopes
   "Envelopes sitting in the (temp) queue dir."

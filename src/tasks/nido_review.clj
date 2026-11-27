@@ -19,6 +19,7 @@
    [nido.coordinator.daemon.pid :as daemon-pid]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.activity :as activity]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.generation :as generation]
@@ -42,6 +43,7 @@
    [nido.review.report :as report]
    [nido.review.tree :as tree]
    [nido.review.verdict :as verdict]
+   [nido.core.client :as client]
    [nido.session.lifecycle :as lifecycle]
    [nido.platform.config :as config]
    [nido.platform.process :as nprocess]
@@ -957,7 +959,7 @@
    ledger to write to at all."
   [outcome report-atom report-path]
   (when outcome
-    (report/persist! (swap! report-atom report/with-verdict outcome) report-path)
+    (report/persist! (frontend/amend! report-atom report/with-verdict outcome) report-path)
     (binding [*out* *err*]
       (case (:outcome outcome)
         :no-answer (println (str "review-loop: the design verdict pass returned no verdict — "
@@ -1238,13 +1240,16 @@
     :else []))
 
 (defn- terminal-status
-  "The status a run has ENDED on, read off its own report, or nil while it is
-   still running — or when the report cannot be read at all, which is
-   indistinguishable from here and asks the same thing of every caller: do not
-   treat this run as finished."
-  [report-path]
-  (let [s (:status (frontend/read-report report-path))]
-    (when (and (string? s) (not= "running" s)) (keyword s))))
+  "The status a run has ENDED on, or nil while it is still running — or when it cannot be read at
+   all, which is indistinguishable from here and asks the same thing of every caller: do not treat
+   this run as finished. Read off the loop's stream in the core when it has one (`loop-key`), else
+   off the report a loop from before streams wrote."
+  ([report-path] (terminal-status report-path nil))
+  ([report-path loop-key]
+   (if-let [lp (when loop-key (try (records/loop-of loop-key) (catch Exception _ nil)))]
+     (let [s (:status lp)] (when (and s (not= :running s)) (keyword s)))
+     (let [s (:status (frontend/read-report report-path))]
+       (when (and (string? s) (not= "running" s)) (keyword s))))))
 
 (defn- holder-outcome
   "The terminal status the run we followed ended on, read off its own report, or
@@ -1266,8 +1271,9 @@
    business rather than this fn's: a payload can be read while the claim changes
    hands, and `join-or-refuse!` decides that from what holds the claim once
    following stops. See the `superseded?` binding there."
-  [report-path]
-  (or (terminal-status report-path) :detached))
+  ([report-path] (holder-outcome report-path nil))
+  ([report-path loop-key]
+   (or (terminal-status report-path loop-key) :detached)))
 
 (def ^:private verb-stages
   "The pipeline stage each of these verbs runs, so a verb can be compared with
@@ -1295,6 +1301,13 @@
           (str "note: this workstream is owed " (name due) ", not " (name stage)
                " — running it because you named it."
                " `bb nido:attach` runs whatever the ledger chooses."))))))
+
+(defn- their-loop
+  "The key of the loop stream `their` claim's run writes, or nil when that run opened none — a
+   loop started from code that predates loop streams, which only its report.json follows."
+  [project their]
+  (let [k (records/loop-key project (:run-id their))]
+    (when (try (records/loop-of k) (catch Exception _ nil)) k)))
 
 (defn ^{:malli/schema [:=> [:cat :map :any :ProjectName :WorkstreamId] :any]}
   join-or-refuse!
@@ -1329,6 +1342,7 @@
                     " — Ctrl-C detaches, the run keeps going"))
       (frontend/follow!
        (cond-> {:report-path (:report-path their)
+                :loop-key    (their-loop project their)
                 ;; The lock is still the liveness — but the question is whether
                 ;; THIS holder has it, not whether anybody does. A follower that
                 ;; asked the workstream-wide question would keep painting a
@@ -1356,7 +1370,8 @@
       ;; holder that is still working.
       (let [superseded? (when-let [now (activity/read-live project ws-id)]
                           (not= (:run-id their) (:run-id now)))
-            status      (if superseded? :detached (holder-outcome (:report-path their)))]
+            status      (if superseded? :detached
+                            (holder-outcome (:report-path their) (their-loop project their)))]
         (println (str "detached — " (:run-id their)
                       (cond
                         superseded?          " was replaced while this watched it"
@@ -1422,21 +1437,67 @@
              (= (:run-id their) (:run-id (activity/read-live project ws-id))))
     their))
 
+(def ^:private loop-end-flush-ms
+  "How long a loop waits, as it ends, for the records it emitted to reach its stream."
+  180000)
+
+(defn- no-workstream-lines [cwd]
+  (str "refused: no workstream resolves from " cwd " — a review loop runs on a workstream's"
+       " session, and its claim and its stream are that workstream's.\n"
+       "  nothing was reviewed — run it from the session's worktree (nido work, or cd worktree)."))
+
+(defn- with-loop-stream
+  "Run `f` with loop `run-id`'s stream open in the core: opened naming the workstream it claimed,
+   its kind and target, written first with the report as it stands (`:report-opened`), then with
+   every record `sink` was sent, and ended once `f` returns or throws with the status the report
+   reached — a report still running when `f` ends is ended :abandoned."
+  [{:keys [project ws-id kind target run-id report-atom sink]} f]
+  (let [k (records/open-loop! project run-id {:ws (client/ws-key project ws-id) :kind kind
+                                              :target target :started-at (:started-at @report-atom)})
+        {:keys [append! flush! close!]} (records/loop-appender k)]
+    (append! (#'frontend/data {:kind :report-opened :report @report-atom}))
+    (when sink (frontend/open-sink! sink append!))
+    (try
+      (f)
+      (finally
+        (let [drained? (flush! loop-end-flush-ms)
+              st       (:status @report-atom)
+              status   (if (or (nil? st) (= "running" (name st))) :abandoned (keyword (name st)))]
+          (when-not drained?
+            (binding [*out* *err*]
+              (println "review-loop: some of what" run-id "emitted did not reach its stream")))
+          (try (records/end-loop! k status (str (java.time.Instant/now)))
+               (catch Exception e
+                 (binding [*out* *err*]
+                   (println "review-loop: could not end the stream of" run-id "-" (.getMessage e)))))
+          (close!))))))
+
+(defn ^{:malli/schema [:=> [:cat :Path] [:maybe [:tuple :keyword :string]]]}
+  claimed-workstream
+  "The workstream a loop run at `cwd` claims, as [project ws-id], or nil when none resolves —
+   `stages/project+ws-from-cwd`, asked once, by `claiming` alone."
+  [cwd]
+  (stages/project+ws-from-cwd cwd))
+
 (defn ^{:malli/schema [:=> [:cat :map [:=> [:cat] :any]] :any]}
   claiming
-  "Run `f` holding this workstream's activity claim, or hand the caller to
+  "Run `f` holding this workstream's review claim, or hand the caller to
    whoever already has it.
 
-   A review OUTSIDE a nido session takes no claim and simply runs, which is the
-   same tolerance `run-context` already reports: there is no workstream to be the
-   singleton of, so there is nothing to exclude and nothing for a second caller
-   to join. Losing the claim is not a failure of the run — it is the run finding
-   out that the work is already being done — so the caller gets :detached or
-   :refused rather than an exception.
+   The workstream is resolved ONCE, here, and every round appends only to the
+   one whose claim it holds. Where none resolves — a cwd outside any session, or
+   a core that cannot answer — nothing runs: a loop's claim and its stream are a
+   workstream's, so a loop with none would exclude nobody and record its
+   progress where no reader of a workstream looks. Losing the claim is not a
+   failure of the run — it is the run finding out that the work is already being
+   done — so the caller gets :detached or :refused rather than an exception.
 
    `:target` says WHAT this run is judging, in the caller's own terms, and it is
    published with the claim because a second caller cannot otherwise tell the
    round it asked for from another round of the same kind.
+
+   Under the claim the loop's stream is open (`with-loop-stream`) when
+   `:report-atom` is given: the records `:sink` holds and receives reach it.
 
    A refusal is read from `refused?` and never from the holder it carries. The
    two come apart: a claim can be lost to a holder that exits before its payload
@@ -1444,13 +1505,18 @@
    mistaken for `f` having run — nothing did. A holder that cannot be confirmed
    is the same shape of answer: take the claim again rather than decide anything
    about a run that may already be over."
-  [{:keys [cwd kind target run-id report-path render-fn]} f]
-  (if-let [[project ws-id] (stages/project+ws-from-cwd cwd)]
+  [{:keys [cwd kind target run-id report-path render-fn report-atom sink]} f]
+  (if-let [[project ws-id] (claimed-workstream cwd)]
     (loop [attempts unconfirmed-holder-attempts]
       (let [res (activity/with-claim project ws-id
                   {:kind kind :target target
                    :run-id run-id :report-path report-path}
-                  f)]
+                  (if report-atom
+                    #(with-loop-stream {:project project :ws-id ws-id :kind kind :target target
+                                        :run-id run-id :report-atom report-atom
+                                        :sink (or sink (frontend/sink-of report-atom))}
+                       f)
+                    f))]
         (if-not (activity/refused? res)
           res
           (if-let [their (confirmed-holder (activity/refused res) project ws-id)]
@@ -1461,7 +1527,8 @@
                   (recur (dec attempts)))
               (do (binding [*out* *err*] (println unconfirmed-holder-lines))
                   :refused))))))
-    (f)))
+    (do (binding [*out* *err*] (println (no-workstream-lines cwd)))
+        :refused)))
 
 (defn ^{:malli/schema [:=> [:cat :Path] :any]}
   run-context
@@ -1850,9 +1917,9 @@
   ;; provisioning a worktree and an hour of budget to open a file that is not
   ;; there. A tail write that created it would defeat the gate with a report of a
   ;; run that did nothing. The value still reaches the analysis through the atom.
-  (let [r (swap! report-atom #(-> %
-                                  (report/with-review-entry entry)
-                                  (report/with-deviations deviations)))]
+  (let [r (frontend/amend! report-atom #(-> %
+                                            (report/with-review-entry entry)
+                                            (report/with-deviations deviations)))]
     (when (and report-path (fs/exists? (str report-path)))
       (report/persist! r report-path)))
   (when (seq (:stamped deviations))
@@ -1955,7 +2022,7 @@
                  #(design-verdict cwd ended @report-atom config))
         final  (verdict/settled ended (:verdict judged))
         status (:status final)
-        _      (swap! report-atom report/with-settlement final)
+        _      (frontend/amend! report-atom report/with-settlement final)
         entry  (append-review-entry! cwd final @report-atom report-path)
         ;; After the ledger entry, because the entry is the record everything
         ;; downstream reads and this rewrites commits. Before the outcome lines,
@@ -2097,7 +2164,7 @@
                     :pipeline     stages/diff-pipeline
                     :finding-key  stages/default-finding-key
                     :terminal-reasons stages/terminal-reasons}
-        report-atom (atom (report/init {:run-id run-id :cwd cwd :base base
+        report-atom (frontend/report-atom (report/init {:run-id run-id :cwd cwd :base base
                                         :started-at (str (clock))
                                         :context context
                                         :machinery (provenance/loaded-from cwd)
@@ -2111,6 +2178,7 @@
     ;; underneath it. A caller that could not take it never reaches the engine.
     (claiming
      {:cwd cwd :kind :diff-review :run-id run-id :report-path report-path
+      :report-atom report-atom
       ;; WHAT this reviews, so a second invocation against another base is
       ;; refused rather than attached to a review of a different diff.
       :target {:base base}}
@@ -2594,7 +2662,7 @@
         clock  #(Instant/now)
         title  (record-loop-title cwd kind)
         report-path (str (fs/path (cstate/run-dir run-id) "report.json"))
-        report-atom (atom (report/init {:run-id run-id :cwd cwd :base nil
+        report-atom (frontend/report-atom (report/init {:run-id run-id :cwd cwd :base nil
                                         :started-at (str (clock))
                                         :machinery (provenance/loaded-from cwd)
                                         :host (host cwd)
@@ -2609,7 +2677,7 @@
         ;; What the run is pointed at, read against the ledger before any round reads it: a
         ;; round records the entry it judged, and nothing else records that a newer one stood
         ;; beside it, or that the standing design cites an older one.
-        _      (swap! report-atom report/with-subject
+        _      (frontend/amend! report-atom report/with-subject
                       (record/subject-at-start ledger (keyword kind) baseline))
         plain  (frontend/plain?)
         emit   (frontend/emit-fn report-atom report-path clock plain)
@@ -2634,7 +2702,7 @@
       :kind (or (record-loop-kinds kind)
                 (throw (ex-info "Record loop has no activity kind"
                                 {:kind kind :known (vec (keys record-loop-kinds))})))
-      :run-id run-id :report-path report-path
+      :run-id run-id :report-path report-path :report-atom report-atom
       ;; The two axes a record round is aimed along: WHICH record, and which
       ;; tree it is judged against. A round of the same kind on either other
       ;; value is different work, and joining it would report a verification of
@@ -2662,8 +2730,8 @@
                 ;; worktree, which is exactly the tree a baseline must not be judged against.
                 judged-tree (tree/stamp reading dir)]
             (some->> (:line healing) (str (if (:healed healing) "note: " "⚠ ")) println)
-            (swap! report-atom report/with-working-copy healing)
-            (swap! report-atom report/with-judged-tree dir judged-tree)
+            (frontend/amend! report-atom report/with-working-copy healing)
+            (frontend/amend! report-atom report/with-judged-tree dir judged-tree)
             (record-loop-body
              {:cwd cwd :code-cwd dir :survey-cwd code-cwd :kind kind :run-id run-id
               :judged-tree judged-tree
