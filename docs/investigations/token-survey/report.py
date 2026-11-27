@@ -184,13 +184,47 @@ def main():
                 if prev is None or e["chars"] > prev:
                     results[e["tool_use_id"]] = e["chars"]
 
-    # Tool calls joined to the response that made them.
-    tool_rows = []   # (call, row, chars, later)
+    # Tool calls joined to the response that made them. A result is sent on
+    # every call after that response, up to the next compaction: 'sends' counts
+    # those calls, the first of which receives it and the rest re-read it.
+    tool_rows = []   # (call, row, chars, sends)
     for tid, c in calls.items():
         r = mid_row.get(c.get("mid"))
         if r is None:
             continue
         tool_rows.append((c, r, results.get(tid, 0), carry_until[r["mid"]]))
+
+    def first_of(sends):
+        return min(1, sends)
+
+    def rest_of(sends):
+        return max(0, sends - 1)
+
+    def receivers(r, sends):
+        """The calls of r's launch that carry a result r's call returned."""
+        k, i, _ = pos[r["mid"]]
+        return by_launch[k][i + 1:i + 1 + sends]
+
+    def alloc(acc, r, t):
+        """Add t tokens saved on call r to the categories r recorded, in their shares
+        of its context; a category r did not record is counted unknown."""
+        parts = {c: r[c] for c in ("inp", "cr", "cw")}
+        for c, v in parts.items():
+            if v is None:
+                acc.unknown[c] += 1
+        whole = sum(v for v in parts.values() if v)
+        if not whole:
+            acc.unknown["context"] += 1
+            return
+        acc.inp += t * (parts["inp"] or 0) / whole
+        acc.cr += t * (parts["cr"] or 0) / whole
+        cw = t * (parts["cw"] or 0) / whole
+        c5, c1 = r["cw5"] or 0, r["cw1h"] or 0
+        if cw and c5 + c1:
+            acc.cw5 += cw * c5 / (c5 + c1)
+            acc.cw1h += cw * c1 / (c5 + c1)
+        else:
+            acc.cwx += cw
 
     dates = sorted(r["ts"] for r in rows if r.get("ts"))
     first_by_store = collections.defaultdict(lambda: "9999")
@@ -217,7 +251,7 @@ def main():
     w("")
     w(f"**Window covered:** {dates[0][:10]} to {dates[-1][:10]} (the newest response before the cutoff). "
       f"**Total:** {M(grand)} tokens over {len(measured):,} model responses counted once each, plus "
-      f"{len(rows) - len(measured):,} codex runs known only by a rounded total.")
+      f"{len(rows) - len(measured):,} codex launches known only by a rounded total.")
     w("")
 
     # ================================================================ headline
@@ -397,7 +431,7 @@ def main():
     seen = collections.defaultdict(int)
     rep_n = rep_tok = rep_carry = 0
     read_n = 0
-    for c, r, chars, later in sorted(tool_rows, key=lambda t: (t[1]["launch_key"], pos[t[1]["mid"]][1])):
+    for c, r, chars, sends in sorted(tool_rows, key=lambda t: (t[1]["launch_key"], pos[t[1]["mid"]][1])):
         if c.get("name") != "Read" or not c.get("path"):
             continue
         read_n += 1
@@ -406,18 +440,22 @@ def main():
         if seen[k] > 1:
             rep_n += 1
             t = chars / CHARS_PER_TOKEN
-            rep_tok += t
-            rep_carry += t * later
+            rep_tok += t * first_of(sends)
+            rep_carry += t * rest_of(sends)
+    codex_tools = [(ch, sends) for _, r, ch, sends in tool_rows if r["src"] == "codex-rollout"]
+    codex_tool_tok = sum(ch / CHARS_PER_TOKEN * sends for ch, sends in codex_tools)
+    all_tool_tok = sum(ch / CHARS_PER_TOKEN * sends for _, _, ch, sends in tool_rows)
     w("### Repeated reads")
     w("")
     w(f"Of {read_n:,} `Read` calls, **{rep_n:,} ({pct(rep_n, read_n)}) re-read a path already read in the same "
-      f"launch**. Their results come to an estimated {M(rep_tok)} tokens when first added, and "
-      f"{M(rep_carry)} more as cache-read, because every later call in the launch re-sends them until the "
+      f"launch**. Their results come to an estimated {M(rep_tok)} tokens on the call that first receives them, and "
+      f"{M(rep_carry)} more re-sent, because every later call in the launch re-sends them until the "
       f"context is compacted "
-      f"(estimated at {CHARS_PER_TOKEN:g} characters per token). Codex reads files through its shell and "
-      f"script tools, whose calls name no path, so its "
-      f"{sum(1 for _, r, _, _ in tool_rows if r['src'] == 'codex-rollout'):,} tool calls count in tool output "
-      f"volume and not here.")
+      f"(estimated at {CHARS_PER_TOKEN:g} characters per token). Codex reads files through scripts that run "
+      f"several commands and name no path, so which of its results are repeated reads is unknown: its "
+      f"{len(codex_tools):,} tool calls returned an estimated {M(codex_tool_tok)} tokens over every call that "
+      f"carried them ({pct(codex_tool_tok, all_tool_tok)} of all tool-result tokens), an unknown part of which "
+      f"belongs in this figure.")
     w("")
     drivers["repeated reads"] = rep_tok + rep_carry
 
@@ -488,26 +526,32 @@ def main():
     w("Median harness estimate per model: " + "; ".join(f"{m}: {M(median(v))} ({len(v):,} launches)"
                                                        for m, v in sorted(by_model_h.items(), key=lambda kv: -len(kv[1]))) + ".")
     carry_h = sum(h * (pos[m][2]) for m, h in harness.items())
+    h_acc = Acc()
+    for m, h in harness.items():
+        k, i, _ = pos[m]
+        for rr in by_launch[k][i:]:
+            alloc(h_acc, rr, h)
     w("")
     w(f"Because the prefix is re-sent on every call of the launch, the harness estimate summed over every call "
-      f"of the fresh launches comes to **{M(carry_h)} tokens ({pct(carry_h, grand)})**, almost all of it cache-read.")
+      f"of the fresh launches comes to **{M(carry_h)} tokens ({pct(carry_h, grand)})**, "
+      f"{pct(h_acc.cr, h_acc.total)} of it in cache-read by those calls' recorded categories.")
     w("")
     drivers["system prompt"] = carry_h
 
     # Tool output volume.
     by_tool = collections.defaultdict(lambda: [0, 0, 0])
-    for c, r, chars, later in tool_rows:
+    for c, r, chars, sends in tool_rows:
         t = chars / CHARS_PER_TOKEN
         b = by_tool[c.get("name") or "?"]
         b[0] += 1
-        b[1] += t
-        b[2] += t * later
+        b[1] += t * first_of(sends)
+        b[2] += t * rest_of(sends)
     tool_first = sum(v[1] for v in by_tool.values())
     tool_carry = sum(v[2] for v in by_tool.values())
     w("### Tool output volume")
     w("")
-    w(f"Tool results add an estimated {M(tool_first)} tokens when first returned and {M(tool_carry)} as "
-      f"cache-read on the calls after them in the same launch, up to the next compaction (a call whose context is "
+    w(f"Tool results add an estimated {M(tool_first)} tokens on the call that first receives them and {M(tool_carry)} "
+      f"re-sent on the calls after that one in the same launch, up to the next compaction (a call whose context is "
       f"under half the previous call's; {CHARS_PER_TOKEN:g} characters per token). "
       f"Largest tools:")
     w("")
@@ -515,8 +559,8 @@ def main():
     w("|---|---:|---:|---:|")
     for name, v in sorted(by_tool.items(), key=lambda kv: -(kv[1][1] + kv[1][2]))[:12]:
         w(f"| {name} | {v[0]:,} | {M(v[1])} | {M(v[2])} |")
-    big_results = [(c, r, ch, later) for c, r, ch, later in tool_rows if ch > 20_000]
-    excess = sum((ch - 20_000) / CHARS_PER_TOKEN * (1 + later) for _, _, ch, later in big_results)
+    big_results = [(c, r, ch, sends) for c, r, ch, sends in tool_rows if ch > 20_000]
+    excess = sum((ch - 20_000) / CHARS_PER_TOKEN * sends for _, _, ch, sends in big_results)
     w("")
     w(f"{len(big_results):,} results exceed 20,000 characters; the part above that line accounts for an estimated "
       f"{M(excess)} tokens including re-sends.")
@@ -555,19 +599,19 @@ def main():
         if k:
             ent[k]["rows"].append(r)
     tool_by_ent = collections.defaultdict(lambda: collections.Counter())
-    for c, r, chars, later in tool_rows:
+    for c, r, chars, sends in tool_rows:
         k = r.get("ws") or (f"run {r['run_id']}" if r.get("run_id") else None)
         if k:
-            tool_by_ent[k]["tool output"] += chars / CHARS_PER_TOKEN * (1 + later)
+            tool_by_ent[k]["tool output"] += chars / CHARS_PER_TOKEN * sends
     rep_seen = collections.defaultdict(int)
-    for c, r, chars, later in sorted(tool_rows, key=lambda t: (t[1]["launch_key"], pos[t[1]["mid"]][1])):
+    for c, r, chars, sends in sorted(tool_rows, key=lambda t: (t[1]["launch_key"], pos[t[1]["mid"]][1])):
         if c.get("name") == "Read" and c.get("path"):
             kk = (r["launch_key"], c["path"])
             rep_seen[kk] += 1
             if rep_seen[kk] > 1:
                 k = r.get("ws") or (f"run {r['run_id']}" if r.get("run_id") else None)
                 if k:
-                    tool_by_ent[k]["repeated reads"] += chars / CHARS_PER_TOKEN * (1 + later)
+                    tool_by_ent[k]["repeated reads"] += chars / CHARS_PER_TOKEN * sends
     harness_by_ent = collections.Counter()
     for m_, h in harness.items():
         r = mid_row[m_]
@@ -645,39 +689,39 @@ def main():
     base = []
     for m, h in harness.items():
         k, i, n = pos[m]
-        acc.cw1h += 0.5 * h          # the first call writes the prefix to cache
-        acc.cr += 0.5 * h * (n - 1)  # every later call re-reads it
+        for rr in by_launch[k][i:]:   # the prefix is sent on every call of the launch
+            alloc(acc, rr, 0.5 * h)
         base.append(mid_row[m])
     levers.append(("Halve the system prompt + tool definitions fresh launches carry (fewer tools, "
                    "shorter briefings)", "system-prompt size",
-                   "half of each fresh launch's harness estimate, on its first call (cache-write) and every later call (cache-read)",
+                   "half of each fresh launch's harness estimate, on every call of the launch, in that call's recorded categories",
                    acc, conf(base, True)))
     # L: cap tool results.
     acc = Acc()
     base = []
-    for c, r, ch, later in big_results:
+    for c, r, ch, sends in big_results:
         t = (ch - 20_000) / CHARS_PER_TOKEN
-        acc.cwx += t
-        acc.cr += t * later
+        for rr in receivers(r, sends):
+            alloc(acc, rr, t)
         base.append(r)
     levers.append(("Truncate tool results to 20,000 characters (page the rest on request)", "tool output volume",
-                   "the part of each result above 20,000 characters, when returned (cache-write) and on every later call (cache-read)",
+                   "the part of each result above 20,000 characters, on every call that carries it, in that call's recorded categories",
                    acc, conf(base, True)))
     # L: repeated reads.
     acc = Acc()
     base = []
     rs2 = collections.defaultdict(int)
-    for c, r, chars, later in sorted(tool_rows, key=lambda t: (t[1]["launch_key"], pos[t[1]["mid"]][1])):
+    for c, r, chars, sends in sorted(tool_rows, key=lambda t: (t[1]["launch_key"], pos[t[1]["mid"]][1])):
         if c.get("name") == "Read" and c.get("path"):
             kk = (r["launch_key"], c["path"])
             rs2[kk] += 1
             if rs2[kk] > 1:
                 t = chars / CHARS_PER_TOKEN
-                acc.cwx += t
-                acc.cr += t * later
+                for rr in receivers(r, sends):
+                    alloc(acc, rr, t)
                 base.append(r)
     levers.append(("Stop re-reading files already in context (read once per launch, or diff-only re-reads)",
-                   "repeated reads", "every repeated read's result, when returned and on every later call", acc,
+                   "repeated reads", "every repeated read's result, on every call that carries it, in that call's recorded categories", acc,
                    conf(base, True)))
     # L: eliminate retries.
     acc = Acc()
@@ -710,7 +754,10 @@ def main():
         w(f"| {i} | {name} | {drv} | {assume} | {M(acc.inp)} | {M(acc.cr)} | {M(acc.cw5 + acc.cw1h + acc.cwx)} | "
           f"{M(acc.out)} | **{M(acc.total)}** | {pct(acc.total, grand)} | {c} ({100 * s:.0f}% attributed & measured) |")
     w("")
-    w("The savings overlap (a late round's calls are also long-context calls), so they do not add up.")
+    w("The savings overlap (a late round's calls are also long-context calls), so they do not add up. "
+      "A saving split by a call's recorded categories leaves out a category the call did not record: "
+      + (", ".join(f"{name}: {sum(acc.unknown.values()):,} calls" for name, _, _, acc, _ in levers
+                   if acc.unknown) or "no call lacked one") + ".")
     w("")
 
     # ================================================================ caveats
@@ -726,8 +773,8 @@ def main():
     w("")
     n_agg = sum(1 for r in rows if not r["measured"])
     w(f"- **Labelled aggregate estimates: {pct(agg_total, grand)} of all tokens** ({M(agg_total)}) come only from "
-      f"{n_agg:,} codex reviewer logs whose rollout no longer survives under ~/.codex/sessions; each is the log's "
-      f"rounded 'tokens used' footer. They count in the totals and the aggregate column and in no per-category "
+      f"{n_agg:,} codex reviewer launches whose rollout no longer survives under ~/.codex/sessions; each is its "
+      f"log's rounded 'tokens used' footer for that launch. They count in the totals and the aggregate column and in no per-category "
       f"figure.")
     fc = collections.Counter(f["why"].split(":")[0] for f in failures)
     w(f"- **Parse failures:** {len(failures):,} files or lines could not be read — "

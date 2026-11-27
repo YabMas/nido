@@ -89,6 +89,29 @@ RUN_TURN_SKILL = [  # a run: turn's run id prefix -> its skill
 STAND_IN = re.compile(r"-(claude|codex|opus|sonnet)$")
 
 
+STANDING_FORMATS = {"baseline", "baseline-review", "design", "design-cleared", "design-approved", "retraction"}
+
+
+def _newest(entries, formats):
+    return max((seq for _, seq, f, _ in entries if f in formats), default=0)
+
+
+def baseline_stands(standing, ms):
+    """Whether the baseline stands at ms: the newest baseline review then is
+    sufficient and newer than the newest baseline then."""
+    now = [x for x in standing if x[0] <= ms]
+    reviews = sorted((seq, v) for _, seq, f, v in now if f == "baseline-review")
+    return bool(reviews) and reviews[-1][1] == "sufficient" and reviews[-1][0] > _newest(now, {"baseline"})
+
+
+def design_cleared(standing, ms):
+    """Whether a design stands cleared at ms, as the core's code-held reads it: a
+    clearance newer than the newest design and the newest retraction then."""
+    now = [x for x in standing if x[0] <= ms]
+    d, c = _newest(now, {"design"}), _newest(now, {"design-cleared", "design-approved"})
+    return d > 0 and c > d and c > _newest(now, {"retraction"})
+
+
 def review_log_role(run_kind, fname):
     """Role and attempt of a review-loop log, from its file name. Returns
     (role, attempt, round) or None when no entry of the table claims it."""
@@ -215,8 +238,7 @@ def main():
         ws[s["ws"]] = {"ws": s["ws"], "project": s.get("project") or s["ws"].split("/")[0],
                        "title": s.get("title"), "created": iso_ms(s.get("created-at")),
                        "refs": s.get("external-refs") or [], "goals": [], "formats": set(),
-                       "determinations": set(), "commits": [], "baseline_ok": None,
-                       "design_ok": None}
+                       "determinations": set(), "commits": [], "standing": []}
     run_ws = collections.defaultdict(set)
     entry_at = {(r["ws"], r["seq"]): r["at"] for r in by_table["entry_at"]}
     for e in by_table["entry"]:
@@ -224,8 +246,7 @@ def main():
             e["at"] = entry_at.get((e["ws"], e["seq"]))
         w = ws.setdefault(e["ws"], {"ws": e["ws"], "project": e["ws"].split("/")[0], "title": None,
                                      "created": None, "refs": [], "goals": [], "formats": set(),
-                                     "determinations": set(), "commits": [], "baseline_ok": None,
-                                     "design_ok": None})
+                                     "determinations": set(), "commits": [], "standing": []})
         f = e.get("format")
         if f:
             w["formats"].add(f)
@@ -238,10 +259,8 @@ def main():
         if f == "merged" and e.get("commit"):
             w["commits"].append(e["commit"])
         at = iso_ms(e.get("at"))
-        if f == "baseline-review" and e.get("verdict") == "sufficient" and at:
-            w["baseline_ok"] = min(w["baseline_ok"] or at, at)
-        if f in ("design-cleared", "design-approved") and at:
-            w["design_ok"] = min(w["design_ok"] or at, at)
+        if f in STANDING_FORMATS and at and e.get("seq") is not None:
+            w["standing"].append((at, e["seq"], f, e.get("verdict")))
         for rid in e.get("run-ids") or []:
             run_ws[rid].add(e["ws"])
 
@@ -384,9 +403,11 @@ def main():
         for l in f:
             e = json.loads(l)
             k = e["kind"]
+            if k == "prompt":
+                # A subagent's transcript is all sidechain: its first prompt is its own.
+                first_prompt.setdefault(e["file"], e["chars"])
             if k == "prompt" and not e.get("sidechain"):
                 fp = e["file"]
-                first_prompt.setdefault(fp, e["chars"])
                 h = (e.get("head") or "").lstrip()
                 m = re.match(r"/([\w:-]+)", h)
                 skill_marks[fp].append((e["ord"], skill_role(m.group(1)) if m else None, True))
@@ -485,9 +506,9 @@ def main():
                     if not recipe:
                         # No recipe stage on this ledger: the unit's work is the work itself.
                         role = "implementation seats"
-                    elif not w.get("baseline_ok") or start < w["baseline_ok"]:
+                    elif not baseline_stands(w.get("standing", []), start):
                         role = "baseline authoring"
-                    elif not w.get("design_ok") or start < w["design_ok"]:
+                    elif not design_cleared(w.get("standing", []), start):
                         role = "design authoring"
                     else:
                         role = "implementation seats"
@@ -528,9 +549,12 @@ def main():
                         prompt_tok_chars = prompt_chars.get((run_dir, pfile))
             else:
                 got = review_log_role(kind, log_file)
-                if got and r["src"] == "run-stream" and (r.get("launch") or 0) > 0:
-                    # A launch after the first in one log is a further attempt.
-                    got = (got[0], got[1] + r["launch"], got[2])
+                # A launch after the first in one log is a further attempt: a
+                # stream's init ordinal, or the codex launch its rollout is.
+                li = (r.get("launch") if r["src"] == "run-stream"
+                      else rollout_log[r["file"]].get("launch") if r["src"] == "codex-rollout" else 0)
+                if got and (li or 0) > 0:
+                    got = (got[0], got[1] + li, got[2])
                 if got and r.get("_first_in_launch"):
                     stem = STAND_IN.sub("", log_file[:-4])
                     prompt_tok_chars = prompt_chars.get((run_dir, stem + "-prompt.txt"))
@@ -575,9 +599,12 @@ def main():
                 fresh = True
             return "operator chat", w, how, None, 1, None, fresh, first_prompt.get(r["file"])
         # 6. The board-title sweep: haiku, headless, no nido key.
+        # Freshness and the first prompt are the launch's own record, claimed or not.
+        if r.get("_first_in_launch") and r.get("file_first_parent_null"):
+            fresh = True
         if "haiku" in (r.get("model") or "") and (r.get("entrypoint") in ("sdk-cli", None)):
-            return "title sweep", None, "haiku headless, no key", None, 1, None, None, None
-        return "unattributed", None, None, None, 1, None, None, None
+            return "title sweep", None, "haiku headless, no key", None, 1, None, fresh, first_prompt.get(r["file"])
+        return "unattributed", None, None, None, 1, None, fresh, first_prompt.get(r["file"])
 
     pending_sub = []
     for r in responses:
@@ -600,6 +627,11 @@ def main():
     for v in parent_role_ts.values():
         v.sort(key=lambda x: x[0])
     for row in pending_sub:
+        # A subagent launch's freshness and first prompt are its own transcript's.
+        if row["first_in_launch"]:
+            row["first_prompt_chars"] = first_prompt.get(row["file"])
+            if row["file_first_parent_null"]:
+                row["fresh"] = True
         par = parent_role_ts.get(row["subagent_of"])
         if par:
             ms = iso_ms(row.get("ts")) or 0
@@ -607,8 +639,6 @@ def main():
             _, role, ws_id, rule, run_id = par[i]
             row.update(role=role, ws=ws_id, rule=(rule or "") + " · subagent of parent session",
                        run_id=run_id)
-            if row["first_in_launch"] and row["file_first_parent_null"]:
-                row["fresh"] = True
         else:
             row.update(role="unattributed", ws=None, rule=None)
         out_rows.append(row)
@@ -620,16 +650,17 @@ def main():
         w, how = run_ws_of(run_id)
         rep = report_by_run.get(run_id) or {}
         review_role = got[0] if got else "review: unrecognised"
+        li = t.get("launch") or 0   # a launch after the first in its log is a further attempt
         out_rows.append({
-            "mid": None, "key": t["file"], "ts": rep.get("started_at"), "model": t.get("model"),
+            "mid": None, "key": t.get("key") or t["file"], "ts": rep.get("started_at"), "model": t.get("model"),
             "src": "codex-log-footer", "measured": False, "label": t["label"],
             "inp": None, "cr": None, "cw": None, "cw5": None, "cw1h": None, "out": None,
             "total": t["tokens"], "role": review_role if how else "unattributed",
             "review_role": None if how else review_role,
-            "attempt": got[1] if got else 1, "round": got[2] if got else None,
+            "attempt": (got[1] if got else 1) + li, "round": got[2] if got else None,
             "ws": w, "rule": "review run directory · " + how if how else None,
             "run_id": run_id, "fresh": None, "sidechain": False, "file": t["file"],
-            "sid": t.get("codex_sid"), "launch_key": t["file"]})
+            "sid": t.get("codex_sid"), "launch_key": t.get("key") or t["file"]})
 
     # Turn failure status, for the retries driver.
     for row in out_rows:

@@ -173,21 +173,30 @@ def parse_claude_jsonl(path, source, keys):
 
 
 def parse_codex_log(path, keys):
-    """A codex reviewer log: human-readable; a header naming the session id and
-    a final rounded 'tokens used' total."""
+    """A codex reviewer log: human-readable; per launch, a header naming its
+    session id and a final rounded 'tokens used' total. One info per launch, in
+    order, each with its ordinal; a launch's total is the last one before the next
+    launch's header."""
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             text = f.read()
     except OSError as e:
-        return None, [{"file": path, "line": None, "why": f"open: {e}"}]
-    sid = CODEX_SID.search(text[:4000])
-    model = CODEX_MODEL.search(text[:4000])
-    totals = CODEX_TOTAL.findall(text)
-    info = {"file": path, "codex_sid": sid.group(1) if sid else None,
-            "model": model.group(1) if model else None,
-            "rounded_total": int(totals[-1].replace(",", "")) if totals else None}
-    info.update(keys)
-    return info, []
+        return [], [{"file": path, "line": None, "why": f"open: {e}"}]
+    sids = list(CODEX_SID.finditer(text)) or [None]
+    infos = []
+    for n, sid in enumerate(sids):
+        start = sid.start() if sid else 0
+        end = sids[n + 1].start() if n + 1 < len(sids) else len(text)
+        # The launch's header block precedes its session id line.
+        models = list(CODEX_MODEL.finditer(text, sids[n - 1].end() if n else 0, start if sid else end))
+        totals = CODEX_TOTAL.findall(text, start, end)
+        info = {"file": path, "launch": n, "key": path if n == 0 else f"{path}#{n}",
+                "codex_sid": sid.group(1) if sid else None,
+                "model": models[-1].group(1) if models else None,
+                "rounded_total": int(totals[-1].replace(",", "")) if totals else None}
+        info.update(keys)
+        infos.append(info)
+    return infos, []
 
 
 def parse_codex_rollout(path):
@@ -301,8 +310,8 @@ def work_item(item):
             if head.lstrip().startswith(b"{"):
                 r, e, f = parse_claude_jsonl(path, "run-stream", keys)
                 return r, e, f, None, None
-            info, f = parse_codex_log(path, keys)
-            return [], [], f, info, None
+            infos, f = parse_codex_log(path, keys)
+            return [], [], f, infos, None
         if kind == "rollout":
             r, e, f, meta = parse_codex_rollout(path)
             return r, e, f, None, meta
@@ -500,7 +509,7 @@ def main():
                 ev_f.write(json.dumps(ev, separators=(",", ":")) + "\n")
             failures.extend(f)
             if codex:
-                codex_logs.append(codex)
+                codex_logs.extend(codex)
             if meta and meta.get("sid"):
                 rollouts[meta["sid"]] = meta
     ev_f.close()
@@ -512,7 +521,7 @@ def main():
     if a.until:
         from datetime import datetime
         until_s = datetime.fromisoformat(a.until.replace("Z", "+00:00")).timestamp()
-    for c in sorted(codex_logs, key=lambda c: c["file"]):
+    for c in sorted(codex_logs, key=lambda c: (c["file"], c["launch"])):
         if until_s and _mtime(c["file"]) >= until_s:
             continue  # written after the window closed
         sid = c["codex_sid"]
@@ -521,7 +530,7 @@ def main():
             c["rollout"] = rollouts[sid]["rollout"]
             totals.append({**c, "kind": "rollout-link"})
         elif c["rounded_total"] is not None:
-            totals.append({**c, "kind": "aggregate", "key": c["file"],
+            totals.append({**c, "kind": "aggregate",
                            "tokens": c["rounded_total"],
                            "inp": None, "cr": None, "cw": None, "out": None,
                            "label": "estimate: codex log footer, rounded total"})
