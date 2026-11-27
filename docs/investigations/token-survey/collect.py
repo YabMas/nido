@@ -477,6 +477,7 @@ def main():
     items = list_items()
     print(f"collect: {len(items)} source files", file=sys.stderr)
     copies = {}      # mid -> merged response
+    by_mid = {}      # mid -> every copy read, merged once all are in
     codex_logs = []
     rollouts = {}
     failures = []
@@ -490,7 +491,7 @@ def main():
             for row in r:
                 if a.until and row.get("ts") and row["ts"] >= a.until:
                     continue
-                merge_copy(copies, row)
+                by_mid.setdefault(row["mid"], []).append(row)
             for ev in e:
                 ev_f.write(json.dumps(ev, separators=(",", ":")) + "\n")
             failures.extend(f)
@@ -499,6 +500,13 @@ def main():
             if meta and meta.get("sid"):
                 rollouts[meta["sid"]] = meta
     ev_f.close()
+    # Merge each response's copies in one total order — source rank, then file,
+    # then position — so the kept copy, and the session, agent and launch that
+    # travel with it, never depend on which worker finished first.
+    for mid in sorted(by_mid):
+        for row in sorted(by_mid[mid], key=lambda r: (SRC_RANK[r["src"]], r["file"], r["ord"])):
+            merge_copy(copies, row)
+    del by_mid
 
     # Codex logs: per-call rows come from the rollout their header names; only
     # where none survives is the rounded footer kept, as an aggregate estimate.
@@ -589,7 +597,7 @@ def merge_copy(copies, row):
         for k in ("src", "file", "ord", "launch", "agent", "turn_dir", "turn_run", "run_dir"):
             if row.get(k) is not None or k in ("src", "file", "ord", "launch", "agent"):
                 prev[k] = row.get(k)
-    if row["src"] == "transcript":
+    if row["src"] == "transcript" and prev.get("transcript") is None:
         prev["transcript"] = row["file"]
         prev["transcript_ord"] = row["ord"]
         prev["file_start"] = row.get("file_start")
