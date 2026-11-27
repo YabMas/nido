@@ -262,7 +262,12 @@
       (gen/fmap (fn [[m t]] {:command :reply-chat :message m :text "yo" :turn t}) (gen/tuple (gen/elements ["r1" "r2"]) mturn))
       (gen/return {:command :hand-over :summary "s"})
       (gen/fmap (fn [a] {:command :answer-operator-ask :ask a :answer "x" :by :person}) ask)
-      (gen/fmap (fn [a] {:command :raise-conductor-stop :ask a :content ready}) ask)])))
+      (gen/fmap (fn [a] {:command :raise-conductor-stop :ask a :content ready}) ask)
+      (gen/fmap (fn [[r k n]] {:command :take-review-claim :run-id r :kind k :target nil :now n :lease-ms 50})
+                (gen/tuple (gen/elements ["r1" "r2"]) (gen/elements [:diff-review :design-round]) (gen/choose 0 200)))
+      (gen/fmap (fn [[r n]] {:command :renew-review-claim :run-id r :now n :lease-ms 50})
+                (gen/tuple (gen/elements ["r1" "r2"]) (gen/choose 0 200)))
+      (gen/fmap (fn [r] {:command :release-review-claim :run-id r}) (gen/elements ["r1" "r2"]))])))
 
 (def no-admitted-command-breaks-an-invariant
   (prop/for-all [commands (gen/vector gen-command 0 60)]
@@ -1076,3 +1081,90 @@
     (is (= :turn-needs-instructions (refusal s {:command :start-turn :turn "t" :unit "u"
                                                 :spec {:executor "fake" :instructions "go"}}))
         "an executor that is named is named as a keyword")))
+
+;; ── loops: a review loop's stream, and the workstream's review claim ──────────
+
+(def ^:private a-loop
+  {:command :open-loop :loop {:run-id "review-1" :project "nido" :ws "nido/ws-1" :kind :diff-review
+                              :target {:base "main"} :started-at "t0"}})
+
+(deftest a-loop-holds-what-it-emits-until-it-ends
+  (let [[s events] (run [a-loop
+                         {:command :append-record :record {:kind :phase-started :phase :stack} :after 0}
+                         {:command :append-record :record {:kind :phase-finished :phase :stack} :after 1}])]
+    (is (= {:project "nido" :loop (:loop a-loop) :status :running :closed? false :asking? false
+            :record-count 2 :record-newest {:phase-started 1 :phase-finished 2}}
+           (d/summary s)))
+    (is (= s (d/fold events)))
+    (testing "a loop admits nothing but its own commands"
+      (doseq [c [{:command :open-unit :unit "x" :project "nido" :goal "g"}
+                 {:command :take-review-claim :run-id "r" :kind :diff-review :now 1 :lease-ms 10}
+                 {:command :create-workstream :identity id*}
+                 a-journal a-loop]]
+        (is (= :not-a-loop-command (refusal s c)) (pr-str (:command c)))))
+    (let [[ended] (d/step s {:command :end-loop :status :converged :at "t1"})]
+      (is (= {:status :converged :at "t1"} (:loop-end ended)))
+      (is (= [:converged true "t1"] ((juxt :status :closed? :ended-at) (d/summary ended))))
+      (is (= :loop-is-over (refusal ended {:command :append-record :record {:kind :x} :after 2})))
+      (is (= :loop-is-over (refusal ended {:command :end-loop :status :converged}))))))
+
+(deftest a-live-loop-names-its-workstream
+  (is (= :loop-needs-a-workstream (refusal d/empty-state (update a-loop :loop dissoc :ws))))
+  (is (= :loop-needs-a-kind (refusal d/empty-state (assoc-in a-loop [:loop :kind] :other))))
+  (is (= :stream-not-empty (refusal (first (run two-units)) a-loop)))
+  (is (= :not-a-loop (refusal (first (run two-units)) {:command :end-loop :status :x}))))
+
+(deftest an-old-loop-is-imported-whole-in-one-command
+  (let [c {:command :import-loop
+           :loop {:run-id "design-loop-1" :project "nido" :kind :design-round :target {:seq 3}}
+           :records [{:kind :round-finished :n 1} {:kind :round-finished :n 2}]
+           :status :converged :at "t9"}
+        [s events refused] (d/step d/empty-state c)]
+    (is (nil? refused) "an imported loop may name no workstream")
+    (is (= [:loop-opened :record-appended :record-appended :loop-ended] (map :event events)))
+    (is (= [1 2] (map :seq (:records s))))
+    (is (true? (get-in s [:loop :imported?])))
+    (is (= s (d/fold events)))
+    (is (some? (refusal s c)) "importing again adds nothing")))
+
+(defn- claimable [] (first (run [{:command :create-workstream :identity id*}])))
+
+(deftest a-review-claim-is-held-by-one-unexpired-lease
+  (let [take (fn [run-id kind target now]
+               {:command :take-review-claim :run-id run-id :kind kind :target target :now now :lease-ms 100})
+        [s] (d/step (claimable) (take "r1" :diff-review {:base "main"} 1000))]
+    (is (= {:run-id "r1" :kind :diff-review :target {:base "main"} :lease-until 1100} (d/review-claim s 1050)))
+    (is (= (d/review-claim s 1050) (:review-claim (d/summary s))))
+    (testing "a taker of the same work is answered with the holder; any other is refused"
+      (is (= {:reason :claim-held :holder (d/review-claim s 1050) :same-work? true}
+             (nth (d/step s (take "r2" :diff-review {:base "main"} 1050)) 2)))
+      (is (false? (:same-work? (nth (d/step s (take "r2" :diff-review {:base "other"} 1050)) 2))))
+      (is (false? (:same-work? (nth (d/step s (take "r2" :design-round {:base "main"} 1050)) 2)))))
+    (testing "the holder taking it again renews it"
+      (is (= 1150 (:lease-until (d/review-claim (first (d/step s (take "r1" :diff-review {:base "main"} 1050))) 1050)))))
+    (testing "renewal extends only the holder's unexpired lease"
+      (let [[s2] (d/step s {:command :renew-review-claim :run-id "r1" :now 1090 :lease-ms 100})]
+        (is (= 1190 (:lease-until (d/review-claim s2 1150)))))
+      (is (= :claim-not-held (refusal s {:command :renew-review-claim :run-id "r2" :now 1090 :lease-ms 100})))
+      (is (= :claim-not-held (refusal s {:command :renew-review-claim :run-id "r1" :now 1100 :lease-ms 100}))
+          "a lease that ended is not renewed"))
+    (testing "a claim not renewed before its lease ends no longer holds"
+      (is (nil? (d/review-claim s 1100)))
+      (is (nil? (refusal s (take "r2" :design-round {:seq 4} 1100)))))
+    (testing "only its holder releases it"
+      (is (= :claim-not-held (refusal s {:command :release-review-claim :run-id "r2"})))
+      (is (nil? (:review-claim (first (d/step s {:command :release-review-claim :run-id "r1"}))))))
+    (is (= :no-such-workstream (refusal d/empty-state (take "r1" :diff-review nil 1))))
+    (is (= :claim-needs-the-time (refusal (claimable) (dissoc (take "r1" :diff-review nil 1) :now))))))
+
+(deftest a-generation-opens-only-while-no-claim-holds
+  (let [gen-row {:kind :generation :at "a" :ext "edn"}
+        open    (fn [now] {:command :open-generation :after 0 :row gen-row :content "{}" :now now})
+        [s]     (d/step (claimable) {:command :take-review-claim :run-id "r1" :kind :design-round
+                                     :target {:seq 2} :now 1000 :lease-ms 100})]
+    (is (= :review-claim-held (refusal s (open 1050))))
+    (is (nil? (refusal s (open 1100))) "once the lease ended, the generation opens")
+    (is (= :a-generation-opens-by-its-own-command
+           (refusal (claimable) {:command :append-entry :after 0 :row gen-row :content "{}"})))
+    (is (= :open-generation-appends-a-generation
+           (refusal (claimable) (assoc (open 1) :row {:kind :note :at "a" :ext "md"}))))))

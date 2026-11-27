@@ -1844,12 +1844,15 @@
   "Commit the entry `row` with `payload` to workstream `ws-id`, appended after the ledger `w` was
    read as, and answer the seq the core committed it at. The core refuses it as stale when anything was appended since
    `w` was read — which the append lock should make impossible — and that refusal is thrown, so
-   no entry is ever numbered from a ledger it was not checked against."
-  [project ws-id w row payload]
+   no entry is ever numbered from a ledger it was not checked against. `how` is merged into the
+   command: a generation is opened by :open-generation, which the core decides against the
+   workstream's review claim at the time it carries."
+  [project ws-id w row payload how]
   (let [after (or (:seq (peek (vec (:entries w)))) 0)
         k     (client/ws-key project ws-id)
         o     (client/command! k (str "append/" k "/" (random-uuid))
-                               {:command :append-entry :after after :row row :content payload})]
+                               (merge {:command :append-entry :after after :row row :content payload}
+                                      how))]
     (forget! project ws-id)
     (when (client/unavailable? o) (client/value! o :events))
     (if (contains? o :events)
@@ -1863,10 +1866,11 @@
    commit the entry to the core after the ledger `w` was read as. Returns the entry's seq.
    An entry implies no change to the record beside its index row: whatever it decides, the ledger
    is where it is read from."
-  [project ws-id w entry content]
-  (let [[ext payload] (report/entry-payload (:kind entry) content)]
-    (check-append! project w (:kind entry) payload)
-    (commit-entry! project ws-id w (index-row entry payload ext) payload)))
+  ([project ws-id w entry content] (append-locked! project ws-id w entry content nil))
+  ([project ws-id w entry content how]
+   (let [[ext payload] (report/entry-payload (:kind entry) content)]
+     (check-append! project w (:kind entry) payload)
+     (commit-entry! project ws-id w (index-row entry payload ext) payload how))))
 
 (defn- record-status!
   "Append the status entry `entry-of` makes of the record, or nothing when it answers nil because
@@ -2005,7 +2009,7 @@
                 _     (check-first-design-supersedes! w (:kind entry) payload)
                 _     (check-clearance-earned! w (:kind entry) payload latest)
                 row   (index-row entry payload ext)]
-            (commit-entry! project ws-id w row payload)))))))
+            (commit-entry! project ws-id w row payload nil)))))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map :string :any] :map]}
   append-entry-once!
@@ -2210,7 +2214,8 @@
           (append-locked! project ws-id w {:kind :generation}
                           (pr-str (cond-> (dissoc gen :tensions :falsified)
                                     (seq caused)    (assoc :tensions caused)
-                                    (seq falsified) (assoc :falsified falsified)))))
+                                    (seq falsified) (assoc :falsified falsified)))
+                          {:command :open-generation :now (System/currentTimeMillis)}))
         (read-ws project ws-id)))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:or :map [:=> [:cat :Workstream] :map]]] :int]}

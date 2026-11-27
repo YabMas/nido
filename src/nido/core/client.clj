@@ -46,10 +46,23 @@
   [project jname]
   (str journal-prefix (name project) "/" jname))
 
-(defn ^{:malli/schema [:=> [:cat :any] :boolean]} workstream-key?
-  "Whether `k` names a workstream — neither a run nor a journal."
+(def ^:private loop-prefix "loop:")
+
+(defn ^{:malli/schema [:=> [:cat :any :string] :string]} loop-key
+  "The core's name for review loop `run-id` of `project`: `loop:<project>/<run-id>`, which no read
+   of a project's workstreams, runs or journals returns."
+  [project run-id]
+  (str loop-prefix (name project) "/" run-id))
+
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]} loop-key?
+  "Whether `k` names a review loop."
   [k]
-  (not (or (run-key? k) (str/starts-with? (str k) journal-prefix))))
+  (str/starts-with? (str k) loop-prefix))
+
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]} workstream-key?
+  "Whether `k` names a workstream — neither a run, a journal nor a loop."
+  [k]
+  (not (or (run-key? k) (loop-key? k) (str/starts-with? (str k) journal-prefix))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe [:tuple :string :string]]]} split-key
   "[project ws-id] of a core workstream key, or nil when it is not one — a run's or a journal's
@@ -244,6 +257,16 @@
     (if (unavailable? r)
       r
       {:runs (into {} (map (fn [[k sm]] [(subs k (count prefix)) sm])) (:summaries r))})))
+
+(defn ^{:malli/schema [:=> [:cat :any] ReadReply]} loops
+  "{:loops {run-id summary}} for every review loop of `project`, each its
+   `nido.core.domain/summary` — identity under :loop, :status, :record-count — or `Unavailable`."
+  [project]
+  (let [prefix (loop-key project "")
+        r (request! {:op :summaries :project (str loop-prefix (name project))})]
+    (if (unavailable? r)
+      r
+      {:loops (into {} (map (fn [[k sm]] [(subs k (count prefix)) sm])) (:summaries r))})))
 
 (defn ^{:malli/schema [:=> [:cat :any] ReadReply]} asking
   "{:asking {key state}} for every workstream of `project` a person owes a move now — an open ask

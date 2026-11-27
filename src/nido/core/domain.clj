@@ -48,6 +48,19 @@
    each naming the record seq its author read, so two authors racing are ordered and the later
    refused.
 
+   A loop is the fourth: one review loop's run — a diff review, a baseline or a design round —
+   keyed by its run id. `:open-loop` makes an empty stream one, naming the loop's workstream, kind
+   and target; every event the loop emits is appended to it as a record, and `:end-loop` closes it
+   with the loop's terminal status, after which it admits nothing. A loop run before loops were
+   streams is brought in whole by `:import-loop`, opened, filled and ended in one command; only
+   an import may name no workstream, since a loop that ran without one cannot be given one now.
+
+   A workstream's review claim is part of its state: {:run-id :kind :target :lease-until}, the
+   loop that holds the workstream's review. It holds while its lease is unexpired against the time
+   the writer stamps on the command reading it, so a dead loop's claim lapses without anyone
+   releasing it and a claim survives the core's own restarts. Opening a generation of the design
+   is decided against the same state, and refused while a claim holds.
+
    Pure: no clock, no ids minted, no I/O. Ids and times arrive in commands."
   (:require [clojure.set :as set]
             [clojure.string :as str]))
@@ -107,6 +120,10 @@
                         ; A journal's carries :journal {:project :name}, and it and a run's carry
                         ; :records, in append order, each its record with the :seq it was given,
                         ; :record-count, and :record-newest {kind seq}: each kind's newest record.
+                        ; A loop's carries :loop {:run-id :project :ws :kind :target :started-at
+                        ; :imported?} and, once ended, :loop-end {:status :at}.
+                        ; A workstream's :review-claim {:run-id :kind :target :lease-until} is the
+                        ; loop that last took its review claim; it holds only while unexpired.
 
 (def person-input-kinds
   "The inbox items that carry a person's input. A wake for an inbox holding one is never capped."
@@ -427,6 +444,21 @@
         (assoc :record-count n)
         (assoc-in [:record-newest (:kind record)] n))))
 
+(defmethod evolve :loop-opened [state {:keys [loop]}]
+  (assoc state :loop loop))
+
+(defmethod evolve :loop-ended [state {:keys [status at]}]
+  (assoc state :loop-end (cond-> {:status status} at (assoc :at at))))
+
+(defmethod evolve :review-claim-taken [state {:keys [claim]}]
+  (assoc state :review-claim claim))
+
+(defmethod evolve :review-claim-renewed [state {:keys [lease-until]}]
+  (assoc-in state [:review-claim :lease-until] lease-until))
+
+(defmethod evolve :review-claim-released [state _]
+  (dissoc state :review-claim))
+
 (defmethod evolve :run-started [state {:keys [run spec]}]
   (-> state
       (assoc :run run)
@@ -702,6 +734,8 @@
 
 ;; ── deciding ─────────────────────────────────────────────────────────────────
 
+(declare recorded?)
+
 (defn- refuse [reason & {:as data}] {:refused (merge {:reason reason} data)})
 (defn- accept [& events] {:events (vec events)})
 
@@ -809,13 +843,101 @@
 (defmethod decide :append-record [state {:keys [record after]}]
   (let [n (record-count state)]
     (cond
-      (not (or (:journal state) (:run state)))      (refuse :records-are-a-journals-or-a-runs)
+      (not (or (:journal state) (:run state) (:loop state))) (refuse :records-are-a-journals-or-a-runs)
       (and (:run state) (not= :open (get-in state [:units (:id (:run state)) :status])))
       (refuse :run-is-over)
+      (:loop-end state)                            (refuse :loop-is-over)
       (not (and (map? record) (keyword? (:kind record)))) (refuse :record-needs-a-kind)
       (contains? record :seq)                      (refuse :record-names-its-own-seq)
       (not= after n)                               (refuse :stale :seq n)
       :else (accept {:event :record-appended :record record :seq (inc n)}))))
+
+(def loop-kinds
+  "The loops a loop stream may be: what a review claim may be taken for."
+  #{:diff-review :baseline-round :design-round})
+
+(defn- loop-malformed
+  "Why `lp` cannot be a loop's identity, or nil. `ws?` says whether it must name its workstream —
+   every loop but an imported one."
+  [lp ws?]
+  (cond
+    (not (map? lp))                                   :loop-needs-an-identity
+    (not (string? (:run-id lp)))                      :loop-needs-a-run-id
+    (not (string? (:project lp)))                     :loop-needs-a-project
+    (not (loop-kinds (:kind lp)))                     :loop-needs-a-kind
+    (and ws? (not (string? (:ws lp))))                :loop-needs-a-workstream
+    (and (some? (:ws lp)) (not (string? (:ws lp))))   :loop-workstream-is-a-string))
+
+(defmethod decide :open-loop [state {:keys [loop]}]
+  (cond
+    (not= empty-state state) (refuse :stream-not-empty)
+    (loop-malformed loop true) (refuse (loop-malformed loop true))
+    :else (accept {:event :loop-opened
+                   :loop (select-keys loop [:run-id :project :ws :kind :target :started-at])})))
+
+(defmethod decide :end-loop [state {:keys [status at]}]
+  (cond
+    (not (:loop state))      (refuse :not-a-loop)
+    (:loop-end state)        (refuse :loop-is-over)
+    (not (keyword? status))  (refuse :loop-end-needs-a-status)
+    :else (accept (cond-> {:event :loop-ended :status status} at (assoc :at at)))))
+
+(defmethod decide :import-loop [state {:keys [loop records status at]}]
+  (cond
+    (not= empty-state state)   (refuse :stream-not-empty)
+    (loop-malformed loop false) (refuse (loop-malformed loop false))
+    (not (keyword? status))    (refuse :loop-end-needs-a-status)
+    (not (every? #(and (map? %) (keyword? (:kind %)) (not (contains? % :seq))) records))
+    (refuse :record-needs-a-kind)
+    :else (apply accept
+                 (concat
+                  [{:event :loop-opened
+                    :loop (assoc (select-keys loop [:run-id :project :ws :kind :target :started-at])
+                                 :imported? true)}]
+                  (map-indexed (fn [i r] {:event :record-appended :record r :seq (inc i)}) records)
+                  [(cond-> {:event :loop-ended :status status} at (assoc :at at))]))))
+
+(defn ^{:malli/schema [:=> [:cat :map :int] [:maybe :map]]} review-claim
+  "The review claim that holds on workstream `state` at epoch ms `now`: its :review-claim while
+   the lease is unexpired, else nil."
+  [state now]
+  (when-let [c (:review-claim state)]
+    (when (> (:lease-until c) now) c)))
+
+(defn- claim-command-malformed [{:keys [run-id now lease-ms]} lease?]
+  (cond
+    (not (string? run-id))                      :claim-needs-a-run-id
+    (not (int? now))                            :claim-needs-the-time
+    (and lease? (not (pos-int? lease-ms)))      :claim-needs-a-lease))
+
+(defmethod decide :take-review-claim [state {:keys [run-id kind target now lease-ms] :as cmd}]
+  (let [held (when (int? now) (review-claim state now))]
+    (cond
+      (not (recorded? state))                    (refuse :no-such-workstream)
+      (claim-command-malformed cmd true)         (refuse (claim-command-malformed cmd true))
+      (not (loop-kinds kind))                    (refuse :claim-needs-a-kind)
+      ;; A taker that already holds it is answered as granted again: a reply lost on the way and
+      ;; asked for under a new key must not read as a refusal by itself.
+      (and held (= run-id (:run-id held)))
+      (accept {:event :review-claim-renewed :lease-until (+ now lease-ms)})
+      held (refuse :claim-held :holder held :same-work? (and (= kind (:kind held))
+                                                             (= target (:target held))))
+      :else (accept {:event :review-claim-taken
+                     :claim {:run-id run-id :kind kind :target target
+                             :lease-until (+ now lease-ms)}}))))
+
+(defmethod decide :renew-review-claim [state {:keys [run-id now lease-ms] :as cmd}]
+  (let [held (when (int? now) (review-claim state now))]
+    (cond
+      (claim-command-malformed cmd true)          (refuse (claim-command-malformed cmd true))
+      (not= run-id (:run-id held))                (refuse :claim-not-held :holder held)
+      :else (accept {:event :review-claim-renewed :lease-until (+ now lease-ms)}))))
+
+(defmethod decide :release-review-claim [state {:keys [run-id]}]
+  (cond
+    (not (string? run-id))                              (refuse :claim-needs-a-run-id)
+    (not= run-id (get-in state [:review-claim :run-id])) (refuse :claim-not-held)
+    :else (accept {:event :review-claim-released})))
 
 (defmethod decide :record-provision-attempt [state {:keys [unit attempt want]}]
   (cond
@@ -1218,7 +1340,8 @@
       :asking?       (boolean (and (seq asks) (not closed?)))
       :running?      (boolean (some #(= :running (:status %)) (vals (:turns state))))
       :held?         (boolean (and (seq open-us) (every? :held? open-us)))}
-      (seq refused) (assoc :refused-sessions refused))))
+      (seq refused) (assoc :refused-sessions refused)
+      (:review-claim state) (assoc :review-claim (:review-claim state)))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]} summary
   "What a reader of many workstreams needs of one, read off its state alone: its project, title,
@@ -1246,10 +1369,21 @@
                :asking? false
                :records (vec (:records state))}
         (seq (refused-sessions state)) (assoc :refused-sessions (refused-sessions state))))
-    (if-let [j (:journal state)]
-      {:project (:project j) :journal j :last-seq (record-count state) :closed? false
-       :asking? false}
-      (workstream-summary state))))
+    (cond
+      (:journal state)
+      (let [j (:journal state)]
+        {:project (:project j) :journal j :last-seq (record-count state) :closed? false
+         :asking? false})
+
+      (:loop state)
+      (cond-> {:project (:project (:loop state)) :loop (:loop state)
+               :status (get-in state [:loop-end :status] :running)
+               :closed? (some? (:loop-end state)) :asking? false
+               :record-count (record-count state)
+               :record-newest (:record-newest state {})}
+        (get-in state [:loop-end :at]) (assoc :ended-at (get-in state [:loop-end :at])))
+
+      :else (workstream-summary state))))
 
 (def revisable-identity
   "The parts of a workstream's identity that change after it is created. Its project and
@@ -1295,7 +1429,7 @@
 ;; An append names the ledger's newest seq as its author read it. The domain numbers the entry
 ;; past it, and refuses the append once anything else has been appended since: the author's
 ;; checks were made against a ledger that is no longer the one the entry would join.
-(defmethod decide :append-entry [state {:keys [after row content]}]
+(defn- decide-append [state {:keys [after row content]}]
   (let [latest (latest-seq state)]
     (cond
       (not (recorded? state))            (refuse :no-such-workstream)
@@ -1352,11 +1486,29 @@
     (refuse :conductor-turn-active)
     :else (accept {:event :conductor-woken :by (or by :person)})))
 
+(defmethod decide :append-entry [state {:keys [row] :as command}]
+  (if (= :generation (:kind row))
+    (refuse :a-generation-opens-by-its-own-command)
+    (decide-append state command)))
+
+;; A review reading a generation that closes under it judges the wrong record, so the generation
+;; is opened against the same state the claim is held in, at the time the opener stamps on it.
+(defmethod decide :open-generation [state {:keys [row now] :as command}]
+  (cond
+    (not= :generation (:kind row)) (refuse :open-generation-appends-a-generation)
+    (not (int? now))               (refuse :open-generation-needs-the-time)
+    (review-claim state now)       (refuse :review-claim-held :holder (review-claim state now))
+    :else                          (decide-append state command)))
+
 (def run-commands
   "The commands a run admits: its one unit's mechanics, and the records of what it did. Every
    other command is a workstream's."
   #{:record-provision-attempt :record-provision-outcome :record-session-lost :start-turn
     :record-outcome :append-record})
+
+(def loop-commands
+  "The commands a loop admits: the records of what it emits, and its end."
+  #{:append-record :end-loop})
 
 (defn- not-on-a-run
   "Why `command` is refused on run state `state`, or nil when a run admits it."
@@ -1371,7 +1523,12 @@
   (let [why (cond
               (:run state)     (not-on-a-run state command)
               (:journal state) (when (not= :append-record (:command command))
-                                 {:reason :not-a-journal-command :command (:command command)}))
+                                 {:reason :not-a-journal-command :command (:command command)})
+              (:loop state)    (when-not (loop-commands (:command command))
+                                 {:reason :not-a-loop-command :command (:command command)})
+              ;; A workstream admits no loop's commands, nor a loop's its: each kind its own.
+              (and (#{:end-loop} (:command command)) (not (:loop state)))
+              {:reason :not-a-loop :command (:command command)})
         {:keys [events refused]} (if why {:refused why} (decide state command))]
     (if refused
       [state nil refused]
