@@ -364,3 +364,11 @@
               (let [r (agent/launch! (call tmp "r-claim" :out-file (str tmp "/never.log")))]
                 (is (= :timed-out (:status r)) "a call under a lapsed claim reads as timed out")
                 (is (not (fs/exists? (str tmp "/never.log"))) "and nothing is launched")))))))))
+
+(deftest an-agent-launched-into-a-run-directory-nothing-made-yet-makes-it
+  ;; A diff loop whose targets were all cached reaches its design verdict with no pass having
+  ;; written into the run directory, and its stderr redirect needs the directory to exist.
+  (with-home [tmp "r-made"]
+    (let [err (str (fs/path (cstate/run-dir "r-fresh") "agent.err.log"))]
+      (is (= 0 (:exit-code (agent/launch! (call tmp "r-fresh" :err-file err)))))
+      (is (fs/exists? err)))))

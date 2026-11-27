@@ -370,7 +370,9 @@
    `{:append! (fn [record]) :flush! (fn [timeout-ms]) :close! (fn [])}`. `append!` queues and
    returns; one thread commits the records in order, each after the seq the last one was given,
    and retries one the core cannot answer for up to `*append-retry-ms*`, under the key and seq it
-   was first sent with, so a commit whose reply was lost is answered, not made twice — a loop outlives the
+   was first sent with — a key the record was given when it was queued, shared with no other
+   record however many writers the stream has — so a commit whose reply was lost is answered, not
+   made twice — a loop outlives the
    core's restarts, and dropping what it emitted meanwhile would leave its stream short. `flush!`
    waits until every queued record is committed or the timeout passes, answering whether every
    record appended so far is committed — false when the queue did not drain in time or any record
@@ -383,17 +385,22 @@
         kept    (atom true)
         n       (atom nil)
         stop    (Object.)
-        commit! (fn [r]
-                  (let [deadline (+ (System/currentTimeMillis) *append-retry-ms*)]
+        ;; A command's identity is the record's own, minted when it was queued — never the seq it
+        ;; is sent after, which another writer of the stream could send a different record under
+        ;; and have the core answer one with the other's outcome. `attempt` moves on only once the
+        ;; core has answered an attempt with a refusal, so a resent attempt keeps its key.
+        commit! (fn [[id r]]
+                  (let [deadline (+ (System/currentTimeMillis) *append-retry-ms*)
+                        attempt  (atom 0)]
                     (loop []
                       (when (nil? @n)
                         (let [c (client/record-count k)]
                           (when-not (client/unavailable? c) (reset! n (:count c)))))
-                      (let [o (when @n (client/command! k (str "rec/" k "/" (inc @n))
+                      (let [o (when @n (client/command! k (str "rec/" k "/" id "/" @attempt)
                                                         {:command :append-record :record r :after @n}))]
                         (cond
                           (:events o) (swap! n inc)
-                          (= :stale (get-in o [:refused :reason])) (do (reset! n nil) (recur))
+                          (= :stale (get-in o [:refused :reason])) (do (reset! n nil) (swap! attempt inc) (recur))
                           (and (or (nil? o) (client/unavailable? o) (:error o))
                                (< (System/currentTimeMillis) deadline))
                           ;; Resent under the key and seq it was first sent with: a commit whose
@@ -422,7 +429,7 @@
                                (recur))))))
                   (.setDaemon true)
                   (.start))]
-    {:append! (fn [r] (swap! pending inc) (.put q r) nil)
+    {:append! (fn [r] (swap! pending inc) (.put q [(str (random-uuid)) r]) nil)
      :flush!  (fn [timeout-ms]
                 (let [until (+ (System/currentTimeMillis) timeout-ms)]
                   (loop []

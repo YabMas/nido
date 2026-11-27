@@ -66,8 +66,8 @@
         (close!)))
     (is (= [0 1] (map :i (records/loop-records k)))
         "each record is committed once, though the first commit's reply was lost")
-    (is (= (str "rec/" k "/1") (first @sent) (second @sent))
-        "the retry kept its key")))
+    (is (= (first @sent) (second @sent)) "the retry kept its key")
+    (is (not= (first @sent) (nth @sent 2)) "and the next record has a key of its own")))
 
 (deftest a-flush-answers-whether-every-record-was-committed-not-only-whether-the-queue-drained
   (let [k (records/open-loop! :nido "review-4" {:ws "nido/ws-1" :kind :diff-review :target {:base "main"}
@@ -79,3 +79,16 @@
       (is (false? (flush! 10000))
           "a stream may not be ended on it: the record it skipped is missing for good"))
     (close!)))
+
+(deftest two-writers-of-one-stream-never-share-a-records-command
+  ;; A loop's worker that outlived `close!` and the settling of the loop both append: the second
+  ;; read the count before the first's record landed, and sends its own record after the same seq.
+  (let [k (records/open-loop! :nido "review-5" {:ws "nido/ws-1" :kind :diff-review :target {:base "main"}
+                                                :started-at "t0"})]
+    (records/append-loop! k [{:kind :fix-progress :i 0}])
+    (let [real  client/record-count
+          stale (atom true)]
+      (with-redefs [client/record-count (fn [k'] (if (compare-and-set! stale true false) {:count 0} (real k')))]
+        (is (true? (records/append-loop! k [{:kind :fix-progress :i 1}])))))
+    (is (= [0 1] (map :i (records/loop-records k)))
+        "the second record is kept, not answered with the first one's outcome")))

@@ -1384,7 +1384,8 @@
 (defn- with-loop-stream
   "Run `f` with loop `run-id`'s stream open in the core: opened naming the workstream it claimed,
    its kind and target, written first with the report as it stands (`:report-opened`), then with
-   every record `sink` was sent, last with the report as it was sealed (`:report-final`, which a
+   every record `sink` was sent — its run directory made beside it, for the artifacts the loop
+   keeps — last with the report as it was sealed (`:report-final`, which a
    reader below the review band reads whole rather than folding the stream), and ended once `f`
    returns or throws with the status the report reached, once everything it emitted is committed.
    A loop a person interrupted, one whose report is still running when `f` ends — it threw before
@@ -1392,6 +1393,9 @@
    was holding is kept by whoever settles it (`reconcile/settle-abandoned!`, or
    `end-dead-loops!` for a record round), which ends it once that is done."
   [{:keys [project ws-id kind target run-id report-atom sink]} f]
+  ;; The run directory its artifacts — prompts, schemas, agent logs — are kept in, made with the
+  ;; stream rather than by a lock or report writer, which a loop no longer has.
+  (fs/create-dirs (cstate/run-dir run-id))
   (let [k (records/open-loop! project run-id {:ws (client/ws-key project ws-id) :kind kind
                                               :target target :started-at (:started-at @report-atom)
                                               ;; Display only, for a refused caller deciding

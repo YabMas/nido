@@ -438,3 +438,13 @@
                                    (constantly :done))))
     (is (empty? @ended)
         "an end sent now could commit ahead of the queued records and get the sealed report refused")))
+
+(deftest a-loop-makes-the-run-directory-its-artifacts-are-kept-in
+  (let [ra (frontend/report-atom {:run-id "review-dir" :status "converged" :rounds []})
+        cstate-run-dir (requiring-resolve 'nido.coordinator.record.state/run-dir)]
+    (binding [*err* (java.io.StringWriter.)]
+      (#'review/with-loop-stream {:project :nido :ws-id "ws-1" :kind :diff-review
+                                  :target {:base "main"} :run-id "review-dir"
+                                  :report-atom ra :sink (frontend/sink-of ra)}
+                                 (fn [] (is (fs/directory? (cstate-run-dir "review-dir"))
+                                            "before the first round, with no lock or report writer to make it"))))))

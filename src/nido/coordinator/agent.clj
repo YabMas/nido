@@ -271,7 +271,11 @@
                     {:lapsed "not launched: the review claim this runs under lapsed"}
                     (try
                       (let [{:keys [argv refused] :as argv-of} ((:call-argv caller) (assoc call :log-path log-path))]
-                        (fs/create-dirs (fs/parent (fs/absolutize log-path)))
+                        ;; The log's and stderr's directories, made here: nothing else writes into a
+                        ;; run's directory before its first launch, and a redirect into a missing
+                        ;; directory throws before the agent starts.
+                        (doseq [f [log-path err-file] :when f]
+                          (fs/create-dirs (fs/parent (fs/absolutize f))))
                         ;; What a caller reads after the call is this call's or absent, never an
                         ;; earlier one's left in place by a call that wrote nothing.
                         (when out-path (fs/delete-if-exists out-path))
