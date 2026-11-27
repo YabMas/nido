@@ -11,7 +11,9 @@ usage: report.py --data DIR --until ISO --out REPORT.md
 import argparse
 import collections
 import json
+import re
 import statistics
+from datetime import datetime, timedelta, timezone
 
 CHARS_PER_TOKEN = 4.0   # the printed rate for estimating tokens from recorded text
 
@@ -40,6 +42,16 @@ STORE = {"transcript": "~/.claude/projects (transcripts)",
          "run-stream": "~/.nido/runs (review-loop stream logs)",
          "codex-rollout": "~/.codex/sessions (codex rollouts)",
          "codex-log-footer": "~/.nido/runs (codex log footers, estimates)"}
+
+
+def instant_us(s):
+    """The instant ISO-8601 string `s` names, in whole microseconds since the
+    epoch: timestamps are ordered by these, never as strings, which sort wrong
+    across fractional precisions and UTC offsets."""
+    dt = datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", s).replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return (dt - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(microseconds=1)
 
 
 def load(p):
@@ -229,7 +241,7 @@ def main():
             acc.cwx += cw
         return True
 
-    dates = sorted(r["ts"] for r in rows if r.get("ts"))
+    dates = sorted((r["ts"] for r in rows if r.get("ts")), key=instant_us)
     first_by_store = collections.defaultdict(lambda: "9999")
     last_by_store = collections.defaultdict(str)
     acc_store = collections.defaultdict(Acc)
@@ -238,8 +250,8 @@ def main():
         s = r["src"]
         acc_store[s].add(r)
         if r.get("ts"):
-            first_by_store[s] = min(first_by_store[s], r["ts"])
-            last_by_store[s] = max(last_by_store[s], r["ts"])
+            first_by_store[s] = min(first_by_store[s], r["ts"], key=lambda t: instant_us(t) if t != "9999" else float("inf"))
+            last_by_store[s] = max(last_by_store[s], r["ts"], key=lambda t: instant_us(t) if t else float("-inf"))
         if r["role"] == "unattributed":
             unattr_store[s] += r["total"]
     unattributed = sum(r["total"] for r in rows if r["role"] == "unattributed")
@@ -871,7 +883,8 @@ def main():
       f"{len(unc_launches):,} launches ({len(unc):,} responses, {M(unc_out)} output tokens as recorded) are left "
       f"uncorrected that way; their output under-reports.")
     first_turn = first_by_store.get('turn-stream') or ''
-    pre_core = sum(r["total"] for r in rows if r["role"] == "unattributed" and (r["ts"] or "") < first_turn)
+    pre_core = sum(r["total"] for r in rows if r["role"] == "unattributed" and first_turn and r["ts"]
+                   and instant_us(r["ts"]) < instant_us(first_turn))
     w(f"- **Pre-core work is unattributed.** Before the core ran unit turns, a session's implementation ran as a "
       f"person-launched agent in a worktree no unit was provisioned at, so no rule claims it: "
       f"{M(pre_core)} of the unattributed tokens predate the first core turn stream ({first_turn[:10]}).")

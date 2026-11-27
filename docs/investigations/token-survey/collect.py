@@ -30,7 +30,7 @@ import re
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from multiprocessing import Pool
 
 HOME = os.path.expanduser("~")
@@ -121,6 +121,20 @@ def undated(table, row):
     return None
 
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def instant(s):
+    """The instant ISO-8601 string `s` names, in whole microseconds since the
+    epoch: every ordering or window test over a timestamp compares these, never
+    the strings, which sort wrong across fractional precisions and UTC offsets.
+    Raises ValueError on a string that names no time."""
+    dt = datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", s).replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return (dt - _EPOCH) // timedelta(microseconds=1)
+
+
 def _fits(v, t):
     if t == COUNT:
         return v is None or (type(v) is int and v >= 0)
@@ -130,7 +144,7 @@ def _fits(v, t):
         if not isinstance(v, str):
             return False
         try:
-            datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", v).replace("Z", "+00:00"))
+            instant(v)
         except ValueError:
             return False
         return True
@@ -727,20 +741,21 @@ def main():
     # A response only its transcript holds belongs to the stream launch of its
     # session that began last before it, as the attributor reads it.
     if a.until:
-        cut = {mid for mid, r in copies.items() if r["ts"] >= a.until}
+        until_i = instant(a.until)
+        cut = {mid for mid, r in copies.items() if instant(r["ts"]) >= until_i}
         began = collections.defaultdict(dict)   # sid -> stream launch -> its first time
         for mid, sl in stream_launches.items():
             r = copies[mid]
             for l in sl:
-                if r.get("sid") and (l not in began[r["sid"]] or r["ts"] < began[r["sid"]][l]):
-                    began[r["sid"]][l] = r["ts"]
+                if r.get("sid") and (l not in began[r["sid"]] or instant(r["ts"]) < began[r["sid"]][l]):
+                    began[r["sid"]][l] = instant(r["ts"])
         for mid in sorted(cut):
             r = copies.pop(mid)
             if stream_launches[mid]:
                 for l in stream_launches[mid]:
                     dropped.setdefault(l, "cut response")
             elif r.get("sid"):
-                before = [(t, l) for l, t in began[r["sid"]].items() if t <= r["ts"]]
+                before = [(t, l) for l, t in began[r["sid"]].items() if t <= instant(r["ts"])]
                 if before:
                     dropped.setdefault(max(before)[1], "cut transcript-only response")
     del stream_launches
@@ -750,7 +765,7 @@ def main():
     totals = []
     until_s = None
     if a.until:
-        until_s = datetime.fromisoformat(a.until.replace("Z", "+00:00")).timestamp()
+        until_s = instant(a.until) / 1e6
     for c in sorted(codex_logs, key=lambda c: (c["file"], c["launch"])):
         sid = c["codex_sid"]
         if sid and sid in rollouts:

@@ -16,13 +16,33 @@ import collections
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 # ------------------------------------------------------------------ tables
 
 def load(path):
     with open(path) as f:
         return [json.loads(l) for l in f if l.strip()]
+
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def instant_us(s):
+    """The instant ISO-8601 string `s` names, in whole microseconds since the
+    epoch, or None. Exact, unlike iso_ms, so two times a string compare held
+    apart stay apart; every ordering of timestamps compares these or iso_ms,
+    never the strings, which sort wrong across precisions and UTC offsets."""
+    if not s:
+        return None
+    s = re.sub(r"(\.\d{6})\d+", r"\1", s).replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return (dt - _EPOCH) // timedelta(microseconds=1)
 
 
 def iso_ms(s):
@@ -149,37 +169,52 @@ def design_cleared(standing, ms):
     return d > 0 and c > d and c > _newest(now, {"retraction"})
 
 
+# Every file-name shape a review loop writes a log or a prompt under, as
+# (run kinds it is read in, pattern over the stem, role). The stem is the name
+# without .log / -prompt.txt, a stand-in suffix and a -reask-N suffix; every
+# field read off a name — role, round, attempt — comes from the one shape that
+# matches it, so no field reads a narrower list of shapes than another. A review
+# round's log is named for its layer, so only that run kind's shapes are read in
+# a review run. The baseline and design shapes are read in every other run kind:
+# a design run's re-survey child (<design-run-id>-resurvey-N) runs the baseline
+# pipeline, so its logs are baseline rounds. A shape with no round group has no
+# round; a 'relaunch' group is a second attempt.
+_REVIEW = {"review"}
+_PIPELINES = None   # every run kind but review
+LOG_SHAPES = [
+    (_REVIEW, re.compile(r"^fix-.+-round-(?P<round>\d+)$"), "review loop: fix"),
+    (_REVIEW, re.compile(r"^warden-round-(?P<round>\d+)(?P<relaunch>-relaunch)?$"), "review loop: warden"),
+    (_REVIEW, re.compile(r"^verdict$"), "review loop: verdict"),
+    (_REVIEW, re.compile(r"^.+-round-(?P<round>\d+)$"), "review loop: judge"),
+    (_PIPELINES, re.compile(r"^baseline-review-round-(?P<round>\d+)$"), "baseline rounds: judge"),
+    (_PIPELINES, re.compile(r"^amend-round-(?P<round>\d+)$"), "baseline rounds: amend"),
+    (_PIPELINES, re.compile(r"^design-decision-round-(?P<round>\d+)(?:-stratum-.+)?$"), "design rounds: judge"),
+    (_PIPELINES, re.compile(r"^outside-gate-(?P<round>\d+)(?:-stratum-.+)?$"), "design rounds: judge"),
+    (_PIPELINES, re.compile(r"^design-amend-round-(?P<round>\d+)$"), "design rounds: amend"),
+]
+
+
 def review_log_role(run_kind, fname):
-    """Role and attempt of a review-loop log, from its file name. Returns
-    (role, attempt, round) or None when no entry of the table claims it."""
-    base = fname[:-4] if fname.endswith(".log") else fname
+    """Role, attempt and round of a review-loop log or prompt file, from its
+    name by LOG_SHAPES. Returns (role, attempt, round) or None when no shape
+    claims it."""
+    base = fname
+    for suffix in (".log", "-prompt.txt"):
+        if base.endswith(suffix):
+            base = base[:-len(suffix)]
     base = STAND_IN.sub("", base)
     attempt = 1
     m = re.search(r"-reask-(\d+)$", base)
     if m:
         attempt = int(m.group(1)) + 1
         base = base[:m.start()]
-    rnd = re.search(r"round-(\d+)", base)
-    rnd = int(rnd.group(1)) if rnd else None
-    if run_kind == "review":
-        # A review round's log is named for its layer, so only this run kind's
-        # own two shapes are read in it.
-        if base.startswith("fix-"):
-            return "review loop: fix", attempt, rnd
-        if re.search(r"-round-\d+$", base):
-            return "review loop: judge", attempt, rnd
-        return None
-    # The baseline and design pipelines name their logs alike in every run that
-    # runs them: a design run's re-survey child (<design-run-id>-resurvey-N)
-    # runs the baseline pipeline, so its logs are baseline rounds.
-    if base.startswith("baseline-review-round-"):
-        return "baseline rounds: judge", attempt, rnd
-    if base.startswith("amend-round-"):
-        return "baseline rounds: amend", attempt, rnd
-    if base.startswith("design-decision-round-") or base.startswith("outside-gate-"):
-        return "design rounds: judge", attempt, rnd
-    if base.startswith("design-amend-round-"):
-        return "design rounds: amend", attempt, rnd
+    for kinds, pat, role in LOG_SHAPES:
+        if (run_kind in kinds) if kinds is not None else (run_kind not in _REVIEW):
+            m = pat.match(base)
+            if m:
+                g = m.groupdict()
+                rnd = int(g["round"]) if g.get("round") else None
+                return role, attempt + (1 if g.get("relaunch") else 0), rnd
     return None
 
 
@@ -416,16 +451,11 @@ def main():
     prompt_chars = {(p["run_dir"], p["file"]): p["chars"] for p in by_table["prompt_file"]}
 
     def agent_log_roles(run_dir):
-        pf = sorted((p for p in prompt_files.get(run_dir, [])
-                     if p["file"].startswith("warden-round-") or p["file"].startswith("verdict")),
-                    key=lambda p: (p["mtime"], p["file"]))
         out = []
-        for p in pf:
-            if p["file"].startswith("verdict"):
-                out.append(("review loop: verdict", 1, None, p["file"]))
-            else:
-                n = int(re.search(r"round-(\d+)", p["file"]).group(1))
-                out.append(("review loop: warden", 2 if "relaunch" in p["file"] else 1, n, p["file"]))
+        for p in sorted(prompt_files.get(run_dir, []), key=lambda p: (p["mtime"], p["file"])):
+            got = review_log_role("review", p["file"])
+            if got and got[0] in ("review loop: warden", "review loop: verdict"):
+                out.append((*got, p["file"]))
         return out
 
     # ---------------------------------------------------------- events per file
@@ -444,9 +474,9 @@ def main():
                 fp = e["file"]
                 h = (e.get("head") or "").lstrip()
                 m = re.match(r"/([\w:-]+)", h)
-                skill_marks[fp].append((e["ord"], skill_role(m.group(1)) if m else None, True, e["ts"]))
+                skill_marks[fp].append((e["ord"], skill_role(m.group(1)) if m else None, True, instant_us(e["ts"])))
             elif k == "tool_call" and e.get("name") == "Skill" and not e.get("sidechain"):
-                skill_marks[e["file"]].append((e["ord"], skill_role(e.get("skill")), False, e["ts"]))
+                skill_marks[e["file"]].append((e["ord"], skill_role(e.get("skill")), False, instant_us(e["ts"])))
             elif k == "result" and e.get("out") is not None:
                 results_out[(e["file"], e["launch"])] += e["out"]
 
@@ -498,7 +528,7 @@ def main():
         if not got:
             return None
         keys, roles = got
-        i = bisect.bisect_left(keys, (r["ts"], 0)) - 1
+        i = bisect.bisect_left(keys, (instant_us(r["ts"]), 0)) - 1
         # The latest marker governs: a Skill call starts its skill's role, and
         # one that maps to none returns the turn to its base role; a prompt
         # ends whatever skill ran before it, starting its own '/<skill>' if any.
@@ -839,7 +869,7 @@ def main():
         else:
             row["project"] = None
 
-    out_rows.sort(key=lambda r: (r.get("ts") or "", r.get("mid") or r.get("key") or ""))
+    out_rows.sort(key=lambda r: (instant_us(r.get("ts")) or 0, r.get("mid") or r.get("key") or ""))
     with open(f"{D}/attributed.jsonl", "w") as f:
         for row in out_rows:
             f.write(json.dumps(row, separators=(",", ":"), sort_keys=True) + "\n")

@@ -151,13 +151,13 @@ A response is typed by the workstream it is attributed to; responses with no wor
 
 ### Rounds
 
-Review-loop tokens by the round they were spent in (1,354 runs; median 2 rounds per run, 90th percentile 6). **26.1% of round-numbered review-loop tokens are spent in round 4 or later.**
+Review-loop tokens by the round they were spent in (1,358 runs; median 2 rounds per run, 90th percentile 6). **26.1% of round-numbered review-loop tokens are spent in round 4 or later.**
 
 | round | tokens | share of round-numbered loop tokens |
 |---|---:|---:|
-| 1 | 2.09B | 29.5% |
+| 1 | 2.10B | 29.5% |
 | 2 | 2.57B | 36.1% |
-| 3 | 590.9M | 8.3% |
+| 3 | 592.6M | 8.3% |
 | 4–5 | 1.13B | 15.9% |
 | 6–10 | 661.7M | 9.3% |
 | >10 | 62.7M | 0.9% |
@@ -286,7 +286,7 @@ Each saving is computed from the rows of the driver it targets, under the assump
 | rank | lever | driver | assumption | input | cache-read | cache-write | output | saving | share of all tokens | confidence |
 |---:|---|---|---|---:|---:|---:|---:|---:|---:|---|
 | 1 | Compact or restart a launch once its context passes 200k (back to 100k) | context size | each call above 200k sends 100k instead, split across its own categories | 718.5k | 2.85B | 27.0M | 0 | **2.87B** | 17.6% | low (45% attributed & measured) |
-| 2 | Cap every review loop at 3 rounds (park instead of running round 4+) | rounds | every token spent in rounds 4 and later is not spent | 25.1M | 1.66B | 91.3M | 22.7M | **1.85B** | 11.4% | medium (94% attributed & measured) |
+| 2 | Cap every review loop at 3 rounds (park instead of running round 4+) | rounds | every token spent in rounds 4 and later is not spent | 25.4M | 1.66B | 91.3M | 22.7M | **1.85B** | 11.4% | medium (94% attributed & measured) |
 | 3 | Halve the system prompt + tool definitions fresh launches carry (fewer tools, shorter briefings) | system-prompt size | half of each fresh launch's harness estimate, on every call of the launch, in that call's recorded categories | 32.0M | 1.60B | 137.5M | 0 | **1.77B** | 10.9% | medium (93% attributed & measured) |
 | 4 | Halve subagent fan-out (answer narrow lookups in the parent) | subagent fan-out | half of all subagent tokens | 10.1k | 720.5M | 15.6M | 3.0M | **739.1M** | 4.5% | low (49% attributed & measured) |
 | 5 | Truncate tool results to 20,000 characters (page the rest on request) | tool output volume | the part of each result above 20,000 characters, on every call that carries it, in that call's recorded categories | 15.2M | 335.7M | 5.4M | 0 | **356.2M** | 2.2% | medium (84% attributed & measured) |
