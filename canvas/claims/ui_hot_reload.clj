@@ -25,7 +25,7 @@
   {:about [land/land land/restart-daemon!] :evidence "round"})
 
 (Claim reload-sweeps-dependents-in-order
-  "The dashboard's reload re-evaluates the namespaces it is named and every loaded Surface namespace that transitively requires one of them, each after the namespaces it requires, one reload at a time. A var defined by a defonce or defmulti form the landing changed is unmapped before its namespace is re-evaluated; every other defonce keeps its value. It re-evaluates no namespace outside Surface."
+  "The dashboard's reload re-evaluates the namespaces it is named and every loaded Surface namespace that transitively requires one of them, each after the namespaces it requires, one reload at a time. A var defined by a plain defonce or defmulti form — at the top level or inside top-level dos, bare or clojure.core-qualified, its body holding no other — that the landing changed is unmapped before its namespace is re-evaluated; every other such defonce keeps its value. When any namespace the reload would re-evaluate holds a defonce or defmulti any other way, or calls at its top level a macro from outside clojure.core or a head it does not resolve, the reload is refused before it re-evaluates anything, and the dashboard does not confirm it. It re-evaluates no namespace outside Surface."
   {:about [surface/ui-server] :evidence "round"})
 
 (Claim server-dispatches-through-vars

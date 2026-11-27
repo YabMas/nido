@@ -165,3 +165,31 @@
       (write! "base" "(defn v [] 2)\n")
       (is (= {:reloaded [base mid top]} (reload/reload! [base])))
       (is (= 2 @(ns-resolve top 'cached))))))
+
+(deftest a-once-form-the-text-cannot-show-refuses-the-whole-reload
+  (testing "a qualified top-level defonce is compared like a bare one"
+    (let [{:keys [write! ns]} (fixture!)
+          base (ns "base")]
+      (write! "base" "(clojure.core/defonce state (atom :old))\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" "(clojure.core/defonce state (atom :new))\n")
+      (is (= {:reloaded [base]} (reload/reload! [base])))
+      (is (= :new @@(ns-resolve base 'state)))))
+  (testing "a defonce wrapped in another form, or a top-level macro from outside clojure.core, refuses before any reload"
+    (doseq [[label body] [["inside a let" "(let [x 1] (defonce state (atom x)))\n"]
+                          ["inside a when" "(when true (defonce state (atom :v)))\n"]
+                          ["in a defonce's body" "(defonce outer (do (defonce inner 1) 2))\n"]
+                          ["a project macro" "(defmacro defstate [n v] `(defonce ~n ~v))\n(defstate state (atom :v))\n"]]]
+      (let [{:keys [write! ns]} (fixture!)
+            base (ns "base") top (ns "top")]
+        (write! "base" "(def v 1)\n")
+        (write! "top" (str "(:require [" base "])") "(def seen 1)\n")
+        (require top)
+        (reload/remember-loaded!)
+        (write! "base" (str "(def v 2)\n" body))
+        (let [r (reload/reload! [base])]
+          (is (= base (:failed r)) label)
+          (is (= [] (:reloaded r)) label)
+          (is (str/includes? (:why r) "defonce and defmulti") label)
+          (is (= 1 @(ns-resolve base 'v)) (str label ": nothing was re-evaluated")))))))

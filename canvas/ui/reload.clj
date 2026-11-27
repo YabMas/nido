@@ -10,8 +10,9 @@
    HIDES the order Surface namespaces are re-evaluated in — each after the ones it requires, read
    from the ns forms on disk, one reload at a time — which dependents are swept in — every loaded
    Surface namespace that transitively requires a named one — and which forms are unmapped before
-   re-evaluation: a var whose defonce or defmulti form changed since it was loaded; every other
-   defonce keeps its value. Only names reach it, and it re-evaluates nothing outside nido.ui."
+   re-evaluation: a var whose plain top-level defonce or defmulti form changed since it was loaded;
+   every other defonce keeps its value, and a namespace holding one any other way refuses the
+   reload. Only names reach it, and it re-evaluates nothing outside nido.ui."
   (Operation reload!
     "Reload a set of namespace names: the namespaces re-evaluated, or the one that failed and why."
     {:signature [:=> [:catn [:names [:sequential :symbol]]] :map]})

@@ -11,7 +11,8 @@
    the namespaces it requires, read from the ns forms on disk, one reload at a time. And which forms
    are unmapped first: a var whose defonce or defmulti form changed since it was loaded, because
    re-evaluating either form keeps the old value; every other defonce keeps its value, which is what
-   keeps the chat registries alive across a reload.
+   keeps the chat registries alive across a reload. Only a plain top-level form is compared; a
+   namespace holding one any other way refuses the whole reload, so the caller restarts instead.
 
    Only names cross into it, never code, and it re-evaluates nothing outside `nido.ui.`. A reload
    that throws stops there and says which namespace and why: babashka has already dropped that
@@ -70,29 +71,64 @@
         end   (loop [i start r row] (if (< r end-row) (recur (inc (str/index-of text "\n" i)) (inc r)) i))]
     (subs text (+ start (dec col)) (+ end (dec end-col)))))
 
-(defn- once-forms
-  "{var-symbol [key …]} for each defonce and defmulti form in `text` that evaluating it defines —
-   one key per such form naming the symbol, in source order, so two never overwrite each other.
+(defn- once-name? [x] (and (symbol? x) (contains? #{"defonce" "defmulti"} (name x))))
 
-   A form at the top level, or inside top-level `do`s only, is keyed by its own text: `do` gives it
-   no context, so a sibling's change is not its change. One anywhere else in a top-level form (a
-   `let`, a `when`, a vector …) is keyed by that whole top-level form's text, since what encloses it
-   can change what it evaluates to. Quoted data defines nothing and is not searched. Keys are text,
-   not the value read from it, since a read creates a fresh regex or gensym each time and those
-   compare unequal though the source is the same."
-  [text]
-  (letfn [(once? [f] (and (seq? f) (#{'defonce 'defmulti} (first f)) (symbol? (second f))))
-          (in [top f ctx]
-            (cond
-              (and (seq? f) (= 'quote (first f))) nil
-              (once? f) (cons [(second f) (or ctx (source-span text f))]
-                              (mapcat #(in top % top) (nnext f)))
-              (and (seq? f) (= 'do (first f)) (nil? ctx)) (mapcat #(in top % nil) (rest f))
-              (coll? f) (mapcat #(in top % top) f)
-              :else nil))]
-    (reduce (fn [m [sym k]] (update m sym (fnil conj []) k))
-            {}
-            (mapcat #(in (source-span text %) % nil) (forms text)))))
+(defn- mentions-once?
+  "Whether `f` holds a symbol named defonce or defmulti, under any qualifier, outside quoted data."
+  [f]
+  (cond
+    (and (seq? f) (= 'quote (first f))) false
+    (once-name? f) true
+    (coll? f) (boolean (some mentions-once? f))
+    :else false))
+
+(defn- top-forms
+  "`fs` with each top-level `do` opened, recursively: `do` gives its forms no context."
+  [fs]
+  (mapcat #(if (and (seq? %) (= 'do (first %))) (top-forms (rest %)) [%]) fs))
+
+(defn- head-doubt
+  "Why the top-level call `f` in loaded namespace `n` may define a once-form its text does not show,
+   or nil: its head is a macro from outside clojure.core, which may expand to one, or a symbol `n`
+   does not resolve, which the landing may have made one."
+  [n f]
+  (let [h (when (seq? f) (first f))]
+    (when (and (symbol? h) (not (special-symbol? h)))
+      (let [v (try (ns-resolve (the-ns n) h) (catch Throwable _ nil))
+            m (some-> v meta)]
+        (cond
+          (nil? v) (str "its top-level " h " resolves to nothing loaded, so it may be a macro the landing added")
+          (and (var? v) (:macro m) (not= 'clojure.core (some-> (:ns m) ns-name)))
+          (str "its top-level " h " is a macro from " (ns-name (:ns m)) ", which may define a defonce or defmulti")
+          :else nil)))))
+
+(defn- once-forms
+  "{:forms {var-symbol [key …]}} for the defonce and defmulti forms of `text`, the source of loaded
+   namespace `n` — one key per such form naming the symbol, in source order, its own text — or
+   {:unsure \"…\"} when the text cannot show them all.
+
+   Only a plain one counts: a top-level form, or one inside top-level `do`s, whose head is defonce
+   or defmulti (bare or clojure.core-qualified), naming a symbol, its body holding no other. Any
+   other mention of either — inside a `let`, a `when`, a body, under another qualifier — and any
+   top-level call of a macro from outside clojure.core or of a head `n` does not resolve, is a
+   once-form the reload cannot tell changed or not, so the reload is refused rather than risk
+   serving its old value. Quoted data defines nothing. Keys are text, not the value read from it,
+   since a read creates a fresh regex or gensym each time and those compare unequal."
+  [n text]
+  (reduce (fn [acc f]
+            (let [h (when (seq? f) (first f))]
+              (cond
+                (and ('#{defonce defmulti clojure.core/defonce clojure.core/defmulti} h)
+                     (symbol? (second f)) (not (mentions-once? (nnext f))))
+                (update-in acc [:forms (second f)] (fnil conj []) (source-span text f))
+
+                (mentions-once? f)
+                (reduced {:unsure (str "it holds a defonce or defmulti that is not a plain top-level form"
+                                       (when (symbol? h) (str ", in its top-level " h)))})
+
+                :else (if-let [why (head-doubt n f)] (reduced {:unsure why}) acc))))
+          {:forms {}}
+          (top-forms (forms text))))
 
 (defonce ^:private loaded-forms
   ;; ns -> the once-forms its loaded code was evaluated from: every Surface namespace loaded when
@@ -114,8 +150,10 @@
   (reset! loaded-forms
           (into {} (for [n (loaded-surface)
                          :let [t (source-of n)]
-                         :when t]
-                     [n (once-forms t)]))))
+                         :when t
+                         :let [o (once-forms n t)]
+                         :when (:forms o)]
+                     [n (:forms o)]))))
 
 (defn- closure
   "Every namespace `n` reaches through `graph`'s requires."
@@ -153,17 +191,17 @@
    of another loaded for the first time, from the source the classpath holds now."
   [before]
   (doseq [m (remove before (loaded-surface))
-          :let [t (source-of m)]
-          :when t]
-    (swap! loaded-forms assoc m (once-forms t))))
+          :let [t (source-of m)
+                o (when t (once-forms m t))]
+          :when (:forms o)]
+    (swap! loaded-forms assoc m (:forms o))))
 
 (defn- reload-one!
-  "Unmap the once-forms of `n` that changed, then re-evaluate it. nil, or why it failed. A Surface
+  "Unmap the once-forms `now` (`once-forms`) of `n` that changed, then re-evaluate it. nil, or why it failed. A Surface
    namespace its reload loads for the first time is remembered as it loaded, whether or not the
    reload of `n` completed."
-  [n text]
-  (let [now    (once-forms text)
-        was    (get @loaded-forms n ::unknown)
+  [n now]
+  (let [was    (get @loaded-forms n ::unknown)
         before (conj (loaded-surface) n)]
     (doseq [[sym src] now
             :when (or (= ::unknown was) (not= src (get was sym)))]
@@ -186,7 +224,9 @@
    that is not loaded is not loaded by it: whatever later requires it reads it from disk.
 
    {:reloaded [ns …]} once every one was re-evaluated, or {:failed ns :why \"…\" :reloaded [ns …]}
-   at the first that was not — a name outside `nido.ui.` among them is refused before any reload."
+   at the first that was not. Refused before any reload: a name outside `nido.ui.` among them, and
+   a namespace in the sweep whose defonce and defmulti forms its text cannot show (`once-forms`) —
+   the caller then restarts the process, which is always correct."
   [names]
   (locking reload-lock
     (if-let [bad (first (remove surface? names))]
@@ -195,11 +235,17 @@
             text   (memoize source-of)
             texts  (into {} (keep (fn [n] (when-let [t (text n)] [n t]))) loaded)
             graph  (memoize (fn [n] (if-let [t (text n)] (set (filter surface? (requires t))) #{})))
-            plan   (sweep (map symbol names) loaded graph)]
-        (loop [[n & more] plan done []]
-          (cond
-            (nil? n) {:reloaded done}
-            (nil? (get texts n)) {:failed n :why "its source is not on the classpath" :reloaded done}
-            :else (if-let [why (reload-one! n (get texts n))]
-                    {:failed n :why why :reloaded done}
-                    (recur more (conj done n)))))))))
+            plan   (sweep (map symbol names) loaded graph)
+            onces  (into {} (for [n plan :let [t (get texts n)] :when t] [n (once-forms n t)]))]
+        (if-let [n (some #(when (nil? (get texts %)) %) plan)]
+          {:failed n :why "its source is not on the classpath" :reloaded []}
+          (if-let [[n o] (first (filter (comp :unsure val) (sort-by key onces)))]
+            ;; refused before any reload, so nothing is left half-reloaded
+            {:failed n :why (str "the reload cannot tell its defonce and defmulti forms apart: " (:unsure o))
+             :reloaded []}
+            (loop [[n & more] plan done []]
+              (if (nil? n)
+                {:reloaded done}
+                (if-let [why (reload-one! n (:forms (get onces n)))]
+                  {:failed n :why why :reloaded done}
+                  (recur more (conj done n)))))))))))
