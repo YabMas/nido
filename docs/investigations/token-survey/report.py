@@ -215,7 +215,7 @@ def main():
         whole = sum(v for v in parts.values() if v)
         if not whole:
             acc.unknown["context"] += 1
-            return
+            return False
         acc.inp += t * (parts["inp"] or 0) / whole
         acc.cr += t * (parts["cr"] or 0) / whole
         cw = t * (parts["cw"] or 0) / whole
@@ -225,6 +225,7 @@ def main():
             acc.cw1h += cw * c1 / (c5 + c1)
         else:
             acc.cwx += cw
+        return True
 
     dates = sorted(r["ts"] for r in rows if r.get("ts"))
     first_by_store = collections.defaultdict(lambda: "9999")
@@ -666,56 +667,77 @@ def main():
     w("## 6. Candidate levers, ranked by tokens saved")
     w("")
     w("Each saving is computed from the rows of the driver it targets, under the assumption stated beside it; "
-      "categories show where the saving falls. **Confidence rule:** the share of the lever's base tokens that is "
-      "both attributed (not `unattributed`) and measured per response (not an aggregate estimate) — ≥ 95% high, "
+      "categories show where the saving falls. **Confidence rule:** the share of the tokens the lever's saving "
+      "sums — each call's or row's contribution to it — that is both attributed (not `unattributed`) and measured per response (not an aggregate estimate) — ≥ 95% high, "
       "≥ 80% medium, otherwise low. Levers whose saving is itself estimated from recorded text (tool output, "
       "repeated reads, harness prompt) are capped at medium, because the characters-per-token rate is an "
       "assumption.")
     w("")
     levers = []
 
-    def conf(base_rows, estimated):
-        bt = sum(r["total"] for r in base_rows) or 1
-        good = sum(r["total"] for r in base_rows if r["measured"] and r["role"] != "unattributed")
-        s = good / bt
-        c = "high" if s >= 0.95 else "medium" if s >= 0.80 else "low"
-        if estimated and c == "high":
-            c = "medium"
-        return c, s
+    class Lever(Acc):
+        """A lever's saving, built from (row, tokens) contributions. Its confidence
+        is read off the same contributions, so the share it states is of exactly
+        the tokens the saving sums."""
+        def __init__(self, estimated):
+            super().__init__()
+            self.estimated = estimated
+            self.w_all = self.w_good = 0.0
+
+        def _weigh(self, r, t):
+            self.w_all += t
+            if r["measured"] and r["role"] != "unattributed":
+                self.w_good += t
+
+        def save(self, r, t):
+            """t tokens no longer sent on call r, in r's recorded categories."""
+            if alloc(self, r, t):
+                self._weigh(r, t)
+
+        def take(self, r, frac=1.0):
+            """A fraction of row r's own tokens, category by category."""
+            one = Acc()
+            one.add(r)
+            for c in ("inp", "cr", "cw5", "cw1h", "cwx", "out", "agg"):
+                setattr(self, c, getattr(self, c) + frac * getattr(one, c))
+            self.unknown.update(one.unknown)
+            self._weigh(r, frac * r["total"])
+
+        def conf(self):
+            s = self.w_good / self.w_all if self.w_all else 0.0
+            c = "high" if s >= 0.95 else "medium" if s >= 0.80 else "low"
+            if self.estimated and c == "high":
+                c = "medium"
+            return c, s
 
     # L: cap rounds at 3.
     late_rows = [r for r in rows if loop_role(r) in LOOP_ROLES and (r.get("round") or 0) > 3]
-    acc = Acc()
+    acc = Lever(False)
     for r in late_rows:
-        acc.add(r)
+        acc.take(r)
     levers.append(("Cap every review loop at 3 rounds (park instead of running round 4+)", "rounds",
-                   "every token spent in rounds 4 and later is not spent", acc, conf(late_rows, False)))
+                   "every token spent in rounds 4 and later is not spent", acc))
     # L: halve harness prompt.
-    acc = Acc()
-    base = []
+    acc = Lever(True)
     for m, h in harness.items():
         k, i, n = pos[m]
         for rr in by_launch[k][i:]:   # the prefix is sent on every call of the launch
-            alloc(acc, rr, 0.5 * h)
-        base.append(mid_row[m])
+            acc.save(rr, 0.5 * h)
     levers.append(("Halve the system prompt + tool definitions fresh launches carry (fewer tools, "
                    "shorter briefings)", "system-prompt size",
                    "half of each fresh launch's harness estimate, on every call of the launch, in that call's recorded categories",
-                   acc, conf(base, True)))
+                   acc))
     # L: cap tool results.
-    acc = Acc()
-    base = []
+    acc = Lever(True)
     for c, r, ch, sends in big_results:
         t = (ch - 20_000) / CHARS_PER_TOKEN
         for rr in receivers(r, sends):
-            alloc(acc, rr, t)
-        base.append(r)
+            acc.save(rr, t)
     levers.append(("Truncate tool results to 20,000 characters (page the rest on request)", "tool output volume",
                    "the part of each result above 20,000 characters, on every call that carries it, in that call's recorded categories",
-                   acc, conf(base, True)))
+                   acc))
     # L: repeated reads.
-    acc = Acc()
-    base = []
+    acc = Lever(True)
     rs2 = collections.defaultdict(int)
     for c, r, chars, sends in sorted(tool_rows, key=lambda t: (t[1]["launch_key"], pos[t[1]["mid"]][1])):
         if c.get("name") == "Read" and c.get("path"):
@@ -724,45 +746,38 @@ def main():
             if rs2[kk] > 1:
                 t = chars / CHARS_PER_TOKEN
                 for rr in receivers(r, sends):
-                    alloc(acc, rr, t)
-                base.append(r)
+                    acc.save(rr, t)
     levers.append(("Stop re-reading files already in context (read once per launch, or diff-only re-reads)",
-                   "repeated reads", "every repeated read's result, on every call that carries it, in that call's recorded categories", acc,
-                   conf(base, True)))
+                   "repeated reads", "every repeated read's result, on every call that carries it, in that call's recorded categories", acc))
     # L: eliminate retries.
-    acc = Acc()
+    acc = Lever(False)
     for r in retry:
-        acc.add(r)
+        acc.take(r)
     levers.append(("Remove the causes of reasks and relaunches (schema-valid first answers)", "retries",
-                   "every retry launch's tokens", acc, conf(retry, False)))
+                   "every retry launch's tokens", acc))
     # L: compact long contexts.
-    acc = Acc()
+    acc = Lever(False)
     for r in big:
-        acc.cr += max(ctx(r) - 100_000, 0) * (r["cr"] or 0) / max(ctx(r), 1)
-        acc.cw1h += max(ctx(r) - 100_000, 0) * (r["cw"] or 0) / max(ctx(r), 1)
-        acc.inp += max(ctx(r) - 100_000, 0) * (r["inp"] or 0) / max(ctx(r), 1)
+        acc.save(r, max(ctx(r) - 100_000, 0))
     levers.append(("Compact or restart a launch once its context passes 200k (back to 100k)", "context size",
-                   "each call above 200k sends 100k instead, split across its own categories", acc, conf(big, False)))
+                   "each call above 200k sends 100k instead, split across its own categories", acc))
     # L: fan-out.
-    acc = Acc()
+    acc = Lever(False)
     for r in side:
-        if r["measured"]:
-            acc.inp += 0.5 * (r["inp"] or 0)
-            acc.cr += 0.5 * (r["cr"] or 0)
-            acc.cwx += 0.5 * (r["cw"] or 0)
-            acc.out += 0.5 * (r["out"] or 0)
+        acc.take(r, 0.5)
     levers.append(("Halve subagent fan-out (answer narrow lookups in the parent)", "subagent fan-out",
-                   "half of all subagent tokens", acc, conf(side, False)))
+                   "half of all subagent tokens", acc))
     levers.sort(key=lambda l: -l[3].total)
     w("| rank | lever | driver | assumption | input | cache-read | cache-write | output | saving | share of all tokens | confidence |")
     w("|---:|---|---|---|---:|---:|---:|---:|---:|---:|---|")
-    for i, (name, drv, assume, acc, (c, s)) in enumerate(levers, 1):
+    for i, (name, drv, assume, acc) in enumerate(levers, 1):
+        c, s = acc.conf()
         w(f"| {i} | {name} | {drv} | {assume} | {M(acc.inp)} | {M(acc.cr)} | {M(acc.cw5 + acc.cw1h + acc.cwx)} | "
           f"{M(acc.out)} | **{M(acc.total)}** | {pct(acc.total, grand)} | {c} ({100 * s:.0f}% attributed & measured) |")
     w("")
     w("The savings overlap (a late round's calls are also long-context calls), so they do not add up. "
       "A saving split by a call's recorded categories leaves out a category the call did not record: "
-      + (", ".join(f"{name}: {sum(acc.unknown.values()):,} calls" for name, _, _, acc, _ in levers
+      + (", ".join(f"{name}: {sum(acc.unknown.values()):,} calls" for name, _, _, acc in levers
                    if acc.unknown) or "no call lacked one") + ".")
     w("")
 
@@ -783,8 +798,10 @@ def main():
       f"log's rounded 'tokens used' footer for that launch. They count in the totals and the aggregate column and in no per-category "
       f"figure.")
     fc = collections.Counter(f["why"].split(":")[0] for f in failures)
-    w(f"- **Parse failures:** {len(failures):,} files or lines could not be read — "
-      + "; ".join(f"{v:,} × {k}" for k, v in fc.most_common()) + ". They contribute no tokens.")
+    w(f"- **Parse failures:** {len(failures):,} files, lines or records could not be read — "
+      + "; ".join(f"{v:,} × {k}" for k, v in fc.most_common()) + ". They contribute no tokens; an unreadable "
+      "ledger entry, core event or run.edn (`edn`) is attribution evidence lost, so tokens its run or "
+      "workstream would have claimed may be unattributed instead.")
     scaled = sum(1 for r in rows if r.get("out_scaled"))
     w(f"- **Output in log-only launches is rescaled.** A stream log records each message's usage at its first "
       f"content block, so its output counts fall short; where no transcript completes them (review-loop and core-turn "

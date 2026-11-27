@@ -12,7 +12,7 @@ nowhere else; the attributor and the reporter read only these tables.
                     units, and every EDN record (run.edn, the ledger, the core's
                     entry and provision events) read by ledger_export.clj
   totals.jsonl      aggregate-only observations (a codex log's rounded total)
-  failures.jsonl    every file or line the collector could not read
+  failures.jsonl    every file, line or record the collector could not read
 
 Token categories a source does not carry are null (unknown), never zero.
 
@@ -71,6 +71,23 @@ def _text_of(content):
     return ""
 
 
+def read_record(text, path, line, failures, table=None):
+    """The JSON object `text` holds, or None with a failure row naming `path` and
+    `line` appended to `failures`: every record any parser here reads goes
+    through this, so nothing unreadable becomes a data row."""
+    try:
+        o = json.loads(text)
+    except ValueError:
+        why = "json"
+    else:
+        if isinstance(o, dict):
+            return o
+        why = "json: not an object"
+    f = {"file": path, "line": line, "why": why}
+    failures.append({"table": table, **f} if table else f)
+    return None
+
+
 def _result_chars(content):
     """Characters of a tool result's text as the model reads it (not its JSON escaping)."""
     if isinstance(content, str):
@@ -103,12 +120,8 @@ def parse_claude_jsonl(path, source, keys):
         for ord_, line in enumerate(f):
             if not line.strip():
                 continue
-            try:
-                o = json.loads(line)
-            except ValueError:
-                failures.append({"file": path, "line": ord_, "why": "json"})
-                continue
-            if not isinstance(o, dict):
+            o = read_record(line, path, ord_, failures)
+            if o is None:
                 continue
             t = o.get("type")
             if first_parent == "unseen" and t in ("user", "assistant"):
@@ -227,10 +240,8 @@ def parse_codex_rollout(path):
                     and '"custom_tool_call"' not in line and '"function_call_output"' not in line
                     and '"custom_tool_call_output"' not in line and '"task_started"' not in line):
                 continue
-            try:
-                o = json.loads(line)
-            except ValueError:
-                failures.append({"file": path, "line": ord_, "why": "json"})
+            o = read_record(line, path, ord_, failures)
+            if o is None:
                 continue
             t = o.get("type")
             p = o.get("payload") or {}
@@ -410,18 +421,15 @@ def join_keys(out, until):
         if edn is not None:
             edn_raw.append({"run_edn": True, "run_dir": rd, "run_id": run_id, "content": edn})
         rep = read_text(os.path.join(rd, "report.json"))
-        if rep is not None:
-            try:
-                j = json.loads(rep)
-                tgt = j.get("target") if isinstance(j.get("target"), dict) else {}
-                summ = j.get("summary") if isinstance(j.get("summary"), dict) else {}
-                rev = j.get("review-entry") if isinstance(j.get("review-entry"), dict) else {}
-                rows.append({"table": "report_json", "run_dir": rd, "run_id": run_id,
-                             "cwd": tgt.get("cwd"), "started_at": j.get("started-at"),
-                             "ended_at": j.get("ended-at"), "status": j.get("status"),
-                             "rounds": summ.get("rounds"), "review_entry_ws": rev.get("ws-id")})
-            except ValueError:
-                rows.append({"table": "failure", "file": os.path.join(rd, "report.json"), "why": "json"})
+        j = read_record(rep, os.path.join(rd, "report.json"), None, rows, table="failure") if rep is not None else None
+        if j is not None:
+            tgt = j.get("target") if isinstance(j.get("target"), dict) else {}
+            summ = j.get("summary") if isinstance(j.get("summary"), dict) else {}
+            rev = j.get("review-entry") if isinstance(j.get("review-entry"), dict) else {}
+            rows.append({"table": "report_json", "run_dir": rd, "run_id": run_id,
+                         "cwd": tgt.get("cwd"), "started_at": j.get("started-at"),
+                         "ended_at": j.get("ended-at"), "status": j.get("status"),
+                         "rounds": summ.get("rounds"), "review_entry_ws": rev.get("ws-id")})
         for pf in sorted(glob.glob(f"{rd}/*-prompt.txt")):
             rows.append({"table": "prompt_file", "run_dir": rd, "file": os.path.basename(pf),
                          "chars": _size(pf), "mtime": os.path.getmtime(pf)})

@@ -28,79 +28,84 @@
     []
     (vec (sort (set (keep s [(:run-id m) (:within-run m)]))))))
 
-(defn entry-row [{:strs [ws seq file content]}]
-  (let [m (read-edn content)
-        m (if (map? m) m {})]
-    {:table        "entry"
-     :ws           ws
-     :seq          seq
-     :file         file
-     :unreadable   (when-not (map? (read-edn content)) true)
-     :format       (kw (:format m))
-     :at           (s (:at m))
-     :verdict      (kw (:verdict m))
-     :recommend    (kw (:recommend m))
-     :status       (kw (:status m))
-     :rounds       (when (number? (:rounds m)) (:rounds m))
-     :commit       (s (:commit m))
-     :session      (s (:session m))
-     :goal         (s (:goal m))
-     :title        (s (:title m))
-     :summary      (some-> (s (:summary m)) (subs 0 (min 600 (count (:summary m)))))
-     :determination (or (kw (:determination m)) (s (:determination m)))
-     :run-ids      (stamps m)}))
+(defn entry-row [{:strs [ws seq file]} m]
+  {:table        "entry"
+   :ws           ws
+   :seq          seq
+   :file         file
+   :format       (kw (:format m))
+   :at           (s (:at m))
+   :verdict      (kw (:verdict m))
+   :recommend    (kw (:recommend m))
+   :status       (kw (:status m))
+   :rounds       (when (number? (:rounds m)) (:rounds m))
+   :commit       (s (:commit m))
+   :session      (s (:session m))
+   :goal         (s (:goal m))
+   :title        (s (:title m))
+   :summary      (some-> (s (:summary m)) (subs 0 (min 600 (count (:summary m)))))
+   :determination (or (kw (:determination m)) (s (:determination m)))
+   :run-ids      (stamps m)})
 
-(defn summary-row [{:strs [ws content]}]
-  (let [m (read-edn content)
-        m (if (map? m) m {})]
-    {:table        "ws"
-     :ws           ws
-     :project      (s (:project m))
-     :title        (s (:title m))
-     :closed       (boolean (:closed? m))
-     :discarded    (boolean (:discarded? m))
-     :intake       (boolean (:intake? m))
-     :created-at   (s (:created-at m))
-     :last-at      (s (:last-at m))
-     :external-refs (vec (keep (fn [r] (when (map? r) (s (:id r)))) (:external-refs m)))}))
+(defn summary-row [{:strs [ws]} m]
+  {:table        "ws"
+   :ws           ws
+   :project      (s (:project m))
+   :title        (s (:title m))
+   :closed       (boolean (:closed? m))
+   :discarded    (boolean (:discarded? m))
+   :intake       (boolean (:intake? m))
+   :created-at   (s (:created-at m))
+   :last-at      (s (:last-at m))
+   :external-refs (vec (keep (fn [r] (when (map? r) (s (:id r)))) (:external-refs m)))})
 
 (defn event-row
   "A core event: an :entry-appended row's time and :amended-by stamp (the
    index's stamp for an amender's entry), or a :provision-recorded unit's cwd."
-  [{:strs [ws content]}]
-  (let [m (read-edn content)
-        m (if (map? m) m {})]
-    (case (:event m)
-      :entry-appended     (let [row (:row m)]
-                            (when (and (map? row) (integer? (:seq row)) (s (:at row)))
-                              {:table "entry_at" :ws ws :seq (:seq row) :at (:at row)
-                               :amended-by (s (:amended-by row))}))
-      :provision-recorded (when (and (s (:cwd m)) (s (:unit m)))
-                            {:table "unit_cwd" :ws ws :unit (:unit m) :cwd (:cwd m)})
-      nil)))
+  [{:strs [ws]} m]
+  (case (:event m)
+    :entry-appended     (let [row (:row m)]
+                          (when (and (map? row) (integer? (:seq row)) (s (:at row)))
+                            {:table "entry_at" :ws ws :seq (:seq row) :at (:at row)
+                             :amended-by (s (:amended-by row))}))
+    :provision-recorded (when (and (s (:cwd m)) (s (:unit m)))
+                          {:table "unit_cwd" :ws ws :unit (:unit m) :cwd (:cwd m)})
+    nil))
 
 (defn run-edn-row
   "A run.edn's keys, as the run wrote them."
-  [{:strs [run_dir run_id content]}]
-  (let [m (read-edn content)
-        m (if (map? m) m {})]
-    {:table             "run_edn"
-     :run_dir           run_dir
-     :run_id            (or (s (:id m)) run_id)
-     :claude_session_id (s (:claude-session-id m))
-     :workstream_id     (s (:workstream-id m))
-     :trigger           (kw (:trigger m))
-     :skill             (kw (:skill m))
-     :project           (kw (:project m))
-     :fired_at          (s (:fired-at m))}))
+  [{:strs [run_dir run_id]} m]
+  {:table             "run_edn"
+   :run_dir           run_dir
+   :run_id            (or (s (:id m)) run_id)
+   :claude_session_id (s (:claude-session-id m))
+   :workstream_id     (s (:workstream-id m))
+   :trigger           (kw (:trigger m))
+   :skill             (kw (:skill m))
+   :project           (kw (:project m))
+   :fired_at          (s (:fired-at m))})
+
+(defn source-of
+  "Where record `row` was read from, for its failure row."
+  [{:strs [ws seq file summary event run_edn run_dir]}]
+  (cond run_edn  (str run_dir "/run.edn")
+        event    (str "core.db events " ws)
+        summary  (str "core.db summaries " ws)
+        file     (str "core.db legacy_entries " ws "/" file)
+        :else    (str "core.db entries " ws "#" seq)))
 
 (with-open [r (io/reader (first *command-line-args*))]
   (doseq [line (line-seq r)
           :when (not (str/blank? line))]
     (let [row (json/parse-string line)
-          out (cond (get row "summary") (summary-row row)
-                    (get row "event")   (event-row row)
-                    (get row "run_edn") (run-edn-row row)
-                    :else               (entry-row row))]
+          m   (read-edn (get row "content"))
+          ;; Every record is read here, once: one the reader cannot make a map of
+          ;; is a failure naming it, never a data row.
+          out (cond (not (map? m))    {:table "failure" :file (source-of row)
+                                       :why "edn: unreadable record"}
+                    (get row "summary") (summary-row row m)
+                    (get row "event")   (event-row row m)
+                    (get row "run_edn") (run-edn-row row m)
+                    :else               (entry-row row m))]
       (when out
         (println (json/generate-string (into {} (remove (comp nil? val)) out)))))))
