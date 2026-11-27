@@ -484,7 +484,9 @@ def main():
     drivers["fan-out"] = side_tok
 
     # System-prompt size.
-    firsts = [r for r in measured if r.get("first_in_launch")]
+    # Every launch, a codex one known only by its footer included; only the
+    # fresh ones, all measured per response, are measured below.
+    firsts = [r for r in rows if r.get("first_in_launch")]
     fresh = [r for r in firsts if r.get("fresh") is True]
     carried = [r for r in firsts if r.get("fresh") is False]
     unknown = [r for r in firsts if r.get("fresh") is None]
@@ -492,8 +494,8 @@ def main():
     w("")
     w(f"Read only from launches whose own record shows a fresh start: the first launch of its session in a core "
       f"turn's run-1 or in a review run, or a transcript whose first record has no parent. A later launch of a "
-      f"conversation already launched there resumes it, and launches of one log that its rollout cannot separate "
-      f"show neither. Of {len(firsts):,} launches, "
+      f"conversation already launched there resumes it, and launches of one log that its rollout cannot separate, "
+      f"like codex launches known only by a footer total, show neither. Of {len(firsts):,} launches, "
       f"{len(fresh):,} ({pct(len(fresh), len(firsts))}) are fresh, {len(carried):,} ({pct(len(carried), len(firsts))}) "
       f"resume a carried conversation and {len(unknown):,} ({pct(len(unknown), len(firsts))}) show neither "
       f"(freshness unknown); only the fresh ones are measured here. A fresh launch's starting context (its first "
@@ -810,7 +812,7 @@ def main():
       f"stream logs whose responses no transcript holds) each response's output is scaled to the launch's `result` "
       f"total. {scaled:,} responses ({pct(scaled, len(measured))}) were scaled.")
     unk = collections.Counter()
-    for r in measured:
+    for r in rows:   # a footer row records no category at all
         for c in ("inp", "cr", "cw", "out"):
             if r[c] is None:
                 unk[(r["src"], c)] += 1

@@ -394,14 +394,22 @@ def main():
             elif k == "result" and e.get("out") is not None:
                 results_out[(e["file"], e["launch"])] += e["out"]
 
-    # Skill transitions are read off the launch, not off one file: every copy
-    # of it (a stream, its transcript) contributes its markers, so a prompt only
-    # the transcript records still governs a response only the stream holds.
-    # A marker joins the launch of the first response after it in its file (or
-    # of that file's last response when none follows), and takes its place in
-    # that launch by its own recorded time — never by where its file's held
-    # responses fall, which differ from copy to copy.
+    # Skill transitions are read off the turn (see skill_scope), not off one
+    # file: every copy of it (a stream, its transcript) and every run of it
+    # contributes its markers, so a prompt only the transcript records still
+    # governs a response only the stream holds. A marker joins the scope of the
+    # first response after it in its file (or of that file's last response when
+    # none follows), and takes its place there by its own recorded time — never
+    # by where its file's held responses fall, which differ from copy to copy.
     launch_marks = None
+
+    def skill_scope(r):
+        """What a skill's role lasts for: the core turn the response belongs to
+        — every run of it, and every copy — so a skill started in one run holds
+        in the run that resumes it until a prompt ends it; outside a turn, its
+        launch."""
+        t = turn_by_dir.get(r.get("turn_dir")) or turn_by_sid.get(r.get("sid"))
+        return "turn " + t["turn_dir"] if t else launch_of(r)
 
     def build_launch_marks():
         in_file = collections.defaultdict(list)   # file -> [(ord, response)]
@@ -421,7 +429,7 @@ def main():
                 # A prompt precedes a response of its own instant; a Skill call
                 # carries its response's time and keeps the role that response
                 # had, so it acts from the next one.
-                out[launch_of(at)].append(((ts, -1 if is_prompt else 1, fp, o), role))
+                out[skill_scope(at)].append(((ts, -1 if is_prompt else 1, fp, o), role))
         for v in out.values():
             v.sort(key=lambda x: x[0])
         return {k: ([m[0] for m in v], [m[1] for m in v]) for k, v in out.items()}
@@ -430,7 +438,7 @@ def main():
         nonlocal launch_marks
         if launch_marks is None:
             launch_marks = build_launch_marks()
-        got = launch_marks.get(launch_of(r))
+        got = launch_marks.get(skill_scope(r))
         if not got:
             return None
         keys, roles = got
@@ -729,7 +737,9 @@ def main():
             "review_role": None if how else review_role,
             "attempt": (got[1] if got else 1) + li, "round": got[2] if got else None,
             "ws": w, "rule": "review run directory · " + how if how else None,
-            "run_id": run_id, "fresh": None, "sidechain": False, "file": t["file"],
+            # A footer is a whole launch whose record shows no start: it opens
+            # its launch, with freshness unknown.
+            "run_id": run_id, "fresh": None, "first_in_launch": True, "sidechain": False, "file": t["file"],
             "sid": t.get("codex_sid"), "launch_key": t.get("key") or t["file"]})
 
     # Turn failure status, for the retries driver.
