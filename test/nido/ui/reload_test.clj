@@ -597,3 +597,30 @@
       (let [r (reload/reload! [base])]
         (is (= base (:failed r)))
         (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")))))
+
+(deftest a-core-function-not-known-safe-refuses
+  (testing "a load-time refer that changes what a later call names refuses the reload"
+    (let [{:keys [write! nsym dir tag]} (fixture!)
+          lib  (macro-lib! dir tag)
+          base (nsym "base")]
+      (require lib)
+      (write! "base" "(def v 1)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" (str "(def v 2)\n(refer '" lib " :only '[mk])\n(mk)\n(ns-unmap *ns* 'mk)\n(defn mk [] nil)\n"))
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")
+        (is (nil? (ns-resolve base 'hidden)) "no defonce was made")))))
+
+(deftest a-once-form-the-landing-removed-is-unmapped
+  (testing "a defonce deleted by the landing no longer maps its old value"
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base")]
+      (write! "base" "(def v 1)\n(defonce state :old)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" "(def v 2)\n")
+      (is (= {:reloaded [base]} (reload/reload! [base])))
+      (is (= 2 @(ns-resolve base 'v)))
+      (is (nil? (ns-resolve base 'state)) "the removed defonce is unmapped"))))

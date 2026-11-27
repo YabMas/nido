@@ -304,15 +304,38 @@
         :unknown (str lib "/" sym " is defined by a " (first form) " form, which may make it a macro"))))
     (str lib "/" sym " is defined by no form its landed source shows, so it may be a macro")))
 
-(def ^:private code-reachers
-  "The clojure.core vars through which code reaches code no form of the source shows: those that
-   evaluate or load code (and so may define a once-form, or re-evaluate a namespace outside
-   Surface), those that reach a var by its name (and so may reach any of these), those that move
-   evaluation to another namespace, and those that remake a var's metadata (and so may make it a
-   macro). A reference to one, called or passed as a value, refuses the reload."
-  '#{eval load load-string load-file load-reader require use requiring-resolve
-     resolve ns-resolve find-var intern ns-map ns-publics ns-interns ns-refers ns-aliases
-     in-ns alter-meta! reset-meta!})
+(def ^:private load-safe
+  "The clojure.core functions a form the reload evaluates may reference: each one computes on the
+   values it is handed and neither evaluates or loads code, reaches a var or a namespace by its
+   name, moves evaluation to another namespace, nor changes what a name maps to or a var's
+   metadata. The set is fixed rather than derived — it lists what is known safe, so a core function
+   not on it, called or passed as a value, refuses the reload whatever it does (refer, ns-unmap,
+   intern, alias, eval, require, in-ns, alter-meta! and every one added later). clojure.core's
+   macros are not listed: each is expanded and its expansion judged."
+  '#{* *err* *ns* *out* + - -locking-impl / < <= = == > >= abs add-watch apply array-map
+     assoc assoc-in atom binding-conveyor-fn boolean boolean? butlast char char? chunk
+     chunk-append chunk-buffer chunk-cons chunk-first chunk-rest chunked-seq? class class?
+     coll? comp compare compare-and-set! complement completing concat conj cons constantly
+     contains? count cycle dec dedupe deliver deref disj dissoc distinct distinct? double
+     drop drop-last drop-while empty empty? even? every-pred every? ex-cause ex-data ex-info
+     ex-message false? ffirst filter filterv find first flatten flush fn? fnext fnil force
+     format frequencies future-call gensym get get-in group-by hash hash-map hash-set ident?
+     identity ifn? inc instance? int int? integer? interleave interpose into iterate juxt
+     keep keep-indexed key keys keyword keyword? last list list* list? long map map-indexed
+     map? mapcat mapv max max-key memoize merge merge-with meta min min-key mod name
+     namespace nat-int? neg-int? neg? newline next nfirst nil? nnext not not-any? not-empty
+     not-every? not= ns-name nth nthnext nthrest number? odd? parse-boolean parse-double
+     parse-long parse-uuid partial partition partition-all partition-by peek pop
+     pop-thread-bindings pos-int? pos? pr pr-str print print-str println println-str prn
+     prn-str promise push-thread-bindings qualified-keyword? quot random-uuid range re-find
+     re-groups re-matcher re-matches re-pattern re-seq realized? reduce reduce-kv reduced
+     reduced? rem remove remove-watch repeat repeatedly replace reset! rest reverse rseq
+     second select-keys seq seq-to-map-for-destructuring sequence seq? sequential? set set?
+     simple-keyword? slurp some some-fn some? sort sort-by sorted-map sorted-set
+     special-symbol? spit split-at split-with str string? subs subvec swap! swap-vals!
+     symbol symbol? take take-last take-nth take-while trampoline transduce tree-seq true?
+     unchecked-inc update update-in update-keys update-vals uuid? val vals var? vary-meta
+     vec vector vector? volatile! vreset! vswap! with-meta zero? zipmap})
 
 (defn- judge-var
   "How `sym` in `lib` stands as a head, by what will be in force when the reload evaluates it: nil
@@ -341,7 +364,7 @@
 
 (defn- symbol-doubt
   "Why the symbol `s`, in any position of a form of `n` and no local there (`locals`), refuses the
-   reload, or nil: it names one of the `code-reachers`, or names nothing — no definition, refer,
+   reload, or nil: it names a clojure.core function outside `load-safe`, or names nothing — no definition, refer,
    alias or class — so it may be anything the landing made it. Interop names are left to the forms
    that hold them."
   [n env own locals s]
@@ -350,9 +373,11 @@
     (let [nm (name s)] (and (nil? (namespace s)) (or (str/starts-with? nm ".") (str/ends-with? nm ".")))) nil
     :else
     (if-let [[lib sym] (resolve-in env own s)]
-      (when-let [r (some (fn [[l k]] (when (and (= 'clojure.core l) (code-reachers k)) k))
+      (when-let [r (some (fn [[l k]] (when (and (= 'clojure.core l) (not (load-safe k))
+                                                (not (some-> (ns-resolve 'clojure.core k) meta :macro)))
+                                       k))
                          (cons [lib sym] (when (= lib (:self env)) (prior-bindings env s))))]
-        (str "it refers to " r ", which may evaluate or load code no form shows"))
+        (str "it refers to " r ", a clojure.core function not known to leave code and the names in force alone"))
       (when-not (class? (try (ns-resolve (in-force-ns n) s) (catch Throwable _ nil)))
         (str "it names " s ", which nothing it defines, refers or requires names, so it may be anything the landing made it")))))
 
@@ -382,7 +407,7 @@
    told apart from what the namespace names. Refused: a defonce or defmulti the expansion holds; a
    call, at any depth, of a macro from outside clojure.core, whose expansion may read what loading
    gives it (&env, &form, the bound namespace and dynamic vars) and so is not reproduced here;
-   a symbol in any position, called or as a value, that names one of the `code-reachers` or names
+   a symbol in any position, called or as a value, that names a clojure.core function outside `load-safe` or names
    nothing (`symbol-doubt`); a head whose definition the landing may make a macro; and an expansion
    that fails. What a symbol names is decided by `resolve-in` alone."
   [n env own locals f top?]
@@ -469,7 +494,7 @@
    and its once-forms are not `n`'s; or it asks a require to reload what it names, or loads a file
    by a :load clause, either of which may re-evaluate a namespace outside Surface. Its requires are
    otherwise the ones the reload already orders. Entering a namespace any other way is refused
-   with the `code-reachers`."
+   by `load-safe`."
   [n f]
   (cond
     (not= n (second f))
@@ -615,7 +640,8 @@
     (swap! loaded-forms assoc m (:forms o))))
 
 (defn- reload-one!
-  "Unmap the once-forms `now` (`once-forms`) of `n` that changed, then re-evaluate it. nil, or why it failed. A Surface
+  "Unmap each once-form of `n` that changed between its remembered loaded ones and `now`
+   (`once-forms`) — added, edited or removed — then re-evaluate it. nil, or why it failed. A Surface
    namespace its reload loads for the first time is remembered as it loaded, whether or not the
    reload of `n` completed. A namespace whose loaded once-forms are not remembered is neither
    unmapped nor re-evaluated."
@@ -625,8 +651,9 @@
     (if (nil? was)
       "what its loaded defonce and defmulti forms were is not known, so which changed cannot be told"
       (do
-        (doseq [[sym src] now
-                :when (not= src (get was sym))]
+        ;; a name on either side: one the landing added or changed, and one it removed
+        (doseq [sym (distinct (concat (keys was) (keys now)))
+                :when (not= (get now sym) (get was sym))]
           (ns-unmap n sym))
         (try
           (require n :reload)
