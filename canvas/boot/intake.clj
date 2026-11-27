@@ -21,8 +21,11 @@
      consumers."
     {:signature [:=> [:catn [:envelope :map] [:triggers-by-project :map]] :any]})
   (Operation dispatch-claims!
-    "Claim what the queue holds and dispatch each envelope, retiring it only once its dispatch
-     returned; a host's first pass dispatches again, whole, what a previous host left claimed."
+    "One dispatch pass: claim what the queue holds and dispatch, whole and independently, every
+     envelope claimed and not retired — those claimed in this pass and earlier — retiring each
+     only once its dispatch returned; one that throws stays claimed and stops no other. No order
+     is promised ([dispatch-at-least-once]). A Lane consumer is run through the applied store's
+     guard ([applied-once-per-identity])."
     {:signature [:=> [:catn [:triggers-by-project :map]] :any] :delegates [dispatch!]})
   (Operation retry-pass!
     "One pass of the retry rule beside dispatch: hear how each awaited reaction ended, put each

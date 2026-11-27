@@ -182,28 +182,27 @@
             (intake/dispatch! env tbp)
             (is (= 1 (units)) "keyed by its target and the envelope's identity")))))))
 
-(deftest a-failed-dispatch-holds-its-source-back-only-until-the-next-pass
+(deftest a-failed-dispatch-stops-no-other-and-is-taken-back-on-the-next-pass
   (with-home
     (fn [_]
       (sources/register-source! {:type :test-src :schema [:map] :events [:map]
                                  :start! (fn [_ _] {:stop! (fn [])})})
       (let [sc       {:type :test-src :view :bugs :project :brian}
-            other    {:type :test-src :view :other :project :brian}
             deliver! (fn [sc id] (sources/emit-broadcast! {:type :test-src :source-config sc
                                                            :event-id id :payload {:id id}}))
             seen     (atom [])
             fail?    (atom true)]
-        (deliver! sc "a") (deliver! other "x") (deliver! sc "b")
+        (deliver! sc "a") (deliver! sc "b")
         (with-redefs [intake/dispatch! (fn [env _]
                                          (when (and (= "a" (:id env)) @fail?)
                                            (reset! fail? false)
                                            (throw (ex-info "transient" {})))
                                          (swap! seen conj (:id env)))]
           (intake/dispatch-claims! {})
-          (is (= ["x"] @seen) "b waits behind a; another source-config is not held")
-          (is (= #{"a" "b"} (set (map :id (queue/claimed)))) "both stay claimed")
+          (is (= ["b"] @seen) "a later envelope of the same source-config is dispatched in the same pass")
+          (is (= #{"a"} (set (map :id (queue/claimed)))) "the failed one stays claimed")
           (intake/dispatch-claims! {})
-          (is (= ["x" "a" "b"] @seen) "the next pass of the same host dispatches them, in admission order")
+          (is (= ["b" "a"] @seen) "and is dispatched on the next pass")
           (is (empty? (queue/claimed))))))))
 
 (deftest the-host-starts-and-stops-instances-and-never-calls-into-one

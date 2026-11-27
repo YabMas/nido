@@ -345,28 +345,20 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   dispatch-claims!
-  "Claim what the queue holds and dispatch each envelope, retiring it only once its dispatch
-   returned. Every pass first dispatches again, whole and in the order they were admitted, the
-   envelopes still claimed — left by a previous host, or by an earlier pass whose dispatch of them
-   threw — and only then what it newly claims; every outcome an envelope already produced repeats
-   as a no-op, being keyed by its target and the envelope's identity. An envelope whose dispatch
-   throws stays claimed, said with a word, and holds back every later one of its source-config,
-   left claimed with it until a later pass dispatches them in order — so a source's later change
-   never overtakes its earlier, and a failure that clears is passed on the next pass rather than
-   at the next host start."
+  "One dispatch pass: claim what the queue holds, then dispatch, whole and each on its own, every
+   envelope claimed and not retired — claimed in this pass or earlier, by this host or one before
+   it — retiring each only once its dispatch returned. One whose dispatch throws stays claimed,
+   said with a word, and is dispatched again on the next pass; it stops no other. No order of
+   dispatch is promised: every outcome an envelope produces is keyed by its identity, and a Lane
+   consumer that settles an item changing more than once orders its changes itself."
   [triggers-by-project]
-  (let [source  #(when-let [{:keys [type source-config]} (:broadcast %)]
-                   [type (sources/config-hash source-config)])
-        stalled (volatile! #{})]
-    (doseq [env (concat (queue/claimed) (queue/drain!))]
-      (if (some-> (source env) (@stalled))
-        (warn "left claimed behind an earlier envelope of its source — " (or (:id env) (:queue/claim env)))
-        (try (dispatch! env triggers-by-project)
-             (queue/retire! env)
-             (catch Throwable t
-               (some->> (source env) (vswap! stalled conj))
-               (warn "dispatch failed, left claimed — " (or (:id env) (:queue/claim env)) " — "
-                     (ex-message t))))))))
+  (queue/drain!)
+  (doseq [env (queue/claimed)]
+    (try (dispatch! env triggers-by-project)
+         (queue/retire! env)
+         (catch Throwable t
+           (warn "dispatch failed, left claimed — " (or (:id env) (:queue/claim env)) " — "
+                 (ex-message t))))))
 
 ;; ── sources ──────────────────────────────────────────────────────────────────
 

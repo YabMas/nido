@@ -532,17 +532,3 @@
             (is (= :pending (:state r)) "the replay completed its dispatch: the reaction is armed")
             (is (= 1 (count (vals (:units (wcore/state :brian (:owner r))))))
                 "on the unit the first dispatch opened")))))))
-
-(deftest a-failed-envelope-holds-back-the-later-ones-of-its-source
-  (with-home
-    (fn [_]
-      (let [t    (tbp (dissoc watched :retry))
-            real intake/dispatch!]
-        (deliver! "page-1@E1")
-        (deliver! "page-1@E2")
-        (with-redefs [intake/dispatch! (fn [env tbp]
-                                         (if (= "page-1@E1" (:id env)) (throw (ex-info "down" {})) (real env tbp)))]
-          (intake/dispatch-claims! t)
-          (intake/dispatch-claims! t))
-        (is (= #{"page-1@E1" "page-1@E2"} (set (map :id (nido.coordinator.source.queue/claimed))))
-            "the later change waits, claimed, behind the earlier one")))))

@@ -8,8 +8,9 @@
    retired, so a second admission of it answers :duplicate however long apart the two arrive.
 
    An envelope moves pending → claimed → retired. `drain!` claims what is pending; the host
-   dispatches each and `retire!`s it only once its dispatch returned, so an envelope still claimed
-   when the host starts again (`claimed`) is dispatched again in whole. A retired keyed envelope is
+   dispatches each and `retire!`s it only once its dispatch returned, so every envelope claimed and
+   not retired (`claimed`) — one whose dispatch threw, or one a stopped host left — is taken back by
+   the host's next dispatch pass and dispatched again in whole. A retired keyed envelope is
    kept under fired-keys, which is what keeps its key taken; an unkeyed one is deleted.
 
    A file in the queue that does not read as an envelope, and an event deliver! refused as
@@ -152,10 +153,10 @@
   (fs/move f (fs/path (quarantine-dir) (str (fs/file-name f) ".malformed")) {:replace-existing true}))
 
 (defn- read-claims
-  "Read each claimed file `fs`, quarantining what does not read; each envelope carries the path of
-   its claim as :queue/claim. In the order they were admitted (:queue/seq) — a file's name is its
-   identity, not when it arrived, so a source's later change is never dispatched before its
-   earlier one."
+  "Read each claimed file `fs`, quarantining what does not read — the file is read back as
+   admit! wrote it, and no event in it is checked against a schema again; each envelope carries the
+   path of its claim as :queue/claim. Listed in the order they were admitted (:queue/seq), which
+   is a convenience to a reader: no dispatch relies on it."
   [files]
   (->> (reduce (fn [acc f]
                  (let [[envelope err] (read-envelope-file f)]
@@ -175,8 +176,10 @@
 
 (defn ^{:malli/schema [:=> [:cat] [:vector :Envelope]]}
   drain!
-  "Claim every pending envelope and return them in the order they were admitted, each carrying its
-   claim as :queue/claim. A claimed envelope stays claimed — its key still taken — until `retire!`."
+  "Claim every pending envelope and return them, each carrying its claim as :queue/claim. A
+   claimed envelope stays claimed — its key still taken — until `retire!`. It reads back what
+   admit! wrote and checks no event against a schema again; a file that does not read at all is
+   quarantined."
   []
   (ensure-dirs!)
   (let [moved (io/with-file-lock (keys-lock)
@@ -190,8 +193,8 @@
 
 (defn ^{:malli/schema [:=> [:cat] [:vector :Envelope]]}
   claimed
-  "The envelopes claimed and never retired — a host stopped while dispatching them — to be
-   dispatched again in whole when it starts."
+  "The envelopes claimed and not retired, by this host or one before it — taken back by every
+   dispatch pass, in no order promised."
   []
   (read-claims (envelope-files (claimed-dir))))
 
