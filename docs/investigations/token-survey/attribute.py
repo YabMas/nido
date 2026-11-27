@@ -406,16 +406,10 @@ def main():
         # Only marks strictly before the response: a Skill call carries the
         # ordinal of the response that made it, which keeps the role it had.
         i = bisect.bisect_left(ords, ord_) - 1
-        cur = None
-        # Walk back to the latest prompt boundary; a Skill call after it wins.
-        while i >= 0:
-            o, role, is_prompt = marks[i]
-            if role and cur is None:
-                cur = role
-            if is_prompt:
-                return cur
-            i -= 1
-        return cur
+        # The latest marker governs: a Skill call starts its skill's role, and
+        # one that maps to none returns the turn to its base role; a prompt
+        # ends whatever skill ran before it, starting its own '/<skill>' if any.
+        return marks[i][1] if i >= 0 else None
 
     # ---------------------------------------------------------- codex links
     rollout_log = collections.defaultdict(list)   # rollout -> its log launches, in order
@@ -425,6 +419,28 @@ def main():
             rollout_log[t["rollout"]].append(t)
         elif t["kind"] == "aggregate":
             aggregates.append(t)
+
+    # One launch, whichever copy each of its responses kept. A response only its
+    # transcript holds belongs to the launch of the nearest response before it
+    # in that transcript that a stream also holds — the stream's launch, file and
+    # position — so overlapping copies never split one launch in two. One no
+    # stream response precedes keeps its transcript's own launch.
+    for r in responses:
+        r["_launch_ord"] = (r["ord"], -1)
+    tr_rows = collections.defaultdict(list)
+    for r in responses:
+        if r.get("transcript"):
+            tr_rows[r["transcript"]].append(r)
+    for rs in tr_rows.values():
+        rs.sort(key=lambda r: r["transcript_ord"])
+        anchor = None
+        for r in rs:
+            if r["src"] != "transcript":
+                anchor = r
+            elif anchor is not None:
+                r["_launch_key"] = launch_of(anchor)
+                r["_stream_launch"] = (anchor["file"], anchor["launch"])
+                r["_launch_ord"] = (anchor["ord"], r["transcript_ord"])
 
     # Output correction for log-only stream launches: the stream records usage
     # at each message's first content block; the launch's result event carries
@@ -436,7 +452,7 @@ def main():
     # Which launches: every one whose log recorded a result total, whichever
     # store's stream the parser read it from.
     for r in responses:
-        k = (r["file"], r["launch"])
+        k = r.get("_stream_launch") or (r["file"], r["launch"])
         if k in results_out:
             if "transcript" in r["copies"]:
                 held_out[k] += r.get("out") or 0
@@ -470,12 +486,15 @@ def main():
             # Launches in different logs name different rounds: the round is unknown too.
             r["_link_round_unknown"] = len({t["file"] for t in links}) > 1
 
-    launch_first = set()
+    # A launch's first response, in the launch's own order (its responses may
+    # sit in more than one file, so iteration order does not give it).
+    launch_first = {}
     for r in responses:
         lk = launch_of(r)
-        if lk not in launch_first:
-            launch_first.add(lk)
-            r["_first_in_launch"] = True
+        if lk not in launch_first or r["_launch_ord"] < launch_first[lk]["_launch_ord"]:
+            launch_first[lk] = r
+    for r in launch_first.values():
+        r["_first_in_launch"] = True
 
     # Subagent responses inherit the role their parent session held at the time.
     parent_role_ts = collections.defaultdict(list)
@@ -548,7 +567,9 @@ def main():
                 li = r.get("launch") if r["src"] == "run-stream" else None
                 if li is not None and 0 <= li < len(roles):
                     rl, attempt, rnd, pfile = roles[li]
-                    got = (rl, attempt, rnd)
+                    # The prompt names the role; a launch after the first in
+                    # the log is a further attempt of it, as in any other log.
+                    got = (rl, attempt + li, rnd)
                     if r.get("_first_in_launch"):
                         prompt_tok_chars = prompt_chars.get((run_dir, pfile))
             else:
@@ -732,7 +753,10 @@ def sid_of(r):
 
 def launch_of(r):
     """A launch: one conversation's run in one log — the file, its init ordinal,
-    and the subagent whose conversation it is, if any."""
+    and the subagent whose conversation it is, if any. A response only its
+    transcript holds carries the launch of the stream response before it."""
+    if r.get("_launch_key"):
+        return r["_launch_key"]
     k = f'{r["file"]}#{r.get("launch")}'
     return k + f'@{r["agent"]}' if r.get("agent") else k
 
@@ -750,6 +774,7 @@ def make_row(r, role, ws_id, rule, run_id, attempt, rnd, fresh, pchars):
         "first_in_launch": bool(r.get("_first_in_launch")),
         "sidechain": bool(r.get("sidechain")), "subagent_of": r.get("subagent_of"),
         "file": r["file"], "ord": r["ord"], "sid": r.get("sid"), "launch_key": launch_of(r),
+        "launch_ord": list(r["_launch_ord"]),
         "file_start": r.get("file_start"),
         "_turn_dir": r.get("turn_dir"), "turn_run": r.get("turn_run"),
     }

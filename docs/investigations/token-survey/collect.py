@@ -643,8 +643,6 @@ def main():
             if n % 1000 == 0:
                 print(f"collect: {n}/{len(items)}", file=sys.stderr)
             for row in r:
-                if a.until and row.get("ts") and row["ts"] >= a.until:
-                    continue
                 by_mid.setdefault(row["mid"], []).append(row)
             for ev in e:
                 ev_f.write(json.dumps(ev, separators=(",", ":")) + "\n")
@@ -661,6 +659,11 @@ def main():
         for row in sorted(by_mid[mid], key=lambda r: (SRC_RANK[r["src"]], r["file"], r["ord"])):
             merge_copy(copies, row)
     del by_mid
+    # The cutoff reads the merged response, whose timestamp any copy may carry:
+    # a stream copy without one must not outlive its transcript copy's exclusion.
+    if a.until:
+        copies = {mid: r for mid, r in copies.items()
+                  if not (r.get("ts") and r["ts"] >= a.until)}
 
     # Codex logs: per-call rows come from the rollout their header names; only
     # where none survives is the rounded footer kept, as an aggregate estimate.
@@ -743,7 +746,7 @@ def merge_copy(copies, row):
         a, b = prev.get(c), row.get(c)
         if b is not None and (a is None or b > a):
             prev[c] = b
-    for k in ("turn_dir", "turn_run", "run_dir", "subagent_of", "cwd", "sid", "entrypoint"):
+    for k in ("ts", "model", "turn_dir", "turn_run", "run_dir", "subagent_of", "cwd", "sid", "entrypoint"):
         if prev.get(k) is None and row.get(k) is not None:
             prev[k] = row[k]
     prev["sidechain"] = prev.get("sidechain") or row.get("sidechain")

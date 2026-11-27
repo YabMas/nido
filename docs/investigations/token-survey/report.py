@@ -164,9 +164,9 @@ def main():
     # compacted: a call whose context is under half the previous call's.
     carry_until = {}
     for k, rs in by_launch.items():
-        # The collector's ordinal: a launch's responses are all in one file, in
-        # the order it recorded them, timestamp or not.
-        rs.sort(key=lambda r: r["ord"])
+        # The launch's own order, timestamp or not: the stream's ordinal, with a
+        # response only the transcript holds placed after the one it follows.
+        rs.sort(key=lambda r: r["launch_ord"])
         cuts = [i for i in range(1, len(rs)) if ctx(rs[i]) < 0.5 * ctx(rs[i - 1])]
         for i, r in enumerate(rs):
             pos[r["mid"]] = (k, i, len(rs))
