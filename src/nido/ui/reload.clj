@@ -102,13 +102,22 @@
     :else []))
 
 (defn- definers
-  "{sym form} for each top-level def-like form of `text`, the last one for a name defined twice, as
-   the last evaluated is the one in force."
+  "{sym form} for each top-level def-like form of `text`. A name with more than one definition
+   besides a declare maps to ::several: which of them is in force at a call depends on where the
+   call sits in evaluation order, so no one form can say what the name is."
   [text]
-  (into {} (for [f (top-forms (forms text))
-                 :when (and (seq? f) (symbol? (first f)) (symbol? (second f))
-                            (str/starts-with? (name (first f)) "def"))]
-             [(second f) f])))
+  (reduce (fn [m [sym f]]
+            (let [declare? #(and (seq? %) (= "declare" (name (first %))))]
+              (cond
+                (not (contains? m sym)) (assoc m sym f)
+                (declare? f)            m
+                (declare? (m sym))      (assoc m sym f)
+                :else                   (assoc m sym ::several))))
+          {}
+          (for [f (top-forms (forms text))
+                :when (and (seq? f) (symbol? (first f)) (symbol? (second f))
+                           (str/starts-with? (name (first f)) "def"))]
+            [(second f) f])))
 
 (defn- ns-env
   "What `text`'s ns form makes a symbol name, as the loader will read it: {:self ns :aliases {alias
@@ -197,10 +206,12 @@
    may be a macro the loaded definition does not show, or nil."
   [lib sym env defs]
   (if-let [form (get defs sym)]
-    (case (definition-kind env defs sym form)
+    (if (= ::several form)
+      (str lib "/" sym " is defined more than once, so what a call of it names depends on where it sits")
+      (case (definition-kind env defs sym form)
       :fn      nil
       :macro   (str lib "/" sym " is a macro in its landed source, which may define a defonce or defmulti")
-      :unknown (str lib "/" sym " is defined by a " (first form) " form, which may make it a macro"))
+      :unknown (str lib "/" sym " is defined by a " (first form) " form, which may make it a macro")))
     (str lib "/" sym " is defined by no form its landed source shows, so it may be a macro")))
 
 (def ^:private code-reachers
@@ -349,11 +360,16 @@
       :else nil)))
 
 (defn- ns-doubt
-  "Why the ns form `f` refuses the reload, or nil: it asks a require to reload what it names, or
-   loads a file by a :load clause, either of which may re-evaluate a namespace outside Surface. Its
-   requires are otherwise the ones the reload already orders."
-  [f]
+  "Why the ns form `f`, in the source of namespace `n`, refuses the reload, or nil: it declares a
+   namespace other than `n`, so what follows it is evaluated there — outside Surface, perhaps —
+   and its once-forms are not `n`'s; or it asks a require to reload what it names, or loads a file
+   by a :load clause, either of which may re-evaluate a namespace outside Surface. Its requires are
+   otherwise the ones the reload already orders. Entering a namespace any other way is refused
+   with the `code-reachers`."
+  [n f]
   (cond
+    (not= n (second f))
+    (str "its source declares namespace " (second f) ", which is not " n)
     (some #{:reload :reload-all} (tree-seq coll? seq f))
     "its ns form requires with :reload, which may re-evaluate a namespace outside Surface"
     (some #(and (seq? %) (= :load (first %))) f)
@@ -388,7 +404,7 @@
                     (update-in acc [:forms (second f)] (fnil conj []) (source-span text f)))
 
                   (= ['clojure.core 'ns] (when (symbol? h) (resolve-in env own h)))
-                  (if-let [why (ns-doubt f)] (reduced {:unsure why}) acc)
+                  (if-let [why (ns-doubt n f)] (reduced {:unsure why}) acc)
 
                   (mentions-once? f)
                   (reduced {:unsure (str "it holds a defonce or defmulti that is not a plain top-level form"

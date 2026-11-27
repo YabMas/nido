@@ -357,3 +357,26 @@
       (let [r (reload/reload! [base])]
         (is (= base (:failed r)))
         (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")))))
+
+(deftest what-a-source-declares-is-judged-in-evaluation-order
+  (testing "a macro called before its name is redefined refuses"
+    (let [{:keys [write! ns]} (fixture!)
+          base (ns "base")]
+      (write! "base" "(def v 1)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" "(def v 2)\n(defmacro mk [] '(clojure.core/defonce state :new))\n(mk)\n(defn mk [] nil)\n")
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated"))))
+  (testing "a second ns form naming another namespace refuses"
+    (let [{:keys [write! ns tag]} (fixture!)
+          base  (ns "base")
+          other (symbol (str tag "other.ns"))]
+      (write! "base" "(def v 1)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" (str "(def v 2)\n(ns " other ")\n(def leaked 1)\n"))
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (nil? (find-ns other)) "nothing was evaluated in the other namespace")))))

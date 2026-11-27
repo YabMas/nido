@@ -138,3 +138,11 @@
           r (fp/footprint t ["src/app/ui/style.clj"])]
       (is (false? (:surface-only? r)))
       (is (str/includes? (str (:why r)) "src/app/core/loose.clj")))))
+
+(deftest a-file-declaring-more-than-one-namespace-is-not-surface-only
+  (doseq [[label text] [["a second ns form" "(ns app.ui.extra)\n(ns app.core.extra (:require [app.ui.page]))"]
+                        ["an in-ns" "(ns app.ui.extra)\n(in-ns 'app.core.extra)\n(require 'app.ui.page)"]]]
+    (let [t (tree! (assoc base "src/app/ui/extra.clj" text))
+          r (fp/footprint t ["src/app/ui/style.clj"])]
+      (is (false? (:surface-only? r)) label)
+      (is (str/includes? (str (:why r)) "src/app/ui/extra.clj") label))))

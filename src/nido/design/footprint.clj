@@ -32,16 +32,36 @@
    runtime's read together."
   [#{:bb :clj} #{:clj}])
 
+(defn- declarations
+  "Every form of `forms` that declares or enters a namespace: a top-level ns form (top-level `do`s
+   opened), and any form naming in-ns at any depth outside quoted data. A nested form headed `ns` is
+   not one, since a local may carry that name."
+  [forms]
+  (letfn [(top [f] (if (and (seq? f) (= 'do (first f))) (mapcat top (rest f)) [f]))
+          (enters [f]
+            (cond
+              (and (seq? f) (= 'quote (first f))) nil
+              (and (symbol? f) (= "in-ns" (name f))) [f]
+              (coll? f) (mapcat enters f)
+              :else nil))]
+    (mapcat (fn [f] (if (and (seq? f) ('#{ns clojure.core/ns} (first f))) [f] (enters f)))
+            (mapcat top forms))))
+
 (defn- ns-forms
-  "The ns form of `text` — the first top-level form that is one, whatever precedes it — as each
-   runtime reads it, or nil when no runtime reads one. Throws when the text cannot be read."
+  "The ns form of `text` — the first form that is one, whatever precedes it — as each runtime reads
+   it, or nil when no runtime reads one. Throws when the text cannot be read, and when it declares
+   or enters any namespace besides that one — a second ns form naming another, an in-ns — whose
+   requires would otherwise be lost from the graph."
   [text]
   (let [reads (for [features runtime-features
                     :let [opts (e/normalize-opts (assoc parse-opts :features features))
-                          f    (first (filter #(and (seq? %) (= 'ns (first %)))
-                                              (e/parse-string-all text opts)))]
+                          ds   (declarations (e/parse-string-all text opts))
+                          f    (first ds)]
                     :when f]
-                f)]
+                (if (and (seq? f) (every? #(and (seq? %) (= (second f) (second %))) ds))
+                  f
+                  (throw (ex-info (str "it declares or enters more than one namespace, or enters one by in-ns, so what it requires cannot be read")
+                                  {}))))]
     (when (seq reads) (vec reads))))
 
 (defn- libspec-names [spec]
@@ -90,7 +110,9 @@
               :let [rel  (str (fs/relativize tree f))
                     text (when (some #{(fs/extension f)} source-exts) (slurp (str f)))
                     nsfs (when text
-                           (or (ns-forms text)
+                           (or (try (ns-forms text)
+                                    (catch Exception ex
+                                      (throw (ex-info (str rel ": " (ex-message ex)) {:path rel}))))
                                (throw (ex-info (str rel " is a namespace source with no ns form, so what it requires cannot be read")
                                                {:path rel}))))]]
           [rel (cond-> {:root root :kind kind
