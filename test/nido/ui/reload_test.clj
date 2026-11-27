@@ -105,3 +105,18 @@
       (let [r (reload/reload! [a z])]
         (is (= {:reloaded [z a]} r))
         (is (= 2 @(ns-resolve b 'cached)))))))
+
+(deftest an-unchanged-defonce-holding-reader-created-values-keeps-its-value
+  (testing "a regex, a fn literal and a syntax-quote gensym read fresh each parse, so the form is
+            compared by its source text — left alone, the defonce keeps its value"
+    (let [{:keys [write! ns]} (fixture!)
+          base (ns "base")
+          body (fn [v] (str "(defonce kept (atom {:p #\"x\" :f #(inc %) :q `(a# b)}))\n(def v " v ")\n"))]
+      (write! "base" (body 1))
+      (require base)
+      (reload/remember-loaded!)
+      (swap! @(ns-resolve base 'kept) assoc :mutated true)
+      (write! "base" (body 2))
+      (is (= {:reloaded [base]} (reload/reload! [base])))
+      (is (= 2 @(ns-resolve base 'v)))
+      (is (:mutated @@(ns-resolve base 'kept))))))

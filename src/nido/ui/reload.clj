@@ -61,12 +61,22 @@
                n (libspec-names spec)]
            n))))
 
+(defn- source-span
+  "The text of `text` the parsed form `f` was read from, by its location metadata."
+  [text f]
+  (let [{:keys [row col end-row end-col]} (meta f)
+        start (loop [i 0 r 1] (if (< r row) (recur (inc (str/index-of text "\n" i)) (inc r)) i))
+        end   (loop [i start r row] (if (< r end-row) (recur (inc (str/index-of text "\n" i)) (inc r)) i))]
+    (subs text (+ start (dec col)) (+ end (dec end-col)))))
+
 (defn- once-forms
-  "{var-symbol form} for each defonce and defmulti form in `text`."
+  "{var-symbol source} for each defonce and defmulti form in `text`: the form's own text, not the
+   value read from it, since a read creates a fresh regex or gensym each time and those compare
+   unequal though the source is the same."
   [text]
   (into {} (for [f (forms text)
                  :when (and (seq? f) (#{'defonce 'defmulti} (first f)) (symbol? (second f)))]
-             [(second f) f])))
+             [(second f) (source-span text f)])))
 
 (defonce ^:private loaded-forms
   ;; ns -> the once-forms its loaded code was evaluated from: every Surface namespace loaded when
@@ -139,8 +149,8 @@
   (let [now    (once-forms text)
         was    (get @loaded-forms n ::unknown)
         before (conj (loaded-surface) n)]
-    (doseq [[sym form] now
-            :when (or (= ::unknown was) (not= form (get was sym)))]
+    (doseq [[sym src] now
+            :when (or (= ::unknown was) (not= src (get was sym)))]
       (ns-unmap n sym))
     (try
       (require n :reload)
