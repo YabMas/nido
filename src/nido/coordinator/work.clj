@@ -3648,6 +3648,16 @@
                               "\n\n" (run-briefing id))}
     (:agent trigger) (assoc :executor (:agent trigger))))
 
+(defn- run-id-of
+  "The id of the run a fire `routed` of a `:run?` trigger names: its prefix and a suffix of its
+   key when it carries an envelope identity, else fresh."
+  [{:keys [project trigger] :as routed}]
+  (let [tname (name (:name trigger))]
+    (str (or (:session-name-prefix trigger) (str tname "-"))
+         (if (:event-id routed)
+           (digest8 (fire-key "run" project tname routed nil))
+           (subs (str (random-uuid)) 0 8)))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   start-reaction!
   "Start the run a fire `routed` ({:project :trigger :payload}) of a `:run?` trigger asks for: its
@@ -3659,9 +3669,7 @@
    Answers {:result :opened|:refused :run-id}."
   [{:keys [project trigger payload] :as routed}]
   (let [tname (name (:name trigger))
-        k     (fire-key "run" project tname routed nil)
-        id    (str (or (:session-name-prefix trigger) (str tname "-"))
-                   (if (:event-id routed) (digest8 k) (subs (str (random-uuid)) 0 8)))
+        id    (run-id-of routed)
         goal  (str/trim (str (name (:skill trigger)) " " (or (:title payload) (:id payload) "")))]
     (fs/create-dirs (cstate/run-artifacts-dir id))
     {:run-id id
@@ -3685,6 +3693,28 @@
   [routed]
   (:result (start-reaction! routed)))
 
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]}
+  own-reaction
+  "The reaction a trigger-routed fire `routed` already produced, found by its target and its
+   envelope's identity — {:kind :unit :ws-id :unit} or {:kind :run :run-id} — or nil when it
+   produced none yet. What tells a replay from a first fire, whatever else was or was not
+   written after it: a unit or a run exists once its admission did."
+  [{:keys [project trigger payload event-id] :as routed}]
+  (when event-id
+    (let [tname (name (:name trigger))]
+      (if (:run? trigger)
+        (let [id (run-id-of routed)]
+          (when (:run (:state (wcore/request! {:op :state :ws (core-client/run-key project id)})))
+            {:kind :run :run-id id}))
+        (let [fk   (fire-key "fire" project tname routed nil)
+              ref  (external-ref payload)
+              home (if ref
+                     (cws/find-by-ref project (:adapter ref) (:id ref))
+                     (fired-workstream project fk))
+              own  (str tname "-" (digest8 fk))]
+          (when (and home (contains? (:units (wcore/state project (:id home))) own))
+            {:kind :unit :ws-id (:id home) :unit own}))))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   open-reaction!
   "Open the unit a spawning fire `routed` ({:project :trigger :payload}) asks for: its workstream
@@ -3702,14 +3732,13 @@
         ;; Naming no ref, the workstream this very fire made, found by its key.
         mine    (when (and (nil? ref) fk) (fired-workstream project fk))
         units   #(vals (:units (wcore/state project %)))
-        ;; The unit this very fire names: dispatched again, it finds its own unit — open, or
-        ;; ended since — which is its own outcome repeating, not another reaction underway, and
-        ;; writes nothing: no reopen, no second unit.
-        own     (when fk (str tname "-" (digest8 fk)))
+        ;; The unit this very fire made: dispatched again, it finds it — open, or ended since —
+        ;; which is its own outcome repeating, not another reaction underway, and writes
+        ;; nothing: no reopen, no second unit.
+        prior   (own-reaction routed)
         home    (or pre mine)]
     (cond
-      (and home own (some #(= own (:id %)) (units (:id home))))
-      {:result :opened :ws-id (:id home) :unit own}
+      prior (assoc prior :result :opened)
       (and pre (true? (:once-per-ref? (:payload routed)))) {:result :settled :ws-id (:id pre)}
       (and pre (some #(and (= :open (:status %)) (= tname (:trigger %))) (units (:id pre))))
       {:result :running :ws-id (:id pre)}
@@ -3759,7 +3788,8 @@
         u       (get-in st [:units u-id])
         turns   (filter #(= u-id (:unit %)) (vals (:turns st)))
         t       (get-in st [:turns turn])
-        asking? (some #(= :open (:status %)) (vals (:operator-asks st)))
+        ;; Only an ask that holds this unit — naming it, naming none, or binding its call.
+        asking? (domain/concerns-open-ask? st u-id)
         busy?   (some #(busy-turn (:status %)) turns)
         failed? (= :failed (get-in u [:session :status]))]
     {:owner-closed? (boolean (and (not= :run kind) (:closed? st)))

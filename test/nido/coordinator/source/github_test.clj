@@ -18,7 +18,7 @@
             (with-redefs [core/nido-root (fn [] (str d))]
               (cstate/ensure-dirs!) (t)))))
 
-(def sc {:type :github :project :brian})
+(def sc {:type :github :project :brian :repo "o/r"})
 
 (defn- pr [n at] {:number n :url (str "u" n) :title (str "t" n) :merged-at at :base "main"})
 

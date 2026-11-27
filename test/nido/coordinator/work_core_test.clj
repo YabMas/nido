@@ -697,3 +697,13 @@
       (testing "and once its exit is recorded it settles"
         (fake-core/seed! c :brian ws-id [{:command :record-outcome :turn "t" :run 1 :outcome :completed}])
         (is (= :done (:stage (first (work/list-workstreams :brian)))))))))
+
+(deftest a-reaction-waits-only-on-the-asks-that-hold-its-unit
+  (let [st (fn [ask] {:units {"u1" {:id "u1" :status :open} "u2" {:id "u2" :status :open}}
+                      :turns {"t1" {:id "t1" :unit "u1" :status :failed}}
+                      :operator-asks {"a" (merge {:id "a" :status :open :binds #{}} ask)}})
+        reading #(with-redefs [nido.coordinator.work.core/state (fn [_ _] (st %))]
+                   (nido.coordinator.work/reaction-reading :brian {:kind :unit :ws-id "w" :unit "u1" :turn "t1"}))]
+    (is (:idle? (reading {:concerns "u2"})) "an ask about another unit holds nothing of this one")
+    (is (not (:idle? (reading {:concerns "u1"}))) "an ask about it holds it")
+    (is (not (:idle? (reading {:concerns nil}))) "an ask naming no unit holds the whole workstream")))

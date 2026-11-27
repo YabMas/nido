@@ -228,3 +228,17 @@
           (is (= [[:brian "issue-assigned"] [:brian "issue-unassigned"]] @assigned))
           (is (= [[:brian "p1"]] @changed))
           (is (= [[:brian "ws-1"]] @status) "a view's page-status reaches the Lane; its arrival does not"))))))
+
+(deftest a-github-instance-is-one-repository-s
+  ;; The cursor and the snapshot of issue numbers belong to the repository observed: github.edn
+  ;; naming another repository is another instance, with a state of its own.
+  (nido.coordinator.source.github/register!)
+  (let [configs (fn [repo]
+                  (with-redefs [nido.github.config/load-config (fn [_] {:repo repo})
+                                nido.coordinator.lane.notion-sync/load-config (fn [_] nil)
+                                nido.notion.views/board-views (fn [_] [])]
+                    (filter #(= :github (:type %)) (#'intake/source-configs {:brian []}))))
+        [a] (configs "o/a")
+        [b] (configs "o/b")]
+    (is (= "o/a" (:repo a)))
+    (is (not= (sources/state-key a) (sources/state-key b)))))

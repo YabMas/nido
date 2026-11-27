@@ -55,10 +55,19 @@
 (defn- warn [& parts]
   (binding [*out* *err*] (println (apply str "WARN: queue — " parts))))
 
+(defn- next-seq!
+  "The next admission sequence number, persisted beside the queue: called under the keys lock, so
+   every envelope's number is greater than every one admitted before it."
+  []
+  (let [f (str (fs/path (cstate/coordinator-root) "admission-seq.edn"))
+        n (inc (or (io/read-edn f) 0))]
+    (io/write-edn! f n)
+    n))
+
 (defn- stamp [envelope id]
   (let [now (clock/now-iso)]
     (-> envelope
-        (assoc :received-at now)
+        (assoc :received-at now :queue/seq (next-seq!))
         (cond->
           (not (contains? envelope :id))         (assoc :id id)
           (not (contains? envelope :created-at)) (assoc :created-at now)
@@ -123,7 +132,8 @@
   [envelope]
   (let [id   (str (random-uuid))
         path (str (fs/path (cstate/queue-dir) (str id ".edn")))]
-    (io/write-edn! path (stamp envelope id))
+    (ensure-dirs!)
+    (io/with-file-lock (keys-lock) (fn [] (io/write-edn! path (stamp envelope id))))
     path))
 
 (defn ^{:malli/schema [:=> [:cat :any :any] :Path]}
@@ -143,14 +153,18 @@
 
 (defn- read-claims
   "Read each claimed file `fs`, quarantining what does not read; each envelope carries the path of
-   its claim as :queue/claim."
+   its claim as :queue/claim. In the order they were admitted (:queue/seq) — a file's name is its
+   identity, not when it arrived, so a source's later change is never dispatched before its
+   earlier one."
   [files]
-  (reduce (fn [acc f]
-            (let [[envelope err] (read-envelope-file f)]
-              (if err
-                (do (quarantine-file! f err) acc)
-                (conj acc (assoc envelope :queue/claim (str f))))))
-          [] files))
+  (->> (reduce (fn [acc f]
+                 (let [[envelope err] (read-envelope-file f)]
+                   (if err
+                     (do (quarantine-file! f err) acc)
+                     (conj acc (assoc envelope :queue/claim (str f))))))
+               [] files)
+       (sort-by (juxt #(or (:queue/seq %) 0) :queue/claim))
+       vec))
 
 (defn- envelope-files [dir]
   (if (fs/exists? dir)
@@ -161,8 +175,8 @@
 
 (defn ^{:malli/schema [:=> [:cat] [:vector :Envelope]]}
   drain!
-  "Claim every pending envelope and return them, oldest file name first, each carrying its claim
-   as :queue/claim. A claimed envelope stays claimed — its key still taken — until `retire!`."
+  "Claim every pending envelope and return them in the order they were admitted, each carrying its
+   claim as :queue/claim. A claimed envelope stays claimed — its key still taken — until `retire!`."
   []
   (ensure-dirs!)
   (let [moved (io/with-file-lock (keys-lock)

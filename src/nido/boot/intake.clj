@@ -130,19 +130,40 @@
       (seq (retry/older project (:name trigger) (:id (work/external-ref payload)) event-id)) :newer)))
 
 (defn- route-fire!
-  "One routed fire. For a trigger that opts into retry, a replay starts nothing and a newer
-   identity takes its item's older retry over (`arrival`), before the breaker or any first-fire
-   guard. Otherwise: dropped with a word when its breaker is open or it is a dry run, penned when
+  "One routed fire, told apart before the breaker or any first-fire guard: for a trigger that opts
+   into retry, a replay starts nothing (`arrival`); a fire whose reaction already exists
+   (`work/own-reaction`) has the rest of its dispatch completed — its outcome answered, its retry
+   armed; and a newer identity takes its item's older retry over. Otherwise: dropped with a word when its breaker is open or it is a dry run, penned when
    its trigger queues, skipped when its ticket is settled, else started in the core — as a run
    when its trigger is a `:run?` one, as a workstream's unit otherwise."
   [routed]
   (let [tname (-> routed :trigger :name)
-        label (str (name (:project routed)) "/" (name tname))]
+        label (str (name (:project routed)) "/" (name tname))
+        start! (fn []
+                 (if (-> routed :trigger :run?)
+                   (let [{:keys [result run-id]} (work/start-reaction! routed)]
+                     (println "nido intake:" label "run" (name result) (or (-> routed :payload :id) ""))
+                     (when (= :opened result)
+                       (arm-reaction! routed {:kind :run :run-id run-id :turn (str run-id " first")}
+                                      (some->> (work/external-ref (:payload routed))
+                                               ((fn [r] (ws/find-by-ref (:project routed) (:adapter r) (:id r))))
+                                               :id))))
+                   (let [{:keys [result ws-id unit]} (work/open-reaction! routed)]
+                     (when (#{:opened :running} result)
+                       (println "nido intake:" label (name result) (or (-> routed :payload :id) "")))
+                     (when (= :opened result)
+                       (arm-reaction! routed {:kind :unit :ws-id ws-id :unit unit :turn (str unit " first")}
+                                      ws-id)))))]
     (cond
       (:error routed) (warn "dropping envelope — " (pr-str routed))
       ;; Sorted before the breaker too: a newer change it dropped would leave the older retry to
       ;; be attempted after it. Taken over, the newer attempt is what the breaker holds back.
       (= :replay (arrival routed)) (println "nido intake:" label "repeat — starts nothing" (:event-id routed))
+      ;; The fire already produced its reaction — found by its target and identity — and a stop
+      ;; came before the rest of its dispatch: completed, past every first-fire guard, which would
+      ;; read its own reaction as another one underway.
+      (work/own-reaction routed)
+      (do (println "nido intake:" label "replay — completing its dispatch" (:event-id routed)) (start!))
       (= :newer (arrival routed))
       (do (retry/supersede! (reaction-of routed (retry/policy (-> routed :trigger :retry))))
           (println "nido intake:" label "newer change takes over its retry" (:event-id routed)))
@@ -152,20 +173,7 @@
       (and (= :triage-bug (-> routed :trigger :skill))
            (some->> (-> routed :payload :id) (tickets/gate-decision (:project routed)) (not= :spawn)))
       (println "nido intake: triage gate skip —" label (-> routed :payload :id))
-      (-> routed :trigger :run?)
-      (let [{:keys [result run-id]} (work/start-reaction! routed)]
-        (println "nido intake:" label "run" (name result) (or (-> routed :payload :id) ""))
-        (when (= :opened result)
-          (arm-reaction! routed {:kind :run :run-id run-id :turn (str run-id " first")}
-                         (some->> (work/external-ref (:payload routed))
-                                  ((fn [r] (ws/find-by-ref (:project routed) (:adapter r) (:id r))))
-                                  :id))))
-      :else (let [{:keys [result ws-id unit]} (work/open-reaction! routed)]
-              (when (#{:opened :running} result)
-                (println "nido intake:" label (name result) (or (-> routed :payload :id) "")))
-              (when (= :opened result)
-                (arm-reaction! routed {:kind :unit :ws-id ws-id :unit unit :turn (str unit " first")}
-                               ws-id))))))
+      :else (start!))))
 
 (defn- trigger-of [triggers-by-project project tname]
   (some #(when (= (name tname) (name (:name %))) %) (get triggers-by-project (keyword project))))
@@ -176,8 +184,9 @@
    turn did not end :failed."
   [r reading]
   (if-let [pred (retry/settled-fn (:skill r))]
-    (let [answers (when (:owner r) (ws/entries-of (:project r) (:owner r) :blocker-answered))]
-      (boolean (pred (keyword (:project r)) (:payload r) (retry/caused-seqs r answers))))
+    (let [of (fn [kind] (when (:owner r) (ws/entries-of (:project r) (:owner r) kind)))]
+      (boolean (pred (keyword (:project r)) (:payload r)
+                     (retry/caused-seqs r (of :blocker) (of :blocker-answered)))))
     (not= :failed (:outcome reading))))
 
 (defn- keep-blocker!
@@ -344,15 +353,27 @@
    returned. The first pass of a host first dispatches again, whole, every envelope a previous
    host left claimed. An envelope whose dispatch throws stays claimed, said with a word, and is
    dispatched again when the host next starts — every outcome it already produced repeats as a
-   no-op, being keyed by its target and the envelope's identity."
+   no-op, being keyed by its target and the envelope's identity. Envelopes are dispatched in the
+   order they were admitted, and one whose dispatch threw holds back every later one of its
+   source-config, left claimed with it — in this pass and every later one, until the host starts
+   again and dispatches them in order — so a source's later change never overtakes its earlier."
   [triggers-by-project]
-  (let [left (when (compare-and-set! !resumed? false true) (queue/claimed))]
+  (let [first? (compare-and-set! !resumed? false true)
+        held   (queue/claimed)
+        left   (when first? held)
+        source #(when-let [{:keys [type source-config]} (:broadcast %)]
+                  [type (sources/config-hash source-config)])
+        ;; Past the first pass, what is still claimed was held back: its sources wait behind it.
+        stalled (volatile! (if first? #{} (set (keep source held))))]
     (doseq [env (concat left (queue/drain!))]
-      (try (dispatch! env triggers-by-project)
-           (queue/retire! env)
-           (catch Throwable t
-             (warn "dispatch failed, left claimed — " (or (:id env) (:queue/claim env)) " — "
-                   (ex-message t)))))))
+      (if (some-> (source env) (@stalled))
+        (warn "left claimed behind an earlier envelope of its source — " (or (:id env) (:queue/claim env)))
+        (try (dispatch! env triggers-by-project)
+             (queue/retire! env)
+             (catch Throwable t
+               (some->> (source env) (vswap! stalled conj))
+               (warn "dispatch failed, left claimed — " (or (:id env) (:queue/claim env)) " — "
+                     (ex-message t))))))))
 
 ;; ── sources ──────────────────────────────────────────────────────────────────
 
@@ -386,7 +407,7 @@
                           :let [c (try (gh-config/load-config p)
                                        (catch Throwable t (warn "github config for " p " — " (ex-message t))))]
                           :when (:repo c)]
-                      {:type :github :project p :poll (or (:poll c) "5m")}))
+                      {:type :github :project p :repo (:repo c) :poll (or (:poll c) "5m")}))
                   (when (sources/lookup :notion-pages)
                     (for [p (keys triggers-by-project)
                           :let [c (try (notion-sync/load-config p)

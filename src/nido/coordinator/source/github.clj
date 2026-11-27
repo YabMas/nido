@@ -6,8 +6,9 @@
    events. What a merged pull request or an assigned issue means to a workstream is the Lane's
    (`lane.github-merge`, `lane.github-issue-intake`), which receive every event of their project.
 
-   One instance per project whose github.edn is present; the config is read on every pass, so an
-   edit to it takes effect without a restart.
+   One instance per project and repository its github.edn names: the repository is part of the
+   instance's source-config, and so of the identity its state is kept under. The rest of the
+   config is read on every pass, so an edit to it takes effect without a restart.
 
    MERGED PULL REQUESTS are paged back to a cursor — the merge instant of the newest one delivered
    — persisted with the instance's state, so a restart delivers every merge made while the host
@@ -129,10 +130,13 @@
 (defn ^{:malli/schema [:=> [:cat :map :map :any] :map]}
   pass
   "One pass for `source-config` over its `prior` state: deliver what changed since, and answer
-   {:result :state} for the poller. A project whose github.edn has gone is a pass that does
-   nothing."
+   {:result :state} for the poller. The repository observed is the source-config's :repo, so its
+   cursor and its snapshot of issue numbers belong to that repository alone: github.edn naming
+   another is another instance, with a state of its own. A project whose github.edn has gone is a
+   pass that does nothing."
   [source-config prior deliver]
-  (let [{:keys [repo issues] :as cfg} (gh-config/load-config (:project source-config))
+  (let [{:keys [issues] :as cfg} (gh-config/load-config (:project source-config))
+        repo (when cfg (:repo source-config))
         emit (fn [event-id payload]
                (deliver {:type :github :source-config source-config :event-id event-id
                          :payload (assoc payload :project (name (:project source-config)))}))]
@@ -149,8 +153,7 @@
          :state  (cond-> {}
                    (:cursor m)       (assoc :merged-cursor (:cursor m))
                    (:assigned a)     (assoc :assigned (:assigned a))
-                   (not issues?)     (assoc :assigned nil)
-                   cfg               (assoc :repo repo))}))))
+                   (not issues?)     (assoc :assigned nil))}))))
 
 (defn ^{:malli/schema [:function [:=> [:cat :map :any] :map] [:=> [:cat :map :any :map] :map]]}
   start-instance!
@@ -168,6 +171,7 @@
     :schema [:map
              [:type    [:= :github]]
              [:project keyword?]
+             [:repo    string?]
              [:poll    {:optional true} string?]]
     :events [:map [:kind [:enum "pr-merged" "issue-assigned" "issue-unassigned"]] [:repo string?]]
     :start! (fn [source-config deliver] (start-instance! source-config deliver {}))}))

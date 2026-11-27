@@ -183,7 +183,7 @@
         (fail-through-cap! c t)
         (let [r (the-record)]
           (is (= :exhausted (:state r)))
-          (is (false? (work/triage-settled? :brian (:payload r) (retry/caused-seqs r []))))
+          (is (false? (work/triage-settled? :brian (:payload r) (retry/caused-seqs r [] []))))
           (ws/append-entry! :brian (:owner r) {:kind :blocker-answered}
                             (pr-str {:format :blocker-answered :blocker-seq (last (:blockers r))
                                      :letter "A" :label "Try again" :summary "Attempt it again."}))
@@ -379,7 +379,7 @@
           (intake/dispatch-claims! t)
           (intake/retry-pass! t)
           (let [newer (retry/record "brian" "triage-new" "page-1@E2")]
-            (is (= (:blockers old) (:inherited-blockers newer)))
+            (is (= ["brian|triage-new|page-1@E1"] (:lineage newer)))
             (is (= :pending (:state newer)) "not settled by the older reaction's ask and its answer")
             (is (= 1 (:ordinal newer)) "attempted")))))))
 
@@ -492,3 +492,57 @@
               "each trigger's pen is its own")
           (intake/dispatch! env t)
           (is (= 2 (count (ws/project-records :brian))) "and dispatched again, each finds its own"))))))
+
+(deftest an-unkept-triage-ask-does-not-settle-its-own-reaction
+  ;; The host stopped after appending the exhaustion blocker and before keeping its seq. The
+  ;; blocker is the rule's own, known by its key: it must not read as the triage having moved on.
+  (with-home
+    (fn [c]
+      (retry/register-settled! :triage-bug work/triage-settled?)
+      (let [t (tbp triage)]
+        (deliver! "page-1@E1")
+        (intake/dispatch-claims! t)
+        (with-redefs [retry/blocker-kept! (fn [& _] (throw (ex-info "stopped" {})))]
+          (fail-through-cap! c t))
+        (let [r (the-record)]
+          (is (= :exhausted (:state r)))
+          (is (empty? (:blockers r)) "its ask written, not kept")
+          (intake/retry-pass! t)
+          (let [r' (the-record)]
+            (is (= :exhausted (:state r')) "not settled by its own unkept ask")
+            (is (= 1 (count (:blockers r'))))
+            (is (= 1 (count (ws/entries-of :brian (:owner r') :blocker))) "the written ask is the one kept")))))))
+
+(deftest a-fire-whose-unit-opened-before-a-stop-is-armed-on-replay-past-the-triage-gate
+  (with-home
+    (fn [_]
+      (retry/register-settled! :triage-bug work/triage-settled?)
+      (let [t (tbp triage)]
+        (deliver! "page-1@E1")
+        (let [env (first (nido.coordinator.source.queue/drain!))]
+          ;; The unit opened; the host stopped before its retry was armed.
+          (with-redefs [nido.coordinator.record.tickets/gate-decision (fn [_ _] :spawn)
+                        retry/arm!                                    (fn [_] (throw (ex-info "stopped" {})))]
+            (is (thrown? Exception (intake/dispatch! env t))))
+          (is (nil? (the-record)))
+          ;; Dispatched again, the gate now sees the investigating unit as underway.
+          (with-redefs [nido.coordinator.record.tickets/gate-decision (fn [_ _] :skip-active)]
+            (intake/dispatch! env t))
+          (let [r (the-record)]
+            (is (= :pending (:state r)) "the replay completed its dispatch: the reaction is armed")
+            (is (= 1 (count (vals (:units (wcore/state :brian (:owner r))))))
+                "on the unit the first dispatch opened")))))))
+
+(deftest a-failed-envelope-holds-back-the-later-ones-of-its-source
+  (with-home
+    (fn [_]
+      (let [t    (tbp (dissoc watched :retry))
+            real intake/dispatch!]
+        (deliver! "page-1@E1")
+        (deliver! "page-1@E2")
+        (with-redefs [intake/dispatch! (fn [env tbp]
+                                         (if (= "page-1@E1" (:id env)) (throw (ex-info "down" {})) (real env tbp)))]
+          (intake/dispatch-claims! t)
+          (intake/dispatch-claims! t))
+        (is (= #{"page-1@E1" "page-1@E2"} (set (map :id (nido.coordinator.source.queue/claimed))))
+            "the later change waits, claimed, behind the earlier one")))))

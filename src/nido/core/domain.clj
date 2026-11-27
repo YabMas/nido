@@ -360,8 +360,11 @@
     (into (if-let [u (:concerns ask)] #{u} (set (keys (:units state))))
           (keep #(get-in state [:turns % :unit]) (:binds ask)))))
 
-(defn- concerns-open-ask?
-  "Whether an open operator ask holds unit `unit-id` still."
+(defn ^{:malli/schema [:=> [:cat :map :any] :any]}
+  concerns-open-ask?
+  "Whether an open operator ask holds unit `unit-id` still: one naming it, one naming no unit —
+   which holds the whole workstream — or one binding a call of its turns. The one reading of it,
+   for the core's own refusals and for whoever asks whether a unit waits on the person."
   [state unit-id]
   (some #(contains? (concerned-units state %) unit-id) (awaiting-person state)))
 

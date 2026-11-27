@@ -65,6 +65,10 @@
   (Operation awaiting-person
     "The asks awaiting the person: exactly the open operator asks."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
+  (Operation concerns-open-ask?
+    "Whether an open operator ask holds a unit still: one naming it, one naming no unit, or one
+     binding a call of its turns."
+    {:signature [:=> [:catn [:state :map] [:unit-id :any]] :any] :delegates [awaiting-person]})
   (Operation machine-ask?
     "Whether an open ask is a failure the machine raised about itself — its conductor stopped —
      rather than a question: the person's move on it is a recovery, and no surface lists it as

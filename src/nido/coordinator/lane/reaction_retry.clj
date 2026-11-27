@@ -23,8 +23,8 @@
 
    STATE is one record per reaction under nido's home, keyed by (project, trigger, envelope
    identity) — never by ref — holding its ordinal and budget, when the next is due, the item's ref, the
-   owner workstream once it has one, the blockers it kept (and those of the reactions it took
-   over, :inherited-blockers), and one :state of :pending, :settled,
+   owner workstream once it has one, the blockers it kept, the records of the reactions it took
+   over (:lineage), and one :state of :pending, :settled,
    :exhausted, :superseded or :dropped. A :pending record is either awaiting its reaction's outcome
    (:awaiting? true) or due at :due-at. A restart resumes every :pending record where it was.
 
@@ -162,10 +162,10 @@
                    (#{:pending :exhausted} (:state %)))
              (records))))
 
-(defn- caused-blockers
-  "The blockers the rule kept for record `r` and for every reaction it took over."
-  [r]
-  (into (vec (:inherited-blockers r)) (:blockers r)))
+(defn- record-part
+  "The part of an ask's key that names its record: its project, trigger and identity."
+  [{:keys [project trigger identity]}]
+  (str project "|" trigger "|" identity))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]}
   supersede!
@@ -190,8 +190,9 @@
                                                     :target (:target newest) :owner (:owner newest)
                                                     :supersedes (mapv :identity olds)
                                                     ;; The older reactions' asks stand on the owner
-                                                    ;; it takes over: still the rule's own entries.
-                                                    :inherited-blockers (vec (distinct (mapcat caused-blockers olds)))
+                                                    ;; it takes over: still the rule's own entries,
+                                                    ;; known by the records their keys name.
+                                                    :lineage (vec (distinct (mapcat #(cons (record-part %) (:lineage %)) olds)))
                                                     :armed-at (clock/now-iso) :due-at (clock/now-iso))))))]
         ;; The older files are rewritten after, for whoever reads one alone; `heal!` completes a
         ;; rewrite a crash cut short.
@@ -282,8 +283,8 @@
 (defn- ask-key
   "The identity of the next ask record `r` puts to the person: the record and how many asks it
    kept before — one per budget's exhaustion, and one per restating."
-  [{:keys [project trigger identity blockers]}]
-  (str project "|" trigger "|" identity "#" (count blockers)))
+  [{:keys [blockers] :as r}]
+  (str (record-part r) "#" (count blockers)))
 
 (defn- blocker-body [{:keys [trigger ref identity ordinal first-fire? last-outcome asking] :as r}]
   (let [item  (or ref identity)
@@ -347,11 +348,15 @@
     {:blocker (blocker-body (update-record! (:project r) (:trigger r) (:identity r)
                                             #(assoc % :asking (or (:asking %) (ask-key %)))))}))
 
-(defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] [:set :int]]}
+(defn ^{:malli/schema [:=> [:cat :map [:sequential :map] [:sequential :map]] [:set :int]]}
   caused-seqs
-  "The seqs of the owner's entries the rule itself caused for record `r`: its kept blockers, those
-   of every reaction it took over (:inherited-blockers), and every :blocker-answered naming one.
-   `answers` are the owner's :blocker-answered entries."
-  [r answers]
-  (let [kept (set (caused-blockers r))]
+  "The seqs of the owner's entries the rule itself caused for record `r`: every :blocker whose
+   `:retry :key` names `r` or a reaction it took over (:lineage) — kept or not, since an ask is
+   the rule's from the moment it is written — every seq `r` kept, and every :blocker-answered
+   naming one of them. `blockers` and `answers` are the owner's :blocker and :blocker-answered
+   entries."
+  [r blockers answers]
+  (let [mine (into #{(record-part r)} (:lineage r))
+        of   #(when-let [k (get-in % [:retry :key])] (subs k 0 (str/last-index-of k "#")))
+        kept (into (set (:blockers r)) (keep #(when (mine (of %)) (:seq %))) blockers)]
     (into kept (keep #(when (kept (:blocker-seq %)) (:seq %))) answers)))

@@ -4,7 +4,7 @@
    an ordinal never reset, and a newer identity superseding an older one in one write."
   (:require
    [babashka.fs :as fs]
-   [clojure.test :refer [deftest is use-fixtures]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.lane.reaction-retry :as retry]
    [nido.coordinator.record.state :as cstate]
    [nido.platform.core :as core]))
@@ -69,4 +69,10 @@
 
 (deftest the-rule-leaves-out-what-it-caused
   (let [r (assoc (retry/arm! reaction) :blockers [7 9])]
-    (is (= #{7 9 10} (retry/caused-seqs r [{:seq 10 :blocker-seq 9} {:seq 11 :blocker-seq 3}])))))
+    (is (= #{7 9 10} (retry/caused-seqs r [] [{:seq 10 :blocker-seq 9} {:seq 11 :blocker-seq 3}])))
+    (testing "an ask the rule wrote and did not keep is its own, known by its key"
+      (is (= #{7 9 12 13}
+             (retry/caused-seqs r [{:seq 12 :retry {:key (str "brian|triage-new|" (:identity r) "#2")}}
+                                   {:seq 14 :retry {:key "brian|triage-new|other#0"}}
+                                   {:seq 15}]
+                                [{:seq 13 :blocker-seq 12}]))))))

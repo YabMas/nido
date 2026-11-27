@@ -434,6 +434,10 @@
      the attempt ordinal the retry rule issued it under — so an envelope dispatched again repeats as
      a no-op. A fire made by hand, carrying no identity, is keyed by the fallback it names."
     {:signature [:=> [:catn [:kind :string] [:project :any] [:trigger :string] [:routed :map] [:fallback :any]] :string]})
+  (Operation own-reaction
+    "The reaction a trigger-routed fire already produced, found by its target and its envelope's
+     identity — a unit or a run — or nil: what tells a replay from a first fire."
+    {:signature [:=> [:catn [:routed :map]] [:maybe :map]] :delegates [fire-key external-ref]})
   (Operation open-reaction!
     "Open the unit a spawning fire asks for, on the workstream its ref names or a new one, keyed by
      the trigger and the fire's event identity so an envelope dispatched again is answered rather

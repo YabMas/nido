@@ -55,5 +55,7 @@
     {:signature [:=> [:catn [:record :map] [:seq :int]] :map]})
   (Operation answered! "A kept blocker's answer, answering :pending (budget renewed, ordinal kept), :dropped or a fresh blocker to append."
     {:signature [:=> [:catn [:record :map] [:label [:maybe :string]]] :any]})
-  (Operation caused-seqs "The owner's entries the rule itself caused: its kept blockers and their answers."
-    {:signature [:=> [:catn [:record :map] [:answers [:sequential :map]]] [:set :int]]}))
+  (Operation caused-seqs
+    "The owner's entries the rule itself caused: every blocker whose ask key names the record or a
+     reaction it took over, kept or not, its kept blockers, and their answers."
+    {:signature [:=> [:catn [:record :map] [:blockers [:sequential :map]] [:answers [:sequential :map]]] [:set :int]]}))
