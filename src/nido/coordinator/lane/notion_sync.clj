@@ -169,20 +169,21 @@
 (defn- recorded [project ws-id] (ws/entries-of project ws-id :notion-status))
 
 (defn- admits?
-  "Whether recorded :notion-status entries `rs` admit report `event` (`newer-report?`)."
+  "Whether recorded :notion-status entries `rs` admit report `event` (`newer-report?`). Its own
+   earlier record is left out of the comparison and is no pass: a replay is compared against the
+   other events' reports like a first dispatch."
   [rs {:keys [event-id edited-time]}]
-  (boolean
-   (or (some #(= event-id (:event-id %)) rs)
-       (let [newest (->> rs (remove #(= event-id (:event-id %))) (keep :edited-time)
-                         (filter instant)
-                         (reduce (fn [m t] (if (or (nil? m) (later? t m)) t m)) nil))]
-         (or (nil? newest) (later? edited-time newest))))))
+  (let [newest (->> rs (remove #(= event-id (:event-id %))) (keep :edited-time)
+                    (filter instant)
+                    (reduce (fn [m t] (if (or (nil? m) (later? t m)) t m)) nil))]
+    (boolean (or (nil? newest) (later? edited-time newest)))))
 
 (defn ^{:malli/schema [:=> [:cat :Workstream :map] :boolean]}
   newer-report?
   "Whether `event`, a report of a linked page at an edit ({:event-id :edited-time}), is admitted to
-   workstream `w`: its own event id already recorded there — a replay finds its earlier write as
-   its own — or its edit time later than the newest recorded by another event. One recorded
+   workstream `w`: its edit time later than the newest recorded by another event — a replay
+   finds its own earlier write as its own, never as an older report, and is still compared
+   against every other event's. One recorded
    before reports carried an edit time is older than any report. So a late or interleaved report
    of an older change, from another watcher or source-config, changes nothing."
   [w event]

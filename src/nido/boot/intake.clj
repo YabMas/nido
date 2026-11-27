@@ -338,16 +338,22 @@
    :marked?  (fn [mark] (contains? (:marks (applied-read write-key)) mark))
    :mark!    (fn [mark] (applied-update! write-key update :marks (fnil conj #{}) mark))})
 
-(defn- write-key [consumer event-id] (str (name consumer) "|" event-id))
+(defn- write-key
+  "A consumer's identity for one event: its project's, so two projects watching one repository or
+   page each apply it, and no source-config's, so two configs of one project apply it once. Every
+   entry of the applied store — the mark, the refusal counts, the choices, the outbound marks — and
+   every core command key a write under it issues derives from it."
+  [project consumer event-id]
+  (str project "|" (name consumer) "|" event-id))
 
-(defn ^{:malli/schema [:=> [:cat :keyword :string fn?] :any]}
+(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword :string fn?] :any]}
   apply-once!
-  "Run Lane consumer `consumer` on event `event-id` once: not at all when the applied store holds
-   its mark; else under its write key (record-workstream's with-write-key), the mark committed once
-   it returns. One that throws, or is cut off, is run again whole by the next dispatch — its
-   committed writes answered by the core with what they recorded."
-  [consumer event-id f]
-  (let [k (write-key consumer event-id)]
+  "Run `project`'s Lane consumer `consumer` on event `event-id` once: not at all when the applied
+   store holds its mark; else under its write key (record-workstream's with-write-key), the mark
+   committed once it returns. One that throws, or is cut off, is run again whole by the next
+   dispatch — its committed writes answered by the core with what they recorded."
+  [project consumer event-id f]
+  (let [k (write-key project consumer event-id)]
     (when-not (:applied? (applied-read k))
       (ws/with-write-key k (applied-store k) f)
       (applied-update! k assoc :applied? true))))
@@ -355,12 +361,12 @@
 (defn- consume!
   "Hand a broadcast to the Lane consumers of its kind, for its project — every GitHub and Notion
    page event, whether or not a trigger also matches it — each through the applied store's guard
-   (`apply-once!`), keyed by the consumer and the event id without its source-config. No consumer
+   (`apply-once!`), keyed by the project, the consumer and the event id without its source-config. No consumer
    keeps a rule of its own against a repeat."
   [{{:keys [type source-config payload]} :broadcast :as env}]
   (let [project (:project source-config)
         eid     (:id env)
-        once    (fn [consumer f] (apply-once! consumer eid f))]
+        once    (fn [consumer f] (apply-once! project consumer eid f))]
     (case [type (:kind payload)]
       [:github "pr-merged"]
       (when-let [cfg (gh-config/load-config project)]

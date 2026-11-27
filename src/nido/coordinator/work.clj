@@ -3776,10 +3776,12 @@
   reaction-reading
   "How the reaction at `target` stands in the core — {:kind :unit :ws-id :unit :turn} or {:kind
    :run :run-id :turn} — as {:idle? :outcome :owner-closed?}. Idle when no turn of it runs and no
-   ask awaits the person on it, and it has ended: its awaited turn ended, its unit is no longer
+   ask awaits the person on it, and it has ended: its latest turn ended, its unit is no longer
    open, or its session failed to come up. A unit whose first turn has not started — its session
-   still coming up — is underway. :outcome is how its awaited turn ended (:failed when its session
-   failed), nil when it never ran."
+   still coming up — is underway. :outcome is how its latest turn ended (:failed when its session
+   failed), nil when it never ran — read from the unit's latest turn by start, not the one the
+   target names, so a turn that succeeded after a failed one is read as the outcome; only where
+   no turn of the unit carries its start (a store from before turns did) the target's."
   [project {:keys [kind ws-id unit run-id turn]}]
   (let [st      (if (= :run kind)
                   (:state (wcore/request! {:op :state :ws (core-client/run-key project run-id)}))
@@ -3787,7 +3789,9 @@
         u-id    (if (= :run kind) run-id unit)
         u       (get-in st [:units u-id])
         turns   (filter #(= u-id (:unit %)) (vals (:turns st)))
-        t       (get-in st [:turns turn])
+        t       (if-let [started (seq (filter :started turns))]
+                  (apply max-key :started started)
+                  (get-in st [:turns turn]))
         ;; Only an ask that holds this unit — naming it, naming none, or binding its call.
         asking? (domain/concerns-open-ask? st u-id)
         busy?   (some #(busy-turn (:status %)) turns)

@@ -454,7 +454,7 @@
     {:signature [:=> [:catn [:routed :map]] :keyword] :delegates [open-reaction!]})
   (Operation reaction-reading
     "How a reaction stands in the core: whether it is idle — no turn running, no ask awaiting the
-     person, and ended — how its awaited turn ended, and whether its workstream is closed."
+     person, and ended — how its unit's latest turn ended, and whether its workstream is closed."
     {:signature [:=> [:catn [:project ProjectName] [:target :map]] :map]})
   (Operation attempt!
     "Dispatch one attempt of a reaction, keyed by its target, the envelope's identity and the

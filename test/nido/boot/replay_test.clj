@@ -253,3 +253,33 @@
             "the older assignment, dispatched after, under another event id, changes nothing")
         (intake/dispatch! (ev "issue-assigned" "issue-assigned:o/r#4@t3" "2026-11-27T10:03:00Z") {})
         (is (some? (ws/find-by-ref :brian :github-issue "o/r#4")) "a newer one is applied")))))
+
+(deftest an-older-report-replayed-after-a-newer-one-applied-changes-nothing
+  (with-home
+    (fn [c]
+      (with-sync
+        (let [id   (notion-ws! c)
+              done (page-changed "page:pg@t1|Done|" "Done" "2026-11-27T10:01:00Z")]
+          (with-redefs [work/core-resolve! (fn [& _] (throw (ex-info "core away" {})))]
+            (is (thrown? Exception (intake/dispatch! done {}))))
+          (intake/dispatch! (page-status "page-status:pg@t3|In progress" id "In progress" "2026-11-27T10:03:00Z") {})
+          (intake/dispatch! done {})
+          (is (not (:closed? (core-state c id)))
+              "the older Done, dispatched again, is compared against the newer report and closes nothing"))))))
+
+(deftest two-projects-watching-one-repository-each-apply-its-event
+  (with-home
+    (fn [_]
+      (with-redefs [project/list-projects (fn [] {"brian" {:directory (str (core/nido-root))}
+                                                  "other" {:directory (str (core/nido-root))}})]
+        (let [ev (fn [p]
+                   {:id "issue-assigned:o/r#4@t1"
+                    :broadcast {:type :github :source-config {:type :github :project p :repo "o/r"}
+                                :payload {:kind "issue-assigned" :project (name p) :repo "o/r" :issue "o/r#4"
+                                          :number 4 :url "https://gh/i4" :title "Four"
+                                          :updated-at "2026-11-27T10:01:00Z"}}})]
+          (intake/dispatch! (ev :brian) {})
+          (intake/dispatch! (ev :other) {})
+          (is (some? (ws/find-by-ref :brian :github-issue "o/r#4")))
+          (is (some? (ws/find-by-ref :other :github-issue "o/r#4"))
+              "the second project's consumer is not taken as applied by the first's"))))))

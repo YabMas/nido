@@ -532,3 +532,19 @@
             (is (= :pending (:state r)) "the replay completed its dispatch: the reaction is armed")
             (is (= 1 (count (vals (:units (wcore/state :brian (:owner r))))))
                 "on the unit the first dispatch opened")))))))
+
+(deftest a-reaction-is-read-by-its-units-latest-turn-not-the-one-its-target-names
+  (with-home
+    (fn [c]
+      (let [w (ws/create! :brian {})
+            k (wcore/ws-key :brian (:id w))
+            spec {:executor :claude :instructions "go"}]
+        (fake-core/seed! c :brian (:id w) [{:command :open-unit :unit "u1" :project "brian" :goal "g"}])
+        (step! c k "u1" [{:command :start-turn :turn "t1" :unit "u1" :spec spec}
+                         {:command :record-outcome :turn "t1" :outcome :failed}
+                         {:command :start-turn :turn "t2" :unit "u1" :spec spec}
+                         {:command :record-outcome :turn "t2" :outcome :completed}])
+        (let [reading (work/reaction-reading :brian {:kind :unit :ws-id (:id w) :unit "u1" :turn "t1"})]
+          (is (:idle? reading))
+          (is (= :completed (:outcome reading))
+              "a turn that succeeded after the failed one the target names is how the reaction ended"))))))

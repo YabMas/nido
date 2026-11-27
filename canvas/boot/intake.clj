@@ -3,7 +3,8 @@
    claims are in canvas.claims.core-cutover."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [fukan.common.typing.malli]))
+            [fukan.common.typing.malli]
+            [canvas.platform.project :refer [ProjectName]]))
 
 (Module boot-intake
   "The intake host: the supervised bb process that runs the sources and triggers and turns each
@@ -28,12 +29,12 @@
      guard ([applied-once-per-identity])."
     {:signature [:=> [:catn [:triggers-by-project :map]] :any] :delegates [dispatch! apply-once!]})
   (Operation apply-once!
-    "Run one Lane consumer on one event once: not at all when the applied store holds its mark;
-     else under its write key (record-workstream's with-write-key) — the consumer and the event id
-     without its source-config — the mark committed once it returns. One that throws, or is cut
+    "Run one project's Lane consumer on one event once: not at all when the applied store holds
+     its mark; else under its write key (record-workstream's with-write-key) — the project, the
+     consumer and the event id without its source-config — the mark committed once it returns. One that throws, or is cut
      off, is run again whole by the next dispatch, its committed writes answered by the core with
      what they recorded ([applied-once-per-identity])."
-    {:signature [:=> [:catn [:consumer :keyword] [:event-id :string] [:f fn?]] :any]})
+    {:signature [:=> [:catn [:project ProjectName] [:consumer :keyword] [:event-id :string] [:f fn?]] :any]})
   (Operation retry-pass!
     "One pass of the retry rule beside dispatch: hear how each awaited reaction ended, put each
      exhausted one to the person on its owner, read the answers to the blockers it kept, and

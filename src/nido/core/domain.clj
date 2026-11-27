@@ -545,7 +545,10 @@
 (defmethod evolve :turn-started [state {:keys [turn unit spec hears]}]
   (let [heard (select-keys (:inbox state) hears)]
     (-> state
-        (assoc-in [:turns turn] (cond-> {:id turn :unit unit :status :running :spec spec :run 1}
+        (assoc-in [:turns turn] (cond-> {:id turn :unit unit :status :running :spec spec :run 1
+                                         ;; Its place among the workstream's turns, by start —
+                                         ;; what tells a unit's latest turn; turns are never removed.
+                                         :started (count (:turns state))}
                                   (nil? unit) (assoc :hears heard)))
         (update :inbox #(apply dissoc % hears)))))
 
