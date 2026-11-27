@@ -137,6 +137,11 @@ def review_log_role(run_kind, fname):
     return None
 
 
+# The run kinds a review loop writes; every other run directory is a triggered
+# run, attributed by its run.edn. An outside gate is the design loop's own run.
+REVIEW_KINDS = {"baseline-loop", "design-loop", "design-outside-gate", "review"}
+
+
 def run_kind_of(run_id):
     for k in ("baseline-loop", "design-loop", "design-outside-gate", "review-analysis",
               "review-queue", "recover", "review"):
@@ -486,11 +491,24 @@ def main():
         # Subagent transcripts take their parent session's role (resolved after the pass).
         if r.get("subagent_of") and r["src"] == "transcript":
             return "__subagent__", None, None, None, 1, None, None
+        # The review-loop log this row sits in, if it sits in one (a claude
+        # stream, or a codex rollout linked to its log). A run directory of any
+        # other kind is a triggered run's, which the run.edn rule attributes.
+        run_dir = r.get("run_dir")
+        log_file = None
+        if r.get("_link"):
+            link = r["_link"]
+            run_dir, log_file = link["run_dir"], os.path.basename(link["file"])
+        elif run_dir:
+            log_file = os.path.basename(r["file"]) if r["src"] == "run-stream" else None
+            if log_file is None:
+                log_file = next((os.path.basename(f) for f in r["files"] if f.startswith(run_dir)), None)
+        in_review = bool(run_dir and log_file and run_kind_of(os.path.basename(run_dir)) in REVIEW_KINDS)
         # 1. A core turn, by its directory or its session id.
         t = turn_by_dir.get(r.get("turn_dir")) if r.get("turn_dir") else None
-        if t is None and sid in turn_by_sid and not r.get("run_dir"):
+        if t is None and sid in turn_by_sid and not in_review:
             t = turn_by_sid[sid]
-        if t is not None and not r.get("run_dir"):
+        if t is not None and not in_review:
             key = t["key"]
             rule = "core turn"
             if key.startswith("run:"):
@@ -507,34 +525,21 @@ def main():
                     role = "conductor turns"
                 else:
                     w = ws.get(key) or {}
-                    recipe = w.get("formats", set()) & {"intent", "baseline", "design", "activated"}
-                    if not recipe:
-                        # No recipe stage on this ledger: the unit's work is the work itself.
-                        role = "implementation seats"
-                    elif not baseline_stands(w.get("standing", []), start):
+                    if not baseline_stands(w.get("standing", []), start):
                         role = "baseline authoring"
                     elif not design_cleared(w.get("standing", []), start):
                         role = "design authoring"
                     else:
                         role = "implementation seats"
-            if role != "conductor turns":
-                fp = r.get("transcript") or r["file"]
-                sr = skill_at(fp, r.get("transcript_ord", r["ord"]) if r.get("transcript") else r["ord"])
-                if sr:
-                    role = sr
+            # Within any turn, a skill started in it holds the role that follows.
+            fp = r.get("transcript") or r["file"]
+            sr = skill_at(fp, r.get("transcript_ord", r["ord"]) if r.get("transcript") else r["ord"])
+            if sr:
+                role = sr
             prompt_tok_chars = first_prompt.get(r.get("transcript") or r["file"])
             return role, ws_id, rule, run_id, attempt, rnd, prompt_tok_chars
         # 2. A review-loop log in a run directory (claude stream or codex rollout).
-        run_dir = r.get("run_dir")
-        log_file = None
-        if r.get("_link"):
-            link = r["_link"]
-            run_dir, log_file = link["run_dir"], os.path.basename(link["file"])
-        elif run_dir:
-            log_file = os.path.basename(r["file"]) if r["src"] == "run-stream" else None
-            if log_file is None:
-                log_file = next((os.path.basename(f) for f in r["files"] if f.startswith(run_dir)), None)
-        if run_dir and log_file:
+        if in_review:
             run_id = os.path.basename(run_dir)
             kind = run_kind_of(run_id)
             got = None
