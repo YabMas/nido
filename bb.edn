@@ -615,6 +615,11 @@
    :doc "List runs. Filters: :state <kw> :trigger <kw> :project <kw>"
    :task (apply nido-runs/list-runs *command-line-args*)}
 
+  nido:runs:import-loops
+  {:requires ([tasks.nido-runs :as nido-runs])
+   :doc "Import every review loop under ~/.nido/runs from before loops had streams into the core, once each (idempotent; the intake host runs it hourly)"
+   :task (apply nido-runs/import-loops *command-line-args*)}
+
   nido:runs:show
   {:requires ([tasks.nido-runs :as nido-runs])
    :doc "Show a run: a review loop's summary and report from the core ([:json true] prints the report alone, as JSON), else run.edn + last 50 lines of agent.log: <run-id>"

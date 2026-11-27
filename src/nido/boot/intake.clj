@@ -23,6 +23,7 @@
    [nido.coordinator.lane.github-merge :as github-merge]
    [nido.coordinator.lane.notion-sync :as notion-sync]
    [nido.coordinator.lane.titles :as titles]
+   [nido.coordinator.record.loop-import :as loop-import]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.tickets :as tickets]
    [nido.coordinator.record.triggers :as triggers]
@@ -203,6 +204,10 @@
                                                        :now-ms now-ms})]
       (when (seq deleted)
         (println "nido intake: reclaimed" (count deleted) "orphan state dir(s):" (str/join ", " (map first deleted)))))
+    ;; Before the reap: a tree is reaped once its loop's stream has ended, and a loop from before
+    ;; streams has one only once it is imported.
+    (try (loop-import/import-all! (cstate/runs-dir))
+         (catch Exception e (println "nido intake: importing the old review loops failed:" (ex-message e))))
     (review-tree/reap-ended! (cstate/runs-dir))
     (reclaim/forget-dangling-everywhere!))
   (when (due? :settle-reviews now-ms (:review-settle-interval-ms defaults))

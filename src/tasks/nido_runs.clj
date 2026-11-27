@@ -6,12 +6,14 @@
 
    Usage:
      bb nido:runs:list [:state <kw>] [:trigger <kw>] [:project <kw>]
-     bb nido:runs:show <run-id> [:json true]"
+     bb nido:runs:show <run-id> [:json true]
+     bb nido:runs:import-loops"
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
    [clojure.pprint :as pp]
    [clojure.string :as str]
+   [nido.coordinator.record.loop-import :as loop-import]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.runs :as runs]
    [nido.coordinator.record.state :as cstate]
@@ -97,3 +99,13 @@
             (->> (slurp log) str/split-lines (take-last 50)
                  (run! println)))))
       (do (println "No run" run-id) (System/exit 4))))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  import-loops
+  "bb nido:runs:import-loops — import every review loop under ~/.nido/runs from before loops had
+   streams into the core (`loop-import/import-all!`). Idempotent: a loop already imported is not
+   read again. The intake host runs the same pass every hour."
+  [& _args]
+  (let [{:keys [imported skipped]} (loop-import/import-all! (cstate/runs-dir))]
+    (println (str "imported " (count imported) " loop" (when (not= 1 (count imported)) "s")))
+    (doseq [[id why] skipped] (println (str "  left " id " — " why)))))
