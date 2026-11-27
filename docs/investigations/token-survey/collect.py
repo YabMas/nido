@@ -8,8 +8,9 @@ nowhere else; the attributor and the reporter read only these tables.
   responses.jsonl   one row per model response, deduplicated by message id
   events.jsonl      prompts, tool calls, tool results, launch inits and review
                     prompt files, per source file in file order
-  joinkeys.jsonl    the keys nido wrote BESIDE the logs: turn dirs, run.edn,
-                    report.json, the ledger (via ledger_export.clj), units
+  joinkeys.jsonl    the keys nido wrote BESIDE the logs: turn dirs, report.json,
+                    units, and every EDN record (run.edn, the ledger, the core's
+                    entry and provision events) read by ledger_export.clj
   totals.jsonl      aggregate-only observations (a codex log's rounded total)
   failures.jsonl    every file or line the collector could not read
 
@@ -376,11 +377,9 @@ def read_text(p):
         return None
 
 
-EDN_KW = lambda k: re.compile(r":" + re.escape(k) + r'\s+"([^"]*)"')
-
-
 def join_keys(out, until):
     rows = []
+    edn_raw = []   # EDN records ledger_export.clj reads with Clojure's reader
     # Turn directories: key, turn id, claude-session-id, each run's launch time.
     for td in sorted(glob.glob(f"{CORE_TURNS}/*/*")):
         if not os.path.isdir(td):
@@ -405,17 +404,7 @@ def join_keys(out, until):
         run_id = os.path.basename(rd)
         edn = read_text(os.path.join(rd, "run.edn"))
         if edn is not None:
-            g = lambda k: (EDN_KW(k).search(edn) or [None, None])[1]
-            trig = re.search(r":trigger\s+:([\w-]+)", edn)
-            skill = re.search(r":skill\s+:([\w-]+)", edn)
-            proj = re.search(r":project\s+:([\w-]+)", edn)
-            rows.append({"table": "run_edn", "run_dir": rd, "run_id": g("id") or run_id,
-                         "claude_session_id": g("claude-session-id"),
-                         "workstream_id": g("workstream-id"),
-                         "trigger": trig.group(1) if trig else None,
-                         "skill": skill.group(1) if skill else None,
-                         "project": proj.group(1) if proj else None,
-                         "fired_at": g("fired-at")})
+            edn_raw.append({"run_edn": True, "run_dir": rd, "run_id": run_id, "content": edn})
         rep = read_text(os.path.join(rd, "report.json"))
         if rep is not None:
             try:
@@ -442,33 +431,17 @@ def join_keys(out, until):
         rows.append({"table": "unit", "ws": ws, "unit": uid, "status": status})
     for ws, tid, unit, status in db.execute("select ws, id, unit, status from turns"):
         rows.append({"table": "turn", "ws": ws, "turn": tid, "unit": unit, "status": status})
-    # Entry times and unit cwds live in the core's event log, not in the entries.
+    # Entry times, amenders' stamps and unit cwds live in the core's event log,
+    # not in the entries. The LIKE only picks the events; their fields are read
+    # by ledger_export.clj.
     for ws, data in db.execute("select ws, data from events where data like '{:event :entry-appended%' "
                                "or data like '{:event :provision-recorded%'"):
-        head = data.split(":content", 1)[0]
-        if head.startswith("{:event :entry-appended"):
-            at = re.search(r':at "([^"]+)"', head)
-            seq = re.search(r":seq (\d+)", head)
-            if at and seq:
-                rows.append({"table": "entry_at", "ws": ws, "seq": int(seq.group(1)), "at": at.group(1)})
-        else:
-            cwd = re.search(r':cwd "([^"]+)"', head)
-            unit = re.search(r':unit "([^"]+)"', head)
-            if cwd and unit:
-                rows.append({"table": "unit_cwd", "ws": ws, "unit": unit.group(1), "cwd": cwd.group(1)})
-    # Session homes: the briefing nido writes there names the workstream the
-    # session was last brought up for — the only key a pre-core session has.
-    for home in sorted(glob.glob(f"{HOME}/.nido/sessions/*/*")):
-        brief = read_text(os.path.join(home, "CLAUDE.md")) or ""
-        wt = os.path.join(home, "worktree")
-        rows.append({"table": "session_home", "home": home,
-                     "project": os.path.basename(os.path.dirname(home)),
-                     "session": os.path.basename(home),
-                     "worktree": os.path.realpath(wt) if os.path.islink(wt) else None,
-                     "ws_ids": sorted(set(re.findall(r"ws-\d{8}-[0-9a-f]{6}", brief)))})
+        edn_raw.append({"event": True, "ws": ws, "content": data})
     # The ledger: EDN, so it is read by Clojure's reader (ledger_export.clj).
     tmp = os.path.join(out, "ledger-raw.jsonl")
     with open(tmp, "w") as f:
+        for r in edn_raw:
+            f.write(json.dumps(r) + "\n")
         for ws, seq, content in db.execute("select ws, seq, content from entries"):
             f.write(json.dumps({"ws": ws, "seq": seq, "content": content}) + "\n")
         for proj, ws, file, content in db.execute("select project, ws, file, content from legacy_entries"):

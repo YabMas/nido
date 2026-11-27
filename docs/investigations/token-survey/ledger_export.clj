@@ -1,6 +1,8 @@
-;; Part of the token survey's collector. Reads the ledger rows collect.py
-;; extracted from the core store (JSON lines of raw EDN content) with Clojure's
-;; reader and prints, per row, the fields the attributor needs, as JSON lines.
+;; Part of the token survey's collector. Reads every EDN record collect.py
+;; hands it — ledger entries and summaries, the core's entry and provision
+;; events, and run.edn files — with Clojure's reader, and prints, per record,
+;; the fields the attributor needs, as JSON lines. Every attribution key is a
+;; top-level field of the parsed record, never a match in its serialized text.
 ;; Reads only; prints to stdout.
 ;;
 ;; usage: bb ledger_export.clj <ledger-raw.jsonl>
@@ -9,15 +11,22 @@
          '[clojure.java.io :as io]
          '[clojure.string :as str])
 
-(def run-id-re
-  #"(?:baseline-loop|design-loop|design-outside-gate|review|review-analysis|recover|review-queue)-[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|\d{4}-\d{2}-\d{2}-[a-z-]+-[0-9a-f]{8}")
-
 (defn read-edn [s]
   (try (edn/read-string {:default (fn [_ v] v)} s)
        (catch Exception _ ::unreadable)))
 
 (defn kw [x] (when (keyword? x) (name x)))
 (defn s [x] (when (string? x) x))
+
+(defn stamps
+  "The runs that stamped entry `m`: its :run-id and :within-run, which
+   `nido.review.record/stamp-run` writes for the run that appended it. A
+   :review-analysis entry's :run-id is instead the run it analyses, written
+   onto the analysis's own workstream, so it stamps nothing."
+  [m]
+  (if (= :review-analysis (:format m))
+    []
+    (vec (sort (set (keep s [(:run-id m) (:within-run m)]))))))
 
 (defn entry-row [{:strs [ws seq file content]}]
   (let [m (read-edn content)
@@ -39,7 +48,7 @@
      :title        (s (:title m))
      :summary      (some-> (s (:summary m)) (subs 0 (min 600 (count (:summary m)))))
      :determination (or (kw (:determination m)) (s (:determination m)))
-     :run-ids      (vec (sort (set (re-seq run-id-re content))))}))
+     :run-ids      (stamps m)}))
 
 (defn summary-row [{:strs [ws content]}]
   (let [m (read-edn content)
@@ -55,9 +64,43 @@
      :last-at      (s (:last-at m))
      :external-refs (vec (keep (fn [r] (when (map? r) (s (:id r)))) (:external-refs m)))}))
 
+(defn event-row
+  "A core event: an :entry-appended row's time and :amended-by stamp (the
+   index's stamp for an amender's entry), or a :provision-recorded unit's cwd."
+  [{:strs [ws content]}]
+  (let [m (read-edn content)
+        m (if (map? m) m {})]
+    (case (:event m)
+      :entry-appended     (let [row (:row m)]
+                            (when (and (map? row) (integer? (:seq row)) (s (:at row)))
+                              {:table "entry_at" :ws ws :seq (:seq row) :at (:at row)
+                               :amended-by (s (:amended-by row))}))
+      :provision-recorded (when (and (s (:cwd m)) (s (:unit m)))
+                            {:table "unit_cwd" :ws ws :unit (:unit m) :cwd (:cwd m)})
+      nil)))
+
+(defn run-edn-row
+  "A run.edn's keys, as the run wrote them."
+  [{:strs [run_dir run_id content]}]
+  (let [m (read-edn content)
+        m (if (map? m) m {})]
+    {:table             "run_edn"
+     :run_dir           run_dir
+     :run_id            (or (s (:id m)) run_id)
+     :claude_session_id (s (:claude-session-id m))
+     :workstream_id     (s (:workstream-id m))
+     :trigger           (kw (:trigger m))
+     :skill             (kw (:skill m))
+     :project           (kw (:project m))
+     :fired_at          (s (:fired-at m))}))
+
 (with-open [r (io/reader (first *command-line-args*))]
   (doseq [line (line-seq r)
           :when (not (str/blank? line))]
     (let [row (json/parse-string line)
-          out (if (get row "summary") (summary-row row) (entry-row row))]
-      (println (json/generate-string (into {} (remove (comp nil? val)) out))))))
+          out (cond (get row "summary") (summary-row row)
+                    (get row "event")   (event-row row)
+                    (get row "run_edn") (run-edn-row row)
+                    :else               (entry-row row))]
+      (when out
+        (println (json/generate-string (into {} (remove (comp nil? val)) out)))))))

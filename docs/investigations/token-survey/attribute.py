@@ -241,6 +241,9 @@ def main():
                        "determinations": set(), "commits": [], "standing": []}
     run_ws = collections.defaultdict(set)
     entry_at = {(r["ws"], r["seq"]): r["at"] for r in by_table["entry_at"]}
+    for r in by_table["entry_at"]:
+        if r.get("amended-by"):   # the index's stamp for an amender's entry
+            run_ws[r["amended-by"]].add(r["ws"])
     for e in by_table["entry"]:
         if e.get("at") is None and e.get("seq") is not None:
             e["at"] = entry_at.get((e["ws"], e["seq"]))
@@ -396,7 +399,9 @@ def main():
         ords = mark_ords.get(fp)
         if ords is None:
             ords = mark_ords[fp] = [m[0] for m in marks]
-        i = bisect.bisect_right(ords, ord_) - 1
+        # Only marks strictly before the response: a Skill call carries the
+        # ordinal of the response that made it, which keeps the role it had.
+        i = bisect.bisect_left(ords, ord_) - 1
         cur = None
         # Walk back to the latest prompt boundary; a Skill call after it wins.
         while i >= 0:
@@ -424,9 +429,11 @@ def main():
     # only what the launch total leaves after them is spread over the rest.
     stream_out = collections.defaultdict(int)
     held_out = collections.defaultdict(int)
+    # Which launches: every one whose log recorded a result total, whichever
+    # store's stream the parser read it from.
     for r in responses:
-        if r["src"] == "run-stream":
-            k = (r["file"], r["launch"])
+        k = (r["file"], r["launch"])
+        if k in results_out:
             if "transcript" in r["copies"]:
                 held_out[k] += r.get("out") or 0
             else:
@@ -608,9 +615,9 @@ def main():
         role, ws_id, rule, run_id, attempt, rnd, pchars = attribute(r)
         fresh = launch_freshness(r)
         row = make_row(r, role, ws_id, rule, run_id, attempt, rnd, fresh, pchars)
-        # Output correction for log-only launches (claude reviewer).
-        if r["src"] == "run-stream" and "transcript" not in r["copies"]:
-            k = (r["file"], r["launch"])
+        # Output correction for responses only a stream log holds.
+        k = (r["file"], r["launch"])
+        if k in results_out and "transcript" not in r["copies"]:
             true_out, seen = results_out.get(k), stream_out.get(k)
             left = true_out - held_out.get(k, 0) if true_out else None
             if left and seen and left > seen:

@@ -785,8 +785,8 @@ def main():
       + "; ".join(f"{v:,} × {k}" for k, v in fc.most_common()) + ". They contribute no tokens.")
     scaled = sum(1 for r in rows if r.get("out_scaled"))
     w(f"- **Output in log-only launches is rescaled.** A stream log records each message's usage at its first "
-      f"content block, so its output counts fall short; where no transcript completes them (the claude reviewer, "
-      f"and launches whose transcript has expired) each response's output is scaled to the launch's `result` "
+      f"content block, so its output counts fall short; where no transcript completes them (review-loop and core-turn "
+      f"stream logs whose responses no transcript holds) each response's output is scaled to the launch's `result` "
       f"total. {scaled:,} responses ({pct(scaled, len(measured))}) were scaled.")
     unk = collections.Counter()
     for r in measured:

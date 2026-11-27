@@ -6,9 +6,9 @@
 
 ## Summary
 
-- The review loops (baseline, design and code-review judges, amenders, fixers, wardens, verdicts) use **44.1%** of all tokens. The three largest phases are unattributed (25.2%), baseline rounds (22.9%), design rounds (19.6%).
+- The review loops (baseline, design and code-review judges, amenders, fixers, wardens, verdicts) use **44.1%** of all tokens. The three largest phases are unattributed (26.0%), baseline rounds (22.8%), design rounds (19.5%).
 - **Cache-read is 93.0% of every token**, cache-write 3.7%, uncached input 0.9% and output 0.7%. Token volume is dominated by context re-read on every call, not by what the models write.
-- Unattributed: **25.2%** of tokens. Counted only from labelled codex aggregate totals: **1.6%**.
+- Unattributed: **26.0%** of tokens. Counted only from labelled codex aggregate totals: **1.6%**.
 
 ## 1. Totals by lifecycle phase and role
 
@@ -16,38 +16,38 @@ Every response is in exactly one row. Categories a source does not record are le
 
 | phase | input | cache-read | cache-write 5m | cache-write 1h | cache-write (no split) | output | aggregate-only (est.) | total | share |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| intake/triage | 267 | 10.8M | 0 | 490.9k | 0 | 58.0k | 0 | 11.4M | 0.1% |
-| baseline rounds | 28.9M | 3.47B | 4.0M | 130.8M | 0 | 34.9M | 58.2M | 3.73B | 22.9% |
-| design rounds | 73.9M | 2.76B | 449.8k | 192.9M | 0 | 51.2M | 104.7M | 3.19B | 19.6% |
-| review-loop amend/judge | 43.2M | 1.68B | 149.1k | 43.2M | 0 | 8.6M | 97.5M | 1.87B | 11.5% |
-| implementation seats | 38.2k | 2.46B | 9.7M | 34.7M | 0 | 9.0M | 0 | 2.51B | 15.4% |
-| local CI/fix | 296 | 23.6M | 0 | 158.3k | 0 | 36.8k | 0 | 23.8M | 0.1% |
-| landing | 190 | 7.5M | 0 | 266.0k | 0 | 40.4k | 0 | 7.8M | 0.0% |
+| intake/triage | 265 | 10.8M | 0 | 458.2k | 0 | 57.7k | 0 | 11.3M | 0.1% |
+| baseline rounds | 28.5M | 3.47B | 4.0M | 130.9M | 0 | 34.9M | 57.7M | 3.72B | 22.8% |
+| design rounds | 72.9M | 2.76B | 449.8k | 192.9M | 0 | 51.1M | 104.7M | 3.18B | 19.5% |
+| review-loop amend/judge | 38.4M | 1.56B | 149.1k | 41.1M | 0 | 8.0M | 95.0M | 1.75B | 10.7% |
+| implementation seats | 38.2k | 2.46B | 9.7M | 34.8M | 0 | 9.0M | 0 | 2.52B | 15.4% |
+| local CI/fix | 282 | 22.6M | 0 | 152.9k | 0 | 35.7k | 0 | 22.8M | 0.1% |
+| landing | 182 | 7.4M | 0 | 169.1k | 0 | 39.8k | 0 | 7.6M | 0.0% |
 | conductor turns | 26.7k | 294.6M | 0 | 65.0M | 0 | 2.6M | 0 | 362.2M | 2.2% |
 | operator chat | 1.7k | 45.4M | 0 | 3.0M | 0 | 200.1k | 0 | 48.6M | 0.3% |
 | other nido runs | 9.0k | 380.2M | 0 | 22.9M | 0 | 2.6M | 0 | 405.7M | 2.5% |
 | title sweep | 1.1k | 25.9M | 0 | 8.8M | 0 | 20.6k | 0 | 34.7M | 0.2% |
-| unattributed | 8.3M | 4.00B | 16.8M | 67.2M | 0 | 12.9M | 540.6k | 4.11B | 25.2% |
+| unattributed | 14.5M | 4.13B | 16.8M | 69.4M | 0 | 13.5M | 3.6M | 4.24B | 26.0% |
 | **all** | 154.4M | 15.16B | 31.2M | 569.4M | 0 | 122.1M | 260.9M | 16.30B | 100.0% |
 
 By role within each phase:
 
 | phase | role | responses | aggregate observations | input | cache-read | cache-write 5m | cache-write 1h | cache-write (no split) | output | aggregate-only (est.) | total | share |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| intake/triage | intake/triage | 133 | 0 | 267 | 10.8M | 0 | 490.9k | 0 | 58.0k | 0 | 11.4M | 0.1% |
-| baseline rounds | baseline authoring | 7,654 | 0 | 16.2k | 1.09B | 4.0M | 15.0M | 0 | 3.9M | 0 | 1.11B | 6.8% |
-| baseline rounds | baseline rounds: judge | 22,068 | 461 | 28.8M | 1.99B | 0 | 69.4M | 0 | 20.5M | 58.2M | 2.17B | 13.3% |
+| intake/triage | intake/triage | 132 | 0 | 265 | 10.8M | 0 | 458.2k | 0 | 57.7k | 0 | 11.3M | 0.1% |
+| baseline rounds | baseline authoring | 7,655 | 0 | 16.3k | 1.09B | 4.0M | 15.1M | 0 | 3.9M | 0 | 1.11B | 6.8% |
+| baseline rounds | baseline rounds: judge | 22,024 | 460 | 28.5M | 1.99B | 0 | 69.4M | 0 | 20.4M | 57.7M | 2.16B | 13.3% |
 | baseline rounds | baseline rounds: amend | 6,739 | 0 | 13.5k | 389.2M | 0 | 46.4M | 0 | 10.6M | 0 | 446.2M | 2.7% |
 | design rounds | design authoring | 4,530 | 0 | 9.9k | 551.2M | 449.8k | 9.8M | 0 | 1.9M | 0 | 563.4M | 3.5% |
-| design rounds | design rounds: judge | 24,117 | 1,055 | 73.9M | 1.52B | 0 | 88.2M | 0 | 30.6M | 104.7M | 1.81B | 11.1% |
+| design rounds | design rounds: judge | 23,991 | 1,055 | 72.9M | 1.51B | 0 | 88.2M | 0 | 30.5M | 104.7M | 1.81B | 11.1% |
 | design rounds | design rounds: amend | 11,596 | 0 | 23.2k | 697.7M | 0 | 94.9M | 0 | 18.7M | 0 | 811.3M | 5.0% |
-| review-loop amend/judge | review loop: judge | 6,551 | 879 | 42.9M | 522.1M | 0 | 3.6M | 0 | 2.1M | 97.5M | 668.3M | 4.1% |
-| review-loop amend/judge | review loop: fix | 8,055 | 0 | 292.2k | 1.04B | 149.1k | 19.3M | 0 | 4.7M | 0 | 1.06B | 6.5% |
-| review-loop amend/judge | review loop: warden | 1,012 | 0 | 2.0k | 57.0M | 0 | 12.3M | 0 | 1.1M | 0 | 70.3M | 0.4% |
-| review-loop amend/judge | review loop: verdict | 1,033 | 0 | 2.1k | 64.3M | 0 | 8.1M | 0 | 653.6k | 0 | 73.0M | 0.4% |
-| implementation seats | implementation seats | 18,292 | 0 | 38.2k | 2.46B | 9.7M | 34.7M | 0 | 9.0M | 0 | 2.51B | 15.4% |
-| local CI/fix | local CI/fix | 140 | 0 | 296 | 23.6M | 0 | 158.3k | 0 | 36.8k | 0 | 23.8M | 0.1% |
-| landing | landing | 91 | 0 | 190 | 7.5M | 0 | 266.0k | 0 | 40.4k | 0 | 7.8M | 0.0% |
+| review-loop amend/judge | review loop: judge | 5,799 | 856 | 38.1M | 453.2M | 0 | 3.1M | 0 | 1.8M | 95.0M | 591.2M | 3.6% |
+| review-loop amend/judge | review loop: fix | 7,636 | 0 | 291.3k | 990.1M | 149.1k | 18.2M | 0 | 4.5M | 0 | 1.01B | 6.2% |
+| review-loop amend/judge | review loop: warden | 981 | 0 | 2.0k | 56.3M | 0 | 11.7M | 0 | 1.1M | 0 | 69.1M | 0.4% |
+| review-loop amend/judge | review loop: verdict | 1,032 | 0 | 2.1k | 64.3M | 0 | 8.0M | 0 | 651.7k | 0 | 73.0M | 0.4% |
+| implementation seats | implementation seats | 18,303 | 0 | 38.2k | 2.46B | 9.7M | 34.8M | 0 | 9.0M | 0 | 2.52B | 15.4% |
+| local CI/fix | local CI/fix | 133 | 0 | 282 | 22.6M | 0 | 152.9k | 0 | 35.7k | 0 | 22.8M | 0.1% |
+| landing | landing | 87 | 0 | 182 | 7.4M | 0 | 169.1k | 0 | 39.8k | 0 | 7.6M | 0.0% |
 | conductor turns | conductor turns | 10,603 | 0 | 26.7k | 294.6M | 0 | 65.0M | 0 | 2.6M | 0 | 362.2M | 2.2% |
 | operator chat | operator chat | 775 | 0 | 1.7k | 45.4M | 0 | 3.0M | 0 | 200.1k | 0 | 48.6M | 0.3% |
 | other nido runs | review-loop analysis | 4,339 | 0 | 8.5k | 357.4M | 0 | 21.9M | 0 | 2.4M | 0 | 381.8M | 2.3% |
@@ -56,7 +56,7 @@ By role within each phase:
 | other nido runs | other triggered runs | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.0% |
 | other nido runs | review: unrecognised | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.0% |
 | title sweep | title sweep | 527 | 0 | 1.1k | 25.9M | 0 | 8.8M | 0 | 20.6k | 0 | 34.7M | 0.2% |
-| unattributed | unattributed | 23,305 | 8 | 8.3M | 4.00B | 16.8M | 67.2M | 0 | 12.9M | 540.6k | 4.11B | 25.2% |
+| unattributed | unattributed | 24,678 | 32 | 14.5M | 4.13B | 16.8M | 69.4M | 0 | 13.5M | 3.6M | 4.24B | 26.0% |
 
 Check: the role rows sum to 16.30B; the collected total is 16.30B — equal.
 
@@ -75,18 +75,18 @@ Model by phase (total tokens):
 
 | phase | claude-opus-5-5 | gpt-6.1-sol | claude-fable-5-2 | claude-haiku-5-5 | claude-opus-5 | claude-sonnet-5-5 |
 |---|---:|---:|---:|---:|---:|---:|
-| intake/triage | 11.4M | 0 | 0 | 0 | 0 | 0 |
-| baseline rounds | 3.35B | 365.1M | 7.6M | 0 | 0 | 0 |
-| design rounds | 2.56B | 588.7M | 29.4M | 0 | 5.2M | 0 |
-| review-loop amend/judge | 1.26B | 603.6M | 9.3M | 0 | 0 | 0 |
-| implementation seats | 2.51B | 0 | 0 | 278.9k | 0 | 0 |
-| local CI/fix | 23.8M | 0 | 0 | 0 | 0 | 0 |
-| landing | 7.8M | 0 | 0 | 0 | 0 | 0 |
+| intake/triage | 11.3M | 0 | 0 | 0 | 0 | 0 |
+| baseline rounds | 3.35B | 360.8M | 7.6M | 0 | 0 | 0 |
+| design rounds | 2.56B | 581.6M | 29.4M | 0 | 5.2M | 0 |
+| review-loop amend/judge | 1.20B | 532.6M | 9.3M | 0 | 0 | 0 |
+| implementation seats | 2.52B | 0 | 0 | 278.9k | 0 | 0 |
+| local CI/fix | 22.8M | 0 | 0 | 0 | 0 | 0 |
+| landing | 7.6M | 0 | 0 | 0 | 0 | 0 |
 | conductor turns | 362.2M | 0 | 0 | 0 | 0 | 0 |
 | operator chat | 48.6M | 0 | 0 | 0 | 0 | 0 |
 | other nido runs | 405.7M | 0 | 0 | 0 | 0 | 0 |
 | title sweep | 0 | 0 | 0 | 34.7M | 0 | 0 |
-| unattributed | 4.02B | 63.7M | 22.5M | 852.7k | 0 | 584.8k |
+| unattributed | 4.07B | 146.1M | 22.5M | 852.7k | 0 | 584.8k |
 
 ## 3. Totals by inferred work type
 
@@ -106,46 +106,46 @@ A response is typed by the workstream it is attributed to; responses with no wor
 
 | work type | workstreams | input | cache-read | cache-write 5m | cache-write 1h | cache-write (no split) | output | aggregate-only (est.) | total | share |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| refactor/design-band | 65 | 50.1M | 3.94B | 3.5M | 171.8M | 0 | 43.5M | 154.8M | 4.37B | 26.8% |
-| (no workstream) | — | 8.3M | 4.19B | 16.8M | 86.5M | 0 | 14.3M | 540.6k | 4.32B | 26.5% |
-| bug fix | 38 | 32.4M | 2.65B | 6.0M | 76.4M | 0 | 19.2M | 20.7M | 2.81B | 17.2% |
-| feature | 61 | 21.4M | 1.70B | 4.3M | 57.8M | 0 | 13.3M | 29.9M | 1.83B | 11.2% |
-| review-machinery | 146 | 33.9M | 1.56B | 581.9k | 74.3M | 0 | 17.3M | 20.8M | 1.71B | 10.5% |
-| unclassified | 1,910 | 8.2M | 1.11B | 0 | 101.9M | 0 | 14.5M | 34.1M | 1.26B | 7.8% |
+| refactor/design-band | 66 | 51.8M | 4.14B | 3.5M | 188.4M | 0 | 48.0M | 161.1M | 4.59B | 28.2% |
+| (no workstream) | — | 14.5M | 4.32B | 16.8M | 88.7M | 0 | 14.9M | 3.6M | 4.46B | 27.3% |
+| bug fix | 38 | 34.8M | 2.78B | 6.0M | 86.3M | 0 | 21.7M | 25.9M | 2.96B | 18.1% |
+| feature | 61 | 22.8M | 1.74B | 4.3M | 61.1M | 0 | 14.1M | 31.4M | 1.88B | 11.5% |
+| review-machinery | 147 | 27.2M | 1.56B | 581.9k | 75.8M | 0 | 17.1M | 25.2M | 1.71B | 10.5% |
+| unclassified | 1,910 | 3.2M | 614.3M | 0 | 68.3M | 0 | 6.3M | 13.9M | 705.9M | 4.3% |
 | triage-only | 27 | 272 | 3.1M | 0 | 790.8k | 0 | 29.9k | 0 | 3.9M | 0.0% |
 
 **By project:**
 
 | project | workstreams | input | cache-read | cache-write 5m | cache-write 1h | cache-write (no split) | output | aggregate-only (est.) | total | share |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| brian | 191 | 54.4M | 5.80B | 13.8M | 195.4M | 0 | 47.7M | 155.3M | 6.26B | 38.4% |
-| nido | 2,049 | 90.2M | 5.02B | 581.9k | 275.8M | 0 | 57.8M | 91.4M | 5.54B | 34.0% |
-| (no workstream) | — | 8.3M | 4.19B | 16.8M | 86.5M | 0 | 14.3M | 540.6k | 4.32B | 26.5% |
+| brian | 191 | 51.0M | 5.71B | 13.8M | 193.7M | 0 | 47.3M | 153.6M | 6.17B | 37.8% |
+| nido | 2,051 | 87.4M | 4.99B | 581.9k | 275.4M | 0 | 57.6M | 90.7M | 5.50B | 33.7% |
+| (no workstream) | — | 14.5M | 4.32B | 16.8M | 88.7M | 0 | 14.9M | 3.6M | 4.46B | 27.3% |
 | fukan | 5 | 1.5M | 123.1M | 0 | 9.3M | 0 | 1.9M | 9.1M | 144.8M | 0.9% |
-| babel | 2 | 778 | 27.9M | 0 | 2.3M | 0 | 486.9k | 4.7M | 35.4M | 0.2% |
+| babel | 2 | 776 | 27.9M | 0 | 2.3M | 0 | 484.7k | 4.0M | 34.8M | 0.2% |
 
 **By diff size:**
 
 | diff size | workstreams | input | cache-read | cache-write 5m | cache-write 1h | cache-write (no split) | output | aggregate-only (est.) | total | share |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| no landing recorded | 2,135 | 75.6M | 6.51B | 12.2M | 281.5M | 0 | 60.5M | 152.1M | 7.10B | 43.5% |
-| (no workstream) | — | 8.3M | 4.19B | 16.8M | 86.5M | 0 | 14.3M | 540.6k | 4.32B | 26.5% |
-| landed, diff unknown | 31 | 11.9M | 1.25B | 2.0M | 56.4M | 0 | 12.4M | 44.1M | 1.38B | 8.5% |
-| 301–1500 lines | 36 | 18.7M | 1.07B | 0 | 50.8M | 0 | 12.3M | 23.3M | 1.17B | 7.2% |
-| 51–300 lines | 22 | 15.6M | 880.6M | 0 | 30.9M | 0 | 7.1M | 7.1M | 941.3M | 5.8% |
-| >1500 lines | 16 | 12.5M | 695.7M | 149.1k | 45.7M | 0 | 11.0M | 33.5M | 798.5M | 4.9% |
-| ≤50 lines | 7 | 11.7M | 556.1M | 53.5k | 17.5M | 0 | 4.7M | 270.1k | 590.3M | 3.6% |
+| no landing recorded | 2,136 | 58.0M | 5.80B | 12.2M | 238.2M | 0 | 49.3M | 129.7M | 6.29B | 38.6% |
+| (no workstream) | — | 14.5M | 4.32B | 16.8M | 88.7M | 0 | 14.9M | 3.6M | 4.46B | 27.3% |
+| 301–1500 lines | 36 | 22.4M | 1.30B | 0 | 70.6M | 0 | 17.0M | 35.2M | 1.45B | 8.9% |
+| landed, diff unknown | 31 | 12.0M | 1.26B | 2.0M | 56.4M | 0 | 12.4M | 43.7M | 1.38B | 8.5% |
+| 51–300 lines | 22 | 20.0M | 1.00B | 0 | 39.0M | 0 | 9.4M | 9.6M | 1.08B | 6.6% |
+| >1500 lines | 16 | 14.7M | 891.5M | 149.1k | 57.0M | 0 | 13.9M | 38.3M | 1.02B | 6.2% |
+| ≤50 lines | 8 | 12.7M | 589.3M | 53.5k | 19.5M | 0 | 5.3M | 833.6k | 627.7M | 3.9% |
 
 **By review rounds:**
 
 | review rounds | workstreams | input | cache-read | cache-write 5m | cache-write 1h | cache-write (no split) | output | aggregate-only (est.) | total | share |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| >30 rounds | 34 | 54.6M | 4.58B | 8.7M | 171.5M | 0 | 43.0M | 115.2M | 4.97B | 30.5% |
-| 11–30 rounds | 82 | 70.3M | 4.36B | 4.8M | 172.4M | 0 | 42.5M | 108.6M | 4.76B | 29.2% |
-| (no workstream) | — | 8.3M | 4.19B | 16.8M | 86.5M | 0 | 14.3M | 540.6k | 4.32B | 26.5% |
-| 4–10 rounds | 95 | 16.6M | 1.24B | 850.4k | 62.9M | 0 | 15.3M | 27.1M | 1.36B | 8.4% |
-| 0 rounds | 1,940 | 134.8k | 550.8M | 0 | 59.4M | 0 | 3.7M | 1.1M | 615.1M | 3.8% |
-| 1–3 rounds | 96 | 4.4M | 240.4M | 0 | 16.6M | 0 | 3.4M | 8.4M | 273.2M | 1.7% |
+| >30 rounds | 41 | 72.4M | 5.39B | 8.7M | 210.8M | 0 | 53.9M | 130.0M | 5.86B | 36.0% |
+| 11–30 rounds | 94 | 64.5M | 4.46B | 4.8M | 186.3M | 0 | 45.2M | 117.2M | 4.88B | 29.9% |
+| (no workstream) | — | 14.5M | 4.32B | 16.8M | 88.7M | 0 | 14.9M | 3.6M | 4.46B | 27.3% |
+| 0 rounds | 2,085 | 137.2k | 616.5M | 0 | 64.6M | 0 | 3.9M | 0 | 685.2M | 4.2% |
+| 4–10 rounds | 24 | 2.5M | 356.5M | 850.4k | 17.6M | 0 | 3.9M | 9.6M | 391.0M | 2.4% |
+| 1–3 rounds | 5 | 258.0k | 23.6M | 0 | 1.5M | 0 | 299.6k | 601.9k | 26.2M | 0.2% |
 
 ## 4. Drivers of token use
 
@@ -168,26 +168,26 @@ The context a call sends is its input + cache-read + cache-write tokens. Per rol
 
 | role | responses | median context | p90 context | median responses per launch | cache-read share of the role's tokens |
 |---|---:|---:|---:|---:|---:|
-| intake/triage | 133 | 87.2k | 113.1k | 19 | 95.2% |
-| baseline authoring | 7,654 | 129.4k | 255.3k | 3 | 97.9% |
-| baseline rounds: judge | 22,068 | 87.9k | 156.7k | 20 | 91.8% |
+| intake/triage | 132 | 87.3k | 113.1k | 19 | 95.4% |
+| baseline authoring | 7,655 | 129.4k | 255.3k | 3 | 97.9% |
+| baseline rounds: judge | 22,024 | 87.9k | 156.8k | 20 | 91.9% |
 | baseline rounds: amend | 6,739 | 61.4k | 89.2k | 8 | 87.2% |
 | design authoring | 4,530 | 107.7k | 219.6k | 3 | 97.8% |
-| design rounds: judge | 24,117 | 69.5k | 121.6k | 7 | 83.6% |
+| design rounds: judge | 23,991 | 69.7k | 121.7k | 7 | 83.6% |
 | design rounds: amend | 11,596 | 66.3k | 99.4k | 8 | 86.0% |
-| review loop: judge | 6,551 | 77.1k | 154.5k | 12 | 78.1% |
-| review loop: fix | 8,055 | 108.3k | 236.1k | 18 | 97.7% |
-| review loop: warden | 1,012 | 72.6k | 102.2k | 1 | 81.0% |
-| review loop: verdict | 1,033 | 70.1k | 92.2k | 6 | 88.1% |
-| implementation seats | 18,292 | 111.0k | 261.4k | 3 | 97.9% |
-| local CI/fix | 140 | 190.9k | 215.4k | 50 | 99.2% |
-| landing | 91 | 84.0k | 118.3k | 30 | 96.1% |
+| review loop: judge | 5,799 | 76.3k | 150.1k | 11 | 76.7% |
+| review loop: fix | 7,636 | 109.5k | 236.6k | 18 | 97.7% |
+| review loop: warden | 981 | 73.2k | 102.0k | 1 | 81.5% |
+| review loop: verdict | 1,032 | 70.1k | 92.2k | 6 | 88.1% |
+| implementation seats | 18,303 | 110.9k | 261.4k | 3 | 97.9% |
+| local CI/fix | 133 | 191.0k | 214.8k | 50 | 99.2% |
+| landing | 87 | 84.9k | 121.1k | 30 | 97.3% |
 | conductor turns | 10,603 | 30.3k | 45.9k | 3 | 81.3% |
 | operator chat | 775 | 64.1k | 74.0k | 4 | 93.4% |
 | review-loop analysis | 4,339 | 86.2k | 113.7k | 15 | 93.6% |
 | review-queue grooming | 249 | 93.1k | 124.6k | 28 | 95.5% |
 | title sweep | 527 | 78.0k | 89.0k | 1 | 74.7% |
-| unattributed | 23,305 | 162.5k | 311.4k | 14 | 97.4% |
+| unattributed | 24,678 | 157.2k | 308.6k | 13 | 97.2% |
 
 Calls whose context exceeds 200k tokens: 17,264 (11.4% of calls), carrying **28.3%** of all tokens.
 
@@ -201,10 +201,10 @@ Responses made inside subagents: **1.48B tokens (9.1%)** over 193 subagent launc
 
 | role | subagent tokens | share of the role |
 |---|---:|---:|
-| unattributed | 757.5M | 18.5% |
+| unattributed | 757.5M | 17.9% |
 | implementation seats | 568.6M | 22.6% |
 | baseline authoring | 138.8M | 12.5% |
-| review loop: fix | 7.7M | 0.7% |
+| review loop: fix | 7.7M | 0.8% |
 | design authoring | 5.6M | 1.0% |
 
 ### System-prompt size
@@ -213,24 +213,23 @@ Read only from launches whose own record shows a fresh start: a core turn's run-
 
 | role | fresh launches | median starting context (measured) | median first prompt (est.) | median harness system prompt + tools (est.) |
 |---|---:|---:|---:|---:|
-| intake/triage | 5 | 54.4k | 185 | 54.2k |
-| baseline authoring | 294 | 160.6k | 526 | 160.0k |
-| baseline rounds: judge | 868 | 32.9k | 15.9k | 16.9k |
+| intake/triage | 4 | 54.4k | 183 | 54.2k |
+| baseline authoring | 295 | 160.5k | 526 | 159.9k |
+| baseline rounds: judge | 865 | 32.9k | 15.9k | 16.9k |
 | baseline rounds: amend | 698 | 45.9k | 16.4k | 30.8k |
 | design authoring | 284 | 110.6k | 486 | 110.1k |
-| design rounds: judge | 2,383 | 26.2k | 2.5k | 20.1k |
+| design rounds: judge | 2,365 | 26.2k | 2.6k | 19.9k |
 | design rounds: amend | 1,278 | 50.9k | 19.4k | 31.3k |
-| review loop: judge | 457 | 28.0k | 5.3k | 23.2k |
-| review loop: fix | 67 | 50.3k | 4.2k | 45.9k |
-| review loop: warden | 327 | 27.5k | 14.1k | 9.5k |
-| review loop: verdict | 168 | 54.2k | 11.2k | 45.9k |
-| implementation seats | 838 | 61.1k | 423 | 60.8k |
-| landing | 3 | 44.6k | 271 | 44.3k |
+| review loop: judge | 411 | 28.1k | 5.3k | 23.2k |
+| review loop: fix | 64 | 50.3k | 4.2k | 45.8k |
+| review loop: warden | 303 | 28.3k | 14.3k | 10.0k |
+| review loop: verdict | 167 | 54.3k | 11.2k | 45.9k |
+| implementation seats | 841 | 60.9k | 421 | 60.6k |
 | conductor turns | 2,679 | 28.1k | 367 | 27.7k |
 | review-loop analysis | 140 | 53.2k | 310 | 52.9k |
 | review-queue grooming | 3 | 51.3k | 118 | 51.2k |
 | title sweep | 514 | 78.0k | 61 | 78.0k |
-| unattributed | 210 | 28.5k | 923 | 24.4k |
+| unattributed | 305 | 27.8k | 1.7k | 23.1k |
 
 88 fresh launches have no recorded first prompt (its text is in neither a prompt file nor the transcript), so their first prompt cannot be separated from the harness; they are left out of the estimate above.
 
@@ -269,16 +268,16 @@ An entity is a workstream, or a run that names no workstream. Its reason is the 
 
 | # | workstream / run | title | phase with most tokens | tokens | share | reason |
 |---:|---|---|---|---:|---:|---|
-| 1 | `brian/ws-20261120-d22b85` | Citations composed server-side per style and scope | implementation seats (50.0%) | 764.6M | 4.7% | tool-output share: 33.1% vs median 1.0% (34.4×) |
+| 1 | `brian/ws-20261120-d22b85` | Citations composed server-side per style and scope | implementation seats (56.0%) | 682.8M | 4.2% | tool-output share: 31.4% vs median 1.0% (32.7×) |
 | 2 | `brian/ws-20261125-c094c2` | Student access: Visible, Hidden, Excluded | implementation seats (59.5%) | 567.0M | 3.5% | tool-output share: 22.1% vs median 1.0% (23.0×) |
-| 3 | `brian/ws-20261124-f23d19` | Teacher toggles dialogue mode in editor | implementation seats (39.0%) | 433.9M | 2.7% | tool-output share: 24.7% vs median 1.0% (25.7×) |
+| 3 | `brian/ws-20261124-f23d19` | Teacher toggles dialogue mode in editor | implementation seats (38.9%) | 435.6M | 2.7% | tool-output share: 24.9% vs median 1.0% (25.9×) |
 | 4 | `brian/ws-20261125-f0a73d` | Scheduled activity visibility window | implementation seats (55.1%) | 374.3M | 2.3% | tool-output share: 33.2% vs median 1.0% (34.6×) |
-| 5 | `nido/ws-20261125-69172e` | Unify workstream activity into one model | design rounds (50.8%) | 290.7M | 1.8% | tool-output share: 19.0% vs median 1.0% (19.7×) |
-| 6 | `brian/ws-20261116-325d89` | LaTeX in generated PDFs renders as maths | implementation seats (44.0%) | 277.7M | 1.7% | tool-output share: 18.8% vs median 1.0% (19.6×) |
+| 5 | `nido/ws-20261125-69172e` | Unify workstream activity into one model | design rounds (49.5%) | 364.0M | 2.2% | tool-output share: 20.8% vs median 1.0% (21.6×) |
+| 6 | `brian/ws-20261116-325d89` | LaTeX in generated PDFs renders as maths | implementation seats (44.1%) | 277.4M | 1.7% | tool-output share: 18.8% vs median 1.0% (19.5×) |
 | 7 | `brian/ws-20261125-e58316` | Teacher views label Oral AI Dialogue apart from Written activities | implementation seats (74.2%) | 273.3M | 1.7% | tool-output share: 55.4% vs median 1.0% (57.6×) |
-| 8 | `nido/ws-20261123-0ee6ff` | Surface all open asks, isolate unit turns | design rounds (58.0%) | 244.9M | 1.5% | tool-output share: 19.1% vs median 1.0% (19.9×) |
-| 9 | `brian/ws-20261119-1c9605` | Sync toggle for dialogue course materials | implementation seats (51.3%) | 235.8M | 1.4% | tool-output share: 27.5% vs median 1.0% (28.6×) |
-| 10 | `brian/ws-20261124-35a103` | Teacher quiz pictures and AI Dialogue changes | implementation seats (45.7%) | 235.3M | 1.4% | tool-output share: 22.6% vs median 1.0% (23.6×) |
+| 8 | `nido/ws-20261123-0ee6ff` | Surface all open asks, isolate unit turns | design rounds (61.5%) | 267.2M | 1.6% | tool-output share: 19.2% vs median 1.0% (20.0×) |
+| 9 | `brian/ws-20261124-35a103` | Teacher quiz pictures and AI Dialogue changes | implementation seats (45.4%) | 236.7M | 1.5% | tool-output share: 22.8% vs median 1.0% (23.7×) |
+| 10 | `brian/ws-20261119-1c9605` | Sync toggle for dialogue course materials | implementation seats (51.3%) | 235.8M | 1.4% | tool-output share: 27.5% vs median 1.0% (28.6×) |
 
 ## 6. Candidate levers, ranked by tokens saved
 
@@ -286,11 +285,11 @@ Each saving is computed from the rows of the driver it targets, under the assump
 
 | rank | lever | driver | assumption | input | cache-read | cache-write | output | saving | share of all tokens | confidence |
 |---:|---|---|---|---:|---:|---:|---:|---:|---:|---|
-| 1 | Compact or restart a launch once its context passes 200k (back to 100k) | context size | each call above 200k sends 100k instead, split across its own categories | 718.5k | 2.85B | 27.0M | 0 | **2.87B** | 17.6% | low (47% attributed & measured) |
-| 2 | Halve the system prompt + tool definitions fresh launches carry (fewer tools, shorter briefings) | system-prompt size | half of each fresh launch's harness estimate, on every call of the launch, in that call's recorded categories | 32.0M | 2.01B | 144.4M | 0 | **2.18B** | 13.4% | medium (99% attributed & measured) |
-| 3 | Cap every review loop at 3 rounds (park instead of running round 4+) | rounds | every token spent in rounds 4 and later is not spent | 25.1M | 1.66B | 91.3M | 22.7M | **1.85B** | 11.4% | high (97% attributed & measured) |
+| 1 | Compact or restart a launch once its context passes 200k (back to 100k) | context size | each call above 200k sends 100k instead, split across its own categories | 718.5k | 2.85B | 27.0M | 0 | **2.87B** | 17.6% | low (46% attributed & measured) |
+| 2 | Halve the system prompt + tool definitions fresh launches carry (fewer tools, shorter briefings) | system-prompt size | half of each fresh launch's harness estimate, on every call of the launch, in that call's recorded categories | 32.0M | 2.01B | 144.4M | 0 | **2.18B** | 13.4% | medium (98% attributed & measured) |
+| 3 | Cap every review loop at 3 rounds (park instead of running round 4+) | rounds | every token spent in rounds 4 and later is not spent | 25.1M | 1.66B | 91.3M | 22.7M | **1.85B** | 11.4% | medium (94% attributed & measured) |
 | 4 | Halve subagent fan-out (answer narrow lookups in the parent) | subagent fan-out | half of all subagent tokens | 10.1k | 720.5M | 15.6M | 3.0M | **739.1M** | 4.5% | low (49% attributed & measured) |
-| 5 | Truncate tool results to 20,000 characters (page the rest on request) | tool output volume | the part of each result above 20,000 characters, on every call that carries it, in that call's recorded categories | 15.2M | 335.5M | 5.3M | 0 | **356.0M** | 2.2% | medium (92% attributed & measured) |
+| 5 | Truncate tool results to 20,000 characters (page the rest on request) | tool output volume | the part of each result above 20,000 characters, on every call that carries it, in that call's recorded categories | 15.2M | 335.5M | 5.3M | 0 | **356.0M** | 2.2% | medium (87% attributed & measured) |
 | 6 | Remove the causes of reasks and relaunches (schema-valid first answers) | retries | every retry launch's tokens | 7.8k | 181.1M | 23.3M | 4.3M | **208.7M** | 1.3% | high (100% attributed & measured) |
 | 7 | Stop re-reading files already in context (read once per launch, or diff-only re-reads) | repeated reads | every repeated read's result, on every call that carries it, in that call's recorded categories | 3.3k | 170.9M | 4.6M | 0 | **175.5M** | 1.1% | medium (99% attributed & measured) |
 
@@ -298,34 +297,34 @@ The savings overlap (a late round's calls are also long-context calls), so they 
 
 ## 7. Data-quality caveats
 
-- **Unattributed: 25.2% of all tokens** (4.11B). Per source store:
+- **Unattributed: 26.0% of all tokens** (4.24B). Per source store:
 
 | store | tokens | unattributed | unattributed share | first response | last response |
 |---|---:|---:|---:|---|---|
-| ~/.nido/runs (review-loop stream logs) | 5.58B | 30.3M | 0.5% | 2026-10-27 | 2026-11-26 |
+| ~/.nido/runs (review-loop stream logs) | 5.58B | 85.6M | 1.5% | 2026-10-27 | 2026-11-26 |
 | ~/.nido/core/turns (turn streams) | 4.74B | 0 | 0.0% | 2026-11-23 | 2026-11-26 |
 | ~/.claude/projects (transcripts) | 4.36B | 4.01B | 92.0% | 2026-11-16 | 2026-11-26 |
-| ~/.codex/sessions (codex rollouts) | 1.36B | 63.2M | 4.6% | 2026-11-18 | 2026-11-26 |
-| ~/.nido/runs (codex log footers, estimates) | 260.9M | 540.6k | 0.2% | 2026-10-27 | 2026-11-19 |
+| ~/.codex/sessions (codex rollouts) | 1.36B | 142.6M | 10.5% | 2026-11-18 | 2026-11-26 |
+| ~/.nido/runs (codex log footers, estimates) | 260.9M | 3.6M | 1.4% | 2026-10-27 | 2026-11-19 |
 
 - **Labelled aggregate estimates: 1.6% of all tokens** (260.9M) come only from 2,403 codex reviewer launches whose rollout no longer survives under ~/.codex/sessions; each is its log's rounded 'tokens used' footer for that launch. They count in the totals and the aggregate column and in no per-category figure.
 - **Parse failures:** 98 files or lines could not be read — 85 × codex log with neither a surviving rollout nor a readable total; 12 × json; 1 × empty log. They contribute no tokens.
-- **Output in log-only launches is rescaled.** A stream log records each message's usage at its first content block, so its output counts fall short; where no transcript completes them (the claude reviewer, and launches whose transcript has expired) each response's output is scaled to the launch's `result` total. 50,981 responses (33.6%) were scaled.
+- **Output in log-only launches is rescaled.** A stream log records each message's usage at its first content block, so its output counts fall short; where no transcript completes them (review-loop and core-turn stream logs whose responses no transcript holds) each response's output is scaled to the launch's `result` total. 50,981 responses (33.6%) were scaled.
 - **Categories a source does not record are unknown, not zero:** none. 17,413 rows carry cache-write without a 5m/1h split (17,413 from ~/.codex/sessions (codex rollouts)); they are in the 'no split' column. Codex counts cached tokens inside its input; the collector subtracts them so 'input' means uncached input in every source.
 - **Attribution by rule** (the rule that claimed each token):
 
 | rule | tokens | share |
 |---|---:|---:|
-| review run directory · ledger entry stamped with the run id | 7.05B | 43.3% |
+| review run directory · ledger entry stamped with the run id | 6.81B | 41.7% |
 | core turn | 4.76B | 29.2% |
-| none | 3.35B | 20.5% |
+| none | 3.49B | 21.4% |
 | subagent of an unattributed session | 757.5M | 4.6% |
 | run.edn session id | 236.6M | 1.5% |
-| review run directory · unit provisioned at the run's target cwd | 55.8M | 0.3% |
+| review run directory · unit provisioned at the run's target cwd | 166.9M | 1.0% |
 | unit worktree cwd | 48.6M | 0.3% |
 | haiku headless, no key | 34.7M | 0.2% |
 
-- **Pre-core work is unattributed.** Before the core ran unit turns, a session's implementation ran as a person-launched agent in a worktree no unit was provisioned at, so no rule claims it: 3.43B of the unattributed tokens predate the first core turn stream (2026-11-23).
+- **Pre-core work is unattributed.** Before the core ran unit turns, a session's implementation ran as a person-launched agent in a worktree no unit was provisioned at, so no rule claims it: 3.47B of the unattributed tokens predate the first core turn stream (2026-11-23).
 - **Retention bounds the window.** Claude transcripts survive from 2026-11-16 and codex rollouts from 2026-11-18; review-loop stream logs reach back to 2026-10-27. Interactive and headless sessions before the transcript horizon are missing entirely unless a review-loop log holds them.
 - **Estimates from text** (first prompt, harness, tool output, repeated reads) use 4 characters per token; code and JSON usually tokenize denser, so they lean low.
 - **Work types are keyword rules**, not judgements; read the type tables as a coarse split.
