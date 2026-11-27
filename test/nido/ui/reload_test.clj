@@ -193,3 +193,37 @@
           (is (= [] (:reloaded r)) label)
           (is (str/includes? (:why r) "defonce and defmulti") label)
           (is (= 1 @(ns-resolve base 'v)) (str label ": nothing was re-evaluated")))))))
+
+(deftest a-macro-is-judged-by-what-the-reload-puts-in-force
+  (testing "a Surface helper the landing turns into a macro refuses its callers, at the top level or nested"
+    (doseq [[label call] [["at the top level" "(b/mk :new)\n"]
+                          ["in a def's initializer" "(def value (b/mk :new))\n"]]]
+      (let [{:keys [write! ns]} (fixture!)
+            base (ns "base") top (ns "top")]
+        (write! "base" "(defn mk [v] v)\n")
+        (write! "top" (str "(:require [" base " :as b])") "(defonce state :old)\n")
+        (require top)
+        (reload/remember-loaded!)
+        (write! "base" "(defmacro mk [v] `(defonce ~'state ~v))\n")
+        (write! "top" (str "(:require [" base " :as b])") call)
+        (let [r (reload/reload! [base top])]
+          (is (= top (:failed r)) label)
+          (is (= [] (:reloaded r)) label)
+          (is (= :old @(ns-resolve top 'state)) (str label ": nothing was re-evaluated"))))))
+  (testing "a nested macro from outside Surface is expanded: one expanding to a defonce refuses, any other reloads"
+    (let [{:keys [write! ns dir tag]} (fixture!)
+          lib  (symbol (str tag "lib.core"))
+          top  (ns "top")]
+      (fs/create-dirs (fs/path (fs/parent (fs/parent dir)) ".." (str tag "lib")))
+      (spit (str (fs/path (fs/parent (fs/parent dir)) ".." (str tag "lib") "core.clj"))
+            (str "(ns " lib ")\n(defmacro once [v] `(defonce ~'saved ~v))\n(defmacro twice [v] `(* 2 ~v))\n"))
+      (write! "top" (str "(:require [" lib " :as l])") "(def value (l/twice 1))\n")
+      (require top)
+      (reload/remember-loaded!)
+      (write! "top" (str "(:require [" lib " :as l])") "(def value (l/twice 2))\n")
+      (is (= {:reloaded [top]} (reload/reload! [top])))
+      (is (= 4 @(ns-resolve top 'value)))
+      (write! "top" (str "(:require [" lib " :as l])") "(def value (l/once :new))\n")
+      (let [r (reload/reload! [top])]
+        (is (= top (:failed r)))
+        (is (str/includes? (:why r) "expands to a defonce"))))))
