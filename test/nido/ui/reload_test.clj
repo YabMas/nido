@@ -226,4 +226,48 @@
       (write! "top" (str "(:require [" lib " :as l])") "(def value (l/once :new))\n")
       (let [r (reload/reload! [top])]
         (is (= top (:failed r)))
-        (is (str/includes? (:why r) "expands to a defonce"))))))
+        (is (str/includes? (:why r) "defonce"))))))
+
+(deftest what-loading-compiles-is-judged-whole
+  (testing "a macro reached only through a clojure.core macro's expansion is judged"
+    (let [{:keys [write! ns dir tag]} (fixture!)
+          lib (symbol (str tag "xlib.core"))
+          top (ns "top")
+          ldir (fs/path (fs/parent (fs/parent dir)) ".." (str tag "xlib"))]
+      (fs/create-dirs ldir)
+      (spit (str (fs/path ldir "core.clj"))
+            (str "(ns " lib ")\n(defmacro once [v] `(defonce ~'saved ~v))\n"))
+      (write! "top" (str "(:require [" lib " :as l])") "(def value 1)\n")
+      (require top)
+      (reload/remember-loaded!)
+      (write! "top" (str "(:require [" lib " :as l])") "(def value (-> :new l/once))\n")
+      (let [r (reload/reload! [top])]
+        (is (= top (:failed r)))
+        (is (= 1 @(ns-resolve top 'value)) "nothing was re-evaluated"))))
+  (testing "a helper the landing makes a macro through its metadata refuses its callers"
+    (doseq [[label helper] [["by ^:macro" "(defn ^:macro mk [_ _ v] (list 'clojure.core/defonce 'state v))\n"]
+                            ["by an attribute map" "(defn mk {:macro true} [_ _ v] (list 'clojure.core/defonce 'state v))\n"]]
+            [where caller] [["in another namespace" :other] ["in its own namespace" :own]]]
+      (let [{:keys [write! ns]} (fixture!)
+            base (ns "base") top (ns "top")]
+        (write! "base" "(defn mk [v] v)\n")
+        (write! "top" (str "(:require [" base " :as b])") "(defonce state :old)\n")
+        (require top)
+        (reload/remember-loaded!)
+        (if (= :own caller)
+          (write! "top" (str "(:require [" base " :as b])") (str helper "(mk :new)\n"))
+          (do (write! "base" helper)
+              (write! "top" (str "(:require [" base " :as b])") "(b/mk :new)\n")))
+        (let [r (reload/reload! [base top])]
+          (is (= top (:failed r)) (str label ", " where))
+          (is (= :old @(ns-resolve top 'state)) (str label ", " where ": nothing was re-evaluated"))))))
+  (testing "a top-level call of a code evaluator refuses"
+    (let [{:keys [write! ns]} (fixture!)
+          base (ns "base")]
+      (write! "base" "(def v 1)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" "(def v 2)\n(eval '(defonce state :new))\n")
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")))))

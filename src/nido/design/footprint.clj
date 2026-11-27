@@ -33,14 +33,15 @@
   [#{:bb :clj} #{:clj}])
 
 (defn- ns-forms
-  "The ns form `text` opens with, as each runtime reads it, or nil when its first form is no ns
-   form. Throws when that form cannot be read."
+  "The ns form of `text` — the first top-level form that is one, whatever precedes it — as each
+   runtime reads it, or nil when no runtime reads one. Throws when the text cannot be read."
   [text]
   (let [reads (for [features runtime-features
-                 :let [f (e/parse-next (e/reader text)
-                                       (e/normalize-opts (assoc parse-opts :features features)))]
-                 :when (and (seq? f) (= 'ns (first f)))]
-             f)]
+                    :let [opts (e/normalize-opts (assoc parse-opts :features features))
+                          f    (first (filter #(and (seq? %) (= 'ns (first %)))
+                                              (e/parse-string-all text opts)))]
+                    :when f]
+                f)]
     (when (seq reads) (vec reads))))
 
 (defn- libspec-names [spec]
@@ -78,8 +79,8 @@
 
 (defn- index
   "Every file under `tree`'s roots: rel-path -> {:ns :root :kind :test? :requires}. A file with a
-   namespace-source extension is read for its ns form; one with none, or with another extension,
-   is kept with no :ns."
+   namespace-source extension is read for its ns form, and throws when it holds none; a file with
+   another extension is kept with no :ns."
   [tree]
   (into {}
         (for [[root kind] roots
@@ -88,7 +89,10 @@
               :when (fs/regular-file? f)
               :let [rel  (str (fs/relativize tree f))
                     text (when (some #{(fs/extension f)} source-exts) (slurp (str f)))
-                    nsfs (when text (ns-forms text))]]
+                    nsfs (when text
+                           (or (ns-forms text)
+                               (throw (ex-info (str rel " is a namespace source with no ns form, so what it requires cannot be read")
+                                               {:path rel}))))]]
           [rel (cond-> {:root root :kind kind
                         :test? (and (= :test kind) (str/ends-with? rel "_test.clj"))}
                  nsfs (assoc :ns (second (first nsfs)) :requires (apply set/union (map requires-of nsfs))))])))

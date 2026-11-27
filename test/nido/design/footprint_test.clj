@@ -125,3 +125,16 @@
                             "test/app/dual_helper.bb"     bb
                             "test/app/dual_helper.clj"    clj))]
         (is (some #{'app.core.dual-test} (fp/reaching-tests t)))))))
+
+(deftest a-namespace-source-is-read-past-a-preamble-or-refused
+  (testing "an ns form after a preamble still contributes its requires"
+    (let [t (tree! (assoc base "src/app/core/bridge.clj"
+                          "(comment \"preamble\")\n(ns app.core.bridge (:require [app.ui.page]))"))
+          r (fp/footprint t ["src/app/ui/style.clj"])]
+      (is (false? (:surface-only? r)))
+      (is (str/includes? (str (:why r)) "app.core.bridge"))))
+  (testing "a namespace source with no ns form is not Surface-only"
+    (let [t (tree! (assoc base "src/app/core/loose.clj" "(in-ns 'app.core.loose)\n(require 'app.ui.page)"))
+          r (fp/footprint t ["src/app/ui/style.clj"])]
+      (is (false? (:surface-only? r)))
+      (is (str/includes? (str (:why r)) "src/app/core/loose.clj")))))

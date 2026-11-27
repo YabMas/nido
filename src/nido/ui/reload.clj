@@ -121,34 +121,66 @@
               [(first clause) lib opts]))))
 
 (defn- definers
-  "{sym head-name} for each top-level def-like form of `text`: the name its head gives what it
-   defines (\"defn\", \"defmacro\", …)."
+  "{sym form} for each top-level def-like form of `text`, the last one for a name defined twice, as
+   the last evaluated is the one in force."
   [text]
   (into {} (for [f (top-forms (forms text))
                  :when (and (seq? f) (symbol? (first f)) (symbol? (second f))
                             (str/starts-with? (name (first f)) "def"))]
-             [(second f) (name (first f))])))
+             [(second f) f])))
+
+(defn- definition-kind
+  "Whether the definition form `form` makes a macro, as loading it will: :macro for a defmacro, or a
+   def, defn or defn- whose name or attribute map carries :macro; :fn for any other of those and for
+   defonce, defmulti and declare; :unknown for a form of any other head, whose expansion may make
+   one."
+  [form]
+  (let [[h nm & more] form
+        core? (contains? #{nil "clojure.core"} (namespace h))
+        kind  (when core? (name h))
+        attr  (when (#{"defn" "defn-" "defmacro"} kind) (first (filter map? (take 2 more))))]
+    (cond
+      (not core?)                                  :unknown
+      (= "defmacro" kind)                          :macro
+      (and (#{"def" "defn" "defn-"} kind)
+           (or (:macro (meta nm)) (:macro attr)))  :macro
+      (#{"def" "defn" "defn-" "defonce" "defmulti" "declare"} kind) :fn
+      :else                                        :unknown)))
+
+(defn- landed-doubt
+  "Why `sym`, defined in `defs` (`definers` of the landed source of `lib`), may be a macro the
+   loaded definition does not show, or nil."
+  [lib sym defs]
+  (if-let [form (get defs sym)]
+    (case (definition-kind form)
+      :fn      nil
+      :macro   (str lib "/" sym " is a macro in its landed source, which may define a defonce or defmulti")
+      :unknown (str lib "/" sym " is defined by a " (first form) " form, which may make it a macro"))
+    (str lib "/" sym " is defined by no form its landed source shows, so it may be a macro")))
+
+(def ^:private evaluators
+  "The clojure.core functions that evaluate code, or remake a var's metadata, when called: a
+   once-form or a macro they make is in no form the source shows."
+  '#{eval load load-string load-file load-reader alter-meta! reset-meta!})
 
 (defn- judge-var
   "How `sym` in `lib` stands as a head, by what will be in force when the reload evaluates it: nil
-   for no macro, {:macro var} for a macro of a namespace the reload does not re-evaluate, whose
-   loaded definition is the one in force, or why it may be a macro nothing can expand. A Surface
+   for a function, {:macro var} for a macro whose loaded definition is the one in force — clojure.core's,
+   or one of a namespace the reload does not re-evaluate — or why it cannot be judged. A Surface
    namespace's definitions are read from the source the classpath holds now, the landed one, since
    the reload may re-evaluate it before the namespace calling it."
   [lib sym]
   (cond
-    (= 'clojure.core lib) nil
     (surface? lib)
     (if-let [t (source-of lib)]
-      (case (get (definers t) sym)
-        nil        (str lib "/" sym " is defined by no form its landed source shows, so it may be a macro")
-        "defmacro" (str lib "/" sym " is a macro in its landed source, which may define a defonce or defmulti")
-        nil)
+      (landed-doubt lib sym (definers t))
       (str lib " has no source on the classpath, so whether " sym " is a macro is unknown"))
     :else
     (let [v (some-> (find-ns lib) ns-interns (get sym))]
       (cond
         (nil? v)            (str lib "/" sym " resolves to nothing loaded, so it may be a macro the landing added")
+        (and (= 'clojure.core lib) (evaluators sym))
+        (str "it calls " sym ", which may define a defonce or defmulti no form shows")
         (:macro (meta v))   {:macro v}
         :else               nil))))
 
@@ -168,9 +200,7 @@
           (when-not (class? (try (ns-resolve (the-ns n) (symbol nsp)) (catch Throwable _ nil)))
             (str "its " h " names nothing loaded, so it may be a macro the landing added"))))
 
-      (contains? own h)
-      (when (= "defmacro" (own h))
-        (str "its " h " is a macro it defines itself, which may define a defonce or defmulti"))
+      (contains? own h) (landed-doubt (ns-name (the-ns n)) h own)
 
       (get-in env [:refers h]) (apply judge-var (get-in env [:refers h]))
 
@@ -181,35 +211,41 @@
                                   (:all env)))]
         (judge-var lib h)
         (cond
-          (contains? (ns-publics 'clojure.core) h) nil
+          (contains? (ns-publics 'clojure.core) h) (judge-var 'clojure.core h)
           top? (str "its top-level " h " resolves to nothing loaded, so it may be a macro the landing added")
           :else nil)))))
 
 (defn- macro-doubt
   "Why loading the top-level form `f` of namespace `n` may define a once-form its text does not
-   show, or nil. Every call in it is judged, at any depth, since every macro call a load compiles is
-   expanded: at the top level a macro from outside clojure.core is refused outright; nested, one
-   the reload does not re-evaluate is expanded by its loaded definition and the expansion judged
-   in turn; and one whose definition the landing may change, or nothing can name, is refused."
+   show, or nil. The form is judged fully expanded, as loading compiles it: every macro call in it,
+   clojure.core's included and at any depth, is expanded by the definition the reload leaves in
+   force, and what it expands to judged in turn. Refused: a defonce or defmulti the expansion
+   holds; at the top level, a macro from outside clojure.core; a call of a code evaluator; a head
+   whose definition the landing may make a macro, or nothing can name; and an expansion that fails."
   [n env own f top?]
   (cond
     (and (seq? f) (= 'quote (first f))) nil
     (seq? f)
     (let [h (first f)
-          j (when (symbol? h) (judge-head n env own h top?))]
+          j (when (symbol? h)
+              (if (once-name? h)
+                (str "its " h " is a defonce or defmulti that is not a plain top-level form")
+                (judge-head n env own h top?)))]
       (cond
         (string? j) j
-        (and (:macro j) top?)
+        (and (:macro j) top? (not= 'clojure.core (ns-name (:ns (meta (:macro j))))))
         (str "its top-level " h " is a macro from " (ns-name (:ns (meta (:macro j))))
              ", which may define a defonce or defmulti")
         (:macro j)
-        (let [x (try (binding [*ns* (the-ns n)] (apply @(:macro j) f nil (rest f)))
+        (let [m (meta (:macro j))
+              x (try (binding [*ns* (the-ns n)]
+                       (macroexpand-1 (cons (symbol (str (ns-name (:ns m))) (str (:name m))) (rest f))))
                      (catch Throwable _ ::failed))]
           (cond
-            (= ::failed x)     (str "its " h " is a macro whose expansion failed")
-            (mentions-once? x) (str "its " h " is a macro that expands to a defonce or defmulti")
-            :else              (macro-doubt n env own x false)))
-        :else (some #(macro-doubt n env own % false) (if (symbol? h) (rest f) f))))
+            (= ::failed x) (str "its " h " is a macro whose expansion failed")
+            (= x f)        (some #(macro-doubt n env own % false) (rest f))
+            :else          (macro-doubt n env own x top?)))
+        :else (some #(macro-doubt n env own % (and top? (= 'do h))) (if (symbol? h) (rest f) f))))
     (map? f) (some #(macro-doubt n env own % false) (mapcat identity f))
     (coll? f) (some #(macro-doubt n env own % false) f)
     :else nil))
