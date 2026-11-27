@@ -45,6 +45,16 @@
    :title        (s (:title m))
    :summary      (some-> (s (:summary m)) (subs 0 (min 600 (count (:summary m)))))
    :determination (or (kw (:determination m)) (s (:determination m)))
+   ;; The fields standing reads (`report/review-holds?`, `standing/of-baseline`):
+   ;; which baseline a review names, the checks it left unruled or read once, and
+   ;; the :seq a retraction, a goal citation and a :supersedes citation name.
+   :baseline-seq (when (integer? (:baseline-seq m)) (:baseline-seq m))
+   :unruled      (when (= :baseline-review (:format m)) (count (:unruled m)))
+   :read-once    (when (= :baseline-review (:format m)) (count (:read-once m)))
+   :amendment-read-once (when (= :baseline-review (:format m)) (boolean (:amendment-read-once m)))
+   :retracts-seq (let [n (get-in m [:retracts :seq])] (when (integer? n) n))
+   :intent-seq   (let [n (get-in m [:intent :seq])] (when (integer? n) n))
+   :supersedes-seq (let [n (get-in m [:supersedes :seq])] (when (integer? n) n))
    :run-ids      (stamps m)})
 
 (defn summary-row [{:strs [ws]} m]

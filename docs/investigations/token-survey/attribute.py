@@ -84,25 +84,67 @@ def run_skill_role(skill):
 STAND_IN = re.compile(r"-(claude|codex|opus|sonnet)$")
 
 
-STANDING_FORMATS = {"baseline", "baseline-review", "design", "design-cleared", "design-approved", "retraction"}
+STANDING_FORMATS = {"intent", "baseline", "baseline-review", "design", "design-cleared",
+                    "design-approved", "retraction"}
 
 
 def _newest(entries, formats):
-    return max((seq for _, seq, f, _ in entries if f in formats), default=0)
+    return max((e["seq"] for e in entries if e["format"] in formats), default=0)
+
+
+def review_holds(r):
+    """nido.coordinator.report/review-holds?: a verdict in verdict-holds
+    (sufficient, or the older accurate), no check left unruled, none on its
+    first reading, and not the first reading of an amendment its run made."""
+    return (r.get("verdict") in ("sufficient", "accurate") and not r.get("unruled")
+            and not r.get("read-once") and not r.get("amendment-read-once"))
+
+
+def _replacement(records, seq_n):
+    """standing/replacement: the newest record reachable from seq_n by
+    :supersedes citations, or None."""
+    by_superseded = {r["supersedes-seq"]: r["seq"] for r in records if r.get("supersedes-seq") is not None}
+    at, seen, found = seq_n, {seq_n}, None
+    while by_superseded.get(at) is not None and by_superseded[at] not in seen:
+        at = by_superseded[at]
+        seen.add(at)
+        found = at
+    return found
+
+
+def _goal_unseated(retracted, intents, goal_seq, record_seq):
+    """standing/goal-unseated: whether the goal at goal_seq is retracted and not
+    restated since, or replaced after the record at record_seq."""
+    if goal_seq is None:
+        return False
+    by = _replacement(intents, goal_seq)
+    if goal_seq in retracted:
+        return True   # unanswered: retracted; answered: replaced-by — both unseat it
+    return by is not None and by > record_seq
 
 
 def baseline_stands(standing, ms):
-    """Whether the baseline stands at ms: the newest baseline review then is
-    sufficient and newer than the newest baseline then."""
-    now = [x for x in standing if x[0] <= ms]
-    reviews = sorted((seq, v) for _, seq, f, v in now if f == "baseline-review")
-    return bool(reviews) and reviews[-1][1] == "sufficient" and reviews[-1][0] > _newest(now, {"baseline"})
+    """Whether the baseline stands at ms, as nido's pipeline/baseline-verified?
+    reads it (standing/of-baseline :verified?) over the ledger then: the newest
+    baseline has a review naming its :seq that holds (review_holds), nothing
+    retracts it, and the goal it cites is neither retracted nor replaced since."""
+    now = [x for x in standing if x["at"] <= ms]
+    baselines = [x for x in now if x["format"] == "baseline"]
+    if not baselines:
+        return False
+    b = max(baselines, key=lambda x: x["seq"])
+    retracted = {x["retracts-seq"] for x in now if x["format"] == "retraction" and x.get("retracts-seq") is not None}
+    intents = [x for x in now if x["format"] == "intent"]
+    sufficient = any(x["format"] == "baseline-review" and x.get("baseline-seq") == b["seq"] and review_holds(x)
+                     for x in now)
+    return (sufficient and b["seq"] not in retracted
+            and not _goal_unseated(retracted, intents, b.get("intent-seq"), b["seq"]))
 
 
 def design_cleared(standing, ms):
     """Whether a design stands cleared at ms, as the core's code-held reads it: a
     clearance newer than the newest design and the newest retraction then."""
-    now = [x for x in standing if x[0] <= ms]
+    now = [x for x in standing if x["at"] <= ms]
     d, c = _newest(now, {"design"}), _newest(now, {"design-cleared", "design-approved"})
     return d > 0 and c > d and c > _newest(now, {"retraction"})
 
@@ -119,21 +161,25 @@ def review_log_role(run_kind, fname):
         base = base[:m.start()]
     rnd = re.search(r"round-(\d+)", base)
     rnd = int(rnd.group(1)) if rnd else None
-    if run_kind == "baseline-loop":
-        if base.startswith("baseline-review-round-"):
-            return "baseline rounds: judge", attempt, rnd
-        if base.startswith("amend-round-"):
-            return "baseline rounds: amend", attempt, rnd
-    if run_kind in ("design-loop", "design-outside-gate"):
-        if base.startswith("design-decision-round-") or base.startswith("outside-gate-"):
-            return "design rounds: judge", attempt, rnd
-        if base.startswith("design-amend-round-"):
-            return "design rounds: amend", attempt, rnd
     if run_kind == "review":
+        # A review round's log is named for its layer, so only this run kind's
+        # own two shapes are read in it.
         if base.startswith("fix-"):
             return "review loop: fix", attempt, rnd
         if re.search(r"-round-\d+$", base):
             return "review loop: judge", attempt, rnd
+        return None
+    # The baseline and design pipelines name their logs alike in every run that
+    # runs them: a design run's re-survey child (<design-run-id>-resurvey-N)
+    # runs the baseline pipeline, so its logs are baseline rounds.
+    if base.startswith("baseline-review-round-"):
+        return "baseline rounds: judge", attempt, rnd
+    if base.startswith("amend-round-"):
+        return "baseline rounds: amend", attempt, rnd
+    if base.startswith("design-decision-round-") or base.startswith("outside-gate-"):
+        return "design rounds: judge", attempt, rnd
+    if base.startswith("design-amend-round-"):
+        return "design rounds: amend", attempt, rnd
     return None
 
 
@@ -274,7 +320,10 @@ def main():
             w["commits"].append(e["commit"])
         at = iso_ms(e.get("at"))
         if f in STANDING_FORMATS and at and e.get("seq") is not None:
-            w["standing"].append((at, e["seq"], f, e.get("verdict")))
+            w["standing"].append({"at": at, "seq": e["seq"], "format": f, **{
+                k: e.get(k) for k in ("verdict", "baseline-seq", "unruled", "read-once",
+                                      "amendment-read-once", "retracts-seq", "intent-seq",
+                                      "supersedes-seq")}})
         for rid in e.get("run-ids") or []:
             run_ws[rid].add(e["ws"])
 

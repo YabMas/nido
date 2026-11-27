@@ -6,7 +6,7 @@
 
 ## Summary
 
-- The review loops (baseline, design and code-review judges, amenders, fixers, wardens, verdicts) use **44.1%** of all tokens. The three largest phases are unattributed (26.0%), baseline rounds (24.1%), design rounds (19.5%).
+- The review loops (baseline, design and code-review judges, amenders, fixers, wardens, verdicts) use **44.1%** of all tokens. The three largest phases are unattributed (26.0%), baseline rounds (24.2%), design rounds (19.5%).
 - **Cache-read is 93.0% of every token**, cache-write 3.7%, uncached input 0.9% and output 0.7%. Token volume is dominated by context re-read on every call, not by what the models write.
 - Unattributed: **26.0%** of tokens. Counted only from labelled codex aggregate totals: **1.6%**.
 
@@ -17,8 +17,8 @@ Every response is in exactly one row. Categories a source does not record are le
 | phase | input | cache-read | cache-write 5m | cache-write 1h | cache-write (no split) | output | aggregate-only (est.) | total | share |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | intake/triage | 265 | 10.8M | 0 | 458.2k | 0 | 57.7k | 0 | 11.3M | 0.1% |
-| baseline rounds | 28.5M | 3.67B | 4.0M | 140.0M | 0 | 36.2M | 57.7M | 3.93B | 24.1% |
-| design rounds | 72.9M | 2.76B | 449.8k | 192.9M | 0 | 51.1M | 104.7M | 3.18B | 19.5% |
+| baseline rounds | 28.5M | 3.67B | 4.0M | 140.2M | 0 | 36.2M | 57.7M | 3.94B | 24.2% |
+| design rounds | 72.9M | 2.75B | 449.8k | 192.7M | 0 | 51.1M | 104.7M | 3.17B | 19.5% |
 | review-loop amend/judge | 38.4M | 1.56B | 149.1k | 41.1M | 0 | 8.0M | 95.0M | 1.75B | 10.7% |
 | implementation seats | 32.8k | 2.26B | 9.7M | 25.6M | 0 | 7.7M | 0 | 2.31B | 14.1% |
 | local CI/fix | 282 | 22.6M | 0 | 152.9k | 0 | 35.7k | 0 | 22.8M | 0.1% |
@@ -35,10 +35,10 @@ By role within each phase:
 | phase | role | responses | aggregate observations | input | cache-read | cache-write 5m | cache-write 1h | cache-write (no split) | output | aggregate-only (est.) | total | share |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | intake/triage | intake/triage | 132 | 0 | 265 | 10.8M | 0 | 458.2k | 0 | 57.7k | 0 | 11.3M | 0.1% |
-| baseline rounds | baseline authoring | 10,359 | 0 | 21.7k | 1.29B | 4.0M | 24.3M | 0 | 5.2M | 0 | 1.32B | 8.1% |
+| baseline rounds | baseline authoring | 10,429 | 0 | 21.8k | 1.30B | 4.0M | 24.4M | 0 | 5.2M | 0 | 1.33B | 8.2% |
 | baseline rounds | baseline rounds: judge | 22,024 | 460 | 28.5M | 1.99B | 0 | 69.4M | 0 | 20.4M | 57.7M | 2.16B | 13.3% |
 | baseline rounds | baseline rounds: amend | 6,739 | 0 | 13.5k | 389.2M | 0 | 46.4M | 0 | 10.6M | 0 | 446.2M | 2.7% |
-| design rounds | design authoring | 4,530 | 0 | 9.9k | 551.2M | 449.8k | 9.8M | 0 | 1.9M | 0 | 563.4M | 3.5% |
+| design rounds | design authoring | 4,460 | 0 | 9.7k | 542.1M | 449.8k | 9.7M | 0 | 1.9M | 0 | 554.1M | 3.4% |
 | design rounds | design rounds: judge | 23,991 | 1,055 | 72.9M | 1.51B | 0 | 88.2M | 0 | 30.5M | 104.7M | 1.81B | 11.1% |
 | design rounds | design rounds: amend | 11,596 | 0 | 23.2k | 697.7M | 0 | 94.9M | 0 | 18.7M | 0 | 811.3M | 5.0% |
 | review-loop amend/judge | review loop: judge | 5,799 | 856 | 38.1M | 453.2M | 0 | 3.1M | 0 | 1.8M | 95.0M | 591.2M | 3.6% |
@@ -76,8 +76,8 @@ Model by phase (total tokens):
 | phase | claude-opus-5-5 | gpt-6.1-sol | claude-fable-5-2 | claude-haiku-5-5 | claude-opus-5 | claude-sonnet-5-5 |
 |---|---:|---:|---:|---:|---:|---:|
 | intake/triage | 11.3M | 0 | 0 | 0 | 0 | 0 |
-| baseline rounds | 3.56B | 360.8M | 7.6M | 0 | 0 | 0 |
-| design rounds | 2.56B | 581.6M | 29.4M | 0 | 5.2M | 0 |
+| baseline rounds | 3.57B | 360.8M | 7.6M | 0 | 0 | 0 |
+| design rounds | 2.55B | 581.6M | 29.4M | 0 | 5.2M | 0 |
 | review-loop amend/judge | 1.20B | 532.6M | 9.3M | 0 | 0 | 0 |
 | implementation seats | 2.31B | 0 | 0 | 278.9k | 0 | 0 |
 | local CI/fix | 22.8M | 0 | 0 | 0 | 0 | 0 |
@@ -169,10 +169,10 @@ The context a call sends is its input + cache-read + cache-write tokens. Per rol
 | role | responses | median context | p90 context | median responses per launch | cache-read share of the role's tokens |
 |---|---:|---:|---:|---:|---:|
 | intake/triage | 132 | 87.3k | 113.1k | 19 | 95.4% |
-| baseline authoring | 10,359 | 100.3k | 236.9k | 6 | 97.5% |
+| baseline authoring | 10,429 | 100.6k | 236.6k | 6 | 97.5% |
 | baseline rounds: judge | 22,024 | 87.9k | 156.8k | 20 | 91.9% |
 | baseline rounds: amend | 6,739 | 61.4k | 89.2k | 8 | 87.2% |
-| design authoring | 4,530 | 107.7k | 219.6k | 3 | 97.8% |
+| design authoring | 4,460 | 107.1k | 220.6k | 3 | 97.8% |
 | design rounds: judge | 23,991 | 69.7k | 121.7k | 7 | 83.6% |
 | design rounds: amend | 11,596 | 66.3k | 99.4k | 8 | 86.0% |
 | review loop: judge | 5,799 | 76.3k | 150.1k | 11 | 76.7% |
@@ -203,7 +203,7 @@ Responses made inside subagents: **1.48B tokens (9.1%)** over 212 subagent launc
 |---|---:|---:|
 | unattributed | 757.5M | 17.9% |
 | implementation seats | 568.6M | 24.7% |
-| baseline authoring | 138.8M | 10.5% |
+| baseline authoring | 138.8M | 10.4% |
 | review loop: fix | 7.7M | 0.8% |
 | design authoring | 5.6M | 1.0% |
 
@@ -214,10 +214,10 @@ Read only from launches whose own record shows a fresh start: the first launch o
 | role | fresh launches | median starting context (measured) | median first prompt (est.) | median harness system prompt + tools (est.) |
 |---|---:|---:|---:|---:|
 | intake/triage | 3 | 54.4k | 180 | 54.2k |
-| baseline authoring | 239 | 50.8k | 382 | 50.4k |
+| baseline authoring | 240 | 50.8k | 384 | 50.3k |
 | baseline rounds: judge | 865 | 32.9k | 15.9k | 16.9k |
 | baseline rounds: amend | 698 | 45.9k | 16.4k | 30.8k |
-| design authoring | 73 | 44.9k | 515 | 44.4k |
+| design authoring | 72 | 44.9k | 512 | 44.3k |
 | design rounds: judge | 2,365 | 26.2k | 2.6k | 19.9k |
 | design rounds: amend | 1,278 | 50.9k | 19.4k | 31.3k |
 | review loop: judge | 411 | 28.1k | 5.3k | 23.2k |
