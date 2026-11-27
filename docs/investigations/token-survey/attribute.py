@@ -219,10 +219,6 @@ def main():
                        "design_ok": None}
     run_ws = collections.defaultdict(set)
     entry_at = {(r["ws"], r["seq"]): r["at"] for r in by_table["entry_at"]}
-    session_ws = collections.defaultdict(set)
-    for e in by_table["entry"]:
-        if e.get("session"):
-            session_ws[e["session"]].add(e["ws"])
     for e in by_table["entry"]:
         if e.get("at") is None and e.get("seq") is not None:
             e["at"] = entry_at.get((e["ws"], e["seq"]))
@@ -297,19 +293,9 @@ def main():
     unit_cwd_ws = collections.defaultdict(set)
     for u in by_table["unit_cwd"]:
         unit_cwd_ws[u["cwd"].rstrip("/")].add(u["ws"])
-    home_ws = {}
-    for h in by_table["session_home"]:
-        ids = [f'{h["project"]}/{i}' for i in h["ws_ids"]]
-        if ids:
-            home_ws[(h["project"], h["session"])] = ids
-    ref_ws = collections.defaultdict(set)
-    for w, info in ws.items():
-        for ref in info["refs"]:
-            ref_ws[ref.upper()].add(w)
 
     def operator_ws(cwd, ms):
-        """The workstream a session in a worktree or session home worked on, by
-        the keys nido wrote for that session, strongest first. Returns (ws, how)."""
+        """The workstream of the unit whose worktree a session ran in. Returns (ws, how)."""
         proj, names = session_names_of(cwd)
         if not names:
             return None, None
@@ -317,13 +303,9 @@ def main():
             c = set(c)
             return sorted(w for w in c if w.startswith(proj + "/")) or sorted(c)
         root = re.sub(r"(/(worktree|\.worktrees/[^/]+|[^/]+-worktrees/[^/]+)).*$", r"\1", cwd or "")
-        tiers = [("unit worktree cwd", lambda n: unit_cwd_ws.get(root) or units_by_name.get(n)),
-                 ("session named in a ledger entry", lambda n: session_ws.get(n)),
-                 ("session-home briefing", lambda n: home_ws.get((proj, n))),
-                 ("workstream id in the session name",
-                  lambda n: [f"{proj}/{m}" for m in re.findall(r"ws-\d{8}-[0-9a-f]{6}", n)]),
-                 ("ticket ref in the session name",
-                  lambda n: ref_ws.get("BR-" + re.match(r"impl-br-(\d+)", n).group(1)) if re.match(r"impl-br-(\d+)", n) else None)]
+        # Only a unit's worktree names its workstream: a session name, a briefing
+        # or a ticket ref is no evidence the rule admits.
+        tiers = [("unit worktree cwd", lambda n: unit_cwd_ws.get(root) or units_by_name.get(n))]
         for how, look in tiers:
             for name in names:
                 cands = look(name)
@@ -332,6 +314,30 @@ def main():
                     if w:
                         return w, how
         return None, None
+
+    # When each unit came into service: its first turn's launch. The core's
+    # provision record carries no time of its own.
+    turn_unit = {(t["ws"], t["turn"]): t["unit"] for t in by_table["turn"]}
+    unit_up_ms = {}
+    for t in by_table["turn_dir"]:
+        u = turn_unit.get((t["key"], t["turn"]))
+        for r in t["runs"]:
+            if u and r.get("launched_ms"):
+                k = (t["key"], u)
+                unit_up_ms[k] = min(unit_up_ms.get(k, r["launched_ms"]), r["launched_ms"])
+    provisions = collections.defaultdict(list)   # cwd -> [(up ms, ws)]
+    for u in by_table["unit_cwd"]:
+        up = unit_up_ms.get((u["ws"], u["unit"]))
+        if up is not None:
+            provisions[u["cwd"].rstrip("/")].append((up, u["ws"]))
+
+    def provisioned_ws(cwd, ms):
+        """The workstream whose unit was provisioned at cwd and in service when
+        the run started at ms: the latest such provision. None without both."""
+        if ms is None:
+            return None
+        before = [p for p in provisions.get(cwd.rstrip("/"), []) if p[0] <= ms]
+        return max(before)[1] if before else None
 
     def run_ws_of(run_id):
         c = run_ws.get(run_id)
@@ -344,7 +350,7 @@ def main():
             return sorted(c)[0], "ledger entry stamped with the run id"
         rep = report_by_run.get(run_id)
         if rep and rep.get("cwd"):
-            w, _ = operator_ws(rep["cwd"], iso_ms(rep.get("started_at")))
+            w = provisioned_ws(rep["cwd"], iso_ms(rep.get("started_at")))
             if w:
                 return w, "unit provisioned at the run's target cwd"
         return None, None
@@ -522,6 +528,9 @@ def main():
                         prompt_tok_chars = prompt_chars.get((run_dir, pfile))
             else:
                 got = review_log_role(kind, log_file)
+                if got and r["src"] == "run-stream" and (r.get("launch") or 0) > 0:
+                    # A launch after the first in one log is a further attempt.
+                    got = (got[0], got[1] + r["launch"], got[2])
                 if got and r.get("_first_in_launch"):
                     stem = STAND_IN.sub("", log_file[:-4])
                     prompt_tok_chars = prompt_chars.get((run_dir, stem + "-prompt.txt"))
@@ -536,6 +545,9 @@ def main():
             ws_id, how = run_ws_of(run_id)
             if how:
                 rule += " · " + how
+            else:
+                # Neither run rule claims it: unattributed, its review role kept aside.
+                r["_review_role"], role, rule = role, "unattributed", None
             if r.get("_first_in_launch"):
                 if sid in seen_sid_in_run[run_id]:
                     fresh = False
@@ -561,8 +573,7 @@ def main():
         if w:
             if r.get("_first_in_launch") and r.get("file_first_parent_null"):
                 fresh = True
-            role = "conductor turns" if re.search(r"--conductor(/|$)", r.get("cwd") or "") else "operator chat"
-            return role, w, how, None, 1, None, fresh, first_prompt.get(r["file"])
+            return "operator chat", w, how, None, 1, None, fresh, first_prompt.get(r["file"])
         # 6. The board-title sweep: haiku, headless, no nido key.
         if "haiku" in (r.get("model") or "") and (r.get("entrypoint") in ("sdk-cli", None)):
             return "title sweep", None, "haiku headless, no key", None, 1, None, None, None
@@ -608,13 +619,15 @@ def main():
         got = review_log_role(run_kind_of(run_id), os.path.basename(t["file"]))
         w, how = run_ws_of(run_id)
         rep = report_by_run.get(run_id) or {}
+        review_role = got[0] if got else "review: unrecognised"
         out_rows.append({
             "mid": None, "key": t["file"], "ts": rep.get("started_at"), "model": t.get("model"),
             "src": "codex-log-footer", "measured": False, "label": t["label"],
             "inp": None, "cr": None, "cw": None, "cw5": None, "cw1h": None, "out": None,
-            "total": t["tokens"], "role": got[0] if got else "review: unrecognised",
+            "total": t["tokens"], "role": review_role if how else "unattributed",
+            "review_role": None if how else review_role,
             "attempt": got[1] if got else 1, "round": got[2] if got else None,
-            "ws": w, "rule": "review run directory" + (" · " + how if how else ""),
+            "ws": w, "rule": "review run directory · " + how if how else None,
             "run_id": run_id, "fresh": None, "sidechain": False, "file": t["file"],
             "sid": t.get("codex_sid"), "launch_key": t["file"]})
 
@@ -673,6 +686,7 @@ def make_row(r, role, ws_id, rule, run_id, attempt, rnd, fresh, pchars):
         "inp": r.get("inp"), "cr": r.get("cr"), "cw": r.get("cw"), "cw5": r.get("cw5"),
         "cw1h": r.get("cw1h"), "out": r.get("out"), "role": role, "ws": ws_id, "rule": rule,
         "run_id": run_id, "attempt": attempt, "round": rnd, "fresh": fresh,
+        "review_role": r.get("_review_role"),
         "first_prompt_chars": pchars if r.get("_first_in_launch") else None,
         "first_in_launch": bool(r.get("_first_in_launch")),
         "sidechain": bool(r.get("sidechain")), "subagent_of": r.get("subagent_of"),

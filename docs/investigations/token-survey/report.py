@@ -59,6 +59,12 @@ def M(n):
     return f"{n:,.0f}"
 
 
+def loop_role(r):
+    """The review-loop role a row's log names, attributed or not: drivers count
+    a review round whatever workstream claimed it."""
+    return r.get("review_role") or r["role"]
+
+
 def pct(a, b):
     return f"{100 * a / b:.1f}%" if b else "—"
 
@@ -71,14 +77,16 @@ class Acc:
     """Per-category sums. Aggregate rows count only in 'agg' and the total."""
     def __init__(self):
         self.inp = self.cr = self.cw5 = self.cw1h = self.cwx = self.out = self.agg = 0
-        self.n = 0
+        self.n = 0       # model responses, measured per response
+        self.n_agg = 0   # aggregate observations, which are not responses
         self.unknown = collections.Counter()
 
     def add(self, r):
-        self.n += 1
         if not r["measured"]:
+            self.n_agg += 1
             self.agg += r["total"]
             return
+        self.n += 1
         self.inp += r["inp"] or 0
         self.cr += r["cr"] or 0
         self.out += r["out"] or 0
@@ -226,7 +234,7 @@ def main():
     tot = Acc()
     for r in rows:
         tot.add(r)
-    loop_tokens = sum(role_acc[r].total for r in LOOP_ROLES)
+    loop_tokens = sum(r["total"] for r in rows if loop_role(r) in LOOP_ROLES)
     top_phases = sorted(phase_acc.items(), key=lambda kv: -kv[1].total)[:3]
     w("## Summary")
     w("")
@@ -251,8 +259,9 @@ def main():
     w("")
     w("By role within each phase:")
     w("")
-    table(L, ["phase", "role", "responses"],
-          [([ph, r, f"{role_acc[r].n:,}"], role_acc[r]) for ph, rs in PHASES for r in rs], grand)
+    table(L, ["phase", "role", "responses", "aggregate observations"],
+          [([ph, r, f"{role_acc[r].n:,}", f"{role_acc[r].n_agg:,}"], role_acc[r])
+           for ph, rs in PHASES for r in rs], grand)
     w("")
     check = sum(role_acc[r].total for r in ROLES)
     w(f"Check: the role rows sum to {M(check)}; the collected total is {M(grand)}"
@@ -265,7 +274,7 @@ def main():
     model_acc = collections.defaultdict(Acc)
     for r in rows:
         model_acc[r.get("model") or "unknown"].add(r)
-    table(L, ["model", "responses"], [([m, f"{acc.n:,}"], acc)
+    table(L, ["model", "responses", "aggregate observations"], [([m, f"{acc.n:,}", f"{acc.n_agg:,}"], acc)
                                        for m, acc in sorted(model_acc.items(), key=lambda kv: -kv[1].total)], grand)
     w("")
     w("Model by phase (total tokens):")
@@ -331,7 +340,7 @@ def main():
     drivers = {}
 
     # Rounds.
-    loop_rows = [r for r in rows if r["role"] in LOOP_ROLES and r.get("round")]
+    loop_rows = [r for r in rows if loop_role(r) in LOOP_ROLES and r.get("round")]
     by_round = collections.defaultdict(int)
     for r in loop_rows:
         n = r["round"]
@@ -405,7 +414,10 @@ def main():
       f"launch**. Their results come to an estimated {M(rep_tok)} tokens when first added, and "
       f"{M(rep_carry)} more as cache-read, because every later call in the launch re-sends them until the "
       f"context is compacted "
-      f"(estimated at {CHARS_PER_TOKEN:g} characters per token).")
+      f"(estimated at {CHARS_PER_TOKEN:g} characters per token). Codex reads files through its shell and "
+      f"script tools, whose calls name no path, so its "
+      f"{sum(1 for _, r, _, _ in tool_rows if r['src'] == 'codex-rollout'):,} tool calls count in tool output "
+      f"volume and not here.")
     w("")
     drivers["repeated reads"] = rep_tok + rep_carry
 
@@ -521,7 +533,8 @@ def main():
         retry_by_role[r["role"]] += r["total"]
     w("### Retries")
     w("")
-    w(f"Launches whose provenance marks them as a retry (a `-reask-N` file, a warden relaunch) used "
+    w(f"Launches whose provenance marks them as a retry (a `-reask-N` file, a warden relaunch, a "
+      f"launch after the first in one review log) used "
       f"**{M(retry_tok)} tokens ({pct(retry_tok, grand)})**. Core turns that ended failed or cancelled used "
       f"{M(failed_tok)} ({pct(failed_tok, grand)}). Retries by role: "
       + "; ".join(f"{k} {M(v)}" for k, v in sorted(retry_by_role.items(), key=lambda kv: -kv[1])) + ".")
@@ -564,7 +577,7 @@ def main():
     # Intensive measures, so a large entity is not 'unusual' merely for being large.
     DRIVERS = {
         "review rounds": lambda k, rs, t: len({(r["run_id"], r["round"]) for r in rs
-                                               if r["role"] in LOOP_ROLES and r.get("round")}),
+                                               if loop_role(r) in LOOP_ROLES and r.get("round")}),
         "mean context per call": lambda k, rs, t: (sum(ctx(r) for r in rs if r["measured"])
                                                    / max(1, sum(1 for r in rs if r["measured"]))),
         "subagent share": lambda k, rs, t: sum(r["total"] for r in rs if r.get("sidechain")) / t,
@@ -621,7 +634,7 @@ def main():
         return c, s
 
     # L: cap rounds at 3.
-    late_rows = [r for r in rows if r["role"] in LOOP_ROLES and (r.get("round") or 0) > 3]
+    late_rows = [r for r in rows if loop_role(r) in LOOP_ROLES and (r.get("round") or 0) > 3]
     acc = Acc()
     for r in late_rows:
         acc.add(r)
@@ -748,13 +761,11 @@ def main():
     for k, v in rule_tok.most_common():
         w(f"| {k} | {M(v)} | {pct(v, grand)} |")
     w("")
-    op = [r for r in rows if r["role"] == "operator chat"]
-    op_rules = collections.Counter(r.get("rule") for r in op)
-    w(f"- **Operator chat includes pre-core implementation work.** Before the core ran unit turns, a session's "
-      f"implementation ran as a person-launched agent in its worktree, which the rules can only read as operator "
-      f"chat: {M(sum(r['total'] for r in op))} tokens, of which "
-      f"{M(sum(r['total'] for r in op if (r['ts'] or '') < (first_by_store.get('turn-stream') or '')))} predate the "
-      f"first core turn stream ({(first_by_store.get('turn-stream') or '')[:10]}).")
+    first_turn = first_by_store.get('turn-stream') or ''
+    pre_core = sum(r["total"] for r in rows if r["role"] == "unattributed" and (r["ts"] or "") < first_turn)
+    w(f"- **Pre-core work is unattributed.** Before the core ran unit turns, a session's implementation ran as a "
+      f"person-launched agent in a worktree no unit was provisioned at, so no rule claims it: "
+      f"{M(pre_core)} of the unattributed tokens predate the first core turn stream ({first_turn[:10]}).")
     w(f"- **Retention bounds the window.** Claude transcripts survive from {first_by_store['transcript'][:10]} and "
       f"codex rollouts from {first_by_store.get('codex-rollout', '')[:10]}; review-loop stream logs reach back to "
       f"{first_by_store.get('run-stream', '')[:10]}. Interactive and headless sessions before the transcript "

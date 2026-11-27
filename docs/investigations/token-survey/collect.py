@@ -18,6 +18,7 @@ Token categories a source does not carry are null (unknown), never zero.
 usage: collect.py --out DIR [--until ISO8601]
 """
 import argparse
+import bisect
 import glob
 import json
 import os
@@ -205,7 +206,8 @@ def parse_codex_rollout(path):
         for ord_, line in enumerate(f):
             if ('"token_' not in line and '"session_meta"' not in line
                     and '"turn_context"' not in line and '"function_call"' not in line
-                    and '"custom_tool_call"' not in line):
+                    and '"custom_tool_call"' not in line and '"function_call_output"' not in line
+                    and '"custom_tool_call_output"' not in line):
                 continue
             try:
                 o = json.loads(line)
@@ -236,14 +238,35 @@ def parse_codex_rollout(path):
                 events.append({"file": path, "ord": ord_, "kind": "tool_call",
                                "name": p.get("name"), "tool_use_id": p.get("call_id"),
                                "sidechain": False})
+            elif t == "response_item" and p.get("type") in ("function_call_output", "custom_tool_call_output"):
+                events.append({"file": path, "ord": ord_, "kind": "tool_result",
+                               "tool_use_id": p.get("call_id"),
+                               "chars": _codex_output_chars(p.get("output")),
+                               "sidechain": False})
     if not have_records:
         for ord_, ts, u in rows_tc:
             responses.append(_codex_row(path, ord_, ts, sid, cwd, model, f"{path}#{ord_}", u))
+    # A codex response's usage record follows the items it emitted, so a call
+    # belongs to the first response recorded after it in the rollout.
+    by_ord = sorted((r["ord"], r["mid"]) for r in responses)
+    ords = [o for o, _ in by_ord]
+    for e in events:
+        if e["kind"] == "tool_call":
+            i = bisect.bisect_right(ords, e["ord"])
+            e["mid"] = by_ord[i][1] if i < len(by_ord) else None
     for r in responses:
         r["sid"] = sid
         r["cwd"] = cwd
         r["model"] = r["model"] or model
     return responses, events, failures, {"rollout": path, "sid": sid, "cwd": cwd}
+
+
+def _codex_output_chars(output):
+    """Characters of a codex tool output's text: a string, or input_text blocks."""
+    if isinstance(output, list):
+        return sum(len(b.get("text") or "") if isinstance(b, dict) and "text" in b
+                   else len(json.dumps(b)) for b in output)
+    return _result_chars(output)
 
 
 def _codex_row(path, ord_, ts, sid, cwd, model, mid, u):
