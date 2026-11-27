@@ -92,11 +92,11 @@ Model by phase (total tokens):
 
 A response is typed by the workstream it is attributed to; responses with no workstream (runs that name none, the title sweep, unattributed rows) are one row of their own. The rules:
 
-- **triage-only** — the ledger holds a triage-report, triage-accepted or proposed-ticket entry and no design, layer-completed, implementation-completed or merged entry.
-- **review-machinery** — project is nido and the title or intent goal matches /review|loop|judge|amend|warden|verdict|fixer|reviewer|round/.
-- **refactor/design-band** — the title or intent goal matches /refactor|restructur|band|strat|canvas|rename|retire|consolidat|extract|split|move|declar|design|unif|architect|model|drain|seal|guard|isolat|rule set|one rule/.
-- **bug fix** — the title or intent goal matches /fix|bug|broken|regress|crash|error|fail|wrong|stale|missing|leak|never|stop|renders|keep/ or a triage-report determines a bug.
-- **feature** — the title or intent goal matches /add|new|support|introduc|enable|allow|show|let|build|implement|create|improve|option|default|surface|becomes|card|toggle|speaks/.
+- **triage-only** — the ledger holds a proposed-ticket, proposed-tickets, triage-accepted, triage-report entry and no design, implementation-completed, layer-completed, merged entry.
+- **review-machinery** — project is nido and the title or intent goal matches /review|loop|judge|amend|warden|verdict|fixer|reviewer|round/i.
+- **refactor/design-band** — the title or intent goal matches /refactor|restructur|\bband|strat|canvas|rename|retire|consolidat|extract|split|\bmove|declar|design|unif|architect|\bmodel|drain|\bseal|guard|isolat|rule set|one rule/i.
+- **bug fix** — the title or intent goal matches /\bfix|bug|broken|regress|crash|error|fail|wrong|stale|missing|leak|\bnever\b|\bstop|renders|\bkeep/i or a triage-report determines a bug.
+- **feature** — the title or intent goal matches /\badd|\bnew\b|support|introduc|enable|allow|\bshow|\blet\b|build|implement|creat|improve|option|default|surface|becomes|\bcard\b|toggle|speaks/i.
 - **unclassified** — none of the rules above matched.
 - The rules are tried in that order; the first that matches wins.
 - **Diff size** — lines added plus removed across the commits of the workstream's `:merged` entries, read with `git show --numstat` from the project's local repository.
@@ -108,8 +108,8 @@ A response is typed by the workstream it is attributed to; responses with no wor
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | refactor/design-band | 66 | 51.8M | 4.14B | 3.5M | 188.4M | 0 | 48.0M | 161.1M | 4.59B | 28.2% |
 | (no workstream) | — | 14.5M | 4.32B | 16.8M | 88.7M | 0 | 14.9M | 3.6M | 4.46B | 27.3% |
-| bug fix | 38 | 34.8M | 2.78B | 6.0M | 86.3M | 0 | 21.7M | 25.9M | 2.96B | 18.1% |
-| feature | 61 | 22.8M | 1.74B | 4.3M | 61.1M | 0 | 14.1M | 31.4M | 1.88B | 11.5% |
+| bug fix | 39 | 34.9M | 2.80B | 6.0M | 87.6M | 0 | 22.0M | 27.6M | 2.98B | 18.3% |
+| feature | 60 | 22.8M | 1.73B | 4.3M | 59.8M | 0 | 13.8M | 29.7M | 1.86B | 11.4% |
 | review-machinery | 147 | 27.2M | 1.56B | 581.9k | 75.8M | 0 | 17.1M | 25.2M | 1.71B | 10.5% |
 | unclassified | 1,910 | 3.2M | 614.3M | 0 | 68.3M | 0 | 6.3M | 13.9M | 705.9M | 4.3% |
 | triage-only | 27 | 272 | 3.1M | 0 | 790.8k | 0 | 29.9k | 0 | 3.9M | 0.0% |

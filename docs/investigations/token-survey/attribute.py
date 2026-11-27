@@ -152,34 +152,39 @@ def run_kind_of(run_id):
 
 # ------------------------------------------------------------------ work types
 
-TYPE_RULES = [
-    ("triage-only", "the ledger holds a triage-report, triage-accepted or proposed-ticket entry and no design, layer-completed, implementation-completed or merged entry"),
-    ("review-machinery", "project is nido and the title or intent goal matches /review|loop|judge|amend|warden|verdict|fixer|reviewer|round/"),
-    ("refactor/design-band", "the title or intent goal matches /refactor|restructur|band|strat|canvas|rename|retire|consolidat|extract|split|move|declar|design|unif|architect|model|drain|seal|guard|isolat|rule set|one rule/"),
-    ("bug fix", "the title or intent goal matches /fix|bug|broken|regress|crash|error|fail|wrong|stale|missing|leak|never|stop|renders|keep/ or a triage-report determines a bug"),
-    ("feature", "the title or intent goal matches /add|new|support|introduc|enable|allow|show|let|build|implement|create|improve|option|default|surface|becomes|card|toggle|speaks/"),
-]
 RE = {
     "review-machinery": re.compile(r"review|loop|judge|amend|warden|verdict|fixer|reviewer|round", re.I),
     "refactor/design-band": re.compile(r"refactor|restructur|\bband|strat|canvas|rename|retire|consolidat|extract|split|\bmove|declar|design|unif|architect|\bmodel|drain|\bseal|guard|isolat|rule set|one rule", re.I),
     "bug fix": re.compile(r"\bfix|bug|broken|regress|crash|error|fail|wrong|stale|missing|leak|\bnever\b|\bstop|renders|\bkeep", re.I),
     "feature": re.compile(r"\badd|\bnew\b|support|introduc|enable|allow|\bshow|\blet\b|build|implement|creat|improve|option|default|surface|becomes|\bcard\b|toggle|speaks", re.I),
 }
+TRIAGE_FORMATS = {"triage-report", "triage-accepted", "proposed-ticket", "proposed-tickets"}
+BUILT_FORMATS = {"design", "layer-completed", "implementation-completed", "merged"}
+# Printed by the report in the order work_type tries them, each condition
+# stated with the very pattern and format sets the code applies.
+TYPE_RULES = [
+    ("triage-only", "the ledger holds a " + ", ".join(sorted(TRIAGE_FORMATS)) + " entry and no "
+     + ", ".join(sorted(BUILT_FORMATS)) + " entry"),
+    ("review-machinery", f"project is nido and the title or intent goal matches /{RE['review-machinery'].pattern}/i"),
+    ("refactor/design-band", f"the title or intent goal matches /{RE['refactor/design-band'].pattern}/i"),
+    ("bug fix", f"the title or intent goal matches /{RE['bug fix'].pattern}/i or a triage-report determines a bug"),
+    ("feature", f"the title or intent goal matches /{RE['feature'].pattern}/i"),
+]
 
 
 def work_type(info):
     fmts = info["formats"]
     text = " ".join(t for t in [info.get("title")] + info["goals"] if t)
-    if fmts & {"triage-report", "triage-accepted", "proposed-ticket", "proposed-tickets"} and not (
-            fmts & {"design", "layer-completed", "implementation-completed", "merged"}):
+    if fmts & TRIAGE_FORMATS and not fmts & BUILT_FORMATS:
         return "triage-only"
     if info.get("project") == "nido" and RE["review-machinery"].search(text):
         return "review-machinery"
-    for t in ("refactor/design-band", "bug fix", "feature"):
-        if RE[t].search(text):
-            return t
-    if "bug" in info["determinations"]:
+    if RE["refactor/design-band"].search(text):
+        return "refactor/design-band"
+    if RE["bug fix"].search(text) or "bug" in info["determinations"]:
         return "bug fix"
+    if RE["feature"].search(text):
+        return "feature"
     return "unclassified"
 
 
@@ -263,7 +268,7 @@ def main():
             w["goals"].append(e["goal"])
         if f in ("triage-report", "proposed-ticket") and e.get("title"):
             w["goals"].append(e["title"])
-        if e.get("determination"):
+        if f == "triage-report" and e.get("determination"):
             w["determinations"].add(str(e["determination"]).lower())
         if f == "merged" and e.get("commit"):
             w["commits"].append(e["commit"])
