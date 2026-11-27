@@ -1,0 +1,91 @@
+(ns nido.design.footprint-test
+  "The footprint of an arc, over a tree of the test's own: a declaration with a Surface and a Tasks
+   band, a Surface and a core namespace, the resources and test files each reaches."
+  (:require [babashka.fs :as fs]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [nido.design.footprint :as fp]))
+
+(defn- tree!
+  "A tree holding `files` (rel-path -> text) under a declaration of Surface `app.ui.` and Tasks
+   `tasks.`."
+  [files]
+  (let [root (str (fs/create-temp-dir {:prefix "nido-footprint-"}))]
+    (doseq [[rel text] (merge {"canvas/bands.clj"
+                               (str "(ns canvas.bands)\n"
+                                    "(Band Surface \"the UI\" {:prefix [\"app.ui.\"]})\n"
+                                    "(Band Core \"the core\" {:prefix [\"app.core.\"]})\n"
+                                    "(Band Tasks \"tasks\" {:prefix [\"tasks.\"] :may-depend [Surface]})\n")}
+                              files)]
+      (let [p (fs/path root rel)]
+        (fs/create-dirs (fs/parent p))
+        (spit (str p) text)))
+    root))
+
+(def ^:private base
+  {"src/app/ui/page.clj"      "(ns app.ui.page (:require [app.core.model :as m]))\n(def css (slurp (io/resource \"app/ui.edn\")))\n(def both (io/resource \"app/shared.edn\"))"
+   "src/app/ui/style.clj"     "(ns app.ui.style)\n(defn color [] :red)"
+   "src/app/core/model.clj"   "(ns app.core.model)\n(def shared (io/resource \"app/shared.edn\"))"
+   "src/tasks/ui.clj"         "(ns tasks.ui (:require [app.ui.page]))"
+   "resources/app/ui.edn"     "{}"
+   "resources/app/shared.edn" "{}"
+   "resources/app/orphan.edn" "{}"
+   "test/app/ui/page_test.clj"    "(ns app.ui.page-test (:require [app.ui.page] [app.ui-helper]))\n(def fx \"test/fixtures/ui/one.json\")"
+   "test/app/core/model_test.clj" "(ns app.core.model-test (:require [app.core.model] [app.shared-helper]))"
+   "test/app/ui_helper.clj"       "(ns app.ui-helper (:require [app.shared-helper]))"
+   "test/app/shared_helper.clj"   "(ns app.shared-helper)"
+   "test/fixtures/ui/one.json"    "{}"
+   "test/fixtures/other.json"     "{}"
+   "docs/notes.md"                "notes"})
+
+(deftest surface-source-and-the-resources-only-surface-reads
+  (let [t (tree! base)]
+    (testing "a Surface source file seeds its namespace"
+      (is (= {:surface-only? true :seeds '[app.ui.page app.ui.style] :tests '[app.ui.page-test]}
+             (fp/footprint t ["src/app/ui/page.clj" "src/app/ui/style.clj"]))))
+    (testing "a resource only Surface names seeds the namespace that reads it"
+      (is (= '[app.ui.page] (:seeds (fp/footprint t ["resources/app/ui.edn"])))))
+    (testing "a resource named outside Surface is not Surface-only"
+      (is (false? (:surface-only? (fp/footprint t ["resources/app/shared.edn"])))))
+    (testing "a resource no namespace names is not Surface-only"
+      (is (false? (:surface-only? (fp/footprint t ["resources/app/orphan.edn"])))))
+    (testing "a path outside every band is not Surface-only"
+      (is (false? (:surface-only? (fp/footprint t ["src/app/ui/style.clj" "docs/notes.md"])))))
+    (testing "a source file outside Surface is not Surface-only, and says which"
+      (let [r (fp/footprint t ["src/app/ui/page.clj" "src/app/core/model.clj"])]
+        (is (false? (:surface-only? r)))
+        (is (str/includes? (:why r) "app.core.model"))))
+    (testing "a path the tree does not hold is not Surface-only"
+      (is (false? (:surface-only? (fp/footprint t ["src/app/ui/gone.clj"])))))))
+
+(deftest test-tree-files-reached-only-by-surface-tests
+  (let [t (tree! base)]
+    (testing "a test that reaches Surface, a helper only it reaches, a fixture only it names"
+      (is (true? (:surface-only? (fp/footprint t ["test/app/ui/page_test.clj"
+                                                  "test/app/ui_helper.clj"
+                                                  "test/fixtures/ui/one.json"])))))
+    (testing "a helper a test outside the scoped set also reaches is not Surface-only"
+      (is (false? (:surface-only? (fp/footprint t ["test/app/shared_helper.clj"])))))
+    (testing "a test that reaches no Surface namespace is not Surface-only"
+      (is (false? (:surface-only? (fp/footprint t ["test/app/core/model_test.clj"])))))
+    (testing "a fixture no scoped test names is not Surface-only"
+      (is (false? (:surface-only? (fp/footprint t ["test/fixtures/other.json"])))))))
+
+(deftest a-namespace-below-surface-reaching-it-spoils-every-arc
+  (let [t (tree! (assoc base "src/app/core/leak.clj" "(ns app.core.leak (:require [app.ui.style]))"))
+        r (fp/footprint t ["src/app/ui/style.clj"])]
+    (is (false? (:surface-only? r)))
+    (is (str/includes? (:why r) "app.core.leak"))))
+
+(deftest the-scoped-tests-are-those-whose-requires-reach-surface
+  (is (= '[app.ui.page-test] (fp/reaching-tests (tree! base)))))
+
+(deftest what-cannot-be-read-is-not-surface-only
+  (testing "no Surface band declared"
+    (let [t (tree! (assoc base "canvas/bands.clj" "(ns canvas.bands)\n(Band Core \"c\" {:prefix [\"app.core.\"]})"))]
+      (is (false? (:surface-only? (fp/footprint t ["src/app/ui/style.clj"]))))))
+  (testing "an ns form that does not parse"
+    (let [t (tree! (assoc base "src/app/ui/broken.clj" "(ns app.ui.broken (:require [x"))]
+      (is (false? (:surface-only? (fp/footprint t ["src/app/ui/style.clj"]))))))
+  (testing "no path at all"
+    (is (false? (:surface-only? (fp/footprint (tree! base) []))))))
