@@ -237,23 +237,44 @@
           (some #(:macro (meta (second %))) defs)     :macro
           :else                                       :fn)))))
 
+(defn- prior-bindings
+  "[lib sym] for every binding of `s` in force in the namespace whose landed ns form is `env`
+   before its own landed definition of `s` runs: what the loaded namespace maps it to now —
+   interned, referred or clojure.core's — and what the landed ns form maps it to."
+  [env s]
+  (distinct
+   (remove nil?
+           [(let [v (some-> (find-ns (:self env)) ns-map (get s))]
+              (when (var? v) [(ns-name (:ns (meta v))) (:name (meta v))]))
+            (resolve-in env {} s)])))
+
+(declare judge-var)
+
 (defn- landed-doubt
   "Why `sym`, defined in `defs` (`definers` of the landed source of `lib`, whose ns form is `env`),
-   may be a macro the loaded definition does not show, or nil. Both bindings a call may meet are
-   judged: the landed definition, and the var loaded now, which is the one in force for a call the
-   reload evaluates before the landed definition runs — so either being a macro refuses."
+   may be a macro the loaded definition does not show, or nil. Every binding a call may meet is
+   judged: the landed definition, and each binding in force before it runs (`prior-bindings`) —
+   the one a call the reload evaluates before the landed definition meets — so any being a macro
+   refuses."
   [lib sym env defs]
   (if-let [form (get defs sym)]
-    (cond
-      (some-> (find-ns lib) ns-interns (get sym) meta :macro)
-      (str lib "/" sym " is loaded as a macro, which a call before its landed definition still expands")
+    (if-let [prior (some (fn [[l k]]
+                           (let [j (if (= l lib)
+                                     (when (some-> (find-ns l) ns-interns (get k) meta :macro) :macro)
+                                     (judge-var l k))]
+                             (when j (str lib "/" sym " is bound before its landed definition to " l "/" k
+                                          (if (string? j) (str ", which cannot be judged: " j) ", a macro")
+                                          ", which a call before that definition still meets"))))
+                         (prior-bindings env sym))]
+      prior
+     (cond
       (= ::several form)
       (str lib "/" sym " is defined more than once, so what a call of it names depends on where it sits")
       :else
       (case (definition-kind env defs sym form)
         :fn      nil
         :macro   (str lib "/" sym " is a macro in its landed source, which may define a defonce or defmulti")
-        :unknown (str lib "/" sym " is defined by a " (first form) " form, which may make it a macro")))
+        :unknown (str lib "/" sym " is defined by a " (first form) " form, which may make it a macro"))))
     (str lib "/" sym " is defined by no form its landed source shows, so it may be a macro")))
 
 (def ^:private code-reachers
@@ -302,8 +323,9 @@
     (let [nm (name s)] (and (nil? (namespace s)) (or (str/starts-with? nm ".") (str/ends-with? nm ".")))) nil
     :else
     (if-let [[lib sym] (resolve-in env own s)]
-      (when (and (= 'clojure.core lib) (code-reachers sym))
-        (str "it refers to " sym ", which may evaluate or load code no form shows"))
+      (when-let [r (some (fn [[l k]] (when (and (= 'clojure.core l) (code-reachers k)) k))
+                         (cons [lib sym] (when (= lib (:self env)) (prior-bindings env s))))]
+        (str "it refers to " r ", which may evaluate or load code no form shows"))
       (when-not (class? (try (ns-resolve (in-force-ns n) s) (catch Throwable _ nil)))
         (str "it names " s ", which nothing it defines, refers or requires names, so it may be anything the landing made it")))))
 

@@ -461,3 +461,50 @@
       (let [r (reload/reload! [base])]
         (is (= base (:failed r)))
         (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")))))
+
+(defn- macro-lib!
+  "A namespace outside Surface, on the fixture's classpath, defining the macro mk, which defines a
+   defonce. Answers its name."
+  [dir tag]
+  (let [lib  (symbol (str tag "mlib.core"))
+        ldir (fs/path (fs/parent (fs/parent dir)) ".." (str tag "mlib"))]
+    (fs/create-dirs ldir)
+    (spit (str (fs/path ldir "core.clj"))
+          (str "(ns " lib ")\n(defmacro mk [] '(clojure.core/defonce hidden :new))\n"))
+    lib))
+
+(deftest a-call-before-its-landed-definition-meets-the-binding-in-force
+  (testing "a referred macro loaded now is the one a call before the definition expands"
+    (let [{:keys [write! nsym dir tag]} (fixture!)
+          lib  (macro-lib! dir tag)
+          base (nsym "base")
+          head (str "(:require [" lib " :refer [mk]])")]
+      (write! "base" head "(def v 1)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" head "(def v 2)\n(mk)\n(defn mk [] nil)\n")
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated"))))
+  (testing "a macro the landed ns form refers is the one a call before the definition expands"
+    (let [{:keys [write! nsym dir tag]} (fixture!)
+          lib  (macro-lib! dir tag)
+          base (nsym "base")]
+      (require lib)
+      (write! "base" "(def v 1)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" (str "(:require [" lib " :refer [mk]])") "(def v 2)\n(mk)\n(defn mk [] nil)\n")
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated"))))
+  (testing "clojure.core's code-reacher is the one a reference before its landed definition reaches"
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base")]
+      (write! "base" "(def v 1)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" "(def v 2)\n(def value (eval '(defonce hidden :new)))\n(defn eval [x] x)\n")
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")))))
