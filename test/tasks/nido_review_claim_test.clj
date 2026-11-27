@@ -329,10 +329,17 @@
 
 (deftest a-verb-that-agrees-with-the-position-says-nothing
   (with-redefs [stages/project+ws-from-cwd (constantly [:brian "ws-1"])
-                pipeline/of (constantly {:at :baselined
-                                         :next {:stage :verify-baseline
+                pipeline/of (constantly {:at :designed
+                                         :next {:stage :decide-design
                                                 :mode :mechanical}})]
-    (is (nil? (review/off-position-line "/w" :baseline-round)))))
+    (is (nil? (review/off-position-line "/w" :design-round)))))
+
+(deftest a-baseline-round-is-no-stage-so-it-disagrees-with-nothing
+  (with-redefs [stages/project+ws-from-cwd (constantly [:brian "ws-1"])
+                pipeline/of (constantly {:at :design-decided
+                                         :next {:stage :approve-design :mode :human}})]
+    (is (nil? (review/off-position-line "/w" :baseline-round))
+        "a survey is checked on demand; no position ever owes one")))
 
 (deftest a-verb-that-disagrees-names-both-stages-and-runs-anyway
   ;; A line, never a refusal: every legitimate use of these verbs is a person
@@ -342,10 +349,10 @@
                 pipeline/of (constantly {:at :design-decided
                                          :next {:stage :approve-design
                                                 :mode :human}})]
-    (let [line (review/off-position-line "/w" :baseline-round)]
+    (let [line (review/off-position-line "/w" :design-round)]
       (is (some? line))
       (is (str/includes? line "approve-design") "what is owed")
-      (is (str/includes? line "verify-baseline") "and what was asked for")
+      (is (str/includes? line "decide-design") "and what was asked for")
       (is (str/includes? line "bb nido:attach") "and the door that would not have guessed"))))
 
 (deftest a-run-outside-a-workstream-has-nothing-to-disagree-with

@@ -42,10 +42,15 @@
    :select    nil})
 
 (def ^:private check-timeout-ms
-  "How long to wait for the checker. It is a cold JVM plus a model build over the whole code
-   tree — seconds, not milliseconds — and the ceiling exists so a wedged one cannot hang a
-   session coming up."
-  180000)
+  "How long to wait for the checker, and for the element listing that shares its model build.
+   It is a cold JVM plus a model build over the whole code tree plus every law, and on nido's own
+   tree that is minutes: about two of them on a loaded host (11.5k structures, 32k relations),
+   with fukan itself allowing each law 120s before it answers undecidable on its own. The ceiling
+   exists only so a WEDGED checker cannot hold a landing or a review round forever; set below the
+   checker's real cost, it answers `nobody could tell` for a check that would have answered.
+   No session start waits on it — a briefing asks for the document (`describe`), whose budget
+   is its own."
+  600000)
 
 (def ^:private describe-timeout-ms
   "How long to wait for a design DOCUMENT. Shorter than the check's budget on purpose: the

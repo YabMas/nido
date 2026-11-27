@@ -46,8 +46,8 @@
         [:names [:vector :string]]])
 
 (Module report-model
-  "The shared model of an area, the readings every consumer takes it through, and the
-   derivations over it that fork and merge need.
+  "The shared model of an area, the readings every consumer takes it through, the derivations
+   over it that fork and merge need, and which of a survey's claims a design rests on.
 
    A record of any era answers through the readings: a current record carries its model, and an
    older one's modules, load-bearing properties, composition and invariants are read AS elements
@@ -108,6 +108,14 @@
     {:signature [:=> [:catn [:baseline Model] [:design Model] [:broken [:sequential :string]]]
                  [:vector :string]]
      :delegates [overlay]})
+  (Operation premises
+    "The survey claims a design rests on: those its effective model carries unchanged — neither
+     declared broken nor restated under their id — that are about an element the design's own
+     model names, or that the design names by id in brackets. Derived from the two records, never
+     authored: the design round checks these, a re-survey is narrowed to the ones it refutes, and
+     standing counts a clearance only once these are confirmed."
+    {:signature [:=> [:catn [:baseline [:maybe :map]] [:design [:maybe :map]]] [:vector :string]]
+     :delegates [claims elements]})
   (Operation combine
     "Three effective models — the fork's base, the parent's and the child's — combined by id, each
      side read against the base. A side that alone changed an element or claim wins; both changing

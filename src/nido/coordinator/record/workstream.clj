@@ -1912,16 +1912,29 @@
                       entry content))))
 
 (defn- refuse-judging-a-cleared-design!
-  "No decision joins a design something already let be built — a round's :design-cleared or a
-   grant an older ledger holds, naming it in the current generation. Its review is over: what
-   is built on it is judged by the diff review, and a design to be revisited is a superseding
-   design, which a round of its own decides. Judged again, it could be sent back while the arc
-   builds on it."
+  "No decision joins a design something already let be built and whose premises are confirmed — a
+   round's :design-cleared recording every premise the design rests on (`report-model/premises`)
+   as confirmed against the survey it cites, or a grant naming a design that rests on none, in the
+   current generation. Its review is over: what is built on it is judged by the diff review, and a
+   design to be revisited is a superseding design, which a round of its own decides. Judged again,
+   it could be sent back while the arc builds on it.
+
+   A design cleared or granted with a premise unconfirmed is admitted: the landing waits on that
+   confirmation, and only a decision round can give it."
   [w design-seq]
-  (when-let [e (some (fn [kind]
-                       (some #(when (= design-seq (get-in (read-entry-at w (:seq %)) [:design :seq])) %)
-                             (span-of w kind)))
-                     [:design-cleared :design-approved])]
+  (when-let [e (let [design   (read-entry-at w design-seq)
+                     bseq     (get-in design [:baseline :seq])
+                     premises (report-model/premises (when bseq (read-entry-at w bseq)) design)
+                     covers?  (fn [kind r]
+                                (or (empty? premises)
+                                    (and (= :design-cleared kind)
+                                         (= bseq (get-in r [:premises :baseline :seq]))
+                                         (every? (set (get-in r [:premises :confirmed])) premises))))]
+                 (some (fn [kind]
+                         (some #(let [r (read-entry-at w (:seq %))]
+                                  (when (and (= design-seq (get-in r [:design :seq])) (covers? kind r)) %))
+                               (span-of w kind)))
+                       [:design-cleared :design-approved]))]
     (throw (ex-info (str "The design at entry " design-seq " was let be built at entry " (:seq e)
                          " — write a superseding design to have it decided again")
                     {:ws-id (:id w) :design design-seq :cleared-by (:seq e)}))))

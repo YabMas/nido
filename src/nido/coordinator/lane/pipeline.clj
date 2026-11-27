@@ -95,7 +95,6 @@
    :design-cleared
    :design-decided
    :designed
-   :baseline-verified
    :baselined
    :intent-stated
    ;; A triage report or Slack proposal nobody has accepted yet: the verdict is written, and
@@ -321,7 +320,6 @@
    underneath it."
   {:establish-intent         :intent
    :write-baseline           :baseline
-   :verify-baseline          :baseline
    :rebaseline               :baseline
    :design                   :design
    :decide-design            :design
@@ -578,9 +576,9 @@
    record nobody may. It fails closed with standing, too: a ledger it cannot read
    is never verified.
 
-   Public because the surface asks it too, and there must be one answer to it.
-   A second implementation beside this one is how `verified` on a card and
-   `:baseline-verified` in the fold come to disagree about the same ledger.
+   A reading for the surface — the card's `verified` — and nothing on the arc
+   routes on it: a design is written over a survey whether or not any review
+   found it sufficient, and the design round checks what it rests on.
 
    Keyed on the baseline's :seq, never on recency: a workstream can hold several
    baselines and several reviews of them, and the review that matters is the one
@@ -656,7 +654,7 @@
    then the record arc. Each clause names a fact that is true of the ledger, so
    a position is always answerable by pointing at an entry."
   [{:keys [closed? closed-outcome findings-open? blocker-seq retraction ks decided? approved?
-           cleared? verified? re-entry trail-records layers triage-unaccepted? class-position
+           cleared? re-entry trail-records layers triage-unaccepted? class-position
            merge-granted? review-passed? lands-pr? qa-state qa-product?]}]
   ;; THE CLAMP. The four trail clauses below place a stage by whether a kind is
   ;; present in the index, and an index is append-only — so each of them, once
@@ -768,7 +766,8 @@
     cleared?                       :design-cleared
     (and design-stands? decided?)  :design-decided
     (and design-stands? (contains? ks :design)) :designed
-    verified?                      :baseline-verified
+    ;; A survey written owes its design. No review of it stands between: the design round
+    ;; checks the survey's claims the design rests on.
     (contains? ks :baseline)       :baselined
     ;; A :triage is NOT a goal. It proposes candidate directions and belongs to
     ;; the workstream; a unit begins where somebody states what this change is
@@ -843,8 +842,7 @@
   {:intake            {:stage :establish-intent      :mode :authoring}
    :intent-stated     {:stage :write-baseline        :mode :authoring}
    :triage-awaiting   {:stage :accept-triage         :mode :human}
-   :baselined          {:stage :verify-baseline         :mode :mechanical}
-   :baseline-verified   {:stage :design                :mode :authoring}
+   :baselined         {:stage :design                :mode :authoring}
    :designed          {:stage :decide-design         :mode :mechanical}
    ;; The decision proceeds and its clearance is still unwritten: a write owed, never a
    ;; person's move. `of` re-runs the decision instead on a design no longer decidable.
@@ -919,17 +917,16 @@
       (= :establish-intent (:stage a)) (assoc :from kind))))
 
 (defn- owed-stages
-  "The stages `reading` — `ws/goal-amendment`'s — still owes, given whether standing verifies its
-   unit's newest survey and a round's decision lets its newest design proceed."
-  [{:keys [goal baseline baseline-stale? design design-stale?]} {:keys [verified? decided?]}]
+  "The stages `reading` — `ws/goal-amendment`'s — still owes, given whether a round's decision lets
+   its newest design proceed. No review of the survey is owed: the design round checks what the
+   design rests on of it."
+  [{:keys [goal baseline baseline-stale? design design-stale?]} {:keys [decided?]}]
   (let [rebase? (or (nil? baseline) baseline-stale?)
-        verify? (or rebase? (not verified?))
         design? (or (nil? design) design-stale? rebase?)
         decide? (or design? (not decided?))]
     (cond-> []
       rebase? (conj (cond-> {:stage :rebaseline :intent goal}
                       baseline-stale? (assoc :supersedes baseline)))
-      verify? (conj {:stage :verify-baseline :intent goal :baseline (when-not rebase? baseline)})
       design? (conj (cond-> {:stage :design :intent goal :baseline (when-not rebase? baseline)}
                       (and design (or design-stale? rebase?)) (assoc :supersedes design)))
       decide? (conj {:stage :decide-design :intent goal :design (when-not design? design)}))))
@@ -938,17 +935,17 @@
   amendment-owed
   "The stages the amendment of the goal at `goal-seq` still owes its unit, in order, each
    carrying the live goal it serves as :intent and the seqs its record cites, supersedes or
-   judges: a :rebaseline while the unit's newest survey stands on the replaced goal, its
-   :verify-baseline until standing verifies that survey, a :design citing both while the newest
-   design stands on the replaced goal or the survey is still to be written, and its
+   judges: a :rebaseline while the unit's newest survey stands on the replaced goal, a :design
+   citing both while the newest design stands on the replaced goal or the survey is still to be
+   written, and its
    :decide-design until a round's decision lets that design proceed. [] when the goal was never
    amended, nothing in its unit was built on what it replaced, or every stage is passed.
 
    ONE FUNCTION OF A GOAL, answered for whichever unit the caller names — the pipeline names
    the unit of its newest survey's goal, a refusal the unit of the goal the refused record
    reached — so two callers asking about one unit cannot get two chains. Which records still
-   stand on the replaced goal is the ledger's reading; which verdict verifies or decides is
-   standing's, never re-derived here. Here rather than in the ledger
+   stand on the replaced goal is the ledger's reading; which verdict decides is standing's, never
+   re-derived here. Here rather than in the ledger
    because a review and a decision are stages of the arc. Stages and seqs, no wording: a
    surface says them in its own terms. A seq a stage would cite that is not yet on the ledger
    is nil."
@@ -958,11 +955,8 @@
   (let [w (some-> (ws/read-ws project ws-id) (update :entries generation/current-span))]
     (if-let [{:keys [baseline design] :as reading} (when w (ws/goal-amendment w goal-seq))]
       (owed-stages reading
-                   {:verified? (boolean (some->> baseline (ws/entry-at-seq project ws-id)
-                                                 (standing/of-baseline project ws-id)
-                                                 :verified?))
-                    :decided?  (boolean (when design
-                                          (standing/proceeding? project ws-id design)))})
+                   {:decided? (boolean (when design
+                                         (standing/proceeding? project ws-id design)))})
       [])))
 
 ;; The positions the record arc places whose next stage is an amendment's own rung. A
@@ -973,7 +967,7 @@
    ordinary rungs the rest of the chain passes through. A retracted position can name the same
    stage — :premise-retracted a :rebaseline, :design-retracted a :design — and the action it
    chose is the retraction's, so it is not here."
-  #{:goal-superseded :baselined :baseline-verified :designed})
+  #{:goal-superseded :baselined :designed})
 
 (def ^:private redecide
   "The next action at :design-decided for a design that no longer stands: the
@@ -1032,7 +1026,9 @@
    :worktree-outgrew     :retry
 
    ;; ── an earlier record is at fault, and it is nameable ──
-   :premise-unverified   :route-back  ; go verify the baseline this design cites
+   ;; No round reports it now — a survey no baseline round reviewed no longer stops a design
+   ;; round — but a run started before that still ends on it, and its terminal is classified.
+   :premise-unverified   :route-back
    :premise-retracted    :route-back
    ;; Standing's reasons, which the round returns when the design stopped standing
    ;; under it. The fold no longer places a design that does not stand, so the
@@ -1176,6 +1172,10 @@
    ;; is the clearance stage — which writes the clearance and nothing else, as
    ;; often as it takes.
    :clearance-contended  :advance
+   ;; A proceeding round whose clearance is written and short of a premise it could not confirm:
+   ;; the design may be built, and the next tick places it past the clearance. The landing waits
+   ;; on the premise, and names bb nido:review:design as the round that confirms it.
+   :premise-unconfirmed  :advance
    ;; The clearance stage found no proceeding decision on the newest design: the
    ;; ledger moved on after the stage was fired. The next tick reads where.
    :nothing-to-clear     :advance
@@ -1309,9 +1309,8 @@
           ks     (kinds w)
           design (standing/governing-design project ws-id)
           st     (when design (standing/of-design project ws-id design))
-          ;; The newest baseline's own standing: whether it is verified, and
-          ;; whether the goal it was scoped for has moved. Read once, and both
-          ;; the re-entry and `:verified?` below are this one reading.
+          ;; The newest baseline's own standing: whether the goal it was scoped for
+          ;; has moved, or it was retracted. Read once, for the re-entry.
           bl     (ws/latest-entry project ws-id :baseline)
           bst    (when bl (standing/of-baseline project ws-id bl))
           ;; Only where nothing cites the goal yet: once a baseline or design
@@ -1375,13 +1374,13 @@
                          :approved?      (boolean (:decided? st))
                          ;; Standing's answer again, never re-derived: nothing
                          ;; blocks this design, and something said it may be
-                         ;; built — a grant, or a round that owed nobody.
-                         :cleared?       (boolean (:cleared? st))
+                         ;; built — a grant, or a round that owed nobody. Its
+                         ;; :buildable?, not :cleared?: the arc places the work
+                         ;; as before, and only the landing (land:check) and a
+                         ;; review's :already-cleared wait on confirmed premises.
+                         :cleared?       (boolean (:buildable? st))
                          ;; `design-decided?`'s answer, from the decision read above.
                          :decided?       (some? decision)
-                         ;; `baseline-verified?`'s answer, from the reading
-                         ;; already in hand rather than a second closure.
-                         :verified?      (boolean (:verified? bst))
                          ;; Read only where something is landable: the grant matters nowhere else.
                          :merge-granted? (boolean (and (or (contains? ks :pr-opened) (contains? ks :review))
                                                        (some #(= :merge (:kind %))
@@ -1399,6 +1398,7 @@
           pos    (place facts)
           kind   (intake-kind whole (kinds whole))
           next-of (fn [p]
+                    ;; Not the clearance stage on a design that no longer stands.
                     (if (and (= :design-decided p) (not (:decidable? st)))
                       redecide
                       (next-action p kind)))

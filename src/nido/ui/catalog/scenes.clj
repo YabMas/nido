@@ -81,7 +81,7 @@
 (def ^:private positions
   "Every position the pipeline can place a workstream at, in pipeline order. The scene over this
    is the one a person reads when they are judging the WORDS rather than the layout."
-  [:intake :intent-stated :baselined :baseline-verified :designed :design-decided :design-cleared
+  [:intake :intent-stated :baselined :designed :design-decided :design-cleared
    :design-approved :implementing :implemented :reviewed :triage-awaiting :awaiting-gate
    :published :shipped :findings-open :blocked :premise-retracted :design-retracted
    :intent-retracted :design-invalidated :goal-superseded :unplaceable])
@@ -120,7 +120,7 @@
               :note "The whole point of the chip is this contrast — a board is scanned for the
                      lit ones. If they do not separate at a glance, the chip has failed."
               :render #(rail (fn [p] (name (:mode (:next p))))
-                             [{:at :baselined :next {:stage :verify-baseline :mode :authoring}}
+                             [{:at :baselined :next {:stage :design :mode :authoring}}
                               {:at :blocked :next {:stage :answer-blocker :mode :human}}]
                              (fn [p] (state/position-chip p nil ({:human :ask :release :landing} (:mode (:next p))))))}
              {:title "with layers, and with a caller's tip"

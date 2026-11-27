@@ -765,12 +765,20 @@ is materially bigger, you appended.
 Two different things say so, at two different moments, and they are not
 interchangeable.
 
-**The survey's own round, before anything is built.** `bb nido:review:baseline`
-checks each claim against the code and answers `sufficient`, `falsified` (a
-stated property is not true) or `insufficient` (every claim holds and a named
-derivation still cannot be made against it). Both failures are repaired in
-place: the round amends the survey and judges again, and only what it cannot
-settle reaches you. This is the ordinary path and §7 has the mechanics.
+**The design round, before anything is built.** Nothing verifies a survey before
+its design: you write the survey, then the design. `bb nido:review:design` shows
+its judge the survey claims the design **rests on** — its *premises*, derived
+rather than listed: every claim the design carries unchanged (neither broken nor
+restated) that is about an element the design's own model names, or that the
+design cites by id in brackets — and asks for a ruling on each against the code.
+A confirmed premise is recorded on the clearance; a refuted one makes the round
+a `:resurvey`, which re-surveys **exactly that claim** and then amends the design
+against the corrected survey. Survey claims the design neither rests on nor
+breaks are never checked, because no decision depends on them. §7 has the
+mechanics.
+
+`bb nido:review:baseline` still runs, on demand — when you want a survey judged
+whole for its own sake — and no stage of the arc and no gate waits on it.
 
 **The code review's classification, after.** A `:review` verdict can classify a
 finding as `:baseline` — the implementation ran into something the survey said
@@ -779,8 +787,10 @@ bad premise, and the remedy is to re-survey, not to supersede. Getting these two
 confused is how a sound design gets thrown away.
 
 The second one is expensive precisely because it arrives late, which is the
-argument for running the first one properly. A survey nobody judged is not a
-premise, it is a guess with a schema.
+argument for a design that names what it rests on: a claim the design names an
+element of, or cites, is checked before the build; one it never touches is
+never checked, and a survey wrong about it costs nothing until a design rests
+on it.
 
 ## 5. Amending a design
 
@@ -813,9 +823,9 @@ The parent's newest design has to stand — cleared or granted — and it and it
 baseline must be written in the shared model. The child is a new workstream
 holding its own goal, a `:fork` entry naming the parent's baseline and design,
 and a baseline DERIVED from those two: the parent design laid over the parent
-baseline, by id, less every claim the design declares broken. Verify that
-baseline with the ordinary round instead of surveying again. Nothing is written
-on the parent.
+baseline, by id, less every claim the design declares broken. Design against
+that baseline instead of surveying again; the child's design round checks the
+claims its design rests on. Nothing is written on the parent.
 
 The rounds find their workstream through the core turn they run in, and the
 turn you forked from works on the parent. Hand the child to the core, which
@@ -988,40 +998,26 @@ bb nido:ticket:append :project brian :br <BR-####> :kind baseline \
 Its element ids are canvas identities in a project with a `canvas/` and ids of
 the record's own in one without (§4).
 
-**Then verify it, BEFORE the design cites it:**
+**Nothing verifies it before the design.** The survey is checked on demand,
+inside the design rounds, and only where the design rests on it: write the
+design next, citing the survey's seq. Its round derives the design's *premises*
+— the survey claims it carries unchanged that are about an element its model
+names, or that it cites by id in brackets — shows the judge those and the
+claims the design breaks (as context), and has it rule each premise
+`confirmed`, `refuted` or `unchecked` against the code. A refuted premise
+re-surveys just that claim, and the design is amended against the corrected
+survey. The landing waits on premises those rounds confirmed: `bb nido:land:check`
+refuses an unconfirmed one by name, with `bb nido:review:design` as the way out.
 
-```bash
-bb nido:review:baseline    # is the survey true, and does it say ENOUGH to decide against?
-```
+So name what you rest on. A claim you depend on and never name an element of
+is a premise nobody checks; cite it — `[its-id]` in the shape or a claim — and
+the round checks it.
 
-Not "complete". Completeness has no fixed point — measured against a real area
-there is always another true thing to add, and a round asked for it never
-finishes. The question is whether the four derivations the design round makes
-can be made against this survey; a gap that blocks none of them is not a
-finding.
+`bb nido:review:baseline` remains, to judge a survey whole on demand — whether
+the four derivations can be made against it, and every claim true. No stage of
+the arc and no gate waits on it.
 
-It loops: it judges, amends what it can, and comes back — so it ends either
-holding nothing, or naming the two or three things only you can settle. **Each
-amendment appends a superseding `:baseline`**, so the seq you started from is
-not the seq you finish with. Read the final one back; that is what the design
-cites:
-
-```bash
-bb nido:workstream:show :project brian :ref <BR-####>
-```
-
-**This order is load-bearing, and getting it backwards is not recoverable by
-running the rounds later.** A `:baseline-review` names the seq it actually
-judged. The design round then looks for a `sufficient` review *of the seq the
-design cites* — so a design written first, citing the survey as it stood before
-the loop corrected it, cites a seq whose only reviews are the `:falsified` ones
-that caused the correction. `bb nido:review:design` answers
-`:premise-unverified` and there is nothing further it can do: `discover-baseline`
-resolves the citation rather than the newest entry, deliberately, so that a later
-survey cannot silently change what an already-judged design was judged against.
-The only repair is a superseding design that cites the corrected survey.
-
-**Then the design**, declaring how the change stands to the survey that held:
+**Then the design**, declaring how the change stands to the survey:
 
 ```bash
 cat > /tmp/design.edn <<'EDN'

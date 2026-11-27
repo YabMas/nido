@@ -32,7 +32,8 @@
   (add! :design-decision {:format :design-decision :recommend :proceed :design-seq d :reason "r"
                           :checks [{:check :relation-honest :status :held :note "n"}]})
   (ws/append-entry-at! :brian id (count (:entries (ws/read-ws :brian id))) {:kind :design-cleared}
-                       (pr-str {:format :design-cleared :design {:seq d}})))
+                       (pr-str {:format :design-cleared :design {:seq d}
+                                :premises {:baseline {:seq 2} :confirmed ["c1"]}})))
 
 (deftest a-halt-the-generation-before-left-does-not-hold-the-new-one
   ;; An answer may not cite across the boundary, so a blocker carried forward would hold the new
@@ -54,7 +55,7 @@
             (ws/open-generation! :brian id {:format :generation :recut {:seq (count (:entries (ws/read-ws :brian id)))}
                                             :words "split it" :ids ["agg"] :base-rev "abc"})
             (let [r (p/of :brian id)]
-              (is (= :baseline-verified (:at r)))
+              (is (= :baselined (:at r)))
               (is (= :design (:stage (:next r))))))))
       (finally (fs/delete-tree tmp)))))
 

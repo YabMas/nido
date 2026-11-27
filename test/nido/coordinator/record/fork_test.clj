@@ -127,7 +127,7 @@
       (let [p (parent)]
         (with-redefs [standing/governing-design (fn [_ _] {:seq 9 :format :design :baseline {:seq 2}
                                                        :invariants ["a total is rounded once"]})
-                      standing/of-design (fn [& _] {:cleared? true})]
+                      standing/of-design (fn [& _] {:buildable? true :cleared? true})]
           (let [e (try (fork/fork! :brian p goal) nil
                        (catch clojure.lang.ExceptionInfo e e))]
             (is (= :fork (:refused (ex-data e))))
@@ -147,7 +147,7 @@
                                                            (assoc :seq 4)
                                                            (update-in [:model :elements] conj
                                                                       (assoc unplayed :plays ["agg"]))))
-                        standing/of-design (fn [& _] {:cleared? true})]
+                        standing/of-design (fn [& _] {:buildable? true :cleared? true})]
             (let [e (refusal)]
               (is (= :fork (:refused (ex-data e))))
               (is (= 2 (:seq (ex-data e))))
@@ -157,7 +157,7 @@
           (with-redefs [standing/governing-design (fn [_ _] (-> (a-design 2)
                                                            (assoc :seq 9)
                                                            (update-in [:model :elements] conj unplayed)))
-                        standing/of-design (fn [& _] {:cleared? true})]
+                        standing/of-design (fn [& _] {:buildable? true :cleared? true})]
             (let [e (refusal)]
               (is (= :fork (:refused (ex-data e))))
               (is (str/includes? (ex-message e) "design at entry 9"))
@@ -173,7 +173,7 @@
                                                          (assoc :seq 9)
                                                          (update-in [:model :elements] conj
                                                                     {:id "ledger" :sort :module})))
-                      standing/of-design (fn [& _] {:cleared? true})]
+                      standing/of-design (fn [& _] {:buildable? true :cleared? true})]
           (let [e (try (fork/fork! :brian p goal) nil
                        (catch clojure.lang.ExceptionInfo e e))]
             (is (= :fork (:refused (ex-data e))))
@@ -189,7 +189,7 @@
                                                          (assoc :seq 9)
                                                          (update-in [:model :elements] conj
                                                                     {:id "ledger" :sort :stratum})))
-                      standing/of-design (fn [& _] {:cleared? true})]
+                      standing/of-design (fn [& _] {:buildable? true :cleared? true})]
           (let [e (try (fork/fork! :brian p goal) nil
                        (catch clojure.lang.ExceptionInfo e e))]
             (is (= :fork (:refused (ex-data e))))
@@ -212,7 +212,7 @@
                       (ws/append-entry! :brian p {:kind :design}
                                         (pr-str (-> design (dissoc :seq)
                                                     (assoc :supersedes {:seq 4 :why "it breaks c1"})))))
-            derived (fn [] (with-redefs [standing/of-design (fn [& _] {:cleared? true})]
+            derived (fn [] (with-redefs [standing/of-design (fn [& _] {:buildable? true :cleared? true})]
                              (let [child (fork/fork! :brian p goal)]
                                (mapv :id (get-in (ws/latest-entry :brian (:id child) :baseline)
                                                  [:model :claims])))))]
@@ -230,7 +230,7 @@
       (let [p      (parent)
             before (set (ws/list-ids :brian))]
         (with-redefs [standing/governing-design (fn [_ _] (breaking ["c2" "total — rounding moves" "agg"]))
-                      standing/of-design (fn [& _] {:cleared? true})]
+                      standing/of-design (fn [& _] {:buildable? true :cleared? true})]
           (let [e (try (fork/fork! :brian p goal) nil
                        (catch clojure.lang.ExceptionInfo e e))]
             (is (= :fork (:refused (ex-data e))))
@@ -244,7 +244,7 @@
     (fn [_]
       (let [p (parent)]
         (with-redefs [ws/entry-at-seq    (fn [_ _ _] (dissoc a-baseline :read))
-                      standing/of-design (fn [& _] {:cleared? true})]
+                      standing/of-design (fn [& _] {:buildable? true :cleared? true})]
           (let [e (try (fork/fork! :brian p goal) nil
                        (catch clojure.lang.ExceptionInfo e e))]
             (is (= :fork (:refused (ex-data e))))

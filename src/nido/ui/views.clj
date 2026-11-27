@@ -1775,7 +1775,9 @@
                   (:cleared? design)
                   [:span.ok (str (if (:decided? design) "✓ approved" "✓ cleared by its round")
                                  (when-let [p (:premise design)]
-                                   (str " · on the baseline at entry " p)))]
+                                   (str " · on the baseline at entry " p))
+                                 (when-let [u (seq (:unconfirmed design))]
+                                   (str " · " (count u) " premise(s) for a round to confirm before it lands")))]
                   :else
                   [:span.no "not yet cleared to build"]))
      [:div.hold.empty [:div.hh [:span.hk "design"]] [:div.hb "nothing committed to"]])])

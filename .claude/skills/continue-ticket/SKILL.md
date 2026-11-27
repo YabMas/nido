@@ -86,7 +86,7 @@ comes *after* the latest recorded entry:
 | `:blocker` (unanswered) | **check the halt against the ticket, then either resume or wait** | A previous session stopped here. Before treating that as a live gate, test its `:needs` against the ticket you read in Step 1.5. A halt that asks what the ticket already states — or that asks for Notion access, which `notion` has — is **stale, not open**: say so plainly, append an `:intent` citing the ticket line that settles it, and carry on. Only a halt whose `:needs` the ticket genuinely does not answer is a real gate, and then you wait rather than picking a branch yourself. |
 | `:blocker-answered` | **the branch the human chose** | A previous session halted on a choice and died before the answer arrived; nido recorded the human's pick on the ledger rather than losing it. The entry names the letter, the branch and the `:blocker-seq` it answers — read that blocker for the full framing, then **proceed on the chosen branch**. It is a decision, already made: do not re-open it or re-derive the alternatives. If the branch turns out not to hold once you are in the code, that is a NEW `:blocker` naming what broke — see below. |
 | `:design-cleared` (or `:design-approved` on an older ledger) | **implement the design it names** | The design's decision round proceeded on it (or, on an older ledger, a person granted it). The entry names the design by `:seq` — read THAT record, not the latest one, and build what it commits to. It is a decision already made: do not re-derive the shape or re-open the alternatives it rejected. Before you start, check it still stands (`bb nido:land:check` answers the same question the landing gate will ask); if the survey under it was retracted while the resume was in flight, you are on the row below instead. |
-| `:retraction` | **re-establish the premise, then come back** | Somebody found the record this work stands on to be untrue, and said so with a counterexample. Read the retraction: `:retracts` names the entry, `:because` and `:evidence` say what refutes it. **Do not continue the implementation on it** — that is the whole reason the entry exists. Survey the area again (`/design` §4), verify it (`bb nido:review:baseline`), then supersede the design so it cites the corrected survey, and re-run `bb nido:review:design` until it proceeds. If the retraction turns out to be wrong about the code, that is a `:blocker` naming what it got wrong — you do not silently proceed past one. |
+| `:retraction` | **re-establish the premise, then come back** | Somebody found the record this work stands on to be untrue, and said so with a counterexample. Read the retraction: `:retracts` names the entry, `:because` and `:evidence` say what refutes it. **Do not continue the implementation on it** — that is the whole reason the entry exists. Survey the area again (`/design` §4), then supersede the design so it cites the corrected survey, and re-run `bb nido:review:design` until it proceeds — its round checks the survey claims the design rests on. If the retraction turns out to be wrong about the code, that is a `:blocker` naming what it got wrong — you do not silently proceed past one. |
 | `:findings` with open items | **address findings round N** | This workstream shipped, was reviewed on staging, and reopened. `bb nido:workstream:show` prints the round's items and the ws-id. Work the open items (severity `:blocker` first). Mark each resolved **the moment its fix lands**: `bb nido:findings:resolve :project brian :ws <ws-id> :items [<id>] :by <commit-or-PR>`. Then open a **follow-up PR** — see `/prepare-draft-pr` (its "Follow-up PR on a reopened workstream" section) — and ship with `nido ship` / `/drive-home`. |
 
 If the ledger state is genuinely ambiguous — an unexpected status, or a latest
@@ -107,23 +107,23 @@ order: `:intent`, then `:baseline`, then `:design`, each written to a temp file
 and appended with `bb nido:ticket:append :project brian :br <BR-####> :kind
 <kind> :session <session> :run-id <run-id> :file /tmp/<kind>.edn`.
 
-**With the survey verified between the second and the third**, not after both:
+**Nothing verifies the survey between the second and the third**: write the
+design straight after the survey, citing its seq, and let its round check it:
 
 ```bash
-bb nido:review:baseline    # loops until the code stops refuting the survey
-# …read the FINAL seq back; the loop appends a superseding :baseline per amendment
-bb nido:review:design      # then decide against the survey that held
+bb nido:review:design      # judges the design, and checks the survey claims it rests on
 ```
 
-This is not optional polish and the order is not cosmetic. The design round
-looks for a `sufficient` review *of the seq the design cites*, so a design
-written before the survey was verified cites a seq whose only reviews are the
-`:falsified` ones that caused the corrections — `bb nido:review:design` answers
-`:premise-unverified` and no amount of running it later helps. The repair is a
-superseding design. `/design` §7 has the full reason.
+The round derives the design's premises — the survey claims it carries
+unchanged that are about an element its model names, or that it cites by id —
+and has its judge rule each against the code. A refuted premise re-surveys just
+that claim and the design is amended against the corrected survey; the landing
+waits on premises the design rounds confirmed. `/design` §7 has the mechanics.
+`bb nido:review:baseline` still judges a survey whole, on demand; nothing waits
+on it.
 
-Neither round writing code and neither touching the working copy: they judge the
-records, amend them, and hand you what only you can settle.
+The round writes no code and touches no working copy: it judges the records,
+amends them, and hands you what only you can settle.
 
 This section used to restate the design record's shape, and drifted from the
 schema the moment `:intent` became required — an agent following the copy here

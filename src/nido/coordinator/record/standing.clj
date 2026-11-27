@@ -8,12 +8,10 @@
    in step with the graph, and that index drifting is the failure this project
    has paid for more than once. A closure computed on every read cannot drift.
 
-   Four things can make a design undecidable and they are not the same.
+   Three things can make a design undecidable and they are not the same.
 
    A RETRACTION says a record is untrue, and only an explicit one counts. An
-   UNVERIFIED PREMISE says nobody has checked the baseline this design names,
-   which is the question the design round already asked; it moved here so that
-   every surface asks it the same way. An INVALIDATING VERDICT is the review
+   INVALIDATING VERDICT is the review
    round saying the design itself is wrong rather than its execution — the two
    verdicts `report/verdict-invalidates` names, which the round already requires
    a `:needs` and a non-empty `:invariants-broken` on, and which until now
@@ -31,14 +29,20 @@
    appended AFTER the design it would unseat. Correction, age and a changed
    working copy still mean nothing here.
 
-   Both new causes are answerable, and by records this vocabulary already has: a
+   A survey no baseline round reviewed is NOT one of them. It was, while the arc verified a whole
+   survey before any design over it could be judged; the design round now checks the survey's
+   claims the design rests on — its PREMISES, `model/premises` — and a refuted one re-surveys
+   exactly that claim. What a premise's confirmation decides is whether the design is CLEARED: a
+   round's clearance counts only once it records every premise confirmed.
+
+   Both causes are answerable, and by records this vocabulary already has: a
    superseding design cites the corrected baseline, and a superseding design
    replaces the one a verdict invalidated. An approval appended after an
    invalidating verdict answers it too — a person having granted the design
    anyway — though nothing writes one any more and only older ledgers hold one.
 
    Lives beside the ledger rather than inside it. The store must not know which
-   review verdicts count as verification — that is this module's secret, and the
+   confirmations count toward cleared — that is this module's secret, and the
    ledger's job is to hold entries and resolve numbers.
 
    Reads the current generation's span and nothing before it: a verdict, an approval or a
@@ -47,6 +51,7 @@
    written in. Which design governs is read here too, the one reading every reader of it takes."
   (:require
    [nido.coordinator.report :as report]
+   [nido.coordinator.report.model :as model]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.session :as session]
    [nido.coordinator.record.workstream :as ws]))
@@ -176,29 +181,34 @@
   "Whether `design` — a stamped :design record — stands, and what stops it.
 
    :decidable? is the question the design round asks before it will judge:
-   this design is not retracted, and the baseline it NAMES was found sufficient
-   at exactly that number. :cleared? adds that something said it may be built —
-   the round's clearance, or a grant an older ledger holds; :decided? is the
-   grant alone.
+   nothing retracts this design, the baseline it NAMES, or the goal under either,
+   and nothing re-surveyed that baseline after the design was written. Whether a
+   baseline round ever reviewed the survey is not asked: the design round checks
+   what the design rests on of it.
+
+   :buildable? adds that something said it may be built — the round's clearance,
+   or a person's grant. :cleared? asks more of it: a clearance that records, against
+   the cited survey's seq, every premise the design rests on (`model/premises`) as
+   confirmed by the design rounds. A grant does not stand in for that confirmation,
+   and a clearance recording no premises counts only for a design that has none.
+   What lands, and what no round judges again, is :cleared?. :premises says which
+   are derived, which confirmed and which not. :decided? is the grant alone.
 
    Supersession never blocks. A baseline corrected but not retracted still
-   stands, and a design citing it is decidable exactly when a verdict naming
-   that entry found it sufficient. The correction is reported, not enforced:
-   it tells a design whose premise was never verified which record would
-   re-establish it, instead of repeating an opaque no."
+   stands, and a design citing it is decidable. The correction is reported as
+   :replaced-by, not enforced."
   [project ws-id design]
   (let [w (ws/read-ws project ws-id)]
     (if (nil? w)
       {:indeterminate? true :blocked {:reason :no-workstream
                                       :detail (str "no workstream " ws-id)}}
       (let [rs   (readable project ws-id w :retraction)
-            revs (readable project ws-id w :baseline-review)
             oks  (readable project ws-id w :design-approved)
             bls  (readable project ws-id w :baseline)
             vs   (readable project ws-id w :design-verdict)
             ins  (readable project ws-id w :intent)
             clr  (readable project ws-id w :design-cleared)]
-        (if (some #{::unreadable} [rs revs oks bls vs ins clr])
+        (if (some #{::unreadable} [rs oks bls vs ins clr])
           {:indeterminate? true
            :blocked {:reason :unreadable-ledger
                      :detail (str "an entry standing depends on could not be read on "
@@ -217,14 +227,6 @@
                 clearance   (->> clr
                                  (filter #(= design-seq (get-in % [:design :seq])))
                                  last)
-                sufficient? (boolean
-                             (some #(and (= premise-seq (:baseline-seq %))
-                                         (report/review-holds? %))
-                                   revs))
-                ;; The premise's newest review, when it held on a first reading only: the gate
-                ;; still refuses, and says that one more reading is all it is waiting on.
-                held-once   (let [r (last (filter #(= premise-seq (:baseline-seq %)) revs))]
-                              (when (report/held-once? r) r))
                 replaced-by (replacement bls premise-seq)
                 ;; The goal this design was written to serve, and the goal the
                 ;; baseline under it was scoped for. Either moving unseats the
@@ -240,7 +242,6 @@
                 goal-gone   #(:retracted-by (goal-unseated retracted ins % design-seq))
                 premise {:seq premise-seq
                          :retracted-by (retracted premise-seq)
-                         :sufficient?  sufficient?
                          :replaced-by  replaced-by
                          ;; The replacement only unseats the design when it was
                          ;; appended after it. `replacement` walks the citation
@@ -349,33 +350,27 @@
                                         (when-let [r (:replaced-by premise)]
                                           (str "; entry " r " corrects it")))}
 
-                          (not sufficient?)
-                          {:reason :premise-unverified :seq premise-seq
-                           :replaced-by (:replaced-by premise)
-                           :detail (str "the design cites the baseline at entry " premise-seq
-                                        (if held-once
-                                          (str ", which the review at entry " (:seq held-once)
-                                               " found sufficient on one reading — second reading owed")
-                                          ", and no round has found that baseline sufficient")
-                                        (when-let [r (:replaced-by premise)]
-                                          (str "; entry " r " corrects it and is what a "
-                                               "superseding design would cite")))}
-
-                          ;; BELOW :premise-unverified, and the order is a claim.
-                          ;; A premise nobody ever checked is the more basic fact
-                          ;; and the more actionable answer — its own :replaced-by
-                          ;; already names what to cite instead — so reporting a
-                          ;; re-survey there would tell an author their footing
-                          ;; moved when they never had one. This fires only on a
-                          ;; design that DID stand on a verified baseline.
+                          ;; A survey re-surveyed after the design was written: the
+                          ;; design stands on a reading its own survey no longer
+                          ;; gives, and a superseding design cites the new one.
                           (:superseded-after premise)
                           {:reason :premise-superseded :seq premise-seq
                            :replaced-by (:superseded-after premise)
                            :detail (str "the baseline at entry " premise-seq
-                                        " was found sufficient and then re-surveyed"
-                                        " at entry " (:superseded-after premise)
+                                        " was re-surveyed at entry " (:superseded-after premise)
                                         ", after this design was written — the design"
-                                        " stands on a reading nobody holds any more")})]
+                                        " stands on a reading nobody holds any more")})
+                ;; What the design rests on of its survey, and how much of it the newest
+                ;; clearance naming it records as confirmed by the design rounds against that
+                ;; same survey. A clearance confirming against another survey confirms nothing
+                ;; here; one recording no premises confirms none.
+                derived     (model/premises premise-rec design)
+                confirmed   (let [p (:premises clearance)]
+                              (if (and p (= premise-seq (get-in p [:baseline :seq])))
+                                (set (:confirmed p))
+                                #{}))
+                unconfirmed (filterv (complement confirmed) derived)
+                buildable?  (and (nil? blocked) (or (some? approval) (some? clearance)))]
             ;; :blocked answers ONE question — what stops this design being
             ;; DECIDABLE — and the absence of a clearance is deliberately not in
             ;; it. The premise gate reads this before any round has run, and a
@@ -384,21 +379,27 @@
             ;; that gates on the arc asks that.
             (cond-> {:live?       (nil? (retracted design-seq))
                      :premise     premise
+                     :premises    {:derived     derived
+                                   :confirmed   (filterv confirmed derived)
+                                   :unconfirmed unconfirmed}
                      :approved-by (:seq approval)
                      ;; BESIDE :approved-by, never folded into it. `:decided?`
                      ;; goes on meaning `nothing blocks this and a person granted
-                     ;; it`, true only on a ledger holding a grant. What GATES —
-                     ;; `place`, `reentry`, the implementation floor and
-                     ;; `tasks/nido_land.clj` — asks :cleared?, and may, because
-                     ;; the append boundary admits a clearance only over a
-                     ;; proceeding decision.
+                     ;; it`, true only on a ledger holding a grant. What places the
+                     ;; work — `place`, a fork, a phase gate — asks :buildable?; what
+                     ;; lands — `tasks/nido_land.clj` — and a review's :already-cleared
+                     ;; ask :cleared?. Both may, because the append boundary admits a
+                     ;; clearance only over a proceeding decision.
                      :cleared-by  (:seq clearance)
                      :decidable?  (nil? blocked)
                      :decided?    (and (nil? blocked) (some? approval))
-                     ;; What the arc asks: nothing blocks it, and something said
-                     ;; it may be built — its round's clearance, or an older grant.
-                     :cleared?    (and (nil? blocked)
-                                       (or (some? approval) (some? clearance)))}
+                     ;; Nothing blocks it, and something said it may be built — its
+                     ;; round's clearance, or a person's grant.
+                     :buildable?  buildable?
+                     ;; What lands, and what no round judges again: buildable, and every
+                     ;; premise the design rests on confirmed by a clearance. A grant lets a
+                     ;; design be built and does not stand in for the confirmation.
+                     :cleared?    (and buildable? (empty? unconfirmed))}
               blocked (assoc :blocked blocked))))))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
@@ -437,10 +438,14 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :map]}
   of-baseline
-  "Whether `baseline` — a stamped :baseline record — is still footing a design
-   may be written on: a round found it sufficient at exactly this number,
-   nothing retracts it, and the goal it was scoped for is neither retracted nor
-   replaced since.
+  "Whether `baseline` — a stamped :baseline record — still stands, and whether a
+   review found it sufficient: :verified? is both — a round found it sufficient at
+   exactly this number, nothing retracts it, and the goal it was scoped for is
+   neither retracted nor replaced since. :sufficient? is the review alone, and
+   NOTHING ON THE ARC ROUTES ON IT: a design is written over a survey whether or not
+   any baseline round reviewed it, and the design round checks what it rests on. What
+   the arc reads here is :blocked — the survey's own goal moved or retracted, or the
+   survey retracted.
 
    The baseline rung's own reading of the fact `of-design` reaches through its
    premise, by the same walk. It is asked of the baseline because the case that
@@ -456,8 +461,8 @@
    written under the amended goal carries; its :baseline is the survey that one
    `:supersedes`. Whoever writes that survey reads both here rather than taking
    the newest intent, which is the recency the intent citation exists to refuse.
-   The pipeline routes on this reading — `baseline-verified?` is its :verified?,
-   and `reentry` sends the arc back to the baseline rung on its :blocked.
+   `reentry` sends the arc back to the baseline rung on its :blocked; the card's
+   `verified` is `baseline-verified?`, its :verified?.
 
    Fails closed like `of-design`: a review or an intent the index claims and
    nobody can parse leaves verification indeterminate, never granted."

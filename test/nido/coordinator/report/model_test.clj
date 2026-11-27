@@ -232,3 +232,39 @@
                                           :claims   [(assoc claim :statement "each remaining player sums once")]}
                                          {:elements [a b role] :claims [claim]})))
         "a side that removed the player itself and amended the claim leaves nothing for the other to rely on")))
+
+;; ── premises-are-derived ────────────────────────────────────────────────────
+
+(def ^:private premise-survey
+  {:format :baseline :strata []
+   :model {:elements [{:id "agg" :sort :module} {:id "inv" :sort :module} {:id "csv" :sort :module}]
+           :claims [{:id "agg-sums" :about ["agg"] :statement "s" :evidence {:by :round}}
+                    {:id "inv-renders" :about ["inv"] :statement "s" :evidence {:by :round}}
+                    {:id "agg-rounds" :about ["agg"] :statement "s" :evidence {:by :round}}
+                    {:id "agg-locks" :about ["agg"] :statement "s" :evidence {:by :round}}
+                    {:id "csv-bypasses" :about ["csv"] :statement "s" :evidence {:by :round}}]}})
+
+(def ^:private premise-design
+  {:format :design :strata [] :summary "Round once; the importer stays as [csv-bypasses] says."
+   :baseline {:seq 2 :relation :revisit :breaks ["agg-rounds"] :note "n"}
+   :model {:elements [{:id "agg" :sort :module}]
+           :claims [{:id "rounds-once" :about ["agg"] :statement "s" :evidence {:by :round}}
+                    {:id "agg-locks" :about ["agg"] :statement "restated" :evidence {:by :round}}]}})
+
+(deftest a-design-rests-on-what-its-survey-says-about-what-it-names-or-cites
+  (is (= ["agg-sums" "csv-bypasses"] (model/premises premise-survey premise-design))
+      "about a named element, or cited in brackets — in the survey's order")
+  (testing "what the design changes is no premise"
+    (is (not-any? #{"agg-rounds"} (model/premises premise-survey premise-design)) "broken")
+    (is (not-any? #{"agg-locks"} (model/premises premise-survey premise-design)) "restated")
+    (is (not-any? #{"agg-sums"} (model/premises premise-survey
+                                                (assoc-in premise-design [:model :removed] {:claims ["agg-sums"]})))
+        "removed under :model :removed, which the effective model honours as :breaks does")
+    (is (not-any? #{"csv-bypasses"} (model/premises premise-survey
+                                                    (assoc-in premise-design [:model :removed] {:elements ["csv"]})))
+        "about an element the design removed, though cited"))
+  (is (not-any? #{"inv-renders"} (model/premises premise-survey premise-design))
+      "a claim about an element the design never names is not one it rests on")
+  (is (= [] (model/premises nil premise-design)) "no survey cited, no premise")
+  (is (= ["c1"] (model/premises survey-baseline {:format :design :shape "keeps [c1]"}))
+      "an older survey's claim, about nothing named, is a premise once cited"))

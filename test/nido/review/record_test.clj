@@ -837,7 +837,8 @@
   ;; that is what one workstream got seven times running without ever reaching a
   ;; decision.
   (let [p (record/design-prompt
-           {:design (assoc design :routes [{:health-id "invoice-resums" :to :fix-here}])
+           {:design (assoc design :routes [{:health-id "invoice-resums" :to :fix-here}]
+                           :summary "Rounding moves to a single point, resting on [c1].")
             :baseline (assoc baseline
                              :extension-points
                              [{:at "the aggregate's line reducer"
@@ -845,7 +846,8 @@
     (testing "relation-honest and decomposable read the decomposition"
       (is (str/includes? p "MODULES — the decomposition claimed"))
       (is (str/includes? p "hides:     the order in which lines are summed"))
-      (is (str/includes? p "COMPOSITION — how those are claimed"))
+      (is (not (str/includes? p "Only the aggregate can see the lines"))
+          "an older survey's composition is a claim, shown only to a design resting on it or breaking it")
       (is (str/includes? p "SHAPE: The aggregate is the only thing that sums lines.")))
     (testing "the declared relation has its yardstick"
       (is (str/includes? p "EXTENSION POINTS"))
@@ -853,22 +855,84 @@
     (testing "routing-coherent can resolve the ids the design routes by"
       (is (str/includes? p "- invoice-resums [design]"))
       (is (str/includes? p "two summing paths where the design claims one")))
-    (testing "a claim keeps what would refute it, not just where to look"
+    (testing "a premise keeps what would refute it, put to the judge to check"
+      (is (str/includes? p "THE PREMISES — the survey's claims this design rests on"))
       (is (str/includes? p "refuted by: a caller outside the aggregate"))
-      (is (str/includes? p "src/order/aggregate.clj:12")))
+      (is (str/includes? p "- [c1] the aggregate is the only summing path")))
     (testing "and what the baseline already declared it did not determine"
       (is (str/includes? p "DECLARED NOT DETERMINED"))
       (is (str/includes? p "whether the CSV importer bypasses the aggregate")))))
 
 (deftest a-baseline-from-before-the-move-still-makes-a-decision-prompt
   (let [p (record/design-prompt
-           {:design design
+           {:design (assoc design :summary "Rounding at one point, resting on [c1].")
             :baseline (dissoc baseline :modules :composition :health
                               :unknowns :extension-points)})]
     (is (not (str/includes? p "MODULES —")))
     (is (not (str/includes? p "EXTENSION POINTS")))
     (is (str/includes? p "the aggregate is the only summing path")
-        "what the legacy baseline does carry is still shown")))
+        "a legacy claim the design cites is still shown, as a premise")))
+
+;; ── judge-checks-only-premises ──────────────────────────────────────────────
+
+(def ^:private premise-baseline
+  {:format :baseline :seq 3 :area "a" :bounded-by "b" :shape "s" :strata [] :intent {:seq 1}
+   :model {:elements [{:id "agg" :sort :module :hides "h" :interface "i"}
+                      {:id "inv" :sort :module :hides "h" :interface "i"}]
+           :claims [{:id "agg-sums" :about ["agg"] :statement "only the aggregate sums lines"
+                     :falsified-by "a second summing path" :evidence {:by :round}}
+                    {:id "inv-renders" :about ["inv"] :statement "the invoice renders a handed total"
+                     :falsified-by "the invoice sums" :evidence {:by :round}}
+                    {:id "agg-rounds" :about ["agg"] :statement "the aggregate rounds per line"
+                     :falsified-by "rounding at the total" :evidence {:by :round}}]}})
+
+(def ^:private premise-design
+  {:format :design :seq 4 :summary "Round once at the total." :shape "sh" :strata []
+   :standing {:relation :conforms} :intent {:seq 1} :effort :S
+   :baseline {:seq 3 :relation :revisit :breaks ["agg-rounds"] :note "rounding moves"}
+   :model {:elements [{:id "agg" :sort :module :hides "h" :interface "i"}]
+           :claims [{:id "rounds-once" :about ["agg"] :statement "a total is rounded once"
+                     :falsified-by "two roundings" :evidence {:by :round}}]}})
+
+(deftest the-design-prompt-checks-the-premises-and-shows-no-other-survey-claim
+  (let [p (record/design-prompt {:design premise-design :baseline premise-baseline})]
+    (is (str/includes? p "THE PREMISES — the survey's claims this design rests on"))
+    (is (str/includes? p "- [agg-sums] only the aggregate sums lines")
+        "a claim about an element the design names is a premise, put to the judge")
+    (is (str/includes? p "CLAIMS THIS DESIGN SAYS IT BREAKS"))
+    (is (str/includes? p "- [agg-rounds] the aggregate rounds per line")
+        "a broken claim is context")
+    (is (not (str/includes? p "the invoice renders a handed total"))
+        "a claim about an element the design never names is no premise, and is not shown")
+    (is (str/includes? p "premise_rulings"))))
+
+(deftest a-legacy-survey-s-composition-is-a-premise-the-judge-is-shown
+  ;; `model/premises` derives `composition` from an older survey whose modules the design names;
+  ;; the prompt reads the same claims, so the judge is shown the premise it must rule on.
+  (let [legacy {:format :baseline :seq 3 :area "a" :bounded-by "b" :intent {:seq 1}
+                :modules [{:id "agg" :module "aggregate" :hides "h" :interface "i"}]
+                :composition "the aggregate hands the invoice its total"
+                :load-bearing [{:id "lb-other" :property "an unrelated property" :falsified-by "f"}]}
+        d      (assoc premise-design :baseline {:seq 3 :relation :within})
+        p      (record/design-prompt {:design d :baseline legacy})]
+    (is (= ["composition"] (model/premises legacy d)))
+    (is (str/includes? p "- [composition] the aggregate hands the invoice its total"))
+    (is (not (str/includes? p "THE PREMISES — none")))
+    (is (not (str/includes? p "- [lb-other]")) "a claim the design does not rest on is not shown")))
+
+(deftest a-cited-claim-is-a-premise-wherever-the-design-cites-it
+  (let [d (assoc premise-design :shape "The invoice still renders what it is handed [inv-renders].")
+        p (record/design-prompt {:design d :baseline premise-baseline})]
+    (is (str/includes? p "- [inv-renders] the invoice renders a handed total"))))
+
+(deftest a-design-resting-on-nothing-says-so
+  (let [d (assoc premise-design :model {:elements [{:id "elsewhere" :sort :module :hides "h" :interface "i"}]
+                                      :claims [{:id "x" :about ["elsewhere"] :statement "s"
+                                                :falsified-by "f" :evidence {:by :round}}]}
+                 :baseline {:seq 3 :relation :within})
+        p (record/design-prompt {:design d :baseline premise-baseline})]
+    (is (str/includes? p "THE PREMISES — none"))
+    (is (not (str/includes? p "only the aggregate sums lines")))))
 
 (deftest the-decision-prompt-survives-a-design-with-no-baseline-or-stance
   (is (string? (record/design-prompt {:design design}))
@@ -1496,8 +1560,13 @@
 ;; amender sweeping "each claim and each module" and each finding ids the last had missed — strata
 ;; among them, which the instruction never named. Enumerated, every id is ruled on in one round.
 
+;; A legacy design is ruled on the survey claims it rests on, as a modelled one is: this one cites
+;; the survey's claim, so the claim is a premise and is ruled on beside every module and stratum.
+(def ^:private citing-design
+  (update design :invariants conj "the total is summed on [one-summing-path]"))
+
 (deftest relation-honest-is-ruled-on-every-baseline-id-by-name
-  (let [p (record/design-prompt {:design design :baseline strata-baseline})]
+  (let [p (record/design-prompt {:design citing-design :baseline strata-baseline})]
     (is (str/includes? p "PER BASELINE ID, never as one reading of")
         "one judgement over the relation note lets a self-declared move pass on a lenient reading")
     (is (str/includes? p "claims:\n                          [one-summing-path]")
@@ -1519,6 +1588,17 @@
          (#'record/relation-subjects baseline))
       "a survey-shaped baseline is ruled on by the same ids its review settles")
   (is (= [] (#'record/relation-subjects nil))))
+
+(deftest a-legacy-design-is-ruled-only-on-its-premises-and-breaks
+  ;; A design carrying :invariants, not :model, is shown the same claims a modelled one is.
+  (let [survey {:model {:elements [{:id "canvas.order/aggregate" :sort :module}]
+                        :claims   [{:id "cited" :about ["canvas.order/aggregate"] :statement "s"}
+                                   {:id "broken" :about ["canvas.order/aggregate"] :statement "s"}
+                                   {:id "other" :about ["canvas.order/aggregate"] :statement "s"}]}}
+        legacy {:invariants ["rests on [cited]"]
+                :baseline {:seq 3 :relation :revisit :breaks ["broken"]}}
+        claims (keep (fn [[k id]] (when (= :claim k) id)) (#'record/relation-yardstick legacy survey))]
+    (is (= #{"cited" "broken"} (set claims)))))
 
 (defn- decided
   "A parsed proceed whose relation rulings are `rulings`."
@@ -1742,7 +1822,7 @@
     (is (= :amend (:recommend (held caused []))) "and :breaks is held to it as before")))
 
 (deftest the-judge-is-shown-its-last-rulings-and-what-moved
-  (let [p (record/design-prompt {:design design :baseline strata-baseline
+  (let [p (record/design-prompt {:design citing-design :baseline strata-baseline
                                  :relation-prior (prior-of "one-summing-path" [:breaks false]
                                                            "canvas.order/aggregate" [:stands true])})]
     (is (str/includes? p "THE LAST DECISION RULED THEM SO"))
@@ -1796,7 +1876,7 @@
 
 (deftest the-design-amender-is-handed-the-same-ids-with-the-judges-rulings
   (let [p (record/design-amend-prompt
-           {:design design :baseline strata-baseline :recommend :amend :reason "r"
+           {:design citing-design :baseline strata-baseline :recommend :amend :reason "r"
             :raised [{:check :relation-honest :status :broken :note "n"}]
             :rulings [{:id "canvas.order.strata/totals" :ruling :breaks :reason "the level moves"}]
             :out-path "/run/a.edn"})]
@@ -2870,7 +2950,7 @@
   ;; A design that challenges the stance or revisits the baseline proceeds like any other: its
   ;; status is a clearance, or a clearance still to write, and nothing is written for a person.
   (let [written (atom [])
-        status  (fn [d & {:keys [cleared standing] :or {cleared [] standing {:decidable? true}}}]
+        status  (fn [d & {:keys [cleared standing] :or {cleared [] standing {:decidable? true :cleared? true}}}]
                   (with-redefs [ws/amended-seqs  (constantly #{})
                                 ws/entry-at-seq  (fn [_ _ n] (when (= n (:seq d)) d))
                                 ws/entries-of    (fn [_ _ k] (if (= k :design-cleared) cleared []))
@@ -2881,6 +2961,9 @@
                (assoc design :seq 61 :baseline {:seq 5 :relation :revisit :breaks ["a"]})
                (assoc design :seq 61 :supersedes {:seq 58 :why "narrow depth" :granted "ok"})]]
       (is (= :cleared (status d :cleared [{:seq 63 :design {:seq 61}}])))
+      (is (= :premise-unconfirmed (status d :cleared [{:seq 63 :design {:seq 61}}]
+                                          :standing {:decidable? true :buildable? true :cleared? false}))
+          "a clearance that leaves a premise unconfirmed has not cleared the design")
       (is (= :clearance-contended (status d))
           "a clearance not yet written is the clearance stage's write, never a person's ask"))
     (is (= :clearance-contended (status nil))
@@ -3911,6 +3994,18 @@
         (is (nil? (:asked-of a)) "the earlier generation's question is not put again")
         (is (nil? (:asked a)) "nor read as one still open")))))
 
+(deftest a-narrowed-resurvey-takes-no-standing-judgement
+  ;; A re-survey narrowed to refuted premises is owed a judge of exactly those; an earlier review
+  ;; ruled on what it was handed, so its verdict and findings are not this run's.
+  (let [subject {:seq 5 :format :baseline}
+        j       {:seq 10 :code-identity "t" :verdict :falsified}
+        why     (fn [ctx]
+                  (with-redefs [ws/entries-of (fn [_ _ _] [])]
+                    (#'record/why-judged-again ctx [:nido "ws-1"] subject {:code-identity "t"}
+                                               j (constantly true))))]
+    (is (nil? (why {:iter 1})) "unnarrowed, the standing review is taken")
+    (is (= :narrowed (why {:iter 1 :config {:only #{"agg-sums"}}})))))
+
 (deftest a-judgement-a-person-answered-after-is-judged-again
   ;; A round stopped on a question, and the person answered it as the blocker it was parked on: the
   ;; standing decision is the question, so the next round reads the answer rather than taking it.
@@ -4332,3 +4427,196 @@
     (is (str/includes? text "  [admitted, one-address] entry 40: which form stands?\n      answered at entry 41"))
     (is (str/includes? text "  [points] entry 44: and points?\n      not answered since"))
     (is (< (str/index-of text "entry 40") (str/index-of text "entry 44")) "oldest ask first")))
+
+;; ── refuted-premise-narrows-resurvey ────────────────────────────────────────
+
+(defn- premise-answer [recommend rulings & findings]
+  (json/generate-string {:recommend recommend :reason "r" :asks ""
+                         :checks [{:check "relation_honest" :status "held" :note "n"}]
+                         :findings (vec findings) :premise_rulings rulings}))
+
+(deftest a-premise-a-finding-names-turns-the-round-into-a-resurvey
+  (doseq [said ["proceed" "amend"]]
+    (let [r (record/parse-design-decision
+             (premise-answer said [{:id "agg-sums" :ruling "confirmed" :reason "r" :evidence ["src/a.clj:3"]}]
+                             {:claim-id "agg-sums" :claim "a second summing path" :cites ["src/b.clj:9"]})
+             4 any-era nil nil nil ["agg-sums"])]
+      (is (= :resurvey (:recommend r)) (str "the judge said " said))
+      (is (= (keyword said) (:judge-recommended r)) "and what it said is kept")
+      (is (= [{:id "agg-sums" :ruling :refuted :reason "r"}] (:premise-rulings r))
+          "a finding outranks the ruling beside it")
+      (is (report/validate-event :design-decision r)))))
+
+(deftest a-refuted-premise-is-re-surveyed-before-an-ask-or-a-re-cut
+  ;; The judge's ask, and a secret it says moved, rest on the survey as it stood: the re-survey
+  ;; comes first, and the design is judged again over the corrected survey.
+  (let [finding {:claim-id "agg-sums" :claim "a second summing path" :cites ["src/b.clj:9"]}
+        rulings  [{:id "agg-sums" :ruling "refuted" :reason "r"}]
+        parse    #(record/parse-design-decision (json/generate-string %) 4 any-era nil nil nil ["agg-sums"])
+        base     {:reason "r" :checks [{:check "relation_honest" :status "held" :note "n"}]
+                  :findings [finding] :premise_rulings rulings}]
+    (testing "an ask"
+      (let [r (parse (assoc base :recommend "ask" :asks "Should the CSV importer sum?"))]
+        (is (= :resurvey (:recommend r)))
+        (is (= :ask (:judge-recommended r)) "and what it said is kept")
+        (is (report/validate-event :design-decision r))))
+    (testing "a secret moved"
+      (let [r (parse (assoc base :recommend "amend" :asks ""
+                            :secrets_moved [{:id "agg" :because "rounding leaves it"}]))]
+        (is (= :resurvey (:recommend r)))
+        (is (= [{:id "agg" :because "rounding leaves it"}] (:secrets-moved r))
+            "the moved secret is still recorded, for the round after the re-survey")
+        (is (report/validate-event :design-decision r))))
+    (testing "with no premise refuted, a moved secret is still a re-cut"
+      (let [r (parse (assoc base :recommend "amend" :asks "" :premise_rulings []
+                            :findings [{:claim "rounding leaves the aggregate" :cites ["src/c.clj:4"]}]
+                            :secrets_moved [{:id "agg" :because "rounding leaves it"}]))]
+        (is (= :recut (:recommend r)))))))
+
+(deftest a-premise-a-finding-for-a-person-names-is-refuted-too
+  ;; Whatever repair a finding is filed for, it names the premise: the survey is repaired before
+  ;; the person is asked over it.
+  (let [r (record/parse-design-decision
+           (json/generate-string {:recommend "ask" :reason "r" :asks "Should the CSV importer sum?"
+                                  :checks [{:check "relation_honest" :status "held" :note "n"}]
+                                  :findings [{:claim-id "agg-sums" :claim "a second summing path"
+                                              :cites ["src/b.clj:9"] :for_person true}]
+                                  :premise_rulings [{:id "agg-sums" :ruling "confirmed" :reason "r"
+                                                     :evidence ["src/a.clj:3"]}]})
+           4 any-era nil nil nil ["agg-sums"])]
+    (is (= :refuted (:ruling (first (:premise-rulings r)))))
+    (is (= :resurvey (:recommend r)))
+    (is (report/validate-event :design-decision r))))
+
+(deftest a-premise-a-route-finding-names-is-refuted-too
+  ;; Citing a health observation files the finding under routing-coherent and takes its claim-id
+  ;; off; the judge still named the premise, so it is refuted all the same.
+  (let [r (record/parse-design-decision
+           (json/generate-string {:recommend "proceed" :reason "r" :asks ""
+                                  :checks [{:check "relation_honest" :status "held" :note "n"}]
+                                  :findings [{:claim-id "agg-sums" :claim "a second summing path"
+                                              :cites ["invoice-resums" "src/b.clj:9"]}]
+                                  :premise_rulings [{:id "agg-sums" :ruling "confirmed" :reason "r"
+                                                     :evidence ["src/a.clj:3"]}]})
+           4 any-era ["invoice-resums"] nil nil ["agg-sums"])]
+    (is (= :refuted (:ruling (first (:premise-rulings r)))))
+    (is (= :resurvey (:recommend r)))))
+
+(deftest a-decision-that-ruled-no-premise-is-judged-again
+  ;; A decision from before premises were ruled says nothing a re-survey could be narrowed to.
+  (let [citing (assoc design :seq 5 :invariants ["the total is summed on [c1]"])
+        why    (fn [subject j]
+                 (with-redefs [ws/entries-of   (fn [_ _ _] [])
+                               ws/entry-at-seq (fn [_ _ n] (when (= 3 n) baseline))]
+                   (#'record/why-judged-again {:iter 1} [:nido "ws-1"] subject {:code-identity "t"}
+                                              j (constantly true))))
+        legacy {:seq 10 :code-identity "t" :recommend :resurvey}]
+    (is (= :premises-unruled (why citing legacy)))
+    (is (nil? (why citing (assoc legacy :premise-rulings [{:id "c1" :ruling :refuted :reason "r"}]))))
+    (is (nil? (why (assoc design :seq 5) legacy)) "a design resting on no premise needs no ruling")))
+
+(deftest a-legacy-composition-reaches-the-judge-only-as-a-selected-claim
+  (let [shown? #(str/includes? (record/design-prompt {:design % :baseline baseline})
+                               "Only the aggregate can see the lines")]
+    (is (not (shown? design)) "a design neither citing nor breaking it is not shown it")
+    (is (shown? (update design :invariants conj "summed as [composition] says"))
+        "one citing it is shown it as a premise")))
+
+(deftest the-design-judges-last-word-keeps-the-premises-its-own
+  ;; The reminder ending every design prompt told the judge the baseline was another round's to
+  ;; check, after the prompt asked it to check the premises.
+  (let [p    (record/design-prompt {:design citing-design :baseline baseline})
+        tail (subs p (str/last-index-of p "\n---\n"))]
+    (is (str/includes? tail "THE PREMISES it rests on"))
+    (is (not (str/includes? tail "and not whether the baseline is")))))
+
+(deftest a-round-rules-every-premise-it-was-shown
+  (let [r (record/parse-design-decision
+           (premise-answer "proceed" [{:id "agg-sums" :ruling "confirmed" :reason "read" :evidence ["src/a.clj:3"]}
+                                      {:id "inv-renders" :ruling "confirmed" :reason "trust me"}])
+           4 any-era nil nil nil ["agg-sums" "inv-renders" "agg-third"])]
+    (is (= :proceed (:recommend r)) "nothing refuted, nothing re-surveyed")
+    (is (= [:confirmed :unchecked :unchecked] (mapv :ruling (:premise-rulings r)))
+        "a confirmation citing nothing it read, and a premise left unruled, are unchecked")
+    (is (= ["src/a.clj:3"] (:checked-at (first (:premise-rulings r)))))))
+
+(deftest a-nested-resurvey-judges-only-the-refuted-premises
+  (let [narrowed #'record/narrowed-to
+        subject  {:model {:elements [{:id "m" :sort :module}]
+                          :claims [{:id "a" :about ["m"] :statement "s" :evidence {:by :round}}
+                                   {:id "b" :about ["m"] :statement "s" :evidence {:by :round}}]}}
+        inputs   {:settled {"a" {:ws-id "ws-1" :seq 3}}}
+        out      (narrowed inputs #{"a"} subject)]
+    (is (= inputs (narrowed inputs #{} subject)) "no narrowing asked, nothing changes")
+    (is (not (contains? (:settled out) "a")) "a refuted premise is checked even when it was settled")
+    (is (contains? (:excluded out) "b") "every other claim is held outside the round")
+    (is (not (contains? (:settled out) "b"))
+        "as an exclusion, never a settlement: nothing confirmed it")))
+
+(deftest an-excluded-subject-a-reading-refutes-is-no-overridden-settlement
+  ;; A narrowed re-survey's judge may still report a claim outside its scope false. Read as a
+  ;; settlement, that was an :overrides-settled with no :seq, which the ledger refuses — losing the
+  ;; whole review.
+  (let [subject {:format :baseline :seq 3
+                 :model {:elements [{:id "m" :sort :module}]
+                         :claims [{:id "a" :about ["m"] :statement "s" :evidence {:by :round}}
+                                  {:id "b" :about ["m"] :statement "s" :evidence {:by :round}}]}}
+        {:keys [settled excluded]} (#'record/narrowed-to {:settled {}} #{"a"} subject)
+        review  {:format :baseline-review :baseline-seq 3 :verdict :falsified :reason "r"
+                 :findings [{:claim-id "b" :claim "b is false" :cites ["src/b.clj:1"]}]}
+        out     (#'record/with-readings review report/review-holds?
+                                        {:settled settled :asked (#'record/owed-rulings subject
+                                                                  (#'record/outside-checks settled excluded))})]
+    (is (= #{"m" "b"} (set excluded)))
+    (is (nil? (:overrides-settled out)))))
+
+;; ── What an unrefuted :resurvey hands the nested baseline round ─────────────
+;;
+;; unrefuted-resurvey-narrows-to-named-subjects: a :resurvey whose round refuted no premise narrows
+;; the nested round to exactly the survey subjects its findings name — claims and elements, by claim
+;; id or quoted [id] in cites. One that names none narrows nothing.
+
+(def ^:private named-subjects-survey
+  {:format :baseline :seq 11
+   :model {:elements [{:id "m" :sort :module :hides "how totals round"}
+                      {:id "other" :sort :module :hides "how lines load"}
+                      {:id "bare" :sort :operation}]
+           :claims [{:id "c1" :about ["m"] :statement "s" :evidence {:by :round}}
+                    {:id "c2" :about ["other"] :statement "s" :evidence {:by :round}}]}})
+
+(defn- unrefuted-resurvey-ids [findings]
+  (set (keys (#'record/resurvey-refutations
+              {:appended-seq 14
+               :record {:format :design-decision :recommend :resurvey
+                        :premise-rulings [{:id "c2" :ruling :confirmed}]
+                        :findings findings}}
+              "ws-1" named-subjects-survey {:format :design}))))
+
+(deftest an-unrefuted-resurvey-narrows-to-the-subjects-its-findings-name
+  (testing "an element named by claim id, and a claim quoted [id] in cites — and no other subject"
+    (is (= #{"m" "c1"}
+           (unrefuted-resurvey-ids [{:claim-id "m" :claim "it hides nothing" :evidence ["src/m.clj:3"]}
+                                    {:claim-id "design-own" :claim "x" :cites ["Baseline [c1] s"]}]))))
+  (testing "a claim named by :claim-ids"
+    (is (= #{"c2"} (unrefuted-resurvey-ids [{:claim-ids ["c2"] :claim "x"}]))))
+  (testing "a confirmed premise the findings do not name is not re-checked"
+    (is (not (contains? (unrefuted-resurvey-ids [{:claim-id "m" :claim "x"}]) "c2"))))
+  (testing "findings that name no survey subject narrow nothing"
+    (is (empty? (unrefuted-resurvey-ids [{:claim-id "design-own" :claim "x" :cites ["src/x.clj:1"]}])))
+    (is (empty? (unrefuted-resurvey-ids []))))
+  (testing "a subject no judge can rule on is not one the round can be narrowed to"
+    (is (empty? (unrefuted-resurvey-ids [{:claim-id "bare" :claim "it is not there"}])))))
+
+(deftest a-refuted-premise-still-narrows-the-resurvey-to-itself
+  ;; refuted-premise-narrows-resurvey is unchanged: with a premise refuted, the findings' other
+  ;; named subjects are not handed on.
+  (let [design {:format :design :summary "rounding sits where [c1] puts it"}
+        out    (#'record/resurvey-refutations
+                {:appended-seq 14
+                 :record {:format :design-decision :recommend :resurvey
+                          :premise-rulings [{:id "c1" :ruling :refuted :reason "r"}]
+                          :findings [{:claim-ids ["c1"] :claim "false" :evidence ["src/x.clj:9"]}
+                                     {:claim-id "m" :claim "it hides nothing"}]}}
+                "ws-1" named-subjects-survey design)]
+    (is (= #{"c1"} (set (keys out))))
+    (is (= {:ws-id "ws-1" :seq 14} (select-keys (get out "c1") [:ws-id :seq])))))

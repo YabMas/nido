@@ -81,7 +81,7 @@
   (let [design   (or (standing/governing-design project parent)
                      (refuse! (str "Workstream " parent " holds no design to fork") {:parent parent}))
         st       (standing/of-design project parent design)
-        _        (when-not (:cleared? st)
+        _        (when-not (:buildable? st)
                    (refuse! (str "The design at entry " (:seq design) " on " parent " does not stand"
                                  (if-let [b (:blocked st)]
                                    (str " — " (:detail b))

@@ -1372,7 +1372,9 @@
                              :decided? (boolean (:decided? st))
                              ;; Its round's clearance, or an older grant — either says
                              ;; it may be built.
-                             :cleared? (boolean (:cleared? st))
+                             :cleared? (boolean (:buildable? st))
+                             ;; What the landing still waits on: premises no round confirmed.
+                             :unconfirmed (get-in st [:premises :unconfirmed])
                              :blocked (:blocked st)
                              :record design}))))
 
@@ -3506,7 +3508,7 @@
     ;; the same one the board showed — and only while it still stands: a
     ;; retracted design supplies no gate to open.
     (when-let [d (standing/governing-design project ws-id)]
-      (when-not (:cleared? (standing/of-design project ws-id d))
+      (when-not (:buildable? (standing/of-design project ws-id d))
         (throw (ex-info (str "the design at entry " (:seq d) " no longer stands")
                         {:ws-id ws-id}))))
     (assoc (lphase/advance! project ws-id {:evidence evidence}) :decision :phase-opened)

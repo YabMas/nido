@@ -15,7 +15,8 @@
     "questions",
     "settled_questions",
     "step_back",
-    "secrets_moved"
+    "secrets_moved",
+    "premise_rulings"
   ],
   "properties": {
     "recommend": {
@@ -378,6 +379,46 @@
         }
       },
       "description": "Each element fixed in this generation whose secret — what it hides — this design moves. Naming one makes the recommendation recut. Empty when none moved, or when nothing is fixed."
+    },
+    "premise_rulings": {
+      "type": "array",
+      "description": "One ruling per survey claim listed under THE PREMISES — every one of them, and nothing else. Empty only when the prompt lists none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "ruling",
+          "reason",
+          "evidence"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The premise's claim id as listed, without the brackets."
+          },
+          "ruling": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "refuted",
+              "unchecked"
+            ],
+            "description": "confirmed: you read the code and the claim is true of it. refuted: it is false of the code — file a finding naming this id, and recommend resurvey. unchecked: you could not check it here; say why."
+          },
+          "reason": {
+            "type": "string",
+            "description": "For confirmed, what in the code makes it true; for refuted, what makes it false; for unchecked, why it could not be checked."
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For confirmed, the file:line references you read to confirm it. Empty otherwise."
+          }
+        }
+      }
     }
   }
 }

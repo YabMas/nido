@@ -3474,6 +3474,20 @@
                 ;; :unruled because an id can be a design element as well: confirmed or :owed as
                 ;; that, and still unruled as what the baseline records — two questions, two lists.
                 [:relation-unruled      {:optional true} [:vector string?]]
+                ;; The cited survey's claims this design rests on (`report.model/premises`), each
+                ;; checked against the code and ruled: :confirmed with where it was read, :refuted
+                ;; when a finding of this decision names its id, :unchecked with why. A premise the
+                ;; judge left without a ruling is :unchecked with that said. What the clearance's
+                ;; :premises is taken from. Optional: a decision over a design with no premises, or
+                ;; made before premises were checked, carries none.
+                [:premise-rulings       {:optional true}
+                 [:vector [:map {:closed true}
+                           [:id     string?]
+                           [:ruling [:enum :confirmed :refuted :unchecked]]
+                           [:reason string?]
+                           [:checked-at {:optional true} [:vector string?]]]]]
+                ;; The survey :seq the premises were read from.
+                [:premise-baseline      {:optional true} int?]
                 ;; The step the judge took on each hot area it found against. Asked for, never
                 ;; enforced: no decision is refused for lacking one, and only a step carried out —
                 ;; a :recut or :resurvey recorded, an :ask, or a :rejected entry under the area —
@@ -3487,7 +3501,7 @@
                            :data-shaped]]]
                 ;; What the judge recommended when nido read it as something else: a :recut with no
                 ;; check of the decomposition broken is recorded as an :amend.
-                [:judge-recommended     {:optional true} [:enum :recut]]
+                [:judge-recommended     {:optional true} [:enum :recut :proceed :amend :ask]]
                 ;; Each element fixed in the generation whose secret the judge read this design as
                 ;; moving, and what moved. Present only on a :recut: within its generation no
                 ;; amendment may move what a generation-defining element hides.
@@ -3923,7 +3937,17 @@
    disagree with the position it actually guarded."
   [:map {:closed true}
    [:format [:= :design-cleared]]
-   [:design [:map {:closed true} [:seq int?]]]])
+   [:design [:map {:closed true} [:seq int?]]]
+   ;; The cited survey's claims the design rests on (`report.model/premises`) that the design
+   ;; rounds confirmed against the code — in the proceeding round, or in an earlier round of the
+   ;; same design — keyed on the survey's :seq. Standing counts the clearance toward cleared only
+   ;; when this covers every premise the reading derives. Optional because a clearance written
+   ;; before premises were confirmed carries none, and then counts only for a design that has no
+   ;; premises.
+   [:premises {:optional true}
+    [:map {:closed true}
+     [:baseline [:map {:closed true} [:seq int?]]]
+     [:confirmed [:vector string?]]]]])
 
 (def ^:private advisory-checks
   "The derived checks that may not block.
@@ -3963,7 +3987,9 @@
    recommended — nor while it is the first reading of a claim it confirmed (:read-once), or of a
    record its own run amended (:amendment-read-once), nor while the reading before it in its run
    asked a person a question this one answers by not asking (:unpaired-recommend): that question
-   is still a person's, and a design is built only once a round proceeds with it answered.
+   is still a person's, and a design is built only once a round proceeds with it answered. Nor
+   while it refuted a premise (:premise-rulings): the survey the design rests on is wrong there, and
+   its repair, the re-survey, comes first whatever else the round found or recommended.
 
    ONE definition, over the record alone, for every reader that asks it: the
    judge that ends the round, the clearance writer and the boundary that admits
@@ -3979,6 +4005,7 @@
                   (empty? (:read-once decision))
                   (not (:amendment-read-once decision))
                   (not (:unpaired-recommend decision))
+                  (not-any? #(= :refuted (:ruling %)) (:premise-rulings decision))
                   (or (= :proceed (:recommend decision))
                       (and (seq broken) (every? (comp advisory-checks :check) broken)))))))
 

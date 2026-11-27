@@ -104,6 +104,19 @@
     (is (str/includes? out "newest design at entry 4 does not stand"))
     (is (empty? calls))))
 
+(deftest a-landing-short-of-a-confirmed-premise-is-refused-by-name
+  ;; A buildable design whose premise no design round confirmed stands — it is not "does not
+  ;; stand" — and the refusal names the premise and sends the agent to bb nido:review:design.
+  (let [[code out calls] (record-run {:held? true
+                                      :standing {:cleared? false :buildable? true
+                                                 :premises {:unconfirmed ["c-7"]}}})]
+    (is (= 1 code))
+    (is (str/includes? out "REFUSED · premise-unconfirmed"))
+    (is (str/includes? out "c-7"))
+    (is (str/includes? out "bb nido:review:design"))
+    (is (not (str/includes? out "entry 4 does not stand")))
+    (is (empty? calls))))
+
 (deftest a-recorded-landing-names-its-commit-then-closes-the-workstream
   ;; Appended first: a landing's :merged never follows its close, so none can
   ;; follow the gate that close lets open.
@@ -233,7 +246,7 @@
   ;; The rule this gate is built on: an agent told only that it is blocked will
   ;; guess or stop. A reason with no route is a wall.
   (let [way-out #'land/way-out]
-    (doseq [reason [:premise-unverified :premise-retracted :design-retracted :goal-retracted
+    (doseq [reason [:premise-unconfirmed :premise-retracted :design-retracted :goal-retracted
                     :design-invalidated :premise-superseded
                     :no-premise :not-cleared :unreadable-ledger]]
       (let [txt (way-out {:reason reason :seq 3})]
@@ -441,3 +454,25 @@
   (with-redefs [cws/read-ws (fn [_ id] {:id id :entries []})
                 cws/slice-unlandable (constantly nil)]
     (is (= 0 (first (run {:session? true}))) "a landable slice, or no slice, passes")))
+
+;; ── clearance-needs-confirmed-premises, at the landing ──────────────────────
+
+(deftest a-granted-design-with-an-unconfirmed-premise-is-refused-by-name
+  (let [[code out] (run {:session? true :design a-design
+                         :standing {:decidable? true :buildable? true :cleared? false
+                                    :approved-by 9
+                                    :premises {:derived ["agg-sums"] :confirmed []
+                                               :unconfirmed ["agg-sums"]}}})]
+    (is (= 1 code) "a grant lets the design be built, not landed over a premise nobody checked")
+    (is (str/includes? out "REFUSED · premise-unconfirmed"))
+    (is (str/includes? out "agg-sums"))
+    (is (str/includes? out "bb nido:review:design") "and the way out is the round that checks it")
+    (is (not (str/includes? out "nido:review:baseline")))))
+
+(deftest a-cleared-design-names-the-premises-it-landed-on
+  (let [[code out] (run {:session? true :design a-design
+                         :standing {:decidable? true :buildable? true :cleared? true :cleared-by 7
+                                    :premises {:derived ["agg-sums"] :confirmed ["agg-sums"]
+                                               :unconfirmed []}}})]
+    (is (zero? code))
+    (is (str/includes? out "1 premise(s) confirmed"))))

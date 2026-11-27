@@ -1253,6 +1253,27 @@
                               (decide! id 3 :amend)))
         (is (= 1 (count (ws/entries-of :brian id :design-decision))) "no second decision joins it")))))
 
+(deftest a-clearance-short-of-a-premise-still-admits-the-round-that-confirms-it
+  ;; clearance-needs-confirmed-premises: a design cleared before its premises were checked is owed
+  ;; a round, and the boundary must take that round's decision.
+  (with-tmp
+    (fn [_]
+      (let [w  (ws/create! :brian {:external-refs []})
+            id (:id w)]
+        (seed-baseline! w)                                                         ; 1, 2
+        (ws/append-entry! :brian id {:kind :design}                                ; 3
+                          (pr-str (assoc (design-citing 2) :summary "Round on the total, as [c1] allows.")))
+        (decide! id 3)                                                             ; 4
+        (clear! id 3)                                                              ; 5
+        (is (int? (decide! id 3)) "a clearance recording no premise confirmed nothing")
+        (let [at (count (:entries (ws/read-ws :brian id)))]
+          (ws/append-entry-at! :brian id at {:kind :design-cleared}
+                               (pr-str {:format :design-cleared :design {:seq 3}
+                                        :premises {:baseline {:seq 2} :confirmed ["c1"]}})))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"was let be built"
+                              (decide! id 3 :amend))
+            "once every premise is confirmed, its review is over")))))
+
 ;; ── Implementing what nothing cleared ───────────────────────────────────────
 
 (def ^:private an-implementation

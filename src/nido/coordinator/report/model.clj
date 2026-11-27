@@ -19,6 +19,7 @@
    bears on both — `effective` takes out the claims it names, `unrestated-elements` names the
    elements it leaves as they were — and each is handed those ids rather than reading the record."
   (:require
+   [clojure.walk :as walk]
    [nido.coordinator.report :as report]))
 
 (defn- survey-elements
@@ -222,6 +223,54 @@
   (let [was  (by-id (:elements baseline))
         laid (by-id (:elements (overlay baseline design)))]
     (into [] (comp (filter #(and (was %) (= (was %) (laid %)))) (distinct)) broken)))
+
+(defn- bracket-cited
+  "Every id `record` names in brackets — `[some-id]` — in any string it carries, however deep."
+  [record]
+  (let [found (volatile! #{})]
+    (walk/postwalk (fn [x]
+                     (when (string? x)
+                       (vswap! found into (map second) (re-seq #"\[([^\[\]\s,;]+)\]" x)))
+                     x)
+                   record)
+    @found))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map] [:maybe :map]] [:vector :string]]}
+  premises
+  "The claims of `baseline` — the survey a design cites — that `design` rests on, in the survey's
+   order: each claim the design's effective model (`effective`) carries unchanged — not removed
+   under :model :removed :claims, not declared broken under :baseline :breaks, not restated under
+   its id, and about no element the design removed — that is about an element the design's own
+   model names, or that the design names by id in brackets anywhere it says anything.
+
+   Read off the effective model itself, not off a list of what takes a claim out: whatever
+   `effective` drops or alters, a premise is not.
+
+   DERIVED, never authored, so leaving a claim off a list cannot shrink it: a design that names an
+   element rests on what its survey says about that element, and one that cites a claim rests on
+   that claim. The one reading of it — the design round shows and checks these, narrows a re-survey
+   to the ones it refutes, and standing counts a clearance only once these are confirmed. Empty for
+   a design citing no survey, or a survey stating no claim with an id."
+  [baseline design]
+  (if (and baseline design)
+    (let [laid    (effective {:elements (elements baseline) :claims (claims baseline)}
+                                 (assoc (or (model design) {}) :elements (elements design)
+                                        :claims (claims design))
+                                 (report/broken-ids design))
+          carried (by-id (:claims laid))
+          kept    (into #{} (map :id) (:elements laid))
+          stated  (into #{} (keep :id) (claims design))
+          named   (into #{} (keep :id) (elements design))
+          cited   (bracket-cited design)]
+      (into []
+            (comp (filter :id)
+                  (filter #(and (= % (carried (:id %))) (not (stated (:id %)))
+                                (every? kept (:about %))))
+                  (filter #(or (some named (:about %)) (cited (:id %))))
+                  (map :id)
+                  (distinct))
+            (claims baseline)))
+    []))
 
 (defn- combine-kind
   "One kind's entries combined three ways, in first-seen order: `{:kept [<entry>] :diverged [<id>]}`."

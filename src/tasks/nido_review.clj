@@ -1265,10 +1265,9 @@
 
 (def ^:private verb-stages
   "The pipeline stage each of these verbs runs, so a verb can be compared with
-   the position that would have chosen for it. Three entries because there are
-   three verbs; a fourth would be a fourth entry, and no verb has two stages."
+   the position that would have chosen for it. The baseline round has no entry: it
+   runs on demand and is no stage of the arc, so there is no position to compare it with."
   {:diff-review    :review-implementation
-   :baseline-round :verify-baseline
    :design-round   :decide-design})
 
 (defn ^{:malli/schema [:=> [:cat :any :keyword] [:maybe :string]]}
@@ -2672,9 +2671,8 @@
    A workstream can hold baselines of DIFFERENT areas — a narrow follow-up beside
    the broad one it came out of — and a design cites one of them specifically.
    Without this the only baseline reachable from the command line is the newest,
-   so the advice a blocked design gives (`verify the baseline it cites first`)
-   names a command that cannot verify that baseline. It runs, it verifies the
-   other one, and the design stays blocked with nothing to show for it.
+   so a survey judged on demand would be the other one, not the one the design
+   rests on — a round over a survey no premise of the design comes from.
 
    A :seq naming no entry is refused rather than silently falling back to the
    newest, which would be the same wrong baseline with no way to tell."
@@ -2722,10 +2720,10 @@
    :underivable "a check has no yardstick to derive against, which is not a defect an amender can repair"
    :nothing-to-amend "the round would not proceed and named nothing an amender could repair — read its reason on the ledger and decide by hand"
    :unrecorded "the round reached its end, but its decision could not be written to the ledger — no answer, later round or figure can read it; run the round again once this worktree resolves to its workstream"
-   :resurvey-carried "the judge called the premise wrong, but no finding quoted a baseline claim by its [id], so the re-survey launched no judge and carried an earlier review — the baseline was not re-checked; re-survey it by hand (`bb nido:review:baseline :seq <that entry>`) naming the claim the findings below say is false, then re-run"
-   :premise-unverified "verify the baseline it cites first — `bb nido:review:baseline :seq <that entry>` — then decide against it"
+   :resurvey-carried "the judge called the survey wrong, but no finding named by its [id] a baseline claim or element a judge can rule on, so the re-survey launched no judge and carried an earlier review — the baseline was not re-checked; re-survey it by hand (`bb nido:review:baseline :seq <that entry>`) naming the claim or element the findings below say is wrong, then re-run"
+   :premise-unconfirmed "the decision proceeds and its clearance is written, but a premise the design rests on was not confirmed — run bb nido:review:design again: its round checks what is left, and the landing waits on it"
    :worktree-outgrew "this run read the worktree in place, as a design whose worktree held only its declaration, and code has since appeared there beside it — re-run: a run started now judges the fork point with the worktree's spec dirs laid over it"
-   :already-cleared "the design was already let be built, so no round judges it again — write a superseding design to have it decided again"
+   :already-cleared "the design was already let be built, with every premise it rests on confirmed, so no round judges it again — write a superseding design to have it decided again"
    :no-record "author the design first"})
 
 (defn- design-remedy

@@ -35,17 +35,16 @@
    is blocked will either guess or stop. Each reason has one route back and it
    is short; spelling it at the point of refusal is the difference between a
    gate that teaches the workflow and one that merely enforces it."
-  [{:keys [reason seq replaced-by]}]
+  [{:keys [reason seq replaced-by ids]}]
   (case reason
-    :premise-unverified
-    (str "  1. bb nido:review:baseline :seq " seq " — until it answers `sufficient`\n"
-         (when replaced-by
-           (str "     (entry " replaced-by " already corrects it; verify THAT one\n"
-                "      and cite it below — this one is not what a design should stand on)\n"))
-         "  2. supersede the design so it cites the baseline that held:\n"
-         "     a new :design entry with :baseline {:seq <the verified one> …}\n"
-         "     and :supersedes {:seq <this design> :why \"…\"}\n"
-         "  3. bb nido:review:design — until it proceeds, which clears it")
+    :premise-unconfirmed
+    (str "  The design rests on survey claims no design round has confirmed against\n"
+         "  the code" (when (not-empty ids) (str ": " (str/join ", " (map #(str "[" % "]") ids)))) ".\n"
+         "  Landing waits on premises the design rounds confirmed — a grant, or a\n"
+         "  clearance written before premises were checked, does not stand in for it.\n"
+         "  1. bb nido:review:design — its round checks each premise against the code\n"
+         "     and records the confirmed ones on the clearance. A premise it refutes\n"
+         "     re-surveys just that claim; run it until the design is cleared.")
 
     :premise-retracted
     (str "  The baseline is not merely stale, somebody found it FALSE — read entry "
@@ -53,9 +52,9 @@
          "  1. baseline the area again and append a new :baseline (/design §4)\n"
          (when replaced-by
            (str "     (entry " replaced-by " corrects it — start from there)\n"))
-         "  2. bb nido:review:baseline — until it answers `sufficient`\n"
-         "  3. supersede the design so it cites the corrected baseline\n"
-         "  4. bb nido:review:design — until it proceeds, which clears it")
+         "  2. supersede the design so it cites the corrected baseline\n"
+         "  3. bb nido:review:design — until it proceeds, which clears it; its round\n"
+         "     checks the survey's claims the design rests on")
 
     :design-invalidated
     (str "  The review round read the code against this design and found the\n"
@@ -70,14 +69,11 @@
          "  written, so the design stands on a reading nobody holds any more.\n"
          "  Nobody said it was false — this is not a retraction — the ground\n"
          "  simply moved under it.\n"
-         (when replaced-by
-           (str "  1. bb nido:review:baseline :seq " replaced-by
-                " — until it answers `sufficient`\n"))
-         "  2. supersede the design so it cites the re-survey:\n"
+         "  1. supersede the design so it cites the re-survey:\n"
          "     a new :design entry with :baseline {:seq "
          (or replaced-by "<the new one>") " …}\n"
          "     and :supersedes {:seq <this design> :why \"…\"}\n"
-         "  3. bb nido:review:design — until it proceeds, which clears it")
+         "  2. bb nido:review:design — until it proceeds, which clears it")
 
     :premise-goal-superseded
     (str "  The baseline this design stands on (entry " seq ") was scoped for a\n"
@@ -85,8 +81,7 @@
          "  The survey is owed again before the design is:\n"
          "  1. baseline the area again under the live goal: a new :baseline with\n"
          "     :intent {:seq " replaced-by "} and :supersedes {:seq " seq " :why \"…\"}\n"
-         "  2. bb nido:review:baseline — until it answers `sufficient`\n"
-         "  3. supersede the design so it cites both, then bb nido:review:design,\n"
+         "  2. supersede the design so it cites both, then bb nido:review:design,\n"
          "     until it proceeds")
 
     :goal-superseded
@@ -94,7 +89,7 @@
          replaced-by " —\n  it serves a goal nobody holds.\n"
          "  1. if the baseline under it was scoped for the same goal, baseline the\n"
          "     area again first — citing :intent {:seq " replaced-by "} and\n"
-         "     superseding it — and bb nido:review:baseline until `sufficient`\n"
+         "     superseding it\n"
          "  2. supersede the design so it cites :intent {:seq " replaced-by "}\n"
          "  3. bb nido:review:design — until it proceeds, which clears it")
 
@@ -102,8 +97,7 @@
     (str "  The goal this work serves was found untrue — read entry " seq " for\n"
          "  why before you touch anything, then restate it.\n"
          "  1. append an :intent with :supersedes naming the retracted one\n"
-         "  2. baseline the area again under it, citing the new intent, and\n"
-         "     bb nido:review:baseline until `sufficient`\n"
+         "  2. baseline the area again under it, citing the new intent\n"
          "  3. supersede the design so it cites both, then bb nido:review:design\n"
          "     until it proceeds")
 
@@ -116,8 +110,7 @@
     :no-premise
     (str "  This design cites no baseline — it predates the baseline event.\n"
          "  1. baseline the area and append a :baseline (/design §4)\n"
-         "  2. bb nido:review:baseline\n"
-         "  3. supersede the design so it cites it, then bb nido:review:design\n"
+         "  2. supersede the design so it cites it, then bb nido:review:design\n"
          "     until it proceeds")
 
     :not-cleared
@@ -141,11 +134,28 @@
   (when-not (some-> (cws/read-ws project ws-id) standing/deactivated?)
     (standing/governing-design project ws-id)))
 
+(defn- uncleared-refusal
+  "Why `design`, whose standing `st` is not cleared, may not land: what blocks it, else the premises
+   no design round has confirmed — named, for a design that stands and is buildable — else that its
+   round has not cleared it. The one reading land:check and land:record both refuse on."
+  [design st]
+  (or (:blocked st)
+      (when (and (:buildable? st) (seq (get-in st [:premises :unconfirmed])))
+        (let [ids (get-in st [:premises :unconfirmed])]
+          {:reason :premise-unconfirmed :seq (:seq design) :ids ids
+           :detail (str "the design at entry " (:seq design) " rests on "
+                        (count ids) " survey claim(s) of entry "
+                        (get-in design [:baseline :seq])
+                        " no design round has confirmed: " (str/join ", " ids))}))
+      {:reason :not-cleared :seq (:seq design)}))
+
 (defn- standing-check
-  "Refuse unless this session's design DECISION stands: not retracted, cleared —
-   by its round, or by a grant an older ledger holds — and the exact baseline it
-   cites still live. `:cleared?`, the answer the arc asks, and not `:decided?`,
-   which only a grant answers.
+  "Refuse unless this session's design DECISION stands: not retracted, cleared by
+   its round with every premise it rests on confirmed by the design rounds, and the
+   exact baseline it cites still live. `:cleared?`, and not `:buildable?` or
+   `:decided?`: a person's grant lets a design be built, and does not confirm what
+   it rests on. An unconfirmed premise is refused by name, with bb nido:review:design
+   as the way out. Whether a baseline round ever reviewed the survey is not asked.
 
    A PLAIN workstream with NO design passes. Most do not have one — scratch
    workstreams, pickups mid-flight — and a gate that demanded a design of every
@@ -160,12 +170,15 @@
         (if (:cleared? st)
           (do (println (str "land:check ok · design at entry " (:seq design)
                             " stands, "
-                            (if-let [a (:approved-by st)]
-                              (str "approved at entry " a)
-                              (str "cleared at entry " (:cleared-by st)))))
+                            (if-let [c (:cleared-by st)]
+                              (str "cleared at entry " c)
+                              (str "approved at entry " (:approved-by st)))
+                            (let [n (count (get-in st [:premises :confirmed]))]
+                              (if (pos? n)
+                                (str ", " n " premise(s) confirmed")
+                                ", resting on no survey claim"))))
               0)
-          (let [b (or (:blocked st)
-                      {:reason :not-cleared :seq (:seq design)})]
+          (let [b (uncleared-refusal design st)]
             (println (str "land:check REFUSED · " (name (:reason b))))
             (when-let [d (:detail b)] (println (str "  " d)))
             (println "\nHow to clear it:")
@@ -511,9 +524,14 @@
                       "push it — jj git push -b main — then run this again")
 
           (and design (not (:cleared? st)))
-          (unrecorded (str "the workstream's newest design" (when design (str " at entry " (:seq design)))
-                           " does not stand")
-                      "bb nido:land:check says why; repair that, then run this again")
+          (let [b (uncleared-refusal design st)]
+            (if (= :premise-unconfirmed (:reason b))
+              (do (println (str "land:record REFUSED · premise-unconfirmed — " (:detail b)))
+                  (println "\nHow to clear it:")
+                  (println (way-out b))
+                  1)
+              (unrecorded (str "the workstream's newest design at entry " (:seq design) " does not stand")
+                          "bb nido:land:check says why; repair that, then run this again")))
 
           :else
           (let [title  (str/trim (or (:out (jj/jj! cwd "log" "-r" tip "--no-graph" "-T" "description.first_line()")) ""))

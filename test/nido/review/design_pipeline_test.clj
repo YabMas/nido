@@ -513,7 +513,10 @@
                            {:recommend :proceed
                             :checks [{:check :relation-honest :status :held :note "n"}]})
                        :format :design-decision :design-seq d
-                       :reason "r" :asks "worth it?"))])))
+                       :reason "r" :asks "worth it?"
+                       :premise-rulings (get decision :premise-rulings
+                                             [{:id "c1" :ruling :confirmed :reason "read it"}])
+                       :premise-baseline b))])))
 
 (defn- clearances [id] (count (ws/entries-of :brian id :design-cleared)))
 
@@ -546,6 +549,23 @@
           (decide!)
           (is (= :nothing-to-clear (record/clear! "/w")))
           (is (zero? (clearances id)) "the question is a person's until they answer it"))))))
+
+(deftest a-proceed-that-confirmed-no-premise-clears-nothing-it-can-land-on
+  ;; clearance-needs-confirmed-premises: the clearance is written, recording what was confirmed —
+  ;; nothing — and standing does not call the design cleared.
+  (with-redefs [record/run-round! (fn [_] (throw (ex-info "no round may run" {})))]
+    (let [[id decide!] (clearance-ledger {:relation :conforms}
+                                         {:recommend :proceed
+                                          :checks [{:check :relation-honest :status :held :note "n"}]
+                                          :premise-rulings [{:id "c1" :ruling :unchecked :reason "no access"}]})]
+      (with-redefs [stages/project+ws-from-cwd (fn [_] [:brian id])]
+        (decide!)
+        (is (= :premise-unconfirmed (record/clear! "/w")))
+        (is (= 1 (clearances id)) "the clearance is written, short of its premise")
+        (is (= {:baseline {:seq 2} :confirmed []}
+               (:premises (first (ws/entries-of :brian id :design-cleared)))))
+        (is (= :premise-unconfirmed (record/clear! "/w")) "asked again, it says the same")
+        (is (= 1 (clearances id)) "without a second clearance")))))
 
 (deftest an-advisory-only-decision-clears-through-the-real-append-boundary
   ;; The append boundary is a reader of the clearance answer too, and the one a
@@ -666,6 +686,20 @@
       (is (= :escalate (:control out)))
       (is (= [] (:findings out))))))
 
+(deftest a-refuted-premise-under-an-underivable-check-is-still-re-surveyed
+  ;; The finding naming the premise is filed under a check the round could not derive, so it hands
+  ;; nothing on as a finding; the decision still refuted the premise, and the survey is repaired.
+  (with-redefs [record/design-decision!
+                (fn [_] (assoc (decision :resurvey :checks [(check :relation-honest :underivable)
+                                                            (check :goal-served :held)]
+                                         :findings [{:cites ["c"] :claim "x" :check :relation-honest
+                                                     :claim-id "agg-sums"}])
+                               :premise-rulings [{:id "agg-sums" :ruling :refuted :reason "x"}]))
+                record/append! (fn [_ _] {:seq 1})]
+    (let [out (run record/design-judge-stage (ctx))]
+      (is (nil? (:status out)) "another round, which re-surveys — not an :underivable end")
+      (is (= :resurvey (get-in out [:record :recommend]))))))
+
 (deftest a-defect-under-no-check-reaches-the-amender-rather-than-a-human
   ;; Six design runs ended :underivable holding a real, repairable record defect and no
   ;; underivable check. Reading "nothing broke" as "nothing to repair" is what did it: an
@@ -771,6 +805,33 @@
       (is (= :disputed
              (:status (run record/design-judge-stage
                            (ctx :history (vec (repeat 2 {:disputes [{:key k :claim "c" :because "b"}]}))))))))))
+
+(deftest a-refuted-premise-outranks-every-other-end-of-the-round
+  ;; The survey is wrong there, so the re-survey comes first: before a dispute reaches the person,
+  ;; and before a first reading is read again.
+  (let [k         (record/design-finding-base-key {:claim-ids ["consistency-reported"]})
+        objection {:key k :claim "the record says both" :because "b"}
+        refuting  (fn [& more]
+                    (apply assoc (decision :resurvey :checks [(check :goal-served :held)]
+                                           :findings [{:cites ["c"] :claim "the record says both"
+                                                       :claim-id "consistency-reported"}
+                                                      {:cites ["src/b.clj:9"] :claim "a second path"
+                                                       :claim-id "agg-sums"}])
+                           :premise-rulings [{:id "agg-sums" :ruling :refuted :reason "x"}]
+                           more))]
+    (testing "a finding disputed twice"
+      (with-redefs [record/design-decision! (fn [_] (refuting :judge-recommended :amend))
+                    record/append! (fn [_ _] {:seq 1})]
+        (let [out (run record/design-judge-stage (ctx :history (vec (repeat 2 {:disputes [objection]}))))]
+          (is (nil? (:status out)) "another round, which re-surveys — not :disputed")
+          (is (= :resurvey (get-in out [:record :recommend]))))))
+    (testing "a first reading"
+      (with-redefs [record/design-decision! (fn [_] (refuting :read-once ["c9"]))
+                    record/append! (fn [_ _] {:seq 1})]
+        (let [out (run record/design-judge-stage (ctx))]
+          (is (nil? (:status out)))
+          (is (= :resurvey (get-in out [:record :recommend])))
+          (is (seq (:findings out)) "and the amender after the re-survey is handed what it found"))))))
 
 (deftest a-round-that-could-not-run-keeps-its-own-name
   (doseq [outcome [:codex-failed :no-record :premise-unverified :unusable-answer]]
@@ -1609,33 +1670,83 @@
   {:claim-ids ["c1"] :claim "the unlocked read answers nil while a fenced leg still holds the row"
    :evidence ["src/x.clj:9"]})
 
+(def ^:private a-decision-refuting-c1
+  "The decision whose :premise-rulings say which premises the round refuted — the one reading of it."
+  {:format :design-decision :recommend :resurvey
+   :premise-rulings [{:id "c1" :ruling :refuted :reason "r"}]
+   :findings [a-finding-against-c1 {:claim-ids ["design-own"] :claim "the design's own claim"}]})
+
+(def ^:private a-design-resting-on-c1
+  (assoc a-design :summary "rounding moves to one point, which [c1] makes the only place to put it"))
+
 (deftest a-resurvey-hands-the-nested-loop-the-baseline-claims-it-refuted
   (let [seen (atom nil)]
     (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-1"])
-                  ws/latest-entry            (constantly a-design)
+                  ws/latest-entry            (constantly a-design-resting-on-c1)
                   stages/cited-baseline   (constantly corrected-baseline)
                   rloop/run-loop             (fn [cfg] (reset! seen cfg) {:status :no-progress})]
       (#'record/resurvey! (ctx :config {:cwd "/w" :run-id "design-loop-7"}
-                               :appended-seq 14
+                               :appended-seq 14 :record a-decision-refuting-c1
                                :findings [a-finding-against-c1
                                           {:claim-ids ["design-own"] :claim "the design's own claim"}]))
       (is (= #{"c1"} (set (keys (:refuted @seen))))
           "only the cited baseline's claims: a finding about the design is not the baseline's to answer")
       (is (= {:ws-id "ws-1" :seq 14} (select-keys (get-in @seen [:refuted "c1"]) [:ws-id :seq]))
           "named as the decision that found it, so a judge confirming past it records an overturn")
-      (is (= ["src/x.clj:9"] (get-in @seen [:refuted "c1" :finding :evidence])))))
-  (testing "a finding filed under the design's claim refutes the baseline claim its cites quote"
-    ;; acabc5: the finding cited 'Baseline [editor-values-live-in-signals]' with no claim id, and
-    ;; the nested loop was handed nothing to re-read.
+      (is (= ["src/x.clj:9"] (get-in @seen [:refuted "c1" :finding :evidence])))
+      (is (= #{"c1"} (:only @seen)) "and the nested round re-checks that premise and no other")))
+  (testing "a refuted survey claim the design does not rest on is no premise, and is not handed on"
     (let [seen (atom nil)]
       (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-1"])
                     ws/latest-entry            (constantly a-design)
                     stages/cited-baseline   (constantly corrected-baseline)
                     rloop/run-loop             (fn [cfg] (reset! seen cfg) {:status :no-progress})]
         (#'record/resurvey! (ctx :config {:cwd "/w" :run-id "design-loop-7"}
-                                 :findings [{:claim-ids ["design-own"] :claim "x"
-                                             :cites ["Baseline [c1] the unlocked read answers nil"]}]))
-        (is (= #{"c1"} (set (keys (:refuted @seen))))))))
+                                 :appended-seq 14 :record a-decision-refuting-c1
+                                 :findings [a-finding-against-c1]))
+        (is (empty? (:refuted @seen))))))
+  (testing "a premise finding filed under the design's claim is found by the premise its cites quote"
+    ;; acabc5: the finding cited 'Baseline [editor-values-live-in-signals]' with no claim id, and
+    ;; the nested loop was handed nothing to re-read.
+    (let [seen (atom nil)
+          by-cites {:claim-ids ["design-own"] :claim "x" :evidence ["src/x.clj:12"]
+                    :cites ["Baseline [c1] the unlocked read answers nil"]}]
+      (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-1"])
+                    ws/latest-entry            (constantly a-design-resting-on-c1)
+                    stages/cited-baseline   (constantly corrected-baseline)
+                    rloop/run-loop             (fn [cfg] (reset! seen cfg) {:status :no-progress})]
+        (#'record/resurvey! (ctx :config {:cwd "/w" :run-id "design-loop-7"}
+                                 :appended-seq 14
+                                 :record (assoc a-decision-refuting-c1 :findings [by-cites])
+                                 :findings [by-cites]))
+        (is (= #{"c1"} (set (keys (:refuted @seen)))))
+        (is (= ["src/x.clj:12"] (get-in @seen [:refuted "c1" :finding :evidence]))
+            "handed the finding that quoted it, not only the ruling's reason"))))
+  (testing "with no premise refuted, the survey subjects the findings name, elements included"
+    (let [seen   (atom nil)
+          survey {:format :baseline :seq 11
+                  :model {:elements [{:id "m" :sort :module :hides "how totals round"}
+                                     {:id "other" :sort :module :hides "how lines load"}
+                                     {:id "bare" :sort :operation}]
+                          :claims [{:id "c1" :about ["m"] :statement "s" :evidence {:by :round}}
+                                   {:id "c2" :about ["m"] :statement "s" :evidence {:by :round}}]}}
+          run    (fn [findings]
+                   (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-1"])
+                                 ws/latest-entry            (constantly a-design)
+                                 stages/cited-baseline      (constantly survey)
+                                 rloop/run-loop (fn [cfg] (reset! seen cfg) {:status :no-progress})]
+                     (#'record/resurvey!
+                      (ctx :config {:cwd "/w" :run-id "design-loop-7"} :appended-seq 14
+                           :record {:format :design-decision :recommend :resurvey
+                                    :premise-rulings [{:id "c2" :ruling :confirmed}]
+                                    :findings findings}))
+                     @seen))
+          out    (run [{:claim-id "m" :claim "it hides nothing" :evidence ["src/m.clj:3"]}
+                       {:claim-id "design-own" :claim "x" :cites ["[c1] s"]}])]
+      (is (= #{"m" "c1"} (:only out) (set (keys (:refuted out)))))
+      (is (= ["src/m.clj:3"] (get-in out [:refuted "m" :finding :evidence])))
+      (is (empty? (:only (run [{:claim-id "bare" :claim "it is not there"}])))
+          "a subject no judge can rule on narrows nothing: every check would be held outside")))
   (testing "and nothing when the round named no claim of the baseline"
     (let [seen (atom nil)]
       (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-1"])

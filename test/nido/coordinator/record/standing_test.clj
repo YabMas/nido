@@ -71,19 +71,63 @@
         (is (false? (:cleared? st)) "nothing has said it may be built")
         (is (nil? (:blocked st)) "the missing clearance is NOT a decidability blocker")))))
 
-(deftest a-grant-an-older-ledger-holds-decides-it
+(deftest a-grant-an-older-ledger-holds-decides-it-and-confirms-no-premise
   (with-tmp
     (fn [_]
       (let [[id add] (ledger)
             b (add :baseline a-baseline)
-            _ (add :baseline-review {:format :baseline-review :verdict :sufficient
-                                     :baseline-seq b :reason "ok"})
             d (add :design (a-design b))
             a (history/grant! :brian id d d)
             st (standing/of-design :brian id (ws/entry-at-seq :brian id d))]
         (is (true? (:decided? st)))
-        (is (true? (:cleared? st)))
+        (is (true? (:buildable? st)) "a grant still lets the design be built")
+        (is (false? (:cleared? st))
+            "but it does not stand in for confirming the premise it rests on")
+        (is (= ["c1"] (get-in st [:premises :unconfirmed])))
         (is (= a (:approved-by st)))))))
+
+(deftest a-grant-over-a-design-resting-on-nothing-clears-it
+  (with-tmp
+    (fn [_]
+      (let [[id add] (ledger)
+            b (add :baseline a-baseline)
+            d (add :design (assoc (a-design b) :model {:elements [{:id "elsewhere" :sort :module
+                                                                          :hides "h" :interface "i"}]
+                                                              :claims [{:id "x" :about ["elsewhere"]
+                                                                        :statement "s" :falsified-by "f"
+                                                                        :evidence {:by :round}}]}))
+            _ (history/grant! :brian id d d)
+            st (standing/of-design :brian id (ws/entry-at-seq :brian id d))]
+        (is (= [] (get-in st [:premises :derived])) "it names nothing the survey claims about")
+        (is (true? (:cleared? st)) "a design with no premises needs none confirmed")))))
+
+(defn- clear-at!
+  "A clearance of design `d`, written at its position, carrying `premises` when given."
+  [id d premises]
+  (ws/append-entry-at! :brian id (count (:entries (ws/read-ws :brian id))) {:kind :design-cleared}
+                       (pr-str (cond-> {:format :design-cleared :design {:seq d}}
+                                 premises (assoc :premises premises)))))
+
+(deftest a-clearance-counts-only-once-it-confirms-every-premise
+  (with-tmp
+    (fn [_]
+      (let [[id add] (ledger)
+            b  (add :baseline a-baseline)
+            d  (add :design (a-design b))
+            _  (add :design-decision {:format :design-decision :recommend :proceed :design-seq d
+                                      :reason "r" :checks [{:check :relation-honest :status :held :note "n"}]})
+            st #(standing/of-design :brian id (ws/entry-at-seq :brian id d))]
+        (is (= ["c1"] (get-in (st) [:premises :derived]))
+            "the survey's claim about the element the design names is its premise")
+        (clear-at! id d nil)
+        (is (true? (:buildable? (st))))
+        (is (false? (:cleared? (st)))
+            "a clearance recording no premises counts only for a design that has none")
+        (clear-at! id d {:baseline {:seq 999} :confirmed ["c1"]})
+        (is (false? (:cleared? (st))) "a confirmation against another survey confirms nothing here")
+        (clear-at! id d {:baseline {:seq b} :confirmed ["c1"]})
+        (is (true? (:cleared? (st))))
+        (is (= {:derived ["c1"] :confirmed ["c1"] :unconfirmed []} (:premises (st))))))))
 
 (deftest retracting-the-premise-stops-a-design-that-was-already-decided
   ;; The case the whole change exists for.
@@ -117,15 +161,11 @@
             d  (add :design (a-design b1))
             b2 (add :baseline (assoc a-baseline :area "corrected"
                                      :supersedes {:seq b1 :why "refuted"}))
-            _  (add :baseline-review {:format :baseline-review :verdict :sufficient
-                                      :baseline-seq b2 :reason "ok"})
             st (standing/of-design :brian id (ws/entry-at-seq :brian id d))]
-        (is (false? (:decidable? st))
-            "the baseline it CITES was never found sufficient — the correction's
-             verdict is about a different entry")
-        (is (= :premise-unverified (:reason (:blocked st))))
+        (is (= :premise-superseded (:reason (:blocked st)))
+            "re-surveyed after the design was written: the design stands on a reading nobody holds")
         (is (= b2 (:replaced-by (:blocked st)))
-            "and it says which record would re-establish the premise")
+            "and it says which record a superseding design would cite")
         (is (nil? (:retracted-by (:premise st))) "correction is not retraction")))))
 
 (deftest a-replacement-is-followed-through-the-chain-and-never-inferred
@@ -167,10 +207,9 @@
           (is (= :unreadable-ledger (:reason (:blocked st))))
           (is (not (:decidable? st)) "and an indeterminate standing blocks"))))))
 
-(deftest a-review-of-a-different-baseline-does-not-verify-this-one
-  ;; A workstream holds several baselines and several reviews. The one that counts
-  ;; names the baseline the design stands on — reading "the latest review" would
-  ;; let a baseline of another area vouch for this one.
+(deftest no-baseline-review-decides-whether-a-design-may-be-judged
+  ;; A survey no baseline round reviewed, or one a review falsified, is no reason a design cannot
+  ;; be judged: the design round checks the claims the design rests on.
   (with-tmp
     (fn [_]
       (let [[id add] (ledger)
@@ -183,9 +222,20 @@
                                       :baseline-seq b1 :reason "this one does not"
                                       :findings [{:cites ["c"] :claim "x"}]})
             st (standing/of-design :brian id (ws/entry-at-seq :brian id d))]
-        (is (false? (:decidable? st)))
-        (is (= :premise-unverified (:reason (:blocked st)))
-            "checked and found wrong is not checked and found sound")))))
+        (is (true? (:decidable? st)) "a falsified review blocks nothing")
+        (is (nil? (:blocked st)))
+        (is (= ["c1"] (get-in st [:premises :unconfirmed]))
+            "what it rests on is still to be confirmed — by a design round")))))
+
+(deftest a-survey-nobody-reviewed-is-decidable
+  (with-tmp
+    (fn [_]
+      (let [[id add] (ledger)
+            b  (add :baseline a-baseline)
+            d  (add :design (a-design b))
+            st (standing/of-design :brian id (ws/entry-at-seq :brian id d))]
+        (is (true? (:decidable? st)))
+        (is (nil? (:blocked st)) "no :premise-unverified: the reason is gone")))))
 
 (defn- add-from-an-older-era!
   "Write an entry the write contract no longer accepts, the way a ledger from that era holds it.
@@ -614,22 +664,6 @@
           (is (= {:reason :goal-superseded :replaced-by i3}
                  (select-keys (:blocked (st)) [:reason :replaced-by]))
               "a restatement after it does, wherever the chain began"))))))
-
-(deftest a-premise-held-on-one-reading-says-a-second-reading-is-what-is-owed
-  ;; A design was written on a baseline whose newest review was sufficient with its second reading
-  ;; still owed, and had to be re-issued when that reading refuted it. The gate refused it, saying
-  ;; no round had found the baseline sufficient — which reads as a baseline nobody checked.
-  (with-tmp
-    (fn [_]
-      (let [[id add] (ledger)
-            b  (add :baseline a-baseline)
-            r  (add :baseline-review {:format :baseline-review :verdict :sufficient :reason "ok"
-                                      :baseline-seq b :read-once ["c1"]})
-            d  (add :design (a-design b))
-            st (standing/of-design :brian id (ws/entry-at-seq :brian id d))]
-        (is (= :premise-unverified (:reason (:blocked st))) "one reading still does not verify it")
-        (is (str/includes? (:detail (:blocked st))
-                           (str "the review at entry " r " found sufficient on one reading — second reading owed")))))))
 
 (deftest proceeding-is-the-newest-decision-naming-the-design
   (let [decisions (atom [])]

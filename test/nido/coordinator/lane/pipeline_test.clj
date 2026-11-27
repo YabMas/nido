@@ -6,6 +6,7 @@
    [malli.core :as m]
    [nido.platform.core :as core]
    [nido.coordinator.report :as report]
+   [nido.coordinator.report.model :as model]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.record.history :as history]
@@ -67,6 +68,17 @@
    :notion-writes nil
    :trail []})
 
+(defn- as-the-round-writes
+  "A clearance of a design the way the round writes one: its premises (`model/premises`) recorded
+   as confirmed against the survey the design cites — unless the record says otherwise."
+  [id record]
+  (let [design (ws/entry-at-seq :brian id (get-in record [:design :seq]))
+        bseq   (get-in design [:baseline :seq])]
+    (cond-> record
+      (and bseq (not (contains? record :premises)))
+      (assoc :premises {:baseline {:seq bseq}
+                        :confirmed (model/premises (ws/entry-at-seq :brian id bseq) design)}))))
+
 (defn- ledger
   "An OPEN workstream with nothing on it. Returns [ws-id add!], where add!
    appends one entry and hands back the :seq the ledger gave it — read back
@@ -78,7 +90,7 @@
           ;; takes one.
           (if (= :design-cleared kind)
             (ws/append-entry-at! :brian id (count (:entries (ws/read-ws :brian id)))
-                                 {:kind kind} (pr-str record))
+                                 {:kind kind} (pr-str (as-the-round-writes id record)))
             (if (= :design-decision kind) (ws/append-decision! :brian id (pr-str record)) (ws/append-entry! :brian id {:kind kind} (pr-str record))))
           (count (:entries (ws/read-ws :brian id))))]))
 
@@ -88,7 +100,7 @@
   [id design-seq]
   (let [at (count (:entries (ws/read-ws :brian id)))]
     (ws/append-entry-at! :brian id at {:kind :design-cleared}
-                         (pr-str {:format :design-cleared :design {:seq design-seq}}))))
+                         (pr-str (as-the-round-writes id {:format :design-cleared :design {:seq design-seq}})))))
 
 (defn- decide-and-clear!
   "A proceeding decision round on the design at `design-seq`, and the clearance it writes."
@@ -125,12 +137,8 @@
 
         (let [b (add! :baseline a-baseline)]
           (is (= :baselined (:at (p/of :brian id))))
-          (is (= {:stage :verify-baseline :mode :mechanical} (select-keys (:next (p/of :brian id)) [:stage :mode])))
-
-          (add! :baseline-review {:format :baseline-review :verdict :sufficient
-                                  :baseline-seq b :reason "it holds"})
-          (is (= :baseline-verified (:at (p/of :brian id))))
-          (is (= :design (:stage (:next (p/of :brian id)))))
+          (is (= {:stage :design :mode :authoring} (select-keys (:next (p/of :brian id)) [:stage :mode]))
+              "a survey owes its design: no review of it stands between")
 
           (let [d (add! :design (a-design b))]
             (is (= :designed (:at (p/of :brian id))))
@@ -144,6 +152,28 @@
             (add! :design-cleared {:format :design-cleared :design {:seq d}})
             (is (= :design-cleared (:at (p/of :brian id))))
             (is (= {:stage :implement :mode :working-copy} (select-keys (:next (p/of :brian id)) [:stage :mode])))))))))
+
+;; ── clearance-needs-confirmed-premises, on the arc ─────────────────────────
+
+(deftest a-clearance-short-of-a-premise-places-the-work-as-before
+  ;; The arc places work on a design something let be built; only the landing waits on the
+  ;; premises a round confirmed. A clearance written before premises were recorded — or one a
+  ;; round wrote short of a premise it could not check — does not send the work back a stage.
+  (with-tmp
+    (fn [_]
+      (let [[id add!] (ledger)]
+        (intent! add!)
+        (let [b (add! :baseline a-baseline)
+              d (add! :design (a-design b))]
+          (add! :design-decision (a-decision d :proceed))
+          (ws/append-entry-at! :brian id (count (:entries (ws/read-ws :brian id))) {:kind :design-cleared}
+                               (pr-str {:format :design-cleared :design {:seq d}}))
+          (let [st (standing/of-design :brian id (ws/entry-at-seq :brian id d))]
+            (is (seq (get-in st [:premises :unconfirmed])) "the design rests on a premise no round confirmed")
+            (is (false? (:cleared? st)) "so it cannot land")
+            (is (true? (:buildable? st))))
+          (is (= :design-cleared (:at (p/of :brian id))) "and the arc places it where it was")
+          (is (= :implement (:stage (:next (p/of :brian id))))))))))
 
 ;; ── Precedence ──────────────────────────────────────────────────────────────
 
@@ -281,18 +311,21 @@
 
 ;; ── Keyed on seq, never on recency ──────────────────────────────────────────
 
-(deftest a-review-of-an-older-baseline-does-not-verify-the-newer-one
+(deftest a-review-of-a-survey-changes-nothing-on-the-arc
   (with-tmp
     (fn [_]
       (let [[id add!] (ledger)]
         (intent! add!)
         (let [b1 (add! :baseline a-baseline)]
+          (is (= {:at :baselined :stage :design}
+                 (let [r (p/of :brian id)] {:at (:at r) :stage (:stage (:next r))})))
           (add! :baseline-review {:format :baseline-review :verdict :sufficient
                                   :baseline-seq b1 :reason "it holds"})
-          (is (= :baseline-verified (:at (p/of :brian id))))
+          (is (= {:at :baselined :stage :design}
+                 (let [r (p/of :brian id)] {:at (:at r) :stage (:stage (:next r))}))
+              "a sufficient review places the survey where it was: the arc routes on no review")
           (add! :baseline (assoc a-baseline :area "a different area"))
-          (is (= :baselined (:at (p/of :brian id)))
-              "the newest baseline is the one standing, and nothing has judged it"))))))
+          (is (= :baselined (:at (p/of :brian id)))))))))
 
 (deftest only-proceed-counts-as-a-decision
   (with-tmp
@@ -602,7 +635,7 @@
              :canvas-unverified
              :codex-failed :reviewer-unavailable :no-output :round-crashed :unusable-answer
              :nothing-to-check :no-record :no-workstream
-             :premise-unverified :premise-retracted :design-retracted
+             :premise-unverified :premise-unconfirmed :premise-retracted :design-retracted
              :premise-superseded :premise-goal-superseded :goal-superseded
              :no-premise :unreadable-ledger :dry-run
              :subjects-undeclared :declaration-unreadable :owed-second-reading]]
@@ -1080,7 +1113,7 @@
         (let [b (add! :baseline a-baseline)]
           (add! :baseline-review {:format :baseline-review :verdict :sufficient
                                   :baseline-seq b :reason "holds"})
-          (is (= :baseline-verified (:at (p/of :brian id))) "before the goal moves")
+          (is (= :baselined (:at (p/of :brian id))) "before the goal moves")
           (let [g2 (amend-goal! add!)
                 r  (p/of :brian id)]
             (is (false? (p/baseline-verified? :brian id))
@@ -1109,18 +1142,14 @@
                   "not the design that cites the survey, and not a grant over it")
               (is (= {:stage :rebaseline :mode :authoring} (select-keys (:next r) [:stage :mode])))
               (testing "and once the survey is re-done under the live goal"
-                (let [b2 (add! :baseline (assoc a-baseline :intent {:seq g2}
-                                                :supersedes {:seq b :why "the goal moved"}))]
-                  (is (= {:stage :verify-baseline :mode :mechanical} (select-keys (:next (p/of :brian id)) [:stage :mode]))
-                      "it is verified — the old design is not decided over it")
-                  (add! :baseline-review {:format :baseline-review :verdict :sufficient
-                                          :baseline-seq b2 :reason "holds"})
-                  (let [r (p/of :brian id)]
-                    (is (= :baseline-verified (:at r))
-                        "and a design is owed: the one that stood on the old goal
-                         does not stand, so nothing it was decided on places the
-                         workstream")
-                    (is (= {:stage :design :mode :authoring} (select-keys (:next r) [:stage :mode])))))))))))))
+                (add! :baseline (assoc a-baseline :intent {:seq g2}
+                                       :supersedes {:seq b :why "the goal moved"}))
+                (let [r (p/of :brian id)]
+                  (is (= :baselined (:at r))
+                      "a design is owed: the one that stood on the old goal does not
+                       stand, so nothing it was decided on places the workstream")
+                  (is (= {:stage :design :mode :authoring} (select-keys (:next r) [:stage :mode]))
+                      "and no review of the new survey stands before it"))))))))))
 
 ;; ── Phases ──────────────────────────────────────────────────────────────────
 
@@ -1195,36 +1224,34 @@
           (is (= :published (:at (p/of :brian id))) "its own fix PR, not the landed one's"))))))
 
 (deftest an-amendment-owes-every-stage-it-has-not-passed
-  ;; Each rung the arc would advance one at a time, named at once.
+  ;; Each rung the arc would advance one at a time, named at once — and no review of the survey
+  ;; among them: the design round checks what the design rests on of it.
   (let [owed #(#'p/owed-stages %1 %2)
-        none {:verified? false :decided? false}]
+        none {:decided? false}]
     (is (= [{:stage :rebaseline :intent 4 :supersedes 2}
-            {:stage :verify-baseline :intent 4 :baseline nil}
             {:stage :design :intent 4 :baseline nil :supersedes 3}
             {:stage :decide-design :intent 4 :design nil}]
            (owed {:goal 4 :replaces 1 :baseline 2 :baseline-stale? true
                   :design 3 :design-stale? true}
                  none)))
-    (is (= [{:stage :verify-baseline :intent 4 :baseline 5}
-            {:stage :design :intent 4 :baseline 5 :supersedes 3}
-            {:stage :decide-design :intent 4 :design nil}]
-           (owed {:goal 4 :replaces 1 :baseline 5 :baseline-stale? false
-                  :design 3 :design-stale? true}
-                 none))
-        "a replacement written still owes what the arc would fire for it")
     (is (= [{:stage :design :intent 4 :baseline 5 :supersedes 3}
             {:stage :decide-design :intent 4 :design nil}]
            (owed {:goal 4 :replaces 1 :baseline 5 :baseline-stale? false
                   :design 3 :design-stale? true}
-                 {:verified? true :decided? false}))
-        "verification is standing's fact, not a citation's")
+                 none))
+        "a replacement survey written owes its design next")
+    (is (not-any? #(= :verify-baseline (:stage %))
+                  (owed {:goal 4 :replaces 1 :baseline 2 :baseline-stale? true
+                         :design 3 :design-stale? true}
+                        {:verified? false :decided? false}))
+        "an unreviewed survey owes no review: there is no such stage")
     (is (= [{:stage :decide-design :intent 4 :design 7}]
            (owed {:goal 4 :replaces 1 :baseline 5 :baseline-stale? false
                   :design 7 :design-stale? false}
-                 {:verified? true :decided? false})))
+                 none)))
     (is (= [] (owed {:goal 4 :replaces 1 :baseline 5 :baseline-stale? false
                      :design 7 :design-stale? false}
-                    {:verified? true :decided? true}))
+                    {:decided? true}))
         "nothing is owed once the arc has passed every rung")))
 
 (deftest an-amendment-is-owed-to-the-unit-asked-about
@@ -1241,7 +1268,7 @@
             _  (add! :intent {:format :intent :goal "wider" :done-when ["d"]
                               :supersedes {:seq 1 :why "moved"}})               ; 5
             r  (p/of :brian id)]
-        (is (= [:rebaseline :verify-baseline :design :decide-design]
+        (is (= [:rebaseline :design :decide-design]
                (mapv :stage (p/amendment-owed :brian id 1)))
             "the amended unit owes its chain")
         (is (= {:stage :rebaseline :intent 5 :supersedes b} (first (p/amendment-owed :brian id 5)))
@@ -1266,24 +1293,20 @@
         (is (= :goal-superseded (:at r)))
         (is (= :rebaseline (:stage (:next r))))
         (is (every? #(= 4 (:intent %)) (:owed (:next r))) "every stage serves the live goal")
-        (is (= [:rebaseline :verify-baseline :design :decide-design]
+        (is (= [:rebaseline :design :decide-design]
                (mapv :stage (:owed (:next r)))))
         (add! :baseline (assoc a-baseline :intent {:seq 4} :supersedes {:seq b :why "moved"})) ; 5
         (let [r (p/of :brian id)]
           (is (= :baselined (:at r)))
-          (is (= [:verify-baseline :design :decide-design] (mapv :stage (:owed (:next r))))
-              "the review of the replacement is owed, and named"))
+          (is (= :design (:stage (:next r))))
+          (is (= [:design :decide-design] (mapv :stage (:owed (:next r))))
+              "the replacement owes its design next, and no review of it"))
         (add! :baseline-review {:format :baseline-review :verdict :falsified
                                 :baseline-seq 5 :reason "untrue"
                                 :findings [{:cites ["c1"] :claim "c" :evidence ["e"]}]}) ; 6
-        (is (= [:verify-baseline :design :decide-design]
+        (is (= [:design :decide-design]
                (mapv :stage (:owed (:next (p/of :brian id)))))
-            "a review that did not hold leaves the verification owed, as the arc does")
-        (add! :baseline-review {:format :baseline-review :verdict :sufficient
-                                :baseline-seq 5 :reason "holds"})                ; 7
-        (let [r (p/of :brian id)]
-          (is (= :design (:stage (:next r))))
-          (is (= [:design :decide-design] (mapv :stage (:owed (:next r))))))
+            "a review run on demand, even one that did not hold, routes nothing")
         (add! :blocker {:format :blocker :summary "s" :needs "n?" :after "The work resumes once you answer."})
         (is (nil? (:owed (:next (p/of :brian id))))
             "a blocker outranks it, and nothing rides beside another stage")))))
@@ -1419,7 +1442,7 @@
             (ws/open-generation! :brian id {:format :generation :recut {:seq r} :words "split it"
                                             :ids ["agg"] :base-rev "abc"}))
           (let [r (p/of :brian id)]
-            (is (= :baseline-verified (:at r)))
+            (is (= :baselined (:at r)))
             (is (= :design (:stage (:next r))))
             (is (nil? (:layers r)) "the first generation's layers are not this one's progress"))
           (let [d2 (add! :design (assoc marked :supersedes {:seq d1 :why "re-cut"}))]

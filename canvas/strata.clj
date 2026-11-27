@@ -46,7 +46,8 @@
 
 (Stratum record-model
   "Any record read as one model of elements and claims, whatever era it was written in; models
-   overlaid and combined by id, and a combination is a model again."
+   overlaid and combined by id, and a combination is a model again; and which of a survey's
+   claims a design laid over it rests on."
   {:provided-by [report-model]
    :rests-on    [record-vocabulary]})
 
@@ -62,12 +63,15 @@
 ;; ── what the records mean, above the ledger ─────────────────────────────────
 
 (Stratum record-status
-  "Whether a record still holds: a design decidable, decided or cleared, a baseline verified, a
-   goal live — and what stops it, with the seqs that decide it. The one reading of what a
-   retraction unseats. And what a drain's records say now — every reading record-drain's interface
-   offers of a drain — and a slice's drain and recipe version."
+  "Whether a record still holds: a design decidable, buildable or cleared — cleared once the
+   premises it rests on are confirmed — a baseline verified, a goal live — and what stops it, with
+   the seqs that decide it. The one reading of what a retraction unseats. And what a drain's
+   records say now — every reading record-drain's interface offers of a drain — and a slice's
+   drain and recipe version."
   {:provided-by [record-standing record-drain]
-   :rests-on    [ledger record-vocabulary]})
+   ;; record-model directly: standing asks which survey claims a design rests on itself, not
+   ;; through the ledger.
+   :rests-on    [ledger record-model record-vocabulary]})
 
 (Stratum workstream-position
   "Where a workstream is, what it owes next and in which mode, who owes it, whether nido's recipe

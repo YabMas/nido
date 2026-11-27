@@ -1521,9 +1521,9 @@
   ;; The band could not: everything from authoring an intent to opening a draft
   ;; PR is :in-progress, so rows waiting on a baseline, on a decision and on a
   ;; person all read the same.
-  (let [html (str (h/html (board-row {:at :baseline-verified
+  (let [html (str (h/html (board-row {:at :baselined
                                       :next {:stage :design :mode :authoring}})))]
-    (is (str/includes? html "Baseline verified"))
+    (is (str/includes? html "Baseline written"))
     (is (str/includes? html "write the design"))))
 
 (deftest a-row-waiting-on-a-human-is-lit-and-one-that-is-not-is-muted
@@ -1532,7 +1532,7 @@
         plain (str (h/html (board-row {:at :blocked
                                        :next {:stage :answer-blocker :mode :human}} false)))
         nido' (str (h/html (board-row {:at :baselined
-                                       :next {:stage :verify-baseline :mode :mechanical}})))]
+                                       :next {:stage :design :mode :authoring}})))]
     (is (str/includes? mine "pos pos-you")
         "the activity says the person owes the move — that is what a board is scanned for")
     (is (not (str/includes? plain "pos-you"))
@@ -1731,7 +1731,7 @@
   ;; It was a bold word at the top of a section whose heading said nothing —
   ;; two lines to say one thing, and the heading was the emptier of them.
   (is (= "Status — Ready for your Land" (state/status-heading {:at :published})))
-  (is (= "Status — Baseline verified" (state/status-heading {:at :baseline-verified})))
+  (is (= "Status — Baseline written" (state/status-heading {:at :baselined})))
   (is (= "Status" (state/status-heading nil)) "no position, no dash"))
 
 (deftest the-status-heading-says-when-the-person-is-waited-on
@@ -2076,7 +2076,7 @@
 (deftest the-pane-and-its-board-row-say-the-same-thing
   (let [pane (views/workstream-pane
               {:project "nido" :ws-id "ws-c" :origin :scratch :stage :in-progress :label "c"
-               :position {:at :baselined :next {:stage :verify-baseline :mode :mechanical}}
+               :position {:at :baselined :next {:stage :design :mode :authoring}}
                :status {:owed-by :machine :live true}
                :doing {:source :claim :kind :baseline-round :round 1 :phase :judging :findings 0}
                :holds {:baseline {:seq 3 :record {:area "x"} :verified? false}}

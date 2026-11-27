@@ -32,8 +32,9 @@ bb --config ~/Code/nido/bb.edn nido:activate
 Do exactly what it says. In short: write the records the recipe owes — intent,
 baseline, design, as `/design` says — **from your understanding of this session
 so far**. Do not re-survey from scratch to make them look independent: their
-bias is expected, and the review loops (`bb nido:review:baseline`,
-`bb nido:review:design`) are what check them.
+bias is expected, and the design round (`bb nido:review:design`) is what checks
+them — the design itself, and the survey claims it rests on. Write the design
+straight after the survey: nothing verifies the survey first.
 
 Keep the person's steps theirs: an intent nothing in this conversation states,
 a design approval and a merge are the person's to give. When you reach one, end

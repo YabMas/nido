@@ -315,7 +315,7 @@
       [(str "Recipe: running, and the design is NOT cleared"
             (if (seq recorded) (str " (recorded: " (str/join ", " (map name recorded)) ")") " (nothing recorded yet)")
             ". Until it is, every unit turn runs read-only on the code, save the declaration dirs its session names — do not direct a unit to build.")
-       "  Direct units through what the recipe owes, in order: the intent (the person's to state: ask them, or for an :intent grant so a unit may write it), the baseline (judged by `bb nido:review:baseline`), the design (/design, judged and cleared by `bb nido:review:design`)."
+       "  Direct units through what the recipe owes, in order: the intent (the person's to state: ask them, or for an :intent grant so a unit may write it), the baseline (the survey, written first and verified by no round of its own), the design (/design, judged and cleared by `bb nido:review:design`, whose round checks the survey claims the design rests on; the landing waits on premises it confirmed)."
        "  A product question is a design question: put it to the person while designing, never after building."]
 
       :else

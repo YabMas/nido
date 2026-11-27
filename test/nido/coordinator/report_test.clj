@@ -2195,6 +2195,16 @@
     (is (true? (report/proceeds? d)))
     (is (false? (report/proceeds? (assoc d :unpaired-recommend {:was :ask :seq 12 :asks "Worth it now?"}))))))
 
+(deftest a-refuted-premise-is-not-proceeded-past-on-an-advisory-check
+  ;; A survey the design rests on is wrong there: the re-survey comes first, whatever else broke.
+  (let [d {:format :design-decision :recommend :resurvey
+           :checks [{:check :data-shaped :status :broken}]
+           :premise-rulings [{:id "agg-sums" :ruling :refuted :reason "r"}]}]
+    (is (false? (report/proceeds? d)))
+    (is (true? (report/proceeds? (assoc d :premise-rulings [{:id "agg-sums" :ruling :confirmed}])))
+        "a confirmed premise leaves the advisory reading as it was")
+    (is (= :resurvey (report/repair-before-asking d)))))
+
 ;; ── Strata ──────────────────────────────────────────────────────────────────
 ;; A record written since strata entered the model names the levels it touches in :strata, and a
 ;; design states no cut. The field is also the era marker: a record without it is read and judged

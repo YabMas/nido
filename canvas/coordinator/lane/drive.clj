@@ -44,8 +44,8 @@
   (Operation arc "A ledger read as the arc it travelled."
     {:signature [:=> [:catn [:entries :any] [:opts [:? :map]]] :any] :delegates [stage-of]})
   (Operation baseline-verified?
-    "Whether the newest baseline is still footing: found sufficient, and scoped for a goal
-     nothing has replaced since — standing's answer, never a presence test of its own."
+    "Whether the newest baseline was found sufficient and is scoped for a goal nothing has replaced
+     since — standing's answer, read by the surface; nothing on the arc routes on it."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :boolean]
      :delegates [workstream/latest-entry standing/of-baseline]})
   (Operation design-decided?
@@ -76,9 +76,9 @@
     {:signature [:=> [:catn [:position :any] [:kind :keyword]] [:maybe :map]]})
   (Operation amendment-owed
     "The stages the amendment of a goal still owes that goal's unit, in order — a rebaseline
-     while the unit's newest survey stands on the replaced goal, its verification until standing
-     verifies that survey, a design while the newest one stands on the replaced goal, its
-     decision until a round lets it proceed — each with the live goal and the seqs it cites or
+     while the unit's newest survey stands on the replaced goal, a design while the newest one
+     stands on the replaced goal or the survey is still to be written, its decision until a round
+     lets it proceed — each with the live goal and the seqs it cites or
      supersedes, and no text. One function of a goal, answered for whichever unit the caller
      names; a next action whose stage is the first owed by its newest survey's unit carries them
      as :owed. Read off the ledger's goal-amendment reading, with whether standing lets the

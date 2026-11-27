@@ -4,6 +4,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.generation :as generation]
+            [canvas.coordinator.report.model :as model]
             [canvas.coordinator.record.state :refer [WorkstreamId]]
             [canvas.coordinator.record.workstream :as workstream]
             [canvas.platform.project :refer [ProjectName]]
@@ -11,7 +12,8 @@
 
 (Kind Standing
   "Whether a stamped record still holds, and what stops it if it does not — decided, decidable,
-   what blocks it, who approved it."
+   buildable, cleared, the premises it rests on and which are confirmed, what blocks it, who
+   approved it."
   [:map [:decided? :boolean]
         [:decidable? :boolean]
         [:blocked [:maybe :any]]
@@ -27,9 +29,11 @@
   {:child [Standing]}
   (Operation of-design
     "Whether a stamped design record still holds, and what its standing rests on — the designs and
-     decisions it weighs read from the current generation's span, intents and baselines whole."
+     decisions it weighs read from the current generation's span, intents and baselines whole.
+     Cleared only when its clearance records every premise the design rests on as confirmed; no
+     baseline round's verdict enters it."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:design :map]] Standing]
-     :delegates [workstream/entries-of generation/current-span]})
+     :delegates [workstream/entries-of generation/current-span model/premises]})
   (Operation governing-design
     "The design that governs a workstream — the one record-generation's current-design names over
      the current span — read whole, or nil. Every reader of the governing design takes it from
@@ -51,8 +55,9 @@
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:design-seq :int]] :boolean]
      :delegates [proceeding-decision]})
   (Operation of-baseline
-    "Whether a stamped baseline is still footing a design may be written on: found sufficient at
-     its own number, and scoped for a goal nothing has replaced since."
+    "Whether a stamped baseline still stands — scoped for a goal nothing has replaced since, and not
+     retracted — and whether a review found it sufficient at its own number, which nothing on the
+     arc routes on."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:baseline :map]] :map]
      :delegates [workstream/entries-of]})
   (Operation of-intent

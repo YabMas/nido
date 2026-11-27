@@ -43,7 +43,6 @@
   {:intake            "Not started"
    :intent-stated     "Intent stated"
    :baselined          "Baseline written"
-   :baseline-verified "Baseline verified"
    :designed          "Design written"
    :design-decided    "Decision made"
    :design-cleared    "Cleared"
@@ -74,7 +73,6 @@
 (def ^:private stage-label
   {:establish-intent      "establish intent"
    :write-baseline        "write the baseline"
-   :verify-baseline       "verify the baseline"
    :design                "write the design"
    :decide-design         "decide on it"
    :implement             "implement it"
@@ -319,7 +317,7 @@
 
 (def ^:private arc-label
   "Arc stage -> its heading. A separate vocabulary from `stage-label`, which names
-   the NEXT ACTION (`:verify-baseline`, `:decide-design`) rather than the place a
+   the NEXT ACTION (`:write-baseline`, `:decide-design`) rather than the place a
    record belongs to. They read alike and answer different questions, so they are
    kept apart rather than merged into a table that would have to mean both."
   {:intent         "Intent"

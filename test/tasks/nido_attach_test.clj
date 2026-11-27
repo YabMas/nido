@@ -57,7 +57,7 @@
                                               :converged)]
           (is (= :converged (attach/attach! :brian id "/wt/impl-1")))
           (is (= "r-1" @followed)
-              "the position says :verify-baseline and a design round is live — it still follows"))))))
+              "the position says :design and a design round is live — it still follows"))))))
 
 (deftest attach-starts-nothing-when-a-person-owes-the-next-move
   (with-tmp
@@ -120,9 +120,6 @@
       (let [id (a-ws)]
         (units/open-unit! :brian id "impl-1" {:session "impl-1"})
         (baselined! id)
-        (ws/append-entry! :brian id {:kind :baseline-review}
-                          (pr-str {:format :baseline-review :baseline-seq 2
-                                   :verdict :sufficient :reason "r"}))
         (ws/append-entry! :brian id {:kind :design}
                           (pr-str {:format :design :strata [] :summary "s" :shape "sh"
                                    :model {:elements [{:id "m" :sort :module}]
@@ -132,12 +129,13 @@
                                    :baseline {:seq 2 :relation :within}
                                    :intent {:seq 1} :effort :S}))
         (ws/append-decision! :brian id
-                          (pr-str {:format :design-decision :design-seq 4
+                          (pr-str {:format :design-decision :design-seq 3
                                    :recommend :proceed :reason "r"
                                    :checks [{:check :decomposable :status :held :note "n"}]
                                    :asks "worth it?"}))
         (ws/append-entry-at! :brian id (count (:entries (ws/read-ws :brian id))) {:kind :design-cleared}
-                             (pr-str {:format :design-cleared :design {:seq 4}}))
+                             (pr-str {:format :design-cleared :design {:seq 3}
+                                      :premises {:baseline {:seq 2} :confirmed ["c1"]}}))
         (let [pos (pipeline/of :brian id)
               out (str/join "\n" (attach/skip-lines :brian id pos {:skip (#'attach/owed pos)}))]
           (is (str/includes? out "implement"))
@@ -150,10 +148,7 @@
     (fn []
       (let [id (a-ws)]
         (baselined! id)                                                          ; 1, 2
-        (ws/append-entry! :brian id {:kind :baseline-review}                     ; 3
-                          (pr-str {:format :baseline-review :baseline-seq 2
-                                   :verdict :sufficient :reason "r"}))
-        (ws/append-entry! :brian id {:kind :intent}                              ; 4
+        (ws/append-entry! :brian id {:kind :intent}                              ; 3
                           (pr-str {:format :intent :goal "wider" :done-when ["d"]
                                    :supersedes {:seq 1 :why "moved"}}))
         (let [pos (pipeline/of :brian id)
@@ -162,16 +157,15 @@
           (is (= (attach/amendment-lines (:owed (:next pos)))
                  (filterv #(or (str/starts-with? % "The goal amended") (re-find #"^  \d+\. " %)) out))
               "the position's chain, whole")
-          (is (= 4 (count (filter #(re-find #"^  \d+\. " %) out)))))))))
+          (is (= 3 (count (filter #(re-find #"^  \d+\. " %) out)))
+              "rebaseline, design, decide-design — no baseline round between them"))))))
 
 (deftest an-amendment-is-worded-as-its-whole-chain
   (is (= ["The goal amended to entry 4 still owes, in order:"
           "  1. a :baseline with :intent {:seq 4} and :supersedes {:seq 2 :why \"…\"}"
-          "  2. bb nido:review:baseline — until it answers `sufficient`"
-          "  3. a :design with :baseline {:seq <that baseline>} and :intent {:seq 4}, and :supersedes {:seq 3 :why \"…\"}"
-          "  4. bb nido:review:design — until it proceeds, which clears it"]
+          "  2. a :design with :baseline {:seq <that baseline>} and :intent {:seq 4}, and :supersedes {:seq 3 :why \"…\"}"
+          "  3. bb nido:review:design — until it proceeds, which clears it"]
          (attach/amendment-lines [{:stage :rebaseline :intent 4 :supersedes 2}
-                                  {:stage :verify-baseline :intent 4 :baseline nil}
                                   {:stage :design :intent 4 :baseline nil :supersedes 3}
                                   {:stage :decide-design :intent 4 :design nil}])))
   (is (= ["The goal amended to entry 4 still owes, in order:"
@@ -184,7 +178,22 @@
     (fn []
       (let [id (a-ws)]
         (baselined! id)
+        (ws/append-entry! :brian id {:kind :design}
+                          (pr-str {:format :design :strata [] :summary "s" :shape "sh"
+                                   :model {:elements [{:id "m" :sort :module}]
+                                           :claims [{:id "i" :about ["m"] :statement "i"
+                                                     :falsified-by "f" :evidence {:by :round}}]}
+                                   :standing {:relation :conforms}
+                                   :baseline {:seq 2 :relation :within}
+                                   :intent {:seq 1} :effort :S}))
         (with-redefs [activity/read-live (constantly nil)]
           (let [out (with-out-str (is (= :conducted (attach/attach! :brian id "/wt/impl-1"))))]
-            (is (str/includes? out "verify-baseline"))
+            (is (str/includes? out "decide-design"))
             (is (str/includes? out "conductor"))))))))
+
+(deftest a-survey-is-followed-by-the-design-not-a-baseline-round
+  (with-tmp
+    (fn []
+      (let [id (a-ws)]
+        (baselined! id)
+        (is (= {:stage :design :mode :authoring} (:next (pipeline/of :brian id))))))))

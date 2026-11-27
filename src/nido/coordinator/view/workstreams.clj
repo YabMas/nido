@@ -174,13 +174,13 @@
 
 (defn- standing-design
   "The design whose plan governs the workstream (`standing/governing-design` — the one
-   its gate opens under) when it stands — cleared, as landing asks — or nil. Only a
+   its gate opens under) when it stands — something let it be built (`:buildable?`) — or nil. Only a
    phased one is asked, so an unphased row pays no standing read: it has no progress
    whether or not its design stands."
   [project ws-id]
   (when-let [d (standing/governing-design project ws-id)]
     (when (and (seq (:phases d))
-               (:cleared? (standing/of-design project ws-id d)))
+               (:buildable? (standing/of-design project ws-id d)))
       d)))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :Workstream [:? :any]] :WorkstreamRow]}

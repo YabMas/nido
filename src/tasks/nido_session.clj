@@ -418,8 +418,10 @@
        "recorded on it yet. Write what the recipe owes before any code, in order (the /design "
        "skill, §7, has each form): first record the goal as the workstream's :intent, with a "
        "falsifiable :done-when — if the goal cannot carry one, halt on a :blocker saying what is "
-       "missing instead of inventing it; then the :baseline, judged by `bb nido:review:baseline`; "
-       "then the :design, cleared by `bb nido:review:design`. Only then build the goal.\n\n"
+       "missing instead of inventing it; then the :baseline, the survey of the area as it is, "
+       "which nothing verifies before the design; then the :design, cleared by "
+       "`bb nido:review:design`, whose round checks the survey claims the design rests on. "
+       "Only then build the goal.\n\n"
        brief))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}

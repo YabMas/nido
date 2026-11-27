@@ -105,8 +105,8 @@
      :delegates [baseline-prompt parse-baseline-review settled/code-identity
                  unresolved-subjects design/elements]})
   (Operation unverified-premise
-    "Why a design cannot be judged yet — the premise it rests on has not been verified, which is
-     a different answer from the design being wrong."
+    "Why a design cannot be judged yet — what standing says stops it: a retracted design or survey,
+     a goal moved, a survey re-surveyed since. A survey no baseline round reviewed is not one."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:design :map]] [:maybe :map]]
      :delegates [standing/of-design]})
   (Operation answered

@@ -3218,7 +3218,8 @@
     (add! :design-decision {:format :design-decision :recommend :proceed :design-seq 4 :reason "r"
                             :checks [{:check :relation-honest :status :held :note "n"}]})
     (workstream/append-entry-at! :brian id 5 {:kind :design-cleared}
-                                 (pr-str {:format :design-cleared :design {:seq 4}}))
+                                 (pr-str {:format :design-cleared :design {:seq 4}
+                                          :premises {:baseline {:seq 2} :confirmed ["c1"]}}))
     (add! :merged {:format :merged :pr "o/r#1" :url "u" :title "t" :design {:seq 4}})
     (workstream/close! :brian id :between-phases 4)
     id))

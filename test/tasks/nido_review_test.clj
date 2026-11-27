@@ -3047,3 +3047,10 @@
                       record/design-drift-refusal (constantly nil)]
           (is (str/includes? (check 0) "ok"))))
       (finally (fs/delete-if-exists f) (fs/delete-if-exists g)))))
+
+(deftest a-resurvey-that-named-nothing-says-none-was-named
+  ;; unrefuted-resurvey-narrows-to-named-subjects: the remedy says no claim OR element was named,
+  ;; and never blames findings for quoting no claim when they named an element.
+  (let [r (get @#'t/design-remedies :resurvey-carried)]
+    (is (str/includes? r "claim or element"))
+    (is (not (re-find #"quot\w* no (baseline )?claim" r)))))

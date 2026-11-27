@@ -535,6 +535,15 @@
                "it, and how they compose to produce the behaviour. Not the\n"
                "correctness of any line. A true statement that does not change one\n"
                "of those is not for this round.\n")
+          :decision
+          (str "Before you start: the subject is the COMMITMENT — what this change\n"
+               "claims about structure, and whether that claim stands against the\n"
+               "area as the baseline describes it — and THE PREMISES it rests on,\n"
+               "each checked against the code and ruled. Not whether the code is\n"
+               "right otherwise, and not the rest of the baseline: a defect in\n"
+               "either beyond a premise is a different round's finding.\n")
+          ;; The amender's: it checks no premise. A refuted one was repaired by the re-survey
+          ;; before it was handed the design, and the next judge checks the premises again.
           :commitment
           (str "Before you start: the subject is the COMMITMENT — what this change\n"
                "claims about structure, and whether that claim stands against the\n"
@@ -575,6 +584,13 @@
                                                              (update :claims unnamed)))
       (ids "shape")                    (dissoc :shape)
       (ids "composition")              (dissoc :composition))))
+
+(defn- outside-checks
+  "What a round holds outside its judge's checks, by id, as the prompt and the owed rulings read it:
+   `settled`, and each id of `excluded` (`narrowed-to`) with no settlement of its own. Read only
+   there — `settled` stays what was settled."
+  [settled excluded]
+  (merge (zipmap excluded (repeat {})) settled))
 
 (defn- owed-rulings
   "The ids of `record` a round owes its judge's ruling on: every subject `settled` does not name,
@@ -1271,6 +1287,44 @@
           "it; never cite it against a line of code.\n\n" stance "\n"))
    (level-reminder))))
 
+(defn- premises-block
+  "The cited survey's claims the design rests on (`model/premises`), each put to the judge to check
+   against the code and rule on under premise_rulings. Says so when there are none, so a judge never
+   reads an empty list as a survey it was not shown."
+  [claims]
+  (if (seq claims)
+    (str "\nTHE PREMISES — the survey's claims this design rests on: each is about an\n"
+         "element the design names, or the design cites it by id. CHECK EACH AGAINST THE\n"
+         "CODE and rule on it under premise_rulings, one ruling per id, every id:\n"
+         "  confirmed — you read the code and it is true; give the file:line you read.\n"
+         "  refuted   — it is false of the code. File a finding naming its id under\n"
+         "              claim-id, and recommend resurvey: the premise is wrong, and the\n"
+         "              survey is repaired before the design is.\n"
+         "  unchecked — you could not check it here; say why.\n"
+         "A design that is sound over a false premise is still standing on a false\n"
+         "premise. Nothing else checks these: the landing waits on premises a design\n"
+         "round confirmed.\n"
+         (str/join "\n"
+                   (map (fn [{:keys [id about statement falsified-by]}]
+                          (str "- [" id "] " statement
+                               (when (seq about) (str "\n    about:      " (str/join ", " about)))
+                               (when-not (str/blank? (str falsified-by))
+                                 (str "\n    refuted by: " falsified-by))))
+                        claims))
+         "\n")
+    (str "\nTHE PREMISES — none: this design names no element the survey makes a claim\n"
+         "about and cites none of its claims. premise_rulings is empty.\n")))
+
+(defn- broken-block
+  "The cited survey's claims the design declares it breaks, shown as the context the relation is
+   ruled in. Not checked: a claim the change is about to make false is no premise of it."
+  [claims]
+  (when (seq claims)
+    (str "\nCLAIMS THIS DESIGN SAYS IT BREAKS — context for relation-honest, NOT to be\n"
+         "checked against the code and not ruled under premise_rulings:\n"
+         (str/join "\n" (map (fn [{:keys [id statement]}] (str "- [" id "] " statement)) claims))
+         "\n")))
+
 (defn- baseline-block
   "The baseline the design was made against, at the level the design round needs it.
 
@@ -1285,18 +1339,31 @@
    health observations by name. A judge cannot tell `the baseline does not say`
    from `I was not shown it`, and the only recommendation that fits the first is
    :resurvey — so every round recommended :resurvey, and one of them reported a
-   module missing that the baseline had named all along."
-  [baseline]
+   module missing that the baseline had named all along.
+
+   Of the baseline's CLAIMS it shows only two kinds. `premises` — the claims the design rests on
+   (`model/premises`) — each to be checked against the code and ruled, which is the whole of the
+   survey's verification now: nothing checks a survey before its design is judged, so a claim the
+   design rests on is checked here or nowhere. `broken` — the claims the design says it breaks —
+   as context for the relation, never to be checked. No other claim is shown: one the design neither
+   rests on nor breaks is no premise of this decision, and printing it asks the judge to read the
+   whole survey for a design that touches a corner of it."
+  [baseline premises broken]
   (when baseline
     (str "\nTHE AREA AS BASELINED, before this was designed. Three of the four\n"
          "derivations are made against THIS. Where the baseline states something,\n"
          "derive against what it states — a baseline that is wrong about the area is\n"
-         "a finding, but a baseline you did not read is not one.\n\n"
+         "a finding, but a baseline you did not read is not one. Nobody has checked\n"
+         "this survey against the code before you: its claims this design rests on are\n"
+         "listed under THE PREMISES, and you check them.\n\n"
          "AREA: " (:area baseline) "\n"
          "BOUNDED BY: " (:bounded-by baseline) "\n"
          (when-let [s (:shape baseline)] (str "SHAPE: " s "\n"))
          (module-block (:modules baseline))
-         (when-let [c (:composition baseline)]
+         ;; A composition the survey's era reads as a claim (`model/claims`, under the id
+         ;; `composition`) is shown as every claim is, below, and only if selected there.
+         (when-let [c (when-not (some #(= "composition" (:id %)) (model/claims baseline))
+                        (:composition baseline))]
            (str "\nCOMPOSITION — how those are claimed to produce the behaviour:\n" c "\n"))
          (when-let [e (seq (:extension-points baseline))]
            (str "\nEXTENSION POINTS — where the design already admits extension. A\n"
@@ -1304,10 +1371,16 @@
                 "point not listed here is asking for the design to be revisited. This\n"
                 "is the yardstick for the declared relation:\n"
                 (bullets (map #(str (:at %) " — " (:how %)) e)) "\n"))
-         (if (contains? baseline :model)
-           (model-block (:model baseline) nil)
-           (str "\nLOAD-BEARING — what the baseline claims breaks if violated:\n"
-                (claim-block (:load-bearing baseline)) "\n"))
+         ;; The claims are read through `model/claims` whichever era wrote the survey, so they are
+         ;; the very claims `model/premises` derived the premises from — an older survey's
+         ;; composition included, which is a claim there under the id `composition`.
+         (let [premise? (set premises)
+               broken?  (set broken)
+               claims   (model/claims baseline)]
+           (str (when (contains? baseline :model)
+                  (model-block {:elements (get-in baseline [:model :elements])} nil))
+                (premises-block (filterv #(premise? (:id %)) claims))
+                (broken-block (filterv #(and (broken? (:id %)) (not (premise? (:id %)))) claims))))
          (when-let [h (seq (:health baseline))]
            (str "\nHEALTH OBSERVED — the design's routes cite these BY ID, and\n"
                 "routing-coherent is derived against them. :design means a weak design\n"
@@ -1387,9 +1460,17 @@
 (defn- relation-yardstick
   "The ids `design` is ruled on per id: `baseline`'s (`relation-subjects`), when the design declares
    a relation to it. A design from before the baseline event declares none and has no :breaks to hold
-   to them, so it gets none."
+   to them, so it gets none.
+
+   Of the survey's CLAIMS, only those the design rests on (`model/premises`) and those it declares
+   broken, whatever era wrote the design: the judge is shown no other survey claim (`baseline-block`),
+   and a claim about nothing the design names or cites is not one it can be asked to rule on. Every
+   module and stratum is ruled on as before."
   [design baseline]
-  (if (get-in design [:baseline :relation]) (relation-subjects baseline) []))
+  (if (get-in design [:baseline :relation])
+    (let [keep? (into (set (model/premises baseline design)) (report/broken-ids design))]
+      (filterv (fn [[k id]] (or (not= :claim k) (keep? id))) (relation-subjects baseline)))
+    []))
 
 (defn- relation-ids-lines
   "`subjects` (`relation-subjects`) as a judge or an amender reads them: one line per kind, each
@@ -2180,8 +2261,10 @@
    on with whether the record moved under each since. `:fixed` is `generation-fixed`'s: the
    generation's defining elements as the design that fixed them hid them (`fixed-block`)."
   [{:keys [design baseline stance intent disputes settled levels prior answers relation-prior stale
-           executed hot fixed]}]
+           executed hot fixed premises]}]
   (let [checked      (into #{} (map :id) (get-in (checks-of design (set (keys settled))) [:model :claims]))
+        premises     (or premises (model/premises baseline design))
+        broken       (report/broken-ids design)
         design       (judged-alone design)
         baseline     (judged-alone baseline)
         relation-ids (relation-yardstick design baseline)]
@@ -2267,7 +2350,7 @@
           (bullets (map #(str (:what %) " — visible as: " (:visible-how %)
                               (when-let [c (report/seam-closure %)] (str "; " c)))
                         ss)) "\n"))
-   (baseline-block baseline)
+   (baseline-block baseline premises broken)
    (when stance (str "\nPROJECT STANCE — framing only:\n" stance "\n"))
    "\nDERIVE THESE. Each is decidable; none is a matter of taste:\n\n"
    "  relation-honest   — does it stand where it says it stands? A design\n"
@@ -2382,9 +2465,9 @@
    "that shows a check broken names it in check; one that bears on none\n"
    "of them leaves check empty — a record contradicting itself or a claim it\n"
    "rests on is a defect under no derivation, and it is repaired like any other.\n"
-   "A finding behind a resurvey quotes the BASELINE claim it says is false in\n"
-   "cites, by its bracketed id — `[that-id] …` — or the re-survey is not told\n"
-   "which claim to re-read.\n\n"
+   "A finding behind a resurvey quotes the BASELINE claim or element it says is\n"
+   "false in cites, by its bracketed id — `[that-id] …` — or the re-survey is not\n"
+   "told what to re-read.\n\n"
    ;; Twice a record and then a judge credited a person with a change nobody had asked for —
    ;; "as the person directed", "the one your note ordered" — and the next round read it as authority.
    "A sentence crediting a PERSON with a decision — \"as the person directed\", \"the\n"
@@ -2464,7 +2547,7 @@
    (stale-block (apply dissoc stale (keys settled)))
    (executed-block (update executed :read #(apply dissoc % (keys settled))))
    (disputes-block disputes)
-   (level-reminder :commitment))))
+   (level-reminder :decision))))
 
 ;; ── Running a round ─────────────────────────────────────────────────────────
 
@@ -2527,10 +2610,11 @@
    The check enum is per round for the same reason: offered `decomposable` beside a prompt that
    defines only `stratified`, a judge answers the check it was never asked, and a `broken` on it
    reads as the advisory check `report/proceeds?` waives."
-  [design subjects owed]
+  [design subjects owed & [premises]]
   (let [checks (check-names (report/design-checks design))]
     (-> (json/parse-string (schemas :design-decision) true)
         (update-in [:properties :relation_rulings] exactly-these-rulings (mapv second subjects))
+        (update-in [:properties :premise_rulings] exactly-these-rulings (vec premises))
         (with-clause-keys owed)
         (assoc-in [:properties :checks :items :properties :check :enum] checks)
         (assoc-in [:properties :findings :items :properties :check :enum] (conj checks ""))
@@ -2653,7 +2737,7 @@
       (seq unchecked)  (assoc :unchecked unchecked)
       (seq clause)     (assoc :clause-rulings clause))))
 
-(declare refuted-ids site-spans)
+(declare refuted-ids named-ids site-spans premise-rulings refuted-premise-ids)
 
 (defn- rule
   "A parsed judgement, its ruling held to what the round asked: `checks` are the subjects put to the
@@ -3146,7 +3230,7 @@
    `claims` is the ids of the design's claims; a finding the judge keyed to none is paired with the
    one its prose names (`cite-paired`) before routing reads it, so a route cited beside that claim
    still takes the finding off it."
-  [json-str design-seq asked & [health intent claims]]
+  [json-str design-seq asked & [health intent claims premises]]
   (try
     (let [m (json/parse-string json-str true)
           named  (keep (fn [c]
@@ -3165,9 +3249,12 @@
                                                    (if (:held c) :held :broken)))
                                        :note   (str (:note c))})))
                        named)
+          ;; The findings as the judge returned them, before attribution, pairing or filing
+          ;; rewrites any: which premises they refute is read off these (`premise-rulings`).
+          returned (normalize-findings (:findings m) asked)
           findings (off-held-checks (mapv (comp (partial routing-attributed (set health))
                                                 (partial cite-paired (vec (sort claims))))
-                                          (normalize-findings (:findings m) asked))
+                                          returned)
                                     checks)
           said     (keyword (str (:recommend m)))
           moved    (into [] (keep (fn [{:keys [id because]}]
@@ -3175,9 +3262,16 @@
                                       (when-not (or (str/blank? id) (str/blank? because))
                                         {:id id :because because}))))
                          (when (sequential? (:secrets_moved m)) (:secrets_moved m)))
-          ;; A fixed element's secret moved is a re-cut whatever the checks say: within its
-          ;; generation no amendment may move it (`fixed-block`).
+          ;; A refuted premise is the survey's to repair before the design's: whatever the judge
+          ;; would have done to the design — amend it, re-cut it, or ask the person about it — the
+          ;; round's next step is the re-survey. A question or a re-cut judged over a wrong survey
+          ;; rests on what the re-survey corrects, and the design is judged again after it.
+          ;; Otherwise a fixed element's secret moved is a re-cut whatever the checks say: within
+          ;; its generation no amendment may move it (`fixed-block`).
+          held     (when (seq premises) (premise-rulings (:premise_rulings m) (vec premises) returned))
+          refuted? (seq (refuted-premise-ids {:premise-rulings held}))
           r        (cond
+                     (and refuted? (#{:proceed :amend :recut :resurvey :ask} said)) :resurvey
                      (seq moved) :recut
                      (and (= :recut said)
                           (not-any? #(and (decomposition-checks (:check %)) (= :broken (:status %)))
@@ -3235,9 +3329,69 @@
           (seq rulings)                          (assoc :relation-rulings rulings)
           (seq unasked)                          (assoc :unasked-checks unasked)
           (seq moved)                            (assoc :secrets-moved moved)
-          (and (= :recut said) (not= said r))    (assoc :judge-recommended said)
+          (and (#{:recut :proceed :amend :ask} said) (not= said r) (or (= :recut said) refuted?))
+          (assoc :judge-recommended said)
+          (seq held)                             (assoc :premise-rulings held)
           (seq stepped)                          (assoc :step-back stepped))))
     (catch Exception e {:refused :parse-error :message (or (ex-message e) (str (class e)))})))
+
+(defn- premise-rulings
+  "The judge's premise_rulings `raw` held to `premises` — the ids the round put to it
+   (`model/premises`) — as the decision's :premise-rulings, one per premise in that order.
+
+   A finding naming a premise's id refutes it, whatever the judge ruled beside it: a ruling is the
+   judge's word, a finding is what it found. Whatever repair it is filed for, too — a finding marked
+   for a person names the premise as surely as one for an amender, and the survey is repaired
+   before anyone is asked over it — so it is read through `named-ids`, never `refuted-ids`. These
+   rulings are the ONE reading of which premises a round refuted: the recommendation, the proceed,
+   the stage's routing and the re-survey's narrowing all read them. `findings` are the judge's as it
+   returned them (`normalize-findings`), before `routing-attributed`, `cite-paired` or
+   `off-held-checks` rewrites any: a premise a finding names is refuted whatever check or route
+   it is then filed under. A confirmation citing nothing it read is no
+   confirmation, a refutation no finding names is the judge's word only, and a premise left
+   without a ruling is unchecked — each said in its :reason, so a later round sees why it is asked
+   again."
+  [raw premises findings]
+  (let [by-id    (reduce (fn [acc e]
+                           (let [id (when (map? e) (slug (:id e)))]
+                             (if (or (str/blank? id) (contains? acc id)) acc (assoc acc id e))))
+                         {} (if (sequential? raw) raw []))
+        found    (into #{} (comp (remove #(or (:blocks %) (:unsettled %))) (mapcat named-ids)) findings)]
+    (mapv (fn [id]
+            (let [e      (get by-id id)
+                  ruling (keyword (str (:ruling e)))
+                  reason (str/trim (str (:reason e)))
+                  ev     (into [] (comp (map (comp str/trim str)) (remove str/blank?)) (:evidence e))]
+              (cond
+                (found id)
+                {:id id :ruling :refuted
+                 :reason (if (str/blank? reason) "a finding of this decision names it" reason)}
+
+                (and (= :confirmed ruling) (seq ev))
+                {:id id :ruling :confirmed :reason reason :checked-at ev}
+
+                (= :confirmed ruling)
+                {:id id :ruling :unchecked :reason "confirmed citing nothing it read"}
+
+                (= :refuted ruling)
+                {:id id :ruling :unchecked
+                 :reason (str "ruled refuted with no finding naming it"
+                              (when-not (str/blank? reason) (str ": " reason)))}
+
+                (= :unchecked ruling)
+                {:id id :ruling :unchecked :reason (if (str/blank? reason) "the judge gave no reason" reason)}
+
+                :else
+                {:id id :ruling :unchecked :reason "left without a ruling"})))
+          premises)))
+
+(defn- refuted-premise-ids
+  "The premises `decision` refuted, in order: its :premise-rulings ruled :refuted (`premise-rulings`).
+   Every reader of which premises a round refuted reads them here, never off the findings — whose
+   check status and repair classification say how a defect is repaired, not whether the survey is
+   wrong."
+  [decision]
+  (into [] (comp (filter #(= :refuted (:ruling %))) (map :id)) (:premise-rulings decision)))
 
 (defn- mismatched
   "The ids of `ids` whose ruling in `ruled` (by id) disagrees with `breaks`, the ids :breaks lists:
@@ -4015,7 +4169,7 @@
    verified record on this workstream's ledger: its judge is asked whether the derivations still
    hold (`moved-since`). A record reading as that one in all but its provenance launches no judge,
    and is answered by the verdict that one reached (`carried-review`)."
-  [{:keys [cwd code-cwd run-id label disputes baseline settled listing subject-identities
+  [{:keys [cwd code-cwd run-id label disputes baseline settled excluded listing subject-identities
            reviewer prior stale running refuted-with executed] :as opts}]
   (if-let [[project ws-id] (ledger-of opts)]
     (if-let [baseline (or baseline (ws/latest-entry project ws-id :baseline))]
@@ -4023,8 +4177,11 @@
         (or (undeclared-subjects project (or code-cwd cwd) baseline listing)
             (let [code-cwd (or code-cwd cwd)
                   settled  (or settled {})
-                  asked    (owed-rulings baseline settled)
-                  verified (when (and (seq settled) (empty? asked))
+                  ;; What the judge is not asked to check: the settled subjects, and what a
+                  ;; narrowed round excludes (`narrowed-to`) — only the first are settled.
+                  outside  (outside-checks settled excluded)
+                  asked    (owed-rulings baseline outside)
+                  verified (when (and (seq settled) (empty? excluded) (empty? asked))
                              (some->> (settled/ledger project ws-id) last-verified))]
               (if (and verified (:seq baseline)
                        (= (provenance-free baseline) (provenance-free (:baseline verified))))
@@ -4033,13 +4190,13 @@
                                  (:code-identity opts)
                                  (settled/code-identity code-cwd))
                       owed     (clauses-owed baseline asked)
-                      checks   (set (keys (apply dissoc (settled/subjects baseline) (keys settled))))
+                      checks   (set (keys (apply dissoc (settled/subjects baseline) (keys outside))))
                       round    {:cwd code-cwd :run-id run-id :kind :baseline-review
                                 :label label :reviewer reviewer
                                 :schema (baseline-review-schema owed)}
                       prompt   (baseline-prompt {:baseline baseline
                                                  :disputes disputes
-                                                 :settled settled
+                                                 :settled outside
                                                  :prior prior
                                                  :stale stale
                                                  :running running
@@ -4072,33 +4229,25 @@
   unverified-premise
   "Why this design cannot be judged yet, or nil when nothing stops it.
 
-   Three of the decision round's four derivations are made AGAINST the baseline.
-   On an unverified one the judge cannot tell `the baseline is wrong` from `the
-   baseline is right and the area is not what I would have described`, and only
-   the first has a remedy. That is not hypothetical: the first workstream to run
-   this loop recommended :resurvey seven times out of seven and never once
-   reached a decision, each round paying for a full derivation to rediscover
-   that nobody had verified the premise.
+   What stops it is standing's to say — a retracted design or survey, a goal superseded or
+   retracted, a survey re-surveyed after the design — and nido reads it out of its own ledger
+   before it spends a judge on it.
 
-   So the order is stated rather than discovered, and it costs nothing to state:
-   nido can read the answer out of its own ledger before it spends a judge on
-   it. Verify the baseline, then decide against it.
+   A survey no baseline round has reviewed is NOT one of them. It used to be: the order was
+   `verify the baseline, then decide against it`, and the baseline loop paid to verify every claim
+   of a survey before any design could be judged over it — 381 runs, a median 23 minutes each,
+   most of its findings narrowings of claims no design rested on. The survey's claims a design
+   rests on (`model/premises`) are checked by the design round itself now, and the landing waits on
+   premises those rounds confirmed. The name is kept for the element the declared design calls it
+   by.
 
-   The join used to live here, and lives in `standing` now — which asks two
-   questions where this asked one: has the baseline been verified, and has anyone
-   RETRACTED it since. A design decided on a baseline somebody later found false
-   is the case this round could not see, and the reason it could not is that a
-   verdict is a permanent record of a past reading while a retraction is a
-   statement about now.
-
-   A design citing NO baseline is still not gated: there is no premise to check,
-   the prompt says exactly that, and the round is judged on the design's own
-   merits."
+   A design citing NO baseline is not gated either: there is no premise to check, the prompt says
+   exactly that, and the round is judged on the design's own merits."
   [project ws-id design]
   (when (get-in design [:baseline :seq])
     (let [st (standing/of-design project ws-id design)]
       (when-not (:decidable? st)
-        {:outcome (or (:reason (:blocked st)) :premise-unverified)
+        {:outcome (or (:reason (:blocked st)) :undecidable)
          :detail  (:detail (:blocked st))}))))
 
 (defn- effective-design
@@ -4330,11 +4479,14 @@
    :strata-read — evidence from each level, never a second decision.
 
    Two of the no-verdict outcomes are read out of the records before a judge is
-   launched, and cost nothing: no design, and a design standing on a baseline
-   nobody verified. The second is the one that was previously discovered by
-   paying for the round — see `unverified-premise`. A design something already let be built is
-   never judged again (:already-cleared): a round over it could send back a design the arc is
-   building on, and the ledger refuses the decision anyway. A third is read out of the
+   launched, and cost nothing: no design, and a design whose standing stops it
+   being judged — a retracted survey or goal, a survey re-surveyed since (`unverified-premise`). A survey
+   no baseline round reviewed is not one: its claims the design rests on (`model/premises`) are
+   shown to this judge to check, ruled under :premise-rulings, and a refuted one makes the round a
+   :resurvey. A design standing calls cleared — its clearance covering every premise — is never
+   judged again (:already-cleared): a round over it could send back a design the arc is building
+   on, and the ledger refuses the decision anyway. A design cleared or granted with a premise
+   unconfirmed is judged, and its round confirms what is left. A third is read out of the
    declared design: a claim about something it does not declare — see
    `undeclared-subjects`.
 
@@ -4384,6 +4536,9 @@
                                           :reviewer reviewer :design design
                                           :listing  (or listing (design-check/elements project code-cwd))}))
                 relation (relation-yardstick design baseline)
+                ;; What the design rests on of the survey it cites — the one reading of it, which
+                ;; the judge checks and the clearance records.
+                premises (model/premises baseline design)
                 breaks   (get-in design [:baseline :breaks])
                 prior-rs (when (seq relation) (relation-prior! project ws-id design baseline))
                 asking   {:design   design
@@ -4399,15 +4554,22 @@
                           :answers  (answered project ws-id design run-id)
                           :relation-prior prior-rs
                           :hot      (hot-areas design (lineage-entries project ws-id design))
-                          :fixed    (generation-fixed project ws-id design)}
+                          :fixed    (generation-fixed project ws-id design)
+                          :premises premises}
                 round    {:cwd code-cwd :run-id run-id :kind :design-decision
                           :label label :reviewer reviewer
                           :schema (design-decision-schema design relation
-                                                          (clauses-owed design (decision-asked design settled)))}
+                                                          (clauses-owed design (decision-asked design settled))
+                                                          premises)}
                 prompt   (design-prompt asking)
-                parse    #(parse-design-decision % (:seq design) (set (report/design-checks design))
-                                                 (health-ids design baseline) (:intent asking)
-                                                 (into #{} (keep :id) (model/claims design)))
+                parse    (fn [answer]
+                           (let [d (parse-design-decision answer (:seq design) (set (report/design-checks design))
+                                                          (health-ids design baseline) (:intent asking)
+                                                          (into #{} (keep :id) (model/claims design))
+                                                          premises)]
+                             (cond-> d
+                               (and (seq premises) (:format d) (:seq baseline))
+                               (assoc :premise-baseline (:seq baseline)))))
                 result   (-> (judge-round! (assoc round :prompt prompt))
                              (judged parse)
                              (held-to-prior prior-rs)
@@ -4447,17 +4609,47 @@
       {:outcome :no-record :detail "this workstream's current generation holds no :design entry — nothing to review"})
     {:outcome :no-workstream :detail (str "cwd resolves to no nido session: " cwd)}))
 
-(defn- cleared?
-  "Does a `:design-cleared` on this workstream name the design at `design-seq`?
-
-   Asked AFTER the decision is appended, because that append is what may have
-   written one: the difference between a round whose design may now be built and
-   one whose clearance is still a write owed."
+(defn- clearance-written?
+  "Does a `:design-cleared` on this workstream name the design at `design-seq`?"
   [[project ws-id] design-seq]
   (boolean
    (when project
      (some #(= design-seq (get-in % [:design :seq]))
            (ws/entries-of project ws-id :design-cleared)))))
+
+(defn- cleared?
+  "Does a `:design-cleared` on this workstream name the design at `design-seq`, and does standing
+   count it — every premise the design rests on confirmed?
+
+   Asked AFTER the decision is appended, because that append is what may have
+   written one: the difference between a round whose design may now be built and
+   one whose clearance is still a write owed."
+  [[project ws-id :as ledger] design-seq]
+  (boolean
+   (when (clearance-written? ledger design-seq)
+     (when-let [design (ws/entry-at-seq project ws-id design-seq)]
+       (:cleared? (standing/of-design project ws-id design))))))
+
+(defn- confirmed-premises
+  "The premises of `design` (`model/premises`) the design rounds confirmed against the code, in the
+   survey's order: each a decision naming the design ruled :confirmed while reading the survey the
+   design cites, with no later decision of it refuting it. A premise confirmed in an earlier round
+   counts, so a round that confirms the rest completes the set rather than starting it again."
+  [project ws-id design]
+  (let [bseq     (get-in design [:baseline :seq])
+        premises (model/premises (when bseq (ws/entry-at-seq project ws-id bseq)) design)
+        held     (reduce (fn [acc d]
+                           (reduce (fn [acc {:keys [id ruling]}]
+                                     (case ruling
+                                       :confirmed (conj acc id)
+                                       :refuted   (disj acc id)
+                                       acc))
+                                   acc (:premise-rulings d)))
+                         #{}
+                         (filter #(and (= (:seq design) (:design-seq %))
+                                       (= bseq (:premise-baseline %)))
+                                 (ws/entries-of project ws-id :design-decision)))]
+    (filterv held premises)))
 
 (defn- clear-proceeding!
   "Append a `:design-cleared` for the design a decision just recommended
@@ -4508,10 +4700,13 @@
         :else
         (let [st (standing/of-design project ws-id design)]
           (when (:decidable? st)
-            (let [res (ws/append-entry-at!
-                       project ws-id at {:kind :design-cleared}
-                       (pr-str {:format :design-cleared
-                                :design {:seq design-seq}}))]
+            (let [bseq (get-in design [:baseline :seq])
+                  res  (ws/append-entry-at!
+                        project ws-id at {:kind :design-cleared}
+                        (pr-str (cond-> {:format :design-cleared
+                                         :design {:seq design-seq}}
+                                  bseq (assoc :premises {:baseline  {:seq bseq}
+                                                         :confirmed (confirmed-premises project ws-id design)}))))]
               (when (= :stale (:refused res))
                 (recur (inc attempts))))))))))
 
@@ -4622,7 +4817,8 @@
    implies has been asked for; `answer` is shaped as `append!`'s, whose `:contended` says it was
    asked for and could not be written.
 
-     :cleared              a clearance names the design
+     :cleared              a clearance names the design and confirms its every premise
+     :premise-unconfirmed  a clearance names it, short of a premise no round has confirmed
      :clearance-contended  the clearance is still unwritten
      standing's reason     the design no longer stands
 
@@ -4639,9 +4835,11 @@
       (:contended answer)                               :clearance-contended
       (nil? design)                                     :clearance-contended
       :else (let [st (standing/of-design project ws-id design)]
-              (if (:decidable? st)
-                :clearance-contended
-                (or (:reason (:blocked st)) :premise-unverified))))))
+              (cond
+                (not (:decidable? st))           (:reason (:blocked st))
+                ;; Written, and short of a premise: the next round checks what this one left.
+                (clearance-written? ledger n)    :premise-unconfirmed
+                :else                            :clearance-contended)))))
 
 (defn ^{:malli/schema [:=> [:cat :Path] :keyword]}
   clear!
@@ -4666,6 +4864,8 @@
         (or (nil? design)
             (not (report/proceeds? decision))) :nothing-to-clear
         (cleared? ledger (:seq design))     :cleared
+        ;; Its clearance is written already, short of a premise: a second one would say the same.
+        (clearance-written? ledger (:seq design)) :premise-unconfirmed
         :else (proceeding-status ledger decision
                                  {:contended (= :contended (clear-proceeding! project ws-id (:seq design)))})))
     :no-workstream))
@@ -7205,6 +7405,9 @@
    applies:
 
      :not-round-1   the run is past round 1, or repairing what it refuted
+     :narrowed      the run is a re-survey narrowed to what a design round found wrong
+                    (`narrowed-to`): `j` ruled on what it was handed, never on exactly those, so
+                    its findings and verdict are not this run's to take
      :no-identity   the tree has no identity, so no reading of it can be matched
      :unidentified  `j` carries no identity — the tree moved while it was read, or could not be
                     read — so it banks nothing at any tree; not a base that moved since
@@ -7215,6 +7418,10 @@
      :carried       `j` restated an earlier verdict with no judge launched
      :unruled       `j` left a check, or a baseline id, without a ruling
      :read-once     `j` rested on a first reading, which is owed a second
+     :premises-unruled  `j` judged a design that rests on premises (`model/premises`) and ruled
+                    none of them — a decision from before premises were ruled — so it says
+                    nothing about which the round refuted, and nothing a re-survey could be
+                    narrowed to or a clearance could record (`premise-rulings`)
      :superseded    a later record answers `subject`
      :retracted     `j`'s subject was retracted
      :answered      a person answered a blocker parked after `j` — the question a round stops on
@@ -7227,6 +7434,7 @@
   (let [n (:seq subject)]
     (cond
       (or (not= 1 (:iter ctx)) (get-in ctx [:carry :under-repair])) :not-round-1
+      (seq (get-in ctx [:config :only]))                             :narrowed
       (nil? (:code-identity reading))                                :no-identity
       (nil? (:code-identity j))                                      :unidentified
       (not= (:code-identity reading) (:code-identity j))
@@ -7234,6 +7442,9 @@
       (:carried-from j)                                              :carried
       (or (seq (:unruled j)) (seq (:relation-unruled j)))            :unruled
       (or (seq (:read-once j)) (:amendment-read-once j))             :read-once
+      (and (= :design (:format subject)) (not (contains? j :premise-rulings))
+           (seq (model/premises (stages/cited-baseline [project ws-id] subject) subject)))
+      :premises-unruled
       (some #(= n (get-in % [:supersedes :seq])) (ws/entries-of project ws-id (:format subject)))
       :superseded
       (some #(= n (get-in % [:retracts :seq])) (ws/entries-of project ws-id :retraction))
@@ -7924,6 +8135,32 @@
   (let [because (get-in ctx [:carry :stale-because])]
     (into {} (map (fn [id] [id (get because id)])) (get-in ctx [:carry :stale]))))
 
+(defn- narrowed-to
+  "`inputs` (`judge-inputs`) for a round put to its judge over `only` and nothing else: every
+   other subject of `subject` not already settled named under :excluded, and every id of `only` a
+   check whatever its confirmations said — taken off :settled. `inputs` unchanged when `only` is
+   empty.
+
+   The re-survey a design round starts (`resurvey-refutations`): it repairs what that round found
+   wrong, and a judge handed the rest of the survey would re-verify claims no design rests on —
+   the cost the design round's own premise check exists to bound.
+
+   An exclusion is its OWN shape, never a settlement: nothing confirmed it, so no reader that
+   counts settled subjects as confirmed — a confirmation overriding one (`with-readings`), a
+   carried verdict, a clearance's premise record — may read it as one. It is held outside the
+   judge's checks exactly where a settled subject is (`baseline-review!`'s `outside`), and
+   nowhere else."
+  [inputs only subject]
+  (if (empty? only)
+    inputs
+    (let [only    (set only)
+          settled (apply dissoc (or (:settled inputs) {}) only)]
+      (assoc inputs
+             :settled  settled
+             :excluded (into (sorted-set)
+                             (remove #(or (only %) (contains? settled %)))
+                             (keys (settled/subjects subject)))))))
+
 (defn- run-judge-stage
   [ctx]
   (let [{:keys [cwd code-cwd run-id reviewer]} (:config ctx)
@@ -7944,18 +8181,23 @@
         ;; read: never settled, so no round can answer it without a judge, and shown that judge as
         ;; what a confirmation would overturn. Once amended, the record is not the one it refuted.
         refuted (when-not (get-in ctx [:carry :under-repair]) (:refuted (:config ctx)))
-        inherited (inherited-stale ctx ledger :baseline-review subject)
-        {:keys [standing single owed settled knock-ons prior]}
+        ;; A narrowed round's alone: a question about a subject it holds outside its checks reaches
+        ;; no judge of it, and its amender is not sent to repair that subject.
+        only      (not-empty (set (:only (:config ctx))))
+        inherited (cond-> (inherited-stale ctx ledger :baseline-review subject)
+                    only (select-keys only))
+        {:keys [standing single owed settled knock-ons prior excluded]}
         (-> (judge-inputs project ws-id :baseline subject reading subject run-id
                           (concat (get-in ctx [:carry :stale]) (keys refuted) (keys inherited)))
-            (update :prior merge refuted))
+            (update :prior merge refuted)
+            (narrowed-to only subject))
         stands? #(and (seq (:findings %)) (not (report/review-holds? %)))
         lost    (ledger-lost ctx ledger)
         reused  (standing-judgement ctx ledger :baseline-review :baseline-seq subject reading stands?)
         newest  (newest-judgement ledger :baseline-review :baseline-seq subject)
         again   (rejudged ctx ledger subject reading newest stands?)
         judge   (round-judge ctx reviewer again newest)
-        asked   (cond reused #{} subject (owed-rulings subject settled))
+        asked   (cond reused #{} subject (owed-rulings subject (outside-checks settled excluded)))
         lineage (if (and project subject)
                   (lineage-of project ws-id :baseline-review :baseline-seq subject)
                   [])
@@ -7966,6 +8208,7 @@
                     :executed (executed-readings ctx subject judge)
                     :baseline subject
                     :settled settled
+                    :excluded excluded
                     :prior prior
                     :stale (merge inherited (stale-questions ctx))
                     :running (refuted-running subject lineage)
@@ -9907,10 +10150,70 @@
                      c
                      (assoc c :status :unrecorded :control :escalate
                             :unrecorded {:would-have-ended (:status c)
-                                         :ledger (when project (str (name project) "/" ws-id))}))))]
+                                         :ledger (when project (str (name project) "/" ws-id))}))))
+        ;; What the round hands on: to its amender on the last branch below, and with a refuted
+        ;; premise to the re-survey and the amendment after it.
+        filed     (fn [{c :check}] (filter #(= c (:check %)) (:findings record)))
+        ;; A broken check's filings by whose they are, each half its own handle: [person? filings].
+        ;; Handed whole, a check mixing the two names the person's claims to the amender, which
+        ;; then disputes a line it half repaired, and the dispute is keyed on the claim it
+        ;; conceded. Only an :ask marks a finding the person's, so on any other recommendation
+        ;; this is the whole check, as one. A check with nothing filed is the amender's
+        ;; (`for-person?`).
+        halves    (fn [c]
+                    (let [all (filed c)
+                          person (filterv :for-person all)
+                          derivable (filterv (complement :for-person) all)]
+                      (cond-> []
+                        (or (seq derivable) (empty? all)) (conj [false derivable])
+                        (seq person)                      (conj [true person]))))
+        claims-of #(into [] (comp (keep (fn [f] (not-empty (str (:claim-id f))))) (distinct)) %)
+        ;; What a broken check with no claim to name is told apart by, and what tells one
+        ;; counterexample to it from the next: the code its findings cite.
+        evidence-of #(into [] (comp (mapcat :evidence) (distinct)) %)
+        handle    (fn [f] (assoc f :disputed-n (disputed-n (:history ctx) design-finding-base-key f)))
+        ;; A finding that broke none of the four, carried under the claim it is about.
+        ;; `amend` is `a derivable defect in the record itself` and `resurvey` is `the
+        ;; PREMISE is wrong`, and neither has a check a finding could name, so every
+        ;; finding motivating one names none BY CONSTRUCTION — which is also the shape
+        ;; `settled-block` asks the judge for when a settled claim turns out false. A
+        ;; round that carried only its broken checks would hand an amender nothing on
+        ;; exactly the two recommendations that mean repair the record. One filed under a
+        ;; check this decision ruled held is carried the same way, the check it named kept
+        ;; as :filed-under: the amender is handed it regardless, so leaving it out here
+        ;; only hides the repair from the report and from every identity read off these.
+        statuses       (check-statuses record)
+        claim-findings (into [] (comp (filter #(claim-finding? statuses %))
+                                      (map #(handle (cond-> (-> %
+                                                                (dissoc :check)
+                                                                (assoc :claim-ids
+                                                                       (into [] (keep (comp not-empty str))
+                                                                             [(:claim-id %)])))
+                                                      (:check %) (assoc :filed-under (:check %))))))
+                             (:findings record))
+        findings  (raised-since
+                   design-finding-base-key (:iter ctx) (:history ctx)
+                   (-> (vec (for [c (broken-checks record)
+                                  [person? fs] (halves c)]
+                              (handle (cond-> (assoc c :claim-ids (claims-of fs))
+                                        (seq (evidence-of fs)) (assoc :evidence (evidence-of fs))
+                                        person?                (assoc :for-person true)))))
+                       (into claim-findings)
+                       (into (map handle) unsettled)))
+        disputed?   #(>= (:disputed-n %) 2)]
     (cond
       (:outcome record)
       (with-appended (assoc ctx :record record :status (:outcome record))
+                     (put! ledger record))
+
+      ;; A refuted premise outranks every other end the round could reach — a second reading, an
+      ;; ask, a proceed, a dispute, an underivable check: the survey the design was judged over is
+      ;; wrong there, so the round's next step is its re-survey (`refuted-premise-ids`), and what
+      ;; else the round said is judged again over the corrected survey. ONE precedence decision,
+      ;; taken here before any of them, so no branch below can be reached over a refuted premise.
+      (seq (refuted-premise-ids record))
+      (with-appended (assoc ctx :record record :findings findings
+                            :underivable (underivable-checks record))
                      (put! ledger record))
 
       ;; Would proceed, or stop for a person over nothing derivable (`asks-only?`), on claims it read
@@ -9960,118 +10263,73 @@
                        answer))
 
       :else
-      (let [filed     (fn [{c :check}] (filter #(= c (:check %)) (:findings record)))
-            ;; A broken check's filings by whose they are, each half its own handle: [person? filings].
-            ;; Handed whole, a check mixing the two names the person's claims to the amender, which
-            ;; then disputes a line it half repaired, and the dispute is keyed on the claim it
-            ;; conceded. Only an :ask marks a finding the person's, so on any other recommendation
-            ;; this is the whole check, as one. A check with nothing filed is the amender's
-            ;; (`for-person?`).
-            halves    (fn [c]
-                        (let [all (filed c)
-                              person (filterv :for-person all)
-                              derivable (filterv (complement :for-person) all)]
-                          (cond-> []
-                            (or (seq derivable) (empty? all)) (conj [false derivable])
-                            (seq person)                      (conj [true person]))))
-            claims-of #(into [] (comp (keep (fn [f] (not-empty (str (:claim-id f))))) (distinct)) %)
-            ;; What a broken check with no claim to name is told apart by, and what tells one
-            ;; counterexample to it from the next: the code its findings cite.
-            evidence-of #(into [] (comp (mapcat :evidence) (distinct)) %)
-            handle    (fn [f] (assoc f :disputed-n (disputed-n (:history ctx) design-finding-base-key f)))
-            ;; A finding that broke none of the four, carried under the claim it is about.
-            ;; `amend` is `a derivable defect in the record itself` and `resurvey` is `the
-            ;; PREMISE is wrong`, and neither has a check a finding could name, so every
-            ;; finding motivating one names none BY CONSTRUCTION — which is also the shape
-            ;; `settled-block` asks the judge for when a settled claim turns out false. A
-            ;; round that carried only its broken checks would hand an amender nothing on
-            ;; exactly the two recommendations that mean repair the record. One filed under a
-            ;; check this decision ruled held is carried the same way, the check it named kept
-            ;; as :filed-under: the amender is handed it regardless, so leaving it out here
-            ;; only hides the repair from the report and from every identity read off these.
-            statuses       (check-statuses record)
-            claim-findings (into [] (comp (filter #(claim-finding? statuses %))
-                                          (map #(handle (cond-> (-> %
-                                                                    (dissoc :check)
-                                                                    (assoc :claim-ids
-                                                                           (into [] (keep (comp not-empty str))
-                                                                                 [(:claim-id %)])))
-                                                          (:check %) (assoc :filed-under (:check %))))))
-                                 (:findings record))
-            findings  (raised-since
-                       design-finding-base-key (:iter ctx) (:history ctx)
-                       (-> (vec (for [c (broken-checks record)
-                                      [person? fs] (halves c)]
-                                  (handle (cond-> (assoc c :claim-ids (claims-of fs))
-                                            (seq (evidence-of fs)) (assoc :evidence (evidence-of fs))
-                                            person?                (assoc :for-person true)))))
-                           (into claim-findings)
-                           (into (map handle) unsettled)))
-            disputed?   #(>= (:disputed-n %) 2)]
-        (cond
-          ;; The judge's own stop for a person. What reaches the amender first is only what the
-          ;; question does not cover — a derivable defect left for the person would be asked over,
-          ;; and re-found by the run that resumes after the answer. Nothing derivable left, or a
-          ;; derivable finding already objected to twice, and the round stops for the person
-          ;; holding every finding it made. Going on to the amender, the round keeps the person's
-          ;; as :asked-findings — out of :findings, which is what the amender answers and what
-          ;; the loop counts attempts and stalls on, but in the round's history (`trajectory`).
-          (= :ask (:recommend record))
-          (let [derivable (filterv (complement :for-person) findings)]
-            (if (and (seq derivable) (not-any? disputed? derivable))
-              (let [answer (put! ledger record)]
-                ;; The question stands from this round, whatever the amender does next: the person
-                ;; is asked now rather than when the run ends.
-                (park-run-ask! ledger record (:seq answer) run-id (:iter ctx))
-                (with-appended (cond-> (assoc ctx :record record :findings derivable
-                                              :underivable (underivable-checks record))
-                                 (some :for-person findings)
-                                 (assoc :asked-findings (filterv :for-person findings)))
-                               answer))
-              (final! (assoc ctx :record record :findings findings
-                             :underivable (underivable-checks record)
-                             :control :escalate :status :asked))))
+      (cond
+        ;; The judge's own stop for a person. What reaches the amender first is only what the
+        ;; question does not cover — a derivable defect left for the person would be asked over,
+        ;; and re-found by the run that resumes after the answer. Nothing derivable left, or a
+        ;; derivable finding already objected to twice, and the round stops for the person
+        ;; holding every finding it made. Going on to the amender, the round keeps the person's
+        ;; as :asked-findings — out of :findings, which is what the amender answers and what
+        ;; the loop counts attempts and stalls on, but in the round's history (`trajectory`).
+        (= :ask (:recommend record))
+        (let [derivable (filterv (complement :for-person) findings)]
+          (if (and (seq derivable) (not-any? disputed? derivable))
+            (let [answer (put! ledger record)]
+              ;; The question stands from this round, whatever the amender does next: the person
+              ;; is asked now rather than when the run ends.
+              (park-run-ask! ledger record (:seq answer) run-id (:iter ctx))
+              (with-appended (cond-> (assoc ctx :record record :findings derivable
+                                            :underivable (underivable-checks record))
+                               (some :for-person findings)
+                               (assoc :asked-findings (filterv :for-person findings)))
+                             answer))
+            (final! (assoc ctx :record record :findings findings
+                           :underivable (underivable-checks record)
+                           :control :escalate :status :asked))))
 
-          (some disputed? findings)
-          (final! (assoc ctx :record record :findings findings
-                         :underivable (underivable-checks record)
-                         :control :escalate :status :disputed))
+        (some disputed? findings)
+        (final! (assoc ctx :record record :findings findings
+                       :underivable (underivable-checks record)
+                       :control :escalate :status :disputed))
 
-          (seq findings)
-          (with-appended (assoc ctx :record record :findings findings
-                                :underivable (underivable-checks record))
-                         (put! ledger record))
+        (seq findings)
+        (with-appended (assoc ctx :record record :findings findings
+                              :underivable (underivable-checks record))
+                       (put! ledger record))
 
-          ;; Nothing to repair, and claims or relation ids it was handed that it neither confirmed
-          ;; nor refuted: a proceed over them does not proceed (`report/proceeds?`). Left open for the
-          ;; next round's judge, which is the other one; `stalled?` ends a run they never close.
-          (or (seq (:unruled record)) (seq (:relation-unruled record)))
-          (with-appended (assoc ctx :record record :findings [] :control :next-round
-                                :underivable (underivable-checks record))
-                         (put! ledger record))
+        ;; Nothing to repair, and claims or relation ids it was handed that it neither confirmed
+        ;; nor refuted: a proceed over them does not proceed (`report/proceeds?`). Left open for the
+        ;; next round's judge, which is the other one; `stalled?` ends a run they never close.
+        (or (seq (:unruled record)) (seq (:relation-unruled record)))
+        (with-appended (assoc ctx :record record :findings [] :control :next-round
+                              :underivable (underivable-checks record))
+                       (put! ledger record))
 
-          ;; Nothing an amender could repair, and a check the round could not derive at
-          ;; all: what is left is the missing yardstick. An amender told to fix one would
-          ;; amend a true record until the complaint stopped. Read off the CHECKS and
-          ;; never off the absence of findings — a round can find nothing for reasons
-          ;; that have nothing to do with a yardstick, and this status is a claim about
-          ;; the yardstick.
-          (seq (underivable-checks record))
-          (final! (assoc ctx :record record :findings []
-                         :underivable (underivable-checks record)
-                         :control :escalate :status :underivable))
+        ;; Nothing an amender could repair, and a check the round could not derive at
+        ;; all: what is left is the missing yardstick. An amender told to fix one would
+        ;; amend a true record until the complaint stopped. Read off the CHECKS and
+        ;; never off the absence of findings — a round can find nothing for reasons
+        ;; that have nothing to do with a yardstick, and this status is a claim about
+        ;; the yardstick.
+        (seq (underivable-checks record))
+        (final! (assoc ctx :record record :findings []
+                       :underivable (underivable-checks record)
+                       :control :escalate :status :underivable))
 
-          ;; The round will not proceed, derived every check, broke none, and made no
-          ;; finding. It has contradicted itself, so there is nothing to hand an amender and
-          ;; no yardstick to blame. The decision is appended and its reason is what the
-          ;; person reads.
-          :else
-          (final! (assoc ctx :record record :findings []
-                         :underivable []
-                         :control :escalate :status :nothing-to-amend)))))))
+        ;; The round will not proceed, derived every check, broke none, and made no
+        ;; finding. It has contradicted itself, so there is nothing to hand an amender and
+        ;; no yardstick to blame. The decision is appended and its reason is what the
+        ;; person reads.
+        :else
+        (final! (assoc ctx :record record :findings []
+                       :underivable []
+                       :control :escalate :status :nothing-to-amend))))))
 
 (def design-judge-stage
   "Derive everything derivable, and stop the moment nothing is left.
+
+   A round that refuted a premise (`refuted-premise-ids`) ends none of the ways below, whatever else
+   it found or asked: its next step is the re-survey, and the design is judged again after it.
 
    Six ways to end here and only one of them is convergence-shaped. :asked
    escalates whoever the design owes: the judge said the repair is a person's
@@ -10107,22 +10365,37 @@
    (with-veto design-finding-base-key run-design-judge-stage)})
 
 (defn- resurvey-refutations
-  "What the design round in `ctx` found against `cited`'s own claims, as `settled/prior-findings`
-   shapes it — `{id {:ws-id :seq :finding :restated? false}}` — for the nested baseline loop's
-   `:refuted`. Only ids `cited` carries as subjects: a finding about the design's own claims is not
-   the baseline's to answer. A finding names a baseline claim by its :claim-ids or by quoting it
-   `[id]` in :cites (`settled/names?`) — a premise finding is filed under the design's claim it
-   undermines, and the baseline's claim it says is false is often only in what it cites. `:seq` is
-   the decision that found it, nil when none was appended."
-  [ctx ws-id cited]
-  (let [subjects (settled/subjects cited)
-        n        (or (:appended-seq ctx) (:reused-seq ctx))]
-    (into {} (for [f  (:findings ctx)
-                   id (distinct (concat (:claim-ids f) (filter #(settled/names? f %) (sort (keys subjects)))))
-                   :when (contains? subjects id)]
+  "What the re-survey the design round in `ctx` calls for must put to its judge, each id with the
+   finding naming it, as `settled/prior-findings` shapes it — `{id {:ws-id :seq :finding
+   :restated? false}}` — for the nested baseline loop's `:refuted` and `:only`.
+
+   With a premise refuted (`refuted-premise-ids`): the refuted ones `design` rests on
+   (`model/premises`), and nothing else — a survey claim it does not rest on is no premise this
+   round refuted. With none: every subject of `cited` a finding names that a judge can rule on
+   (`settled/nothing-to-check?`), an element as much as a claim, because the round called the
+   survey wrong over what those findings name. Empty when they name none.
+
+   A finding names a subject by its :claim-ids or :claim-id, or by quoting it `[id]` in :cites
+   (`settled/names?`) — one is often filed under the design's claim it undermines, and what it says
+   is false in the survey is then only in what it cites. `:seq` is the decision that found it, nil
+   when none was appended."
+  [ctx ws-id cited design]
+  (let [decision (:record ctx)
+        n        (or (:appended-seq ctx) (:reused-seq ctx))
+        refuted  (refuted-premise-ids decision)
+        naming   (fn [id] (or (first (filter #(some #{id} (named-ids %)) (:findings decision)))
+                              (first (filter #(settled/names? % id) (:findings decision)))))
+        ids      (if (seq refuted)
+                   (filter (set (model/premises cited design)) refuted)
+                   (for [[id content] (sort-by key (settled/subjects cited))
+                         :when (and (not (settled/nothing-to-check? content)) (naming id))]
+                     id))]
+    (into {} (for [id ids
+                   :let [f (naming id)
+                         r (some #(when (= id (:id %)) (:reason %)) (:premise-rulings decision))]]
                [id {:ws-id ws-id :seq n :restated? false
                     :finding {:claim-id id
-                              :claim    (or (:claim f) (:note f))
+                              :claim    (or (:claim f) (:note f) r)
                               :cites    (vec (:cites f))
                               :evidence (vec (:evidence f))}}]))))
 
@@ -10155,11 +10428,13 @@
 (defn- resurvey!
   "Repair the premise by running the baseline loop, then come back.
 
-   The nested loop is handed what this round found against the cited baseline's claims
-   (`resurvey-refutations`), which it may not leave settled: a re-survey ordered over a claim must
-   put that claim to a judge, whatever its confirmations said before. What came of it travels as
-   `:resurvey-outcome`, because the amender is told different things for a corrected premise and
-   one a judge upheld.
+   The nested loop is handed what this round found wrong with the survey: the premises it refuted,
+   else the survey subjects its findings name (`resurvey-refutations`). It may leave none of them
+   settled: a re-survey ordered over a subject must put it to a judge, whatever its confirmations
+   said before. It is narrowed to them by `:only` — every other subject is held outside its
+   checks — because re-verifying the rest of the survey is the cost checking premises bounds. A
+   round that named nothing a judge can rule on narrows nothing. What came of it travels as `:resurvey-outcome`, because the amender is told different things for a
+   corrected premise and one a judge upheld.
 
    One nobody read ends the run :resurvey-carried. A nested loop handed no refutation, over a
    baseline whose subjects are all settled, carries an earlier review forward with no judge, and
@@ -10190,7 +10465,9 @@
         ;; narrow follow-up written beside the broad baseline it came out of — and
         ;; repairing the newest instead would leave the cited one untouched
         ;; however many rounds it ran.
-        cited (stages/cited-baseline [project ws-id] (newest-design project ws-id))
+        design (newest-design project ws-id)
+        cited (stages/cited-baseline [project ws-id] design)
+        refuted (not-empty (resurvey-refutations ctx ws-id cited design))
         ;; Not the design round's tree: that one carries the design's declaration,
         ;; which a baseline describing the area before the change must not be
         ;; judged against. A tree the caller named is read as given.
@@ -10208,7 +10485,10 @@
                                   :reviewer reviewer
                                   :emit (fn [_])
                                   :baseline    cited
-                                  :refuted     (not-empty (resurvey-refutations ctx ws-id cited))
+                                  :refuted     refuted
+                                  ;; Exactly what this round found wrong, settled or not, and no
+                                  ;; other subject of the survey (`narrowed-to`).
+                                  :only        (set (keys refuted))
                                   :pipeline    baseline-pipeline
                                   :judged-after :judge
                                   :finding-key baseline-finding-key

@@ -4,8 +4,8 @@
    stage.
 
    NAMES NO STAGE. Every other way into this pipeline takes one as an argument —
-   `bb nido:review:baseline` says which round it wants before anything has
-   looked at the workstream — so a verb is an unchecked assertion about state.
+   `bb nido:review:design` says which round it wants before anything has looked
+   at the workstream — so a verb is an unchecked assertion about state.
    Here the caller says which workstream and `pipeline/of` says what is due; a
    live round is followed, and what is owed is said with who runs it."
   (:require
@@ -100,8 +100,6 @@
                (case stage
                  :rebaseline      (str "a :baseline with :intent {:seq " intent "}"
                                        (when supersedes (str " and :supersedes {:seq " supersedes why)))
-                 :verify-baseline (str "bb nido:review:baseline" (when baseline (str " :seq " baseline))
-                                       " — until it answers `sufficient`")
                  :design          (str "a :design with :baseline {:seq " (or baseline "<that baseline>")
                                        "} and :intent {:seq " intent "}"
                                        (when supersedes (str ", and :supersedes {:seq " supersedes why)))
