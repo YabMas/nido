@@ -9,8 +9,14 @@
    starts at the present, so turning a trigger on does not replay the channel's backlog.
 
    The cursor advances only past a message deliver! did not answer :failed for; a live event
-   whose delivery failed is left unacked, and Slack redelivers it. A live message moves the
+   whose delivery failed is left unacked and puts the instance behind, so its next catch-up reads
+   the message again — whatever Slack does with an unacked envelope. A live message moves the
    cursor only while catch-up has reached the present; until one does, catch-up is tried again.
+
+   Live message events reach it only while the Slack app subscribes its bot to message.channels
+   and message.groups. A catch-up that delivers a message posted while the connection was open —
+   one never heard live — says so in the instance's health (:live-messages-missing), until a live
+   message is heard again.
 
    See spec §Polling & identity mechanics."
   (:require
@@ -60,8 +66,11 @@
             (recur (:next_cursor resp) acc')
             {:messages acc'}))))))
 
-(defn- now-ts []
-  (let [ms (System/currentTimeMillis)] (format "%d.%06d" (quot ms 1000) (* 1000 (rem ms 1000)))))
+(defn- ts-at [ms] (format "%d.%06d" (quot ms 1000) (* 1000 (rem ms 1000))))
+
+(defn- now-ts [] (ts-at (System/currentTimeMillis)))
+
+(defn- now-ts-minus [s] (ts-at (- (System/currentTimeMillis) (* 1000 s))))
 
 (defn- state-key [source-config] (sources/state-key source-config))
 
@@ -87,6 +96,21 @@
     (deliver {:type :slack-channel :source-config source-config
               :event-id (:id payload) :payload payload})))
 
+(def ^:private live-grace-s
+  "How long after a message is posted its live event may still be on its way: a message caught up
+   younger than this may simply have been read before its event arrived."
+  60)
+
+(defn- unheard-live?
+  "Whether a message posted at `ts` and delivered by catch-up — never heard live, or its live
+   delivery would have taken its identity first — was posted while the connection was open (since
+   `open-since`) and long enough ago that its live event should have arrived: the sign that the
+   Slack app does not send this channel's message events (its bot not subscribed to
+   message.channels / message.groups)."
+  [open-since ts]
+  (boolean (and open-since (ts> ts open-since)
+                (ts> (now-ts-minus live-grace-s) ts))))
+
 (defn ^{:malli/schema [:=> [:cat :map :any :any] :map]}
   catch-up!
   "Read the channel's history from the cursor to the present and deliver every qualifying message
@@ -109,16 +133,23 @@
                             (filter #(ts> (:ts %) cursor))
                             (sort-by :ts #(compare (bigdec %1) (bigdec %2))))
                 newest (reduce (fn [m {:keys [ts]}] (if (ts> ts m) ts m)) cursor (:messages resp))
+                open   (:open-since-ts (read-state source-config))
+                missed (volatile! nil)
                 [at failed?] (reduce (fn [[at _] m]
-                                       (if (= :failed (deliver-message! source-config token deliver m))
-                                         (reduced [at true])
-                                         [(:ts m) false]))
+                                       (let [answer (deliver-message! source-config token deliver m)]
+                                         (when (and (= :delivered answer) (unheard-live? open (:ts m)))
+                                           (vreset! missed (:ts m)))
+                                         (if (= :failed answer)
+                                           (reduced [at true])
+                                           [(:ts m) false])))
                                      [cursor false] msgs)]
             (write-state! source-config
-                          #(assoc % :last-seen-ts (if failed? at newest)
-                                  :caught-up? (not failed?)
-                                  :last-poll-result (if failed? {:error :deliver-failed} :ok)
-                                  :last-polled-at (clock/now-iso)))))))))
+                          #(cond-> (assoc % :last-seen-ts (if failed? at newest)
+                                          :caught-up? (not failed?)
+                                          :last-poll-result (if failed? {:error :deliver-failed} :ok)
+                                          :last-polled-at (clock/now-iso))
+                             @missed (assoc :live-messages-missing
+                                            {:ts @missed :noticed-at (clock/now-iso)})))))))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map :any :any] :boolean]}
   on-message!
@@ -136,8 +167,9 @@
         (write-state! source-config
                       #(cond
                          (= :failed answer) (assoc % :caught-up? false)
-                         (and (:caught-up? %) (ts> (:ts event) (:last-seen-ts %))) (assoc % :last-seen-ts (:ts event))
-                         :else %))
+                         (and (:caught-up? %) (ts> (:ts event) (:last-seen-ts %)))
+                         (assoc % :last-seen-ts (:ts event) :live-messages-missing nil)
+                         :else (assoc % :live-messages-missing nil)))
         (not= :failed answer)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :any :map] :map]}
@@ -178,7 +210,11 @@
         :on-status (fn [c]
                      ;; The connection changed: what it missed meanwhile is unread until caught up —
                      ;; written under the lock, so a catch-up already reading cannot clear it.
-                     (locking lock (write-state! source-config #(assoc % :connection c :caught-up? false)))
+                     ;; Since when it is open is what tells a message it never heard live.
+                     (locking lock (write-state! source-config
+                                                 #(assoc % :connection c :caught-up? false
+                                                         :open-since-ts (when (= :open (:state c))
+                                                                          (or (:open-since-ts %) (now-ts))))))
                      (when (= :open (:state c)) (catch-up)))}
        app-token)
       (catch-up)

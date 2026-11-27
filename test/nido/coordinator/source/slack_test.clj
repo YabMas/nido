@@ -8,7 +8,8 @@
    [nido.coordinator.source.slack-events :as slack-events]
    [nido.coordinator.source.state :as sst]
    [nido.coordinator.record.state :as cstate]
-   [nido.slack.client :as client]))
+   [nido.slack.client :as client]
+   [tasks.nido-coordinator]))
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -163,3 +164,29 @@
             (is (some #(= "missed" (-> % :payload :text)) @emitted) "what was missed is caught up")
             (is (= "5.0" (:last-seen-ts (sst/read-state (sources/state-key sc)))))
             ((:stop! h))))))))
+
+(deftest a-catch-up-that-delivers-a-message-posted-while-connected-says-live-events-are-missing
+  ;; A message posted while the connection was open, long enough ago that its live event should
+  ;; have come, and still delivered by catch-up — its identity not taken live — means the Slack
+  ;; app sends this channel no message events.
+  (with-tmp
+    (fn [_]
+      (let [now   (quot (System/currentTimeMillis) 1000)
+            ts    #(format "%d.000000" (- now %))]
+        (sst/write-state! (sources/state-key sc) {:last-seen-ts (ts 900) :open-since-ts (ts 600)
+                                                  :connection {:state :open}})
+        (with-redefs [client/conversations-history (stub-history [(msg (ts 300) "posted while open")
+                                                                  (msg (ts 700) "posted while closed")])
+                      client/chat-permalink         (fn [_ _ _] "u")]
+          (slack-src/catch-up! sc "t" (constantly :delivered))
+          (is (= (ts 300) (-> (sst/read-state (sources/state-key sc)) :live-messages-missing :ts))
+              "the message posted while open is named in the source's health")
+          (is (re-find #"live message events are not reaching it"
+                       (#'tasks.nido-coordinator/source-health (sst/read-state (sources/state-key sc))))))
+        (testing "a message caught up before the connection opened says nothing"
+          (sst/write-state! (sources/state-key sc) {:last-seen-ts (ts 900) :open-since-ts (ts 100)
+                                                    :connection {:state :open}})
+          (with-redefs [client/conversations-history (stub-history [(msg (ts 300) "posted before it opened")])
+                        client/chat-permalink         (fn [_ _ _] "u")]
+            (slack-src/catch-up! sc "t" (constantly :delivered))
+            (is (nil? (:live-messages-missing (sst/read-state (sources/state-key sc)))))))))))

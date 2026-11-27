@@ -23,6 +23,10 @@
     (= :open (:breaker s)) (str "breaker OPEN: "
                                 (name (or (-> s :last-poll-result :error) :unknown)))
     (:held-by s)           (str "held by " (:held-by s) " at last poll")
+    (:live-messages-missing s)
+    (str "live message events are not reaching it — message " (-> s :live-messages-missing :ts)
+         " was read back by catch-up while the connection was open; subscribe the Slack app's bot"
+         " to message.channels and message.groups")
     (and (:connection s) (not= :open (-> s :connection :state)))
     (let [{:keys [state since last-connected-at]} (:connection s)]
       (str "not connected (" (name state) ") since " since

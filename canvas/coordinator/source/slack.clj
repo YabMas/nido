@@ -13,7 +13,10 @@
   "The `:slack-channel` source: one event per new top-level message of its channel, received as
    message events of the daemon's one Socket Mode connection. HIDES which message events qualify
    (top-level, not a skipped subtype), the channel's ts cursor, and reading history back from it
-   after a restart or a reconnect."
+   after a restart or a reconnect. Live message events reach it only while the Slack app
+   subscribes its bot to message.channels and message.groups, which nido's documented app setup
+   does; an instance whose catch-up delivers a message posted while its connection was open says
+   in its source health that live message events are not reaching it."
   (Operation catch-up!
     "Deliver every qualifying message after the cursor, oldest first, advancing past each one
      deliver! did not fail; with no cursor, start at the present and read nothing."
