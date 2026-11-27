@@ -1,0 +1,232 @@
+(ns nido.platform.admission-test
+  (:require
+   [babashka.fs :as fs]
+   [babashka.process]
+   [clojure.string :as str]
+   [clojure.test :refer [deftest is testing use-fixtures]]
+   [nido.platform.admission :as admission]))
+
+(def ^:private GiB (* 1024 1024 1024))
+(def ^:private headroom @#'admission/headroom-bytes)
+
+(def ^:private reading
+  "The stubbed host: what each read of it answers. Tests move it to release or press memory."
+  (atom nil))
+
+(def ^:private costs
+  {:heavy {:kind :heavy :peak-bytes (* 8 GiB)
+           :measured {:at "2026-11-28T00:00:00Z" :host "test" :samples 3 :bench "test"}}
+   :light {:kind :light :peak-bytes (* 1 GiB)
+           :measured {:at "2026-11-28T00:00:00Z" :host "test" :samples 3 :bench "test"}}})
+
+(def ^:private real-cost-table
+  "The cost table as nido reads it, kept before any test stubs it."
+  @#'admission/*read-cost-table*)
+
+(def ^:private root (atom nil))
+
+(use-fixtures :each
+  (fn [f]
+    (let [d (fs/create-temp-dir {:prefix "nido-admission-test"})]
+      (reset! reading {:available-bytes (* 64 GiB) :pressure 0.0 :processes []})
+      (reset! root (fs/path d "admission"))
+      (try
+        (with-redefs-fn {#'admission/*root*            (fn [] @root)
+                         #'admission/*read-host*       (fn [] @reading)
+                         #'admission/*read-cost-table* (constantly costs)
+                         #'admission/*inherited-lease* (constantly nil)
+                         #'admission/poll-ms           20}
+          f)
+        (finally
+          (doseq [id (keys @@#'admission/held)] (admission/release! {:id id}))
+          (fs/delete-tree d))))))
+
+(defn- admit-async
+  "Start an admission on its own thread; the future answers its lease."
+  ([kind] (admit-async kind {}))
+  ([kind opts] (future (admission/admit! kind opts))))
+
+(defn- settles?
+  "Whether future `f` is realized within `ms`."
+  [f ms]
+  (not= ::pending (deref f ms ::pending)))
+
+(defn- wait-until [pred]
+  (loop [n 0]
+    (cond (pred) true
+          (> n 250) false
+          :else (do (Thread/sleep 20) (recur (inc n))))))
+
+(deftest a-kind-with-no-measured-cost-is-refused-at-once
+  (is (= {:refused :unmeasured-kind :kind :nope} (admission/admit! :nope {}))))
+
+(deftest the-cost-table-refuses-an-entry-without-its-measurement
+  (let [bad (fs/create-temp-file {:suffix ".edn"})]
+    (spit (fs/file bad) (pr-str {:costs [{:kind :x :peak-bytes 10}]}))
+    (with-redefs [clojure.java.io/resource (fn [_] (.toURL (fs/file bad)))]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"without a measurement"
+                            (real-cost-table))))
+    (fs/delete bad)))
+
+(deftest a-start-is-held-while-memory-less-what-leases-owe-is-below-its-cost
+  (let [first-lease (admission/admit! :heavy {})]
+    (testing "admitted while it fits"
+      (is (= :heavy (:kind first-lease))))
+    ;; 64 GiB available, the first lease owes its whole 8 GiB (it covers nothing yet).
+    ;; Left: 56 GiB. Drop what is available to 12 GiB: 12 − 8 owed = 4 < 8 + headroom.
+    (swap! reading assoc :available-bytes (* 12 GiB))
+    (let [second (admit-async :heavy)]
+      (is (not (settles? second 300)) "held: available less outstanding is below its cost")
+      (is (= 1 (count (:waiters (admission/status)))))
+      (testing "admitted once enough is released"
+        (admission/release! first-lease)
+        (swap! reading assoc :available-bytes (+ (* 8 GiB) headroom))
+        (is (settles? second 2000))
+        (is (= :heavy (:kind @second)))
+        (admission/release! @second)))))
+
+(deftest a-lease-owes-its-cost-less-what-its-processes-hold
+  (let [l (admission/admit! :heavy {})
+        l (admission/cover! l #{4242})]
+    (swap! reading assoc
+           :available-bytes (+ (* 8 GiB) headroom (* 2 GiB))
+           ;; the covered process already holds 6 GiB — and its child 1 GiB more — so the lease
+           ;; owes 1 GiB, not 8: MemAvailable already reflects what they hold.
+           :processes [{:pid 4242 :ppid 1 :rss-bytes (* 6 GiB)}
+                       {:pid 4243 :ppid 4242 :rss-bytes (* 1 GiB)}])
+    (let [second (admit-async :heavy)]
+      (is (settles? second 2000) "admitted: 10 GiB + headroom available, 1 GiB owed")
+      (admission/release! @second))
+    (admission/release! l)))
+
+(deftest a-held-start-is-admitted-only-when-its-turn-comes
+  (swap! reading assoc :available-bytes 0)
+  (let [big   (admit-async :heavy {:priority 0})
+        _     (wait-until #(= 1 (count (:waiters (admission/status)))))
+        small (admit-async :light {:priority 0})]
+    (wait-until #(= 2 (count (:waiters (admission/status)))))
+    ;; Enough for the light start, not the heavy one: the earlier heavy start holds its place.
+    (swap! reading assoc :available-bytes (+ (* 2 GiB) headroom))
+    (is (not (settles? small 300)) "a later start of equal priority never jumps an earlier one")
+    (swap! reading assoc :available-bytes (* 64 GiB))
+    (is (settles? big 2000))
+    (is (settles? small 2000))
+    (admission/release! @big)
+    (admission/release! @small)))
+
+(deftest nested-starts-wait-above-every-start-not-nested-whatever-its-priority
+  (let [outer (admission/admit! :light {})]
+    (swap! reading assoc :available-bytes 0)
+    (let [plain  (admit-async :light {:priority 1000000})
+          _      (wait-until #(= 1 (count (:waiters (admission/status)))))
+          nested (admit-async :light {:priority -1000000 :nested-in (:id outer)})]
+      (wait-until #(= 2 (count (:waiters (admission/status)))))
+      (testing "the status lists the nested start first"
+        (is (= [(:id outer) nil] (mapv :nested-in (:waiters (admission/status))))))
+      ;; Room for exactly one: the nested start draws on its enclosing lease and is admitted
+      ;; first, though the start that is not nested asked for the highest priority there is.
+      (swap! reading assoc :available-bytes (+ (* 1 GiB) headroom))
+      (is (settles? nested 2000))
+      (is (not (realized? plain)))
+      (admission/release! @nested)
+      (swap! reading assoc :available-bytes (* 64 GiB))
+      (is (settles? plain 2000))
+      (admission/release! @plain))
+    (admission/release! outer)))
+
+(deftest caller-priority-orders-starts-within-their-own-class
+  (swap! reading assoc :available-bytes 0)
+  (let [low  (admit-async :light {:priority 0})
+        _    (wait-until #(= 1 (count (:waiters (admission/status)))))
+        high (admit-async :light {:priority 5})]
+    (wait-until #(= 2 (count (:waiters (admission/status)))))
+    (is (= [5 0] (mapv :priority (:waiters (admission/status)))))
+    (swap! reading assoc :available-bytes (+ (* 1 GiB) headroom))
+    (is (settles? high 2000))
+    (is (not (realized? low)))
+    (admission/release! @high)
+    (swap! reading assoc :available-bytes (* 64 GiB))
+    (is (settles? low 2000))
+    (admission/release! @low)))
+
+(deftest a-nested-start-draws-on-its-enclosing-lease
+  (let [outer (admission/admit! :heavy {})]
+    ;; The outer lease covers nothing, so it owes its whole 8 GiB. One byte short of 8 + 1 GiB
+    ;; plus headroom: a light start that is not nested does not fit on top of what the outer
+    ;; owes, but one nested in it does — its 1 GiB comes out of the outer's 8.
+    (swap! reading assoc :available-bytes (+ (* 8 GiB) headroom (* 1 GiB) -1))
+    (let [plain (admit-async :light {})]
+      (is (not (settles? plain 300)) "not nested: counted on top of the outer lease")
+      (let [nested (admit-async :light {:nested-in (:id outer)})]
+        (is (settles? nested 2000) "nested: drawn from the outer lease's outstanding amount")
+        (admission/release! @nested))
+      (future-cancel plain))
+    (admission/release! outer)))
+
+(deftest pressure-above-the-threshold-pauses-admission-and-signals-nothing
+  (let [threshold @#'admission/pressure-threshold
+        running   (babashka.process/process ["sleep" "30"])]
+    (try
+      (swap! reading assoc :pressure (+ threshold 5.0))
+      (let [held (admit-async :light)]
+        (is (not (settles? held 300)) "held while pressure is above the threshold")
+        (is (.isAlive ^java.lang.Process (:proc running)) "a running process is left alone")
+        (swap! reading assoc :pressure (- threshold 1.0))
+        (is (settles? held 2000) "admitted once it falls back")
+        (admission/release! @held))
+      (finally (babashka.process/destroy running)))))
+
+(deftest an-unreadable-reading-waives-only-its-own-condition
+  (testing "no MemAvailable: memory does not hold the start, and it is told"
+    (swap! reading assoc :available-bytes nil :pressure 0.0)
+    (let [err (java.io.StringWriter.)
+          l   (binding [*err* err] (admission/admit! :heavy {}))]
+      (is (= :heavy (:kind l)))
+      (is (str/includes? (str err) "could not read memory"))
+      (is (= {:measured? false :unmeasured #{:memory} :available-bytes nil}
+             (select-keys (admission/status) [:measured? :unmeasured :available-bytes])))
+      (admission/release! l)))
+  (testing "no MemAvailable, pressure read and high: still held"
+    (swap! reading assoc :available-bytes nil :pressure 99.0)
+    (let [held (admit-async :light)]
+      (is (not (settles? held 300)))
+      (swap! reading assoc :pressure 0.0)
+      (is (settles? held 2000))
+      (admission/release! @held)))
+  (testing "no pressure, MemAvailable read and short: still held"
+    (swap! reading assoc :available-bytes 0 :pressure nil)
+    (let [held (admit-async :light)]
+      (is (not (settles? held 300)))
+      (is (= #{:pressure} (:unmeasured (admission/status))))
+      (swap! reading assoc :available-bytes (* 64 GiB))
+      (is (settles? held 2000))
+      (admission/release! @held)))
+  (testing "neither: admitted with a warning naming both"
+    (swap! reading assoc :available-bytes nil :pressure nil)
+    (let [err (java.io.StringWriter.)
+          l   (binding [*err* err] (admission/admit! :light {}))]
+      (is (str/includes? (str err) "memory or pressure"))
+      (is (= #{:memory :pressure} (:unmeasured (admission/status))))
+      (admission/release! l))))
+
+(deftest a-lease-ends-with-its-holder
+  (testing "a record whose lock nobody holds is a start whose process has gone"
+    (let [root @root
+          id   "999999-1-1"]
+      (fs/create-dirs root)
+      (spit (fs/file root (str id ".edn"))
+            (pr-str {:id id :state :leased :kind :heavy :cost-bytes (* 8 GiB) :holder 999999
+                     :covers #{} :priority 0 :arrival 1 :nested-in nil}))
+      (spit (fs/file root (str id ".lock")) "")
+      (is (empty? (:leases (admission/status))))
+      (is (not (fs/exists? (fs/file root (str id ".edn"))))))))
+
+(deftest wrap-command-prefixes-the-wait
+  (let [argv (admission/wrap-command :fukan ["fukan" "check"])]
+    (is (= ["fukan" "check"] (take-last 2 argv)))
+    (is (= ["-m" "tasks.nido-admission" "run"] (take 3 (drop-while #(not= "-m" %) argv))))
+    (is (= ":fukan" (second (drop-while #(not= ":kind" %) argv))))
+    (testing "inside a lease this process holds, the wrapped start is nested in it"
+      (let [l (admission/admit! :light {})]
+        (is (= (pr-str (:id l)) (second (drop-while #(not= ":nested-in" %) (admission/wrap-command :fukan ["x"])))))
+        (admission/release! l)))))

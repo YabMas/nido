@@ -1,0 +1,459 @@
+(ns nido.platform.admission
+  "The host-wide memory admission gate: every process that starts memory-heavy work — an agent
+   run, a session bring-up, a fukan reading — takes a lease here first, and waits until the start
+   fits.
+
+   A start of kind k is admitted when MemAvailable, less what every live lease still owes, covers
+   k's measured cost plus `headroom-bytes`, and while memory pressure is at or below
+   `pressure-threshold`. A reading the host will not give waives only its own condition: the
+   start goes ahead with a warning on stderr, and `status` says the gate is unmeasured. Nothing
+   here stops, signals or throttles a process that is already running.
+
+   The leases are files, one per start, under `<nido home>/admission/`: `<id>.edn` says what the
+   start is, and `<id>.lock` is held under an OS file lock by the start's process for as long as
+   it waits or holds. A record whose lock can be taken belongs to a process that has gone, so a
+   killed holder's lease ends with it and nothing has to time it out. Every decision is made under
+   one more lock, `gate.lock`, so two processes never admit against the same free memory.
+
+   What a lease still owes is derived at every reading, never stored: its cost, less the resident
+   memory of the processes it covers (and their descendants), less the costs of the starts nested
+   in it. A process is netted off the innermost lease covering it only. A start made inside a
+   leased process learns its lease from the `NIDO_ADMISSION_LEASE` environment variable, or, in
+   the leasing process itself, from the leases it holds — and draws on that lease first.
+
+   Waiters are admitted strictly in order: every nested start before every start that is not
+   nested, then by the caller's `:priority` within each of those two classes, then by arrival. A
+   caller's priority therefore orders starts of its own class and can never lift a start that is
+   not nested above one that is."
+  (:require
+   [clojure.edn :as edn]
+   [clojure.java.io :as io]
+   [clojure.string :as str]
+   [nido.platform.host :as host])
+  (:import
+   [java.io File]
+   [java.nio.channels FileChannel]
+   [java.nio.file CopyOption Files OpenOption StandardCopyOption StandardOpenOption]))
+
+;; java.nio rather than babashka.fs: the core, which wraps every run it launches, runs on a JVM
+;; whose classpath carries no babashka.fs.
+
+(defn- file ^File [dir & parts] (reduce #(File. ^File %1 ^String %2) (io/file (str dir)) parts))
+
+(defn- move! [from to & opts]
+  (Files/move (.toPath (io/file from)) (.toPath (io/file to))
+              ^"[Ljava.nio.file.CopyOption;" (into-array CopyOption (cons StandardCopyOption/ATOMIC_MOVE opts))))
+
+(defn- delete-if-exists! [f] (Files/deleteIfExists (.toPath (io/file f))))
+
+;; ---------------------------------------------------------------------------
+;; Declared values
+;; ---------------------------------------------------------------------------
+
+(def ^:private headroom-bytes
+  "What must stay free beyond a start's own cost. On 2026-11-28 this host (89 GiB, 7 GiB swap,
+   already full) read MemAvailable 51 GiB with a dozen session JVMs up, and the 2026-11-27 OOM
+   came with MemAvailable near zero; 4 GiB keeps the kernel's page cache and the processes
+   nothing leases (the desktop, a person's editor) out of the reclaim that ended in that kill."
+  (* 4 1024 1024 1024))
+
+(defn- headroom
+  "The headroom in force: `headroom-bytes`, unless `NIDO_ADMISSION_HEADROOM_BYTES` declares
+   another for the processes that see it — what an on-host demonstration narrows the gate with,
+   rather than exhausting the host to show it waiting."
+  []
+  (or (some-> (System/getenv "NIDO_ADMISSION_HEADROOM_BYTES") parse-long) headroom-bytes))
+
+(def ^:private pressure-threshold
+  "/proc/pressure/memory `some avg10`, in percent, above which nothing new is admitted. Idle, this
+   host reads 0.00; ten percent of wall time stalled on memory is well past ordinary reclaim and
+   short of the thrashing that preceded the 2026-11-27 OOM."
+  10.0)
+
+(def ^:private poll-ms
+  "How often a waiting start reads the host again."
+  1000)
+
+(def ^:private lease-env
+  "The variable a leased command's children find their lease in."
+  "NIDO_ADMISSION_LEASE")
+
+;; ---------------------------------------------------------------------------
+;; The cost table
+;; ---------------------------------------------------------------------------
+
+(def ^:private cost-table-resource "nido/admission/costs.edn")
+
+(defn- valid-cost? [{:keys [kind peak-bytes measured]}]
+  (and (keyword? kind) (pos-int? peak-bytes)
+       (string? (:at measured)) (string? (:host measured))
+       (pos-int? (:samples measured)) (string? (:bench measured))))
+
+(defn- ^:dynamic *read-cost-table*
+  "The checked-in cost table: `{kind JobCost}`. An entry without its measurement is not a cost —
+   the table refuses to load rather than admit against it."
+  []
+  (let [entries (some-> (io/resource cost-table-resource) slurp edn/read-string :costs)]
+    (when-let [bad (seq (remove valid-cost? entries))]
+      (throw (ex-info (str "admission cost table: entries without a measurement: "
+                           (str/join ", " (map #(pr-str (:kind %)) bad)))
+                      {:entries (vec bad)})))
+    (into {} (map (juxt :kind identity)) entries)))
+
+;; ---------------------------------------------------------------------------
+;; Readings
+;; ---------------------------------------------------------------------------
+
+(defn- read-pressure
+  "`some avg10` from /proc/pressure/memory, or nil where the host does not report it."
+  []
+  (try
+    (let [s (String. (Files/readAllBytes (.toPath (io/file "/proc/pressure/memory"))) "UTF-8")]
+      (some-> (re-find #"(?m)^some\s+avg10=([0-9.]+)" s) second parse-double))
+    (catch Exception _ nil)))
+
+(defn- ^:dynamic *read-host*
+  "One reading: `{:available-bytes :pressure :processes}` — each nil where the host will not
+   give it. `:processes` is `[{:pid :ppid :rss-bytes}]`."
+  []
+  (let [h (host/read-host {:path (System/getProperty "user.home")})]
+    {:available-bytes (get-in h [:memory :available-bytes])
+     :pressure        (read-pressure)
+     :processes       (:processes h)}))
+
+;; ---------------------------------------------------------------------------
+;; Records
+;; ---------------------------------------------------------------------------
+
+(defn- ^:dynamic *root*
+  "Where the records live: the nido home's `admission/`, shared by every process on the host."
+  []
+  (file (or (System/getenv "NIDO_HOME")
+            (str (System/getProperty "user.home") "/.nido"))
+        "admission"))
+
+(defn- record-file [id] (file (*root*) (str id ".edn")))
+(defn- lock-file [id] (file (*root*) (str id ".lock")))
+
+(def ^:private held
+  "This process's own starts, by id: `{:ch :thread}`, the open channel whose lock keeps each one
+   alive and the thread that took it. A process never probes its own lock files — opening and
+   closing a second channel on a file can drop the lock the first holds — so a start listed here
+   is live by definition."
+  (atom {}))
+
+(def ^:private monitor
+  "File locks exclude processes, not threads: the gate's decision is also serialized in-process."
+  (Object.))
+
+(defn- self-pid [] (.pid (java.lang.ProcessHandle/current)))
+
+(defn- open-channel ^FileChannel [f]
+  (FileChannel/open (.toPath (io/file f))
+                    (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE])))
+
+(defn- write-record!
+  "Replace `id`'s record in one rename, so a reader sees the old record or the new, never half."
+  [{:keys [id] :as rec}]
+  (let [tmp (file (*root*) (str id ".edn.tmp"))]
+    (spit tmp (pr-str rec))
+    (move! tmp (record-file id) StandardCopyOption/REPLACE_EXISTING)))
+
+(defn- live?
+  "Whether the process that wrote `id` still holds it. A lock that can be taken was let go."
+  [id]
+  (or (contains? @held id)
+      (let [f (lock-file id)]
+        (and (.exists f)
+             (try
+               (with-open [ch (open-channel f)]
+                 (nil? (.tryLock ch)))
+               ;; OverlappingFileLockException: another thread here is probing it this instant.
+               (catch IllegalStateException _ true)
+               (catch Exception _ false))))))
+
+(defn- forget! [id]
+  (delete-if-exists! (record-file id))
+  (delete-if-exists! (lock-file id)))
+
+(defn- read-records
+  "Every live record, oldest first; a dead one is removed on the way."
+  []
+  (let [dir (io/file (str (*root*)))]
+    (->> (or (.listFiles dir) [])
+         (keep (fn [^java.io.File f]
+                 (let [n (.getName f)]
+                   (when (str/ends-with? n ".edn")
+                     (let [id (subs n 0 (- (count n) 4))]
+                       (if (live? id)
+                         (try (edn/read-string (slurp f)) (catch Exception _ nil))
+                         (do (forget! id) nil)))))))
+         (sort-by (juxt :arrival :id))
+         vec)))
+
+(defn- ->lease [{:keys [id kind cost-bytes holder covers nested-in]}]
+  {:id id :kind kind :cost-bytes cost-bytes :holder holder :covers (set covers) :nested-in nested-in})
+
+(defn- ->waiter [{:keys [kind priority arrival holder nested-in]}]
+  {:kind kind :priority priority :arrival arrival :holder holder :nested-in nested-in})
+
+;; ---------------------------------------------------------------------------
+;; The arithmetic
+;; ---------------------------------------------------------------------------
+
+(defn- depth
+  "How many leases `rec` is nested inside, among `by-id`."
+  [by-id rec]
+  (loop [r rec n 0 seen #{}]
+    (let [p (:nested-in r)]
+      (if (and p (contains? by-id p) (not (seen p)))
+        (recur (by-id p) (inc n) (conj seen p))
+        n))))
+
+(defn- coverage
+  "pid → the id of the innermost lease covering it: the nearest ancestor (the pid itself first)
+   that a lease names, and where two leases name one pid, the deeper-nested of them."
+  [leases processes]
+  (let [by-id   (into {} (map (juxt :id identity)) leases)
+        named   (reduce (fn [m l]
+                          (reduce (fn [m pid]
+                                    (update m pid (fn [cur]
+                                                    (if (and cur (>= (depth by-id (by-id cur)) (depth by-id l)))
+                                                      cur
+                                                      (:id l)))))
+                                  m (:covers l)))
+                        {} leases)
+        parent  (into {} (map (juxt :pid :ppid)) processes)]
+    (into {}
+          (keep (fn [{:keys [pid]}]
+                  (loop [p pid seen #{}]
+                    (cond
+                      (contains? named p) [pid (named p)]
+                      (or (nil? p) (zero? p) (seen p)) nil
+                      :else (recur (parent p) (conj seen p))))))
+          processes)))
+
+(defn- outstanding
+  "`{lease-id bytes}`: what each live lease still owes — its cost, less the resident memory of
+   the processes it is the innermost cover of, less the costs of every start (waiting or
+   holding) nested in it; never below zero."
+  [records processes]
+  (let [leases  (filter #(= :leased (:state %)) records)
+        cov     (coverage leases processes)
+        rss     (reduce (fn [m {:keys [pid rss-bytes]}]
+                          (if-let [l (cov pid)] (update m l (fnil + 0) (or rss-bytes 0)) m))
+                        {} processes)
+        nested  (reduce (fn [m {:keys [nested-in cost-bytes]}]
+                          (if nested-in (update m nested-in (fnil + 0) cost-bytes) m))
+                        {} records)]
+    (into {}
+          (map (fn [{:keys [id cost-bytes]}]
+                 [id (max 0 (- cost-bytes (get rss id 0) (get nested id 0)))]))
+          leases)))
+
+(defn- precedence
+  "A waiter's place in line, smallest first: nested before not nested, whatever either's
+   priority; then higher priority; then earlier arrival."
+  [{:keys [nested-in priority arrival id]}]
+  [(if nested-in 0 1) (- (or priority 0)) arrival id])
+
+(defn- decide
+  "Whether waiter `rec` may be admitted now, given the live `records` and a host `reading`:
+   `{:admit? bool :unmeasured #{…} :why str}`."
+  [rec records {:keys [available-bytes pressure processes]}]
+  (let [ahead      (->> records
+                        (filter #(= :waiting (:state %)))
+                        (sort-by precedence)
+                        first)
+        owed       (reduce + 0 (vals (outstanding records (or processes []))))
+        need       (+ (:cost-bytes rec) (headroom))
+        free       (some-> available-bytes (- owed))
+        unmeasured (cond-> #{}
+                     (nil? available-bytes) (conj :memory)
+                     (nil? pressure)        (conj :pressure))]
+    (cond
+      (and ahead (not= (:id ahead) (:id rec)))
+      {:admit? false :why (str "behind " (name (:kind ahead)) " (pid " (:holder ahead) ")")}
+
+      (and pressure (> pressure pressure-threshold))
+      {:admit? false :why (format "memory pressure %.2f above %.2f" pressure pressure-threshold)}
+
+      (and free (< free need))
+      {:admit? false :why (format "needs %d MiB, %d MiB free of what leases owe"
+                                  (quot need 1048576) (quot free 1048576))}
+
+      :else {:admit? true :unmeasured unmeasured})))
+
+;; ---------------------------------------------------------------------------
+;; The gate lock
+;; ---------------------------------------------------------------------------
+
+(defn- with-gate*
+  "Run `f` holding the gate: the one lock every admission decision is made under."
+  [f]
+  (locking monitor
+    (.mkdirs (io/file (str (*root*))))
+    (with-open [ch (open-channel (file (*root*) "gate.lock"))]
+      (.lock ch)
+      (f))))
+
+;; ---------------------------------------------------------------------------
+;; Nesting
+;; ---------------------------------------------------------------------------
+
+(defn- ^:dynamic *inherited-lease*
+  "The lease this process was started inside of, as its environment names it, or nil."
+  []
+  (System/getenv lease-env))
+
+(defn- enclosing
+  "The id of the live lease a start made here is nested in: the newest one this thread itself
+   holds, else the one this process inherited through its environment — or nil. Per thread, not
+   per process: a dashboard bringing two sessions up at once holds two leases, and neither
+   bring-up is inside the other."
+  []
+  (let [ids  (set (map :id (filter #(= :leased (:state %)) (read-records))))
+        me   (Thread/currentThread)
+        mine (->> @held (keep (fn [[id {:keys [thread]}]] (when (= me thread) id))) (filter ids) sort last)
+        env  (*inherited-lease*)]
+    (or mine (when (and env (ids env)) env))))
+
+;; ---------------------------------------------------------------------------
+;; Operations
+;; ---------------------------------------------------------------------------
+
+(def ^:private arrivals (atom 0))
+
+(defn- new-id []
+  (format "%d-%d-%d" (self-pid) (System/currentTimeMillis) (swap! arrivals inc)))
+
+(defn- warn-unmeasured! [kind unmeasured]
+  (when (seq unmeasured)
+    (binding [*out* *err*]
+      (println (str "nido admission: could not read "
+                    (str/join " or " (map name (sort unmeasured)))
+                    " — admitting " (name kind) " without "
+                    (if (= 2 (count unmeasured)) "those conditions" "that condition"))))))
+
+(defn ^{:malli/schema [:=> [:cat :keyword [:map [:priority {:optional true} :int]]]
+                       [:or :Lease [:map [:refused [:enum :unmeasured-kind]] [:kind :keyword]]]]}
+  admit!
+  "Wait until a start of `kind` is admitted, then return its lease; a kind with no measured cost
+   is refused at once, as `{:refused :unmeasured-kind :kind kind}`.
+
+   `:priority` (default 0) orders this start among waiters of its own class only: a start made
+   inside a leased process is nested in that lease and waits ahead of every start that is not,
+   whatever priority either was given. `:on-wait`, called once with the reason a start is first
+   held, lets a caller say what it is waiting for rather than appear to hang."
+  [kind {:keys [priority on-wait nested-in] :or {priority 0}}]
+  (if-let [{:keys [peak-bytes]} (get (*read-cost-table*) kind)]
+    (let [id  (new-id)
+          _   (.mkdirs (io/file (str (*root*))))
+          tmp (file (*root*) (str id ".lock.tmp"))
+          ch  (open-channel tmp)]
+      (.lock ch)
+      ;; Locked before it has its name, so no reader ever sees an unlocked lock file of a start
+      ;; still being made and takes it for a dead one.
+      (move! tmp (lock-file id))
+      (swap! held assoc id {:ch ch :thread (Thread/currentThread)})
+      (let [rec (with-gate*
+                  (fn []
+                    (let [rec {:id        id :state :waiting :kind kind :cost-bytes peak-bytes
+                               :holder    (self-pid) :covers #{} :priority priority
+                               :arrival   (System/currentTimeMillis)
+                               :nested-in (or nested-in (enclosing))}]
+                      (write-record! rec)
+                      rec)))]
+        (try
+          (loop [told? false]
+            (let [r (with-gate*
+                      (fn []
+                        (let [{:keys [admit? unmeasured why]} (decide rec (read-records) (*read-host*))]
+                          (if admit?
+                            (let [leased (assoc rec :state :leased)]
+                              (write-record! leased)
+                              {:lease (->lease leased) :unmeasured unmeasured})
+                            {:why why}))))]
+              (if-let [lease (:lease r)]
+                (do (warn-unmeasured! kind (:unmeasured r)) lease)
+                (do (when (and on-wait (not told?)) (on-wait (:why r)))
+                    (Thread/sleep (long poll-ms))
+                    (recur true)))))
+          (catch Throwable t
+            ;; A start that gives up waiting stops holding its place in line.
+            (forget! id)
+            (swap! held dissoc id)
+            (.close ch)
+            (throw t)))))
+    {:refused :unmeasured-kind :kind kind}))
+
+(defn ^{:malli/schema [:=> [:cat :Lease [:set :int]] :Lease]}
+  cover!
+  "Name the processes `lease` covers. Their resident memory — and their descendants' — is netted
+   off what the lease still owes, unless a lease nested in it covers them too."
+  [lease pids]
+  (let [l (update lease :covers (fnil into #{}) pids)]
+    (with-gate*
+      (fn []
+        (when-let [rec (some #(when (= (:id lease) (:id %)) %) (read-records))]
+          (write-record! (assoc rec :covers (:covers l))))))
+    l))
+
+(defn ^{:malli/schema [:=> [:cat :Lease] :nil]}
+  release!
+  "End `lease`. A lease also ends when its holder's process does."
+  [lease]
+  (let [id (:id lease)]
+    (forget! id)
+    (when-let [{:keys [ch]} (get @held id)]
+      (swap! held dissoc id)
+      (.close ^FileChannel ch))
+    nil))
+
+(defn- bb-binary
+  "The babashka running this process — the same one runs the wrapper, whatever PATH a service has."
+  []
+  (or (some-> (java.lang.ProcessHandle/current) .info .command (.orElse nil)
+              (#(when (str/ends-with? % "bb") %)))
+      "bb"))
+
+(defn- nido-dir
+  "The nido tree this namespace was loaded from — a checkout, or a core release, which carries
+   src/ and resources/ but no bb.edn — so the wrapper runs from exactly the code that wrapped it."
+  []
+  (-> (io/resource "nido/platform/admission.clj") .toURI java.io.File.
+      .getParentFile .getParentFile .getParentFile .getParentFile str))
+
+(defn ^{:malli/schema [:=> [:cat :keyword [:vector :string]] [:vector :string]]}
+  wrap-command
+  "The argv that runs `argv` once a start of `kind` is admitted, holding its lease for the
+   command's life — what a caller prefixes a launch with, so the wait happens inside the launched
+   process. A start made from inside a lease this thread holds, or that this process was started
+   under, is nested in it. A refused kind exits non-zero without running `argv`.
+
+   While the command waits, the file `NIDO_ADMISSION_WAIT_FILE` names in the environment, when it
+   names one, exists; the command does not inherit the variable."
+  [kind argv]
+  (let [nested (enclosing)
+        dir    (nido-dir)]
+    (into [(bb-binary) "--classpath" (str dir "/src:" dir "/resources") "-m" "tasks.nido-admission"
+           "run" ":kind" (pr-str kind)]
+          (concat (when nested [":nested-in" (pr-str nested)])
+                  ["--"] argv))))
+
+(defn ^{:malli/schema [:=> [:cat] :GateStatus]}
+  status
+  "The gate now: measured, carrying both readings, or unmeasured, naming the readings it could not
+   take; with every live lease and every waiter, the waiters in the order they will be admitted."
+  []
+  (let [{:keys [available-bytes pressure]} (*read-host*)
+        records    (read-records)
+        unmeasured (cond-> #{}
+                     (nil? available-bytes) (conj :memory)
+                     (nil? pressure)        (conj :pressure))]
+    (cond-> {:measured?       (empty? unmeasured)
+             :pressure        pressure
+             :available-bytes available-bytes
+             :leases          (mapv ->lease (filter #(= :leased (:state %)) records))
+             :waiters         (mapv ->waiter (sort-by precedence (filter #(= :waiting (:state %)) records)))}
+      (seq unmeasured) (assoc :unmeasured unmeasured))))

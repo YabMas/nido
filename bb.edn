@@ -253,6 +253,16 @@
    :doc "Reconcile nido/.claude/ symlinks against .claude/harness.edn (add new, prune deleted, respect overrides)"
    :task (apply nido-harness/sync-cmd *command-line-args*)}
 
+  nido:admission:run
+  {:requires ([tasks.nido-admission :as nido-admission])
+   :doc "Run a command once the memory admission gate admits a start of its kind, holding its lease for the command's life: :kind <kind> [:priority n] [:nested-in <lease>] -- <argv...>. What nido.platform.admission/wrap-command prefixes a launch with. Exits 3 without running it when the kind has no measured cost."
+   :task (apply nido-admission/run *command-line-args*)}
+
+  nido:admission:status
+  {:requires ([tasks.nido-admission :as nido-admission])
+   :doc "Print the memory admission gate now: MemAvailable and pressure (or which could not be read), the live leases and the waiters in the order they will be admitted."
+   :task (apply nido-admission/status *command-line-args*)}
+
   nido:bench:memory
   {:requires ([tasks.nido-bench :as nido-bench])
    :doc "Run the memory-bench lever matrix for a project: :project <name> [:levers [kw...]] [:session <name>]"

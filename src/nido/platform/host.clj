@@ -8,8 +8,9 @@
    from the JVM and are read everywhere. Nothing here throws — every caller is observability, and
    a reading that can break its page is worse than none."
   (:require
-   [babashka.fs :as fs]
-   [clojure.string :as str]))
+   [clojure.string :as str])
+  (:import
+   [java.nio.file Files Paths]))
 
 (def ^:private clock-ticks-per-second
   "USER_HZ: the unit of /proc/<pid>/stat's utime and stime. The kernel fixes it at 100 for every
@@ -21,7 +22,8 @@
   "A /proc file's contents, or nil where it is absent or vanished mid-read. Read as bytes: a /proc
    file reports size 0, and the stream slurp opens on it throws under babashka."
   [path]
-  (try (String. ^bytes (fs/read-all-bytes path) "UTF-8") (catch Exception _ nil)))
+  (try (String. (Files/readAllBytes (Paths/get (str path) (make-array String 0))) "UTF-8")
+       (catch Exception _ nil)))
 
 (defn- field [text re]
   (some-> (re-find re text) second))
@@ -101,7 +103,7 @@
    `:proc-root` points the /proc reads elsewhere; tests pass a fixture directory."
   [{:keys [path cpu-pids proc-root] :or {cpu-pids #{} proc-root "/proc"}}]
   (let [safe (fn [f] (try (f) (catch Throwable _ nil)))
-        proc? (fs/exists? (str proc-root "/self/status"))]
+        proc? (.exists (java.io.File. (str proc-root "/self/status")))]
     {:at-ms     (System/currentTimeMillis)
      :cores     (.availableProcessors (Runtime/getRuntime))
      :load      (when proc? (safe #(read-load proc-root)))
