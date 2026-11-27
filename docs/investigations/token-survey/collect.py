@@ -20,6 +20,7 @@ usage: collect.py --out DIR [--until ISO8601]
 """
 import argparse
 import bisect
+import collections
 import glob
 import json
 import os
@@ -281,7 +282,7 @@ def parse_claude_jsonl(path, source, keys):
                         "skill": inp.get("skill") if b.get("name") == "Skill" else None,
                         "path": inp.get("file_path") if b.get("name") == "Read" else None,
                         "subagent_type": inp.get("subagent_type"),
-                        "sidechain": sidechain, "mid": msg["id"]}))
+                        "sidechain": sidechain, "mid": msg["id"], "ts": o.get("timestamp")}))
             return rs, es
         if t == "user" and msg:
             c = msg.get("content")
@@ -657,15 +658,38 @@ def main():
     # Merge each response's copies in one total order — source rank, then file,
     # then position — so the kept copy, and the session, agent and launch that
     # travel with it, never depend on which worker finished first.
+    stream_launches = {}   # mid -> every (file, launch) a stream copy of it sits in
     for mid in sorted(by_mid):
         for row in sorted(by_mid[mid], key=lambda r: (SRC_RANK[r["src"]], r["file"], r["ord"])):
             merge_copy(copies, row)
+        stream_launches[mid] = {(r["file"], r["launch"]) for r in by_mid[mid]
+                                if r["src"] in ("run-stream", "turn-stream")}
     del by_mid
     # The cutoff reads the merged response, whose timestamp any copy may carry:
     # a stream copy without one must not outlive its transcript copy's exclusion.
+    # A launch that loses a response to it loses its result total too: that
+    # total covers the cut responses, and whatever is derived from it would
+    # count their output after all.
+    # A response only its transcript holds belongs to the stream launch of its
+    # session that began last before it, as the attributor reads it.
+    cut_launches = set()
     if a.until:
-        copies = {mid: r for mid, r in copies.items()
-                  if not (r.get("ts") and r["ts"] >= a.until)}
+        cut = {mid for mid, r in copies.items() if r.get("ts") and r["ts"] >= a.until}
+        began = collections.defaultdict(dict)   # sid -> stream launch -> its first time
+        for mid, sl in stream_launches.items():
+            r = copies[mid]
+            for l in sl:
+                if r.get("sid") and r.get("ts") and (l not in began[r["sid"]] or r["ts"] < began[r["sid"]][l]):
+                    began[r["sid"]][l] = r["ts"]
+        for mid in sorted(cut):
+            r = copies.pop(mid)
+            if stream_launches[mid]:
+                cut_launches |= stream_launches[mid]
+            elif r.get("sid"):
+                before = [(t, l) for l, t in began[r["sid"]].items() if t <= r["ts"]]
+                if before:
+                    cut_launches.add(max(before)[1])
+    del stream_launches
 
     # Codex logs: per-call rows come from the rollout their header names; only
     # where none survives is the rounded footer kept, as an aggregate estimate.
@@ -703,6 +727,7 @@ def main():
     # Events sorted by file then order, so the attributor reads them in file order.
     with open(os.path.join(a.out, "events.jsonl.tmp")) as f:
         evs = [json.loads(l) for l in f]
+    evs = [e for e in evs if not (e["kind"] == "result" and (e["file"], e["launch"]) in cut_launches)]
     evs.sort(key=lambda e: (e["file"], e["ord"], e["kind"]))
     with open(os.path.join(a.out, "events.jsonl"), "w") as f:
         for e in evs:

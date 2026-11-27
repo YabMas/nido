@@ -373,7 +373,7 @@ def main():
         return out
 
     # ---------------------------------------------------------- events per file
-    # Skill transitions, by file, as sorted (ord, role-or-None) markers.
+    # Skill transitions, by file, as (ord, role-or-None, is-prompt, time) markers.
     skill_marks = collections.defaultdict(list)
     first_prompt = {}
     results_out = collections.defaultdict(int)
@@ -388,17 +388,19 @@ def main():
                 fp = e["file"]
                 h = (e.get("head") or "").lstrip()
                 m = re.match(r"/([\w:-]+)", h)
-                skill_marks[fp].append((e["ord"], skill_role(m.group(1)) if m else None, True))
+                skill_marks[fp].append((e["ord"], skill_role(m.group(1)) if m else None, True, e["ts"]))
             elif k == "tool_call" and e.get("name") == "Skill" and not e.get("sidechain"):
-                skill_marks[e["file"]].append((e["ord"], skill_role(e.get("skill")), False))
+                skill_marks[e["file"]].append((e["ord"], skill_role(e.get("skill")), False, e["ts"]))
             elif k == "result" and e.get("out") is not None:
                 results_out[(e["file"], e["launch"])] += e["out"]
 
     # Skill transitions are read off the launch, not off one file: every copy
-    # of it (a stream, its transcript) contributes its markers, each placed in
-    # the launch's own order just before the first response after it in its file
-    # — or after that file's last response when none follows — so a prompt only
+    # of it (a stream, its transcript) contributes its markers, so a prompt only
     # the transcript records still governs a response only the stream holds.
+    # A marker joins the launch of the first response after it in its file (or
+    # of that file's last response when none follows), and takes its place in
+    # that launch by its own recorded time — never by where its file's held
+    # responses fall, which differ from copy to copy.
     launch_marks = None
 
     def build_launch_marks():
@@ -413,12 +415,13 @@ def main():
             if not rs:
                 continue
             ords = [x[0] for x in rs]
-            for o, role, _ in marks:
-                # A Skill call carries the ordinal of the response that made it,
-                # which keeps the role it had: the mark acts from the next one.
+            for o, role, is_prompt, ts in marks:
                 k = bisect.bisect_right(ords, o)
-                at, side = (rs[k][1], 0) if k < len(rs) else (rs[-1][1], 2)
-                out[launch_of(at)].append(((tuple(at["_launch_ord"]), side, o), role))
+                at = rs[k][1] if k < len(rs) else rs[-1][1]
+                # A prompt precedes a response of its own instant; a Skill call
+                # carries its response's time and keeps the role that response
+                # had, so it acts from the next one.
+                out[launch_of(at)].append(((ts, -1 if is_prompt else 1, fp, o), role))
         for v in out.values():
             v.sort(key=lambda x: x[0])
         return {k: ([m[0] for m in v], [m[1] for m in v]) for k, v in out.items()}
@@ -431,7 +434,7 @@ def main():
         if not got:
             return None
         keys, roles = got
-        i = bisect.bisect_left(keys, (tuple(r["_launch_ord"]), 1)) - 1
+        i = bisect.bisect_left(keys, (r["ts"], 0)) - 1
         # The latest marker governs: a Skill call starts its skill's role, and
         # one that maps to none returns the turn to its base role; a prompt
         # ends whatever skill ran before it, starting its own '/<skill>' if any.
