@@ -26,12 +26,22 @@
    :auto-resolve (fn [a] (if (= :current a) 'user a))
    :readers (fn [_] identity)})
 
-(defn- ns-form
-  "The ns form `text` opens with, or nil when its first form is no ns form. Throws when that form
-   cannot be read."
+(def ^:private runtime-features
+  "The reader features each runtime that loads these sources reads them with: bb, then the JVM.
+   A reader conditional yields one branch per read, so a namespace's requires are those of every
+   runtime's read together."
+  [#{:bb :clj} #{:clj}])
+
+(defn- ns-forms
+  "The ns form `text` opens with, as each runtime reads it, or nil when its first form is no ns
+   form. Throws when that form cannot be read."
   [text]
-  (let [f (e/parse-next (e/reader text) (e/normalize-opts parse-opts))]
-    (when (and (seq? f) (= 'ns (first f))) f)))
+  (let [reads (for [features runtime-features
+                 :let [f (e/parse-next (e/reader text)
+                                       (e/normalize-opts (assoc parse-opts :features features)))]
+                 :when (and (seq? f) (= 'ns (first f)))]
+             f)]
+    (when (seq reads) (vec reads))))
 
 (defn- libspec-names [spec]
   (cond
@@ -77,10 +87,10 @@
               :when (fs/regular-file? f)
               :let [rel  (str (fs/relativize tree f))
                     text (when (source-ext (fs/extension f)) (slurp (str f)))
-                    form (when text (ns-form text))]]
+                    nsfs (when text (ns-forms text))]]
           [rel (cond-> {:root root :kind kind
                         :test? (and (= :test kind) (str/ends-with? rel "_test.clj"))}
-                 form (assoc :ns (second form) :requires (requires-of form)))])))
+                 nsfs (assoc :ns (second (first nsfs)) :requires (apply set/union (map requires-of nsfs))))])))
 
 (defn- under? [prefixes n] (boolean (some #(str/starts-with? (str n) %) prefixes)))
 

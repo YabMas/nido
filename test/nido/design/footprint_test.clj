@@ -99,3 +99,11 @@
                           "test/app/core/via_test.clj" "(ns app.core.via-test (:require [app.via-helper]))"
                           "test/app/via_helper.bb"     "(ns app.via-helper (:require [app.ui.style]))"))]
       (is (some #{'app.core.via-test} (fp/reaching-tests t))))))
+
+(deftest a-require-only-one-runtime-reads-is-in-the-graph
+  (testing "a reader conditional's JVM branch counts though bb reads another"
+    (let [t (tree! (assoc base "src/app/core/bridge.cljc"
+                          "(ns app.core.bridge (:require #?@(:bb [] :clj [[app.ui.style]])))"))
+          r (fp/footprint t ["src/app/ui/style.clj"])]
+      (is (false? (:surface-only? r)))
+      (is (str/includes? (:why r) "app.core.bridge")))))

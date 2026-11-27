@@ -133,3 +133,21 @@
       (is (= {:reloaded [base]} (reload/reload! [base])))
       (is (= :new @@(ns-resolve base 'state)))
       (is (= :mutated @@(ns-resolve base 'kept))))))
+
+(deftest a-sibling-or-quoted-form-changing-leaves-a-defonce-alone
+  (testing "a defonce in a top-level do is its own form, and quoted data naming it is none"
+    (let [{:keys [write! ns]} (fixture!)
+          base (ns "base")
+          body (fn [v] (str "(do (defonce kept (atom :initial)) (def version " v "))\n"
+                            "(defonce state (atom :initial))\n"
+                            "(def example '(defonce state " v "))\n"))]
+      (write! "base" (body 1))
+      (require base)
+      (reload/remember-loaded!)
+      (reset! @(ns-resolve base 'kept) :mutated)
+      (reset! @(ns-resolve base 'state) :mutated)
+      (write! "base" (body 2))
+      (is (= {:reloaded [base]} (reload/reload! [base])))
+      (is (= 2 @(ns-resolve base 'version)))
+      (is (= :mutated @@(ns-resolve base 'kept)))
+      (is (= :mutated @@(ns-resolve base 'state))))))

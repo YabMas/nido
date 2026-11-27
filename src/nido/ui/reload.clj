@@ -70,17 +70,28 @@
     (subs text (+ start (dec col)) (+ end (dec end-col)))))
 
 (defn- once-forms
-  "{var-symbol source} for each defonce and defmulti form in `text`, wherever it sits in a top-level
-   form (a `do`, a `let`, a `when` …): the source is that top-level form's text, so a change anywhere
-   in it counts as a change to every once-form it holds. Its text, not the value read from it, since
-   a read creates a fresh regex or gensym each time and those compare unequal though the source is
-   the same."
+  "{var-symbol [key …]} for each defonce and defmulti form in `text` that evaluating it defines —
+   one key per such form naming the symbol, in source order, so two never overwrite each other.
+
+   A form at the top level, or inside top-level `do`s only, is keyed by its own text: `do` gives it
+   no context, so a sibling's change is not its change. One anywhere else in a top-level form (a
+   `let`, a `when`, a vector …) is keyed by that whole top-level form's text, since what encloses it
+   can change what it evaluates to. Quoted data defines nothing and is not searched. Keys are text,
+   not the value read from it, since a read creates a fresh regex or gensym each time and those
+   compare unequal though the source is the same."
   [text]
-  (into {} (for [top (forms text)
-                 :let [src (delay (source-span text top))]
-                 f (tree-seq coll? seq top)
-                 :when (and (seq? f) (#{'defonce 'defmulti} (first f)) (symbol? (second f)))]
-             [(second f) @src])))
+  (letfn [(once? [f] (and (seq? f) (#{'defonce 'defmulti} (first f)) (symbol? (second f))))
+          (in [top f ctx]
+            (cond
+              (and (seq? f) (= 'quote (first f))) nil
+              (once? f) (cons [(second f) (or ctx (source-span text f))]
+                              (mapcat #(in top % top) (nnext f)))
+              (and (seq? f) (= 'do (first f)) (nil? ctx)) (mapcat #(in top % nil) (rest f))
+              (coll? f) (mapcat #(in top % top) f)
+              :else nil))]
+    (reduce (fn [m [sym k]] (update m sym (fnil conj []) k))
+            {}
+            (mapcat #(in (source-span text %) % nil) (forms text)))))
 
 (defonce ^:private loaded-forms
   ;; ns -> the once-forms its loaded code was evaluated from: every Surface namespace loaded when
