@@ -88,6 +88,30 @@ def read_record(text, path, line, failures, table=None):
     return None
 
 
+def each_record(f, path, failures, handle):
+    """Every nonblank line of `f`, each read by `read_record` and then handed to
+    `handle(line_no, record)`, which returns that record's (responses, events).
+    A line that does not parse, or whose record `handle` cannot read — a nested
+    field of the wrong shape included — becomes a failure row naming the file
+    and line, and leaves every other record's rows standing. Nothing is skipped
+    before it is parsed. Returns (responses, events)."""
+    responses, events = [], []
+    for ord_, line in enumerate(f):
+        if not line.strip():
+            continue
+        o = read_record(line, path, ord_, failures)
+        if o is None:
+            continue
+        try:
+            rs, es = handle(ord_, o)
+        except Exception as ex:  # one record's shape must not cost the file
+            failures.append({"file": path, "line": ord_, "why": f"record: {type(ex).__name__}: {ex}"[:200]})
+            continue
+        responses.extend(rs)
+        events.extend(es)
+    return responses, events
+
+
 def _result_chars(content):
     """Characters of a tool result's text as the model reads it (not its JSON escaping)."""
     if isinstance(content, str):
@@ -109,81 +133,82 @@ def _result_chars(content):
 def parse_claude_jsonl(path, source, keys):
     """A Claude transcript or a stream-json log: both are JSON lines whose
     assistant records carry message.id and message.usage."""
-    responses, events, failures = [], [], []
-    launch = -1
-    first_parent = "unseen"
+    failures = []
+    st = {"launch": -1, "first_parent": "unseen"}
     try:
         f = open(path, "r", encoding="utf-8", errors="replace")
     except OSError as e:
         return [], [], [{"file": path, "line": None, "why": f"open: {e}"}]
+
+    def handle(ord_, o):
+        rs, es = [], []
+        t = o.get("type")
+        if st["first_parent"] == "unseen" and t in ("user", "assistant"):
+            st["first_parent"] = o.get("parentUuid")
+        if t == "system" and o.get("subtype") == "init":
+            st["launch"] += 1
+            es.append({"file": path, "ord": ord_, "kind": "init",
+                       "sid": o.get("session_id"), "cwd": o.get("cwd"),
+                       "model": o.get("model"), "launch": st["launch"]})
+            return rs, es
+        launch = st["launch"]
+        if t == "result":
+            u = o.get("usage") or {}
+            es.append({"file": path, "ord": ord_, "kind": "result",
+                       "sid": o.get("session_id"), "launch": launch,
+                       "out": u.get("output_tokens"),
+                       "subtype": o.get("subtype")})
+            return rs, es
+        msg = o.get("message") if isinstance(o.get("message"), dict) else None
+        sidechain = bool(o.get("isSidechain")) or bool(o.get("parent_tool_use_id"))
+        sid = o.get("sessionId") or o.get("session_id")
+        if t == "assistant" and msg and msg.get("usage") and msg.get("id"):
+            if msg.get("model") == "<synthetic>":
+                return rs, es
+            row = {"mid": msg["id"], "ts": o.get("timestamp"), "model": msg.get("model"),
+                   "src": source, "file": path, "ord": ord_, "sid": sid,
+                   "cwd": o.get("cwd"), "sidechain": sidechain, "launch": launch,
+                   # The subagent conversation it belongs to: a stream names
+                   # the spawning call, a transcript the agent's id.
+                   "agent": o.get("parent_tool_use_id") or o.get("agentId"),
+                   "entrypoint": o.get("entrypoint")}
+            row.update(_claude_usage(msg["usage"]))
+            row.update(keys)
+            rs.append(row)
+            for b in msg.get("content") or []:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    inp = b.get("input") if isinstance(b.get("input"), dict) else {}
+                    es.append({
+                        "file": path, "ord": ord_, "kind": "tool_call",
+                        "name": b.get("name"), "tool_use_id": b.get("id"),
+                        "skill": inp.get("skill") if b.get("name") == "Skill" else None,
+                        "path": inp.get("file_path") if b.get("name") == "Read" else None,
+                        "subagent_type": inp.get("subagent_type"),
+                        "sidechain": sidechain, "mid": msg["id"]})
+            return rs, es
+        if t == "user" and msg:
+            c = msg.get("content")
+            if isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):
+                for b in c:
+                    if isinstance(b, dict) and b.get("type") == "tool_result":
+                        es.append({"file": path, "ord": ord_, "kind": "tool_result",
+                                   "tool_use_id": b.get("tool_use_id"),
+                                   "chars": _result_chars(b.get("content")),
+                                   "sidechain": sidechain})
+                return rs, es
+            text = _text_of(c)
+            if o.get("isMeta") or o.get("isCompactSummary"):
+                kind = "meta_prompt"
+            else:
+                kind = "prompt"
+            es.append({"file": path, "ord": ord_, "kind": kind,
+                       "head": text[:200], "chars": len(text),
+                       "sidechain": sidechain, "ts": o.get("timestamp")})
+        return rs, es
+
     with f:
-        for ord_, line in enumerate(f):
-            if not line.strip():
-                continue
-            o = read_record(line, path, ord_, failures)
-            if o is None:
-                continue
-            t = o.get("type")
-            if first_parent == "unseen" and t in ("user", "assistant"):
-                first_parent = o.get("parentUuid")
-            if t == "system" and o.get("subtype") == "init":
-                launch += 1
-                events.append({"file": path, "ord": ord_, "kind": "init",
-                               "sid": o.get("session_id"), "cwd": o.get("cwd"),
-                               "model": o.get("model"), "launch": launch})
-                continue
-            if t == "result":
-                u = o.get("usage") or {}
-                events.append({"file": path, "ord": ord_, "kind": "result",
-                               "sid": o.get("session_id"), "launch": launch,
-                               "out": u.get("output_tokens"),
-                               "subtype": o.get("subtype")})
-                continue
-            msg = o.get("message") if isinstance(o.get("message"), dict) else None
-            sidechain = bool(o.get("isSidechain")) or bool(o.get("parent_tool_use_id"))
-            sid = o.get("sessionId") or o.get("session_id")
-            if t == "assistant" and msg and msg.get("usage") and msg.get("id"):
-                if msg.get("model") == "<synthetic>":
-                    continue
-                row = {"mid": msg["id"], "ts": o.get("timestamp"), "model": msg.get("model"),
-                       "src": source, "file": path, "ord": ord_, "sid": sid,
-                       "cwd": o.get("cwd"), "sidechain": sidechain, "launch": launch,
-                       # The subagent conversation it belongs to: a stream names
-                       # the spawning call, a transcript the agent's id.
-                       "agent": o.get("parent_tool_use_id") or o.get("agentId"),
-                       "entrypoint": o.get("entrypoint")}
-                row.update(_claude_usage(msg["usage"]))
-                row.update(keys)
-                responses.append(row)
-                for b in msg.get("content") or []:
-                    if isinstance(b, dict) and b.get("type") == "tool_use":
-                        inp = b.get("input") if isinstance(b.get("input"), dict) else {}
-                        events.append({
-                            "file": path, "ord": ord_, "kind": "tool_call",
-                            "name": b.get("name"), "tool_use_id": b.get("id"),
-                            "skill": inp.get("skill") if b.get("name") == "Skill" else None,
-                            "path": inp.get("file_path") if b.get("name") == "Read" else None,
-                            "subagent_type": inp.get("subagent_type"),
-                            "sidechain": sidechain, "mid": msg["id"]})
-                continue
-            if t == "user" and msg:
-                c = msg.get("content")
-                if isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):
-                    for b in c:
-                        if isinstance(b, dict) and b.get("type") == "tool_result":
-                            events.append({"file": path, "ord": ord_, "kind": "tool_result",
-                                           "tool_use_id": b.get("tool_use_id"),
-                                           "chars": _result_chars(b.get("content")),
-                                           "sidechain": sidechain})
-                    continue
-                text = _text_of(c)
-                if o.get("isMeta") or o.get("isCompactSummary"):
-                    kind = "meta_prompt"
-                else:
-                    kind = "prompt"
-                events.append({"file": path, "ord": ord_, "kind": kind,
-                               "head": text[:200], "chars": len(text),
-                               "sidechain": sidechain, "ts": o.get("timestamp")})
+        responses, events = each_record(f, path, failures, handle)
+    first_parent = st["first_parent"]
     for r in responses:
         # The file's own start: no parent is a fresh conversation, a parent is one
         # carried over from before the file, and no message at all shows neither.
@@ -223,60 +248,57 @@ def parse_codex_log(path, keys):
 def parse_codex_rollout(path):
     """A codex rollout: per-response usage in token_usage_record rows (newer
     CLIs) or, failing those, deltas of token_count's running total."""
-    responses, events, failures = [], [], []
-    sid = cwd = model = None
-    last_total = None
-    have_records = False
+    failures = []
+    st = {"sid": None, "cwd": None, "model": None, "last_total": None, "have_records": False}
     rows_tc = []
     tasks = []
     try:
         f = open(path, "r", encoding="utf-8", errors="replace")
     except OSError as e:
         return [], [], [{"file": path, "line": None, "why": f"open: {e}"}], None
+
+    def handle(ord_, o):
+        rs, es = [], []
+        t = o.get("type")
+        p = o.get("payload") or {}
+        if t == "session_meta":
+            st["sid"] = p.get("session_id") or p.get("id")
+            st["cwd"] = p.get("cwd")
+        elif t == "turn_context":
+            st["model"] = p.get("model") or st["model"]
+        elif t == "event_msg" and p.get("type") == "task_started":
+            tasks.append(ord_)
+        elif t == "token_usage_record":
+            st["have_records"] = True
+            u = p.get("usage") or {}
+            rs.append(_codex_row(path, ord_, o.get("timestamp"), st["sid"], st["cwd"], st["model"],
+                                 p.get("response_id") or f"{path}#{ord_}", u))
+        elif t == "event_msg" and p.get("type") == "token_count":
+            info = p.get("info") or {}
+            tot = (info.get("total_token_usage") or {})
+            tt = tot.get("total_tokens")
+            if tt is not None and tt != st["last_total"]:
+                last = info.get("last_token_usage") or {}
+                # Built now, so a malformed count fails on its own line.
+                rows_tc.append(_codex_row(path, ord_, o.get("timestamp"), st["sid"], st["cwd"],
+                                          st["model"], f"{path}#{ord_}", last))
+                st["last_total"] = tt
+        elif t == "response_item" and p.get("type") in ("function_call", "custom_tool_call"):
+            es.append({"file": path, "ord": ord_, "kind": "tool_call",
+                       "name": p.get("name"), "tool_use_id": p.get("call_id"),
+                       "sidechain": False})
+        elif t == "response_item" and p.get("type") in ("function_call_output", "custom_tool_call_output"):
+            es.append({"file": path, "ord": ord_, "kind": "tool_result",
+                       "tool_use_id": p.get("call_id"),
+                       "chars": _codex_output_chars(p.get("output")),
+                       "sidechain": False})
+        return rs, es
+
     with f:
-        for ord_, line in enumerate(f):
-            if ('"token_' not in line and '"session_meta"' not in line
-                    and '"turn_context"' not in line and '"function_call"' not in line
-                    and '"custom_tool_call"' not in line and '"function_call_output"' not in line
-                    and '"custom_tool_call_output"' not in line and '"task_started"' not in line):
-                continue
-            o = read_record(line, path, ord_, failures)
-            if o is None:
-                continue
-            t = o.get("type")
-            p = o.get("payload") or {}
-            if t == "session_meta":
-                sid = p.get("session_id") or p.get("id")
-                cwd = p.get("cwd")
-            elif t == "turn_context":
-                model = p.get("model") or model
-            elif t == "event_msg" and p.get("type") == "task_started":
-                tasks.append(ord_)
-            elif t == "token_usage_record":
-                have_records = True
-                u = p.get("usage") or {}
-                responses.append(_codex_row(path, ord_, o.get("timestamp"), sid, cwd, model,
-                                            p.get("response_id") or f"{path}#{ord_}", u))
-            elif t == "event_msg" and p.get("type") == "token_count":
-                info = p.get("info") or {}
-                tot = (info.get("total_token_usage") or {})
-                tt = tot.get("total_tokens")
-                if tt is not None and tt != last_total:
-                    last = info.get("last_token_usage") or {}
-                    rows_tc.append((ord_, o.get("timestamp"), last))
-                    last_total = tt
-            elif t == "response_item" and p.get("type") in ("function_call", "custom_tool_call"):
-                events.append({"file": path, "ord": ord_, "kind": "tool_call",
-                               "name": p.get("name"), "tool_use_id": p.get("call_id"),
-                               "sidechain": False})
-            elif t == "response_item" and p.get("type") in ("function_call_output", "custom_tool_call_output"):
-                events.append({"file": path, "ord": ord_, "kind": "tool_result",
-                               "tool_use_id": p.get("call_id"),
-                               "chars": _codex_output_chars(p.get("output")),
-                               "sidechain": False})
-    if not have_records:
-        for ord_, ts, u in rows_tc:
-            responses.append(_codex_row(path, ord_, ts, sid, cwd, model, f"{path}#{ord_}", u))
+        responses, events = each_record(f, path, failures, handle)
+    if not st["have_records"]:
+        responses.extend(rows_tc)
+    sid, cwd, model = st["sid"], st["cwd"], st["model"]
     # A codex response's usage record follows the items it emitted, so a call
     # belongs to the first response recorded after it in the rollout.
     # Each task_started opens a turn of the session; a resumed launch opens one.
