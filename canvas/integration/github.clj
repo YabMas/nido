@@ -22,10 +22,12 @@
     {:signature [:=> [:catn [:repo :string] [:limit [:? :int]] [:since [:? [:maybe :string]]]
                  [:until [:? [:maybe :string]]]] :map]
      :delegates [sh!]})
-  (Operation list-assigned-issues "Open issues assigned to someone."
+  (Operation list-assigned-issues
+    "The open issues assigned to someone, each with its update time — with no :limit, all of
+     them, read page by page until the listing ends."
     {:signature [:=> [:catn [:repo :string] [:assignee :string] [:limit [:? :int]]] :map]
      :delegates [sh!]})
-  (Operation view-issue "One issue's metadata and body."
+  (Operation view-issue "One issue's metadata, body, state, assignees and update time."
     {:signature [:=> [:catn [:repo :string] [:number :any]] :map] :delegates [sh!]})
   (Operation land-pr!
     "Put one pull request on its way to the base branch: auto-merge, or — where the repository

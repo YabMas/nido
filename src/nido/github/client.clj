@@ -48,12 +48,17 @@
                                     :base      (:baseRefName m)})))}
        {:error (if (auth-error? err) :auth :gh) :detail (str/trim (or err ""))}))))
 
+(def ^:private whole-listing
+  "The --limit that asks gh for a whole listing: gh reads it page by page until the listing ends,
+   and no repository's open assigned issues come near it."
+  1000000)
+
 (defn ^{:malli/schema [:=> [:cat :string :string [:? :int]] :map]}
   list-assigned-issues
-  "Open issues in `repo` assigned to `assignee` (e.g. \"@me\"), capped at `limit`
-   (default 100). Returns {:status :ok :issues [{:number :url :title :updated-at}]}
-   or {:error :auth|:gh}."
-  ([repo assignee] (list-assigned-issues repo assignee 100))
+  "The open issues in `repo` assigned to `assignee` (e.g. \"@me\"), each with its update time —
+   with no `limit`, all of them, read page by page until the listing ends; with one, capped at
+   it. Returns {:status :ok :issues [{:number :url :title :updated-at}]} or {:error :auth|:gh}."
+  ([repo assignee] (list-assigned-issues repo assignee whole-listing))
   ([repo assignee limit]
    (let [{:keys [exit out err]}
          (sh! ["gh" "issue" "list" "--repo" repo
@@ -72,16 +77,20 @@
 
 (defn ^{:malli/schema [:=> [:cat :string :any] :map]}
   view-issue
-  "Fetch one issue's metadata + body. Returns
-   {:status :ok :issue {:number :url :title :body}} or {:error :auth|:gh}."
+  "Fetch one issue's metadata, body, state, assignees and update time. Returns
+   {:status :ok :issue {:number :url :title :body :state :assignees [login] :updated-at}} or
+   {:error :auth|:gh :detail}."
   [repo number]
   (let [{:keys [exit out err]}
         (sh! ["gh" "issue" "view" (str number) "--repo" repo
-              "--json" "number,url,title,body"])]
+              "--json" "number,url,title,body,state,assignees,updatedAt"])]
     (if (zero? exit)
       {:status :ok
        :issue  (let [m (json/parse-string out true)]
-                 {:number (:number m) :url (:url m) :title (:title m) :body (:body m)})}
+                 (cond-> {:number (:number m) :url (:url m) :title (:title m) :body (:body m)}
+                   (:state m)     (assoc :state (:state m))
+                   (:assignees m) (assoc :assignees (mapv :login (:assignees m)))
+                   (:updatedAt m) (assoc :updated-at (:updatedAt m))))}
       {:error (if (auth-error? err) :auth :gh) :detail (str/trim (or err ""))})))
 
 (defn ^{:malli/schema [:=> [:cat :string :int] :map]}

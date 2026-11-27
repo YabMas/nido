@@ -42,7 +42,7 @@
   (with-redefs [gh/sh! (fn [args]
                          (is (= ["gh" "issue" "list" "--repo" "o/r"
                                  "--assignee" "@me" "--state" "open"
-                                 "--json" "number,url,title,updatedAt" "--limit" "100"] args))
+                                 "--json" "number,url,title,updatedAt" "--limit" "1000000"] args))
                          {:exit 0
                           :out "[{\"number\":42,\"url\":\"u\",\"title\":\"t\"}]"
                           :err ""})]
@@ -56,7 +56,7 @@
 (deftest view-issue-parses-body
   (with-redefs [gh/sh! (fn [args]
                          (is (= ["gh" "issue" "view" "42" "--repo" "o/r"
-                                 "--json" "number,url,title,body"] args))
+                                 "--json" "number,url,title,body,state,assignees,updatedAt"] args))
                          {:exit 0
                           :out "{\"number\":42,\"url\":\"u\",\"title\":\"t\",\"body\":\"do the thing\"}"
                           :err ""})]

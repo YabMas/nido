@@ -5,6 +5,7 @@
   (:require
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing use-fixtures]]
+   [malli.core :as m]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.source.github :as src]
    [nido.coordinator.source.registry :as sources]
@@ -76,22 +77,55 @@
         (is (= [nil "2026-11-26T13:00:00Z" "2026-11-26T12:00:00Z" "2026-11-26T11:00:00Z"] (mapv second @asked))
             "each listing again below the oldest it held, its bound inclusive")))))
 
-(deftest the-whole-assigned-set-is-read-past-the-listing-cap
-  ;; Three issues stay assigned and one, #1, stops being: a listing capped at one would see only
-  ;; part of the set. The pass grows the listing until it comes back short, so the issues past
-  ;; the cap are delivered and the real unassignment is too.
-  (let [assigned [{:number 2 :updated-at "T2"} {:number 3 :updated-at "T3"} {:number 4 :updated-at "T4"}]]
+(deftest assignments-diff-a-complete-listing-and-view-what-departed
+  ;; The listing is asked for whole (no limit: gh reads it page by page until it ends), and the
+  ;; issue that left it is viewed, so its unassignment carries the update time of that change.
+  (let [asked (atom [])]
     (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
                   gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
-                  src/assigned-limit      1
-                  gh/list-assigned-issues (fn [_ _ limit] {:status :ok :issues (vec (take limit assigned))})]
+                  gh/list-assigned-issues (fn [& args] (swap! asked conj (count args))
+                                            {:status :ok :issues [{:number 2 :url "u2" :title "b" :updated-at "T2"}]})
+                  gh/view-issue           (fn [_ n] {:status :ok :issue {:number n :url "u1" :title "a" :state "OPEN"
+                                                                         :assignees [] :updated-at "T9"}})]
       (let [out (atom [])
-            s   (:state (src/pass sc {:merged-cursor "c" :assigned {1 {:number 1 :updated-at "T1"}}}
+            s   (:state (src/pass sc {:merged-cursor "c" :assigned {1 {:number 1 :url "u1" :title "a" :updated-at "T1"}}}
                                   (collecting out :delivered)))]
-        (is (= #{"issue-assigned:o/r#2@T2" "issue-assigned:o/r#3@T3" "issue-assigned:o/r#4@T4"
-                 "issue-unassigned:o/r#1@T1"}
-               (set (map :event-id @out))))
-        (is (= #{2 3 4} (set (keys (:assigned s)))))))))
+        (is (= [2] @asked) "the listing asked for whole")
+        (is (= #{"issue-assigned:o/r#2@T2" "issue-unassigned:o/r#1@T9"} (set (map :event-id @out))))
+        (is (= "T9" (:updated-at (:payload (first (filter #(= "issue-unassigned" (-> % :payload :kind)) @out))))))
+        (is (every? #(m/validate src/events (assoc (:payload %) :project "brian")) @out)
+            "every issue event is a variant of the source's union, its update time among it")
+        (is (= #{2} (set (keys (:assigned s)))))))))
+
+(deftest an-issue-the-view-cannot-find-departs-at-the-time-it-was-observed-leaving
+  ;; Its own update time cannot be observed, and the time it was last listed with is the
+  ;; assignment's own: an unassignment carrying it would be ordered no later than the assignment
+  ;; it removes, and issue intake would drop it.
+  (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
+                gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
+                gh/list-assigned-issues (fn [& _] {:status :ok :issues []})
+                gh/view-issue           (fn [& _] {:error :gh :detail "Could not resolve to an issue"})
+                clock/now-iso           (constantly "2026-11-27T12:00:00Z")]
+    (let [out (atom [])
+          s   (:state (src/pass sc {:merged-cursor "c"
+                                    :assigned {1 {:number 1 :url "u1" :title "a" :updated-at "2026-11-26T09:00:00Z"}}}
+                                (collecting out :delivered)))]
+      (is (= ["issue-unassigned:o/r#1@2026-11-27T12:00:00Z"] (map :event-id @out)))
+      (is (= "2026-11-27T12:00:00Z" (-> @out first :payload :updated-at)))
+      (is (empty? (:assigned s))))))
+
+(deftest a-failed-assignment-delivery-keeps-the-last-complete-listing
+  (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
+                gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
+                gh/list-assigned-issues (fn [& _] {:status :ok :issues [{:number 2 :url "u2" :title "b" :updated-at "T2"}
+                                                                       {:number 3 :url "u3" :title "c" :updated-at "T3"}]})]
+    (let [prior {1 {:number 1 :url "u1" :title "a" :updated-at "T1"}}
+          answers (atom [:delivered :failed])
+          {:keys [result state]} (with-redefs [gh/view-issue (fn [& _] {:error :gh :detail "Could not resolve to an issue"})]
+                                   (src/pass sc {:merged-cursor "c" :assigned prior}
+                                             (fn [_] (let [a (or (first @answers) :delivered)] (swap! answers rest) a))))]
+      (is (= {:error :deliver-failed} result))
+      (is (= prior (:assigned state)) "the next pass diffs against the listing it last delivered from whole"))))
 
 (deftest a-failed-delivery-leaves-the-cursor-before-it
   (with-redefs [gh-config/load-config (fn [_] {:repo "o/r"})
@@ -108,7 +142,8 @@
                       {:number 2 :url "u2" :title "b" :updated-at "T2"}])]
     (with-redefs [gh-config/load-config  (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
                   gh/list-merged-prs     (fn [& _] {:status :ok :prs []})
-                  gh/list-assigned-issues (fn [& _] {:status :ok :issues @listed})]
+                  gh/list-assigned-issues (fn [& _] {:status :ok :issues @listed})
+                  gh/view-issue          (fn [_ n] {:status :ok :issue {:number n :url "u1" :title "a" :updated-at "T5"}})]
       (let [out (atom [])
             s1  (:state (src/pass sc {:merged-cursor "c"} (collecting out :delivered)))]
         (is (= ["issue-assigned:o/r#1@T1" "issue-assigned:o/r#2@T2"] (sort (map :event-id @out)))
@@ -116,7 +151,7 @@
         (reset! out [])
         (reset! listed [{:number 2 :url "u2" :title "b" :updated-at "T2"}])
         (let [s2 (:state (src/pass sc s1 (collecting out :delivered)))]
-          (is (= ["issue-unassigned:o/r#1@T1"] (mapv :event-id @out)))
+          (is (= ["issue-unassigned:o/r#1@T5"] (mapv :event-id @out)) "its update time as viewed")
           (is (= "issue-unassigned" (-> @out first :payload :kind)))
           (reset! out [])
           (src/pass sc s2 (collecting out :delivered))

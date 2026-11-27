@@ -16,15 +16,17 @@
    successful listing delivers nothing and sets the cursor. A merge listed again at the cursor's
    instant is a duplicate the queue answers.
 
-   ASSIGNED ISSUES — the whole set, read until a listing comes back short — are diffed against
-   the set the last pass held: one event when an issue becomes
-   an open issue assigned to the configured assignee, one when it stops being one. With no prior
-   set, the first listing delivers an assigned event for every issue assigned at it — the backlog
-   is the queue, since nothing fires automatically on an issue.
+   ASSIGNED ISSUES — a complete listing, read page by page until it ends — are diffed against the
+   last complete listing the pass delivered from: one event when an issue becomes an open issue
+   assigned to the configured assignee, one when it stops being one, the departed issue viewed for
+   the update time its change was stamped with. With no prior listing, the first delivers an
+   assigned event for every issue assigned at it — the backlog is the queue, since nothing fires
+   automatically on an issue. Every issue event carries the issue's update time.
 
    An event's id is a function of the change: a merge is its pull request; an assignment is the
-   issue at the instant GitHub last updated it; an unassignment is the issue at the assignment it
-   ends. The cursor advances only past what deliver! did not answer :failed for."
+   issue at the instant GitHub last updated it; an unassignment is the issue at the instant its
+   view says GitHub last updated it. The cursor advances only past what deliver! did not answer :failed for; the
+   listing only once every delivery from it did not fail."
   (:require
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.source.registry :as sources]
@@ -85,27 +87,27 @@
                   {:cursor cursor}
                   prs))))))
 
-(def ^:private assigned-limit
-  "How many assigned issues the first listing of a pass asks for. gh pages for it; a listing that
-   fills it may have left issues out, so the pass asks again for twice as many until one does not."
-  1000)
-
-(defn- assigned-all
-  "Every open issue assigned to `assignee`, the listing grown until it comes back short — the
-   whole set, however large, which the pass diffs against. Answers {:issues} or {:error}."
-  [repo assignee]
-  (loop [limit assigned-limit]
-    (let [res (gh/list-assigned-issues repo assignee limit)]
-      (if (or (:error res) (< (count (:issues res)) limit))
-        res
-        (recur (* 2 limit))))))
+(defn- departed
+  "Issue `i`, assigned at the last complete listing and absent from this one, as it stands now —
+   viewed, so its unassignment carries the update time GitHub stamped on it. An issue the view
+   cannot find (deleted, or moved) is versioned by the time its departure was observed, so its
+   unassignment is ordered after the assignment it removes. Answers the issue or {:error}."
+  [repo i]
+  (let [res (gh/view-issue repo (:number i))]
+    (cond
+      (not (:error res))                       (merge i (select-keys (:issue res) [:url :title :updated-at]))
+      (= :auth (:error res))                   res
+      (re-find #"(?i)could not resolve|not found" (str (:detail res))) (assoc i :updated-at (clock/now-iso))
+      :else                                    res)))
 
 (defn- assignments!
   "Deliver an assigned event per issue newly assigned and an unassigned one per issue no longer
-   assigned, against `prior` ({number issue}, nil before the first listing); answer {:assigned
-   <the set as delivered> :failed?}."
+   assigned, diffing a complete listing — every open issue assigned to `assignee`, read page by
+   page until it ends — against `prior` ({number issue}), the last complete listing it delivered
+   from (nil before the first). Answers {:assigned <this listing, once every delivery from it did
+   not fail; else prior> :failed?}, so nothing advances past a failed delivery."
   [repo assignee prior deliver]
-  (let [res (assigned-all repo assignee)]
+  (let [res (gh/list-assigned-issues repo assignee)]
     (if (:error res)
       res
       (let [now   (issue-on (:issues res))
@@ -113,19 +115,24 @@
             ev    (fn [kind {:keys [number] :as i}]
                     (merge {:kind kind :repo repo :issue (pr-id repo number)}
                            (select-keys i [:number :url :title :updated-at])))
-            step  (fn [acc [kind id-of n i]]
-                    (if (= :failed (deliver (id-of i) (ev kind i)))
-                      (assoc acc :failed? true)
-                      (update acc :assigned #(if (= kind "issue-assigned") (assoc % n i) (dissoc % n)))))
-            added   (for [[n i] now :when (not (contains? prior n))]
-                      ["issue-assigned"
-                       #(str "issue-assigned:" (pr-id repo (:number %)) "@" (or (:updated-at %) "unknown"))
-                       n i])
-            removed (for [[n i] prior :when (not (contains? now n))]
-                      ["issue-unassigned"
-                       #(str "issue-unassigned:" (pr-id repo (:number %)) "@" (or (:updated-at %) "unknown"))
-                       n i])]
-        (reduce step {:assigned prior} (concat added removed))))))
+            id    (fn [kind i] (str kind ":" (pr-id repo (:number i)) "@" (:updated-at i)))
+            gone  (reduce (fn [acc [n i]]
+                            (if (contains? now n)
+                              acc
+                              (let [d (departed repo i)]
+                                (if (:error d) (reduced d) (conj acc d)))))
+                          [] prior)]
+        (if (map? gone)
+          gone
+          (let [answers (doall
+                         (concat
+                          (for [[n i] now :when (not (contains? prior n))]
+                            (deliver (id "issue-assigned" i) (ev "issue-assigned" i)))
+                          (for [i gone]
+                            (deliver (id "issue-unassigned" i) (ev "issue-unassigned" i)))))]
+            (if (some #{:failed} answers)
+              {:assigned prior :failed? true}
+              {:assigned now})))))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map :any] :map]}
   pass

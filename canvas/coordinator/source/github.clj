@@ -14,13 +14,15 @@
 (Module source-github
   "The `:github` source: started for a project whose GitHub config is present, it delivers one
    event per pull request merged in the project's repository and, when the config enables issue
-   intake, one per issue that becomes or stops being an open issue assigned to its assignee."
+   intake, one per issue that becomes or stops being an open issue assigned to its assignee,
+   carrying the issue's update time."
   (Operation pass
-    "One pass over the instance's prior state: deliver what changed since — merges back to the
-     cursor, assignments against the last listing — and answer {:result :state} for the poller.
-     Nothing advances past a delivery that answered :failed."
+    "One pass over the instance's prior state, as [catch-up-or-say-so] states: merges paged back
+     to the cursor; assignments diffed between a complete listing, read page by page, and the
+     last complete listing it delivered from, a departed issue read by viewing it. Answers
+     {:result :state} for the poller; nothing advances past a delivery that answered :failed."
     {:signature [:=> [:catn [:source-config :map] [:prior :map] [:deliver :any]] :map]
-     :delegates [github/list-merged-prs github/list-assigned-issues]})
+     :delegates [github/list-merged-prs github/list-assigned-issues github/view-issue]})
   (Operation start-instance!
     "Start one configured instance on its deliver function: a poller of its own runs `pass`."
     {:signature [:function [:=> [:catn [:source-config :map] [:deliver :any]] :map] [:=> [:catn [:source-config :map] [:deliver :any] [:opts :map]] :map]]
