@@ -71,9 +71,10 @@
               :when (seq (:prefix opts))]
           [(name (second form)) (vec (:prefix opts))])))
 
-(def ^:private source-ext
-  "The extensions a namespace's source may carry on the bb or the JVM classpath."
-  #{"clj" "cljc" "bb"})
+(def ^{:malli/schema [:vector :string]} source-exts
+  "The extensions a namespace's source may carry on the bb or the JVM classpath, in the order bb
+   resolves a namespace to its file."
+  ["bb" "clj" "cljc"])
 
 (defn- index
   "Every file under `tree`'s roots: rel-path -> {:ns :root :kind :test? :requires}. A file with a
@@ -86,7 +87,7 @@
               f (fs/glob (fs/path tree root) "**")
               :when (fs/regular-file? f)
               :let [rel  (str (fs/relativize tree f))
-                    text (when (source-ext (fs/extension f)) (slurp (str f)))
+                    text (when (some #{(fs/extension f)} source-exts) (slurp (str f)))
                     nsfs (when text (ns-forms text))]]
           [rel (cond-> {:root root :kind kind
                         :test? (and (= :test kind) (str/ends-with? rel "_test.clj"))}

@@ -11,7 +11,7 @@
 (defn- fixture!
   "A classpath root holding three namespaces under nido.ui.<tag>.: base, top (which requires base
    and caches a value computed from it) and aside (which requires nothing of them). Answers
-   {:tag :write! :ns}."
+   {:tag :write! :ns :dir}."
   []
   (let [tag  (str "rlfx" (str/replace (subs (str (random-uuid)) 0 8) #"[^a-z0-9]" "x"))
         root (fs/create-temp-dir {:prefix "nido-reload-"})
@@ -23,7 +23,7 @@
                   (spit (str (fs/path dir (str leaf ".clj")))
                         (str "(ns " (nsn leaf) " " requires ")\n" body))))]
     (cp/add-classpath (str root))
-    {:tag tag :write! write! :ns nsn}))
+    {:tag tag :write! write! :ns nsn :dir dir}))
 
 (deftest a-reload-sweeps-dependents-after-what-they-require
   (let [{:keys [write! ns]} (fixture!)
@@ -151,3 +151,17 @@
       (is (= 2 @(ns-resolve base 'version)))
       (is (= :mutated @@(ns-resolve base 'kept)))
       (is (= :mutated @@(ns-resolve base 'state))))))
+
+(deftest a-dependent-through-a-cljc-namespace-is-swept-in
+  (testing "a .cljc link contributes its requires, so what reaches through it is reloaded"
+    (let [{:keys [write! ns dir]} (fixture!)
+          base (ns "base") mid (ns "mid") top (ns "top")]
+      (write! "base" "(defn v [] 1)\n")
+      (spit (str (fs/path dir "mid.cljc"))
+            (str "(ns " mid " (:require [" base " :as b]))\n(def cached (b/v))\n"))
+      (write! "top" (str "(:require [" mid " :as m])") "(def cached m/cached)\n")
+      (require top)
+      (reload/remember-loaded!)
+      (write! "base" "(defn v [] 2)\n")
+      (is (= {:reloaded [base mid top]} (reload/reload! [base])))
+      (is (= 2 @(ns-resolve top 'cached))))))

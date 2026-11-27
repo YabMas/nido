@@ -18,18 +18,19 @@
    namespace, state and all, so nothing is put back — the caller restarts the process."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [edamame.core :as e]))
+            [edamame.core :as e]
+            [nido.design.footprint :as footprint]))
 
 (def ^:private surface-prefix "nido.ui.")
 
 (defn- surface? [ns-sym] (str/starts-with? (str ns-sym) surface-prefix))
 
 (defn- source-of
-  "The source text the classpath holds for `ns-sym` now, or nil."
+  "The source text the classpath holds for `ns-sym` now, or nil: the first file it resolves to, by
+   the source extensions the footprint classifies."
   [ns-sym]
-  (some-> (str (-> (str ns-sym) (str/replace "-" "_") (str/replace "." "/")) ".clj")
-          io/resource
-          slurp))
+  (let [base (-> (str ns-sym) (str/replace "-" "_") (str/replace "." "/"))]
+    (some-> (some #(io/resource (str base "." %)) footprint/source-exts) slurp)))
 
 (def ^:private parse-opts
   {:all true :read-cond :allow :features #{:bb :clj}
