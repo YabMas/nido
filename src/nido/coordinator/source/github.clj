@@ -15,7 +15,8 @@
    successful listing delivers nothing and sets the cursor. A merge listed again at the cursor's
    instant is a duplicate the queue answers.
 
-   ASSIGNED ISSUES are diffed against the set the last pass held: one event when an issue becomes
+   ASSIGNED ISSUES — the whole set, read until a listing comes back short — are diffed against
+   the set the last pass held: one event when an issue becomes
    an open issue assigned to the configured assignee, one when it stops being one. With no prior
    set, the first listing delivers an assigned event for every issue assigned at it — the backlog
    is the queue, since nothing fires automatically on an issue.
@@ -83,19 +84,30 @@
                   {:cursor cursor}
                   prs))))))
 
-(def ^:private assigned-limit 1000)
+(def ^:private assigned-limit
+  "How many assigned issues the first listing of a pass asks for. gh pages for it; a listing that
+   fills it may have left issues out, so the pass asks again for twice as many until one does not."
+  1000)
+
+(defn- assigned-all
+  "Every open issue assigned to `assignee`, the listing grown until it comes back short — the
+   whole set, however large, which the pass diffs against. Answers {:issues} or {:error}."
+  [repo assignee]
+  (loop [limit assigned-limit]
+    (let [res (gh/list-assigned-issues repo assignee limit)]
+      (if (or (:error res) (< (count (:issues res)) limit))
+        res
+        (recur (* 2 limit))))))
 
 (defn- assignments!
   "Deliver an assigned event per issue newly assigned and an unassigned one per issue no longer
    assigned, against `prior` ({number issue}, nil before the first listing); answer {:assigned
    <the set as delivered> :failed?}."
   [repo assignee prior deliver]
-  (let [res (gh/list-assigned-issues repo assignee assigned-limit)]
+  (let [res (assigned-all repo assignee)]
     (if (:error res)
       res
       (let [now   (issue-on (:issues res))
-            ;; A full listing may have left assigned issues out: none it omits is unassigned.
-            whole? (< (count (:issues res)) assigned-limit)
             prior (or prior {})
             ev    (fn [kind {:keys [number] :as i}]
                     (merge {:kind kind :repo repo :issue (pr-id repo number)}
@@ -108,7 +120,7 @@
                       ["issue-assigned"
                        #(str "issue-assigned:" (pr-id repo (:number %)) "@" (or (:updated-at %) "unknown"))
                        n i])
-            removed (for [[n i] prior :when (and whole? (not (contains? now n)))]
+            removed (for [[n i] prior :when (not (contains? now n))]
                       ["issue-unassigned"
                        #(str "issue-unassigned:" (pr-id repo (:number %)) "@" (or (:updated-at %) "unknown"))
                        n i])]

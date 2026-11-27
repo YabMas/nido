@@ -265,11 +265,10 @@
       :drains           results})))
 
 (defn- instance-key
-  "The key a drain source instance keeps its running poll and its state file under: its type and
-   its config-hash, since `config-hash` leaves :type out and another source type with the same
-   project and poll would otherwise share the drain source's state file."
+  "The key a drain source instance keeps its running poll and its state file under: its
+   `state-key`, which names its type."
   [source-config]
-  (str "drain-" (sources/config-hash source-config)))
+  (sources/state-key source-config))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
   last-poll

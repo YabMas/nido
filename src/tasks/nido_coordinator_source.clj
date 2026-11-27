@@ -37,7 +37,7 @@
       (do (println "Unknown source type." source-type) (System/exit 1))
 
       :else
-      (let [hash  (sources/config-hash (assoc config :type source-type))
+      (let [hash  (sources/state-key (assoc config :type source-type))
             prior (sst/read-state hash)]
         (if (nil? prior)
           (println "No state for that source-config (hash" hash ").")

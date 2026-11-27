@@ -98,7 +98,7 @@
   (with-redefs [socket/connect! (fn [_ _ _] (throw (ex-info "must not connect" {})))
                 socket/app-token (fn [] nil)]
     (let [h  (se/start-instance! sc (fn [_]) {:token "t"})
-          st (sst/read-state (sources/config-hash sc))]
+          st (sst/read-state (sources/state-key sc))]
       (is (true? (:push-only? st)) "it cannot catch up, and says so")
       (is (= :no-app-token (-> st :connection :error)))
       (is (= :open (:breaker st)) "a refused connection shows as an open breaker")

@@ -3702,12 +3702,13 @@
         ;; Naming no ref, the workstream this very fire made, found by its key.
         mine    (when (and (nil? ref) fk) (fired-workstream project fk))
         units   #(vals (:units (wcore/state project %)))
-        ;; The unit this very fire names: dispatched again, it finds its own unit open, which is
-        ;; its own outcome repeating, not another reaction underway.
+        ;; The unit this very fire names: dispatched again, it finds its own unit — open, or
+        ;; ended since — which is its own outcome repeating, not another reaction underway, and
+        ;; writes nothing: no reopen, no second unit.
         own     (when fk (str tname "-" (digest8 fk)))
         home    (or pre mine)]
     (cond
-      (and home own (some #(and (= own (:id %)) (= :open (:status %))) (units (:id home))))
+      (and home own (some #(= own (:id %)) (units (:id home))))
       {:result :opened :ws-id (:id home) :unit own}
       (and pre (true? (:once-per-ref? (:payload routed)))) {:result :settled :ws-id (:id pre)}
       (and pre (some #(and (= :open (:status %)) (= tname (:trigger %))) (units (:id pre))))
@@ -3816,17 +3817,16 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :Workstream]}
   enqueue-inbox!
-  "Pen a queue-mode fire for the person: its workstream, found by the fire's event identity or the
-   payload's ref before one is made, made with
-   the trigger and payload under :intake so a promote opens what the fire would have, and placed
-   at :incoming. The core is told nothing until the person promotes it."
-  [{:keys [project payload trigger event-id]}]
+  "Pen a queue-mode fire for the person: its workstream, found before one is made by the key of
+   this trigger's fire of the envelope (`fire-key`, stamped :fired-by) or the payload's ref, made
+   with the trigger and payload under :intake so a promote opens what the fire would have, and
+   placed at :incoming. The core is told nothing until the person promotes it."
+  [{:keys [project payload trigger event-id] :as routed}]
   (let [ref (external-ref payload)
+        fk  (when event-id (fire-key "pen" project (name (:name trigger)) routed nil))
         pen! #(cws/append-entry! project % {:kind :stage-set}
                                  (pr-str {:format :stage-set :stage :incoming :by :nido}))]
-    (if-let [existing (or (when event-id
-                            (some #(when (= event-id (get-in % [:intake :event-id])) %)
-                                  (cws/project-records project)))
+    (if-let [existing (or (when fk (fired-workstream project fk))
                           (when ref (cws/find-by-ref project (:adapter ref) (:id ref))))]
       (if (empty? (:entries existing))
         (do (pen! (:id existing)) (cws/read-ws project (:id existing)))
@@ -3834,8 +3834,8 @@
       (let [w (cws/create! project {:activated?    true
                                     :external-refs (if ref [ref] [])
                                     :facets (facets/select-facets (views/facet-properties project) payload)
-                                    :intake (cond-> {:trigger (:name trigger) :payload payload}
-                                              event-id (assoc :event-id event-id))})]
+                                    :fired-by fk
+                                    :intake {:trigger (:name trigger) :payload payload}})]
         (pen! (:id w))
         (cws/read-ws project (:id w))))))
 

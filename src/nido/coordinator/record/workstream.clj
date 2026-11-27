@@ -43,10 +43,7 @@
   "What a queue-mode intake stores so promote can rebuild the triage fire."
   [:map {:closed true}
    [:trigger keyword?]
-   [:payload [:map-of keyword? any?]]
-   ;; The identity of the envelope that penned it, by which a dispatch of that envelope again
-   ;; finds the pen rather than making a second.
-   [:event-id {:optional true} string?]])
+   [:payload [:map-of keyword? any?]]])
 
 (def Workstream
   [:map {:closed true}
@@ -56,8 +53,8 @@
    [:created-at    string?]
    [:entries       [:vector [:map-of keyword? any?]]]
    [:intake        {:optional true} [:maybe IntakePayload]]
-   ;; The key of the arrival that made a workstream naming no ref — by which that arrival,
-   ;; dispatched again, finds it rather than making a second.
+   ;; The key of the arrival that made it — a trigger's fire or pen of one envelope (`fire-key`) —
+   ;; by which that arrival, dispatched again, finds it rather than making a second.
    [:fired-by      {:optional true} string?]
    [:facets        {:optional true} [:map-of keyword? any?]]
    ;; The board's display name for the work, generated rather than authored.

@@ -38,9 +38,18 @@
   (Operation lookup "The plugin for a source type, or nil."
     {:signature [:=> [:catn [:type :keyword]] [:maybe :map]]})
   (Operation config-hash
-    "A stable short hash of a source config — the identity its poll state is filed under, so two
-     identical configs share state and a changed one starts clean."
+    "A stable short hash of a source config, its type left out — the identity its events are
+     admitted under, beside their type."
     {:signature [:=> [:catn [:source-config SourceConfig]] :string]})
+  (Operation state-key
+    "The key one source-instance keeps its state under — cursor, breaker, health: its type and its
+     config-hash, so two source types configured alike keep a state each, and a changed config
+     starts clean."
+    {:signature [:=> [:catn [:source-config SourceConfig]] :string] :delegates [config-hash]})
+  (Operation adopt-state!
+    "The instance's state-key, its state carried over first from the untyped key an earlier
+     release kept it under, so a cursor survives the upgrade."
+    {:signature [:=> [:catn [:source-config SourceConfig]] :string] :delegates [state-key config-hash]})
   (Operation admission-key
     "The key an event is admitted under: its source type, its source-config's hash and a hash of
      its event id — one per (source-config, event id)."
@@ -57,7 +66,7 @@
     "The handle of a polling adapter's instance: a thread of its own runs its pass at once and
      then every :poll, until stopped. The host calls only :stop!."
     {:signature [:=> [:catn [:source-config :map] [:pass :any] [:opts [:? :map]]] :map]
-     :delegates [poll-pass! duration-ms config-hash]})
+     :delegates [poll-pass! duration-ms adopt-state!]})
   (Operation emit-broadcast!
     "deliver!, the function every adapter is handed: check one event against the event shape
      ({:type :source-config :event-id :payload}) and admit it once per (source-config, event id).

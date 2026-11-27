@@ -63,7 +63,7 @@
 (defn- now-ts []
   (let [ms (System/currentTimeMillis)] (format "%d.%06d" (quot ms 1000) (* 1000 (rem ms 1000)))))
 
-(defn- state-key [source-config] (sources/config-hash source-config))
+(defn- state-key [source-config] (sources/state-key source-config))
 
 (defn- read-state [source-config] (or (sst/read-state (state-key source-config)) {}))
 
@@ -71,6 +71,12 @@
   (let [prior (read-state source-config)]
     (sst/write-state! (state-key source-config)
                       (merge (f prior) {:type :slack-channel :source-config source-config}))))
+
+(defn- behind!
+  "Record that catch-up has not reached the present: only `catch-up!` says it has, and a start or
+   any change of the connection is a gap it has to read again."
+  [source-config]
+  (write-state! source-config #(assoc % :caught-up? false)))
 
 (defn- deliver-message!
   "Deliver one qualifying message; answers deliver!'s answer."
@@ -141,6 +147,9 @@
    or a live delivery failed — again every `catch-up-retry-ms` until one does; answer {:stop!}.
    Opts may carry :token, :app-token and :retry-ms."
   [source-config deliver {:keys [token app-token retry-ms]}]
+  (sources/adopt-state! source-config)
+  ;; Nothing heard before this run counts: until catch-up reaches the present, it is behind.
+  (behind! source-config)
   (let [k         (str "slack-channel:" (state-key source-config))
         token     (or token (client/keychain-token))
         app-token (or app-token (socket/app-token))
@@ -167,7 +176,9 @@
                       (when-not ack? (retry-later!))
                       ack?)
         :on-status (fn [c]
-                     (write-state! source-config #(assoc % :connection c))
+                     ;; The connection changed: what it missed meanwhile is unread until caught up —
+                     ;; written under the lock, so a catch-up already reading cannot clear it.
+                     (locking lock (write-state! source-config #(assoc % :connection c :caught-up? false)))
                      (when (= :open (:state c)) (catch-up)))}
        app-token)
       (catch-up)

@@ -393,8 +393,11 @@
         (let [r     (the-record)
               owner (:owner r)
               kept  (first (:blockers r))]
-          ;; The host stopped after the blocker's append committed, before its seq was kept.
-          (#'retry/update-record! (:project r) (:trigger r) (:identity r) #(assoc % :blockers []))
+          ;; The host stopped after the blocker's append committed, before its seq was kept: the
+          ;; record still owes the ask it wrote (:asking, the blocker's own key).
+          (#'retry/update-record! (:project r) (:trigger r) (:identity r)
+                                  #(assoc % :blockers []
+                                          :asking (get-in (last (ws/entries-of :brian owner :blocker)) [:retry :key])))
           (intake/retry-pass! t)
           (is (= 1 (count (ws/entries-of :brian owner :blocker))) "one question on the owner")
           (is (= [kept] (:blockers (the-record))) "the one already written is the one kept"))))))
@@ -429,3 +432,63 @@
           (intake/dispatch! env t)
           (is (= (map :id made) (map :id (ws/project-records :brian)))
               "the replay finds the workstream its first dispatch made, and makes none"))))))
+
+(deftest a-second-exhaustion-a-stop-cut-short-is-asked-not-renewed-by-the-first-answer
+  ;; "Try again" renewed the budget; the renewed budget exhausted too, and the host stopped after
+  ;; recording that and before keeping the new ask. The earlier answer stands on the record's
+  ;; last kept blocker — it must not renew this budget: the owed ask is put instead.
+  (with-home
+    (fn [c]
+      (let [t (tbp watched)]
+        (deliver! "page-1@E1")
+        (intake/dispatch-claims! t)
+        (fail-through-cap! c t)
+        (let [r1 (the-record) owner (:owner r1) b1 (last (:blockers r1))]
+          (ws/append-entry! :brian owner {:kind :blocker-answered}
+                            (pr-str {:format :blocker-answered :blocker-seq b1
+                                     :letter "A" :label "Try again" :summary "Attempt it again."}))
+          (intake/retry-pass! t)
+          (is (= :pending (:state (the-record))))
+          (with-redefs [intake/keep-blocker! (fn [& _] (throw (ex-info "stopped" {})))]
+            (dotimes [_ 3]
+              (when (= :pending (:state (the-record)))
+                (end-turn! c (:target (the-record)) :failed)
+                (intake/retry-pass! t)
+                (make-due!)
+                (intake/retry-pass! t))))
+          (is (= :exhausted (:state (the-record))) "the renewed budget exhausted")
+          (is (= [b1] (:blockers (the-record))) "its ask not yet kept")
+          (intake/retry-pass! t)
+          (let [r (the-record)]
+            (is (= :exhausted (:state r)) "not renewed by the first budget's answer")
+            (is (= 2 (count (:blockers r))))
+            (is (= 2 (count (ws/entries-of :brian owner :blocker))) "the owed ask is put, once")
+            (is (= (last (:blockers r)) (pipeline/owed-blocker :brian owner)))))))))
+
+(deftest a-replay-of-a-fire-whose-unit-ended-reopens-nothing
+  (with-home
+    (fn [_]
+      (let [t (tbp (dissoc watched :retry))]
+        (deliver! "page-1@E1")
+        (let [env (first (nido.coordinator.source.queue/drain!))]
+          (intake/dispatch! env t)
+          (let [w (ws/find-by-ref :brian :notion "BR-9")]
+            (work/core-resolve! :brian (:id w) :done nil)
+            (is (:closed? (wcore/state :brian (:id w))))
+            (intake/dispatch! env t)
+            (is (:closed? (wcore/state :brian (:id w)))
+                "dispatched again, the fire finds its own ended unit and writes nothing")))))))
+
+(deftest two-queue-triggers-pen-a-ref-less-event-each
+  (with-home
+    (fn [_]
+      (let [pen (fn [n] (-> watched (dissoc :retry) (assoc :name n :intake :queue)))
+            t   (tbp (pen :pen-a) (pen :pen-b))]
+        (sources/emit-broadcast! {:type :test-src :event-id "msg-1" :payload {:title "No ref"}
+                                  :source-config {:type :test-src :view :bugs :project :brian}})
+        (let [env (first (nido.coordinator.source.queue/drain!))]
+          (intake/dispatch! env t)
+          (is (= #{:pen-a :pen-b} (set (map #(-> % :intake :trigger) (ws/project-records :brian))))
+              "each trigger's pen is its own")
+          (intake/dispatch! env t)
+          (is (= 2 (count (ws/project-records :brian))) "and dispatched again, each finds its own"))))))

@@ -68,7 +68,7 @@
                          {:token "t" :manual? true})]
             ((:poll-now! handle))
             (is (empty? @emitted))
-            (let [s (sst/read-state (sources/config-hash sc))]
+            (let [s (sst/read-state (sources/state-key sc))]
               (is (= #{"p1"} (:last-rows s))))))))))
 
 (deftest second-poll-emits-additions
@@ -189,7 +189,7 @@
                          (fn [p] (swap! emitted conj p))
                          {:token "t" :manual? true})]
             (dotimes [_ 3] ((:poll-now! handle)))
-            (let [s (sst/read-state (sources/config-hash sc))]
+            (let [s (sst/read-state (sources/state-key sc))]
               (is (= 3 (:consecutive-failures s)))
               (is (= :open (:breaker s))))))))))
 
@@ -205,7 +205,7 @@
           (let [handle (notion-src/start-instance!
                          sc (fn [_]) {:token "t" :manual? true})]
             ((:poll-now! handle))
-            (let [s (sst/read-state (sources/config-hash sc))]
+            (let [s (sst/read-state (sources/state-key sc))]
               (is (= :open (:breaker s)))
               (is (= :auth (-> s :last-poll-result :error))))))))))
 
@@ -245,7 +245,7 @@
             ((:poll-now! handle))    ; fail
             (reset! outcome {:status 200 :results [] :has_more false})
             ((:poll-now! handle))    ; ok
-            (let [s (sst/read-state (sources/config-hash sc))]
+            (let [s (sst/read-state (sources/state-key sc))]
               (is (zero? (:consecutive-failures s)))
               (is (nil? (:breaker s))))))))))
 
@@ -266,7 +266,7 @@
                         {:status 0 :error :network})]
           (let [handle (notion-src/start-instance! sc (fn [_]) {:token "t" :manual? true})]
             (dotimes [_ 5] ((:poll-now! handle)))
-            (let [s (sst/read-state (sources/config-hash sc))]
+            (let [s (sst/read-state (sources/state-key sc))]
               (is (nil? (:breaker s)) "network errors must not open the breaker")
               (is (= 5 @calls) "polling must continue through connectivity failures")
               (is (= 5 (:network-failures s)) "network failures tracked separately")
@@ -288,7 +288,7 @@
                       (fn [_ds _token _opts] (swap! calls inc) @outcome)]
           (let [handle (notion-src/start-instance! sc (fn [_]) {:token "t" :manual? true})]
             (dotimes [_ 3] ((:poll-now! handle)))      ; trip the breaker
-            (is (= :open (:breaker (sst/read-state (sources/config-hash sc)))))
+            (is (= :open (:breaker (sst/read-state (sources/state-key sc)))))
             (let [tripped @calls]
               ;; within cooldown — poll is suppressed
               ((:poll-now! handle))
@@ -298,7 +298,7 @@
               (reset! outcome {:status 200 :results [] :has_more false})
               ((:poll-now! handle))                    ; probe → success
               (is (= (inc tripped) @calls) "probe polled once after cooldown")
-              (let [s (sst/read-state (sources/config-hash sc))]
+              (let [s (sst/read-state (sources/state-key sc))]
                 (is (nil? (:breaker s)) "successful probe closes the breaker")
                 (is (zero? (:consecutive-failures s)))))))))))
 
@@ -323,7 +323,7 @@
               (swap! now #(.plusSeconds % 600))
               ((:poll-now! handle))                    ; probe → fails again
               (is (= (inc tripped) @calls) "probe ran once after cooldown")
-              (is (= :open (:breaker (sst/read-state (sources/config-hash sc))))
+              (is (= :open (:breaker (sst/read-state (sources/state-key sc))))
                   "still open after a failed probe")
               ;; immediately after, cooldown re-armed → suppressed again
               ((:poll-now! handle))
@@ -356,7 +356,7 @@
                           (reset! captured-filter (:filter opts))
                           {:status 200 :results [] :has_more false})]
             (notion-src/poll-once!
-              {:project :brian :view :new-reports} "token" (fn [_]))
+              {:type :notion-view :project :brian :view :new-reports} "token" (fn [_]))
             (is (= "ds-1" @captured-ds))
             (is (= {:property "Status" :status {:equals "Needs verification"}}
                    @captured-filter)))))
@@ -378,7 +378,8 @@
                           (reset! captured-filter (:filter opts))
                           {:status 200 :results [] :has_more false})]
             (notion-src/poll-once!
-              {:project           :brian
+              {:type              :notion-view
+               :project           :brian
                :view              :bugs
                :additional-filter {:property "Effort" :select {:is_empty true}}}
               "token" (fn [_]))

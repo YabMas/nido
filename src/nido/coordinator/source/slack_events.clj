@@ -140,7 +140,7 @@
   "Record that this adapter is push-only, and the connection's state and since when."
   [source-config connection]
   (let [refused? (= :refused (:state connection))]
-    (sst/write-state! (sources/config-hash source-config)
+    (sst/write-state! (sources/state-key source-config)
                       (cond-> {:type           :slack-events
                                :source-config  source-config
                                :push-only?     true
@@ -157,7 +157,8 @@
    and answer {:stop!}, which unsubscribes it (the last to go closes the connection). Opts may
    carry :token, :app-token, and :attempts / :retry-ms for reading an unready thread."
   [source-config deliver {:keys [token app-token] :as opts}]
-  (let [k         (str "slack-events:" (sources/config-hash source-config))
+  (let [_         (sources/adopt-state! source-config)
+        k         (str "slack-events:" (sources/config-hash source-config))
         token     (or token (client/keychain-token))
         app-token (or app-token (socket/app-token))
         c         (subscribe! k {:on-event  #(on-reaction! source-config % token deliver opts)

@@ -38,12 +38,35 @@
 
 (defn ^{:malli/schema [:=> [:cat :SourceConfig] :string]}
   config-hash
-  "Stable 12-hex-char hash of a source-config map. :type is stripped before
-   hashing so the hash identifies the source-instance, not the source type."
+  "Stable 12-hex-char hash of a source-config map, :type stripped before hashing. An event's
+   admission key and an instance's `state-key` each add the type beside it."
   [source-config]
   (let [stripped  (dissoc source-config :type)
         canonical (pr-str (into (sorted-map) stripped))]
     (subs (sha1-hex canonical) 0 12)))
+
+(defn ^{:malli/schema [:=> [:cat :SourceConfig] :string]}
+  state-key
+  "The key one source-instance keeps its state under — cursor, breaker, health: its type and its
+   `config-hash`. The type is part of it because `config-hash` leaves it out, and two source
+   types configured alike (a project and a poll) are two instances with a state each."
+  [source-config]
+  (str (name (:type source-config)) "-" (config-hash source-config)))
+
+(defn ^{:malli/schema [:=> [:cat :SourceConfig] :string]}
+  adopt-state!
+  "The instance's `state-key`, its state first carried over from the untyped key an earlier
+   release kept it under when the typed key holds none and the untyped one is this type's — so a
+   cursor survives the upgrade. Called once as an instance starts."
+  [source-config]
+  (let [k      (state-key source-config)
+        legacy (config-hash source-config)]
+    (when (nil? (sst/read-state k))
+      (when-let [old (sst/read-state legacy)]
+        (when (= (:type old) (:type source-config))
+          (sst/write-state! k old)
+          (sst/delete-state! legacy))))
+    k))
 
 (defn- event-problem
   "Why `event` is not an event the queue may trust, or nil when it is one: a registered :type, a
@@ -163,9 +186,9 @@
    does) at once and then every :poll of `source-config` (`default-poll` when unset, or :poll-ms
    in `opts`), until :stop!. The handle is {:stop! :poll-now!}: the host calls only :stop!; a
    test drives :poll-now!, and passes :manual? true to start no thread.
-   `opts` may carry :state-key (default the config's hash), :cooldown-s and :default-poll."
+   `opts` may carry :state-key (default the instance's `state-key`), :cooldown-s and :default-poll."
   [source-config pass {:keys [state-key poll-ms default-poll manual?] :as opts}]
-  (let [k        (or state-key (config-hash source-config))
+  (let [k        (or state-key (adopt-state! source-config))
         every-ms (or poll-ms (duration-ms (:poll source-config)) (duration-ms default-poll) 300000)
         once     #(poll-pass! source-config k pass opts)
         stopped? (atom false)

@@ -210,8 +210,8 @@
     (let [project (keyword (:project r))
           owner   (or (:owner r)
                       (:id (work/ensure-workstream! project (:payload r)
-                                                    {:fired-by (str "retry-owner/" (:project r) "/" (:trigger r)
-                                                                    "/" (:identity r))})))]
+                                                    {:fired-by (work/fire-key "retry-owner" project (:trigger r)
+                                                                              {:event-id (:identity r)} nil)})))]
       (if (owner-ended? project owner)
         (retry/settle! r)
         (let [body (retry/exhausted! r owner)]
@@ -249,7 +249,9 @@
           (and (= :pending (:state r)) (:at-cap? r))
           (ask-exhausted! r)
 
-          (and (= :exhausted (:state r)) (empty? (:blockers r)))
+          ;; An ask owed and not yet kept — the record says which (:asking), whatever earlier
+          ;; budgets' blockers and answers it holds — is asked, or found where a stop left it.
+          (and (= :exhausted (:state r)) (:asking r))
           (ask-exhausted! r)
 
           (= :exhausted (:state r))
@@ -260,9 +262,9 @@
               (let [label (some-> (:label answer) str/trim)]
                 (if (#{"Try again" "Let it be"} label)
                   (retry/answered! r label)
-                  ;; Restated only to a reaction still idle and unsettled.
-                  (when (unsettled-now? r)
-                    (keep-blocker! r project (:owner r) (:blocker (retry/answered! r label))))))))))
+                  ;; Any other answer owes a restated ask, put as every ask is.
+                  (do (retry/answered! r label)
+                      (ask-exhausted! (retry/record project (:trigger r) (:identity r))))))))))
       (catch Throwable t
         (warn "retry of " (:trigger r) " / " (:identity r) " — " (ex-message t)))))
   (doseq [{:keys [record attempt]} (retry/due)]

@@ -279,12 +279,18 @@
   [r]
   (update-record! (:project r) (:trigger r) (:identity r) #(assoc % :stale-answered? true)))
 
-(defn- blocker-body [{:keys [project trigger ref identity ordinal first-fire? last-outcome blockers]}]
+(defn- ask-key
+  "The identity of the next ask record `r` puts to the person: the record and how many asks it
+   kept before — one per budget's exhaustion, and one per restating."
+  [{:keys [project trigger identity blockers]}]
+  (str project "|" trigger "|" identity "#" (count blockers)))
+
+(defn- blocker-body [{:keys [trigger ref identity ordinal first-fire? last-outcome asking] :as r}]
   (let [item  (or ref identity)
         tries (+ (or ordinal 0) (if (false? first-fire?) 0 1))]
     {:format  :blocker
      ;; Which ask of which record this is: the host finds a blocker it wrote and did not keep by it.
-     :retry   {:key (str project "|" trigger "|" identity "#" (count blockers))}
+     :retry   {:key (or asking (ask-key r))}
      :summary (str "nido's " trigger " trigger reacted to " item " and the reaction failed "
                    tries " time" (when (not= 1 tries) "s")
                    (if (false? first-fire?)
@@ -303,27 +309,31 @@
 (defn ^{:malli/schema [:=> [:cat :map :string] :map]}
   exhausted!
   "The reaction's attempts reached the cap unsettled: its record becomes :exhausted with `owner`
-   the workstream the host holds for it. Answers the :blocker content to append on the owner,
-   whose seq the host keeps (`blocker-kept!`)."
+   the workstream the host holds for it, and :asking the key of the ask it now owes the person —
+   the record's one statement of which ask is outstanding, until `blocker-kept!` keeps its seq.
+   Answers the :blocker content to append on the owner. Called again for an ask still owed, it
+   owes the same one."
   [r owner]
   (let [rec (update-record! (:project r) (:trigger r) (:identity r)
-                            #(-> % (assoc :state :exhausted :owner owner) (dissoc :at-cap? :due-at)))]
+                            #(-> % (assoc :state :exhausted :owner owner :asking (or (:asking %) (ask-key %)))
+                                 (dissoc :at-cap? :due-at)))]
     (blocker-body rec)))
 
 (defn ^{:malli/schema [:=> [:cat :map :int] :map]}
   blocker-kept!
-  "Keep `seq`, the blocker the host appended for an :exhausted record."
+  "Keep `seq`, the blocker the host appended for the ask an :exhausted record owed: the ask is
+   answered for from then on, and no longer owed."
   [r seq]
   (update-record! (:project r) (:trigger r) (:identity r)
-                  #(update % :blockers (fnil conj []) seq)))
+                  #(-> % (update :blockers (fnil conj []) seq) (dissoc :asking))))
 
 (defn ^{:malli/schema [:=> [:cat :map [:maybe :string]] :any]}
   answered!
   "The person answered the record's kept blocker with the branch labelled `label`: \"Try again\"
    makes it :pending with its budget renewed and its ordinal kept, due now — so its next attempt
    is admitted under an ordinal no earlier attempt used — answered :pending; \"Let it be\" makes it
-   :dropped — answered :dropped. Any other answer leaves it :exhausted and answers {:blocker
-   content} for a fresh blocker restating the two options."
+   :dropped — answered :dropped. Any other answer leaves it :exhausted, owing a fresh ask that
+   restates the two options (:asking), and answers {:blocker content} for it."
   [r label]
   (case (some-> label str/trim)
     "Try again" (do (update-record! (:project r) (:trigger r) (:identity r)
@@ -334,7 +344,8 @@
     "Let it be" (do (update-record! (:project r) (:trigger r) (:identity r)
                                     #(assoc % :state :dropped :dropped-at (clock/now-iso)))
                     :dropped)
-    {:blocker (blocker-body r)}))
+    {:blocker (blocker-body (update-record! (:project r) (:trigger r) (:identity r)
+                                            #(assoc % :asking (or (:asking %) (ask-key %)))))}))
 
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] [:set :int]]}
   caused-seqs

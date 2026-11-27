@@ -79,7 +79,7 @@
    delivery answered :failed advances nothing: the prior rows stay the cursor, so the next pass
    observes the page again."
   [source-config token emit-fn]
-  (let [hash        (sources/config-hash source-config)
+  (let [hash        (sources/state-key source-config)
         prior-state (or (sst/read-state hash) {})
         {:keys [project view additional-filter priority-from]} source-config
         {:keys [database filter]}  (views/resolve-view project view)

@@ -2,8 +2,8 @@
   "Per-source-config state files under ~/.nido/coordinator/sources/.
 
    Each file holds the source's last-poll snapshot, breaker state,
-   consecutive-failures counter, etc. Filename is the source-config-hash
-   (see nido.coordinator.source.registry/config-hash)."
+   consecutive-failures counter, etc. Filename is the instance's state key
+   (see nido.coordinator.source.registry/state-key)."
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]

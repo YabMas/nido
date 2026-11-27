@@ -76,16 +76,22 @@
         (is (= [nil "2026-11-26T13:00:00Z" "2026-11-26T12:00:00Z" "2026-11-26T11:00:00Z"] (mapv second @asked))
             "each listing again below the oldest it held, its bound inclusive")))))
 
-(deftest a-full-assigned-listing-unassigns-nothing-it-left-out
-  (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
-                gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
-                src/assigned-limit      1
-                gh/list-assigned-issues (fn [& _] {:status :ok :issues [{:number 2 :updated-at "T2"}]})]
-    (let [out (atom [])
-          s   (:state (src/pass sc {:merged-cursor "c" :assigned {1 {:number 1 :updated-at "T1"}}}
-                                (collecting out :delivered)))]
-      (is (= ["issue-assigned:o/r#2@T2"] (mapv :event-id @out)) "#1 may only be past the listing's cap")
-      (is (contains? (:assigned s) 1)))))
+(deftest the-whole-assigned-set-is-read-past-the-listing-cap
+  ;; Three issues stay assigned and one, #1, stops being: a listing capped at one would see only
+  ;; part of the set. The pass grows the listing until it comes back short, so the issues past
+  ;; the cap are delivered and the real unassignment is too.
+  (let [assigned [{:number 2 :updated-at "T2"} {:number 3 :updated-at "T3"} {:number 4 :updated-at "T4"}]]
+    (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
+                  gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
+                  src/assigned-limit      1
+                  gh/list-assigned-issues (fn [_ _ limit] {:status :ok :issues (vec (take limit assigned))})]
+      (let [out (atom [])
+            s   (:state (src/pass sc {:merged-cursor "c" :assigned {1 {:number 1 :updated-at "T1"}}}
+                                  (collecting out :delivered)))]
+        (is (= #{"issue-assigned:o/r#2@T2" "issue-assigned:o/r#3@T3" "issue-assigned:o/r#4@T4"
+                 "issue-unassigned:o/r#1@T1"}
+               (set (map :event-id @out))))
+        (is (= #{2 3 4} (set (keys (:assigned s)))))))))
 
 (deftest a-failed-delivery-leaves-the-cursor-before-it
   (with-redefs [gh-config/load-config (fn [_] {:repo "o/r"})
@@ -123,7 +129,7 @@
     (testing "through the poller, an auth refusal opens the breaker"
       (let [h (src/start-instance! sc (fn [_] :delivered) {:manual? true})]
         ((:poll-now! h))
-        (is (= :open (:breaker (sst/read-state (sources/config-hash sc)))))
+        (is (= :open (:breaker (sst/read-state (sources/state-key sc)))))
         ((:stop! h))))))
 
 (deftest a-project-without-github-edn-does-nothing

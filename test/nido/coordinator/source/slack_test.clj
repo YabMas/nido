@@ -45,12 +45,12 @@
         (with-redefs [client/conversations-history (fn [& _] (throw (ex-info "must not read history" {})))]
           (start #(swap! emitted conj %))
           (is (empty? @emitted) "turning a trigger on does not replay the backlog")
-          (is (some? (:last-seen-ts (sst/read-state (sources/config-hash sc))))))))))
+          (is (some? (:last-seen-ts (sst/read-state (sources/state-key sc))))))))))
 
 (deftest after-a-restart-it-catches-up-from-its-cursor-oldest-first
   (with-tmp
     (fn [_]
-      (sst/write-state! (sources/config-hash sc) {:last-seen-ts "1.0"})
+      (sst/write-state! (sources/state-key sc) {:last-seen-ts "1.0"})
       (let [emitted (atom [])]
         (with-redefs [client/conversations-history (stub-history [(msg "3.0" "third") (msg "2.0" "second")
                                                                   (msg "1.0" "first")
@@ -59,21 +59,21 @@
           (start #(do (swap! emitted conj %) :delivered))
           (is (= ["second" "third"] (map #(-> % :payload :text) @emitted)))
           (is (= ["slack-C123-2.0" "slack-C123-3.0"] (map :event-id @emitted)))
-          (is (= "3.0" (:last-seen-ts (sst/read-state (sources/config-hash sc))))))))))
+          (is (= "3.0" (:last-seen-ts (sst/read-state (sources/state-key sc))))))))))
 
 (deftest a-failed-catch-up-delivery-holds-the-cursor-there
   (with-tmp
     (fn [_]
-      (sst/write-state! (sources/config-hash sc) {:last-seen-ts "1.0"})
+      (sst/write-state! (sources/state-key sc) {:last-seen-ts "1.0"})
       (with-redefs [client/conversations-history (stub-history [(msg "3.0" "third") (msg "2.0" "second")])
                     client/chat-permalink         (fn [_ _ _] "u")]
         (start (fn [e] (if (= "third" (-> e :payload :text)) :failed :delivered)))
-        (is (= "2.0" (:last-seen-ts (sst/read-state (sources/config-hash sc)))))))))
+        (is (= "2.0" (:last-seen-ts (sst/read-state (sources/state-key sc)))))))))
 
 (deftest live-messages-arrive-over-the-socket
   (with-tmp
     (fn [_]
-      (sst/write-state! (sources/config-hash sc) {:last-seen-ts "1.0"})
+      (sst/write-state! (sources/state-key sc) {:last-seen-ts "1.0"})
       (let [emitted (atom []) handlers (atom nil)]
         (with-redefs [slack-events/subscribe!      (fn [_ h _] (reset! handlers h) {:state :open})
                       client/conversations-history (stub-history [])
@@ -88,11 +88,11 @@
             (is (true? (live {:ts "2.3" :text "edit" :subtype "message_changed"})))
             (is (true? (on-event {:kind :message :channel "OTHER" :ts "2.4" :text "elsewhere"})))
             (is (= ["hello"] (map #(-> % :payload :text) @emitted)) "only its channel's top-level messages")
-            (is (= "2.0" (:last-seen-ts (sst/read-state (sources/config-hash sc)))))
+            (is (= "2.0" (:last-seen-ts (sst/read-state (sources/state-key sc)))))
             (is (false? (slack-src/on-message! sc {:kind :message :channel "C123" :ts "5.0" :text "x"} "t"
                                                (constantly :failed)))
                 "a failed delivery leaves the envelope unacked")
-            (is (= "2.0" (:last-seen-ts (sst/read-state (sources/config-hash sc))))
+            (is (= "2.0" (:last-seen-ts (sst/read-state (sources/state-key sc))))
                 "and advances nothing")
             (testing "a reconnect catches up from the cursor"
               (with-redefs [client/conversations-history (stub-history [(msg "4.0" "missed")])]
@@ -105,7 +105,7 @@
   ;; so the oldest messages are delivered rather than skipped.
   (with-tmp
     (fn [_]
-      (sst/write-state! (sources/config-hash sc) {:last-seen-ts "0.5"})
+      (sst/write-state! (sources/state-key sc) {:last-seen-ts "0.5"})
       (let [emitted (atom [])
             pages   (vec (for [p (range 12)] [(msg (str (- 12 p) ".0") (str "m" (- 12 p)))]))]
         (with-redefs [client/conversations-history
@@ -115,14 +115,14 @@
                       client/chat-permalink (fn [_ _ _] "u")]
           (start #(do (swap! emitted conj %) :delivered))
           (is (= (mapv #(str "m" %) (range 1 13)) (mapv #(-> % :payload :text) @emitted)))
-          (is (= "12.0" (:last-seen-ts (sst/read-state (sources/config-hash sc))))))))))
+          (is (= "12.0" (:last-seen-ts (sst/read-state (sources/state-key sc))))))))))
 
 (deftest a-live-message-does-not-skip-an-unfinished-catch-up
   ;; Catch-up could not read history: the cursor stays behind it, a live message delivered
   ;; meanwhile does not move it past the unread backlog, and catch-up is tried again.
   (with-tmp
     (fn [_]
-      (sst/write-state! (sources/config-hash sc) {:last-seen-ts "1.0"})
+      (sst/write-state! (sources/state-key sc) {:last-seen-ts "1.0"})
       (let [emitted (atom []) handlers (atom nil) history (atom {:error :ratelimited})]
         (with-redefs [slack-events/subscribe!      (fn [_ h _] (reset! handlers h) {:state :open})
                       slack-events/unsubscribe!    (fn [_] nil)
@@ -131,15 +131,35 @@
           (let [h (slack-src/start-instance! sc #(do (swap! emitted conj %) :delivered)
                                              {:token "t" :app-token "x" :retry-ms 50})]
             (is ((:on-event @handlers) {:kind :message :channel "C123" :user "U1" :ts "5.0" :text "live"}))
-            (is (= "1.0" (:last-seen-ts (sst/read-state (sources/config-hash sc))))
+            (is (= "1.0" (:last-seen-ts (sst/read-state (sources/state-key sc))))
                 "the backlog after 1.0 is still unread")
             (reset! history {:messages [(msg "5.0" "live") (msg "3.0" "backlog")] :has_more false})
             (Thread/sleep 400)
             (is (= ["live" "backlog" "live"] (mapv #(-> % :payload :text) @emitted))
                 "the retried catch-up delivers the backlog; the live one again is the queue's duplicate")
-            (is (= "5.0" (:last-seen-ts (sst/read-state (sources/config-hash sc)))))
+            (is (= "5.0" (:last-seen-ts (sst/read-state (sources/state-key sc)))))
             ((:stop! h))))))))
 
 (deftest plugin-is-registered
   (slack-src/register!)
   (is (some? (sources/lookup :slack-channel))))
+
+(deftest a-restart-does-not-trust-the-last-run-s-caught-up
+  ;; The last run left the cursor at 1.0, caught up then. Another Slack instance holds the
+  ;; connection, so a live message reaches this one the moment it subscribes, before its own
+  ;; catch-up: it must not move the cursor past what was missed while this instance was stopped.
+  (with-tmp
+    (fn [_]
+      (sst/write-state! (sources/state-key sc) {:type :slack-channel :last-seen-ts "1.0" :caught-up? true})
+      (let [emitted (atom [])]
+        (with-redefs [slack-events/subscribe!      (fn [_ h _]
+                                                     ((:on-event h) {:kind :message :channel "C123" :user "U1"
+                                                                     :ts "5.0" :text "live"})
+                                                     {:state :open})
+                      slack-events/unsubscribe!    (fn [_] nil)
+                      client/conversations-history (stub-history [(msg "5.0" "live") (msg "3.0" "missed")])
+                      client/chat-permalink        (fn [_ _ _] "u")]
+          (let [h (slack-src/start-instance! sc #(do (swap! emitted conj %) :delivered) {:token "t" :app-token "x"})]
+            (is (some #(= "missed" (-> % :payload :text)) @emitted) "what was missed is caught up")
+            (is (= "5.0" (:last-seen-ts (sst/read-state (sources/state-key sc)))))
+            ((:stop! h))))))))
