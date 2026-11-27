@@ -113,11 +113,20 @@
         _        (when-not (seq surface)
                    (throw (ex-info "the declaration in canvas/ names no Surface band with a prefix" {})))
         idx      (index tree)
-        by-ns    (into {} (for [[rel m] idx :when (:ns m)] [(:ns m) (assoc m :rel rel)]))
+        ;; Every source of a namespace counts — a .bb beside a .clj loads on one runtime and the
+        ;; other on the other — so its entry joins them all: their requires, kinds and test-ness.
+        by-ns    (reduce (fn [acc [rel m]]
+                           (update acc (:ns m)
+                                   (fn [prev]
+                                     {:rels     (conj (:rels prev #{}) rel)
+                                      :kinds    (conj (:kinds prev #{}) (:kind m))
+                                      :test?    (boolean (or (:test? prev) (:test? m)))
+                                      :requires (set/union (:requires prev #{}) (:requires m))})))
+                         {} (filter (comp :ns val) idx))
         graph    (memoize (fn [n] (get-in by-ns [n :requires] #{})))
         reach    (memoize (fn [n] (closure graph n)))
         surface? (fn [n] (under? surface n))
-        src-surface? (fn [n] (and (surface? n) (= :src (get-in by-ns [n :kind]))))
+        src-surface? (fn [n] (and (surface? n) (contains? (get-in by-ns [n :kinds]) :src)))
         reaches-surface? (fn [n] (boolean (some src-surface? (reach n))))
         scoped   (into (sorted-set) (for [[n m] by-ns :when (and (:test? m) (reaches-surface? n))] n))]
     {:surface surface :tasks (or tasks []) :idx idx :by-ns by-ns :reach reach
@@ -169,7 +178,7 @@
   (try
     (let [{:keys [by-ns reach src-surface? surface? tasks scoped] :as rd} (reading tree)
           leak (first (sort (for [[n m] by-ns
-                                  :when (and (= :src (:kind m)) (not (surface? n)) (not (under? tasks n))
+                                  :when (and (contains? (:kinds m) :src) (not (surface? n)) (not (under? tasks n))
                                              (some src-surface? (reach n)))]
                               n)))]
       (cond

@@ -107,3 +107,21 @@
           r (fp/footprint t ["src/app/ui/style.clj"])]
       (is (false? (:surface-only? r)))
       (is (str/includes? (:why r) "app.core.bridge")))))
+
+(deftest every-runtime-source-of-a-namespace-counts
+  (testing "a namespace outside Surface whose .clj alone reaches Surface spoils the arc, whichever
+            of its sources is read last"
+    (doseq [[bb clj] [["(ns app.core.dual)" "(ns app.core.dual (:require [app.ui.style]))"]
+                      ["(ns app.core.dual (:require [app.ui.style]))" "(ns app.core.dual)"]]]
+      (let [t (tree! (assoc base "src/app/core/dual.bb" bb "src/app/core/dual.clj" clj))
+            r (fp/footprint t ["src/app/ui/style.clj"])]
+        (is (false? (:surface-only? r)))
+        (is (str/includes? (str (:why r)) "app.core.dual")))))
+  (testing "a test reaching Surface only through one runtime's source of a helper is scoped"
+    (doseq [[bb clj] [["(ns app.dual-helper)" "(ns app.dual-helper (:require [app.ui.style]))"]
+                      ["(ns app.dual-helper (:require [app.ui.style]))" "(ns app.dual-helper)"]]]
+      (let [t (tree! (assoc base
+                            "test/app/core/dual_test.clj" "(ns app.core.dual-test (:require [app.dual-helper]))"
+                            "test/app/dual_helper.bb"     bb
+                            "test/app/dual_helper.clj"    clj))]
+        (is (some #{'app.core.dual-test} (fp/reaching-tests t)))))))
