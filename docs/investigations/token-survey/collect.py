@@ -44,6 +44,93 @@ CODEX_WORKDIR = re.compile(r"^workdir:\s*(\S+)", re.M)
 CODEX_TOTAL = re.compile(r"^tokens used\s*\n\s*([\d,]+)", re.M)
 
 
+# ---------------------------------------------------------------- row schema
+
+STR = (str, type(None))
+COUNT = "count"          # a token or character count: a non-negative int, or None (unknown)
+INT = "int"              # an int that is not a bool
+STRS = "strs"            # a list of strings
+_KEYS = {"subagent_of": STR, "turn_dir": STR, "turn_run": INT, "run_dir": STR}
+SCHEMA = {
+    "response": {"mid": str, "ts": STR, "model": STR, "src": str, "file": str, "ord": INT,
+                 "sid": STR, "cwd": STR, "sidechain": bool, "launch": INT, "agent": STR,
+                 "entrypoint": STR, "inp": COUNT, "cr": COUNT, "cw": COUNT, "cw5": COUNT,
+                 "cw1h": COUNT, "out": COUNT, "file_start": str, **_KEYS},
+    "event": {"file": str, "ord": INT, "kind": str, "sid": STR, "cwd": STR, "model": STR,
+              "launch": INT, "out": COUNT, "subtype": STR, "name": STR, "tool_use_id": STR,
+              "skill": STR, "path": STR, "subagent_type": STR, "sidechain": bool, "mid": STR,
+              "chars": COUNT, "head": str, "ts": STR},
+    "codex_log": {"file": str, "launch": INT, "key": str, "codex_sid": STR, "model": STR,
+                  "rounded_total": COUNT, **_KEYS},
+    "total": {"file": str, "launch": INT, "key": str, "codex_sid": STR, "model": STR,
+              "rounded_total": COUNT, "kind": str, "rollout": str, "rollout_tasks": INT,
+              "tokens": COUNT, "inp": COUNT, "cr": COUNT, "cw": COUNT, "out": COUNT,
+              "label": str, **_KEYS},
+    # Parser state carried from one record to the next.
+    "claude_state": {"launch": INT, "first_parent": STR},
+    "rollout_state": {"sid": STR, "cwd": STR, "model": STR, "last_total": COUNT,
+                      "have_records": bool},
+    # Join keys, by their table.
+    "turn_dir": {"table": str, "turn_dir": str, "key": str, "turn": str,
+                 "claude_session_id": STR, "runs": list},
+    "report_json": {"table": str, "run_dir": str, "run_id": str, "cwd": STR, "started_at": STR,
+                    "ended_at": STR, "status": STR, "rounds": COUNT, "review_entry_ws": STR},
+    "prompt_file": {"table": str, "run_dir": str, "file": str, "chars": COUNT, "mtime": float},
+    "log_file": {"table": str, "run_dir": str, "file": str, "mtime": float},
+    "unit": {"table": str, "ws": str, "unit": str, "status": STR},
+    "turn": {"table": str, "ws": str, "turn": str, "unit": STR, "status": STR},
+    "entry": {"table": str, "ws": str, "seq": INT, "file": STR, "format": STR, "at": STR,
+              "verdict": STR, "recommend": STR, "status": STR, "rounds": COUNT, "commit": STR,
+              "session": STR, "goal": STR, "title": STR, "summary": STR, "determination": STR,
+              "run-ids": STRS},
+    "ws": {"table": str, "ws": str, "project": STR, "title": STR, "closed": bool,
+           "discarded": bool, "intake": bool, "created-at": STR, "last-at": STR,
+           "external-refs": STRS},
+    "entry_at": {"table": str, "ws": str, "seq": INT, "at": str, "amended-by": STR},
+    "unit_cwd": {"table": str, "ws": str, "unit": str, "cwd": str},
+    "run_edn": {"table": str, "run_dir": str, "run_id": str, "claude_session_id": STR,
+                "workstream_id": STR, "trigger": STR, "skill": STR, "project": STR,
+                "fired_at": STR},
+}
+
+
+def _fits(v, t):
+    if t == COUNT:
+        return v is None or (type(v) is int and v >= 0)
+    if t == INT:
+        return type(v) is int
+    if t == STRS:
+        return isinstance(v, list) and all(isinstance(x, str) for x in v)
+    if t is float:
+        return type(v) in (int, float)
+    if t is bool:
+        return type(v) is bool
+    return isinstance(v, t)
+
+
+def checked(table, row):
+    """`row`, every field of it the type `SCHEMA[table]` names; else a ValueError
+    naming the field. Every row the collector emits, and the parser state its
+    rows are built from, is made through this, so nothing past the collector
+    meets a field of the wrong type."""
+    schema = SCHEMA[table]
+    for k, v in row.items():
+        t = schema.get(k)
+        if t is None:
+            raise ValueError(f"{table}: unexpected field {k}")
+        if not _fits(v, t):
+            raise ValueError(f"{table}: {k} is {type(v).__name__} {str(v)[:40]}")
+    return row
+
+
+def kept(rows, table, row, source):
+    """Append `checked(table, row)` to `rows`, or a failure row naming `source`."""
+    try:
+        rows.append(checked(table, row))
+    except ValueError as ex:
+        rows.append({"table": "failure", "file": source, "line": None, "why": str(ex)[:200]})
+
+
 def _claude_usage(u):
     cc = u.get("cache_creation") or {}
     cw = u.get("cache_creation_input_tokens")
@@ -88,13 +175,16 @@ def read_record(text, path, line, failures, table=None):
     return None
 
 
-def each_record(f, path, failures, handle):
+def each_record(f, path, failures, handle, state, state_table):
     """Every nonblank line of `f`, each read by `read_record` and then handed to
-    `handle(line_no, record)`, which returns that record's (responses, events).
-    A line that does not parse, or whose record `handle` cannot read — a nested
-    field of the wrong shape included — becomes a failure row naming the file
-    and line, and leaves every other record's rows standing. Nothing is skipped
-    before it is parsed. Returns (responses, events)."""
+    `handle(line_no, record, st)`, which returns that record's (responses,
+    events) and may change `st`, a copy of the parser `state`. A line that does
+    not parse, or whose record `handle` cannot read — a nested field of the
+    wrong shape or type included — becomes a failure row naming the file and
+    line, leaves every other record's rows standing, and changes no state: the
+    copy replaces `state` only once the record's rows are built and the copy is
+    `checked` as `state_table`. Nothing is skipped before it is parsed. Returns
+    (responses, events)."""
     responses, events = [], []
     for ord_, line in enumerate(f):
         if not line.strip():
@@ -102,11 +192,14 @@ def each_record(f, path, failures, handle):
         o = read_record(line, path, ord_, failures)
         if o is None:
             continue
+        st = dict(state)  # the state holds only scalars, so a shallow copy is whole
         try:
-            rs, es = handle(ord_, o)
+            rs, es = handle(ord_, o, st)
+            checked(state_table, st)
         except Exception as ex:  # one record's shape must not cost the file
             failures.append({"file": path, "line": ord_, "why": f"record: {type(ex).__name__}: {ex}"[:200]})
             continue
+        state.update(st)
         responses.extend(rs)
         events.extend(es)
     return responses, events
@@ -140,24 +233,24 @@ def parse_claude_jsonl(path, source, keys):
     except OSError as e:
         return [], [], [{"file": path, "line": None, "why": f"open: {e}"}]
 
-    def handle(ord_, o):
+    def handle(ord_, o, st):
         rs, es = [], []
         t = o.get("type")
         if st["first_parent"] == "unseen" and t in ("user", "assistant"):
             st["first_parent"] = o.get("parentUuid")
         if t == "system" and o.get("subtype") == "init":
             st["launch"] += 1
-            es.append({"file": path, "ord": ord_, "kind": "init",
-                       "sid": o.get("session_id"), "cwd": o.get("cwd"),
-                       "model": o.get("model"), "launch": st["launch"]})
+            es.append(checked("event", {"file": path, "ord": ord_, "kind": "init",
+                                        "sid": o.get("session_id"), "cwd": o.get("cwd"),
+                                        "model": o.get("model"), "launch": st["launch"]}))
             return rs, es
         launch = st["launch"]
         if t == "result":
             u = o.get("usage") or {}
-            es.append({"file": path, "ord": ord_, "kind": "result",
-                       "sid": o.get("session_id"), "launch": launch,
-                       "out": u.get("output_tokens"),
-                       "subtype": o.get("subtype")})
+            es.append(checked("event", {"file": path, "ord": ord_, "kind": "result",
+                                        "sid": o.get("session_id"), "launch": launch,
+                                        "out": u.get("output_tokens"),
+                                        "subtype": o.get("subtype")}))
             return rs, es
         msg = o.get("message") if isinstance(o.get("message"), dict) else None
         sidechain = bool(o.get("isSidechain")) or bool(o.get("parent_tool_use_id"))
@@ -174,40 +267,41 @@ def parse_claude_jsonl(path, source, keys):
                    "entrypoint": o.get("entrypoint")}
             row.update(_claude_usage(msg["usage"]))
             row.update(keys)
-            rs.append(row)
+            row["file_start"] = "unknown"  # set from the file's first record once all are read
+            rs.append(checked("response", row))
             for b in msg.get("content") or []:
                 if isinstance(b, dict) and b.get("type") == "tool_use":
                     inp = b.get("input") if isinstance(b.get("input"), dict) else {}
-                    es.append({
+                    es.append(checked("event", {
                         "file": path, "ord": ord_, "kind": "tool_call",
                         "name": b.get("name"), "tool_use_id": b.get("id"),
                         "skill": inp.get("skill") if b.get("name") == "Skill" else None,
                         "path": inp.get("file_path") if b.get("name") == "Read" else None,
                         "subagent_type": inp.get("subagent_type"),
-                        "sidechain": sidechain, "mid": msg["id"]})
+                        "sidechain": sidechain, "mid": msg["id"]}))
             return rs, es
         if t == "user" and msg:
             c = msg.get("content")
             if isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):
                 for b in c:
                     if isinstance(b, dict) and b.get("type") == "tool_result":
-                        es.append({"file": path, "ord": ord_, "kind": "tool_result",
-                                   "tool_use_id": b.get("tool_use_id"),
-                                   "chars": _result_chars(b.get("content")),
-                                   "sidechain": sidechain})
+                        es.append(checked("event", {"file": path, "ord": ord_, "kind": "tool_result",
+                                                    "tool_use_id": b.get("tool_use_id"),
+                                                    "chars": _result_chars(b.get("content")),
+                                                    "sidechain": sidechain}))
                 return rs, es
             text = _text_of(c)
             if o.get("isMeta") or o.get("isCompactSummary"):
                 kind = "meta_prompt"
             else:
                 kind = "prompt"
-            es.append({"file": path, "ord": ord_, "kind": kind,
-                       "head": text[:200], "chars": len(text),
-                       "sidechain": sidechain, "ts": o.get("timestamp")})
+            es.append(checked("event", {"file": path, "ord": ord_, "kind": kind,
+                                        "head": text[:200], "chars": len(text),
+                                        "sidechain": sidechain, "ts": o.get("timestamp")}))
         return rs, es
 
     with f:
-        responses, events = each_record(f, path, failures, handle)
+        responses, events = each_record(f, path, failures, handle, st, "claude_state")
     first_parent = st["first_parent"]
     for r in responses:
         # The file's own start: no parent is a fresh conversation, a parent is one
@@ -241,7 +335,7 @@ def parse_codex_log(path, keys):
                 "model": models[-1].group(1) if models else None,
                 "rounded_total": int(totals[-1].replace(",", "")) if totals else None}
         info.update(keys)
-        infos.append(info)
+        infos.append(checked("codex_log", info))
     return infos, []
 
 
@@ -250,14 +344,14 @@ def parse_codex_rollout(path):
     CLIs) or, failing those, deltas of token_count's running total."""
     failures = []
     st = {"sid": None, "cwd": None, "model": None, "last_total": None, "have_records": False}
-    rows_tc = []
-    tasks = []
     try:
         f = open(path, "r", encoding="utf-8", errors="replace")
     except OSError as e:
         return [], [], [{"file": path, "line": None, "why": f"open: {e}"}], None
 
-    def handle(ord_, o):
+    # A token_count fallback row and a task start come back among the record's
+    # rows, marked, so they too stand only when the record is read whole.
+    def handle(ord_, o, st):
         rs, es = [], []
         t = o.get("type")
         p = o.get("payload") or {}
@@ -267,12 +361,12 @@ def parse_codex_rollout(path):
         elif t == "turn_context":
             st["model"] = p.get("model") or st["model"]
         elif t == "event_msg" and p.get("type") == "task_started":
-            tasks.append(ord_)
+            es.append({"kind": TASK_START, "ord": ord_})
         elif t == "token_usage_record":
-            st["have_records"] = True
             u = p.get("usage") or {}
             rs.append(_codex_row(path, ord_, o.get("timestamp"), st["sid"], st["cwd"], st["model"],
                                  p.get("response_id") or f"{path}#{ord_}", u))
+            st["have_records"] = True
         elif t == "event_msg" and p.get("type") == "token_count":
             info = p.get("info") or {}
             tot = (info.get("total_token_usage") or {})
@@ -280,24 +374,29 @@ def parse_codex_rollout(path):
             if tt is not None and tt != st["last_total"]:
                 last = info.get("last_token_usage") or {}
                 # Built now, so a malformed count fails on its own line.
-                rows_tc.append(_codex_row(path, ord_, o.get("timestamp"), st["sid"], st["cwd"],
-                                          st["model"], f"{path}#{ord_}", last))
+                row = _codex_row(path, ord_, o.get("timestamp"), st["sid"], st["cwd"],
+                                 st["model"], f"{path}#{ord_}", last)
+                rs.append({**row, FALLBACK: True})
                 st["last_total"] = tt
         elif t == "response_item" and p.get("type") in ("function_call", "custom_tool_call"):
-            es.append({"file": path, "ord": ord_, "kind": "tool_call",
-                       "name": p.get("name"), "tool_use_id": p.get("call_id"),
-                       "sidechain": False})
+            es.append(checked("event", {"file": path, "ord": ord_, "kind": "tool_call",
+                                        "name": p.get("name"), "tool_use_id": p.get("call_id"),
+                                        "sidechain": False}))
         elif t == "response_item" and p.get("type") in ("function_call_output", "custom_tool_call_output"):
-            es.append({"file": path, "ord": ord_, "kind": "tool_result",
-                       "tool_use_id": p.get("call_id"),
-                       "chars": _codex_output_chars(p.get("output")),
-                       "sidechain": False})
+            es.append(checked("event", {"file": path, "ord": ord_, "kind": "tool_result",
+                                        "tool_use_id": p.get("call_id"),
+                                        "chars": _codex_output_chars(p.get("output")),
+                                        "sidechain": False}))
         return rs, es
 
     with f:
-        responses, events = each_record(f, path, failures, handle)
+        rows, marks = each_record(f, path, failures, handle, st, "rollout_state")
+    tasks = [e["ord"] for e in marks if e["kind"] == TASK_START]
+    events = [e for e in marks if e["kind"] != TASK_START]
+    responses = [r for r in rows if not r.get(FALLBACK)]
     if not st["have_records"]:
-        responses.extend(rows_tc)
+        responses.extend({k: v for k, v in r.items() if k != FALLBACK}
+                         for r in rows if r.get(FALLBACK))
     sid, cwd, model = st["sid"], st["cwd"], st["model"]
     # A codex response's usage record follows the items it emitted, so a call
     # belongs to the first response recorded after it in the rollout.
@@ -325,17 +424,22 @@ def _codex_output_chars(output):
     return _result_chars(output)
 
 
+TASK_START = "task_start"   # a rollout's task boundary, among its parser's marks only
+FALLBACK = "_fallback"      # a rollout's token_count row, kept only without usage records
+
+
 def _codex_row(path, ord_, ts, sid, cwd, model, mid, u):
-    inp = u.get("input_tokens")
-    cached = u.get("cached_input_tokens")
     cw = u.get("cache_write_input_tokens")  # absent on older CLIs: unknown
-    return {"mid": mid, "ts": ts, "model": model, "src": "codex-rollout", "file": path,
-            "ord": ord_, "sid": sid, "cwd": cwd, "sidechain": False, "launch": 0,
-            # OpenAI counts cached tokens inside input_tokens; split them out so
-            # 'inp' means uncached input in every source.
-            "inp": (inp - (cached or 0) - (cw or 0)) if inp is not None else None,
-            "cr": cached, "cw": cw, "cw5": None, "cw1h": None,
-            "out": u.get("output_tokens"), "file_start": "unknown"}
+    row = checked("response", {
+        "mid": mid, "ts": ts, "model": model, "src": "codex-rollout", "file": path,
+        "ord": ord_, "sid": sid, "cwd": cwd, "sidechain": False, "launch": 0,
+        "inp": u.get("input_tokens"), "cr": u.get("cached_input_tokens"), "cw": cw,
+        "cw5": None, "cw1h": None, "out": u.get("output_tokens"), "file_start": "unknown"})
+    # OpenAI counts cached tokens inside input_tokens; split them out, from the
+    # counts just checked, so 'inp' means uncached input in every source.
+    if row["inp"] is not None:
+        row["inp"] -= (row["cr"] or 0) + (cw or 0)
+    return row
 
 
 # ---------------------------------------------------------------- work items
@@ -430,10 +534,10 @@ def join_keys(out, until):
             runs.append({"n": int(os.path.basename(rd)[4:]),
                          "launched_ms": int(launched) if launched.isdigit() else None,
                          "ended_by": ended or None})
-        rows.append({"table": "turn_dir", "turn_dir": td,
-                     "key": key.replace("%2F", "/").replace("%3A", ":"),
-                     "turn": os.path.basename(td).replace("+", " "),
-                     "claude_session_id": sid, "runs": runs})
+        kept(rows, "turn_dir", {"table": "turn_dir", "turn_dir": td,
+                                "key": key.replace("%2F", "/").replace("%3A", ":"),
+                                "turn": os.path.basename(td).replace("+", " "),
+                                "claude_session_id": sid, "runs": runs}, td)
     # run.edn / report.json / prompt files under ~/.nido/runs.
     for rd in sorted(glob.glob(f"{NIDO_RUNS}/*")):
         if not os.path.isdir(rd):
@@ -448,23 +552,29 @@ def join_keys(out, until):
             tgt = j.get("target") if isinstance(j.get("target"), dict) else {}
             summ = j.get("summary") if isinstance(j.get("summary"), dict) else {}
             rev = j.get("review-entry") if isinstance(j.get("review-entry"), dict) else {}
-            rows.append({"table": "report_json", "run_dir": rd, "run_id": run_id,
-                         "cwd": tgt.get("cwd"), "started_at": j.get("started-at"),
-                         "ended_at": j.get("ended-at"), "status": j.get("status"),
-                         "rounds": summ.get("rounds"), "review_entry_ws": rev.get("ws-id")})
+            kept(rows, "report_json", {"table": "report_json", "run_dir": rd, "run_id": run_id,
+                                       "cwd": tgt.get("cwd"), "started_at": j.get("started-at"),
+                                       "ended_at": j.get("ended-at"), "status": j.get("status"),
+                                       "rounds": summ.get("rounds"),
+                                       "review_entry_ws": rev.get("ws-id")},
+                 os.path.join(rd, "report.json"))
         for pf in sorted(glob.glob(f"{rd}/*-prompt.txt")):
-            rows.append({"table": "prompt_file", "run_dir": rd, "file": os.path.basename(pf),
-                         "chars": _size(pf), "mtime": os.path.getmtime(pf)})
+            kept(rows, "prompt_file", {"table": "prompt_file", "run_dir": rd,
+                                       "file": os.path.basename(pf),
+                                       "chars": _size(pf), "mtime": os.path.getmtime(pf)}, pf)
         for lf in sorted(glob.glob(f"{rd}/*.log")):
             if not lf.endswith(".err.log"):
-                rows.append({"table": "log_file", "run_dir": rd, "file": os.path.basename(lf),
-                             "mtime": os.path.getmtime(lf)})
+                kept(rows, "log_file", {"table": "log_file", "run_dir": rd,
+                                        "file": os.path.basename(lf),
+                                        "mtime": os.path.getmtime(lf)}, lf)
     # The core store: units and turns, read-only.
     db = sqlite3.connect(f"file:{CORE_DB}?mode=ro", uri=True)
     for ws, uid, status in db.execute("select ws, id, status from units"):
-        rows.append({"table": "unit", "ws": ws, "unit": uid, "status": status})
+        kept(rows, "unit", {"table": "unit", "ws": ws, "unit": uid, "status": status},
+             f"core.db units {ws}")
     for ws, tid, unit, status in db.execute("select ws, id, unit, status from turns"):
-        rows.append({"table": "turn", "ws": ws, "turn": tid, "unit": unit, "status": status})
+        kept(rows, "turn", {"table": "turn", "ws": ws, "turn": tid, "unit": unit, "status": status},
+             f"core.db turns {ws}")
     # Entry times, amenders' stamps and unit cwds live in the core's event log,
     # not in the entries. The LIKE only picks the events; their fields are read
     # by ledger_export.clj.
@@ -489,7 +599,11 @@ def join_keys(out, until):
         sys.exit(f"ledger_export failed: {res.stderr[-2000:]}")
     for line in res.stdout.splitlines():
         if line.strip():
-            rows.append(json.loads(line))
+            r = json.loads(line)
+            if r.get("table") == "failure":
+                rows.append(r)
+            else:
+                kept(rows, r.get("table"), r, f"ledger_export.clj {r.get('table')} {r.get('ws')}")
     os.remove(tmp)
     return rows
 
@@ -553,12 +667,12 @@ def main():
             # Hand the log's attribution keys to the rollout's rows.
             c["rollout"] = rollouts[sid]["rollout"]
             c["rollout_tasks"] = rollouts[sid]["tasks"]
-            totals.append({**c, "kind": "rollout-link"})
+            totals.append(checked("total", {**c, "kind": "rollout-link"}))
         elif c["rounded_total"] is not None:
-            totals.append({**c, "kind": "aggregate",
-                           "tokens": c["rounded_total"],
-                           "inp": None, "cr": None, "cw": None, "out": None,
-                           "label": "estimate: codex log footer, rounded total"})
+            totals.append(checked("total", {**c, "kind": "aggregate",
+                                            "tokens": c["rounded_total"],
+                                            "inp": None, "cr": None, "cw": None, "out": None,
+                                            "label": "estimate: codex log footer, rounded total"}))
         else:
             failures.append({"file": c["file"], "line": None,
                              "why": "codex log with neither a surviving rollout nor a readable total"})
