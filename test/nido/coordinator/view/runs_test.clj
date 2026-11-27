@@ -6,30 +6,19 @@
    [nido.coordinator.daemon.breakers :as breakers]
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.daemon.halt :as halt]
-   [nido.coordinator.record.runs :as runs]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.view.runs :as rv]
    [nido.coordinator.record.state :as cstate]
+   [nido.platform.config :as config]
    [nido.platform.io :as io]))
 
 (def base-run
   {:id "2026-05-13-brian-investigate-bug-a1b2c3"
    :project :brian
    :trigger :investigate-bug
-   :source {:type :manual :fired-at "T" :fired-by "u"}
    :event-payload {:url "https://x"}
-   :skill :investigate-bug
-   :first-message "/investigate-bug https://x"
-   :agent :claude
-   :session-name "run-brian-investigate-bug-a1b2c3"
-   :claude-session-id nil
-   :limits {:budget "30m"}
-   :priority 0
-   :session-profile :full
-   :uncapped? false
-   :state :queued
-   :state-history [{:at "2026-05-13T09:14:22Z" :state :queued}]
-   :artifacts []
-   :error nil})
+   :state :starting
+   :fired-at "2026-05-13T09:14:22Z"})
 
 (defn- with-tmp-runs-dir [f]
   (let [tmp (fs/create-temp-dir)]
@@ -39,36 +28,43 @@
       (finally (fs/delete-tree tmp)))))
 
 (deftest read-all-runs-empty-when-no-runs
-  (with-tmp-runs-dir
-    (fn []
-      (is (= [] (rv/read-all-runs))))))
+  (with-redefs [config/read-projects (constantly {:brian {}})
+                records/runs         (constantly [])]
+    (is (= [] (rv/read-all-runs)))))
 
-(deftest read-all-runs-finds-and-validates-runs
-  (with-tmp-runs-dir
-    (fn []
-      (fs/create-dirs (cstate/run-dir (:id base-run)))
-      (runs/write-run! base-run)
-      (let [loaded (rv/read-all-runs)]
-        (is (= 1 (count loaded)))
-        (is (= (:id base-run) (-> loaded first :id)))))))
+(deftest read-all-runs-reads-the-cores-runs
+  (with-redefs [config/read-projects (constantly {:brian {} :nido {}})
+                records/runs         (fn [p]
+                                       (case p
+                                         :brian [{:id "r2" :status :done
+                                                  :run {:id "r2" :project "brian" :trigger "investigate-bug"
+                                                        :payload {:id "BR-1"} :fired-at "2026-05-13T10:00:00Z"}}
+                                                 {:id "r1" :status :running
+                                                  :run {:id "r1" :project "brian" :trigger "investigate-bug"
+                                                        :fired-at "2026-05-13T09:00:00Z"}}]
+                                         :nido  (throw (ex-info "core unreachable" {}))))]
+    (is (= [{:id "r1" :project :brian :trigger :investigate-bug :state :running :event-payload {}
+             :fired-at "2026-05-13T09:00:00Z"}
+            {:id "r2" :project :brian :trigger :investigate-bug :state :done
+             :event-payload {:id "BR-1"} :fired-at "2026-05-13T10:00:00Z"}]
+           (rv/read-all-runs))
+        "oldest fire first, a project the core cannot answer for contributing none")))
 
 (deftest classify-by-state
-  (is (= :needs-attention (rv/classify (assoc base-run :state :awaiting-review))))
   (is (= :needs-attention (rv/classify (assoc base-run :state :failed))))
-  (is (= :needs-attention (rv/classify (assoc base-run :state :halted))))
-  (is (= :in-flight       (rv/classify (assoc base-run :state :queued))))
+  (is (= :in-flight       (rv/classify (assoc base-run :state :starting))))
   (is (= :in-flight       (rv/classify (assoc base-run :state :running))))
   (is (= :recent          (rv/classify (assoc base-run :state :done))))
-  (is (= :archive         (rv/classify (assoc base-run :state :dry-run-would-fire)))))
+  (is (= :archive         (rv/classify (assoc base-run :state :cancelled)))))
 
 (deftest grouped-runs-buckets-correctly
-  (let [r-queued    (assoc base-run :id "a" :state :queued)
+  (let [r-queued    (assoc base-run :id "a" :state :starting)
         r-running   (assoc base-run :id "b" :state :running)
-        r-awaiting  (assoc base-run :id "c" :state :awaiting-review)
+        r-cancelled (assoc base-run :id "c" :state :cancelled)
         r-failed    (assoc base-run :id "d" :state :failed)
         r-done      (assoc base-run :id "e" :state :done)
-        groups      (rv/grouped-runs [r-queued r-running r-awaiting r-failed r-done])]
-    (is (= #{"c" "d"} (set (map :id (:needs-attention groups)))))
+        groups      (rv/grouped-runs [r-queued r-running r-cancelled r-failed r-done])]
+    (is (= #{"d"} (set (map :id (:needs-attention groups)))))
     (is (= #{"a" "b"} (set (map :id (:in-flight groups)))))
     (is (= #{"e"}     (set (map :id (:recent groups)))))))
 
@@ -79,8 +75,8 @@
     (is (= 10 (count (:recent groups))))))
 
 (deftest format-row-shape
-  (is (= "[awaiting       ] brian · investigate-bug · 2026-05-13-brian-investigate-bug-a1b2c3"
-         (rv/format-row (assoc base-run :state :awaiting-review)))))
+  (is (= "[starting       ] brian · investigate-bug · 2026-05-13-brian-investigate-bug-a1b2c3"
+         (rv/format-row (assoc base-run :state :starting)))))
 
 (deftest format-row-uses-payload-key-when-trigger-config-present
   (is (= "[done           ] brian · investigate-bug · 2026-05-13-brian-investigate-bug-a1b2c3"

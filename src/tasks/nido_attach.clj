@@ -64,9 +64,11 @@
    is as much the answer as the first holder was, and it is followed in turn."
   [project ws-id holder]
   (loop [holder holder]
-    (println (str "attached to " (:run-id holder) " (pid " (:pid holder)
-                  ", since " (:started-at holder) ")"
-                  " — Ctrl-C detaches, the run keeps going"))
+    (let [{:keys [pid started-at]} (try (:loop (records/loop-of (records/loop-key project (:run-id holder))))
+                                        (catch Exception _ nil))]
+      (println (str "attached to " (:run-id holder)
+                    (when pid (str " (pid " pid ", since " started-at ")"))
+                    " — Ctrl-C detaches, the run keeps going")))
     (frontend/follow! {:loop-key    (records/loop-key project (:run-id holder))
                        :render-fn   (frame-for project ws-id holder)
                        :stop? #(not= (:run-id holder)

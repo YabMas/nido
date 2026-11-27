@@ -408,8 +408,7 @@
               other (run-with-tree! home runs "design-loop-other" "interrupted" base)]
           (fs/create-dirs (cstate/workstream-dir :p "ws-1"))
           (claims/held-by-core! :p "ws-1")
-          (activity/with-claim :p "ws-1" {:kind :design-round :run-id "design-loop-held"
-                                          :report-path nil}
+          (activity/with-claim :p "ws-1" {:kind :design-round :run-id "design-loop-held"}
             (fn []
               (let [{:keys [reaped failed]} (tree/reap-ended! runs)]
                 (is (= ["design-loop-other"] reaped)

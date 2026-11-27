@@ -146,8 +146,24 @@
      :delegates [run-key request!]})
   (Operation records
     "The records of a run or a journal, in append order, each with its seq, as a ReadReply."
-    {:signature [:=> [:catn [:k :string]] ReadReply]
+    {:signature [:=> [:catn [:k :string] [:opts [:? :map]]] ReadReply]
      :delegates [state]})
+  (Operation prefix-records
+    "The records of every stream whose key starts with a prefix, by key, as a ReadReply."
+    {:signature [:=> [:catn [:prefix :string] [:opts [:? :map]]] ReadReply]})
+  (Operation record-count
+    "How many records a stream holds, or Unavailable."
+    {:signature [:=> [:catn [:k :string]] [:or [:map [:count :int]] Unavailable]]})
+  (Operation loop-key
+    "The core key of a project's review loop."
+    {:signature [:=> [:catn [:project :any] [:run-id :string]] :string]})
+  (Operation loop-key?
+    "Whether a core key names a review loop."
+    {:signature [:=> [:catn [:k :any]] :boolean]})
+  (Operation loops
+    "The summary of every review loop of a project, by key, as a ReadReply."
+    {:signature [:=> [:catn [:project :any]] ReadReply]
+     :delegates [loop-key request!]})
   (Operation append-record!
     "Append one record ({:kind k …}) to a run or a journal, naming how many of its records the
      author read: a later of two racing appends is refused stale. Opens a journal on its first."

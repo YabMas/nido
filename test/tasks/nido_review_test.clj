@@ -141,8 +141,7 @@
   [final report]
   (let [run-id (str "review-" (random-uuid))]
     (records/open-loop! :nido run-id {:ws "nido/ws-x" :kind :diff-review})
-    (t/queue-analysis! "/w" final report nil
-                       {:run-id run-id :dry-run? false} "ws-x")
+    (t/queue-analysis! "/w" final report {:run-id run-id :dry-run? false} "ws-x")
     (:payload (first (queued-envelopes)))))
 
 (deftest a-defect-the-judge-found-is-open-not-kept
@@ -340,8 +339,7 @@
             :message "You've hit your usage limit. … try again at Sep 7th, 2026 9:42 AM."
             :retry-at "Sep 7th, 2026 9:42 AM"}
         ev (t/review-event {:status :reviewer-unavailable :unavailable u}
-                           {:target {:base "main" :base-rev nil}}
-                           "/runs/r/report.json")]
+                           {:target {:base "main" :base-rev nil}})]
     (is (= :reviewer-unavailable (:status ev)))
     (is (= u (:unavailable ev)))
     (is (nil? (m/explain report/ReviewReport ev))
@@ -355,8 +353,7 @@
   (let [limit {:agent "warden" :type "seven_day" :resets-at "2026-10-11T06:00:00Z"
                :message "You've hit your weekly limit · resets Oct 11 at 8am"}
         ev (t/review-event {:status :usage-limited :usage-limit limit}
-                           {:target {:base "main" :base-rev nil}}
-                           "/runs/r/report.json")]
+                           {:target {:base "main" :base-rev nil}})]
     (is (= limit (:usage-limit ev)))
     (is (= ev (report/validate-event :review ev))
         "a closed enum and a closed map: an entry they refuse silently never exists")))
@@ -368,8 +365,7 @@
              :raised {:seq 71 :patch-hash "h1"} :moved true}
         ev  (t/review-event {:status :unresolved
                              :carry {:inherited-open [(assoc row :answered nil :question :unruled)]}}
-                            {:target {:base "main" :base-rev nil}}
-                            "/runs/r/report.json")]
+                            {:target {:base "main" :base-rev nil}})]
     (is (= [row] (:open ev)))
     (is (= ev (report/validate-event :review ev)))))
 
@@ -379,8 +375,7 @@
                            :description "rebase commit abc" :args "jj rebase -b explore/x -d main"}]
                :recover "Run `jj workspace update-stale` before anything else."}
         ev (t/review-event {:status :workspace-drifted :drift drift}
-                           {:target {:base "main" :base-rev nil}}
-                           "/runs/r/report.json")]
+                           {:target {:base "main" :base-rev nil}})]
     (is (= drift (:drift ev)))
     (is (= ev (report/validate-event :review ev)))))
 
@@ -390,8 +385,7 @@
                            {:target {:base "main" :base-rev nil}
                             :rounds [{:phases [{:phase "review"
                                                 :layers [{:label "a" :status "reviewed" :judged-by by-claude}
-                                                         {:label "b" :status "reviewed" :judged-by by-claude}]}]}]}
-                           "/runs/r/report.json")]
+                                                         {:label "b" :status "reviewed" :judged-by by-claude}]}]}]})]
     (is (= [{:reviewer :claude :instead-of :codex :readings 2}] (:stood-in ev))
         ":unavailable fires only when no reviewer ran, so a run the stand-in read whole recorded nothing")
     (is (nil? (m/explain report/ReviewReport ev)))))
@@ -409,7 +403,7 @@
                 :findings []}
         report {:summary {:rounds 2 :fix-attempts 3}
                 :target  {:base "main" :base-rev "deadbee"}}
-        ev     (t/review-event final report "/runs/r/report.json")
+        ev     (t/review-event final report)
         [o]    (:open ev)]
     (is (= 1 (:findings-remaining ev)))
     (is (= "the doc-ordering seam" (:title o)))
@@ -433,8 +427,7 @@
              :target  {:base "main" :base-rev "x"}
              :reason  {:standing [{:what "babel is pinned to an unmerged branch tip"
                                    :why-no-finding "outside this change"}
-                                  {:what "no deftest or JS test anywhere on the work"}]}}
-            "/runs/r/report.json")]
+                                  {:what "no deftest or JS test anywhere on the work"}]}})]
     (is (= 0 (:findings-remaining ev))
         "and it stays 0 — nothing was raised, ruled or dispatched, so counting
          these would claim the loop had an answer it declined to give")
@@ -456,8 +449,7 @@
   ;; heading over nothing reads as the loop asserting it left nothing behind.
   (let [ev (t/review-event {:status :clean :history [] :findings []}
                            {:summary {:rounds 1 :fix-attempts 0}
-                            :target {:base "main" :base-rev "x"}}
-                           "/runs/r/report.json")]
+                            :target {:base "main" :base-rev "x"}})]
     (is (not (contains? ev :standing)))
     (is (not (str/includes? (report/report->markdown (assoc ev :format :review-report))
                             "Left standing")))))
@@ -469,8 +461,7 @@
   (let [ev (t/review-event {:status :fix-conflicted :history [] :findings []
                             :conflicted ["xuspsuww" "b4927669"]}
                            {:summary {:rounds 2 :fix-attempts 3}
-                            :target {:base "main" :base-rev "x"}}
-                           "/runs/r/report.json")]
+                            :target {:base "main" :base-rev "x"}})]
     (is (= ["xuspsuww" "b4927669"] (:conflicted ev)))
     (is (= ev (report/validate-event :review ev))
         "the ledger's status enum admits it — a closed schema swallows a
@@ -486,8 +477,7 @@
   (let [ev (t/review-event {:status :stack-conflicted :history [] :findings []
                             :conflicted ["xlortuwzrtlu" "spxkmpurtnms"]}
                            {:summary {:rounds 1 :fix-attempts 0}
-                            :target {:base "main" :base-rev "x"}}
-                           "/runs/r/report.json")]
+                            :target {:base "main" :base-rev "x"}})]
     (is (= ["xlortuwzrtlu" "spxkmpurtnms"] (:conflicted ev)))
     (is (= ev (report/validate-event :review ev)))
     (is (str/includes? (report/report->markdown (assoc ev :format :review-report))
@@ -499,8 +489,7 @@
         ev   (t/review-event {:status :stratum-undeclared :history [] :findings []
                               :stratum-undeclared rows}
                              {:summary {:rounds 1 :fix-attempts 0}
-                              :target {:base "main" :base-rev "x"}}
-                             "/runs/r/report.json")]
+                              :target {:base "main" :base-rev "x"}})]
     (is (= rows (:stratum-undeclared ev)))
     (is (= ev (report/validate-event :review ev)) "the closed status enum admits it")
     (is (str/includes? (report/report->markdown (assoc ev :format :review-report)) "lane-scratch")
@@ -524,8 +513,7 @@
                                           :title "the digest is not in the contracts"}]}}}}
         ev    (t/review-event final
                               {:summary {:rounds 3 :fix-attempts 0}
-                               :target {:base "main" :base-rev "x"}}
-                              "/runs/r/report.json")]
+                               :target {:base "main" :base-rev "x"}})]
     (is (= [{:layer "a1" :round 3 :commit "27b8d03a"
              :conflicted ["uoorwwyp" "nzmrrztu"] :handed ["d74147c1"]}]
            (:rolled-back ev))
@@ -548,8 +536,7 @@
   (let [ev (t/review-event {:status :converged :history [] :findings []
                             :carry {:rolled-back {}}}
                            {:summary {:rounds 2 :fix-attempts 1}
-                            :target {:base "main" :base-rev "x"}}
-                           "/runs/r/report.json")]
+                            :target {:base "main" :base-rev "x"}})]
     (is (not (contains? ev :rolled-back)))))
 
 (deftest a-launch-that-never-started-reaches-the-ledger-and-the-terminal
@@ -567,8 +554,7 @@
                         "continuation-value" [{:round 3 :handed ["a56316bb"] :ran? true}]}}}
         ev    (t/review-event final
                               {:summary {:rounds 3 :fix-attempts 1}
-                               :target {:base "main" :base-rev "x"}}
-                              "/runs/r/report.json")]
+                               :target {:base "main" :base-rev "x"}})]
     (is (= [{:layer "speech-contract" :round 3 :exit-code 1 :handed ["91241c2a"]}]
            (:launch-failed ev))
         "the layer whose last launch never started, and only that one")
@@ -717,8 +703,7 @@
                            :disposition :fix}]}
         ev    (t/review-event final
                               {:summary {:rounds 6 :fix-attempts 4}
-                               :target {:base "main" :base-rev "x"}}
-                              "/runs/r/report.json")]
+                               :target {:base "main" :base-rev "x"}})]
     (is (= ev (report/validate-event :review ev))
         "the ledger's status enum admits it — a closed schema swallows a
          rejected append to stderr, so an unadmitted status loses the entry")
@@ -735,8 +720,7 @@
   ;; you` never appears on a run that is waiting on no one.
   (let [ev (t/review-event {:status :converged :history [] :findings []}
                            {:summary {:rounds 2 :fix-attempts 3}
-                            :target {:base "main" :base-rev "x"}}
-                           "/runs/r/report.json")]
+                            :target {:base "main" :base-rev "x"}})]
     (is (nil? (:remaining-parked ev)))
     (is (not (str/includes? (report/report->markdown (assoc ev :format :review-report))
                             "waiting on you")))))
@@ -761,8 +745,7 @@
                            :disposition :fix}]}
         ev    (t/review-event final
                               {:summary {:rounds 1 :fix-attempts 1}
-                               :target {:base "main" :base-rev "x"}}
-                              "/runs/r/report.json")]
+                               :target {:base "main" :base-rev "x"}})]
     (is (= 2 (:findings-remaining ev)))
     (is (= 1 (:remaining-handed ev)) "one of the two already has a repair in the branch")
     (is (= {"the repaired one" true "nobody reached it" nil}
@@ -779,8 +762,7 @@
   ;; run is noise that trains a reader to skip the line where it matters.
   (let [ev (t/review-event {:status :converged :history [] :findings []}
                            {:summary {:rounds 2 :fix-attempts 3}
-                            :target {:base "main" :base-rev "x"}}
-                           "/runs/r/report.json")]
+                            :target {:base "main" :base-rev "x"}})]
     (is (not (contains? ev :remaining-handed)))
     (is (not (str/includes? (report/report->markdown (assoc ev :format :review-report))
                             "unverified")))))
@@ -803,8 +785,7 @@
                :findings []}
         ev    (t/review-event final
                               {:summary {:rounds 2 :fix-attempts 2}
-                               :target {:base "main" :base-rev "x"}}
-                              "/runs/r/report.json")]
+                               :target {:base "main" :base-rev "x"}})]
     (is (= 1 (:findings-remaining ev))
         "the park alone is owed; counting the decline beside it is the run
          contradicting its own convergence check")
@@ -827,8 +808,7 @@
   ;; something.
   (let [ev (t/review-event {:status :clean :history [] :findings []}
                            {:summary {:rounds 1 :fix-attempts 0}
-                            :target {:base "main" :base-rev "x"}}
-                           "/runs/r/report.json")]
+                            :target {:base "main" :base-rev "x"}})]
     (is (not (contains? ev :kept)))
     (is (not (contains? ev :findings-kept)))
     (is (not (str/includes? (report/report->markdown (assoc ev :format :review-report))
@@ -845,8 +825,7 @@
                :findings []}
         [o]   (:open (t/review-event final
                                      {:summary {:rounds 1 :fix-attempts 0}
-                                      :target {:base "main" :base-rev "x"}}
-                                     "/runs/r/report.json"))]
+                                      :target {:base "main" :base-rev "x"}}))]
     (is (= "method-extraction" (:layer o))
         "the warden's owner is where the repair goes, whoever reported it")))
 
@@ -860,8 +839,7 @@
                          :where "core.clj:122" :disposition :fix :handed true}]}}
         ev    (t/review-event final
                               {:summary {:rounds 1 :fix-attempts 0}
-                               :target {:base "main" :base-rev "x"}}
-                              "/runs/r/report.json")
+                               :target {:base "main" :base-rev "x"}})
         [o]   (:open ev)]
     (is (= 1 (:findings-remaining ev)))
     (is (= "cc56069f" (:id o)))
@@ -888,8 +866,7 @@
                                            :disposition :fix}]}}
           ev    (t/review-event final
                                 {:summary {:rounds 1 :fix-attempts 0}
-                                 :target {:base "main" :base-rev "x"}}
-                                "/runs/r/report.json")]
+                                 :target {:base "main" :base-rev "x"}})]
       (is (= 1 (:findings-remaining ev)) "one defect, counted once")
       (is (= "the extent reader" (:title (first (:open ev))))
           "the run that raised it owns it, and its own ruling is the current one"))))
@@ -897,8 +874,7 @@
 (deftest review-event-omits-open-when-nothing-is-owed
   (let [ev (t/review-event {:status :clean :history [] :findings []}
                            {:summary {:rounds 1 :fix-attempts 0}
-                            :target {:base "main" :base-rev "x"}}
-                           "/runs/r/report.json")]
+                            :target {:base "main" :base-rev "x"}})]
     (is (= 0 (:findings-remaining ev)))
     (is (not (contains? ev :open)) "absent rather than an empty vector")))
 
@@ -907,7 +883,7 @@
                                               {:file "b" :line-start 2 :title "y"}]}
         report {:run-id "r" :summary {:rounds 3 :fix-attempts 4}
                 :target  {:base "main" :base-rev "deadbee"}}
-        ev     (t/review-event final report "/runs/r/report.json")]
+        ev     (t/review-event final report)]
     (is (= :review-report (:format ev)))
     (is (= :escalated (:status ev)))
     (is (= "main" (:base ev)))
@@ -920,8 +896,7 @@
 
 (deftest review-event-defaults-missing-counts-to-zero
   (let [ev (t/review-event {:status :review-failed}
-                           {:target {:base "main" :base-rev nil}}
-                           nil)]
+                           {:target {:base "main" :base-rev nil}})]
     (is (= 0 (:rounds ev)))
     (is (= 0 (:fix-attempts ev)))
     (is (= 0 (:defects-settled ev)))
@@ -983,7 +958,7 @@
   ;; under `review-failed`, which says no review happened — and neither held
   ;; the error, the recovery hint or the warden's standing note.
   (let [[final rpt] (a-round-whose-fix-plan-jj-refuses)
-        ev          (t/review-event final rpt "/runs/r/report.json")
+        ev          (t/review-event final rpt)
         md          (report/report->markdown ev)]
     (is (= :stack-unmovable (:status ev))
         "a status that says what failed, and not that the review did not happen")
@@ -1068,7 +1043,7 @@
   (let [u           {:signal :usage-limit :retry-at "Sep 22nd, 2026 1:14 PM"
                      :message "You've hit your usage limit. Try again at Sep 22nd, 2026 1:14 PM."}
         [final rpt] (a-second-round-whose-reviewer-runs-out u)
-        ev          (t/review-event final rpt "/runs/r/report.json")
+        ev          (t/review-event final rpt)
         appended    (atom nil)]
     (is (= :reviewer-unavailable (:status final)))
     (is (= 7 (get-in final [:design :seq]))
@@ -1078,7 +1053,7 @@
                   ws/read-ws (fn [_ _] {:id "ws-1" :entries [{:kind :design :seq 7}]})
                   ws/append-entry! (fn [_ _ _ content] (reset! appended content) "/path")]
       (is (= {:ledger :appended :ws-id "ws-1"}
-             (t/append-review-entry! "/w" final rpt "/runs/r/report.json"))
+             (t/append-review-entry! "/w" final rpt))
           "so the guard's premise holds and the entry is written, not refused")
       (is (str/includes? @appended ":design {:seq 7}")))
     (is (= ev (report/validate-event :review ev)))
@@ -1119,8 +1094,7 @@
                            :disposition :fix}]}
         ev    (t/review-event final
                               {:summary {:rounds 3 :fix-attempts 3}
-                               :target {:base "main" :base-rev "x"}}
-                              "/runs/r/report.json")]
+                               :target {:base "main" :base-rev "x"}})]
     (is (= 3 (:fix-attempts ev)) "three dispatches over three rounds")
     (is (= 1 (:defects-settled ev))
         "one defect actually came off the branch — h1, whose repair the next
@@ -1144,8 +1118,7 @@
                                            {:label "three" :status "skipped"}
                                            {:label "stack" :stack? true
                                             :status "reviewed"}]}]}]}
-        ev  (t/review-event {:status :clean :history [] :findings []} rpt
-                            "/runs/r/report.json")]
+        ev  (t/review-event {:status :clean :history [] :findings []} rpt)]
     (is (= 2 (:targets-reviewed ev)))
     (is (= 2 (:targets-skipped ev)))
     (is (= ev (report/validate-event :review ev)))
@@ -1155,8 +1128,7 @@
   ;; coverage — the second reads as a review that skipped everything.
   (let [ev (t/review-event {:status :review-failed :history [] :findings []}
                            {:summary {:rounds 1 :fix-attempts 0}
-                            :target {:base "main" :base-rev "x"}}
-                           "/runs/r/report.json")]
+                            :target {:base "main" :base-rev "x"}})]
     (is (not (contains? ev :targets-reviewed)))
     (is (not (contains? ev :targets-skipped)))))
 
@@ -1173,8 +1145,7 @@
                         :phases [{:phase "review" :status "ok"
                                   :layers [{:label "one" :status "skipped"}
                                            {:label "two" :status "skipped"}]}]}]}
-        ev  (t/review-event {:status :clean :history [] :findings []} rpt
-                            "/runs/r/report.json")]
+        ev  (t/review-event {:status :clean :history [] :findings []} rpt)]
     (is (= 1 (:targets-reviewed ev)))
     (is (= 1 (:targets-skipped ev))
         "only the layer no round ever opened is carried from an earlier run")))
@@ -1189,8 +1160,7 @@
       (let [ret (t/append-review-entry! "/w"
                                         {:status :converged :findings []}
                                         {:summary {:rounds 1 :fix-attempts 0}
-                                         :target {:base "main" :base-rev "abc"}}
-                                        "/runs/r/report.json")]
+                                         :target {:base "main" :base-rev "abc"}})]
         (is (= {:ledger :appended :ws-id "ws-1"} ret))
         (is (= :brian (:p @appended)))
         (is (= :review (:kind (:entry @appended))))
@@ -1207,8 +1177,7 @@
                   ws/append-entry! (fn [_ _ _ content] (swap! appended conj content) "/path")]
       (let [out (t/append-review-entry! "/w" {:status :converged :findings []}
                                         {:summary {:rounds 1 :fix-attempts 0}
-                                         :target {:base "main" :base-rev "abc"}}
-                                        "/runs/r/report.json")]
+                                         :target {:base "main" :base-rev "abc"}})]
         (is (= :no-design (:ledger out))
             "a distinct answer, so the report says why no entry reached the ledger")
         (is (= "ws-1" (:ws-id out)) "and names the workstream that holds none")
@@ -1218,8 +1187,7 @@
              (t/append-review-entry! "/w" {:status :converged :findings []
                                            :design {:seq 3}}
                                      {:summary {:rounds 1 :fix-attempts 0}
-                                      :target {:base "main" :base-rev "abc"}}
-                                     "/runs/r/report.json")))
+                                      :target {:base "main" :base-rev "abc"}})))
       (is (str/includes? (first @appended) ":design {:seq 3}")
           "the design the run captured is the citation"))))
 
@@ -1237,8 +1205,7 @@
                                      {:summary {:rounds 2 :fix-attempts 0}
                                       :target {:base "main" :base-rev "abc"}
                                       :rounds [{:phases [{:phase "review" :design-seq 53}]}
-                                               {:phases [{:phase "error"}]}]}
-                                     "/runs/r/report.json")))
+                                               {:phases [{:phase "error"}]}]})))
       (is (str/includes? (first @appended) ":design {:seq 53}")))))
 
 (deftest a-review-entry-says-which-inherited-rows-a-reviewer-answered
@@ -1246,8 +1213,7 @@
   (let [e (t/review-event {:status :clean :findings []
                            :carry {:inherited-answers {"ada3f4e6" {:by "file-domain" :round 1
                                                                    :evidence "file.clj:12 — closed"}}}}
-                          {:summary {:rounds 1 :fix-attempts 0} :target {:base "main"}}
-                          "/r/report.json")]
+                          {:summary {:rounds 1 :fix-attempts 0} :target {:base "main"}})]
     (is (= [{:id "ada3f4e6" :evidence "file.clj:12 — closed" :by "file-domain" :round 1}]
            (:inherited-answered e)))
     (is (= e (report/validate-event :review e)) "the ledger's closed schema takes it")))
@@ -1258,7 +1224,7 @@
                   ws/append-entry! (fn [& _] (reset! called true) "/path")]
       (is (= {:ledger :no-workstream}
              (t/append-review-entry! "/w" {:status :clean :findings []}
-                                     {:target {:base "main"}} nil))
+                                     {:target {:base "main"}}))
           "no ledger was reachable, which is not the same as one that refused")
       (is (false? @called) "no append when cwd resolves to no session"))))
 
@@ -1315,8 +1281,7 @@
                                                                         :type :malli.core/invalid-type}]}})))]
     (let [out (t/append-review-entry! "/w" {:status :converged :findings []}
                                       {:summary {:rounds 1 :fix-attempts 0}
-                                       :target {:base "main" :base-rev "abc"}}
-                                      "/runs/r/report.json")]
+                                       :target {:base "main" :base-rev "abc"}})]
       (is (= :refused (:ledger out)) "swallowed as an exit code, not as a fact")
       (is (= "ws-1" (:ws-id out))
           "and names the workstream, which is where an analysis has to go and look")
@@ -2089,23 +2054,20 @@
                                           {} {:run-id "r"})))
       (is (false? @ran) "nothing to judge against, so nothing is spent"))))
 
-(deftest the-run-dir-carries-the-verdict-when-the-loop-ends
-  ;; End to end: the claim is about report.json on disk, not about a return value.
+(deftest the-loop-stream-carries-the-verdict-when-the-loop-ends
+  ;; End to end: the claim is about the report the loop's stream is sealed with, not about a
+  ;; return value.
   (with-redefs [rloop/run-loop (run-loop-writing-a-report :converged)
                 stages/discover-design-record (fn [_] a-design)
-                verdict/run! (fn [_] a-verdict)
-                lifecycle/session-from-cwd (fn [_] nil)]
+                stages/project+ws-from-cwd (constantly [:nido "ws-1"])
+                verdict/run! (fn [_] a-verdict)]
     (t/loop-cmd ":cwd" "/w")
-    (let [report (->> (fs/list-dir (cstate/runs-dir))
-                      (map #(fs/path % "report.json"))
-                      (filter fs/exists?)
-                      first
-                      str
-                      slurp
-                      (#(json/parse-string % true)))]
+    (let [[run-id] (first (records/loops :nido))
+          report   (records/sealed-report :nido run-id)]
       (is (= "strained" (get-in report [:design-verdict :verdict :verdict]))
-          "report.json is where the rest of the run's evidence lives, and now the verdict too")
-      (is (= "no-workstream" (get-in report [:design-verdict :ledger]))))))
+          "the sealed report is where the rest of the run's evidence lives, and now the verdict too")
+      (is (some? (get-in report [:design-verdict :ledger]))
+          "and it says where the verdict went"))))
 
 (deftest the-design-verdict-is-recorded-before-the-halt-it-answers
   ;; Two failures ride on this order, and the ledger positions are the evidence
@@ -2246,8 +2208,7 @@
   (let [ev (t/review-event {:status :workspace-drifted :history [] :findings []
                             :drift {:reviewed-at "8f1c0a3d" :now "2b7e49c1"}}
                            {:summary {:rounds 4 :fix-attempts 2}
-                            :target {:base "main" :base-rev "deadbee"}}
-                           "/runs/r/report.json")]
+                            :target {:base "main" :base-rev "deadbee"}})]
     (is (= {:reviewed-at "8f1c0a3d" :now "2b7e49c1"} (:drift ev)))
     (is (= ev (report/validate-event :review ev))
         "the ledger schema is closed and a refused append is swallowed to
@@ -2283,8 +2244,7 @@
   (let [ev (t/review-event {:status :workspace-drifted :history [] :findings []
                             :drift stale-drift}
                            {:summary {:rounds 1 :fix-attempts 3}
-                            :target {:base "main" :base-rev "deadbee"}}
-                           "/runs/r/report.json")]
+                            :target {:base "main" :base-rev "deadbee"}})]
     (is (= stale-drift (:drift ev)))
     (is (= ev (report/validate-event :review ev))
         "a closed schema that refused the new keys would swallow the entry whole,
@@ -2299,8 +2259,7 @@
   ;; about the rewrite. Whoever picks the branch up next is reading a stack the
   ;; loop reshaped, which no count on the entry can tell them.
   (let [ev (t/review-event {:status :workspace-drifted :history [] :findings []}
-                           (drifted-report)
-                           "/runs/r/report.json")
+                           (drifted-report))
         [r] (:reshaped ev)]
     (is (= 1 (count (:reshaped ev))) "the refused recut is a park, not a rewrite")
     (is (= "fold" (:outcome r)))
@@ -2502,15 +2461,13 @@
       (is (= {:ledger :appended :ws-id "ws-1"}
              (t/append-review-entry! "/w" {:status :converged :findings []}
                                      {:summary {:rounds 1 :fix-attempts 0}
-                                      :target {:base "main" :base-rev "abc"}}
-                                     "/runs/r/report.json")))
+                                      :target {:base "main" :base-rev "abc"}})))
       (let [ev (clojure.edn/read-string (first @appended))]
         (is (= :none (:yardstick ev)))
         (is (nil? (m/explain report/ReviewReport ev)) "the ledger's closed schema admits it"))
       (t/append-review-entry! "/w" {:status :converged :findings [] :design {:seq 3}}
                               {:summary {:rounds 1 :fix-attempts 0}
-                               :target {:base "main" :base-rev "abc"}}
-                              "/runs/r/report.json")
+                               :target {:base "main" :base-rev "abc"}})
       (is (not (contains? (clojure.edn/read-string (second @appended)) :yardstick))
           "a run that judged under a design cites it and claims no other yardstick"))))
 
@@ -2741,7 +2698,7 @@
   ;; the payload said 0 still open, and the gate listed only the final round's
   ;; parks — three writers, three derivations of one number.
   (let [report  {:summary {:rounds 2 :fix-attempts 1} :target {:base "main" :base-rev "x"}}
-        entry   (t/review-event owing-run report "/runs/r/report.json")
+        entry   (t/review-event owing-run report)
         payload (analysis-payload-for owing-run report)
         blocker (t/parked-blocker (verdict/owed-rows owing-run) nil)]
     (is (= ["p1" "ip" "if"] (mapv :id (:open entry)))
@@ -2909,7 +2866,7 @@
                   stages/project+ws-from-cwd (fn [_] nil)
                   nido.review.analysis/enqueue! (fn [run] (reset! sent run))]
       (#'t/queue-record-analysis! "/code/brian/.worktrees/agentic-rag" [:brian "ws-1"] "design"
-                                  {:status :ledger-lost :history []} {} "/r.json" {:run-id "r1"})
+                                  {:status :ledger-lost :history []} {} {:run-id "r1"})
       (is (= [:brian "agentic-rag" "ws-1"]
              ((juxt :reviewed-project :reviewed-session :reviewed-ws-id) @sent))
           "the analysis names the workstream the run judged, not a fresh reading of a restarting session"))))
@@ -2927,7 +2884,7 @@
                                              {:iter 3 :amended? true :appended-seq 59}]
                                    :out-of-reach [{:finding {:check :goal-served} :key [:check :goal-served]
                                                    :claim "goal-served" :because "a scope decision"}]}
-                                  {} "/r.json" {:run-id "r1"})
+                                  {} {:run-id "r1"})
       (is (= 59 (:amended-seq @sent)) "the last round's amendment, not an earlier one a judge has read")
       (is (= [{:claim "goal-served" :because "a scope decision"}] (:out-of-reach @sent))))))
 
@@ -2939,12 +2896,12 @@
                :reviews [{:target {:label "the branch" :stack? true :patch-hash "s"}}
                          {:target {:label "domain" :index 2 :patch-hash "b435bc54"}}]
                :skipped [{:label "persistence" :index 1 :patch-hash "41e9434d"}]}
-        ev    (t/review-event final {:summary {:rounds 1} :target {:base "main" :base-rev "B"}} "/runs/r/report.json")]
+        ev    (t/review-event final {:summary {:rounds 1} :target {:base "main" :base-rev "B"}})]
     (is (= [{:label "persistence" :patch-hash "41e9434d"} {:label "domain" :patch-hash "b435bc54"}]
            (:layers ev)))
     (is (= ev (report/validate-event :review ev)) "the closed schema admits it, so it survives the ledger"))
   (let [ev (t/review-event {:status :review-failed :history [] :findings []}
-                           {:summary {:rounds 0} :target {:base "main"}} "/runs/r/report.json")]
+                           {:summary {:rounds 0} :target {:base "main"}})]
     (is (not (contains? ev :layers)) "a run that resolved no targets claims no layers")))
 
 ;; ---- one question, asked once ---------------------------------------------

@@ -5,7 +5,8 @@
    Pure control logic; stages and emit are injectable for tests. The engine
    never prints and never builds the report — it only emits."
   (:require
-   [nido.coordinator.agent :as agent])
+   [nido.coordinator.agent :as agent]
+   [nido.coordinator.record.activity :as activity])
   (:import
    [java.time Instant]))
 
@@ -456,11 +457,14 @@
     (emit {:event :run-started :run-id run-id
            :cwd (:cwd config) :base (:base config) :at (str (clock))})
     (loop [iter 1, counted 1, rereading? false, history [], prev-findings nil, carry nil, opens []]
-      (if (and deadline (> iter 1) (>= (System/currentTimeMillis) deadline))
+      (if (or (activity/lapsed?)
+              (and deadline (> iter 1) (>= (System/currentTimeMillis) deadline)))
         (let [final {:config config :iter iter :history history :carry carry
                      :findings (or prev-findings []) :status :timed-out
-                     :error (str "the run reached its wall clock of " (:wall-clock-ms config)
-                                 "ms before round " iter)}
+                     :error (if (activity/lapsed?)
+                              (str "the run's review claim lapsed unrenewed before round " iter)
+                              (str "the run reached its wall clock of " (:wall-clock-ms config)
+                                   "ms before round " iter))}
               final (assoc final :owed (vec (owed final)))]
           (emit {:event :run-finalized :status :timed-out :ctx final :at (str (clock))})
           final)

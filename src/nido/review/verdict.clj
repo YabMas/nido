@@ -850,7 +850,7 @@
 
    Shape-agnostic on the verdict, because one of its readers is a verdict read
    back OUT of the report: the same value is a keyword in the process that
-   folded it and a string once report.json has been through JSON, and a reader
+   folded it and a string once the sealed report has been through JSON, and a reader
    that only knew the first would call a decision readable exactly where the
    report has outlived its run. `report/verdict-summary` is careful for the same
    reason."

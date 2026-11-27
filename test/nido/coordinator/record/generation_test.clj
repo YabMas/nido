@@ -219,7 +219,7 @@
             _ (add :design (a-design 2 []))
             r (recut! stamped ["agg"])
             gen {:format :generation :recut {:seq r} :words "w" :ids ["agg"] :base-rev "r"}]
-        (activity/with-claim :brian id {:kind :diff-review :run-id "review-1" :report-path nil}
+        (activity/with-claim :brian id {:kind :diff-review :run-id "review-1"}
           (fn []
             (is (thrown-with-msg? Exception #"a review run of it is live — review-1"
                                   (ws/open-generation! :brian id gen)))))
@@ -246,14 +246,21 @@
                                                  (apply gen-of args))]
           (let [opening (future (ws/open-generation! :brian id gen))
                 _       (deref probed 5000 nil)
+                claimed (promise)
+                done    (promise)
                 review  (future (activity/with-claim :brian id
-                                  {:kind :diff-review :run-id "review-1" :report-path nil}
-                                  #(generation/current (:entries (w)))))]
-            (Thread/sleep 300)
+                                  {:kind :diff-review :run-id "review-1"}
+                                  (fn []
+                                    (deliver claimed true)
+                                    ;; Holds the claim until the opening has been decided.
+                                    (deref done 5000 nil)
+                                    (generation/current (:entries (w))))))]
+            (deref claimed 5000 nil)
             (deliver go-on true)
             (is (thrown-with-msg? Exception #"a review run of it is live — review-1"
                                   (try @opening (catch java.util.concurrent.ExecutionException e
-                                                  (throw (.getCause e))))))
+                                                  (throw (.getCause e)))
+                                       (finally (deliver done true)))))
             (is (= 1 (deref review 5000 :timed-out))
                 "the review reads the generation that stands")
             (is (= 1 (generation/current (:entries (w)))) "the refused opening wrote nothing")))))))

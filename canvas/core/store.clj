@@ -79,4 +79,12 @@
      :delegates [entry-contents]})
   (Operation entry-contents
     "The content of each named entry of a workstream's ledger, by seq; an entry is kept once, by the commit that appends it, and never rewritten."
-    {:signature [:=> [:catn [:store :map] [:ws :string] [:seqs [:sequential :int]]] [:map-of :int :string]]}))
+    {:signature [:=> [:catn [:store :map] [:ws :string] [:seqs [:sequential :int]]] [:map-of :int :string]]})
+  (Operation records
+    "A stream's records by seq, oldest first, narrowed by seq range or kinds; kept by the commit
+     that appends each."
+    {:signature [:=> [:catn [:store :map] [:ws :string] [:opts [:? :map]]] [:vector :map]]})
+  (Operation prefix-records
+    "The records of every stream whose key starts with a prefix, by key — one read for a reader
+     folding many streams."
+    {:signature [:=> [:catn [:store :map] [:prefix :string] [:opts [:? :map]]] [:map-of :string [:vector :map]]]}))

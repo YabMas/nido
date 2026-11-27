@@ -856,8 +856,10 @@
   (let [[s] (run [a-journal
                   {:command :append-record :record {:kind :decision :address "a" :verdict :accept} :after 0}
                   {:command :append-record :record {:kind :landing :commit "c1"} :after 1}])]
-    (is (= [{:kind :decision :address "a" :verdict :accept :seq 1} {:kind :landing :commit "c1" :seq 2}]
-           (:records s)))
+    (is (= 2 (d/record-count s)))
+    (is (= {:decision 1 :landing 2} (:record-newest s))
+        "each kind's newest record; the records themselves are kept beside the state, not in it")
+    (is (not (contains? s :records)))
     (is (empty? (d/violations s)))
     (is (= {:project "nido" :journal {:project "nido" :name "improvement"} :last-seq 2
             :closed? false :asking? false}
@@ -880,8 +882,8 @@
 
 (deftest a-run-records-what-it-did-while-it-runs
   (let [[s] (d/step (run-up) {:command :append-record :record {:kind :proposal :obs 1} :after 0})]
-    (is (= [{:kind :proposal :obs 1 :seq 1}] (:records s)))
-    (is (= [{:kind :proposal :obs 1 :seq 1}] (:records (d/summary s))))
+    (is (= 1 (d/record-count s)))
+    (is (not (contains? (d/summary s) :records)) "a summary carries no records")
     (let [[over] (d/step s {:command :record-outcome :turn "review-queue-ab12 first" :outcome :completed})]
       (is (= :run-is-over (refusal over {:command :append-record :record {:kind :proposal} :after 1}))
           "once its unit finished, nothing is added to what the run did"))))
@@ -1122,7 +1124,7 @@
         [s events refused] (d/step d/empty-state c)]
     (is (nil? refused) "an imported loop may name no workstream")
     (is (= [:loop-opened :record-appended :record-appended :loop-ended] (map :event events)))
-    (is (= [1 2] (map :seq (:records s))))
+    (is (= 2 (d/record-count s)))
     (is (true? (get-in s [:loop :imported?])))
     (is (= s (d/fold events)))
     (is (some? (refusal s c)) "importing again adds nothing")))

@@ -89,7 +89,7 @@
         saved    (reduce + (map #(- (get-in % [:recorded :rounds]) (get-in % [:replayed :rounds])) d))]
     (println (str (count rs) " record run(s) replayed; " (count d) " would end sooner, "
                   saved " round(s) fewer."))
-    (doseq [x d] (println "  " (replay/line x)))
+    (doseq [x d] (println "  " (replay/replay-line x)))
     (let [cut (filter #(#{:proceed :sufficient :cleared} (get-in % [:recorded :status])) d)]
       (when (seq cut)
         (println (str "\n" (count cut) " of them ended converged as recorded — read each before"

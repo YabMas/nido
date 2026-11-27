@@ -3,7 +3,6 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [cheshire.core :as json]
-   [babashka.fs :as fs]
    [nido.review.report :as report]))
 
 (def clock (constantly (java.time.Instant/parse "2026-06-30T14:00:00Z")))
@@ -615,16 +614,11 @@
            "t9")]
     (is (= 1 (:fix-attempts (:summary r))))))
 
-(deftest persist!-writes-atomic-valid-json
-  (let [dir (str (fs/create-temp-dir))
-        path (str (fs/path dir "report.json"))
-        r (report/init {:run-id "r" :cwd "/w" :base "main" :started-at "t0"})]
-    (report/persist! r path)
-    (is (fs/exists? path))
-    (is (not (fs/exists? (str path ".tmp"))) "tmp file is renamed away")
-    (let [parsed (json/parse-string (slurp path) true)]
-      (is (= "running" (:status parsed)))
-      (is (= 1 (:schema parsed))))))
+(defn- through-json
+  "`r` as a reader of the sealed report holds it — its loop stream's :report-final carries it
+   through JSON."
+  [r]
+  (json/parse-string (json/generate-string r) true))
 
 ;; ---- rows moving while the phase is still running ------------------------
 
@@ -1701,17 +1695,13 @@
     (is (not (contains? (:design-verdict r) :ledger)))))
 
 (deftest the-verdict-survives-the-round-trip-through-json
-  (let [dir (str (fs/create-temp-dir))
-        path (str (fs/path dir "report.json"))]
-    (report/persist! (report/with-verdict
-                       (report/init {:run-id "r" :cwd "/w" :base "main" :started-at "t0"})
-                       {:outcome :answered :ledger :appended :verdict a-verdict})
-                     path)
-    (let [parsed (json/parse-string (slurp path) true)]
-      (is (= "strained" (get-in parsed [:design-verdict :verdict :verdict])))
-      (is (= ["a total is rounded exactly once"]
-             (get-in parsed [:design-verdict :verdict :invariants-held]))
-          "report.json is what a reader of the run opens, so the verdict has to be legible there"))))
+  (let [parsed (through-json (report/with-verdict
+                               (report/init {:run-id "r" :cwd "/w" :base "main" :started-at "t0"})
+                               {:outcome :answered :ledger :appended :verdict a-verdict}))]
+    (is (= "strained" (get-in parsed [:design-verdict :verdict :verdict])))
+    (is (= ["a total is rounded exactly once"]
+           (get-in parsed [:design-verdict :verdict :invariants-held]))
+        "the sealed report is what a reader of the run opens, so the verdict has to be legible there")))
 
 (deftest the-verdict-summary-is-the-headline-a-reader-gets-without-the-report
   ;; The analysis payload has to state it, because the run dir it would
@@ -1794,17 +1784,14 @@
   ;; The same value is keywords in the process that folded it and strings once
   ;; persisted. A reader that only knew the first would answer 0 implementation
   ;; findings exactly where the report has outlived its run.
-  (let [dir  (str (fs/create-temp-dir))
-        path (str (fs/path dir "report.json"))]
-    (report/persist! (report/with-verdict
-                       (report/init {:run-id "r" :cwd "/w" :base "main" :started-at "t0"})
-                       {:outcome :answered :ledger :appended
-                        :verdict (assoc a-verdict :findings-classified
-                                        [{:finding "f1" :as :implementation}])})
-                     path)
+  (let [sealed (through-json (report/with-verdict
+                               (report/init {:run-id "r" :cwd "/w" :base "main" :started-at "t0"})
+                               {:outcome :answered :ledger :appended
+                                :verdict (assoc a-verdict :findings-classified
+                                                [{:finding "f1" :as :implementation}])}))]
     (is (= {:design-verdict "strained" :verdict-implementation 1
             :verdict-advice "amend the invariant's wording to scope it to the act"}
-           (report/verdict-summary (json/parse-string (slurp path) true) #{"f1"})))))
+           (report/verdict-summary sealed #{"f1"})))))
 
 ;; ---- the rest of what the run's tail wrote --------------------------------
 
@@ -1830,14 +1817,11 @@
         "an entry that landed owes no reason")))
 
 (deftest the-review-entrys-fate-survives-the-round-trip-through-json
-  (let [path (str (fs/path (str (fs/create-temp-dir)) "report.json"))]
-    (report/persist! (report/with-review-entry
-                       (report/init {:run-id "r" :cwd "/w" :base "main" :started-at "t0"})
-                       {:ledger :no-workstream})
-                     path)
-    (is (= {:ledger "no-workstream"}
-           (:review-entry (json/parse-string (slurp path) true)))
-        "report.json is what a reader of the run opens")))
+  (is (= {:ledger "no-workstream"}
+         (:review-entry (through-json (report/with-review-entry
+                                        (report/init {:run-id "r" :cwd "/w" :base "main" :started-at "t0"})
+                                        {:ledger :no-workstream}))))
+      "the sealed report is what a reader of the run opens"))
 
 (deftest a-deviation-stamp-says-which-layers-took-it
   ;; The stamp rewrites a commit on the reviewed branch, which an analysis of

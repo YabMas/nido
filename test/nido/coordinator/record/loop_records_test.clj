@@ -6,6 +6,7 @@
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.record.records :as records]
+   [nido.core.client :as client]
    [nido.platform.core :as core]))
 
 (use-fixtures :each
@@ -44,3 +45,26 @@
     (is (= [1] (map :n (records/loop-records k))))
     (is (nil? (get-in (records/loop-of k) [:loop :ws])))
     (is (true? (get-in (records/loop-of k) [:loop :imported?])))))
+
+(deftest a-record-whose-reply-was-lost-is-resent-under-the-key-it-was-sent-with
+  (let [k     (records/open-loop! :nido "review-3" {:ws "nido/ws-1" :kind :diff-review :target {:base "main"}
+                                                    :started-at "t0"})
+        real  client/command!
+        lost  (atom false)
+        sent  (atom [])]
+    (with-redefs [client/command! (fn [k' key c]
+                                    (let [o (real k' key c)]
+                                      (if (= :append-record (:command c))
+                                        (do (swap! sent conj key)
+                                            ;; Committed, and the reply lost on the way back.
+                                            (if (compare-and-set! lost false true) (client/unavailable "/lost") o))
+                                        o)))]
+      (let [{:keys [append! flush! close!]} (records/loop-appender k)]
+        (append! {:kind :fix-progress :i 0})
+        (append! {:kind :fix-progress :i 1})
+        (is (true? (flush! 10000)))
+        (close!)))
+    (is (= [0 1] (map :i (records/loop-records k)))
+        "each record is committed once, though the first commit's reply was lost")
+    (is (= (str "rec/" k "/1") (first @sent) (second @sent))
+        "the retry kept its key")))

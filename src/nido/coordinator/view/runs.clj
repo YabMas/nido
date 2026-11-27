@@ -1,54 +1,59 @@
 (ns nido.coordinator.view.runs
-  "Pure data layer for the TUI runs screen: reads runs from disk, classifies
-   by state, formats display rows, computes ages. No charm dependencies —
-   the TUI's update/view functions consume this. See spec §Run overview
-   TUI surface."
+  "Pure data layer for the TUI runs screen: reads the runs the core holds, classifies them by
+   state, formats display rows, computes ages. No charm dependencies — the TUI's update/view
+   functions consume this. See spec §Run overview TUI surface."
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
    [nido.coordinator.daemon.breakers :as breakers]
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.daemon.halt :as halt]
-   [nido.coordinator.record.runs :as runs]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
+   [nido.platform.config :as config]
    [nido.platform.io :as io]))
 
-(defn ^{:malli/schema [:=> [:cat] [:vector :Run]]}
-  read-all-runs
-  "Read every run.edn under ~/.nido/runs/. Skips malformed files silently
-   (invalid runs are noise; the daemon's monitoring is responsible for
-   surfacing real errors)."
-  []
-  (let [d (cstate/runs-dir)]
-    (if (fs/exists? d)
-      (->> (fs/list-dir d)
-           (filter fs/directory?)
-           (map (comp str fs/file-name))
-           sort
-           (keep (fn [run-id]
-                   (try (runs/read-run run-id)
-                        (catch Exception _ nil))))
-           vec)
-      [])))
+(defn- core-run
+  "A run as the core summarises it (`records/runs`), in the shape this view reads: its id,
+   project, trigger, the payload it was fired with, when it was fired, and its `:state` — the
+   core's run status, :starting, :running, :done, :failed or :cancelled."
+  [{:keys [id run status]}]
+  (cond-> {:id            id
+           :project       (keyword (str (:project run)))
+           :trigger       (keyword (str (:trigger run)))
+           :state         (or status :failed)
+           :event-payload (or (:payload run) {})}
+    (:fired-at run) (assoc :fired-at (str (:fired-at run)))))
 
-(defn ^{:malli/schema [:=> [:cat :Run] :keyword]}
+(defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
+  read-all-runs
+  "Every run the core holds, for every registered project, oldest fire first. A project the
+   core cannot answer for contributes none."
+  []
+  (->> (keys (config/read-projects))
+       (mapcat (fn [p] (try (records/runs p) (catch Exception _ []))))
+       (map core-run)
+       (sort-by (juxt #(str (:fired-at %)) :id))
+       vec))
+
+(defn ^{:malli/schema [:=> [:cat :map] :keyword]}
   classify
-  "Categorize a Run by state for the overview's grouped display:
-   - :needs-attention — :awaiting-review, :failed, :halted (user should look)
-   - :in-flight       — :queued, :running (daemon's working)
+  "Categorize a run by state for the overview's grouped display:
+   - :needs-attention — :failed (the user should look)
+   - :in-flight       — :starting, :running (the core is working it)
    - :recent          — :done (terminal happy path)
-   - :archive         — :dry-run-would-fire and any other terminal/unknown"
+   - :archive         — :cancelled and any other terminal/unknown"
   [{:keys [state]}]
   (cond
-    (#{:awaiting-review :failed :halted} state) :needs-attention
-    (#{:queued :running} state)                 :in-flight
-    (= :done state)                             :recent
-    :else                                       :archive))
+    (= :failed state)              :needs-attention
+    (#{:starting :running} state)  :in-flight
+    (= :done state)                :recent
+    :else                          :archive))
 
 (defn- last-state-at [run]
-  (some-> run :state-history last :at))
+  (:fired-at run))
 
-(defn ^{:malli/schema [:=> [:cat [:vector :Run]] :map]}
+(defn ^{:malli/schema [:=> [:cat [:sequential :map]] :map]}
   grouped-runs
   "Partition a vector of Runs into display groups.
    - :needs-attention and :in-flight include all matching runs
@@ -80,7 +85,7 @@
     (str (subs s 0 n) "…")
     s))
 
-(defn ^{:malli/schema [:=> [:cat :Run] :string]}
+(defn ^{:malli/schema [:=> [:cat :map] :string]}
   run-subject
   "A recognizable label for a run: `BR-#### · <title>` when the event-payload
    carries both, the title alone when there's no BR id, else the run-id (for
@@ -93,7 +98,7 @@
       title          title
       :else          id)))
 
-(defn ^{:malli/schema [:=> [:cat :Run] :string]}
+(defn ^{:malli/schema [:=> [:cat :map] :string]}
   format-row
   "Display string for a single Run: `[state-padded] project · trigger · subject`.
    Subject is a recognizable `BR-#### · title` label (see run-subject)."

@@ -251,8 +251,9 @@
                       ws (:seq r) (str (symbol (:kind r))) (pr-str r)])))
 
 (defn- backfill-records!
-  "Give every stream whose state holds records and the records table none its rows, from that
-   state: a store written before the table existed reads its records from the first open."
+  "Give every stream that has appended records and whose rows the records table lacks those rows,
+   from its events: a store written before the table existed reads its records from the first
+   open."
   [c]
   (let [missing (jdbc/execute! c ["SELECT w.ws, w.state FROM workstreams w
                                    WHERE (w.ws LIKE 'run:%' OR w.ws LIKE 'journal:%' OR w.ws LIKE 'loop:%')
@@ -261,9 +262,10 @@
     (when (seq missing)
       (jdbc/with-transaction [tx c]
         (doseq [{:keys [ws state]} missing
-                r (:records (edn/read-string state))]
-          (jdbc/execute! tx ["INSERT INTO records(stream,seq,kind,content) VALUES (?,?,?,?)"
-                             ws (:seq r) (str (symbol (:kind r))) (pr-str r)]))))))
+                :let [evs (mapv (comp edn/read-string :data)
+                                (jdbc/execute! tx ["SELECT data FROM events WHERE ws = ? ORDER BY pos" ws]
+                                               {:builder-fn rs/as-unqualified-lower-maps}))]]
+          (insert-records! tx ws evs (d/record-count (edn/read-string state))))))))
 
 (defn- project-of
   "The project a workstream key names: what precedes its first slash, or nil."

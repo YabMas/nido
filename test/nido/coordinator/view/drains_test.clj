@@ -33,8 +33,7 @@
     (review/append-review-entry! "/wt" {:status :converged :findings []
                                         :design (stages/discover-design-record "/wt")}
                                  {:summary {:rounds 1 :fix-attempts 0}
-                                  :target {:base "main" :base-rev "abc"}}
-                                 "/runs/r/report.json")))
+                                  :target {:base "main" :base-rev "abc"}})))
 
 (defn- implemented! [s]
   (ws/append-entry! p s {:kind :implementation-completed}

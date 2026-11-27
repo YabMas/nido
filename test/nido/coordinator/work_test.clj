@@ -16,7 +16,6 @@
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.report :as report]
    [nido.coordinator.report.ask :as ask]
-   [nido.coordinator.record.runs :as runs]
    [nido.coordinator.record.session :as session]
    [nido.coordinator.record.session-events :as session-events]
    [nido.coordinator.source.state]
@@ -39,21 +38,6 @@
    [nido.coordinator.work.core]
    [nido.core.buffer]
    [tasks.nido-workstream]))
-
-(defn- write-run!
-  "A run owning session `sname` on `ws-id`, registered with the workstream as create-run! does —
-   parked for review unless `state` says otherwise."
-  ([id ws-id sname sid] (write-run! id ws-id sname sid :awaiting-review))
-  ([id ws-id sname sid state]
-   (fs/create-dirs (cstate/run-dir id))
-   (runs/write-run! {:id id :project :brian :trigger :triage-bug :source {:type :manual}
-                     :event-payload {} :skill :triage-bug :first-message "/triage-bug"
-                     :agent :claude :session-name sname :workstream-id ws-id
-                     :claude-session-id sid :limits {:budget "30m"} :priority 0
-                     :session-profile :lite :uncapped? false :state state
-                     :state-history [{:at "2026-06-18T00:00:00Z" :state :queued}]
-                     :artifacts [] :error nil})
-   (runs/register! id)))
 
 (defn- one-off!
   "A ref-less workstream born a one-off: its ledger holds the :scratch birth entry the
@@ -2198,10 +2182,9 @@
         (testing "an agent owes it and the core holds no unit of it: nothing is the core's to move"
           (is (= quiet (:status (row))))
           (is (= :idle (:engagement (row)))))
-        (testing "a run's lock, a claim and a session up are processes, not what runs"
+        (testing "a claim and a session up are processes, not what runs"
           (session/create! :brian id {:name "human-1" :weight :light :autonomy nil})
-          (with-redefs [runs/live-runs                             (constantly ["r1"])
-                        nido.coordinator.record.activity/held?     (constantly true)
+          (with-redefs [nido.coordinator.record.activity/held?     (constantly true)
                         nido.coordinator.record.activity/read-live (constantly {:kind :diff-review})
                         work/live-session-names                    (constantly #{"human-1"})]
             (is (= quiet (:status (row))))
@@ -3462,9 +3445,7 @@
       (let [w    (workstream/create! :brian {:external-refs []})
             _    (workstream/close! :brian (:id w) :done)
             row  #(#'work/with-status :brian (wsv/workstream-row :brian (workstream/read-ws :brian (:id w))))]
-        (is (nil? (:status (row))) "settled: nothing reads its status")
-        (with-redefs [runs/live-runs (constantly [{:run-id "r"}])]
-          (is (nil? (:status (row))) "a run's lock under it is a process, not something running on it"))))))
+        (is (nil? (:status (row))) "settled: nothing reads its status")))))
 
 ;; The TUI skips a board rebuild while this holds, so a write it misses is a
 ;; board that never shows the write. Sleeps keep the writes in distinct mtime
@@ -3477,7 +3458,7 @@
         (session/create! :brian (:id w) {:name "s1" :weight :light :autonomy nil})
         (is (= (work/board-stamp :brian) (work/board-stamp :brian)))))))
 
-(deftest board-stamp-moves-with-the-ledger-sessions-and-runs
+(deftest board-stamp-moves-with-the-ledger-sessions-and-loops
   (with-tmp
     (fn [_]
       (let [w      (workstream/create! :brian {:external-refs []})
@@ -3491,10 +3472,12 @@
             "a ledger append")
         (is (moved? #(session/create! :brian (:id w) {:name "s1" :weight :light :autonomy nil}))
             "a new session")
-        (is (moved? #(write-run! "run-1" (:id w) "s1" "sid"))
-            "a run registered")
-        (is (moved? #(runs/write-run! (assoc (runs/read-run "run-1") :state :done)))
-            "a registered run changing state")
+        (is (moved? #(records/open-loop! :brian "review-1" {:ws (client/ws-key :brian (:id w))
+                                                            :kind :diff-review}))
+            "a loop opened")
+        (is (moved? #(records/append-loop! (records/loop-key :brian "review-1")
+                                           [{:kind :progress :progress {:round 1}}]))
+            "a loop appending, which moves no workstream state")
         (is (moved? #(workstream/create! :brian {:external-refs []}))
             "a new workstream")))))
 

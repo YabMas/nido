@@ -5,7 +5,6 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.clock :as clock]
-            [canvas.coordinator.record.runs :as runs]
             [canvas.coordinator.record.session :as session]
             [canvas.coordinator.record.state :as state :refer [Path]]
             [canvas.coordinator.record.workstream :as ws]

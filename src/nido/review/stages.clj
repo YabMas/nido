@@ -1466,7 +1466,7 @@
 
    The range's own hash survives the fold as `:range-hash`, because the key that
    replaces it is derived and a reader of the report can otherwise only see the
-   derivation. Each layer's half of the cut reaches report.json on that layer's
+   derivation. Each layer's half of the cut reaches the loop's report on that layer's
    row; keeping this half puts the whole of the key's input there, so a
    composition that failed to skip can be traced to the component that moved."
   [cwd targets]
@@ -5674,7 +5674,7 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
    next warden under `[:carry :fixer-declines label]`.
 
    Into :carry, the only thing a round hands the next one. Such a finding stays
-   at :fix, so without this the fixer's words reach report.json and no reader —
+   at :fix, so without this the fixer's words reach the loop's report and no reader —
    not the warden that could settle it, not the fixer that would otherwise have
    to rediscover it. A residual is open work on the layer, and handing it to the
    next warden as a ruling it owes is what keeps the layer owed rather than

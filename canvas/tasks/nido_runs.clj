@@ -16,4 +16,8 @@
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation show
     "bb nido:runs:show <run-id>"
+    {:signature [:=> [:catn [:args [:* :any]]] :any]})
+  (Operation import-loops
+    "bb nido:runs:import-loops — bring every review loop run before loops were streams into the
+     core."
     {:signature [:=> [:catn [:args [:* :any]]] :any]}))

@@ -8,21 +8,20 @@
    This is the only reader of a report.json there is, and importing again adds nothing — a run
    whose stream the core already holds is never read.
 
-   The stream's project is read from the worktree path the report recorded (`project-of-path`).
+   The stream's project is read from the worktree path the report recorded (`project-of-path`):
+   its target's :cwd, the worktree the loop ran for, before its :code-cwd.
    Its workstream is named only where the ledger recovers it: an entry citing the run, by run id
    or by its report path (`cited-runs`). Where none does the stream is imported with no
    workstream — the one stream that may have none, since a live loop with no workstream is
    refused. A report whose worktree belongs to no registered project is not imported: a stream
    is keyed by its project.
 
-   A report still saying `running` is imported as :abandoned — its process is gone — unless an
-   activity lock still names its run, which is a loop from before the switch still going; that
-   one is left for the next pass."
+   A report still saying `running` is imported as :abandoned: no loop writes a report.json any
+   more, so its process is gone."
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
    [clojure.string :as str]
-   [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
@@ -85,20 +84,6 @@
                    (when (= 1 (count ids)) [run (first ids)]))))
          (into {}))))
 
-(defn- locked-runs
-  "The run id of every activity lock held now — a loop from before the switch, still going."
-  []
-  (let [projects (fs/path (cstate/nido-root) "projects")]
-    (into #{}
-          (keep (fn [lock]
-                  (let [ws-dir  (fs/parent lock)
-                        project (keyword (str (fs/file-name (fs/parent (fs/parent ws-dir)))))
-                        ws-id   (str (fs/file-name ws-dir))]
-                    (when (activity/lock-held? project ws-id)
-                      (:run-id (activity/read-live-lock project ws-id))))))
-          (when (fs/directory? projects)
-            (fs/glob projects "*/workstreams/*/activity.lock")))))
-
 (defn- read-report [path]
   (try (json/parse-string (slurp (str path)) true) (catch Exception _ nil)))
 
@@ -120,24 +105,24 @@
                                   (and (loop-kind id) (not (held id))
                                        (fs/exists? (fs/path % "report.json")))))
                        (sort-by #(str (fs/file-name %)))))
-        locked  (delay (locked-runs))
         cited   (memoize (fn [p] (try (cited-runs p) (catch Exception _ {}))))]
     (reduce
      (fn [acc dir]
        (let [run-id (str (fs/file-name dir))
              path   (fs/path dir "report.json")
              r      (read-report path)
-             cwd    (or (get-in r [:target :code-cwd]) (get-in r [:target :cwd]))
-             p      (project-of-path cwd)]
+             ;; :cwd is the session worktree the loop ran for; a record loop's :code-cwd is its
+             ;; reading tree under ~/.nido/runs, which no project holds — read only when :cwd is
+             ;; absent or resolves to none.
+             cwd    (or (get-in r [:target :cwd]) (get-in r [:target :code-cwd]))
+             p      (or (project-of-path (get-in r [:target :cwd]))
+                        (project-of-path (get-in r [:target :code-cwd])))]
          (cond
            (nil? r)
            (update acc :skipped conj [run-id "its report.json does not parse"])
 
            (nil? p)
            (update acc :skipped conj [run-id (str "its worktree " (pr-str cwd) " belongs to no registered project")])
-
-           (and (= "running" (some-> (:status r) name)) (contains? @locked run-id))
-           (update acc :skipped conj [run-id "an activity lock still names it: a loop from before the switch is running"])
 
            :else
            (let [ws-id (get (cited p) run-id)

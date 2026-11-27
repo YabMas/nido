@@ -23,7 +23,7 @@
     {:signature [:=> [:catn [:runs [:sequential :map]]] :map]})
   (Operation weekly
     "`summary` per kind per week."
-    {:signature [:=> [:catn [:runs [:sequential :map]]] :map]
+    {:signature [:=> [:catn [:runs [:sequential :map]]] [:map-of :keyword [:map-of :string :map]]]
      :delegates [summary]})
   (Operation regression
     "Each way the recent window converged worse than the one before it, per kind."

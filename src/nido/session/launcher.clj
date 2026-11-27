@@ -32,34 +32,6 @@
   [task]
   (str "bb --config '" (fs/path (core/nido-source-dir) "bb.edn") "' " task))
 
-(defn- run-workstream-context
-  "Given a run-id or a session-home path, return {:workstream-id … :br-id …}
-   for embedding in the briefing. Takes a run DIRECTORY, not a run-id: resolving
-   an id is coordination's job and it hands the resolved path down on the
-   session-edn. Returns an empty map when no run is found or
-   the run carries no :workstream-id — so callers can always safely merge the
-   result without nil-checking. Safe to call on human/dry-run sessions."
-  [& {:keys [run-dir session-home]}]
-  (let [run (cond
-              run-dir
-              (let [path (str (fs/path run-dir "run.edn"))]
-                (when (fs/exists? path)
-                  (io/read-edn path)))
-
-              session-home
-              (let [path (str (fs/path session-home "run-link" "run.edn"))]
-                (when (fs/exists? path)
-                  (io/read-edn path))))]
-    (if-let [ws-id (:workstream-id run)]
-      {:workstream-id ws-id
-       :br-id         (get-in run [:event-payload :id])
-       ;; The part of the declared design that governs this workstream's area, decided by its
-       ;; baseline round and stamped on the Run when it was minted. Read here rather than
-       ;; resolved: reaching a workstream ledger is coordination's job, and it hands the value
-       ;; down on run.edn exactly as it does the run directory.
-       :design-scope  (:design-scope run)}
-      {})))
-
 (defn- pg-service-def [session-edn]
   (->> (:services session-edn)
        (filter #(= :postgresql (:type %)))
@@ -1276,26 +1248,24 @@
     (let [profile      (read-profile-for-session project-name session-name)
           home         (state/session-home-dir project-name session-name)
           link-entries (links/read-links (state/session-key project-name session-name))
-          ws-ctx       (when run-dir (run-workstream-context :run-dir run-dir))
-          ctx-doc      (render-context (merge {:session-name     session-name
-                                               :project-name     project-name
-                                               :worktree         worktree
-                                               ;; Where the JVM runs out of; the runtime record is
-                                               ;; written before any member is briefed.
-                                               :runtime-dir      (some-> instance-id state/read-session
-                                                                         :project-dir)
-                                               :checkout         (some-> instance-id state/read-session
-                                                                         :checkout)
-                                               :source-dir       (project-source-dir project-name)
-                                               :app-port         (get-in ctx [:app :port])
-                                               :app-url          (get-in ctx [:app :url])
-                                               :nrepl-port       (get-in ctx [:repl :port])
-                                               :jvm-on-demand?   (boolean (get-in ctx [:repl :on-demand]))
-                                               :pg-port          pg-port
-                                               :profile          profile
-                                               :links            link-entries
-                                               :project-briefing (read-project-briefing project-name)}
-                                              ws-ctx))
+          ctx-doc      (render-context {:session-name     session-name
+                                        :project-name     project-name
+                                        :worktree         worktree
+                                        ;; Where the JVM runs out of; the runtime record is
+                                        ;; written before any member is briefed.
+                                        :runtime-dir      (some-> instance-id state/read-session
+                                                                  :project-dir)
+                                        :checkout         (some-> instance-id state/read-session
+                                                                  :checkout)
+                                        :source-dir       (project-source-dir project-name)
+                                        :app-port         (get-in ctx [:app :port])
+                                        :app-url          (get-in ctx [:app :url])
+                                        :nrepl-port       (get-in ctx [:repl :port])
+                                        :jvm-on-demand?   (boolean (get-in ctx [:repl :on-demand]))
+                                        :pg-port          pg-port
+                                        :profile          profile
+                                        :links            link-entries
+                                        :project-briefing (read-project-briefing project-name)})
           mcp-doc      (mcp-config project-name worktree pg-svc pg-port)]
       (fs/create-dirs home)
       (when-let [path (put-mcp! (mcp-path project-name session-name) mcp-doc)]
@@ -1453,8 +1423,7 @@
    CLAUDE.md and AGENTS.md. `instance-id` is the runtime the session is on; nil while it is
    down, when the briefing carries no ports."
   [project-name session-name instance-id]
-  (let [home         (state/session-home-dir project-name session-name)
-        session      (some-> instance-id state/read-session)
+  (let [session      (some-> instance-id state/read-session)
         ctx          (:context session)
         ;; A session whose runtime is still booting is no member of a running one yet; its
         ;; registry placeholder already names its worktree.
@@ -1465,24 +1434,22 @@
                                    wt))
                                (state/read-registry)))
         profile      (read-profile-for-session project-name session-name)
-        link-entries (links/read-links (state/session-key project-name session-name))
-        ws-ctx       (run-workstream-context :session-home home)]
+        link-entries (links/read-links (state/session-key project-name session-name))]
     (render-context
-     (merge {:session-name     session-name
-             :project-name     project-name
-             :worktree         worktree
-             :runtime-dir      (get-in ctx [:session :project-dir])
-             :checkout         (:checkout session)
-             :source-dir       (project-source-dir project-name)
-             :app-port         (get-in ctx [:app :port])
-             :app-url          (get-in ctx [:app :url])
-             :nrepl-port       (get-in ctx [:repl :port])
-             :jvm-on-demand?   (boolean (get-in ctx [:repl :on-demand]))
-             :pg-port          (get-in ctx [:pg :port])
-             :profile          profile
-             :links            link-entries
-             :project-briefing (read-project-briefing project-name)}
-            ws-ctx))))
+     {:session-name     session-name
+      :project-name     project-name
+      :worktree         worktree
+      :runtime-dir      (get-in ctx [:session :project-dir])
+      :checkout         (:checkout session)
+      :source-dir       (project-source-dir project-name)
+      :app-port         (get-in ctx [:app :port])
+      :app-url          (get-in ctx [:app :url])
+      :nrepl-port       (get-in ctx [:repl :port])
+      :jvm-on-demand?   (boolean (get-in ctx [:repl :on-demand]))
+      :pg-port          (get-in ctx [:pg :port])
+      :profile          profile
+      :links            link-entries
+      :project-briefing (read-project-briefing project-name)})))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :string :InstanceId] :any]}
   rerender-briefing!

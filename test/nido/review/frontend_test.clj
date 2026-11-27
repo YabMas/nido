@@ -1,7 +1,6 @@
 (ns nido.review.frontend-test
   (:require
    [clojure.test :refer [deftest is testing]]
-   [cheshire.core :as json]
    [clojure.string :as str]
    [babashka.fs :as fs]
    [nido.coordinator.record.records :as records]
@@ -13,26 +12,23 @@
 
 (def clock (constantly (java.time.Instant/parse "2026-06-30T14:00:00Z")))
 
-(deftest emit-fn-folds-and-persists
-  (let [dir  (str (fs/create-temp-dir))
-        path (str (fs/path dir "report.json"))
-        a    (atom nil)
-        emit (frontend/emit-fn a path clock false)]
+(deftest emit-fn-folds-and-appends-to-the-loops-stream
+  (let [a    (atom nil)
+        sent (atom [])
+        emit (frontend/emit-fn a clock false (atom {:append (fn [r] (swap! sent conj r))}))]
     (emit {:event :run-started :run-id "r" :cwd "/w" :base "main" :at "2026-06-30T14:00:00Z"})
     (emit {:event :phase-started :iter 1 :phase :review :at "2026-06-30T14:00:01Z"})
     (is (= "running" (:status @a)))
     (is (= 1 (count (:rounds @a))))
-    (is (fs/exists? path))
-    (is (= "r" (:run-id (json/parse-string (slurp path) true))))))
+    (is (= [:run-started :phase-started] (take 2 (map :kind @sent)))
+        "every event folded reaches the stream, and nothing is written to a file")))
 
 (deftest with-live-display-plain-runs-and-returns
   ;; Plain mode (no render thread): runs f, returns its value, leaves a report.
-  (let [dir  (str (fs/create-temp-dir))
-        path (str (fs/path dir "report.json"))
-        a    (atom nil)
+  (let [a    (atom nil)
         out  (with-out-str
                (let [v (frontend/with-live-display
-                         {:report-atom a :report-path path :clock clock :plain? true}
+                         {:report-atom a :clock clock :plain? true}
                          (fn [emit]
                            (emit {:event :run-started :run-id "r" :cwd "/w" :base "main" :at "2026-06-30T14:00:00Z"})
                            (emit {:event :phase-started :iter 1 :phase :review :at "2026-06-30T14:00:01Z"})
@@ -51,12 +47,10 @@
   ;; the live frame and clear downward — otherwise the round block prints twice
   ;; on a real terminal. (In captured output the ANSI clear can't erase text, so
   ;; we assert the cursor-up + clear-down + show-cursor sequence directly.)
-  (let [dir  (str (fs/create-temp-dir))
-        path (str (fs/path dir "report.json"))
-        a    (atom nil)
+  (let [a    (atom nil)
         out  (with-out-str
                (frontend/with-live-display
-                 {:report-atom a :report-path path :clock clock :plain? false}
+                 {:report-atom a :clock clock :plain? false}
                  (fn [emit]
                    (emit {:event :run-started :run-id "r" :cwd "/w" :base "main" :at "2026-06-30T14:00:00Z"})
                    (emit {:event :phase-started :iter 1 :phase :review :at "2026-06-30T14:00:01Z"})
@@ -72,13 +66,12 @@
 
 (deftest emit-survives-concurrent-callers
   ;; The review stage fans out and each target reports as it finishes, so emit
-  ;; is called from several threads at once. persist! stages through one fixed
-  ;; <path>.tmp, so an unserialized emit can rename a half-written file.
-  (let [d (str (fs/create-temp-dir))]
-    (let [path (str (fs/path d "report.json"))
-          a    (atom (report/init {:run-id "r" :cwd "/w" :base "main"
+  ;; is called from several threads at once, and the stream's records must come
+  ;; out in the order the events were folded.
+  (let [sent (atom [])]
+    (let [a    (atom (report/init {:run-id "r" :cwd "/w" :base "main"
                                    :started-at "t0"}))
-          emit (frontend/emit-fn a path (constantly "t") false)]
+          emit (frontend/emit-fn a (constantly "t") false (atom {:append (fn [r] (swap! sent conj r))}))]
       (emit {:event :phase-started :iter 1 :phase :review :at "t1"})
       (emit {:event :targets-resolved :iter 1 :at "t1a" :base-rev "B" :files []
              :targets (mapv (fn [i] {:label (str "l" i) :stack? false
@@ -94,9 +87,8 @@
         (is (= 24 (count rows)))
         (is (every? #(= "reviewed" (:status %)) rows)
             "every concurrent report landed"))
-      (let [on-disk (json/parse-string (slurp path) true)]
-        (is (= "running" (:status on-disk))
-            "the persisted file is complete JSON, not a torn write")))))
+      (is (= 24 (count (filter #(= :target-moved (:kind %)) @sent)))
+          "every concurrent event reached the stream"))))
 
 ;; ── The live block against a terminal that has a size ───────────────────────
 ;;
@@ -249,28 +241,20 @@
 ;; it stays a read — a follower that wrote anything could damage the run it
 ;; came to watch.
 
-(deftest read-report-answers-nothing-rather-than-throwing
-  (let [dir (str (fs/create-temp-dir))]
-    (is (nil? (frontend/read-report (str (fs/path dir "absent.json"))))
-        "a holder that has taken the claim and not yet reported is normal, not an error")
-    (is (nil? (frontend/read-report nil)))
-    (let [torn (str (fs/path dir "torn.json"))]
-      (spit torn "{\"run-id\": ")
-      (is (nil? (frontend/read-report torn))
-          "unreadable reads as absent — the next poll gets the whole file"))))
-
-(deftest read-report-hands-back-what-the-holder-wrote
-  (let [dir  (str (fs/create-temp-dir))
-        path (str (fs/path dir "report.json"))
-        a    (atom nil)
-        emit (frontend/emit-fn a path clock false)]
-    (emit {:event :run-started :run-id "r" :cwd "/w" :base "main"
-           :at "2026-06-30T14:00:00Z"})
-    (let [r (frontend/read-report path)]
-      (is (= "r" (:run-id r)))
-      (is (= "running" (:status r))
-          "keywords come back as strings, which is the shape render was written
-           against — so a followed report paints exactly what its own process paints"))))
+(deftest read-report-folds-what-the-holder-appended
+  (with-redefs [core/nido-root (constantly (str (fs/create-temp-dir)))]
+    (let [k (records/open-loop! :p "r" {:ws "p/ws-1" :kind :diff-review})]
+      (is (nil? (frontend/read-report k))
+          "a holder that has opened its stream and not yet reported is normal, not an error")
+      (records/append-loop! k [{:kind :report-opened :report {}}
+                               (frontend/event->record
+                                {:event :run-started :run-id "r" :cwd "/w" :base "main"
+                                 :at "2026-06-30T14:00:00Z"})])
+      (let [r (frontend/read-report k)]
+        (is (= "r" (:run-id r)))
+        (is (= "running" (name (:status r))))
+        (is (= "2026-06-30T14:00:00Z" (str (:started-at r)))
+            "the event's :at survives the round trip through its record")))))
 
 (deftest follow-paints-the-holders-frame-and-stops-when-the-holder-goes
   (with-redefs [core/nido-root (constantly (str (fs/create-temp-dir)))]
@@ -331,15 +315,15 @@
 (deftest a-loop-stopped-mid-run-leaves-a-report-saying-so
   ;; A run under `with-live-display` unwinds through a `finally` when it throws
   ;; and through nothing at all when the JVM is stopped — which is what SIGINT
-  ;; does, and what a person pressing Ctrl-C does to a review loop. The report
-  ;; on disk is the whole of what such a run leaves behind, so it is written
-  ;; from the shutdown hook rather than from the run.
-  (let [dir  (str (fs/create-temp-dir))
-        path (str (fs/path dir "report.json"))
+  ;; does, and what a person pressing Ctrl-C does to a review loop. The loop's
+  ;; stream is the whole of what such a run leaves behind, so the interrupt is
+  ;; appended from the shutdown hook rather than from the run.
+  (let [sent (atom [])
         a    (atom nil)
         out  (with-out-str
                (frontend/with-live-display
-                 {:report-atom a :report-path path :clock clock :plain? true}
+                 {:report-atom a :clock clock :plain? true
+                  :sink (atom {:append (fn [r] (swap! sent conj r))})}
                  (fn [emit]
                    (emit {:event :run-started :run-id "r" :cwd "/w" :base "main"
                           :at "2026-06-30T14:00:00Z"})
@@ -350,8 +334,8 @@
                    ;; the report can still be written from.
                    (nprocess/run-exit-notes!))))]
     (is (= "interrupted" (:status @a)))
-    (is (= "interrupted" (:status (json/parse-string (slurp path) true)))
-        "on disk, not just in memory — the process is about to be gone")
+    (is (some #(= :run-interrupted (:kind %)) @sent)
+        "in the stream, not just in memory — the process is about to be gone")
     (is (str/includes? out "stopped · interrupted")
         "a plain-mode log that simply stops mid-stream is what a crash looks
          like too, so the run says which one this was")))
@@ -360,12 +344,10 @@
   ;; The note stays registered for the whole bracket, so it can fire after the
   ;; loop has already finalized — Ctrl-C during the ledger append or the design
   ;; verdict. It must not overwrite the verdict the run reached.
-  (let [dir  (str (fs/create-temp-dir))
-        path (str (fs/path dir "report.json"))
-        a    (atom nil)]
+  (let [a    (atom nil)]
     (with-out-str
       (frontend/with-live-display
-        {:report-atom a :report-path path :clock clock :plain? true}
+        {:report-atom a :clock clock :plain? true}
         (fn [emit]
           (emit {:event :run-started :run-id "r" :cwd "/w" :base "main"
                  :at "2026-06-30T14:00:00Z"})
@@ -379,12 +361,10 @@
 (deftest the-note-goes-with-the-run-it-describes
   ;; Left registered, it would fire on behalf of a run that has already said how
   ;; it ended — and in a daemon that runs many, on behalf of the wrong one.
-  (let [dir  (str (fs/create-temp-dir))
-        path (str (fs/path dir "report.json"))
-        a    (atom nil)]
+  (let [a    (atom nil)]
     (with-out-str
       (frontend/with-live-display
-        {:report-atom a :report-path path :clock clock :plain? true}
+        {:report-atom a :clock clock :plain? true}
         (fn [emit]
           (emit {:event :run-started :run-id "r" :cwd "/w" :base "main"
                  :at "2026-06-30T14:00:00Z"}))))

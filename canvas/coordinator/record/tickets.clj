@@ -4,7 +4,6 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.clock :as clock]
-            [canvas.coordinator.record.runs :as runs]
             [canvas.coordinator.record.standing :as standing]
             [canvas.coordinator.record.state :as state :refer [Path WorkstreamId]]
             [canvas.coordinator.report :as report]
@@ -67,9 +66,9 @@
   (Operation status-of
     "Where triage of the ticket a workstream carries stands — dismissed, planning, implementing,
      triaged, investigating, awaiting input, or nil when it is re-triable — read off that
-     workstream's ledger and runs."
+     workstream's ledger and the core's runs."
     {:signature [:=> [:catn [:project ProjectName] [:w :any]] [:maybe :keyword]]
-     :delegates [runs/runs-of workstream/closure standing/verdict standing/chosen-stage
+     :delegates [workstream/closure standing/verdict standing/chosen-stage
                  standing/restored-at]})
   (Operation status
     "`status-of` the workstream carrying the ticket, or nil when none does."

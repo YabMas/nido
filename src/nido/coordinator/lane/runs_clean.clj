@@ -1,29 +1,29 @@
 (ns nido.coordinator.lane.runs-clean
-  "Deletion logic for terminal-state Runs.
+  "Deletion logic for the run directories of terminal-state runs — the runs the core holds
+   (`runs-view/read-all-runs`), whose state is the core's run status.
 
    Public surface:
      (plan-clean opts)   — return [{:run <map> :paths [<str>...]} ...] for matching runs
      (execute! plan)     — delete all paths in the plan
 
    Safe state allowlist (defaults when :state not provided):
-     #{:done :failed :dry-run-would-fire :halted :cancelled}
+     #{:done :failed :cancelled}
 
    Live states (always refused, regardless of :state filter):
-     #{:queued :running :awaiting-review}"
+     #{:starting :running}"
   (:require
    [babashka.fs :as fs]
    [clojure.set :as set]
    [nido.coordinator.view.runs :as runs-view]
-   [nido.coordinator.record.state :as cstate]
-   [nido.session.state :as sstate]))
+   [nido.coordinator.record.state :as cstate]))
 
 (def safe-default-states
   "States that are safe to clean up by default."
-  #{:done :failed :dry-run-would-fire :halted :cancelled})
+  #{:done :failed :cancelled})
 
 (def live-states
   "States that indicate a Run may still be doing live work — never delete."
-  #{:queued :running :awaiting-review})
+  #{:starting :running})
 
 ;; ---------------------------------------------------------------------------
 ;; Parsing helpers
@@ -45,10 +45,10 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- age-ms
-  "Milliseconds since the Run was created. Derived from the first state-history entry.
-   Returns nil when the timestamp is absent or unparseable."
+  "Milliseconds since the run was fired. Returns nil when the timestamp is absent or
+   unparseable."
   [run]
-  (when-let [created (some-> run :state-history first :at)]
+  (when-let [created (:fired-at run)]
     (try
       (- (System/currentTimeMillis)
          (.toEpochMilli (java.time.Instant/parse created)))
@@ -67,16 +67,10 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- run-paths
-  "Primary paths for a Run: the run dir + session-home dir.
-   Returns a vector of path strings. Absent/nil session-name fields are
-   silently omitted."
+  "The paths a run leaves on disk: its run directory. Its session is the core's, which destroys
+   it when the run's unit closes."
   [run]
-  (let [run-id  (:id run)
-        project (some-> run :project name)
-        sess    (:session-name run)]
-    (cond-> [(cstate/run-dir run-id)]
-      (and project sess)
-      (conj (sstate/session-home-dir project sess)))))
+  [(str (cstate/run-dir (:id run)))])
 
 ;; ---------------------------------------------------------------------------
 ;; Public API

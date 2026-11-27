@@ -10,8 +10,9 @@
    [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
    [nido.coordinator.agent :as agent]
-   [nido.coordinator.record.runs :as runs]
+   [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.state :as cstate]
+   [nido.core.client :as client]
    [nido.executor.registry :as registry]))
 
 (def fake-claude
@@ -336,39 +337,30 @@
     (is (= "s9" (:session-id (agent/read-log nil f))) "nil: the default a call naming none runs on")
     (is (= :failed (:status (agent/read-log :codex f))) "codex reads it as its own, and finds no answer")))
 
-;; ── the run's lock ──────────────────────────────────────────────────────────
+;; ── the run directory, and the review claim ────────────────────────────────
 
-(deftest a-run-is-live-exactly-while-its-agent-runs
-  (with-home [tmp "r-live"]
-    (is (not (runs/live? "r-live")) "no agent ever started: no lock to hold")
-    (let [launch (future (agent/launch! (call tmp "r-live" :env {"FAKE_CLAUDE_DELAY_MS" "1500"})))
-          seen   (loop [n 0]
-                   (if (or (runs/live? "r-live") (> n 100))
-                     (runs/live? "r-live")
-                     (do (Thread/sleep 20) (recur (inc n)))))]
-      (is (true? seen) "the agent process holds its run's lock while it runs")
-      (is (= 0 (:exit-code @launch)))
-      (is (not (runs/live? "r-live")) "the lock goes with the agent"))))
+(deftest an-agent-leaves-its-log-and-no-lock-in-its-run-directory
+  (with-home [tmp "r-nolock"]
+    (is (= 0 (:exit-code (agent/launch! (call tmp "r-nolock")))))
+    (is (= ["agent.log"] (mapv (comp str fs/file-name) (fs/list-dir (cstate/run-dir "r-nolock"))))
+        "no locks/ and no run.edn: the core is what says a loop runs")))
 
-(deftest the-agent-not-its-launcher-holds-the-run-lock
-  (let [cmd (#'agent/holding-run-lock "/runs/r/run.lock" ["claude" "--print"])]
-    (is (= ["python3" "-c"] (take 2 cmd)))
-    (is (= ["/runs/r/run.lock" "claude" "--print"] (drop 3 cmd)))))
-
-(deftest agents-launched-together-under-one-run-each-hold-their-own-lock
-  (with-home [tmp "r-par"]
-    (let [go #(future (agent/launch! (call tmp "r-par" :env {"FAKE_CLAUDE_DELAY_MS" "800"})))
-          a  (go) b (go)]
-      (is (= [0 0] [(:exit-code @a) (:exit-code @b)]) "neither launch is refused the lock")
-      (is (not (runs/live? "r-par"))))))
-
-(deftest a-run-against-a-workstream-is-found-from-the-workstream
-  (with-home [tmp "r-ws"]
-    (spit (cstate/run-edn-path "r-ws") (pr-str {:project :brian :workstream-id "ws-1"}))
-    (let [launch (future (agent/launch! (call tmp "r-ws" :env {"FAKE_CLAUDE_DELAY_MS" "1500"})))]
-      (loop [n 0]
-        (when (and (empty? (runs/live-runs :brian "ws-1")) (< n 100))
-          (Thread/sleep 20) (recur (inc n))))
-      (is (= ["r-ws"] (runs/live-runs :brian "ws-1")))
-      @launch
-      (is (= [] (runs/live-runs :brian "ws-1")) "a run whose agent exited is not live"))))
+(deftest an-agent-is-ended-with-the-claim-it-runs-under
+  (with-home [tmp "r-claim"]
+    (let [real client/command!]
+      (client/command! (client/ws-key :nido "ws-7") "create/ws-7"
+                       {:command :create-workstream :identity {:project :nido :created-at "t"}})
+      (binding [activity/*lease-ms* 400 activity/*renew-ms* 100]
+        (with-redefs [client/command! (fn [k key c]
+                                        (if (= :renew-review-claim (:command c))
+                                          (client/unavailable "/nowhere")
+                                          (real k key c)))]
+          (activity/with-claim :nido "ws-7" {:kind :diff-review :run-id "review-abc"}
+            (fn []
+              (let [t0 (System/currentTimeMillis)
+                    r  (agent/launch! (call tmp "r-claim" :env {"FAKE_CLAUDE_DELAY_MS" "30000"}))]
+                (is (= :timed-out (:status r)) "an agent killed by the lapse answers nothing")
+                (is (< (- (System/currentTimeMillis) t0) 10000)))
+              (let [r (agent/launch! (call tmp "r-claim" :out-file (str tmp "/never.log")))]
+                (is (= :timed-out (:status r)) "a call under a lapsed claim reads as timed out")
+                (is (not (fs/exists? (str tmp "/never.log"))) "and nothing is launched")))))))))

@@ -8,8 +8,8 @@
        halted.edn   (only when auto-halted — stage 2)
        queue/<uuid>.edn
      ~/.nido/projects/<project>/triggers.edn
-     ~/.nido/runs/<run-id>/{run.edn, _run-status.edn, artifacts/, agent.log, session-home}
-     ~/.nido/projects/<project>/workstreams/<ws-id>/{activity.lock, activity.edn, sessions/<name>/session.edn}
+     ~/.nido/runs/<run-id>/{_run-status.edn, artifacts/, agent.log, session-home}
+     ~/.nido/projects/<project>/workstreams/<ws-id>/{.append.lock, sessions/<name>/session.edn}
      ~/.nido/projects/<project>/_pre-unification/   (legacy run/ticket records archived by migration)"
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
@@ -85,24 +85,12 @@
   (str (fs/path (runs-dir) run-id)))
 
 (defn ^{:malli/schema [:=> [:cat :RunId] :Path]}
-  run-edn-path [run-id]
-  (str (fs/path (run-dir run-id) "run.edn")))
-
-(defn ^{:malli/schema [:=> [:cat :RunId] :Path]}
   run-status-path [run-id]
   (str (fs/path (run-dir run-id) "_run-status.edn")))
 
 (defn ^{:malli/schema [:=> [:cat :RunId] :Path]}
   run-artifacts-dir [run-id]
   (str (fs/path (run-dir run-id) "artifacts")))
-
-(defn ^{:malli/schema [:=> [:cat :RunId] :Path]}
-  run-locks-dir
-  "Where a run's agents keep their locks, one file per launch: each is held by its agent process
-   for exactly as long as that agent runs. One per launch rather than one per run, because a run
-   may launch several agents at once — a round's judges — and an exclusive lock admits one."
-  [run-id]
-  (str (fs/path (run-dir run-id) "locks")))
 
 (defn ^{:malli/schema [:=> [:cat :RunId] :Path]}
   run-agent-log [run-id]
@@ -125,42 +113,13 @@
   (str (fs/path (workstreams-dir project) ws-id)))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :Path]}
-  workstream-runs-dir
-  "Where a workstream keeps one empty file per run launched against it, named by run id — how a
-   reader of one workstream finds its runs without opening every run on disk."
-  [project ws-id]
-  (str (fs/path (workstream-dir project ws-id) "runs")))
-
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :Path]}
-  activity-lock-path
-  "The lock whose holder IS this workstream's current activity. Holds no
-   content: it is a target for an OS file lock, and the operating system
-   releasing it on process death is the whole staleness story.
-
-   Separate from activity-path so that publishing needs no second lock: the
-   payload is renamed into place beside this, never written through it. See
-   nido.coordinator.record.activity for why that is a choice and what about
-   descriptors is not."
-  [project ws-id]
-  (str (fs/path (workstream-dir project ws-id) "activity.lock")))
-
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :Path]}
   append-lock-path
   "The lock that serialises appends to one workstream. Per workstream rather than
    global: two ledgers have no sequence to contend over, and a global lock would
    queue every writer in nido behind whichever one is slowest. Here rather than
-   in the ledger because taking an activity claim is serialised under it too —
-   see nido.coordinator.record.activity/with-claim."
+   in the ledger because it is the workstream's file to hold."
   [project ws-id]
   (str (fs/path (workstream-dir project ws-id) ".append.lock")))
-
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :Path]}
-  activity-path
-  "What the current activity says about itself — kind, run, report path. Written
-   by atomic rename while the claim is held; meaningless unless
-   activity-lock-path is held, since nothing clears it on release."
-  [project ws-id]
-  (str (fs/path (workstream-dir project ws-id) "activity.edn")))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :Path]}
   ws-sessions-dir [project ws-id]

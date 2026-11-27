@@ -1,7 +1,7 @@
 (ns tasks.nido-review
   "bb-task entrypoints for the three judgment loops — over a baseline record,
    over a design record, and over a branch diff. All three drive the same engine
-   inside a live terminal frontend and persist report.json under the run dir.
+   inside a live terminal frontend and append the run to its loop stream in the core.
 
    The two record loops share `record-loop-cmd*` and differ in four values: the
    pipeline, the finding identity, what each terminal status asks of the reader,
@@ -115,7 +115,7 @@
    entry's only account of what a run left behind, and a count cannot be acted
    on: a run that ends with one parked finding — the case where the loop is
    explicitly asking a human for a decision — recorded that request as the
-   integer 1, with the request itself reachable only inside report.json.
+   integer 1, with the request itself reachable only inside the loop's report.
 
    `:fix-attempts` and `:defects-settled` are two different questions: how much
    repair work the run dispatched, and how many defects came off the branch
@@ -148,8 +148,8 @@
    — so they go in their own list, under their own count.
 
    `:drift` and `:reshaped` are what the run did and had done to it, and the
-   entry is where they have to be durable: report.json lives in a run dir that
-   is routinely reclaimed, and both facts were reachable only inside it. A
+   entry is where they have to be durable: the workstream's reader reads its ledger, not the
+   loop's report, and both facts were reachable only inside that report. A
    `workspace-drifted` entry named neither revision, and a run that folded two
    layers reported no work at all about a branch it had rewritten.
 
@@ -157,7 +157,7 @@
    Every count above is read off the round as far as it got, so on such a run
    they say how far that was, and this says why it went no further — the one
    thing a reader needs before deciding whether to re-run, and otherwise
-   reachable only inside report.json.
+   reachable only inside the loop's report.
 
    `:standing` is what the terminal warden knew was open and was handing to
    nobody — no finding covers it, so it appears in no other list here, and until
@@ -178,7 +178,7 @@
    `:inherited-answered` is each of those rows a reviewer of this run answered repaired, with the
    evidence: it is why the row is not in `:open`, and without it a row settled by a reading leaves
    the ledger with `defects-settled 0` and nothing saying who closed it."
-  [final report report-path]
+  [final report]
   (let [refused  (refused-repairs final)
         unstarted (launch-failures final)
         open     (verdict/owed-rows final)
@@ -252,8 +252,8 @@
       ;; still open, and it is a reason nothing else in the entry states: the
       ;; branch is unchanged, so the counts read exactly like a round no fixer
       ;; was launched for. It has to be durable here for the reason `:drift` and
-      ;; `:reshaped` are — the run dir holding report.json is routinely gone by
-      ;; the time anyone reads the workstream.
+      ;; `:reshaped` are — a reader of the workstream reads its ledger, not the
+      ;; loop's report.
       (seq refused)   (assoc :rolled-back refused)
       ;; The other reason a finding above can be open with nothing tried on it:
       ;; its fixer never started. On :fix-launch-failed this is the layer the
@@ -297,7 +297,7 @@
    refused looked from every durable artifact exactly like one that landed —
    while the next run inherited the open list of the run before it. The answer
    goes back to the caller instead, which puts it in the report."
-  [cwd final report report-path]
+  [cwd final report]
   (if-let [[project ws-id] (stages/project+ws-from-cwd cwd)]
     (try
       ;; The design the run's last round JUDGED against, which it read at the
@@ -316,7 +316,7 @@
             r (get-in final [:design :recipe])]
         (if r
           (do (ws/append-entry! project ws-id {:kind :review}
-                                (pr-str (assoc (review-event final report report-path) :recipe r)))
+                                (pr-str (assoc (review-event final report) :recipe r)))
               {:ledger :appended :ws-id ws-id})
         (if (and (nil? d) (ws/holds-design? (ws/read-ws project ws-id)))
           {:ledger  :no-design :ws-id ws-id
@@ -324,9 +324,9 @@
                          " so there is no design this judgement was made under")}
           (do (ws/append-entry! project ws-id {:kind :review}
                                 (pr-str (if d
-                                          (assoc (review-event final report report-path)
+                                          (assoc (review-event final report)
                                                  :design {:seq d})
-                                          (assoc (review-event final report report-path)
+                                          (assoc (review-event final report)
                                                  :yardstick :none))))
               {:ledger :appended :ws-id ws-id}))))
       (catch Exception e
@@ -415,7 +415,7 @@
    sentence for stopping there.
 
    `because` is the only text in the run that says what is actually being
-   decided; a title says which defect. It reaches report.json and the `:review`
+   decided; a title says which defect. It reaches the loop's report and the `:review`
    entry, and both of those are read by someone who already went looking — this
    artifact is the one that arrives.
 
@@ -741,7 +741,7 @@
    `:ws-closed` is the reviewed workstream's closure when it is closed — a run
    over a workstream already closed `:done` writes its entries after the close,
    and nothing else in the run says so."
-  [cwd final report report-path config ws-id]
+  [cwd final report config ws-id]
   (let [{:keys [project session]} (or (lifecycle/session-from-cwd cwd) {})
         open   (verdict/owed-rows final)
         cover  (report/coverage report)
@@ -753,7 +753,6 @@
     (analysis/enqueue!
      (merge
       {:run-id             (:run-id config)
-       :report-path        report-path
        :status             (:status final)
        :dry-run?           (:dry-run? config)
        :base               (get-in report [:target :base])
@@ -949,7 +948,7 @@
   (some->> (design-verdict cwd final report config) (record-design-verdict! cwd)))
 
 (defn- record-verdict!
-  "Fold the verdict pass's outcome into report.json, and say on the terminal when
+  "Fold the verdict pass's outcome into the loop's report, and say on the terminal when
    the verdict never happened or went somewhere other than where it should have.
 
    The report is written even when the ledger took the verdict. The two records
@@ -957,9 +956,9 @@
    WORKSTREAM gets, the report is what someone reading the RUN gets — and only
    the second is guaranteed to exist, since a review outside a session has no
    ledger to write to at all."
-  [outcome report-atom report-path]
+  [outcome report-atom]
   (when outcome
-    (report/persist! (frontend/amend! report-atom report/with-verdict outcome) report-path)
+    (frontend/amend! report-atom report/with-verdict outcome)
     (binding [*out* *err*]
       (case (:outcome outcome)
         :no-answer (println (str "review-loop: the design verdict pass returned no verdict — "
@@ -977,7 +976,7 @@
         :answered  (when (= :refused (:ledger outcome))
                      (println (str "review-loop: the design verdict was REFUSED by the ledger — "
                                    (:because outcome)))
-                     (println (str "  it is in " report-path
+                     (println (str "  it is in `" (records/report-command (:run-id @report-atom)) "`"
                                    " — this is a bug in nido, not a bad verdict")))
         nil))))
 
@@ -1085,8 +1084,9 @@
 
    Pure in the arity that takes `daemon-pid`, and it says what is running rather
    than that something is: `refused` with no subject is the message that sends a
-   person to `ps`. The holder's own report path goes on the line because it is
-   the thing they will want next.
+   person to `ps`. The command that prints the holder's report goes on the line
+   because it is the thing they will want next. The pid is the one its loop stream
+   names (`with-their-process`); a holder whose stream names none is waited for.
 
    The pid is display, and the LAST line is where that distinction bites. A
    mechanical round runs inside the coordinator daemon, which hosts every other
@@ -1101,7 +1101,8 @@
   ([mine their coordinator-pid]
    (str "refused: this workstream is already running "
         (get kind-labels (:kind their) (str (:kind their)))
-        " (pid " (:pid their) ", since " (:started-at their) ").\n"
+        (if (:pid their) (str " (pid " (:pid their) ", since " (:started-at their) ")") "")
+        ".\n"
         (if (= (:kind mine) (:kind their))
           ;; Same round, different subject. Naming both is the whole line: the
           ;; reader asked for one baseline and something else is verifying
@@ -1112,16 +1113,22 @@
           (str "  " (get kind-labels (:kind mine) (str (:kind mine)))
                " would review the same tree from underneath it.\n"))
         (when-let [id (:run-id their)] (str "  its report: " (records/report-command (str id)) "\n"))
-        (if (and coordinator-pid (= (long coordinator-pid) (:pid their)))
+        (cond
+          (nil? (:pid their))
+          "  wait for it to finish."
+
+          (and coordinator-pid (= (long coordinator-pid) (:pid their)))
           (str "  the coordinator daemon is running it (pid " (:pid their)
                ") — ending that process would take down every other workstream"
                " it is driving, so wait for this one to finish.")
+
+          :else
           (str "  end it with `kill " (:pid their) "`, or wait for it to finish.")))))
 
 (defn- orphan-line
   "One dead run, named by how it ended, where it stopped, what it left on the
    workstream, and the report a reader opens next."
-  [{:keys [run-id in-flight report-path report recorded]}]
+  [{:keys [run-id in-flight report recorded]}]
   (let [status (:status report)
         how    (case status
                  "interrupted" "was stopped by a person"
@@ -1141,7 +1148,7 @@
            nil          ""
            (str "; ⚠ what it was holding reached no ledger ("
                 (name (:ledger recorded)) ")"))
-         "\n    " report-path)))
+         "\n    " (records/report-command run-id))))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :string]]}
   orphans-settled-lines
@@ -1302,6 +1309,15 @@
   [project their]
   (records/loop-key project (:run-id their)))
 
+(defn- with-their-process
+  "`their` claim with the :pid and :started-at its loop stream names, when it names them — what a
+   refused or joining caller is shown of the process holding the workstream. The claim alone when
+   the stream cannot be read."
+  [project their]
+  (merge (some-> (try (records/loop-of (their-loop project their)) (catch Exception _ nil))
+                 :loop (select-keys [:pid :started-at]))
+         their))
+
 (defn ^{:malli/schema [:=> [:cat :map :any :ProjectName :WorkstreamId] :any]}
   join-or-refuse!
   "What a run does when the workstream is already claimed: JOIN the holder when
@@ -1328,6 +1344,7 @@
 
    Returns the holder's own terminal status after a join, or :refused."
   [{:keys [kind target render-fn] :as mine} their project ws-id]
+  (let [their (with-their-process project their)]
   (if (and (= kind (:kind their)) (= target (:target their)))
     (do
       (println (str "attached to " (:run-id their) " (pid " (:pid their)
@@ -1335,7 +1352,7 @@
                     " — Ctrl-C detaches, the run keeps going"))
       (frontend/follow!
        (cond-> {:loop-key    (their-loop project their)
-                ;; The lock is still the liveness — but the question is whether
+                ;; The claim is the liveness — but the question is whether
                 ;; THIS holder has it, not whether anybody does. A follower that
                 ;; asked the workstream-wide question would keep painting a
                 ;; finished run's frozen report for as long as its replacement
@@ -1371,7 +1388,7 @@
                         :else                (str " ended " (name status)))))
         status))
     (do (binding [*out* *err*] (println (refusal-lines mine their)))
-        :refused)))
+        :refused))))
 
 (def ^:private unconfirmed-holder-attempts
   "How many times to take the claim again when the holder we lost to cannot be
@@ -1385,8 +1402,8 @@
 
 (def ^:private unconfirmed-holder-lines
   "What to say when the claim is held by something we cannot pin down: the
-   holder took the lock and has not published yet, ended between our failed
-   attempt and our read, or handed the claim on while we read it. Rare, and
+   holder released it between our refused take and our read, or handed the claim
+   on while we read it. Rare, and
    printed only after retrying — but it has to be printed, because the
    alternative was a review command that reviewed nothing, joined nobody, said
    nothing and exited 0."
@@ -1448,7 +1465,10 @@
    by whoever settles it (`reconcile/settle-abandoned!`), which ends it once that is done."
   [{:keys [project ws-id kind target run-id report-atom sink]} f]
   (let [k (records/open-loop! project run-id {:ws (client/ws-key project ws-id) :kind kind
-                                              :target target :started-at (:started-at @report-atom)})
+                                              :target target :started-at (:started-at @report-atom)
+                                              ;; Display only, for a refused caller deciding
+                                              ;; whether to end it: the lease is the liveness.
+                                              :pid (.pid (java.lang.ProcessHandle/current))})
         {:keys [append! flush! close!]} (records/loop-appender k)]
     (append! (#'frontend/data {:kind :report-opened :report @report-atom}))
     (when sink (frontend/open-sink! sink append!))
@@ -1502,12 +1522,12 @@
    mistaken for `f` having run — nothing did. A holder that cannot be confirmed
    is the same shape of answer: take the claim again rather than decide anything
    about a run that may already be over."
-  [{:keys [cwd kind target run-id report-path render-fn report-atom sink]} f]
+  [{:keys [cwd kind target run-id render-fn report-atom sink]} f]
   (if-let [[project ws-id] (claimed-workstream cwd)]
     (loop [attempts unconfirmed-holder-attempts]
       (let [res (activity/with-claim project ws-id
                   {:kind kind :target target
-                   :run-id run-id :report-path report-path}
+                   :run-id run-id}
                   (if report-atom
                     #(with-loop-stream {:project project :ws-id ws-id :kind kind :target target
                                         :run-id run-id :report-atom report-atom
@@ -1900,7 +1920,7 @@
         {:owed owed :stamped [] :because (ex-message e)}))))
 
 (defn- record-post-loop-writes!
-  "Fold what the run's two post-loop writes did into report.json, and say on the
+  "Fold what the run's two post-loop writes did into the loop's report, and say on the
    terminal what each of them changed or failed to.
 
    Beside `record-verdict!` and on its argument. All three are records written
@@ -1908,17 +1928,10 @@
    to account for itself in a `println` alone — which the run dir does not keep,
    so a `:review` entry the ledger refused and one it took left identical
    evidence. What the next run inherits turns on which of the two happened."
-  [entry deviations report-atom report-path]
-  ;; Over a report the RUN wrote, never minting one. A run whose engine emitted
-  ;; no event persists nothing, and that absence is what stops `analysis/enqueue!`
-  ;; provisioning a worktree and an hour of budget to open a file that is not
-  ;; there. A tail write that created it would defeat the gate with a report of a
-  ;; run that did nothing. The value still reaches the analysis through the atom.
-  (let [r (frontend/amend! report-atom #(-> %
-                                            (report/with-review-entry entry)
-                                            (report/with-deviations deviations)))]
-    (when (and report-path (fs/exists? (str report-path)))
-      (report/persist! r report-path)))
+  [entry deviations report-atom]
+  (frontend/amend! report-atom #(-> %
+                                    (report/with-review-entry entry)
+                                    (report/with-deviations deviations)))
   (when (seq (:stamped deviations))
     (println (str "review-loop: recorded a Deviation on "
                   (str/join ", " (:stamped deviations))
@@ -1933,7 +1946,8 @@
   (when-not (= :appended (:ledger entry))
     (println (str "review-loop: ⚠ no :review entry reached a ledger"
                   (when-let [b (:because entry)] (str " — " b))
-                  "\n  this run is recorded in " report-path " alone"))))
+                  "\n  this run is recorded in its loop stream alone — `"
+                  (records/report-command (:run-id @report-atom)) "`"))))
 
 (def unavailable-window-ms
   "How long after a run ended with its reviewer unavailable a new diff loop on the
@@ -1995,9 +2009,9 @@
    its command: what happens once the claim is held is a story of its own, and
    the command in front of it is now two decisions rather than one — take the
    claim, and settle what died on this tree before anything reads it."
-  [{:keys [cwd config clock report-atom report-path]}]
+  [{:keys [cwd config clock report-atom]}]
   (let [ended  (frontend/with-live-display
-                 {:report-atom report-atom :report-path report-path :clock clock}
+                 {:report-atom report-atom :clock clock}
                  (fn [emit] (rloop/run-loop (assoc config :emit emit))))
         ;; A degenerate reply is one bad sample, not the vendor away: no later run waits on it.
         _      (when (and (= :reviewer-unavailable (:status ended)) (:unavailable ended)
@@ -2014,13 +2028,13 @@
         ;; and a stop there used to leave an escalated run with no gate after it,
         ;; which the next run repaid a whole round to rebuild.
         judged (nprocess/with-exit-note
-                 #(do (append-review-entry! cwd ended @report-atom report-path)
+                 #(do (append-review-entry! cwd ended @report-atom)
                       (append-blocker! cwd ended nil))
                  #(design-verdict cwd ended @report-atom config))
         final  (verdict/settled ended (:verdict judged))
         status (:status final)
         _      (frontend/amend! report-atom report/with-settlement final)
-        entry  (append-review-entry! cwd final @report-atom report-path)
+        entry  (append-review-entry! cwd final @report-atom)
         ;; After the ledger entry, because the entry is the record everything
         ;; downstream reads and this rewrites commits. Before the outcome lines,
         ;; so what the run says it did includes it.
@@ -2030,7 +2044,7 @@
     ;; time, through the lane's disposition and a gate entry; a round a
     ;; person ran themselves says it here or nowhere.
     (run! println (outcome-lines final @report-atom (:run-id config)))
-    (record-post-loop-writes! entry devs report-atom report-path)
+    (record-post-loop-writes! entry devs report-atom)
     ;; The verdict's entry BEFORE the halt, because it is the answer to the question
     ;; the halt asks: a halt filed first is a gate offering to decline findings the
     ;; run already knew how to repair.
@@ -2038,7 +2052,7 @@
     ;; The halt survives a verdict pass that fails, because that pass catches its
     ;; own exceptions and answers nil — the only loss is the third branch.
     (let [outcome (some->> judged (record-design-verdict! cwd))]
-      (record-verdict! outcome report-atom report-path)
+      (record-verdict! outcome report-atom)
       (print-verdict! (:verdict outcome))
       (when-let [b (append-blocker! cwd final (:verdict outcome))]
         (println (str "review-loop: ⚠ " (:summary b)))
@@ -2049,7 +2063,7 @@
     ;; envelope, read back off the report `record-verdict!` just folded it
     ;; into, so moving this line above that one would publish a headline
     ;; that silently drops it.
-    (queue-analysis! cwd final @report-atom report-path config (:ws-id entry))
+    (queue-analysis! cwd final @report-atom config (:ws-id entry))
     status))
 
 (defn- reviewer-of
@@ -2087,7 +2101,6 @@
   (let [base       (or base "main")
         run-id     (str "review-" (random-uuid))
         clock      #(Instant/now)
-        report-path (str (fs/path (cstate/run-dir run-id) "report.json"))
         context    (run-context cwd)
         config     {:cwd cwd :base base
                     ;; No default cap: the loop runs until it converges,
@@ -2174,7 +2187,7 @@
     ;; invocation join this run instead of reviewing the same tree from
     ;; underneath it. A caller that could not take it never reaches the engine.
     (claiming
-     {:cwd cwd :kind :diff-review :run-id run-id :report-path report-path
+     {:cwd cwd :kind :diff-review :run-id run-id
       :report-atom report-atom
       ;; WHAT this reviews, so a second invocation against another base is
       ;; refused rather than attached to a review of a different diff.
@@ -2190,7 +2203,7 @@
          (run! println (orphans-settled-lines orphaned))
          (if (:proceed? orphaned)
            (review-branch! {:cwd cwd :config config :clock clock
-                            :report-atom report-atom :report-path report-path})
+                            :report-atom report-atom})
            (do (binding [*out* *err*]
                  (run! println (orphans-refusal-lines orphaned)))
                :refused)))))))
@@ -2360,7 +2373,7 @@
    of `cwd`: a run that ended because its session was restarting would otherwise be reported as
    having reviewed nothing. The session falls back to the worktree's directory name, which is the
    session's name, for the same reason."
-  [cwd ledger kind final report report-path {:keys [run-id dry-run?]}]
+  [cwd ledger kind final report {:keys [run-id dry-run?]}]
   (let [{:keys [session]} (or (lifecycle/session-from-cwd cwd) {})
         [project ws-id] ledger
         session   (or session (when project (str (fs/file-name cwd))))
@@ -2369,7 +2382,6 @@
     (analysis/enqueue!
      {:loop             (keyword kind)
       :run-id           run-id
-      :report-path      report-path
       :status           (:status final)
       :dry-run?         (boolean dry-run?)
       :rounds           (or (get-in report [:summary :rounds]) 0)
@@ -2473,7 +2485,7 @@
   "One record round, from the engine to the last printed line. Split out of
    `record-loop-cmd*` only so the claim can wrap it — everything here is what the
    command always did."
-  [{:keys [cwd code-cwd survey-cwd kind run-id clock title report-path report-atom
+  [{:keys [cwd code-cwd survey-cwd kind run-id clock title report-atom
            plain emit pipeline finding-key changed? max-iters dry-run? budget baseline
            remedies epilogue reviewer judged-tree read-at in-place-design declaration-home ledger wall-clock]}]
   (let [final  (try
@@ -2544,7 +2556,7 @@
                   " · report " (records/report-command (str run-id))))
     ;; Before anything below can throw: the run is over, and how it went is worth reading whatever
     ;; the rest of this prints.
-    (queue-record-analysis! cwd ledger kind final @report-atom report-path {:run-id run-id :dry-run? dry-run?})
+    (queue-record-analysis! cwd ledger kind final @report-atom {:run-id run-id :dry-run? dry-run?})
     ;; :amend-error is one of two ways a run explains itself. The other is the
     ;; :detail on a no-verdict outcome, and it was never printed — so a run that
     ;; stopped because the design cites an unverified baseline said which status it
@@ -2658,7 +2670,6 @@
         run-id (str kind "-loop-" (random-uuid))
         clock  #(Instant/now)
         title  (record-loop-title cwd kind)
-        report-path (str (fs/path (cstate/run-dir run-id) "report.json"))
         report-atom (frontend/report-atom (report/init {:run-id run-id :cwd cwd :base nil
                                         :started-at (str (clock))
                                         :machinery (provenance/loaded-from cwd)
@@ -2677,7 +2688,7 @@
         _      (frontend/amend! report-atom report/with-subject
                       (record/subject-at-start ledger (keyword kind) baseline))
         plain  (frontend/plain?)
-        emit   (frontend/emit-fn report-atom report-path clock plain)
+        emit   (frontend/emit-fn report-atom clock plain)
         surveyed (when-not code-cwd (record/surveyed-revision ledger (keyword kind) baseline))
         reading (if code-cwd
                   {:dir code-cwd}
@@ -2699,7 +2710,7 @@
       :kind (or (record-loop-kinds kind)
                 (throw (ex-info "Record loop has no activity kind"
                                 {:kind kind :known (vec (keys record-loop-kinds))})))
-      :run-id run-id :report-path report-path :report-atom report-atom
+      :run-id run-id :report-atom report-atom
       ;; The two axes a record round is aimed along: WHICH record, and which
       ;; tree it is judged against. A round of the same kind on either other
       ;; value is different work, and joining it would report a verification of
@@ -2741,7 +2752,7 @@
               ;; declaration there is carried back to the worktree, or the next run reads none of it.
               :declaration-home (when (and (= "design" kind) (not code-cwd) (:rev reading))
                                   (record/declaration-home cwd dir (:overlay reading)))
-              :clock clock :title title :report-path report-path
+              :clock clock :title title
               :report-atom report-atom :plain plain :emit emit :pipeline pipeline
               :finding-key finding-key :changed? changed? :max-iters max-iters :dry-run? dry-run?
               :budget budget :reviewer reviewer :ledger ledger :wall-clock wall-clock
@@ -2924,7 +2935,7 @@
   [run-id]
   (let [kind   (some #(when (str/starts-with? (str run-id) (str % "-loop-")) (keyword %))
                      ["baseline" "design"])
-        report (try (some-> (records/loop-of-run (str run-id)) first frontend/stream-report)
+        report (try (some-> (records/loop-of-run (str run-id)) first frontend/read-report)
                     (catch Exception _ nil))
         round  (last (:rounds report))
         phase  #(some (fn [ph] (when (= % (:phase ph)) ph)) (:phases round))

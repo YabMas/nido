@@ -8,7 +8,7 @@
             [canvas.coordinator.lane.github-issue-intake :refer [poll-and-reconcile!]]
             [canvas.coordinator.lane.notion-sync :refer [lane-notion-sync]]
             [canvas.coordinator.record.activity :refer [read-live]]
-            [canvas.coordinator.record.runs :refer [live? record-runs]]
+            [canvas.coordinator.record.records :refer [record-records]]
             [canvas.coordinator.record.session :refer [record-session]]
             [canvas.coordinator.record.standing :refer [open-findings]]
             [canvas.coordinator.record.tickets :refer [status-of]]
@@ -56,7 +56,7 @@
 
 (Claim control-reads-runs
   "The coordinator's control decisions — the trigger budget, resume's precondition, the review sweep, the driver's park — read run records and status, never a session phase."
-  {:about [record-runs status] :evidence "round"})
+  {:about [record-records status] :evidence "round"})
 
 (Claim ticket-status-derived
   "A ticket's triage status is derived, never stored: status-of reads the workstream carrying it — dismissed while a dismissal stands; planning while a plan run is open or a choice to put it in progress holds; implementing once it is closed otherwise or records work past its triage; triaged once a person accepted its newest verdict, or the ticket as reported; investigating while an investigating run is open; awaiting input while a verdict waits — and nil otherwise, which is what makes it re-triable. A reopen that undoes a dismissal sets aside everything recorded before it."

@@ -440,7 +440,7 @@
    as `none of the things that can say so are running` rather than as `nothing is
    running`, which is the honest reading while only the review loops take a claim.
 
-   A claim carrying `:progress` (`nido.coordinator.view.activity/round-progress`) reads as where its round has
+   A claim carrying `:progress` (`nido.review.frontend/round-progress`) reads as where its round has
    got — `review round 2 · fixing · 3 findings` — and one without falls back to
    the kind's name.
 

@@ -1,7 +1,7 @@
 (ns nido.review.frontend
   "Terminal driver for the review loop. Holds the report in an atom; `emit`
-   folds each engine event into it, appends it to the loop's stream in the core
-   and persists report.json. In a TTY it runs an ~8 fps render thread that owns
+   folds each engine event into it and appends it to the loop's stream in the core,
+   which is the only place the report is kept. In a TTY it runs an ~8 fps render thread that owns
    stdout (spinner/elapsed animate independently of events — so a long stage
    never looks stuck). In a non-TTY it degrades to one narrated line per event.
 
@@ -11,10 +11,9 @@
    the top-level keys it changed), how far its round has got whenever that
    moves (:progress, `round-progress`), which is all a board row reads, and, last,
    the report as it was sealed (:report-final, `sealed`), which is what a reader
-   that cannot fold the stream reads whole. An imported loop holds that one record. `stream-report` is that fold, and `follow!`
-   paints it as it grows."
+   that cannot fold the stream reads whole. An imported loop holds that one record.
+   `read-report` is that fold, and `follow!` paints it as it grows."
   (:require
-   [babashka.fs :as fs]
    [babashka.process :as process]
    [cheshire.core :as json]
    [clojure.string :as str]
@@ -45,7 +44,7 @@
        :else (str v)))
    x))
 
-(defn ^{:malli/schema [:=> [:cat] :any]}
+(defn- ^{:malli/schema [:=> [:cat] :any]}
   sink
   "Where a loop's records go once its stream is open: records sent before then are held and
    written, in order, when `open-sink!` gives it its stream. One per loop."
@@ -86,11 +85,12 @@
   [event]
   (-> event (dissoc :event) (assoc :kind (:event event))))
 
-(defn ^{:malli/schema [:=> [:cat :map] :map]}
+(defn- ^{:malli/schema [:=> [:cat :map] :map]}
   record->event
-  "A loop stream's record as the event it was emitted as."
+  "A loop stream's record as the event it was emitted as: the inverse of `event->record`, dropping
+   only the :seq the stream gave it."
   [r]
-  (-> r (dissoc :kind :seq :at) (assoc :event (:kind r))))
+  (-> r (dissoc :kind :seq) (assoc :event (:kind r))))
 
 (defn ^{:malli/schema [:=> [:cat :any [:=> [:cat :any] :any] [:* :any]] :any]}
   amend!
@@ -105,13 +105,13 @@
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :map]]}
   sealed
-  "`report` as a reader of it outside this process holds it: through JSON, as report.json always
-   carried it — keywords read back as strings, keys as keywords — so a :report-final record and
+  "`report` as a reader of it outside this process holds it: through JSON —
+   keywords read back as strings, keys as keywords — so a :report-final record and
    an imported report.json read alike."
   [report]
   (some-> report json/generate-string (json/parse-string true)))
 
-(defn ^{:malli/schema [:=> [:cat :any [:sequential :map]] :any]}
+(defn- ^{:malli/schema [:=> [:cat :any [:sequential :map]] :any]}
   fold-records
   "The report `rs` — a loop stream's records, oldest first — fold to over `report`: nil when
    neither holds a report yet."
@@ -134,7 +134,7 @@
     (when (#{:report-opened :report-final} (:kind r)) (:report r))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :map]]}
-  stream-report
+  read-report
   "The report loop stream `k` folds to, or nil when it holds none. Throws when the core cannot be
    reached."
   [k]
@@ -174,25 +174,23 @@
         open (assoc :judged (count (filter #(number? (:findings %)) (:layers open)))
                     :of     (count (:layers open)))))))
 
-(defn ^{:malli/schema [:=> [:cat :any :Path :any :boolean [:? :any]] :any]}
+(defn ^{:malli/schema [:=> [:cat :any :any :boolean [:? :any]] :any]}
   emit-fn
-  "Build the emit fn: fold event → atom, persist, and in plain mode print a
-   narration line.
+  "Build the emit fn: fold event → atom, append it to the loop's stream, and in plain mode print
+   a narration line.
 
    Serialized, because emit is not called only from the engine's thread: the
    review stage fans out and each target reports as it finishes, and the
-   shutdown hook emits the interrupt from a thread of its own. `swap!` would
-   survive that on its own, but `persist!` stages through one fixed `<path>.tmp`
-   before its atomic rename, so two threads writing at once can interleave their
-   bytes and rename a corrupt file over a good one. The lock also keeps
-   plain-mode narration from tearing across lines.
+   shutdown hook emits the interrupt from a thread of its own. The lock keeps the
+   stream's records in the order the events were folded, and plain-mode
+   narration from tearing across lines.
 
    Folds the value `swap!` returned rather than re-dereferencing: the atom may
    already hold a newer report, and an event's own line should describe the
    report that event produced."
-  ([report-atom report-path clock plain?]
-   (emit-fn report-atom report-path clock plain? (sink-of report-atom)))
-  ([report-atom report-path clock plain? sink]
+  ([report-atom clock plain?]
+   (emit-fn report-atom clock plain? (sink-of report-atom)))
+  ([report-atom clock plain? sink]
    (let [lock (Object.)
          seen (volatile! nil)]
      (fn [event]
@@ -203,7 +201,6 @@
            (when (and p (not= p @seen))
              (vreset! seen p)
              (sink-append! sink {:kind :progress :progress p}))
-           (report/persist! r report-path)
            (when plain?
              (when-let [line (render/plain-line r event)]
                (println line)))))))))
@@ -223,7 +220,7 @@
    that has nothing to say.
 
    Emitted rather than written directly, so the hook's write is serialized with
-   the engine's own events and lands through the same persister — see
+   the engine's own events and reaches the stream the same way — see
    `emit-fn`. The event is a no-op for a run that already ended, and only
    stamps one stopped mid-repair — see `report/stamp-interrupt` — so the
    bracket does not have to be tight.
@@ -465,22 +462,6 @@
                           clear-down show-cursor))
               (flush))))))))
 
-(defn ^{:malli/schema [:=> [:cat :Path] [:maybe :map]]}
-  read-report
-  "A report.json off disk, or nil when it is absent or unreadable — what the one-time import of
-   the loops from before loop streams reads, and nothing else.
-
-   Safe to call at any moment because `persist!` writes by atomic rename, so a
-   reader sees a whole report or the previous one — never a torn file. Keywords
-   are read back as strings, which is what the report already holds: `render`
-   was written against that shape, so a report read here paints exactly what its
-   own process paints."
-  [path]
-  (try
-    (when (and path (fs/exists? path))
-      (json/parse-string (slurp (fs/file path)) true))
-    (catch Exception _ nil)))
-
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   follow!
   "Paint someone else's run until they finish, then return `:detached`.
@@ -556,10 +537,10 @@
    that ran fourteen rounds must still be able to report all fourteen.
 
    `:geom-fn` is passed through for tests; live it defaults to `tty-size`."
-  [{:keys [report-atom report-path clock geom-fn sink] :as opts
+  [{:keys [report-atom clock geom-fn sink] :as opts
     :or   {clock #(Instant/now) geom-fn tty-size}} f]
   (let [plain (if (contains? opts :plain?) (:plain? opts) (plain?))
-        emit  (emit-fn report-atom report-path clock plain (or sink (sink-of report-atom)))]
+        emit  (emit-fn report-atom clock plain (or sink (sink-of report-atom)))]
     (try
       (with-live-frame {:frame-fn    #(render/frame @report-atom %)
                         :clock       clock

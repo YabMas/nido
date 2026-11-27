@@ -40,8 +40,7 @@
   (with-redefs [stages/project+ws-from-cwd (fn [_] [p s])]
     (review/append-review-entry! "/wt" {:status :converged :findings []
                                         :design (stages/discover-design-record "/wt")}
-                                 {:summary {:rounds 1 :fix-attempts 0} :target {:base "main" :base-rev "abc"}}
-                                 "/runs/r/report.json"))
+                                 {:summary {:rounds 1 :fix-attempts 0} :target {:base "main" :base-rev "abc"}}))
   (ws/append-entry! p s {:kind :closed} (pr-str {:format :closed :outcome :done :note "landed"})))
 
 (deftest a-counter-is-read-once-and-strictly

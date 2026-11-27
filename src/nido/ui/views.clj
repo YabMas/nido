@@ -1130,8 +1130,8 @@
 
 ;; --- review report ---------------------------------------------------------
 ;; The ledger event carries the verdict + counts; work/hydrate attaches `:detail`
-;; — the review-loop's own report.json (target, rounds, phases, findings) — when
-;; the run dir still holds it. The card reads top-down like the terminal frontend:
+;; — the review-loop's own report (target, rounds, phases, findings), sealed on its
+;; loop stream in the core — when the core holds it. The card reads top-down like the terminal frontend:
 ;; verdict, then one block per round, each round three phase lines deep.
 
 (def ^:private review-status-tone
@@ -1166,7 +1166,7 @@
    warden's decision, where each fix landed. nil while it is still running.
 
    `fix-findings` and `commit` are read alongside their replacements so a
-   report.json written before layers existed still renders."
+   report written before layers existed still renders."
   [{:keys [phase findings overall-correctness decision rulings fix-findings
            commit fixes fixed-count layers status]}]
   (case phase

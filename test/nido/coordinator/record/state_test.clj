@@ -22,9 +22,6 @@
   (testing "run-dir is a child of runs-dir, named by run-id"
     (is (= (str (fs/path (cstate/runs-dir) "abc-123"))
            (cstate/run-dir "abc-123"))))
-  (testing "run.edn is named correctly inside run-dir"
-    (is (= (str (fs/path (cstate/run-dir "abc-123") "run.edn"))
-           (cstate/run-edn-path "abc-123"))))
   (testing "triggers.edn path is per-project"
     (is (= (str (fs/path (core/nido-home) "projects" "brian" "triggers.edn"))
            (cstate/triggers-path :brian)))))

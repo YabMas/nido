@@ -24,7 +24,6 @@
    [nido.coordinator.report :as report]
    [nido.coordinator.report.ask :as ask]
    [nido.coordinator.lane.drain :as drain-lane]
-   [nido.coordinator.record.runs :as runs]
    [nido.coordinator.record.session :as csession]
    [nido.coordinator.lane.start :as start]
    [nido.coordinator.record.phase :as phase]
@@ -892,21 +891,31 @@
 
 (defn- ws-files-stamp
   "The workstream's own records, as `board-stamp` reads them: its ledger and identity as the
-   core holds them (`cws/ledger-stamp`), and its files — its directory, sessions/ and every
-   session's, runs/, and each run it registers with that run's locks/. Directory mtimes stand
-   for the files in them, which every writer creates or renames into place."
+   core holds them (`cws/ledger-stamp`), and its sessions/ and every session's. Directory mtimes
+   stand for the files in them, which every writer creates or renames into place. What runs
+   against it is the core's, never a file: its claim is in the ledger stamp's summary, and its
+   loop's position is `loop-stamps`'."
   ([project ^java.io.File wd] (ws-files-stamp project wd (cws/ledger-stamp project (.getName wd))))
-  ([project ^java.io.File wd ledger]
-  (let [runs (java.io.File. wd "runs")]
-    [(.lastModified wd)
-     ledger
-     (dir-stamps (java.io.File. wd "sessions"))
-     (.lastModified runs)
-     (mapv (fn [^java.io.File m]
-             (let [rd (java.io.File. (str (cstate/run-dir (.getName m))))]
-               [(.lastModified rd)
-                (.lastModified (java.io.File. rd "locks"))]))
-           (.listFiles runs))])))
+  ([_project ^java.io.File wd ledger]
+   [ledger (dir-stamps (java.io.File. wd "sessions"))]))
+
+(defn- loop-stamps
+  "Where every review loop of `project` that has not ended has got — its run id and record count —
+   and, of every claim the core holds there, whether its lease still holds: what moves a row's
+   working label and progress, and the lease is read against the clock, since a lease ends
+   without any commit. Nil when the core cannot answer, which the ledger stamps beside it already
+   say."
+  [project]
+  (try
+    (let [now (System/currentTimeMillis)]
+      [(->> (records/loops project)
+            (remove (comp :closed? val))
+            (map (fn [[id sm]] [id (:record-count sm)]))
+            sort vec)
+       (->> (core-client/value! (core-client/summaries project) :summaries)
+            (keep (fn [[k sm]] (when-let [c (:review-claim sm)] [k (> (:lease-until c) now)])))
+            sort vec)])
+    (catch Exception _ nil)))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
   board-stamp
@@ -918,8 +927,8 @@
    refresh first (`refresh-list!`).
 
    Otherwise it is read off the core and the disk: each workstream's ledger as the core holds
-   it, and directory mtimes for the files in them, which every session and run writer creates or
-   renames into place (`ws-files-stamp`), and
+   it, with its sessions' directory mtimes (`ws-files-stamp`), where each loop running there has
+   got and whether each claim's lease holds (`loop-stamps`), and
    the session registry and the Notion page facts are compared as values, because their files
    are rewritten on every poll whether or not anything changed. NOT covered, by construction: a
    session port that stops answering, which the winding-down band reads; it touches no disk, so
@@ -939,6 +948,7 @@
     ;; no directory is stamped too.
     [(mapv (fn [[id ledger]] (ws-files-stamp project (java.io.File. ws-root ^String id) ledger))
            (cws/ledger-stamps project))
+     (loop-stamps project)
      (sstate/read-registry)
      (notion-cache/project-page-facts project)]))
 

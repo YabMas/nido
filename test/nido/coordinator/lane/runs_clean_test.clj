@@ -3,55 +3,37 @@
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
-   [nido.coordinator.record.runs :as runs]
    [nido.coordinator.lane.runs-clean :as clean]
    [nido.coordinator.record.state :as cstate]
-   [nido.session.state :as sstate]))
+   [nido.coordinator.view.runs :as runs-view]))
 
 ;; ---------------------------------------------------------------------------
 ;; Test fixtures
 ;; ---------------------------------------------------------------------------
 
+(def ^:private ^:dynamic *runs* nil)
+
 (defn- with-tmp
-  "Run `f` with a temporary directory as the nido-root. Cleans up afterwards."
+  "Run `f` with a temporary directory as the nido-root and the core's runs read from the ones
+   `write-test-run!` made. Cleans up afterwards."
   [f]
   (let [tmp (fs/create-temp-dir)]
-    (try
-      (with-redefs [core/nido-root (constantly (str tmp))
-                    sstate/state-dir  (fn [] (str (fs/path tmp "state")))]
-        (cstate/ensure-dirs!)
-        (fs/create-dirs (str (fs/path tmp "state")))
-        (f tmp))
-      (finally (fs/delete-tree tmp)))))
+    (binding [*runs* (atom [])]
+      (try
+        (with-redefs [core/nido-root            (constantly (str tmp))
+                      runs-view/read-all-runs   (fn [] (vec @*runs*))]
+          (cstate/ensure-dirs!)
+          (f tmp))
+        (finally (fs/delete-tree tmp))))))
 
 (defn- write-test-run!
-  "Write a minimal valid Run record for testing. Only overridden keys matter."
-  [{:keys [id state project at session-name]
-    :or   {project      :p
-           at           "2026-05-15T00:00:00Z"
-           session-name nil}}]
-  (let [sname (or session-name (str "sess-" id))]
-    (fs/create-dirs (cstate/run-dir id))
-    (let [run {:id              id
-               :project         project
-               :trigger         :t
-               :source          {:type :test}
-               :event-payload   {}
-               :skill           :noop
-               :first-message   "x"
-               :agent           :claude
-               :session-name    sname
-               :claude-session-id nil
-               :limits          {:budget "10m" :max-failures 3}
-               :priority        0
-               :session-profile :full
-               :uncapped?       false
-               :state           state
-               :state-history   [{:at at :state :queued}
-                                 {:at at :state state}]
-               :artifacts       []
-               :error           nil}]
-      (runs/write-run! run))))
+  "A run the core holds, as `runs-view/read-all-runs` reads it, with its run directory made."
+  [{:keys [id state project at]
+    :or   {project :p
+           at      "2026-05-15T00:00:00Z"}}]
+  (fs/create-dirs (cstate/run-dir id))
+  (swap! *runs* conj {:id id :project project :trigger :t :state state :event-payload {}
+                      :fired-at at}))
 
 ;; ---------------------------------------------------------------------------
 ;; State filter
@@ -73,15 +55,15 @@
       (write-test-run! {:id "r1" :state :done})
       (write-test-run! {:id "r2" :state :running})
       (write-test-run! {:id "r3" :state :failed})
-      (write-test-run! {:id "r4" :state :dry-run-would-fire})
-      (write-test-run! {:id "r5" :state :halted})
+      (write-test-run! {:id "r4" :state :cancelled})
+      (write-test-run! {:id "r5" :state :starting})
       (let [plan (clean/plan-clean {})
             ids  (set (map (comp :id :run) plan))]
-        ;; running is excluded; others are in the safe allowlist
+        ;; starting and running are excluded; the others are in the safe allowlist
         (is (contains? ids "r1"))
         (is (contains? ids "r3"))
         (is (contains? ids "r4"))
-        (is (contains? ids "r5"))
+        (is (not (contains? ids "r5")))
         (is (not (contains? ids "r2")))))))
 
 (deftest plan-clean-refuses-live-states-in-explicit-filter
@@ -90,20 +72,17 @@
       (testing "running in filter throws"
         (is (thrown? clojure.lang.ExceptionInfo
                      (clean/plan-clean {:state #{:done :running}}))))
-      (testing "queued in filter throws"
+      (testing "starting in filter throws"
         (is (thrown? clojure.lang.ExceptionInfo
-                     (clean/plan-clean {:state #{:queued}}))))
-      (testing "awaiting-review in filter throws"
-        (is (thrown? clojure.lang.ExceptionInfo
-                     (clean/plan-clean {:state #{:awaiting-review :done}})))))))
+                     (clean/plan-clean {:state #{:starting :done}})))))))
 
 (deftest plan-clean-allow-live-overrides-refusal
   (with-tmp
     (fn [_]
-      (write-test-run! {:id "r1" :state :awaiting-review})
+      (write-test-run! {:id "r1" :state :starting})
       (write-test-run! {:id "r2" :state :running})
       (testing "live state planned (not thrown) when :allow-live? true"
-        (let [plan (clean/plan-clean {:state #{:awaiting-review} :allow-live? true})]
+        (let [plan (clean/plan-clean {:state #{:starting} :allow-live? true})]
           (is (= 1 (count plan)))
           (is (= "r1" (-> plan first :run :id)))))
       (testing "still refuses without the override"
@@ -164,18 +143,6 @@
         ;; Second call: all paths gone — must not throw
         (clean/execute! plan)
         (is (not (fs/exists? (cstate/run-dir "r1"))))))))
-
-(deftest execute-also-removes-session-home
-  (with-tmp
-    (fn [_tmp]
-      (write-test-run! {:id "r1" :state :done :project :brian :session-name "sess-r1"})
-      ;; Manually create a fake session-home to verify it gets removed
-      (let [home (sstate/session-home-dir "brian" "sess-r1")]
-        (fs/create-dirs home)
-        (is (fs/exists? home))
-        (let [plan (clean/plan-clean {})]
-          (clean/execute! plan))
-        (is (not (fs/exists? home)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Empty / edge cases

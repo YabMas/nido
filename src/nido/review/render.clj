@@ -34,7 +34,7 @@
     "review" (str "reviewing"
                   (when (seq (:files target))
                     (str " diff (" (count (:files target)) " files)")))
-    ;; "arbiter"/"judge" — report.json written before the two renames. A
+    ;; "arbiter"/"judge" — a report written before the two renames. A
     ;; per-layer "warden" phase from the stage that was folded in also lands
     ;; here; it carries no :decision, so it renders as a bare line.
     ("warden" "arbiter" "judge") "ruling"
@@ -320,7 +320,7 @@
    Priority is a FIELD, and this line renders it from that field — so a title
    that also carries it reads `[P2] [P2] …`. The rule is held at ingest, by
    `nido.review.pass/normalize-finding`; this survives a tagged title anyway,
-   because a report.json is rendered long after the run that wrote it, by a
+   because a loop's report is rendered long after the run that wrote it, by a
    loop that need not be the one that parsed its findings."
   [title]
   (str/replace (str title) leading-priority-re ""))

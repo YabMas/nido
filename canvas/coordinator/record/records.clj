@@ -43,4 +43,61 @@
   (Operation archive!
     "Append records as their holders wrote them to the holders' archive journals."
     {:signature [:=> [:catn [:project :any] [:rs [:sequential :map]]] :int]
-     :delegates [journal]}))
+     :delegates [journal]})
+  (Operation loop-key
+    "The core key of a project's review loop."
+    {:signature [:=> [:catn [:project :any] [:run-id :string]] :string]})
+  (Operation open-loop!
+    "Open a review loop's stream, naming its workstream, kind and target, and answer its key."
+    {:signature [:=> [:catn [:project :any] [:run-id :string] [:ident :map]] :string]
+     :delegates [loop-key]})
+  (Operation end-loop!
+    "End a loop stream with a terminal status; a stream already ended is left as it is."
+    {:signature [:=> [:catn [:k :string] [:status :keyword] [:at [:maybe :string]]
+                            [:rounds [:? [:maybe :int]]]] :any]})
+  (Operation loop-records
+    "A loop stream's records, oldest first, each with its seq."
+    {:signature [:=> [:catn [:k :string] [:opts [:? :map]]] [:vector :map]]})
+  (Operation loop-of
+    "A loop stream's summary — its identity, status and record count — or nothing when no such
+     loop was opened."
+    {:signature [:=> [:catn [:k :string]] [:maybe :map]]})
+  (Operation newest-record
+    "A loop stream's newest record of a kind, or nothing."
+    {:signature [:=> [:catn [:k :string] [:kind :keyword]] [:maybe :map]]
+     :delegates [loop-records]})
+  (Operation loops
+    "Every review loop of a project, by run id, each its summary."
+    {:signature [:=> [:catn [:project :any]] [:map-of :string :map]]})
+  (Operation all-loops
+    "Every review loop the core holds, whatever its project, by core key."
+    {:signature [:=> [:catn] [:map-of :string :map]]})
+  (Operation loop-of-run
+    "The loop stream whose run is a run id, whatever its project, as [key summary], or nothing."
+    {:signature [:=> [:catn [:run-id :string]] [:maybe [:tuple :string :map]]]
+     :delegates [all-loops]})
+  (Operation report-command
+    "The command that prints a loop's report — what a reader is pointed at, in place of a file."
+    {:signature [:=> [:catn [:run-id :string]] :string]})
+  (Operation sealed-report
+    "The report a loop was sealed with, as a reader outside its process holds it, or nothing."
+    {:signature [:=> [:catn [:project :any] [:run-id :string]] [:maybe :map]]
+     :delegates [loop-key newest-record]})
+  (Operation entry-loop-id
+    "The loop a ledger entry names: its run id, or the run its older report path names."
+    {:signature [:=> [:catn [:entry [:maybe :map]]] [:maybe :string]]})
+  (Operation import-loop!
+    "Bring a loop run before loops were streams into the core whole, in one commit. The only
+     writer of a loop stream that names no workstream."
+    {:signature [:=> [:catn [:project :any] [:run-id :string] [:ident :map] [:rs [:sequential :map]]
+                            [:status :keyword] [:at [:maybe :string]] [:rounds [:? [:maybe :int]]]]
+                 :keyword]
+     :delegates [loop-key]})
+  (Operation loop-appender
+    "An ordered appender for a loop stream this process alone writes: append queues, flush waits
+     until the queue is committed, close stops it."
+    {:signature [:=> [:catn [:k :string]] :map]})
+  (Operation append-loop!
+    "Append records to a loop stream in order from a process that is not the loop's own — the
+     settling of a loop that died — answering whether every one was committed in time."
+    {:signature [:=> [:catn [:k :string] [:rs [:sequential :map]] [:timeout-ms [:? :int]]] :boolean]}))

@@ -22,7 +22,7 @@
    [nido.coordinator.report :as report]
    [nido.core.client :as client]))
 
-(defn ^{:malli/schema [:=> [:cat :map] :map]} ->event
+(defn- ^{:malli/schema [:=> [:cat :map] :map]} ->event
   "Record `r` as the ledger event of its kind: `:format` for `:kind`, without its `:seq`, `:at` and
    `:from`."
   [r]
@@ -33,7 +33,7 @@
   [e]
   (-> e (dissoc :format) (assoc :kind (:format e))))
 
-(defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]} parse
+(defn- ^{:malli/schema [:=> [:cat :map] [:maybe :map]]} parse
   "Record `r` read against its kind's read contract, as `report/parse-event` reads an entry, with
    its `:seq`, `:at` and `:from`; nil when it does not read — a record of a kind this reader is too
    old or too new for. `:at` is absent on a record appended before records carried it."
@@ -43,7 +43,7 @@
                        (:from r) (assoc :from (:from r))))
        (catch Exception _ nil)))
 
-(defn ^{:malli/schema [:=> [:cat :map] :map]} checked
+(defn- ^{:malli/schema [:=> [:cat :map] :map]} checked
   "Record `r` when it satisfies its kind's write contract; throws `report/validate-event`'s
    explanation otherwise."
   [r]
@@ -369,7 +369,8 @@
   "An ordered appender for loop stream `k`, which this process alone writes:
    `{:append! (fn [record]) :flush! (fn [timeout-ms]) :close! (fn [])}`. `append!` queues and
    returns; one thread commits the records in order, each after the seq the last one was given,
-   and retries one the core cannot answer for up to `*append-retry-ms*` — a loop outlives the
+   and retries one the core cannot answer for up to `*append-retry-ms*`, under the key and seq it
+   was first sent with, so a commit whose reply was lost is answered, not made twice — a loop outlives the
    core's restarts, and dropping what it emitted meanwhile would leave its stream short. `flush!`
    waits until every queued record is committed or the timeout passes, answering whether the
    queue drained; a record the core refused is reported once on stderr and skipped."
@@ -391,10 +392,14 @@
                           (= :stale (get-in o [:refused :reason])) (do (reset! n nil) (recur))
                           (and (or (nil? o) (client/unavailable? o) (:error o))
                                (< (System/currentTimeMillis) deadline))
-                          (do (Thread/sleep 1000) (reset! n nil) (recur))
-                          :else (binding [*out* *err*]
-                                  (println "nido: loop record not kept on" k "-"
-                                           (pr-str (or (:refused o) (:error o) (:unavailable o))))))))))
+                          ;; Resent under the key and seq it was first sent with: a commit whose
+                          ;; reply was lost answers its outcome again, rather than the record
+                          ;; committing a second time under the next seq.
+                          (do (Thread/sleep 1000) (recur))
+                          :else (do (reset! n nil)
+                                    (binding [*out* *err*]
+                                      (println "nido: loop record not kept on" k "-"
+                                               (pr-str (or (:refused o) (:error o) (:unavailable o)))))))))))
         worker  (doto (Thread. ^Runnable
                        (fn []
                          (loop []
@@ -402,6 +407,9 @@
                              (when-not (identical? r stop)
                                (try (commit! r)
                                     (catch Throwable t
+                                      ;; Its outcome unknown: the next record reads the count
+                                      ;; again rather than taking this one's key and seq.
+                                      (reset! n nil)
                                       (binding [*out* *err*]
                                         (println "nido: loop record not kept on" k "-" (.getMessage t))))
                                     (finally (swap! pending dec)))

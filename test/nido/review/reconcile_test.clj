@@ -81,7 +81,7 @@
      k)))
 
 (defn- read-back [run-id]
-  (frontend/stream-report (loop-key run-id)))
+  (frontend/read-report (loop-key run-id)))
 
 (defn- ended? [run-id]
   (:closed? (records/loop-of (loop-key run-id))))
@@ -276,30 +276,6 @@
            (is (= "running" (:status (read-back "review-dead")))
                "left non-terminal ON PURPOSE, so the refusal repeats for as long
                 as something is still rewriting the branch")))))))
-
-(deftest the-loops-own-persist-does-not-hold-an-orphan
-  (in-tmp-home
-   (fn []
-     (with-redefs [queue/enqueue! (constantly "/q/1.edn")]
-       ;; Ctrl-C reaps the fixers and THEN runs the shutdown hook, whose
-       ;; `:run-interrupted` folds to (or (interrupted report at) report) — for a
-       ;; run mid-repair the report is unchanged and persisted anyway. So all
-       ;; three things that persist touches carry the moment of the stop:
-       ;; report.json, the tmp it renames over, and the directory entry that
-       ;; rename creates and removes. Only agent.log says when a fixer last did
-       ;; anything, and here that was five minutes ago.
-       (do (write-run! (report-in "review-dead" tree fixing) 0
-                       {"agent.log" (* 5 60 1000)})
-         (spit (str (fs/path (cstate/run-dir "review-dead") "report.json.tmp")) "")
-         (let [out (reconcile/settle! {:cwd tree :run-id "review-mine"})]
-           (is (empty? (:writing out))
-               "the window exists to wait out a live fixer; counting the loop's
-                own dying write starts it a minute after the reap instead of at
-                it, and the loop is the thing that died")
-           (is (= 1 (count (:settled out))))
-           (is (not (:proceed? out))
-               "settled is not proceed — a branch left mid-repair still refuses
-                this caller, but once rather than for a minute")))))))
 
 (deftest an-orphan-is-dated-by-its-agents-last-write
   (in-tmp-home
@@ -535,8 +511,7 @@
   (in-tmp-ws
    (fn [ws-id]
      (write-run! (report-in "review-live" tree killed-mid-fix) (* 5 60 1000))
-     (activity/with-claim :brian ws-id {:kind :diff-review :run-id "review-live"
-                                        :report-path nil}
+     (activity/with-claim :brian ws-id {:kind :diff-review :run-id "review-live"}
        (fn []
          (is (empty? (reconcile/settle-abandoned! {})))
          (is (= "running" (:status (read-back "review-live")))
@@ -615,8 +590,7 @@
    (fn []
      (let [k (records/open-loop! :brian "design-loop-dead" {:ws "brian/ws-1" :kind :design-round})]
        (records/append-loop! k [{:kind :report-opened :report {:run-id "design-loop-dead" :status "running"}}])
-       (activity/with-claim :brian "ws-1" {:kind :design-round :run-id "design-loop-dead"
-                                           :report-path nil}
+       (activity/with-claim :brian "ws-1" {:kind :design-round :run-id "design-loop-dead"}
          (fn []
            (is (empty? (reconcile/end-dead-loops!))
                "an unexpired claim naming the run is a live loop, however quiet")

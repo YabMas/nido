@@ -3,6 +3,7 @@
   (:require
    [clojure.test :refer [deftest is]]
    [nido.coordinator.agent]
+   [nido.coordinator.record.activity]
    [nido.review.loop :as rloop]))
 
 (defn- stage [name f] {:name name :run f})
@@ -868,6 +869,17 @@
     (is (= :timed-out (:status out)))
     (is (= 1 @rounds) "the round in flight finishes; none starts after the clock")
     (is (= :timed-out (:status (last @events))))))
+
+(deftest a-run-whose-claim-lapsed-starts-no-further-round
+  (let [rounds (atom 0)
+        lapsed (atom false)
+        pipe   [(stage :review (fn [c] (swap! rounds inc) (reset! lapsed true)
+                                 (assoc c :findings [{:title (str "x" @rounds)}])))]
+        out    (with-bindings {#'nido.coordinator.record.activity/*claim*
+                               {:lapsed lapsed :on-lapse (atom {})}}
+                 (run-loop {:run-id "r1" :pipeline pipe}))]
+    (is (= :timed-out (:status out)))
+    (is (= 1 @rounds) "the round in flight finishes; none starts once the claim lapsed")))
 
 (deftest every-launch-in-a-round-sees-the-run-s-deadline
   (let [seen (atom nil)

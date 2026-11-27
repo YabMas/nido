@@ -97,7 +97,7 @@
 
    Enough for the summary a fixer ends on — what it changed, and what it could
    not check — and short of the transcript some end on instead. The whole text
-   is on the fix row in report.json either way, so the cap costs a reader
+   is on the fix row in the loop's report either way, so the cap costs a reader
    nothing and bounds a prompt that is otherwise sized by however talkative one
    agent was.
 
@@ -2243,7 +2243,7 @@
    it re-derives the same repair from a fresh session and hands it to a fixer
    whose own refutation it has never read. One fixer refused a P1 with four
    hundred words out of the shipped bundle it had gone and read; the finding's
-   disposition did not move, the words reached report.json and nothing else, and
+   disposition did not move, the words reached the loop's report and nothing else, and
    only a conflict ending the run stopped the next round paying for them again.
 
    Deliberately NOT called a decline in the text below. `declined` is a

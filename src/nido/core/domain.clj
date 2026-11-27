@@ -117,9 +117,10 @@
                         ; A run's state also carries :run, its identity {:id :project :trigger :goal
                         ; :profile :payload :fired-at}: absent on a workstream, so a workstream's
                         ; state reads as it did before runs were a kind.
-                        ; A journal's carries :journal {:project :name}, and it and a run's carry
-                        ; :records, in append order, each its record with the :seq it was given,
-                        ; :record-count, and :record-newest {kind seq}: each kind's newest record.
+                        ; A journal's carries :journal {:project :name}, and it, a run's and a
+                        ; loop's carry :record-count and :record-newest {kind seq}: each kind's
+                        ; newest record. The records themselves are kept by (stream, seq) beside
+                        ; the state, never in it.
                         ; A loop's carries :loop {:run-id :project :ws :kind :target :started-at
                         ; :imported?} and, once ended, :loop-end {:status :at :rounds}.
                         ; A workstream's :review-claim {:run-id :kind :target :lease-until} is the
@@ -430,17 +431,15 @@
   (assoc state :journal journal))
 
 (defn ^{:malli/schema [:=> [:cat :map] :int]} record-count
-  "How many records stream `state` holds. A state folded before streams counted their records
-   counts the records it carries."
+  "How many records stream `state` holds. A state stored before streams counted their records,
+   and not yet rebuilt, counts the records it carried."
   [state]
   (or (:record-count state) (count (:records state))))
 
 (defmethod evolve :record-appended [state {:keys [record seq]}]
   ;; An event committed before records were kept by seq carries none: it is the next.
-  (let [n (or seq (inc (record-count state)))
-        r (assoc record :seq n)]
+  (let [n (or seq (inc (record-count state)))]
     (-> state
-        (update :records (fnil conj []) r)
         (assoc :record-count n)
         (assoc-in [:record-newest (:kind record)] n))))
 
@@ -873,7 +872,7 @@
     (not= empty-state state) (refuse :stream-not-empty)
     (loop-malformed loop true) (refuse (loop-malformed loop true))
     :else (accept {:event :loop-opened
-                   :loop (select-keys loop [:run-id :project :ws :kind :target :started-at])})))
+                   :loop (select-keys loop [:run-id :project :ws :kind :target :started-at :pid])})))
 
 (defmethod decide :end-loop [state {:keys [status at rounds]}]
   (cond
@@ -1356,8 +1355,9 @@
    summary kept before the key existed still reads equal to its state's.
 
    A run's summary is its identity under :run, its `run-status`, the detail its turn or session
-   ended with, :closed? once it is over, and its records; it never asks. A journal's is its
-   identity under :journal and how many records it holds — the records themselves are its state's.
+   ended with, and :closed? once it is over; it never asks. A journal's is its identity under
+   :journal and how many records it holds. The records themselves are neither's: they are kept by
+   (stream, seq) beside the state.
 
    A reading, never an event: core-store keeps it beside the state it is read from, in the same
    transaction, and rebuilds it with the state."
@@ -1370,8 +1370,7 @@
                :status  (run-status state)
                :detail  (or (:detail t) (get-in u [:session :detail]))
                :closed? (not= :open (:status u))
-               :asking? false
-               :records (vec (:records state))}
+               :asking? false}
         (seq (refused-sessions state)) (assoc :refused-sessions (refused-sessions state))))
     (cond
       (:journal state)

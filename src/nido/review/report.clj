@@ -1,10 +1,8 @@
 (ns nido.review.report
   "The review report: a single immutable value that is BOTH the defined report
    shape and the per-round ledger. Built by folding the engine's typed events
-   (apply-event). Pure — persistence is one explicit fn (persist!)."
+   (apply-event). Pure — the report is kept as its loop stream's records, never as a file."
   (:require
-   [babashka.fs :as fs]
-   [cheshire.core :as json]
    [clojure.string :as str]
    [nido.coordinator.report :as creport]))
 
@@ -261,7 +259,7 @@
 
    Applied ones alone. A reshape the stage refused becomes a park and travels
    with the other open findings, so what is missing everywhere outside
-   report.json is the one that succeeded — the loop rewriting the branch under
+   the loop's report is the one that succeeded — the loop rewriting the branch under
    the person who asked it to review one."
   [report]
   (into []
@@ -406,7 +404,7 @@
   "Rows as the stack has them: layers bottom→top by :index, the composition pass
    last.
 
-   Ordering belongs here rather than in the renderer because report.json is the
+   Ordering belongs here rather than in the renderer because the report is the
    durable artifact — a renderer that sorted would leave every other reader of
    the file holding an order nobody chose. And the order nobody chose is what
    was there: rows arrived split into reviewed-then-skipped simply because
@@ -1180,7 +1178,7 @@
    the count that ends it are of one set of attempts.
 
    A `:declined` row carrying `:ran? false` is a launch that never started, in a
-   report.json written before those had a list of their own — and such a report
+   report written before those had a list of their own — and such a report
    is still re-summarized, when a later run settles it as an orphan."
   [ph]
   (concat (:fixes ph) (:rolled-back ph) (:stranded ph)
@@ -1967,14 +1965,4 @@
            (cond-> {:owed (vec owed) :stamped (vec stamped)}
              because (assoc :because because)))))
 
-;; ---- persistence ---------------------------------------------------------
 
-(defn ^{:malli/schema [:=> [:cat :ReviewReport :Path] :any]}
-  persist!
-  "Atomically write `report` to `path` as pretty JSON: write <path>.tmp then
-   rename over `path`, so a concurrent reader never sees a half-written file."
-  [report path]
-  (let [tmp (str path ".tmp")]
-    (fs/create-dirs (fs/parent path))
-    (spit tmp (json/generate-string report {:pretty true}))
-    (fs/move tmp path {:replace-existing true :atomic-move true})))

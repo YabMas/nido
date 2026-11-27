@@ -31,7 +31,7 @@
     "max-iters" "owed-second-reading" "underivable" "nothing-to-amend" "retreated"
     "premise-unverified" "fix-declined" "fix-unrouted" "fix-rolled-back" "fix-conflicted"})
 
-(defn ^{:malli/schema [:=> [:cat [:maybe :string]] :keyword]}
+(defn- ^{:malli/schema [:=> [:cat [:maybe :string]] :keyword]}
   outcome
   "A run status's class: :converged, :handed or :failed."
   [status]
@@ -39,7 +39,7 @@
         (handed status)    :handed
         :else              :failed))
 
-(defn ^{:malli/schema [:=> [:cat :string] [:maybe :keyword]]}
+(defn- ^{:malli/schema [:=> [:cat :string] [:maybe :keyword]]}
   kind-of
   "Which loop a run id belongs to, or nil for a run that is not a review loop."
   [run-id]
@@ -153,7 +153,7 @@
   (let [f (if (= :handed measure) #(format "%.0f%%" (* 100 %)) #(format "%.1f" (double %)))]
     (str (name kind) " " (str/replace (name measure) "-" " ") " " (f before) " → " (f now))))
 
-(defn ^{:malli/schema [:=> [:cat :keyword] :string]}
+(defn- ^{:malli/schema [:=> [:cat :keyword] :string]}
   release-path
   "Where a person's release of the sweep's convergence hold is kept, for `project`."
   [project]

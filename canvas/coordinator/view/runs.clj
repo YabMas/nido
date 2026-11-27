@@ -6,30 +6,34 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.daemon.brakes :as brakes]
-            [canvas.coordinator.record.runs :as runs :refer [Run]]
+            [canvas.coordinator.record.records :as records]
             [canvas.coordinator.record.state :as state]
             [fukan.common.typing.malli]))
 
 (Module view-runs
-  "The runs screen: every Run, grouped and rendered, plus the alerts bar above it."
+  "The runs screen: every run the core holds, grouped and rendered, plus the alerts bar above it.
+
+   What it hides is how runs and loop streams in the core are read and grouped, and how breaker
+   and coordinator-status lines are worded."
   (Operation read-all-runs
-    "Every Run on disk. Malformed ones are skipped rather than fatal — one unreadable run must
-     not blank the screen that would have shown you the other forty."
-    {:signature [:=> [:catn] [:vector Run]]
-     :delegates [runs/read-run state/runs-dir]})
+    "Every run the core holds for every registered project, in the shape the screen reads, its
+     state the core's run status. A project the core cannot answer for contributes none rather
+     than blanking the screen that would have shown you the other forty."
+    {:signature [:=> [:catn] [:vector :map]]
+     :delegates [records/runs]})
   (Operation classify
-    "Which display group a Run belongs to, from its state."
-    {:signature [:=> [:catn [:run Run]] :keyword]})
+    "Which display group a run belongs to, from its state."
+    {:signature [:=> [:catn [:run :map]] :keyword]})
   (Operation grouped-runs
     "Runs partitioned into display groups."
-    {:signature [:=> [:catn [:all-runs [:vector Run]]] :map]
+    {:signature [:=> [:catn [:all-runs [:sequential :map]]] :map]
      :delegates [classify]})
   (Operation run-subject
-    "A recognisable label for a Run — the ticket it is about, not its id."
-    {:signature [:=> [:catn [:run Run]] :string]})
+    "A recognisable label for a run — the ticket it is about, not its id."
+    {:signature [:=> [:catn [:run :map]] :string]})
   (Operation format-row
-    "One Run as a display line."
-    {:signature [:=> [:catn [:run Run]] :string]
+    "One run as a display line."
+    {:signature [:=> [:catn [:run :map]] :string]
      :delegates [run-subject]})
   (Operation format-age
     "How long ago, in words."

@@ -70,13 +70,13 @@
 (defn ^{:malli/schema [:=> [:cat :int] [:vector :map]]}
   replay-recent!
   "`replay` over every record run started in the last `days` days, each its loop stream's report
-   (`frontend/stream-report`). Throws when the core cannot be reached."
+   (`frontend/read-report`). Throws when the core cannot be reached."
   [days]
   (let [since (str (.minus (Instant/now) (Duration/ofDays days)))]
     (into []
           (comp (filter (fn [[_ sm]] (re-find #"^(design|baseline)-loop-" (str (get-in sm [:loop :run-id])))))
                 (filter (fn [[_ sm]] (>= (compare (str (get-in sm [:loop :started-at])) since) 0)))
-                (keep (fn [[k _]] (try (some-> (frontend/stream-report k) replay)
+                (keep (fn [[k _]] (try (some-> (frontend/read-report k) replay)
                                        (catch Exception _ nil)))))
           (records/all-loops))))
 
@@ -87,7 +87,7 @@
   (< (:rounds replayed) (:rounds recorded)))
 
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
-  line
+  replay-line
   "One divergence as a line."
   [{:keys [run-id recorded replayed]}]
   (str run-id ": recorded " (name (:status recorded)) " after " (:rounds recorded)

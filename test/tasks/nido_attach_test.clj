@@ -49,8 +49,7 @@
       (let [id (a-ws)
             followed (atom nil)
             holder {:kind :design-round :target {:seq 9} :run-id "r-1"
-                    :report-path "/nowhere/report.json"
-                    :started-at "2026-09-08T00:00:00Z" :pid 1}]
+                    :lease-until 0}]
         (baselined! id)
         (with-redefs [activity/read-live (constantly holder)
                       attach/follow-holder! (fn [_p _w h]

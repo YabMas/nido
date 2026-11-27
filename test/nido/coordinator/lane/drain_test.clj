@@ -92,8 +92,7 @@
   (with-redefs [stages/project+ws-from-cwd (fn [_] [p slice])]
     (review/append-review-entry! "/wt" {:status :converged :findings []
                                         :design (stages/discover-design-record "/wt")}
-                                 {:summary {:rounds 1 :fix-attempts 0} :target {:base "main" :base-rev "abc"}}
-                                 "/runs/r/report.json")))
+                                 {:summary {:rounds 1 :fix-attempts 0} :target {:base "main" :base-rev "abc"}})))
 
 (defn- unresolved-review!
   "Slice `slice`'s review under its recipe version, ended with findings left standing."
@@ -101,8 +100,7 @@
   (with-redefs [stages/project+ws-from-cwd (fn [_] [p slice])]
     (review/append-review-entry! "/wt" {:status :unresolved :findings []
                                         :design (stages/discover-design-record "/wt")}
-                                 {:summary {:rounds 1 :fix-attempts 0} :target {:base "main" :base-rev "abc"}}
-                                 "/runs/r/report.json")))
+                                 {:summary {:rounds 1 :fix-attempts 0} :target {:base "main" :base-rev "abc"}})))
 
 (defn- landed!
   "Slice `slice` reviewed and recorded landed."
@@ -410,8 +408,7 @@
             (is (nil? (review/no-yardstick "/wt")) "so the diff loop runs on it")
             (is (= :appended (:ledger (review/append-review-entry!
                                        "/wt" {:status :converged :findings [] :design y}
-                                       {:summary {:rounds 1 :fix-attempts 0} :target {:base "main" :base-rev "abc"}}
-                                       "/runs/r/report.json"))))
+                                       {:summary {:rounds 1 :fix-attempts 0} :target {:base "main" :base-rev "abc"}}))))
             (is (= :slice-reviewed (:at (pipeline/of p slice)))
                 "its :review cites the version, which the slice recipe reads as reviewed")))))))
 

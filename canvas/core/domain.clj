@@ -137,4 +137,12 @@
   (Operation exhaustion-backoff-ms
     "How long the conductor waits before its next wake after its nth consecutive exhausted turn:
      doubling, bounded."
-    {:signature [:=> [:catn [:n :int]] :int]}))
+    {:signature [:=> [:catn [:n :int]] :int]})
+  (Operation record-count
+    "How many records a stream's state holds; a state stored before streams counted their records
+     counts the records it carried."
+    {:signature [:=> [:catn [:state :map]] :int]})
+  (Operation review-claim
+    "The review claim that holds on a workstream's state at a moment: its lease while unexpired,
+     else nothing. A claim is a lease, so a dead holder's lapses with it."
+    {:signature [:=> [:catn [:state :map] [:now :int]] [:maybe :map]]}))

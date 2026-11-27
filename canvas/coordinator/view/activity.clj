@@ -5,6 +5,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.activity :as claims]
+            [canvas.coordinator.record.records :as records]
             [canvas.coordinator.record.state :refer [WorkstreamId]]
             [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
@@ -178,11 +179,7 @@
      claim its running turn holds. Reads nothing."
     {:signature [:=> [:catn [:obs Observation]] Activity]})
   (Operation observe
-    "The activity claim held on a workstream now, with its round's progress — what a turn the core
-     runs is doing. Never evidence that anything runs."
+    "The activity claim held on a workstream now, with its round's progress — the newest :progress
+     record of its loop's stream — what a turn the core runs is doing. Never evidence that anything runs."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :map]]
-     :delegates [claims/read-live round-progress]})
-  (Operation round-progress
-    "How far a running round has got — its number, the phase running, what its judging
-     raised — read off the report it keeps as it goes."
-    {:signature [:=> [:catn [:report [:maybe :map]]] [:maybe :map]]}))
+     :delegates [claims/read-live records/newest-record]}))

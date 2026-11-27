@@ -6,7 +6,6 @@
    them holds state, and that is what lets the driver run them in any order it likes."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [canvas.coordinator.record.runs :as runs]
             [canvas.coordinator.record.session :refer [Session]]
             [canvas.coordinator.record.standing :as standing]
             [canvas.coordinator.record.state :refer [WorkstreamId SessionName]]

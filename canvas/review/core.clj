@@ -331,9 +331,7 @@
      The one write of the run's tail that lands on the REVIEWED branch, which is the one place
      a reader of the run may not go and look. What was owed is carried beside what was stamped,
      because the stamp is best-effort per layer: a partial one shows nowhere else."
-    {:signature [:=> [:catn [:report ReviewReport] [:outcome :map]] ReviewReport]})
-  (Operation persist! "Write the report atomically, so a reader never sees half of one."
-    {:signature [:=> [:catn [:report ReviewReport] [:path Path]] :any]}))
+    {:signature [:=> [:catn [:report ReviewReport] [:outcome :map]] ReviewReport]}))
 
 (Module review-reconcile
   "Settling the review runs that died on a tree, so a new one can start.
@@ -371,7 +369,7 @@
      it stopped and under which fixer, and what the last run left owed, carried unaged because
      a run that stopped did not finish asking about it."
     {:signature [:=> [:catn [:pre :map] [:post :map] [:prior [:sequential :map]]
-                  [:report-path [:maybe :string]]] :map]})
+                  [:run-id [:maybe :string]]] :map]})
   (Operation settle!
     "Force each of them terminal, keep what it was holding on the workstream, queue its
      analysis, and say whether the caller may review the tree. Settles nothing, and proceeds,
@@ -386,7 +384,11 @@
      is a live holder's to settle; a tree with no workstream has no claim that could prove its
      runs dead, and is left alone."
     {:signature [:=> [:catn [:opts :map]] [:sequential :map]]
-     :delegates [settle!]}))
+     :delegates [settle!]})
+  (Operation end-dead-loops!
+    "End every loop stream a dead loop left unended that holds nothing to settle, answering their
+     keys. A dead loop is one whose claim lapsed; its stream is ended :abandoned."
+    {:signature [:=> [:catn] [:vector :string]]}))
 
 (Module review-retreat
   "What a superseding record gave up, and what it grew.
@@ -488,20 +490,45 @@
    same run renders as one line per event when nobody is watching it live."
   (Operation plain? "Whether output is not an interactive terminal."
     {:signature [:=> [:catn] :boolean]})
-  (Operation emit-fn "The emit function: fold each event into the report and show it."
-    {:signature [:=> [:catn [:report-atom :any] [:report-path Path] [:clock :any] [:plain? :boolean]] :any]})
+  (Operation emit-fn "The emit function: fold each event into the report, append it to the loop's
+    stream, and show it."
+    {:signature [:=> [:catn [:report-atom :any] [:clock :any] [:plain? :boolean] [:sink [:? :any]]] :any]})
+  (Operation report-atom "The atom a loop holds its report in, carrying the sink its records go to."
+    {:signature [:=> [:catn [:report :map]] :any]})
+  (Operation open-sink! "Give a sink the append its records are written with from now on, after
+    the ones it held."
+    {:signature [:=> [:catn [:sink :any] [:append [:=> [:cat :map] :any]]] :nil]})
+  (Operation sink-of "The sink a report atom writes its records through."
+    {:signature [:=> [:catn [:ra :any]] :any]})
+  (Operation amend! "Change the report in place and append what changed to its loop stream as an
+    :report-amended record — a change that is not an event still reaches the stream."
+    {:signature [:=> [:catn [:ra :any] [:f [:=> [:cat :any] :any]] [:args [:* :any]]] :any]
+     :delegates [sink-of]})
+  (Operation event->record "A report event as the loop-stream record that carries it."
+    {:signature [:=> [:catn [:event :map]] :map]})
+  (Operation round-progress
+    "How far a running round has got — its number, the phase running, what its judging raised —
+     read off the report it keeps as it goes."
+    {:signature [:=> [:catn [:report [:maybe :map]]] [:maybe :map]]})
+  (Operation sealed "A report as a reader outside this process holds it — through JSON — so a
+    :report-final record and an imported report.json read alike."
+    {:signature [:=> [:catn [:report [:maybe :map]]] [:maybe :map]]})
+  (Operation opened-report "The report a loop stream was opened with — its target and identity,
+    before any round — or nothing."
+    {:signature [:=> [:catn [:k :string]] [:maybe :map]]})
   (Operation tty-size "The terminal's dimensions."
     {:signature [:=> [:catn] :map]})
   (Operation fit "A string bounded to a width and height, eliding the middle."
     {:signature [:=> [:catn [:s :string] [:geom :map]] :string]})
   (Operation with-live-frame "Animate a frame while a body runs."
     {:signature [:=> [:catn [:opts :map]] :any] :delegates [tty-size fit]})
-  (Operation read-report "A run's report off disk, or nothing when it is absent or unreadable."
-    {:signature [:=> [:catn [:path Path]] [:maybe :map]]})
+  (Operation read-report "The report a loop's stream in the core folds to, or nothing when it holds
+    none."
+    {:signature [:=> [:catn [:loop-key :string]] [:maybe :map]]})
   (Operation follow!
     "Paint someone ELSE's run until they finish. The same animator over a different frame source:
-     the holder writes its report atomically on every event and the renderer is pure over one, so
-     joining a live run is a read rather than a channel. Writes nothing anywhere — a follower
+     the holder appends every event to its loop stream and the renderer is pure over the report
+     that stream folds to, so joining a live run is a read rather than a channel. Writes nothing anywhere — a follower
      that touched the report, the ledger or the claim could damage the run it came to watch."
     {:signature [:=> [:catn [:opts :map]] :any] :delegates [read-report with-live-frame]})
   (Operation recording-interruption
@@ -529,6 +556,10 @@
   (Operation diverged?
     "Whether today's engine would have ended a run before its recorded end."
     {:signature [:=> [:catn [:r :map]] :boolean]})
+  (Operation replay
+    "Drive the round loop over one record run's recorded rounds: what was recorded beside what
+     today's engine replays, or nothing for a report with no judged round."
+    {:signature [:=> [:catn [:run :map]] [:maybe :map]]})
   (Operation replay-line
     "One divergence as a line."
     {:signature [:=> [:catn [:r :map]] :string]}))

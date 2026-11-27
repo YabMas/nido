@@ -391,29 +391,14 @@
         answer))))
 
 (defn- held-claims
-  "The run ids of every review claim held now, in any project's workstreams, and whether one is
-   held by something whose payload cannot be read yet. The core's unexpired claims, which name
-   their run whether or not its session is still registered — a run stopped while its round
-   still holds the claim is found holding it — beside any activity lock a loop from before the
-   core held claims still takes. A core that cannot answer is read as an unread claim: nothing
-   is reaped while who holds what cannot be told."
+  "The run ids of every review claim the core holds unexpired now, in any project's workstreams,
+   and whether the claim set could not be read. A claim names its run whether or not its session
+   is still registered — a run stopped while its round still holds the claim is found holding it.
+   A core that cannot answer is read as an unread claim: nothing is reaped while who holds what
+   cannot be told."
   []
-  (let [projects (fs/path (cstate/nido-root) "projects")
-        core     (try {:run-ids (activity/live-run-ids) :unread? false}
-                      (catch Exception _ {:run-ids #{} :unread? true}))]
-    (reduce
-     (fn [acc lock]
-       (let [ws-dir  (fs/parent lock)
-             project (keyword (str (fs/file-name (fs/parent (fs/parent ws-dir)))))
-             ws-id   (str (fs/file-name ws-dir))]
-         (if-not (activity/lock-held? project ws-id)
-           acc
-           (if-let [run-id (:run-id (activity/read-live-lock project ws-id))]
-             (update acc :run-ids conj run-id)
-             (assoc acc :unread? true)))))
-     core
-     (when (fs/directory? projects)
-       (fs/glob projects "*/workstreams/*/activity.lock")))))
+  (try {:run-ids (activity/live-run-ids) :unread? false}
+       (catch Exception _ {:run-ids #{} :unread? true})))
 
 (defn- ended-loops
   "The run id of every loop stream the core holds ended, or nil when the core cannot answer."
@@ -423,8 +408,8 @@
        (catch Exception _ nil)))
 
 (defn- claim-held?
-  "Whether a run still holds a workstream's activity claim: a held claim names `run-id`, or one is
-   held whose payload cannot be read yet, which fails safe as this run's. A record round holds the
+  "Whether a run still holds a workstream's review claim: a held claim names `run-id`, or the
+   claims could not be read, which fails safe as this run's. A record round holds the
    claim around its `with-reading!`, so a run whose report is sealed can still be inside its
    function while the claim stands."
   [{:keys [run-ids unread?]} run-id]

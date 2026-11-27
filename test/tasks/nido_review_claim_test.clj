@@ -34,8 +34,7 @@
     (records/end-loop! k status "2026-09-03T10:30:00Z")))
 
 (def their {:kind :diff-review :run-id "review-7" :pid 4242
-            :started-at "2026-09-03T10:00:00Z"
-            :report-path "/runs/review-7/report.json"})
+            :started-at "2026-09-03T10:00:00Z"})
 
 (deftest a-refusal-says-what-is-running-not-that-something-is
   (let [msg (review/refusal-lines {:kind :design-round} their nil)]
@@ -89,7 +88,7 @@
   (let [ran (atom false)]
     (with-redefs [review/claimed-workstream (constantly [:nido "ws-1"])]
       (is (= :ok (review/claiming {:cwd "/in/a/session" :kind :diff-review
-                                   :run-id "r" :report-path "/p"}
+                                   :run-id "r"}
                                   (fn [] (reset! ran true) :ok)))))
     (is (true? @ran))))
 
@@ -101,18 +100,17 @@
       (binding [*err* err]
         (dotimes [_ 2]
           (is (= :refused (review/claiming {:cwd "/definitely/not/a/session" :kind :diff-review
-                                            :run-id "r" :report-path "/p"}
+                                            :run-id "r"}
                                            (fn [] (swap! ran inc)))))))
       (is (zero? @ran))
       (is (str/includes? (str err) "no workstream resolves")))))
 
 (deftest a-claimed-loop-writes-its-stream-and-ends-it
   (let [ra   (frontend/report-atom {:run-id "review-s" :status "running" :rounds []})
-        emit (frontend/emit-fn ra "/nonexistent/report.json" (constantly nil) false)]
-    (with-redefs [review/claimed-workstream (constantly [:nido "ws-1"])
-                  nido.review.report/persist! (fn [& _] nil)]
+        emit (frontend/emit-fn ra (constantly nil) false)]
+    (with-redefs [review/claimed-workstream (constantly [:nido "ws-1"])]
       (review/claiming {:cwd "/in/a/session" :kind :diff-review :run-id "review-s"
-                        :report-path nil :report-atom ra}
+                        :report-atom ra}
                        (fn []
                          (emit {:event :run-started :run-id "review-s" :cwd "/w" :base "main" :at "t0"})
                          (frontend/amend! ra assoc :status "converged")
@@ -123,17 +121,16 @@
           "every event, every change outside one, and last the report as it was sealed")
       (is (= "converged" (:status (records/sealed-report :nido "review-s"))))
       (is (= :converged (:status (records/loop-of k))))
-      (is (= "converged" (:status (frontend/stream-report k)))
+      (is (= "converged" (:status (frontend/read-report k)))
           "the stream folds to the report the loop held"))))
 
 (deftest a-rows-progress-is-read-from-the-loop-stream
   (let [ra   (frontend/report-atom {:run-id "review-p" :status "running" :rounds []})
-        emit (frontend/emit-fn ra "/nonexistent/report.json" (constantly nil) false)
+        emit (frontend/emit-fn ra (constantly nil) false)
         seen (atom [])]
-    (with-redefs [review/claimed-workstream (constantly [:nido "ws-1"])
-                  nido.review.report/persist! (fn [& _] nil)]
+    (with-redefs [review/claimed-workstream (constantly [:nido "ws-1"])]
       (review/claiming {:cwd "/in/a/session" :kind :diff-review :run-id "review-p"
-                        :report-path nil :report-atom ra}
+                        :report-atom ra}
                        (fn []
                          (emit {:event :run-started :run-id "review-p" :cwd "/w" :base "main" :at "t0"})
                          (emit {:event :phase-started :iter 1 :phase :review :at "t1"})
@@ -200,15 +197,15 @@
           (is (true? (stop?))))))))
 
 (deftest a-refusal-whose-holder-vanished-is-retried-and-then-said-out-loud
-  (testing "the lock attempt can lose and the read still come back empty, when
-            the holder exits in between. Detecting the refusal from what it
+  (testing "the take can be refused and the read still come back empty, when
+            the holder releases in between. Detecting the refusal from what it
             carries reads that as the body having run — a review that reviewed
             nothing, joined nobody and said nothing."
     (let [holding (promise)
           release (promise)
           holder  (future (activity/with-claim
                             :nido "ws-9"
-                            {:kind :diff-review :run-id "held-here" :report-path nil}
+                            {:kind :diff-review :run-id "held-here"}
                             (fn [] (deliver holding true) @release)))]
       (try
         @holding
@@ -218,7 +215,7 @@
                     (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-9"])
                                   activity/read-live (constantly nil)]
                       (review/claiming {:cwd "/in/a/session" :kind :diff-review
-                                        :run-id "r" :report-path "/p"}
+                                        :run-id "r"}
                                        (fn [] (reset! ran true) :ok))))]
           (is (false? @ran) "nothing ran — the claim was never taken")
           (is (= :refused res) "and the sentinel is never handed back as a result")
@@ -274,35 +271,18 @@
           (is (= :detached @joined) "followed; its report says nothing else"))))))
 
 (deftest a-payload-is-confirmed-before-anything-is-decided-on-it
-  (testing "read-live may hand back the PREVIOUS holder's payload while a
-            replacement holds the lock, and every decision made from one is
-            identity-sensitive: a join adopts that run's outcome, a refusal
-            names its pid as the process to kill"
-    (let [rp (str (fs/path (fs/create-temp-dir) "report.json"))]
-      (testing "a replacement that has published its own claim: the runs differ"
-        (with-redefs [activity/read-live (constantly (assoc their :run-id "review-8"))]
-          (is (nil? (@#'review/confirmed-holder their :nido "ws-1")))))
-      (testing "a FINISHED REPORT IS NOT A DEAD HOLDER. A run finalizes its
-                report and then keeps the claim through its post-processing —
-                the diff loop's design verdict launches an agent and can hold it
-                for minutes — so rejecting it here told the second caller to
-                kill a run doing exactly what it should. The window this used to
-                catch, where a replacement holds the lock and has not published,
-                is self-correcting: a follower stops on the same identity test
-                the moment the replacement publishes."
-        (spit rp "{\"status\":\"converged\",\"rounds\":[]}")
-        (let [holder (assoc their :report-path rp)]
-          (with-redefs [activity/read-live (constantly holder)]
-            (is (= holder (@#'review/confirmed-holder holder :nido "ws-1"))))))
-      (testing "and a live holder whose run is still going is confirmed"
-        (spit rp "{\"status\":\"running\",\"rounds\":[]}")
-        (let [holder (assoc their :report-path rp)]
-          (with-redefs [activity/read-live (constantly holder)]
-            (is (= holder (@#'review/confirmed-holder holder :nido "ws-1"))))))
-      (testing "as is one that has not written a report at all yet"
-        (let [holder (assoc their :report-path "/no/such/report.json")]
-          (with-redefs [activity/read-live (constantly holder)]
-            (is (= holder (@#'review/confirmed-holder holder :nido "ws-1")))))))))
+  (testing "read-live may hand back a replacement's claim, and every decision made from one is
+            identity-sensitive: a join adopts that run's outcome, a refusal names its pid as
+            the process to kill"
+    (testing "a replacement that has taken its own claim: the runs differ"
+      (with-redefs [activity/read-live (constantly (assoc their :run-id "review-8"))]
+        (is (nil? (@#'review/confirmed-holder their :nido "ws-1")))))
+    (testing "A FINISHED REPORT IS NOT A DEAD HOLDER. A run finalizes its report and then keeps
+              the claim through its post-processing — the diff loop's design verdict launches an
+              agent and can hold it for minutes — so a holder is confirmed by its claim alone"
+      (ended-loop! :nido "review-7" :converged)
+      (with-redefs [activity/read-live (constantly their)]
+        (is (= their (@#'review/confirmed-holder their :nido "ws-1")))))))
 
 (deftest a-finished-runs-status-never-becomes-this-invocations-answer
   (testing "a payload can be read while the claim changes hands, so the run we
@@ -310,10 +290,8 @@
             what says which: a replacement holding the claim means the payload
             was the previous holder's, and its verdict was reached before this
             request existed."
-    (let [rp    (str (fs/path (fs/create-temp-dir) "report.json"))
-          _     (spit rp "{\"status\":\"converged\",\"rounds\":[]}")
-          stale {:kind :diff-review :target {:base "main"} :run-id "review-old"
-                 :pid 4242 :started-at "2026-09-03T09:00:00Z" :report-path rp}
+    (let [stale {:kind :diff-review :target {:base "main"} :run-id "review-old"
+                 :pid 4242 :started-at "2026-09-03T09:00:00Z"}
           out   (java.io.StringWriter.)
           res   (binding [*out* out]
                   (with-redefs [frontend/follow! (constantly :detached)

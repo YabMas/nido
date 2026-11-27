@@ -33,8 +33,7 @@
   (with-redefs [stages/project+ws-from-cwd (fn [_] [p s])]
     (review/append-review-entry! "/wt" {:status :converged :findings []
                                         :design (stages/discover-design-record "/wt")}
-                                 {:summary {:rounds 1 :fix-attempts 0} :target {:base "main" :base-rev "abc"}}
-                                 "/runs/r/report.json")))
+                                 {:summary {:rounds 1 :fix-attempts 0} :target {:base "main" :base-rev "abc"}})))
 
 (defn- a-drain [& [exempt]]
   (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "wrap-conn deleted"})

@@ -38,9 +38,13 @@
         (old-loop! "design-loop-d" {:status "cleared" :started-at "2026-10-03T10:00:00Z" :rounds []
                                     :target {:code-cwd "/x/brian"}})
         (old-loop! "design-loop-x" {:status "asked" :target {:cwd "/elsewhere/thing"}})
+        (old-loop! "baseline-loop-e" {:status "cleared" :rounds [{}]
+                                      :target {:cwd "/x/brian-worktrees/s3"
+                                               :code-cwd (str (cstate/run-dir "baseline-loop-e") "/tree")}})
         (fs/create-dirs (cstate/run-dir "nido-session-recovery-1"))
         (let [{:keys [imported skipped]} (loop-import/import-all! (cstate/runs-dir))]
-          (is (= ["design-loop-d" "review-a" "review-c"] imported))
+          (is (= ["baseline-loop-e" "design-loop-d" "review-a" "review-c"] imported)
+              "a record loop whose :code-cwd is its reading tree resolves from the worktree it ran for")
           (is (= ["design-loop-x"] (map first skipped))
               "a worktree no registered project holds has no project to key the stream by"))
         (testing "each carries its kind, status, rounds, end time and the report, in one record"

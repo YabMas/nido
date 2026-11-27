@@ -1,8 +1,7 @@
 (ns tasks.nido-runs
-  "Bb task entry points for inspecting Run records and review loops.
-
-   A Run is read from its run.edn; a review loop from its loop stream in the core, which is the
-   only place what a loop did is kept.
+  "Bb task entry points for inspecting runs and review loops, both read from the core: a run
+   as the core summarises it, a review loop from its loop stream, which is the only place what a
+   loop did is kept.
 
    Usage:
      bb nido:runs:list [:state <kw>] [:trigger <kw>] [:project <kw>]
@@ -15,19 +14,10 @@
    [clojure.string :as str]
    [nido.coordinator.record.loop-import :as loop-import]
    [nido.coordinator.record.records :as records]
-   [nido.coordinator.record.runs :as runs]
    [nido.coordinator.record.state :as cstate]
+   [nido.coordinator.view.runs :as runs-view]
    [nido.platform.task-args :as task-args]
    [nido.review.frontend :as frontend]))
-
-(defn- all-runs []
-  (let [d (cstate/runs-dir)]
-    (when (fs/exists? d)
-      (->> (fs/list-dir d)
-           (filter fs/directory?)
-           (map (comp str fs/file-name))
-           sort
-           (keep runs/read-run)))))
 
 (defn- all-loops
   "Every review loop the core holds, oldest start first, each its summary — none when the core
@@ -47,7 +37,7 @@
   "Print loop `k`: its summary, then its report — as JSON alone when `json?`, for a reader that
    pipes it (`records/report-command`)."
   [k sm json?]
-  (let [r (frontend/stream-report k)]
+  (let [r (frontend/read-report k)]
     (if json?
       (println (json/generate-string (frontend/sealed r) {:pretty true}))
       (do (pp/pprint sm)
@@ -63,7 +53,7 @@
                     (if state   #(= (keyword (str state))   (:state %))   (constantly true))
                     (if trigger #(= (keyword (str trigger)) (:trigger %)) (constantly true))
                     (if project #(= (keyword (str project)) (:project %)) (constantly true)))
-        rs        (filter filter-fn (or (all-runs) []))
+        rs        (filter filter-fn (runs-view/read-all-runs))
         ls        (when-not trigger
                     (filter (every-pred
                              (if state   #(= (keyword (str state)) (:status %)) (constantly true))
@@ -83,14 +73,14 @@
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   show
   "bb nido:runs:show <run-id> [:json true] — a review loop is read from its stream in the core,
-   any other run from its run.edn."
+   any other run from the core's summary of it, followed by its agent log's tail."
   [& args]
   (let [[positionals opts] (task-args/split-args args)
         run-id          (some-> (first positionals) str)
         lp              (when run-id (try (records/loop-of-run run-id) (catch Exception _ nil)))]
     (if-let [[k sm] lp]
       (show-loop k sm (= "true" (str (:json opts))))
-     (if-let [r (and run-id (runs/read-run run-id))]
+     (if-let [r (and run-id (some #(when (= run-id (:id %)) %) (runs-view/read-all-runs)))]
       (do
         (pp/pprint r)
         (let [log (cstate/run-agent-log run-id)]

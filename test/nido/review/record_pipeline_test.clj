@@ -325,17 +325,15 @@
 
 (defn- persisted-phase
   "`out`, a stage's finished ctx, folded into a run report as `phase` and read
-   back off disk — what a reader of the finished run actually has, as against
+   back as the report was sealed — what a reader of the finished run actually has, as against
    what the stage returned."
   [phase out]
-  (let [path (str (fs/create-temp-file {:suffix ".json"}))]
-    (try
-      (-> (report/init {:run-id "r1" :cwd "/w" :base nil :started-at "t0"})
-          (report/apply-event {:event :phase-started :iter 1 :phase phase :at "t1"} nil)
-          (report/apply-event {:event :phase-finished :iter 1 :phase phase :at "t2" :ctx out} nil)
-          (report/persist! path))
-      (-> (json/parse-string (slurp path) true) :rounds first :phases first)
-      (finally (fs/delete-if-exists path)))))
+  (-> (report/init {:run-id "r1" :cwd "/w" :base nil :started-at "t0"})
+      (report/apply-event {:event :phase-started :iter 1 :phase phase :at "t1"} nil)
+      (report/apply-event {:event :phase-finished :iter 1 :phase phase :at "t2" :ctx out} nil)
+      json/generate-string
+      (json/parse-string true)
+      :rounds first :phases first))
 
 (defn- tree
   "A working-copy reading holding `entries`, path to content."

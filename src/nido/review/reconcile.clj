@@ -72,15 +72,6 @@
    refusal they then have to wait out."
   60000)
 
-(def ^:private engine-written
-  "The entries in a run dir the LOOP writes rather than one of its agents.
-
-   Both names are one write: `report/persist!` spits `report.json.tmp` and
-   renames it over `report.json`. That rename also creates and removes a
-   directory entry, which is why `last-write-ms` drops the run directory's own
-   mtime along with these two."
-  #{"report.json" "report.json.tmp"})
-
 (defn- last-write-ms
   "When one of `run-dir`'s own AGENTS last wrote, in epoch millis — nil when
    none of them ever has.
@@ -89,20 +80,15 @@
    the per-target logs and the answer files. `artifacts/` is the only
    subdirectory and the loop writes nothing into it.
 
-   THE ENGINE'S OWN WRITES ARE NOT EVIDENCE OF AN AGENT, and excluding them is
-   what makes this fold answer the question `writer-quiet-ms` asks of it.
-   `frontend/emit-fn` persists report.json on every event it folds, and the last
-   event of a stopped run is the `:run-interrupted` its shutdown hook emits —
-   which for a run mid-repair leaves the report unchanged and persists it
-   anyway. Folded in, that write dates the run dir to the moment of the STOP, so
-   the wait-it-out window starts a minute after the reap rather than at it.
+   The loop itself writes nothing here — what it did is its loop stream's — so
+   every entry is an agent's, and the fold answers the question `writer-quiet-ms`
+   asks of it.
 
    nil rather than 0 for a run whose agents never wrote, so that each caller has
    to say what it makes of that: no agent write is no evidence of a live writer,
    and it is not a timestamp either."
   [run-dir]
   (let [ms (->> (fs/list-dir run-dir)
-                (remove #(engine-written (fs/file-name %)))
                 (map #(.toMillis (fs/last-modified-time %))))]
     (when (seq ms) (reduce max ms))))
 
@@ -155,7 +141,7 @@
                (when (= :diff-review (get-in sm [:loop :kind]))
                  (let [run-id (get-in sm [:loop :run-id])
                        dir    (cstate/run-dir run-id)
-                       r      (frontend/stream-report k)]
+                       r      (frontend/read-report k)]
                    (when (and r (unsettled? r) (some? (get-in r [:target :base])))
                      {:run-id     run-id
                       :loop-key   k
@@ -610,7 +596,7 @@
                     (let [res (activity/with-claim
                                project ws-id
                                {:kind :diff-review :target {:settling true}
-                                :run-id (str "settle-" (random-uuid)) :report-path nil}
+                                :run-id (str "settle-" (random-uuid))}
                                #(settle! {:cwd cwd :run-id nil :now (constantly t)
                                           :settle?  (fn [o] (or (not (fixing? o))
                                                                 (<= fix-grace-ms (- t (long (observed-ms o))))))
@@ -632,7 +618,7 @@
   (try
     (into []
           (keep (fn [[k sm]]
-                  (let [r (frontend/stream-report k)]
+                  (let [r (frontend/read-report k)]
                     (when-not (and (= :diff-review (get-in sm [:loop :kind]))
                                    r (unsettled? r) (some? (get-in r [:target :base])))
                       (try (end-dead! k (or r {}))

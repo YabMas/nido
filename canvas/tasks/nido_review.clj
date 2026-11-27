@@ -111,15 +111,20 @@
      to be the singleton of."
     {:signature [:=> [:catn [:opts :map] [:f [:=> [:catn] :any]]] :any]
      :delegates [join-or-refuse!]})
+  (Operation claimed-workstream
+    "The workstream a review run at a working tree claims, as [project ws-id], or nothing outside
+     a nido session. The one seam that says which workstream a loop stream names."
+    {:signature [:=> [:catn [:cwd Path]] [:maybe [:tuple :keyword :string]]]})
   (Operation outcome-lines
     "What a finished diff run says on the terminal: the status, the particulars only that run
      holds, and the sentence saying what the status asks of the reader. Pure, so the sentences
      can be asserted on — for a round somebody ran themselves these lines are the whole of what
-     they get, the report they point at being a JSON file in a run dir.
+     they get, the report they point at being the loop's stream, printed by the command they
+     name.
 
      It takes the terminal context AND the whole report, because a context is rebuilt every
      round: what a middle round did to the branch is remembered by the report alone."
-    {:signature [:=> [:catn [:final :map] [:report :map] [:report-path :string]]
+    {:signature [:=> [:catn [:final :map] [:report :map] [:run-id :any]]
                  [:sequential :string]]
      :delegates [refused-repairs]})
   (Operation no-yardstick

@@ -22,7 +22,6 @@
    [clojure.java.io :as jio]
    [clojure.string :as str]
    [nido.coordinator.record.activity :as activity]
-   [nido.coordinator.record.runs :as runs]
    [nido.coordinator.record.state :as cstate]
    [nido.executor.registry :as registry]))
 
@@ -71,28 +70,6 @@
     (let [left (max 0 (- d (System/currentTimeMillis)))]
       (if budget-ms (min budget-ms left) left))
     budget-ms))
-
-(def ^:private hold-run-lock
-  "A wrapper that takes the run's lock and then becomes the agent: python3 exec's the command, so
-   the agent keeps the wrapper's pid and with it the lock — a POSIX record lock belongs to the
-   process and survives exec. The descriptor is made inheritable because closing any descriptor
-   of a file drops every record lock the process holds on it, and a close-on-exec one would be
-   closed by the very exec that hands the lock on.
-
-   A record lock (fcntl) and not flock(2), deliberately: the JVM's FileChannel locks are record
-   locks on macOS, and the two families do not see each other there, so a flock(2) holder would
-   read as free to every probe nido makes. Non-blocking: a lock somebody already holds is a run
-   started twice, and failing to launch says so."
-  (str "import fcntl,os,sys\n"
-       "fd=os.open(sys.argv[1],os.O_RDWR|os.O_CREAT,0o644)\n"
-       "fcntl.lockf(fd,fcntl.LOCK_EX|fcntl.LOCK_NB,1,0)\n"
-       "os.set_inheritable(fd,True)\n"
-       "os.execvp(sys.argv[2],sys.argv[2:])\n"))
-
-(defn- holding-run-lock
-  "`cmd` run by the wrapper that holds `lock-path` for the life of the process `cmd` becomes."
-  [lock-path cmd]
-  (into ["python3" "-c" hold-run-lock lock-path] cmd))
 
 (defn ^{:malli/schema [:=> [:cat] [:set :keyword]]}
   agents
@@ -247,8 +224,8 @@
 
    `call`, provider-neutral:
      :agent          the agent to run (default: the one a turn runs on by default)
-     :run-id         the run it belongs to: registered, its lock held for the agent's life, and
-                     its agent.log the default log; optional when :out-file names the log
+     :run-id         the run it belongs to, whose agent.log is the default log; optional when
+                     :out-file names the log
      :cwd            working directory
      :first-message  the prompt
      :system-prompt  appended to the system prompt
@@ -267,7 +244,9 @@
      :env            extra environment, under the adapter's
 
    Answers the call's report, never throwing for a call that could not finish. Tagged by how it
-   ended — :status :answered, :timed-out (at its budget), :unavailable (the agent could not be run:
+   ended — :status :answered, :timed-out (at its budget, or ended with the review claim it runs
+   under: none is launched once that claim has lapsed, and one running is killed when it does —
+   `nido.coordinator.record.activity/on-lapse!`), :unavailable (the agent could not be run:
    :unavailable {:signal :message :retry-at}), or :failed (:why) — and carrying what the adapter
    read: :answer, :result-text, :result-error?, :num-turns, :cause, :session-id, :tool-calls,
    :tool-failed?, :refused-reads, :usage, :usage-limit, :last-line; with :exit-code, :timed-out?,
@@ -279,9 +258,6 @@
   (let [;; BEFORE the spawn, and that ordering is the whole point: refused after it, the agent
         ;; would already be running with no timer to stop it.
         budget-ms (capped-budget-ms (parse-budget-ms budget))
-        _         (when (activity/lapsed?)
-                    (throw (ex-info "not launched: the review claim this runs under lapsed"
-                                    {:claim :lapsed})))
         agent     (call-agent agent)
         caller    (caller-of agent)
         log-path  (or out-file (when run-id (cstate/run-agent-log run-id))
@@ -291,36 +267,38 @@
         failed    (fn [exit why] (settle {:status :failed :result-text why} (assoc facts :exit exit)))
         ;; Everything up to the spawn, any step of which a full disk or a missing dir can refuse:
         ;; a call that could not be set up is a failed call, not a throw.
-        prepared  (try
-                    (when run-id (runs/register! run-id))
-                    (let [{:keys [argv refused] :as argv-of} ((:call-argv caller) (assoc call :log-path log-path))]
-                      (fs/create-dirs (fs/parent (fs/absolutize log-path)))
-                      ;; What a caller reads after the call is this call's or absent, never an
-                      ;; earlier one's left in place by a call that wrote nothing.
-                      (when out-path (fs/delete-if-exists out-path))
-                      (when fresh-log? (fs/delete-if-exists log-path))
-                      (if refused
-                        {:refused refused}
-                        (let [_ (doseq [f (:clears argv-of)] (fs/delete-if-exists f))
-                              ;; Where this call's stream starts in a log earlier calls may have
-                              ;; written: its report is read from here on, never from a previous
-                              ;; call's output.
-                              log-from (if (fs/exists? log-path) (fs/size log-path) 0)
-                              _ (doseq [[path content] (:files argv-of)] (spit path content))
-                              ;; the agent waits for memory inside the launched process, under
-                              ;; its lease — whichever adapter's agent it is
-                              admitted (admission/wrap-command :agent-run (vec argv))
-                              cmd (if run-id
-                                    (let [lock-path (str (fs/path (cstate/run-locks-dir run-id) (str (random-uuid) ".lock")))]
-                                      (fs/create-dirs (cstate/run-locks-dir run-id))
-                                      (holding-run-lock lock-path admitted))
-                                    admitted)]
-                          (assoc argv-of :cmd cmd :log-from log-from))))
-                    (catch Exception e
-                      {:refused (str "could not set up the call to " (name agent) ": " (ex-message e))}))
-        {:keys [cmd stdin line refused log-from] adapter-env :env} prepared]
-    (if refused
+        prepared  (if (activity/lapsed?)
+                    {:lapsed "not launched: the review claim this runs under lapsed"}
+                    (try
+                      (let [{:keys [argv refused] :as argv-of} ((:call-argv caller) (assoc call :log-path log-path))]
+                        (fs/create-dirs (fs/parent (fs/absolutize log-path)))
+                        ;; What a caller reads after the call is this call's or absent, never an
+                        ;; earlier one's left in place by a call that wrote nothing.
+                        (when out-path (fs/delete-if-exists out-path))
+                        (when fresh-log? (fs/delete-if-exists log-path))
+                        (if refused
+                          {:refused refused}
+                          (let [_ (doseq [f (:clears argv-of)] (fs/delete-if-exists f))
+                                ;; Where this call's stream starts in a log earlier calls may have
+                                ;; written: its report is read from here on, never from a previous
+                                ;; call's output.
+                                log-from (if (fs/exists? log-path) (fs/size log-path) 0)
+                                _ (doseq [[path content] (:files argv-of)] (spit path content))
+                                ;; the agent waits for memory inside the launched process, under
+                                ;; its lease — whichever adapter's agent it is
+                                admitted (admission/wrap-command :agent-run (vec argv))]
+                            (assoc argv-of :cmd admitted :log-from log-from))))
+                      (catch Exception e
+                        {:refused (str "could not set up the call to " (name agent) ": " (ex-message e))})))
+        {:keys [cmd stdin line refused lapsed log-from] adapter-env :env} prepared]
+    (cond
+      lapsed
+      (settle {:status :failed :result-text lapsed} (assoc facts :exit -1 :timed-out? true))
+
+      refused
       (failed -1 refused)
+
+      :else
       (let [proc (try (p/process cmd (cond-> {:dir cwd
                                               :env (call-env env adapter-env)
                                               ;; Closed when there is no prompt to give, so the
@@ -349,7 +327,9 @@
                 ;; Launched under a review claim, the agent is ended with the claim when the claim
                 ;; lapses: its holder can no longer say it runs, and another loop may take the
                 ;; workstream.
-                (let [unlapse (activity/on-lapse! #(when (.isAlive jproc) (p/destroy-tree proc)))]
+                (let [unlapse (activity/on-lapse! #(when (.isAlive jproc)
+                                                     (reset! timed-out true)
+                                                     (p/destroy-tree proc)))]
                 (try
                 (let [abandoned  (atom false)
                       copied     (future

@@ -607,7 +607,7 @@
 
   nido:runs:clean
   {:requires ([tasks.nido-runs-clean :as nido-runs-clean])
-   :doc "Clean terminal-state Runs (run dir + session-home + state dir). Dry-run by default. :state, :older-than, :project, :dry-run? options."
+   :doc "Clean the run directories of terminal-state runs the core holds. Dry-run by default. :state, :older-than, :project, :dry-run? options."
    :task (apply nido-runs-clean/clean-cmd *command-line-args*)}
 
   nido:runs:list
@@ -622,7 +622,7 @@
 
   nido:runs:show
   {:requires ([tasks.nido-runs :as nido-runs])
-   :doc "Show a run: a review loop's summary and report from the core ([:json true] prints the report alone, as JSON), else run.edn + last 50 lines of agent.log: <run-id>"
+   :doc "Show a run: a review loop's summary and report from the core ([:json true] prints the report alone, as JSON), else the core's summary of the run + last 50 lines of agent.log: <run-id>"
    :task (apply nido-runs/show *command-line-args*)}
 
   nido:workstream:entry:add

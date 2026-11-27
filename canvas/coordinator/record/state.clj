@@ -108,17 +108,11 @@
   (Operation run-dir
     "One run's directory."
     {:signature [:=> [:catn [:run-id RunId]] Path]})
-  (Operation run-edn-path
-    "One run's record."
-    {:signature [:=> [:catn [:run-id RunId]] Path]})
   (Operation run-status-path
     "The status file a skill writes inside a run, reporting its own phase."
     {:signature [:=> [:catn [:run-id RunId]] Path]})
   (Operation run-artifacts-dir
     "Where a run's agent leaves what it produced."
-    {:signature [:=> [:catn [:run-id RunId]] Path]})
-  (Operation run-locks-dir
-    "Where a run's agents keep their locks, one per launch, each held for as long as its agent runs."
     {:signature [:=> [:catn [:run-id RunId]] Path]})
   (Operation run-agent-log
     "One run's agent transcript."
@@ -135,30 +129,14 @@
   (Operation pre-unification-dir
     "Where a project's records lived before the workstream unification. Read-only; kept so an old record stays findable."
     {:signature [:=> [:catn [:project ProjectName]] Path]})
-  (Operation workstream-runs-dir
-    "Where a workstream keeps one file per run launched against it, so its runs are found without
-     opening every run on disk."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] Path]
-     :delegates [workstream-dir]})
   (Operation workstream-dir
     "One workstream's directory."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] Path]})
-  (Operation activity-lock-path
-    "The lock whose holder IS the workstream's current activity. Holds no content: it is a
-     target for an OS file lock, and the kernel releasing it on process death is the whole
-     staleness story. Separate from the payload so that publishing it takes no second lock —
-     the payload is renamed into place beside this rather than written through it."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] Path]})
   (Operation append-lock-path
     "The lock serialising appends to ONE workstream — per workstream, so two unrelated ones never
-     queue behind each other. Here rather than in the ledger because taking a workstream's
-     activity claim is serialised under it too."
+     queue behind each other."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] Path]
      :delegates [workstream-dir]})
-  (Operation activity-path
-    "What the current activity says about itself. Meaningless unless the lock beside it is
-     held — nothing clears it on release."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] Path]})
   (Operation ws-sessions-dir
     "The work episodes recorded against a workstream."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] Path]})
