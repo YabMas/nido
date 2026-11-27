@@ -89,3 +89,15 @@
       (is (false? (:surface-only? (fp/footprint t ["src/app/ui/style.clj"]))))))
   (testing "no path at all"
     (is (false? (:surface-only? (fp/footprint (tree! base) []))))))
+
+(deftest a-directory-read-outside-surface-spoils-its-resources
+  (testing "a non-Surface namespace reading a resource's directory names it, however it writes it"
+    (doseq [reader ["(io/file (io/resource \"app\"))"
+                    "(fs/glob (io/file \"resources\") \"app/**.edn\")"
+                    "(fs/glob root \"resources/app/**\")"
+                    "(io/file \"resources\" \"app\" \"deep\")"
+                    "(io/file root \"app\" \"deep\")"]]
+      (let [t (tree! (merge base {"resources/app/deep/ui.edn" "{}"
+                                  "src/app/ui/deep.clj" "(ns app.ui.deep)\n(def x (io/resource \"app/deep/ui.edn\"))"
+                                  "src/app/core/model.clj" (str "(ns app.core.model)\n(def all " reader ")")}))]
+        (is (false? (:surface-only? (fp/footprint t ["resources/app/deep/ui.edn"]))) reader)))))

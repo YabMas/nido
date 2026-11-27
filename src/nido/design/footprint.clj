@@ -89,28 +89,43 @@
 (defn- names?
   "Whether `text` names the file at `rel` (under its root `root`): it holds its path, or names one
    of its directories as a directory a path is built from — under the root's name
-   (`\"resources/asking\"`, or `\"resources\" \"asking\"` as two path segments); a directory
-   below a top-level one, exactly; or a top-level one ending in `/` as an argument of a call
-   building a path (`(str \"project-briefings/\" …)`). A bare one-word string — `\"nido\"`,
-   `\"nido/\"` as a key prefix — is a word as often as a directory, so alone it names nothing."
+   (`\"resources/asking\"`, or `\"resources\" \"asking\"` as path segments, the directory as
+   one string or one per level); a directory below a top-level one, exactly, or as its segments
+   given to a call building or reading a path (`(io/file dir \"app\" \"sub\")`); a top-level
+   one ending in `/` as an argument of such a call (`(str \"project-briefings/\" …)`), or with
+   or without its `/` as the argument of a `resource` call (`(io/resource \"app\")`); or any
+   one leading, under the root's name or not, a pattern a glob is given
+   (`(fs/glob root \"app/**.edn\")`). A bare one-word string — `\"nido\"`, `\"nido/\"` as a
+   key prefix, `(fs/path home \"nido\" …)` — is a word as often as a directory, so outside those
+   calls it names nothing."
   [text root rel]
   (let [in-root (str (fs/relativize root rel))
         dirs    (->> (iterate fs/parent (fs/parent in-root))
                      (take-while some?)
                      (map str)
                      (remove str/blank?))
-        q       (fn [x] (java.util.regex.Pattern/quote x))]
+        q       (fn [x] (java.util.regex.Pattern/quote x))
+        ;; a call's arguments before the string, an argument that is itself a call included
+        args    "[^()]*?(?:\\([^()]*\\)[^()]*?)*?"
+        ;; a directory written as one string, or as its segments given one per argument
+        ;; (`(?:a/b|a" "b)`)
+        segs    (fn [d] (str "(?:" (q d) "|" (str/join "\"\\s+\"" (map q (str/split d #"/"))) ")"))]
     (or (str/includes? text in-root)
         (some (fn [d]
                 (or (str/includes? text (str "\"" root "/" d "\""))
                     (str/includes? text (str "\"" root "/" d "/\""))
-                    (re-find (re-pattern (str "\"" (q root) "\"\\s+\"" (q d) "\"")) text)
-                    (if (str/includes? d "/")
+                    (re-find (re-pattern (str "\"" (q root) "\"\\s+\"" (segs d) "/?\"")) text)
+                    (re-find (re-pattern (str "\\((?:[\\w.-]+/)?glob\\s+" args "\"(?:" (q root) "/)?" (q d)
+                                              "/[^\"]*\\*"))
+                             text)
+                    (when (str/includes? d "/")
                       (or (str/includes? text (str "\"" d "\""))
-                          (str/includes? text (str "\"" d "/\"")))
-                      (re-find (re-pattern (str "\\((?:[\\w.-]+/)?(?:resource|file|path|str|glob)\\s+[^()]*?\""
-                                                (q d) "/\""))
-                               text))))
+                          (str/includes? text (str "\"" d "/\""))))
+                    (re-find (re-pattern (str "\\((?:[\\w.-]+/)?resource\\s+" args "\"" (q d) "/?\"")) text)
+                    (re-find (re-pattern (str "\\((?:[\\w.-]+/)?(?:resource|file|path|str|glob)\\s+" args "\""
+                                              (if (str/includes? d "/") (str (segs d) "/?") (str (q d) "/"))
+                                              "\""))
+                             text)))
               dirs))))
 
 (defn- reading

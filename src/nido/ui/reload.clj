@@ -91,26 +91,36 @@
                          :when t]
                      [n (once-forms t)]))))
 
+(defn- closure
+  "Every namespace `n` reaches through `graph`'s requires."
+  [graph n]
+  (loop [seen #{} todo (vec (graph n))]
+    (if-let [[x & more] (seq todo)]
+      (if (seen x) (recur seen (vec more)) (recur (conj seen x) (into (vec more) (graph x))))
+      seen)))
+
 (defn- order
-  "`nses` each after the ones among them it requires, by `graph` (ns -> requires)."
-  [nses graph]
+  "`nses` each after the ones among them it reaches, by `reach` (ns -> every ns it transitively
+   requires)."
+  [nses reach]
   (loop [todo (set nses) done []]
     (if (empty? todo)
       done
-      (let [ready (sort (filter #(empty? (disj (into #{} (filter todo) (graph %)) %)) todo))
+      (let [ready (sort (filter #(empty? (disj (into #{} (filter todo) (reach %)) %)) todo))
             ;; a cycle cannot load at all; take the rest in name order rather than loop
             batch (if (seq ready) ready (sort todo))]
         (recur (reduce disj todo batch) (into done batch))))))
 
 (defn- sweep
   "`seeds` that are loaded, with every loaded Surface namespace that transitively requires one,
-   in reload order."
+   in reload order. `graph` is the requires the sources on the classpath hold now, of every Surface
+   namespace, loaded or not: a path through a namespace the landing introduced is a path too, so a
+   dependent reached only through it is swept in, and each is reloaded after what it reaches."
   [seeds loaded graph]
-  (let [dependents (fn [targets]
-                     (into targets (filter #(some targets (graph %))) loaded))
-        closed (loop [s (set (filter loaded seeds))]
-                 (let [s' (dependents s)] (if (= s s') s (recur s'))))]
-    (order closed graph)))
+  (let [reach  (memoize (fn [n] (closure graph n)))
+        roots  (set (filter loaded seeds))
+        closed (into roots (filter #(some roots (reach %))) loaded)]
+    (order closed reach)))
 
 (defn- remember-new!
   "Remember the once-forms of each Surface namespace loaded now and not in `before`: one the reload
@@ -144,7 +154,9 @@
 (defn ^{:malli/schema [:=> [:cat [:sequential :symbol]] :map]}
   reload!
   "Reload the Surface namespaces `names` and every loaded Surface namespace that transitively
-   requires one of them, each after the ones it requires, one reload at a time. A named namespace
+   requires one of them, each after the ones it reaches, one reload at a time — the requires read
+   from the sources the classpath holds now, through Surface namespaces not loaded yet too, so a
+   dependency the landing introduced orders the reload as the loaded ones do. A named namespace
    that is not loaded is not loaded by it: whatever later requires it reads it from disk.
 
    {:reloaded [ns …]} once every one was re-evaluated, or {:failed ns :why \"…\" :reloaded [ns …]}
@@ -154,9 +166,10 @@
     (if-let [bad (first (remove surface? names))]
       {:failed bad :why "not a Surface namespace — only nido.ui.* reloads" :reloaded []}
       (let [loaded (loaded-surface)
-            texts  (into {} (keep (fn [n] (when-let [t (source-of n)] [n t]))) loaded)
-            graph  (fn [n] (if-let [t (get texts n)] (requires t) #{}))
-            plan   (sweep (map symbol names) loaded (memoize graph))]
+            text   (memoize source-of)
+            texts  (into {} (keep (fn [n] (when-let [t (text n)] [n t]))) loaded)
+            graph  (memoize (fn [n] (if-let [t (text n)] (set (filter surface? (requires t))) #{})))
+            plan   (sweep (map symbol names) loaded graph)]
         (loop [[n & more] plan done []]
           (cond
             (nil? n) {:reloaded done}

@@ -89,3 +89,19 @@
       (is (= 2 @(ns-resolve fresh 'w)))
       (is (= :mutated @@(ns-resolve fresh 'kept))
           "its unchanged defonce keeps the value it held"))))
+
+(deftest a-reload-orders-through-a-namespace-it-first-loads
+  (testing "a loaded namespace that now requires a new one, which requires another the landing
+            changed, is reloaded after that one — so the new one loads against the new definitions"
+    (let [{:keys [write! ns]} (fixture!)
+          a (ns "a") b (ns "b") z (ns "z")]
+      (write! "z" "(defn v [] 1)\n")
+      (write! "a" "(def v 1)\n")
+      (doseq [n [z a]] (require n))
+      (reload/remember-loaded!)
+      (write! "z" "(defn v [] 2)\n")
+      (write! "b" (str "(:require [" z " :as z])") "(def cached (z/v))\n")
+      (write! "a" (str "(:require [" b "])") "(def v 2)\n")
+      (let [r (reload/reload! [a z])]
+        (is (= {:reloaded [z a]} r))
+        (is (= 2 @(ns-resolve b 'cached)))))))
