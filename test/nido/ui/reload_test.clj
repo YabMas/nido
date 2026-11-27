@@ -120,3 +120,16 @@
       (is (= {:reloaded [base]} (reload/reload! [base])))
       (is (= 2 @(ns-resolve base 'v)))
       (is (:mutated @@(ns-resolve base 'kept))))))
+
+(deftest a-changed-defonce-inside-a-top-level-form-is-unmapped
+  (testing "a defonce nested in a top-level do is seen, and a change to that form unmaps it"
+    (let [{:keys [write! ns]} (fixture!)
+          base (ns "base")]
+      (write! "base" "(do (defonce state (atom :old)))\n(do (defonce kept (atom :old)))\n")
+      (require base)
+      (reload/remember-loaded!)
+      (reset! @(ns-resolve base 'kept) :mutated)
+      (write! "base" "(do (defonce state (atom :new)))\n(do (defonce kept (atom :old)))\n")
+      (is (= {:reloaded [base]} (reload/reload! [base])))
+      (is (= :new @@(ns-resolve base 'state)))
+      (is (= :mutated @@(ns-resolve base 'kept))))))

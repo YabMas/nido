@@ -87,3 +87,15 @@
       (is (false? (:surface-only? (fp/footprint t ["src/app/ui/style.clj"]))))))
   (testing "no path at all"
     (is (false? (:surface-only? (fp/footprint (tree! base) []))))))
+
+(deftest a-cljc-or-bb-namespace-is-read-like-a-clj-one
+  (testing "a .cljc source outside Surface reaching Surface spoils the arc"
+    (let [t (tree! (assoc base "src/app/core/bridge.cljc" "(ns app.core.bridge (:require [app.ui.style]))"))
+          r (fp/footprint t ["src/app/ui/style.clj"])]
+      (is (false? (:surface-only? r)))
+      (is (str/includes? (:why r) "app.core.bridge"))))
+  (testing "a test reaching Surface through a .bb helper is in the scoped set"
+    (let [t (tree! (assoc base
+                          "test/app/core/via_test.clj" "(ns app.core.via-test (:require [app.via-helper]))"
+                          "test/app/via_helper.bb"     "(ns app.via-helper (:require [app.ui.style]))"))]
+      (is (some #{'app.core.via-test} (fp/reaching-tests t))))))

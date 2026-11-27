@@ -70,13 +70,17 @@
     (subs text (+ start (dec col)) (+ end (dec end-col)))))
 
 (defn- once-forms
-  "{var-symbol source} for each defonce and defmulti form in `text`: the form's own text, not the
-   value read from it, since a read creates a fresh regex or gensym each time and those compare
-   unequal though the source is the same."
+  "{var-symbol source} for each defonce and defmulti form in `text`, wherever it sits in a top-level
+   form (a `do`, a `let`, a `when` …): the source is that top-level form's text, so a change anywhere
+   in it counts as a change to every once-form it holds. Its text, not the value read from it, since
+   a read creates a fresh regex or gensym each time and those compare unequal though the source is
+   the same."
   [text]
-  (into {} (for [f (forms text)
+  (into {} (for [top (forms text)
+                 :let [src (delay (source-span text top))]
+                 f (tree-seq coll? seq top)
                  :when (and (seq? f) (#{'defonce 'defmulti} (first f)) (symbol? (second f)))]
-             [(second f) (source-span text f)])))
+             [(second f) @src])))
 
 (defonce ^:private loaded-forms
   ;; ns -> the once-forms its loaded code was evaluated from: every Surface namespace loaded when

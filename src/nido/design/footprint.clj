@@ -61,17 +61,23 @@
               :when (seq (:prefix opts))]
           [(name (second form)) (vec (:prefix opts))])))
 
+(def ^:private source-ext
+  "The extensions a namespace's source may carry on the bb or the JVM classpath."
+  #{"clj" "cljc" "bb"})
+
 (defn- index
-  "Every namespace file under `tree`'s roots: rel-path -> {:ns :root :kind :test? :requires}.
-   A .clj file with no ns form is kept, with no :ns."
+  "Every file under `tree`'s roots: rel-path -> {:ns :root :kind :test? :requires}. A file with a
+   namespace-source extension is read for its ns form; one with none, or with another extension,
+   is kept with no :ns."
   [tree]
   (into {}
         (for [[root kind] roots
               :when (fs/exists? (fs/path tree root))
-              f (fs/glob (fs/path tree root) "**.clj")
+              f (fs/glob (fs/path tree root) "**")
+              :when (fs/regular-file? f)
               :let [rel  (str (fs/relativize tree f))
-                    text (slurp (str f))
-                    form (ns-form text)]]
+                    text (when (source-ext (fs/extension f)) (slurp (str f)))
+                    form (when text (ns-form text))]]
           [rel (cond-> {:root root :kind kind
                         :test? (and (= :test kind) (str/ends-with? rel "_test.clj"))}
                  form (assoc :ns (second form) :requires (requires-of form)))])))
