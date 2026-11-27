@@ -101,3 +101,19 @@
                                   "src/app/ui/deep.clj" "(ns app.ui.deep)\n(def x (io/resource \"app/deep/ui.edn\"))"
                                   "src/app/core/model.clj" (str "(ns app.core.model)\n(def all " reader ")")}))]
         (is (false? (:surface-only? (fp/footprint t ["resources/app/deep/ui.edn"]))) reader)))))
+
+(deftest a-read-outside-surface-the-text-cannot-resolve-spoils-what-it-may-reach
+  (testing "with every reader a literal, a resource only Surface names stays Surface-only"
+    (is (true? (:surface-only? (fp/footprint (tree! base) ["resources/app/ui.edn"])))))
+  (testing "a non-Surface namespace reading a resource through a name it binds or cannot bind"
+    (doseq [reader ["(def d \"app\")\n(def all (file-seq (io/file (io/resource d))))"
+                    "(defn read-one [p] (slurp (io/resource p)))"
+                    "(def all (io/resource (str \"app/\" (name :ui) \".edn\")))"
+                    "(def all (file-seq (io/file root \"resources\")))"
+                    "(defn under [d] (io/file \"resources\" d))"]]
+      (let [t (tree! (assoc base "src/app/core/model.clj" (str "(ns app.core.model)\n" reader)))]
+        (is (false? (:surface-only? (fp/footprint t ["resources/app/ui.edn"]))) reader))))
+  (testing "a test outside the scoped set reading the test tree through a name it cannot resolve"
+    (let [t (tree! (assoc base "test/app/core/model_test.clj"
+                          "(ns app.core.model-test (:require [app.core.model]))\n(defn fx [f] (slurp (io/file \"test\" f)))"))]
+      (is (false? (:surface-only? (fp/footprint t ["test/fixtures/ui/one.json"])))))))

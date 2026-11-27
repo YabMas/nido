@@ -11,7 +11,10 @@
    names. A resource or a test-tree file that is no namespace's source is attributed to the
    namespaces that NAME it: their text holds its path — under its source root or the repo — or a
    string that is exactly one of its directories, below the root. A test-tree namespace that is no
-   test is attributed to the namespaces that reach it, by their requires or by naming it."
+   test is attributed to the namespaces that reach it, by their requires or by naming it. A
+   namespace that reads such a file through a path its forms do not resolve to a literal — a
+   parameter, a computed name, a whole classpath root — may read it, so it counts against the
+   file as a namer would; it never counts as the namer a resource needs."
   (:require [babashka.fs :as fs]
             [clojure.set :as set]
             [clojure.string :as str]
@@ -128,6 +131,76 @@
                              text)))
               dirs))))
 
+(def ^:private classpath-roots
+  "The trees on the classpath beside src/, which an `io/resource` call reads from."
+  #{"resources" "test" "test-jvm"})
+
+(defn- call-named?
+  "Whether `form` is a call of a function named `names` holds, under any alias."
+  [names form]
+  (and (seq? form) (symbol? (first form)) (contains? names (name (first form)))))
+
+(defn- bound-literals
+  "{sym string} for each `def` whose value is a string literal, and each `let` binding to one, in
+   `forms`."
+  [forms]
+  (into {}
+        (for [f (tree-seq coll? seq forms)
+              pair (cond
+                     (and (call-named? #{"def"} f) (symbol? (second f)) (string? (last f)) (> (count f) 2))
+                     [[(second f) (last f)]]
+                     (and (call-named? #{"let" "loop" "binding" "when-let" "if-let"} f) (vector? (second f)))
+                     (for [[k v] (partition 2 (second f)) :when (and (symbol? k) (string? v))] [k v])
+                     :else nil)]
+          pair)))
+
+(defn- reads-unresolved
+  "What `text` reads through a path it does not write as a literal, so its target cannot be told
+   from its text: {:roots #{root …} :names [{:name s :prefix? bool} …]}, read from its forms. A
+   `resource` call reads under every classpath root (`:roots`) unless its argument is a literal —
+   which `names?` sees — a `str` led by one, a prefix of what it reads, or a symbol bound to one
+   (`bound-literals`); those two are kept in `:names`. A path call reads under every file of a
+   classpath root it names last, or before an argument that is not a literal
+   (`(io/file \"resources\" d)`, `(fs/path dir \"resources\")`). A text that does not read as
+   forms reads under every classpath root."
+  [text]
+  (if-let [forms (try (e/parse-string-all text parse-opts) (catch Exception _ nil))]
+    (let [bound (bound-literals forms)
+          calls (filter seq? (tree-seq coll? seq forms))
+          res   (for [f calls :when (call-named? #{"resource"} f)
+                      :let [arg (second f)]
+                      :when (not (string? arg))]
+                  (cond
+                    (and (call-named? #{"str"} arg) (string? (second arg))) {:name (second arg) :prefix? true}
+                    (and (symbol? arg) (bound arg)) {:name (bound arg)}
+                    :else {:all true}))
+          fs-root (for [f calls :when (call-named? #{"file" "path" "glob" "list-dir" "file-seq" "resource"} f)
+                        [a b] (partition 2 1 [nil] (rest f))
+                        :when (and (string? a) (contains? classpath-roots (str/replace a #"/$" ""))
+                                   (not (string? b)))]
+                    (str/replace a #"/$" ""))]
+      {:roots (into (set fs-root) (when (some :all res) classpath-roots))
+       :names (vec (remove :all res))})
+    {:roots classpath-roots :names []}))
+
+(def ^:private reads-unresolved* (memoize reads-unresolved))
+
+(defn- reaches?
+  "Whether `text` may read the file at `rel`, under root `root`, through a path it does not write
+   as a literal (`reads-unresolved`): under a root it reads unresolved, or by a name it resolves
+   that is the file's path, one of its directories, or — a `str` prefix — a start of its path."
+  [text root rel]
+  (let [{:keys [roots names]} (reads-unresolved* text)
+        in-root (str (fs/relativize root rel))]
+    (boolean
+     (or (contains? roots root)
+         (some (fn [{:keys [name prefix?]}]
+                 (let [n (str/replace name #"/$" "")]
+                   (if prefix?
+                     (str/starts-with? in-root name)
+                     (or (= n in-root) (str/starts-with? in-root (str n "/"))))))
+               names)))))
+
 (defn- reading
   "What the classification reads at `tree`: the Surface and Tasks prefixes, the namespace index
    and its graph, and the scoped test set. Throws when any of it cannot be read."
@@ -153,6 +226,12 @@
   [{:keys [by-ns]} root rel]
   (set (for [[n m] by-ns :when (names? (:text m) root rel)] n)))
 
+(defn- reachers
+  "The namespaces whose text may read the file at `rel` under `root` through a path it does not
+   write as a literal (`reaches?`). They establish no reader, so they only ever count against."
+  [{:keys [by-ns]} root rel]
+  (set (for [[n m] by-ns :when (reaches? (:text m) root rel)] n)))
+
 (defn- attribute
   "How one changed path stands: {:ok true :seeds #{…}} or {:why \"…\"}."
   [{:keys [idx by-ns reach surface? src-surface? scoped] :as rd} tree path]
@@ -170,17 +249,21 @@
       (= "resources" root)
       (let [ns-set   (namers rd "resources" path)
             readers  (set (filter src-surface? ns-set))
-            outside  (remove surface? ns-set)]
+            outside  (remove surface? ns-set)
+            unknown  (remove surface? (reachers rd "resources" path))]
         (cond
           (empty? readers) {:why (str path " is a resource no Surface source namespace names")}
           (seq outside)    {:why (str path " is named outside Surface, by " (first (sort outside)))}
+          (seq unknown)    {:why (str path " may be read outside Surface, by " (first (sort unknown))
+                                  ", through a path its text does not resolve")}
           :else            {:ok true :seeds readers}))
 
       (= :test (roots root))
       (let [own     (:ns m)
             reached (when own (set (for [n (keys by-ns) :when (contains? (reach n) own)] n)))
             ns-set  (disj (into (namers rd root path) reached) own)
-            outside (remove scoped ns-set)]
+            outside (remove scoped ns-set)
+            unknown (remove scoped (disj (reachers rd root path) own))]
         (cond
           (and own (scoped own)) {:ok true :seeds #{}}
           (and own (:test? m))   {:why (str path " is a test that reaches no Surface namespace")}
@@ -188,6 +271,9 @@
           {:why (str path " is reached by no test that reaches Surface")}
           (seq outside)
           {:why (str path " is reached by " (first (sort outside)) ", which is no test that reaches Surface")}
+          (seq unknown)
+          {:why (str path " may be read by " (first (sort unknown))
+                     ", which is no test that reaches Surface, through a path its text does not resolve")}
           :else {:ok true :seeds #{}}))
 
       :else
