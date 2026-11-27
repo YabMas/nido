@@ -655,7 +655,7 @@ def main():
         prompt_tok_chars = None
         # Subagent transcripts take their parent session's role (resolved after the pass).
         if r.get("subagent_of") and r["src"] == "transcript":
-            return "__subagent__", None, None, None, 1, None, None
+            return attribution("__subagent__"), None
         # The review-loop log this row sits in, if it sits in one (a claude
         # stream, or a codex rollout linked to its log). A run directory of any
         # other kind is a triggered run's, which the run.edn rule attributes.
@@ -706,7 +706,7 @@ def main():
             elif key.startswith("run:") and renamed:
                 r["_flags"] = r.get("_flags", []) + ["trigger not in today's triggers.edn"]
             prompt_tok_chars = first_prompt.get(r.get("transcript") or r["file"])
-            return role, ws_id, rule, run_id, attempt, rnd, prompt_tok_chars
+            return attribution(role, ws_id, rule, run_id, attempt, rnd), prompt_tok_chars
         # 2. A review-loop log in a run directory (claude stream or codex rollout).
         if in_review:
             run_id = os.path.basename(run_dir)
@@ -744,31 +744,32 @@ def main():
                 role = "review: unrecognised"
             rule = "review run directory"
             ws_id, how = run_ws_of(run_id)
+            review_role = None
             if how:
                 rule += " · " + how
             else:
                 # Neither run rule claims it: unattributed, its review role kept aside.
-                r["_review_role"], role, rule = role, "unattributed", None
+                review_role, role, rule = role, "unattributed", None
             r["_review_run"] = run_id
-            return role, ws_id, rule, run_id, attempt, rnd, prompt_tok_chars
+            return attribution(role, ws_id, rule, run_id, attempt, rnd, review_role), prompt_tok_chars
         # 3. A triggered run's session, by run.edn.
         if sid in run_edn_by_sid:
             re_ = run_edn_by_sid[sid]
             role = run_skill_role(re_.get("skill") or re_.get("trigger"))
             w = re_.get("workstream_id")
             ws_id = f"{re_.get('project')}/{w}" if w and re_.get("project") else w
-            return role, ws_id, "run.edn session id", re_["run_id"], 1, None, first_prompt.get(r["file"])
+            return attribution(role, ws_id, "run.edn session id", re_["run_id"]), first_prompt.get(r["file"])
         # 4. Subagent of an attributed parent session: resolved after the pass.
         if r.get("subagent_of"):
-            return "__subagent__", None, None, None, 1, None, None
+            return attribution("__subagent__"), None
         # 5. A session in a unit's worktree or session home: operator chat.
         w, how = operator_ws(r.get("cwd"), ms)
         if w:
-            return "operator chat", w, how, None, 1, None, first_prompt.get(r["file"])
+            return attribution("operator chat", w, how), first_prompt.get(r["file"])
         # 6. The board-title sweep: haiku, headless, no nido key.
         if "haiku" in (r.get("model") or "") and (r.get("entrypoint") in ("sdk-cli", None)):
-            return "title sweep", None, "haiku headless, no key", None, 1, None, first_prompt.get(r["file"])
-        return "unattributed", None, None, None, 1, None, first_prompt.get(r["file"])
+            return attribution("title sweep", None, "haiku headless, no key"), first_prompt.get(r["file"])
+        return attribution("unattributed"), first_prompt.get(r["file"])
 
     def launch_freshness(r):
         """Whether a launch started fresh (True), carried a conversation (False) or
@@ -800,9 +801,9 @@ def main():
 
     pending_sub = []
     for r in responses:
-        role, ws_id, rule, run_id, attempt, rnd, pchars = attribute(r)
+        attr, pchars = attribute(r)
         fresh = launch_freshness(r)
-        row = make_row(r, role, ws_id, rule, run_id, attempt, rnd, fresh, pchars)
+        row = make_row(r, attr, fresh, pchars)
         # Output correction for responses only a stream log holds.
         k = (r["file"], r["launch"])
         if k in results_out and "transcript" not in r["copies"]:
@@ -812,11 +813,11 @@ def main():
                 row["out"] = round((r.get("out") or 0) * left / seen)
                 row["out_scaled"] = True
         row["total"] = sum(row[c] or 0 for c in ("inp", "cr", "cw", "out"))
-        if role == "__subagent__":
+        if attr["role"] == "__subagent__":
             pending_sub.append(row)
             continue
         if not r.get("sidechain") and sid_of(r):
-            parent_role_ts[sid_of(r)].append((iso_ms(r["ts"]), role, ws_id, rule, run_id))
+            parent_role_ts[sid_of(r)].append((iso_ms(r["ts"]), {k: row[k] for k in ATTR_FIELDS}))
         out_rows.append(row)
     for v in parent_role_ts.values():
         v.sort(key=lambda x: x[0])
@@ -828,11 +829,11 @@ def main():
         if par:
             ms = iso_ms(row["ts"])
             i = max(0, bisect.bisect_right([p[0] for p in par], ms) - 1)
-            _, role, ws_id, rule, run_id = par[i]
-            row.update(role=role, ws=ws_id, rule=(rule or "") + " · subagent of parent session",
-                       run_id=run_id)
+            inherited = dict(par[i][1])
+            inherited["rule"] = (inherited["rule"] or "") + " · subagent of parent session"
+            row.update(inherited)
         else:
-            row.update(role="unattributed", ws=None, rule=None)
+            row.update(attribution("unattributed"))
         out_rows.append(row)
 
     # Aggregate rows (codex log footers): by their log like any review log.
@@ -843,17 +844,18 @@ def main():
         rep = report_by_run.get(run_id) or {}
         review_role = got[0] if got else "review: unrecognised"
         li = t.get("launch") or 0   # a launch after the first in its log is a further attempt
+        attr = attribution(review_role if how else "unattributed", w,
+                           "review run directory · " + how if how else None, run_id,
+                           (got[1] if got else 1) + li, got[2] if got else None,
+                           None if how else review_role)
         out_rows.append({
             "mid": None, "key": t.get("key") or t["file"], "ts": rep.get("started_at"), "model": t.get("model"),
             "src": "codex-log-footer", "measured": False, "label": t["label"],
             "inp": None, "cr": None, "cw": None, "cw5": None, "cw1h": None, "out": None,
-            "total": t["tokens"], "role": review_role if how else "unattributed",
-            "review_role": None if how else review_role,
-            "attempt": (got[1] if got else 1) + li, "round": got[2] if got else None,
-            "ws": w, "rule": "review run directory · " + how if how else None,
+            "total": t["tokens"], **attr,
             # A footer is a whole launch whose record shows no start: it opens
             # its launch, with freshness unknown.
-            "run_id": run_id, "fresh": None, "first_in_launch": True, "sidechain": False, "file": t["file"],
+            "fresh": None, "first_in_launch": True, "sidechain": False, "file": t["file"],
             "sid": t.get("codex_sid"), "launch_key": t.get("key") or t["file"]})
 
     # Turn failure status, for the retries driver.
@@ -899,6 +901,18 @@ def main():
     print(f"attribute: {len(out_rows)} rows", flush=True)
 
 
+# What a row's attribution is: every field one attribution rule decides, taken
+# together. A row gets all of them from one `attribution` value, and a row that
+# inherits or derives its attribution (a subagent's transcript from its parent)
+# takes that value whole, so no field of it can be left at a default.
+ATTR_FIELDS = ("role", "ws", "rule", "run_id", "attempt", "round", "review_role")
+
+
+def attribution(role, ws=None, rule=None, run_id=None, attempt=1, rnd=None, review_role=None):
+    return {"role": role, "ws": ws, "rule": rule, "run_id": run_id, "attempt": attempt,
+            "round": rnd, "review_role": review_role}
+
+
 def sid_of(r):
     return r.get("sid")
 
@@ -913,15 +927,13 @@ def launch_of(r):
     return k + f'@{r["agent"]}' if r.get("agent") else k
 
 
-def make_row(r, role, ws_id, rule, run_id, attempt, rnd, fresh, pchars):
+def make_row(r, attr, fresh, pchars):
     measured_cats = [c for c in ("inp", "cr", "cw", "out") if r.get(c) is not None]
     return {
         "mid": r["mid"], "ts": r.get("ts"), "model": r.get("model"), "src": r["src"],
         "copies": r.get("copies"), "measured": True, "measured_cats": measured_cats,
         "inp": r.get("inp"), "cr": r.get("cr"), "cw": r.get("cw"), "cw5": r.get("cw5"),
-        "cw1h": r.get("cw1h"), "out": r.get("out"), "role": role, "ws": ws_id, "rule": rule,
-        "run_id": run_id, "attempt": attempt, "round": rnd, "fresh": fresh,
-        "review_role": r.get("_review_role"),
+        "cw1h": r.get("cw1h"), "out": r.get("out"), **attr, "fresh": fresh,
         "first_prompt_chars": pchars if r.get("_first_in_launch") else None,
         "first_in_launch": bool(r.get("_first_in_launch")),
         "sidechain": bool(r.get("sidechain")), "subagent_of": r.get("subagent_of"),
