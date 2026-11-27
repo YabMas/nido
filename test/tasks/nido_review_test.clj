@@ -3056,3 +3056,12 @@
   (let [r (get @#'t/design-remedies :resurvey-carried)]
     (is (str/includes? r "claim or element"))
     (is (not (re-find #"quot\w* no (baseline )?claim" r)))))
+
+(deftest every-round-resolves-the-workstream-whose-claim-the-loop-holds
+  (with-redefs [nido.coordinator.record.activity/with-claim (fn [_ _ _ f] (f))]
+    (is (= [:nido "ws-1"] (t/claiming {:cwd "/nowhere" :kind :diff-review :run-id "r"}
+                                      #(stages/project+ws-from-cwd "/nowhere")))
+        "a lookup inside the loop answers the claimed workstream, not the session's association now")
+    (is (= [:nido "ws-2"] (t/claiming {:cwd "/nowhere" :ws [:nido "ws-2"] :kind :design-round :run-id "r"}
+                                      #(stages/project+ws-from-cwd "/nowhere")))
+        "one the caller resolved already is the one claimed and the one its rounds resolve")))

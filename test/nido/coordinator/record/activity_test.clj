@@ -145,6 +145,14 @@
             (is (= :ended (deref stopped 5000 :still-running))
                 "a renewal stuck in the core does not hold the deadline back")))))))
 
+(deftest a-claim-past-its-deadline-reads-lapsed-before-the-heartbeat-looks
+  (binding [activity/*lease-ms* 200 activity/*renew-ms* 60000]
+    (activity/with-claim :nido "ws-8" base
+      (fn []
+        (Thread/sleep 300)
+        (is (true? (activity/lapsed?))
+            "admission reads the deadline itself, not only the heartbeat's mark")))))
+
 (deftest a-dead-holders-claim-lapses-without-anyone-releasing-it
   (let [k (client/ws-key :nido "ws-5")]
     (client/command! k "dead" {:command :take-review-claim :run-id "dead" :kind :diff-review

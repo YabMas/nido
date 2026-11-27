@@ -589,15 +589,24 @@
        :else
        {:decision :indeterminate :reason "no json decision block"}))))
 
+(def ^:dynamic *claimed-ws*
+  "The [project ws-id] whose review claim the running loop holds, bound by the loop verb for as
+   long as it holds it, or nil outside a loop. While bound it is the workstream every round
+   resolves: a loop's rounds read and append only where its claim is, whatever the session's
+   association says by then."
+  nil)
+
 (defn ^{:malli/schema [:=> [:cat :Path] :any]}
   project+ws-from-cwd
-  "The workstream a verb run at `cwd` works on, as [project ws-id], or nil: the core turn's it runs
-   in (`ws/turn-ws`), else the open one a unit of which has the session `cwd` is the worktree of
-   (`ws/of-session`). A person's own session is no workstream's, so a verb run there names its
-   workstream itself. Every verb that writes to or reads from \"its\" workstream finds it here."
+  "The workstream a verb run at `cwd` works on, as [project ws-id], or nil: the one a loop holds
+   the claim of (`*claimed-ws*`), else the core turn's it runs in (`ws/turn-ws`), else the open one
+   a unit of which has the session `cwd` is the worktree of (`ws/of-session`). A person's own
+   session is no workstream's, so a verb run there names its workstream itself. Every verb that
+   writes to or reads from \"its\" workstream finds it here."
   [cwd]
   (try
-    (or (ws/turn-ws)
+    (or *claimed-ws*
+        (ws/turn-ws)
         (when-let [{:keys [project session]} (lifecycle/session-from-cwd cwd)]
           (when-let [ws-id (ws/of-session (keyword project) session)]
             [(keyword project) ws-id])))
@@ -1970,7 +1979,8 @@
   "`project+ws-from-cwd`, throwing where that answers nil for a failure as for a cwd outside any
    workstream."
   [cwd]
-  (or (ws/turn-ws)
+  (or *claimed-ws*
+      (ws/turn-ws)
       (when-let [{:keys [project session]} (lifecycle/session-from-cwd cwd)]
         (when-let [ws-id (ws/of-session (keyword project) session)]
           [(keyword project) ws-id]))))

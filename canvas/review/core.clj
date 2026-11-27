@@ -496,8 +496,10 @@
   (Operation report-atom "The atom a loop holds its report in, carrying the sink its records go to."
     {:signature [:=> [:catn [:report :map]] :any]})
   (Operation open-sink! "Give a sink the append its records are written with from now on, after
-    the ones it held."
-    {:signature [:=> [:catn [:sink :any] [:append [:=> [:cat :map] :any]]] :nil]})
+    the ones it held, and the flush that waits for them to be written — what an interrupted run's
+    last record is waited for by from the shutdown hook."
+    {:signature [:=> [:catn [:sink :any] [:append [:=> [:cat :map] :any]]
+                        [:flush [:? [:maybe [:=> [:cat :int] :any]]]]] :nil]})
   (Operation sink-of "The sink a report atom writes its records through."
     {:signature [:=> [:catn [:ra :any]] :any]})
   (Operation amend! "Change the report in place and append what changed to its loop stream as an

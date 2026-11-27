@@ -1471,7 +1471,7 @@
                                               :pid (.pid (java.lang.ProcessHandle/current))})
         {:keys [append! flush! close!]} (records/loop-appender k)]
     (append! (#'frontend/data {:kind :report-opened :report @report-atom}))
-    (when sink (frontend/open-sink! sink append!))
+    (when sink (frontend/open-sink! sink append! flush!))
     (try
       (f)
       (finally
@@ -1492,7 +1492,8 @@
 (defn ^{:malli/schema [:=> [:cat :Path] [:maybe [:tuple :keyword :string]]]}
   claimed-workstream
   "The workstream a loop run at `cwd` claims, as [project ws-id], or nil when none resolves —
-   `stages/project+ws-from-cwd`, asked once, by `claiming` alone."
+   `stages/project+ws-from-cwd`, asked once per loop: by `claiming`, or by a record loop that reads
+   its ledger before the claim and hands what it resolved to `claiming` as `:ws`."
   [cwd]
   (stages/project+ws-from-cwd cwd))
 
@@ -1501,8 +1502,10 @@
   "Run `f` holding this workstream's review claim, or hand the caller to
    whoever already has it.
 
-   The workstream is resolved ONCE, here, and every round appends only to the
-   one whose claim it holds. Where none resolves — a cwd outside any session, or
+   The workstream is resolved ONCE, here — or handed in as `:ws` by a caller
+   that resolved it already, which is then the one claimed — and every round
+   appends only to the one whose claim it holds: `f` runs with it bound as
+   `stages/*claimed-ws*`, which is what every round's lookup answers. Where none resolves — a cwd outside any session, or
    a core that cannot answer — nothing runs: a loop's claim and its stream are a
    workstream's, so a loop with none would exclude nobody and record its
    progress where no reader of a workstream looks. Losing the claim is not a
@@ -1522,10 +1525,12 @@
    mistaken for `f` having run — nothing did. A holder that cannot be confirmed
    is the same shape of answer: take the claim again rather than decide anything
    about a run that may already be over."
-  [{:keys [cwd kind target run-id render-fn report-atom sink]} f]
-  (if-let [[project ws-id] (claimed-workstream cwd)]
+  [{:keys [cwd kind target run-id render-fn report-atom sink] :as opts} f]
+  (if-let [[project ws-id :as claimed] (if (contains? opts :ws) (:ws opts) (claimed-workstream cwd))]
     (loop [attempts unconfirmed-holder-attempts]
-      (let [res (activity/with-claim project ws-id
+      (let [;; The one identity the claim was taken on is the one every round resolves.
+            f   #(binding [stages/*claimed-ws* claimed] (f))
+            res (activity/with-claim project ws-id
                   {:kind kind :target target
                    :run-id run-id}
                   (if report-atom
@@ -2666,7 +2671,7 @@
         ;; The workstream every round reads and appends to, resolved here and nowhere after: a
         ;; session resolved again mid-run can answer nothing, and a round would then judge a
         ;; workstream it could not write its decision to.
-        ledger (stages/project+ws-from-cwd cwd)
+        ledger (claimed-workstream cwd)
         run-id (str kind "-loop-" (random-uuid))
         clock  #(Instant/now)
         title  (record-loop-title cwd kind)
@@ -2706,7 +2711,7 @@
     ;; amending one workstream's ledger at once would each judge a record the
     ;; other is rewriting.
     (claiming
-     {:cwd cwd
+     {:cwd cwd :ws ledger
       :kind (or (record-loop-kinds kind)
                 (throw (ex-info "Record loop has no activity kind"
                                 {:kind kind :known (vec (keys record-loop-kinds))})))

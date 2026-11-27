@@ -601,3 +601,14 @@
        (is (= "running" (:status (records/sealed-report :brian "design-loop-dead")))
            "sealed with the report as the stream left it")
        (is (empty? (reconcile/end-dead-loops!)) "an ended stream is never ended again")))))
+
+(deftest a-loop-that-opens-between-the-reads-is-seen-under-its-claim
+  ;; The loop takes its claim and opens its stream while the sweep is reading: the streams are
+  ;; read first, so its claim — taken before its stream opened — is in the claims read after.
+  (let [listed (atom false)]
+    (with-redefs [records/all-loops      (fn [] (reset! listed true)
+                                           {"loop:brian/design-loop-new"
+                                            {:loop {:run-id "design-loop-new"} :closed? false}})
+                  activity/live-run-ids  (fn [] (if @listed #{"design-loop-new"} #{}))]
+      (is (empty? (#'reconcile/dead-loops nil))
+          "a loop running under its claim is never read as dead"))))

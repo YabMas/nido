@@ -14,7 +14,8 @@
    or by its report path (`cited-runs`). Where none does the stream is imported with no
    workstream — the one stream that may have none, since a live loop with no workstream is
    refused. A report whose worktree belongs to no registered project is not imported: a stream
-   is keyed by its project.
+   is keyed by its project. Nor is one whose project's ledgers cannot be read for the citations —
+   it is left for the next pass, which reads them again.
 
    A report still saying `running` is imported as :abandoned: no loop writes a report.json any
    more, so its process is gone."
@@ -22,6 +23,7 @@
    [babashka.fs :as fs]
    [cheshire.core :as json]
    [clojure.string :as str]
+   [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
@@ -70,8 +72,15 @@
   cited-runs
   "Every run the ledgers of `project` cite, by run id or by report path, to the workstream whose
    ledger cites it: {run-id ws-id}. A run two workstreams cite is left out — which one it ran on
-   cannot be recovered. Throws when the core is unreachable."
+   cannot be recovered. Throws when the core is unreachable — while any citing entry is read too:
+   `ws/entries-of` drops an entry it could not read as it drops one that does not parse, and a
+   citation dropped that way would import its run under no workstream for good."
   [project]
+  (doseq [id  (ws/list-ids project)
+          :let [w (ws/read-ws project id)]
+          row (:entries w)
+          :when (some #{(:kind row)} citing-kinds)]
+    (entry/text w (:seq row)))
   (let [pairs (for [id   (ws/list-ids project)
                     kind citing-kinds
                     e    (ws/entries-of project id kind)
@@ -105,7 +114,11 @@
                                   (and (loop-kind id) (not (held id))
                                        (fs/exists? (fs/path % "report.json")))))
                        (sort-by #(str (fs/file-name %)))))
-        cited   (memoize (fn [p] (try (cited-runs p) (catch Exception _ {}))))]
+        ;; A project whose citations cannot be read imports nothing this pass: imported without
+        ;; them its loops would lose their workstream for good, since a run already imported is
+        ;; never read again.
+        cited   (memoize (fn [p] (try {:runs (cited-runs p)}
+                                      (catch Exception e {:unread (or (ex-message e) (str e))}))))]
     (reduce
      (fn [acc dir]
        (let [run-id (str (fs/file-name dir))
@@ -124,8 +137,12 @@
            (nil? p)
            (update acc :skipped conj [run-id (str "its worktree " (pr-str cwd) " belongs to no registered project")])
 
+           (:unread (cited p))
+           (update acc :skipped conj [run-id (str "the ledgers of " (name p) " that cite it could not be read: "
+                                                  (:unread (cited p)))])
+
            :else
-           (let [ws-id (get (cited p) run-id)
+           (let [ws-id (get (:runs (cited p)) run-id)
                  at    (or (:ended-at r)
                            (str (java.time.Instant/ofEpochMilli (.toMillis (fs/last-modified-time path)))))
                  o     (records/import-loop! p run-id

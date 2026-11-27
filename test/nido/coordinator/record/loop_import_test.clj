@@ -81,3 +81,20 @@
     (is (= :inner (loop-import/project-of-path "/x/brian/vendor/inner/src")) "the longest match wins")
     (is (nil? (loop-import/project-of-path "/x/brianna")))
     (is (nil? (loop-import/project-of-path nil)))))
+
+(deftest a-loop-whose-citations-cannot-be-read-waits-for-the-next-pass
+  (let [tmp (str (fs/create-temp-dir {:prefix "nido-loop-import"}))]
+    (try
+      (with-redefs [core/nido-root       (constantly tmp)
+                    config/read-projects (constantly {:brian {:directory "/x/brian"}})]
+        (old-loop! "review-a" {:status "converged" :rounds [{}] :target {:cwd "/x/brian-worktrees/s1"}})
+        (with-redefs [ws/list-ids (fn [_] (throw (ex-info "core unreachable" {})))]
+          (let [{:keys [imported skipped]} (loop-import/import-all! (cstate/runs-dir))]
+            (is (empty? imported) "imported now it would lose its workstream for good")
+            (is (= ["review-a"] (map first skipped)))))
+        (with-redefs [ws/list-ids   (constantly ["ws-1"])
+                      ws/entries-of (fn [_ id kind] (if (= ["ws-1" :review] [id kind]) [{:run-id "review-a"}] []))]
+          (is (= ["review-a"] (:imported (loop-import/import-all! (cstate/runs-dir)))))
+          (is (= "brian/ws-1" (get-in (records/loop-of (records/loop-key :brian "review-a")) [:loop :ws]))
+              "the next pass reads the citations and names the workstream")))
+      (finally (fs/delete-tree tmp)))))

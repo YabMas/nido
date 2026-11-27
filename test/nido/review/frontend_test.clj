@@ -23,6 +23,17 @@
     (is (= [:run-started :phase-started] (take 2 (map :kind @sent)))
         "every event folded reaches the stream, and nothing is written to a file")))
 
+(deftest an-interrupt-sent-from-the-shutdown-hook-is-waited-for
+  (let [a       (atom nil)
+        flushed (atom [])
+        sink    (atom {:append (fn [_]) :flush (fn [ms] (swap! flushed conj ms))})
+        emit    (frontend/emit-fn a clock false sink)]
+    (emit {:event :run-started :run-id "r" :cwd "/w" :base "main" :at "2026-06-30T14:00:00Z"})
+    (is (empty? @flushed) "an ordinary event is not waited for")
+    (emit {:event :run-interrupted :at "2026-06-30T14:00:05Z"})
+    (is (= 1 (count @flushed)) "no finally runs after the hook, so the hook waits for its record")
+    (is (pos? (first @flushed)) "for a bounded time")))
+
 (deftest with-live-display-plain-runs-and-returns
   ;; Plain mode (no render thread): runs f, returns its value, leaves a report.
   (let [a    (atom nil)

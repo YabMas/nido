@@ -876,7 +876,7 @@
         pipe   [(stage :review (fn [c] (swap! rounds inc) (reset! lapsed true)
                                  (assoc c :findings [{:title (str "x" @rounds)}])))]
         out    (with-bindings {#'nido.coordinator.record.activity/*claim*
-                               {:lapsed lapsed :on-lapse (atom {})}}
+                               {:lapsed lapsed :deadline (atom Long/MAX_VALUE) :on-lapse (atom {})}}
                  (run-loop {:run-id "r1" :pipeline pipe}))]
     (is (= :timed-out (:status out)))
     (is (= 1 @rounds) "the round in flight finishes; none starts once the claim lapsed")))

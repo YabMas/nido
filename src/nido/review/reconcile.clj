@@ -121,12 +121,16 @@
    unexpired claim was left by a process that is gone, and one still named by a claim is a live
    loop's however long it has been quiet. Throws when the core cannot be reached."
   [own-run-id]
-  (let [live (activity/live-run-ids)]
+  ;; The streams before the claims: a loop that takes its claim and opens its stream between the
+  ;; two reads is then seen under its claim, where read the other way round its stream would be
+  ;; seen without it, and ended as dead while it runs.
+  (let [loops (records/all-loops)
+        live  (activity/live-run-ids)]
     (into {}
           (filter (fn [[_ sm]]
                     (let [id (get-in sm [:loop :run-id])]
                       (and (not (:closed? sm)) (not (live id)) (not= own-run-id id)))))
-          (records/all-loops))))
+          loops)))
 
 (defn- unsettled-reviews
   "Every diff-review loop the core holds unended whose run no unexpired claim names

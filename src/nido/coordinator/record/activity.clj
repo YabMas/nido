@@ -101,17 +101,20 @@
   (boolean (core-claim project ws-id)))
 
 (def ^:dynamic ^:private *claim*
-  "The claim this thread's work runs under: {:lapsed (atom bool) :on-lapse (atom {id fn})}, or nil
-   outside one."
+  "The claim this thread's work runs under: {:lapsed (atom bool) :deadline (atom epoch-ms)
+   :on-lapse (atom {id fn})}, or nil outside one."
   nil)
 
 (defn ^{:malli/schema [:=> [:cat] :boolean]}
   lapsed?
   "Whether the claim the calling work runs under has lapsed: its holder's own deadline passed
-   with no renewal granted. Work that asks it before each round runs no round after. False
-   outside a claim."
+   with no renewal granted. Read from the deadline itself, not only from the heartbeat's mark, so
+   work admitted between the deadline passing and the heartbeat's next look — or under a take
+   granted after its lease had already run out — is refused all the same. Work that asks it
+   before each round runs no round after. False outside a claim."
   []
-  (boolean (some-> *claim* :lapsed deref)))
+  (boolean (when-let [{:keys [lapsed deadline]} *claim*]
+             (or @lapsed (>= (now-ms) @deadline)))))
 
 (defn ^{:malli/schema [:=> [:cat [:=> [:cat] :any]] [:=> [:cat] :any]]}
   on-lapse!
@@ -122,7 +125,7 @@
   (if-let [{:keys [lapsed on-lapse]} *claim*]
     (let [id (Object.)]
       (swap! on-lapse assoc id stop)
-      (when @lapsed (when-let [f (get @on-lapse id)] (swap! on-lapse dissoc id) (f)))
+      (when (lapsed?) (when-let [f (get @on-lapse id)] (swap! on-lapse dissoc id) (f)))
       #(swap! on-lapse dissoc id))
     (fn [])))
 
@@ -215,7 +218,7 @@
 
       :else
       (let [deadline (atom (+ sent lease))
-            ctx      {:lapsed (atom false) :on-lapse (atom {})}
+            ctx      {:lapsed (atom false) :deadline deadline :on-lapse (atom {})}
             stop?    (atom false)
             beat     (binding [*lease-ms* lease] (heartbeat! k run-id deadline ctx stop?))
             release! (fn []

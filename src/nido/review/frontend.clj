@@ -71,13 +71,23 @@
   [ra]
   (::sink (meta ra)))
 
-(defn ^{:malli/schema [:=> [:cat :any [:=> [:cat :map] :any]] :nil]}
+(defn ^{:malli/schema [:function
+                         [:=> [:cat :any [:=> [:cat :map] :any]] :nil]
+                         [:=> [:cat :any [:=> [:cat :map] :any] [:maybe [:=> [:cat :int] :any]]] :nil]]}
   open-sink!
-  "Give `sink` the `append` its records are written with from now on, after the ones it held."
-  [sink append]
-  (let [[old _] (swap-vals! sink assoc :append append :pending [])]
-    (run! #(append %) (:pending old))
-    nil))
+  "Give `sink` the `append` its records are written with from now on, after the ones it held, and
+   the `flush` (fn [timeout-ms]) that waits for what was appended to be written — what a record
+   sent from the shutdown hook is waited for by, since no `finally` runs after it."
+  ([sink append] (open-sink! sink append nil))
+  ([sink append flush]
+   (let [[old _] (swap-vals! sink assoc :append append :flush flush :pending [])]
+     (run! #(append %) (:pending old))
+     nil)))
+
+(def ^:private interrupt-flush-ms
+  "How long the shutdown hook waits for an interrupted run's records to reach its stream: bounded,
+   because the JVM halts once its hooks return and a core that does not answer must not hold it."
+  10000)
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   event->record
@@ -201,6 +211,11 @@
            (when (and p (not= p @seen))
              (vreset! seen p)
              (sink-append! sink {:kind :progress :progress p}))
+           ;; Sent from the shutdown hook, after which nothing runs that would wait for it: the
+           ;; record is waited for here, or the stream is left reading as a crash.
+           (when (= :run-interrupted (:event event))
+             (when-let [flush (some-> sink deref :flush)]
+               (flush interrupt-flush-ms)))
            (when plain?
              (when-let [line (render/plain-line r event)]
                (println line)))))))))
