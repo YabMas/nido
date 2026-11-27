@@ -40,9 +40,11 @@
                                        e))))))
 
 (defn- worktree-of
-  "The worktree loop `run-id` reviewed, off the report its stream opened with, or nil."
+  "The worktree loop `run-id` judged, off the report its whole stream folds to — the target a
+   later record amended (`report/with-judged-tree` adds :code-cwd after the stream opened)
+   included — or nil."
   [loop-keys run-id]
-  (let [r (some-> (loop-keys run-id) (as-> k (try (frontend/opened-report k) (catch Exception _ nil))))
+  (let [r (some-> (loop-keys run-id) (as-> k (try (frontend/read-report k) (catch Exception _ nil))))
         w (or (get-in r [:target :code-cwd]) (get-in r [:target :cwd]))]
     (when (and w (not (str/includes? w "/.nido/runs/")) (fs/directory? w)) w)))
 

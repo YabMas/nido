@@ -71,9 +71,7 @@
   [ra]
   (::sink (meta ra)))
 
-(defn ^{:malli/schema [:function
-                         [:=> [:cat :any [:=> [:cat :map] :any]] :nil]
-                         [:=> [:cat :any [:=> [:cat :map] :any] [:maybe [:=> [:cat :int] :any]]] :nil]]}
+(defn ^{:malli/schema [:=> [:cat :any [:=> [:cat :map] :any] [:? [:maybe [:=> [:cat :int] :any]]]] :nil]}
   open-sink!
   "Give `sink` the `append` its records are written with from now on, after the ones it held, and
    the `flush` (fn [timeout-ms]) that waits for what was appended to be written — what a record
