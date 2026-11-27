@@ -254,6 +254,12 @@
         (:macro (meta v))   {:macro v}
         :else               nil))))
 
+(defn- in-force-ns
+  "The namespace `n` resolves classes and expands macros in: itself once loaded, and clojure.core
+   for one the reload has yet to load for the first time, whose own imports are not in force yet."
+  [n]
+  (or (find-ns n) (the-ns 'clojure.core)))
+
 (defn- symbol-doubt
   "Why the symbol `s`, in any position of a form of `n` and no local there (`locals`), refuses the
    reload, or nil: it names one of the `code-reachers`, or names nothing — no definition, refer,
@@ -267,7 +273,7 @@
     (if-let [[lib sym] (resolve-in env own s)]
       (when (and (= 'clojure.core lib) (code-reachers sym))
         (str "it refers to " sym ", which may evaluate or load code no form shows"))
-      (when-not (class? (try (ns-resolve (the-ns n) s) (catch Throwable _ nil)))
+      (when-not (class? (try (ns-resolve (in-force-ns n) s) (catch Throwable _ nil)))
         (str "it names " s ", which nothing it defines, refers or requires names, so it may be anything the landing made it")))))
 
 (defn- judge-head
@@ -280,7 +286,7 @@
       (cond
         (= lib (:self env)) (landed-doubt lib sym env own)
         (or (surface? lib) (find-ns lib)) (judge-var lib sym)
-        (class? (try (ns-resolve (the-ns n) lib) (catch Throwable _ nil))) nil
+        (class? (try (ns-resolve (in-force-ns n) lib) (catch Throwable _ nil))) nil
         :else (str "its " h " names nothing loaded, so it may be a macro the landing added")))))
 
 (defn- bound-syms
@@ -357,7 +363,7 @@
                    ", which may define a defonce or defmulti")
               (:macro j)
               (let [m (meta (:macro j))
-                    x (try (binding [*ns* (the-ns n)]
+                    x (try (binding [*ns* (in-force-ns n)]
                              (macroexpand-1 (cons (symbol (str (ns-name (:ns m))) (str (:name m))) (rest f))))
                            (catch Throwable _ ::failed))]
                 (cond
@@ -484,6 +490,22 @@
         closed (into roots (filter #(some roots (reach %))) loaded)]
     (order closed reach)))
 
+(defn- first-loads
+  "Every namespace re-evaluating `plan` will load for the first time — not loaded now, reached
+   from a namespace of `plan` through the requires of the landed sources (`text`), transitively —
+   in name order, or {:failed ns :why} for one the reload cannot check before it loads: a
+   namespace outside Surface, one with no source, one whose requires cannot be read."
+  [plan text]
+  (loop [todo (vec (mapcat #(requires % (text %)) plan)) seen #{}]
+    (if-let [[x & more] (seq todo)]
+      (cond
+        (or (seen x) (find-ns x)) (recur (vec more) seen)
+        (not (surface? x))
+        {:failed x :why "the reload would load it for the first time, and it is outside Surface"}
+        (nil? (text x)) {:failed x :why "the reload would load it, and its source is not on the classpath"}
+        :else (recur (into (vec more) (requires x (text x))) (conj seen x)))
+      (vec (sort seen)))))
+
 (defn- remember-new!
   "Remember the once-forms of each Surface namespace loaded now and not in `before`: one the reload
    of another loaded for the first time, from the source the classpath holds now."
@@ -522,9 +544,10 @@
    that is not loaded is not loaded by it: whatever later requires it reads it from disk.
 
    {:reloaded [ns …]} once every one was re-evaluated, or {:failed ns :why \"…\" :reloaded [ns …]}
-   at the first that was not. Refused before any reload: a name outside `nido.ui.` among them, and
-   a namespace in the sweep whose defonce and defmulti forms its text cannot show (`once-forms`) —
-   the caller then restarts the process, which is always correct."
+   at the first that was not. Refused before any reload: a name outside `nido.ui.` among them; a
+   namespace the reload would load for the first time that it cannot check (`first-loads`); and a
+   namespace it would re-evaluate or first load whose defonce and defmulti forms its text cannot
+   show (`once-forms`) — the caller then restarts the process, which is always correct."
   [names]
   (locking reload-lock
     (if-let [bad (first (remove surface? names))]
@@ -538,12 +561,21 @@
                           (if-let [n (::unreadable (ex-data ex))]
                             {:failed n :why (str "what it requires cannot be read: " (ex-message ex)) :reloaded []}
                             (throw ex))))
-            onces  (when-not (map? plan)
-                     (into {} (for [n plan :let [t (get texts n)] :when t] [n (once-forms n t)])))]
+            fresh  (when (and (not (map? plan)) (every? text plan))
+                     (try (first-loads plan text)
+                          (catch clojure.lang.ExceptionInfo ex
+                            (if-let [n (::unreadable (ex-data ex))]
+                              {:failed n :why (str "what it requires cannot be read: " (ex-message ex))}
+                              (throw ex)))))
+            ;; every namespace the reload evaluates is checked: the ones it re-evaluates and the
+            ;; ones it loads for the first time
+            onces  (when (vector? fresh)
+                     (into {} (for [n (concat plan fresh)] [n (once-forms n (text n))])))]
         (cond
           (map? plan) plan
           (some #(nil? (get texts %)) plan)
           {:failed (some #(when (nil? (get texts %)) %) plan) :why "its source is not on the classpath" :reloaded []}
+          (map? fresh) (assoc fresh :reloaded [])
           :else
           (if-let [[n o] (first (filter (comp :unsure val) (sort-by key onces)))]
             ;; refused before any reload, so nothing is left half-reloaded

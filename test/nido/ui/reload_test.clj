@@ -394,3 +394,31 @@
     (write! "base" "(defn v [] 2)\n")
     (is (= {:reloaded [base top]} (reload/reload! [base])))
     (is (= 2 @(ns-resolve top 'cached)))))
+
+(deftest a-namespace-the-reload-first-loads-is-checked-before-anything-is-re-evaluated
+  (testing "a new Surface dependency the reload would load is preflighted like the rest"
+    (let [{:keys [write! nsym]} (fixture!)
+          top (nsym "top") fresh (nsym "fresh")]
+      (write! "top" "(def v 1)\n")
+      (require top)
+      (reload/remember-loaded!)
+      (write! "fresh" "(:require [clojure.set] :reload)" "(def w 1)\n")
+      (write! "top" (str "(:require [" fresh "])") "(def v 2)\n")
+      (let [r (reload/reload! [top])]
+        (is (= fresh (:failed r)))
+        (is (= [] (:reloaded r)))
+        (is (= 1 @(ns-resolve top 'v)) "nothing was re-evaluated")
+        (is (nil? (find-ns fresh)) "nothing was loaded"))
+      (write! "top" "(def v 1)\n")))
+  (testing "a namespace outside Surface the reload would first load refuses"
+    (let [{:keys [write! nsym tag]} (fixture!)
+          top (nsym "top")
+          lib (symbol (str tag "never.loaded"))]
+      (write! "top" "(def v 1)\n")
+      (require top)
+      (reload/remember-loaded!)
+      (write! "top" (str "(:require [" lib "])") "(def v 2)\n")
+      (let [r (reload/reload! [top])]
+        (is (= lib (:failed r)))
+        (is (= 1 @(ns-resolve top 'v)) "nothing was re-evaluated"))
+      (write! "top" "(def v 1)\n"))))

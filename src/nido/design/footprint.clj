@@ -50,8 +50,9 @@
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe [:vector :any]]]}
   declared-ns
   "The one ns form `text` declares, as each runtime that loads it reads it — bb first, then the JVM
-   — or nil when no runtime reads one. Throws when the text cannot be read, and when a runtime's
-   read holds any declaration besides that one ns form — a second ns form, however nested or
+   — or nil when no runtime reads one. Throws when the text cannot be read, when the runtimes read
+   it as different namespaces, and when a runtime's read holds any declaration besides that one ns
+   form — a second ns form, however nested or
    whatever it names, or an in-ns — whose requires the one form does not show. The single reading
    of a source's namespace and requires: the classification's graph and the dashboard's reload
    both take theirs from it."
@@ -64,7 +65,11 @@
                   (first ds)
                   (throw (ex-info "it declares or enters a namespace more than once, or by in-ns, so what it requires cannot be read"
                                   {}))))]
-    (when (seq reads) (vec reads))))
+    (when (seq (distinct (map second reads)))
+      (when (next (distinct (map second reads)))
+        (throw (ex-info (str "its runtimes read it as different namespaces, " (str/join " and " (distinct (map second reads))))
+                        {})))
+      (vec reads))))
 
 (defn- libspec-names [spec]
   (cond

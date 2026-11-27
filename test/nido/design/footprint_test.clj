@@ -148,3 +148,9 @@
           r (fp/footprint t ["src/app/ui/style.clj"])]
       (is (false? (:surface-only? r)) label)
       (is (str/includes? (str (:why r)) "src/app/ui/extra.clj") label))))
+
+(deftest a-source-its-runtimes-read-as-different-namespaces-is-not-surface-only
+  (let [t (tree! (assoc base "src/app/ui/split.cljc" "(ns #?(:bb app.ui.split :clj app.core.split))"))
+        r (fp/footprint t ["src/app/ui/split.cljc"])]
+    (is (false? (:surface-only? r)))
+    (is (str/includes? (str (:why r)) "src/app/ui/split.cljc"))))
