@@ -8,6 +8,7 @@
    is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.tasks.nido-land :as land]
+            [canvas.session.chat :as chat]
             [canvas.tasks.nido-test :as nido-test]
             [canvas.ui.surface :as surface]))
 
@@ -38,3 +39,7 @@
 (Claim landing-declaration-says-what-main-does
   "The declaration of restart-daemon! and land in canvas/, and bb.edn's nido:land doc, describe the step after a push as this design makes it — the core upgrade, or the dashboard's reload for a Surface-only landing — and no canvas claim states a restart owed to the daemon and paid on its tick."
   {:about [land/restart-daemon! land/nido-land] :evidence "round"})
+
+(Claim published-landing-outlives-its-dashboard
+  "A landing the dashboard publishes (publish!) runs in a session of its own and, where a user systemd manager can start one, a transient scope of its own, so the end of the dashboard process that published it — ended by that landing after an unconfirmed reload, or restarted by the core upgrade — does not end the landing, and its restart-daemon! still runs."
+  {:about [chat/publish!] :evidence "round"})

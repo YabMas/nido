@@ -477,7 +477,8 @@
                  work/improvement-holds
                  work/with-request-read
                  structure/ensure! structure/forward
-                 presentation/target presentation/forward]})
+                 presentation/target presentation/forward
+                 reload/reload!]})
   (Operation start!
     "Start the dashboard server. It calls handle-request, and the slow-request wrapper around it,
      through their vars on every request, so a reload's definitions answer the next request."

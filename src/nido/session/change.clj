@@ -179,7 +179,7 @@
    its worktree, calling `on-line` with each line it prints as it prints it; returns its exit code
    once it has finished. The verb is the worktree's own and loads before it prints its first line,
    so its code is the tree the worktree held then. Zero is not the sign of a landing: a landing
-   whose recording or owed restart failed exits non-zero after printing `land pushed · `.
+   whose recording, core upgrade or dashboard reload failed exits non-zero after printing `land pushed · `.
 
    The landing outlives the process that publishes it — the dashboard, which the landing itself
    restarts or ends after the push: it runs in a session and scope of its own and writes to a file
