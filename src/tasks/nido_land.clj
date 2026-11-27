@@ -11,12 +11,15 @@
    only in prose is followed by whoever read the prose."
   (:require
    [babashka.fs :as fs]
+   [babashka.http-client :as http]
    [babashka.process :as p]
+   [clojure.edn :as edn]
    [clojure.string :as str]
    [nido.coordinator.record.phase :as phase]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.standing :as standing]
    [nido.design.check :as design]
+   [nido.design.footprint :as footprint]
    [tasks.nido-design :as nido-design]
    [nido.coordinator.record.workstream :as cws]
    [nido.coordinator.daemon.supervisor :as sup]
@@ -26,6 +29,7 @@
    [nido.session.lifecycle :as lifecycle]
    [nido.platform.task-args :as task-args]
    [nido.platform.jj :as jj]
+   [nido.platform.process :as proc]
    [nido.coordinator.work :as work]))
 
 (defn- way-out
@@ -598,9 +602,35 @@
         (or (not-empty (jj-out dir "resolve" "--list" "-r" c)) "the arc")))))
 
 (defn- run-tests
-  "bb nido:test as a process in `dir`; its exit code."
-  [dir]
-  (:exit (p/shell {:dir (str dir) :continue true} "bb" "nido:test")))
+  "bb nido:test as a process in `dir` — narrowed to the test namespaces `tests` when given, the
+   whole suite otherwise; its exit code."
+  [dir tests]
+  (:exit (apply p/shell {:dir (str dir) :continue true} "bb" "nido:test"
+                (when tests [":namespaces" (pr-str (vec tests))]))))
+
+(defn- summary-paths
+  "The paths one `jj diff --summary` line names: both sides of a rename or a copy."
+  [line]
+  (let [path (str/trim (subs line (min 2 (count line))))
+        tidy #(-> % (str/replace #"/{2,}" "/") (str/replace #"^/" ""))]
+    (if-let [[_ pre from to post] (re-matches #"(.*)\{(.*) => (.*)\}(.*)" path)]
+      [(tidy (str pre from post)) (tidy (str pre to post))]
+      [path])))
+
+(defn- arc-paths
+  "Every path the arc origin's main..`tip` changes, read in `dir` — a rename's source as well as
+   its target — or nil when jj cannot say."
+  [dir tip]
+  (some->> (jj-out dir "diff" "--summary" "--from" "main@origin" "--to" tip)
+           lines (mapcat summary-paths) distinct vec))
+
+(defn- classify
+  "The footprint of the arc at `tip` in `dir` (`footprint/footprint`); not Surface-only when its
+   paths cannot be listed."
+  [dir tip]
+  (if-let [paths (arc-paths dir tip)]
+    (footprint/footprint (str dir) paths)
+    {:surface-only? false :why "jj could not list the paths the arc changes"}))
 
 (defn- run-check
   "bb nido:land:check as a process in `dir`, over `dir`'s files, held to `ws-cwd`'s workstream; its
@@ -687,10 +717,13 @@
           (refuse {:refused (str "the landing's tree could not be built from the copies"
                                  (when (not= 1 (count tips)) (str ": they have " (count tips) " heads, not one")))
                    :way-out "check `jj log` in the worktree, then run it again"})
-          (do
-            (step "running bb nido:test at " (short-id l))
+          (let [fp (classify dir l)]
+            (if (:surface-only? fp)
+              (step "the arc is Surface-only · running the " (count (:tests fp))
+                    " test namespaces that reach Surface at " (short-id l))
+              (step "the arc is not Surface-only (" (:why fp) ") · running bb nido:test at " (short-id l)))
             (cond
-              (not (zero? (run-tests dir)))
+              (not (zero? (run-tests dir (when (:surface-only? fp) (:tests fp)))))
               (refuse {:refused "bb nido:test is red at the tip" :way-out "fix what it reports; a red landing is a red main for everyone"})
 
               (do (step "running bb nido:land:check") (not (zero? (run-check dir cwd))))
@@ -701,7 +734,7 @@
                     {:keys [outcome detail]} (lifecycle/advance-remote! dir "main" l)]
                 (if (#{:advanced :already-there} outcome)
                   (do (println (str "land pushed · " l)) (flush)
-                      {:landed l})
+                      {:landed l :footprint fp})
                   (refuse {:refused (str "origin did not take the push (" (name outcome) ")" (when detail (str ": " detail)))
                            :way-out "main probably moved: run it again, which lands onto the new main"}))))))))))
 
@@ -713,8 +746,14 @@
    worktree's tip, read once. Fetch, copy the arc origin's main..rev onto origin's main in a jj
    workspace of the landing's own, drop each copy main's content empties, run bb nido:test and
    bb nido:land:check as processes in that workspace, push main to the copy of the tip, print
-   `land pushed · <commit>`, and forget the workspace. Returns {:landed <commit id>} or
-   {:refused <why> :way-out <what to do>}, printing a `land · ` line as each step starts.
+   `land pushed · <commit>`, and forget the workspace. Returns {:landed <commit id> :footprint <its
+   classification>} or {:refused <why> :way-out <what to do>}, printing a `land · ` line as each
+   step starts.
+
+   The classification is made once, here, over the copy of the tip: the arc's paths against
+   origin's main, read against the declared bands (`footprint/footprint`). A Surface-only arc runs
+   only the test namespaces that reach Surface; every other runs the whole suite. It is carried
+   on the result, for what follows the push.
 
    Refuses before pushing on anything it cannot show: nothing unlanded, a tip with no description,
    a copy that conflicts with main, copies jj cannot read or build into one tip, a red test run, a
@@ -781,6 +820,32 @@
 (def ^:private restart-by-hand
   "jj rebase -b @ -d main@origin in ~/Code/nido, then bb nido:core:upgrade there")
 
+(defn- rebase-checkout!
+  "Rebase `checkout` onto origin's main: nil once it holds `landed` cleanly, else {:failed :way-out}
+   with the rebase undone — reverting its own operation, found by a mark it carries, never by
+   restoring the repository: a restore would also revert what another workspace of the shared
+   store recorded meanwhile."
+  [checkout landed]
+  (let [mark   (str "nido.landing-rebase=" (random-uuid))
+        {:keys [exit err]} (jj/jj! checkout "rebase" "-b" "@" "-d" "main@origin" "--config" mark)
+        rebase (not-empty (str/trim (str (:out (jj/jj! checkout "op" "log" "--ignore-working-copy" "--no-graph" "-T"
+                                                       (str "if(attributes.contains(\"" mark "\") && description.starts_with(\"rebase\"), id ++ \"\\n\")"))))))
+        conflicted (:out (jj/jj! checkout "log" "--no-graph" "-r" "(main@origin..@) & conflicts()"
+                                 "-T" "change_id.short()"))
+        holds?     (layers/resolve-rev checkout (str landed " & ::@"))]
+    (when (or (not (zero? exit)) (not (str/blank? conflicted)) (nil? holds?))
+      (when rebase (jj/jj! checkout "op" "revert" rebase))
+      {:failed (str "rebasing " checkout " onto origin's main "
+                    (cond (not (zero? exit)) (str "failed: " (str/trim (str err)))
+                          (not (str/blank? conflicted)) "conflicts"
+                          :else "left it without the landing")
+                    " — undone, so nothing is upgraded")
+       :way-out (str "resolve it by hand: " restart-by-hand)})))
+
+(def ^:private not-supervised
+  {:skipped "the intake host is not installed under a supervisor, so nothing was upgraded"
+   :way-out "bb nido:core:install in the checkout"})
+
 (defn ^{:malli/schema [:=> [:cat :string] :map]}
   restart-daemon!
   "Put the core, the intake host and the dashboard on the code that landed at `landed`: rebase the
@@ -789,64 +854,122 @@
    {:skipped <why>} or {:failed <why>}, each with the way out when there is one.
 
    A rebase that fails, conflicts or leaves the checkout without the landing is undone and upgrades
-   nothing — a release copied from a conflicted tree carries conflict markers. Undone by reverting
-   the rebase's own operation, never by restoring the repository to before it: a restore would
-   also revert whatever another workspace of the shared store recorded meanwhile. A turn the core
+   nothing — a release copied from a conflicted tree carries conflict markers. A turn the core
    runs survives the upgrade: the new release takes it back at start."
   [landed]
   (if-let [checkout (daemon-checkout)]
-    (let [;; The rebase's own operation is found by a mark it carries in its args, never as the op
-          ;; log's head: another workspace of the shared store may record an operation after it.
-          mark   (str "nido.landing-rebase=" (random-uuid))
-          {:keys [exit err]} (jj/jj! checkout "rebase" "-b" "@" "-d" "main@origin" "--config" mark)
-          rebase (not-empty (str/trim (str (:out (jj/jj! checkout "op" "log" "--ignore-working-copy" "--no-graph" "-T"
-                                                         (str "if(attributes.contains(\"" mark "\") && description.starts_with(\"rebase\"), id ++ \"\\n\")"))))))
-          conflicted (:out (jj/jj! checkout "log" "--no-graph" "-r" "(main@origin..@) & conflicts()"
-                                   "-T" "change_id.short()"))
-          holds?     (layers/resolve-rev checkout (str landed " & ::@"))]
-      (if (or (not (zero? exit)) (not (str/blank? conflicted)) (nil? holds?))
-        (do (when rebase (jj/jj! checkout "op" "revert" rebase))
-            {:failed (str "rebasing " checkout " onto origin's main "
-                          (cond (not (zero? exit)) (str "failed: " (str/trim (str err)))
-                                (not (str/blank? conflicted)) "conflicts"
-                                :else "left it without the landing")
-                          " — undone, so nothing is upgraded")
-             :way-out (str "resolve it by hand: " restart-by-hand)})
+    (or (rebase-checkout! checkout landed)
         (let [{:keys [exit out err]} (p/sh {:dir checkout} "bb" "--config" (str checkout "/bb.edn")
                                            "nido:core:upgrade")]
           (if (zero? exit)
             {:upgraded landed}
             {:failed (str "the core upgrade refused: " (str/trim (str out err)))
-             :way-out "the previous release still serves; fix the cause, then bb nido:core:upgrade in the checkout"}))))
-    {:skipped "the intake host is not installed under a supervisor, so nothing was upgraded"
-     :way-out "bb nido:core:install in the checkout"}))
+             :way-out "the previous release still serves; fix the cause, then bb nido:core:upgrade in the checkout"})))
+    not-supervised))
+
+(def ^:private dashboard-reload-url
+  "The dashboard's reload route, on the loopback port its service serves (`bb nido:ui`'s default)."
+  "http://127.0.0.1:8800/_reload")
+
+(defn- ask-reload!
+  "Ask the running dashboard to reload `seeds`: read its pid, then ask it by name.
+   {:confirmed [ns …]} only when it answers that every one reloaded; otherwise {:unconfirmed <why>}
+   with the :pid it read, when it read one — whatever went wrong, it is the one outcome."
+  [seeds]
+  (let [pid (try (let [r (http/get dashboard-reload-url {:timeout 5000 :throw false})]
+                   (when (= 200 (:status r)) (:pid (edn/read-string (:body r)))))
+                 (catch Exception _ nil))]
+    (if-not (integer? pid)
+      {:unconfirmed "the dashboard did not answer with its pid, so no reload was asked"}
+      (let [r (try (http/post dashboard-reload-url
+                              {:headers {"x-nido-reload" "1" "content-type" "application/edn"}
+                               :body (pr-str {:namespaces (vec seeds)})
+                               :timeout 120000 :throw false})
+                   (catch Exception e {:error (or (ex-message e) (str (class e)))}))
+            v (try (edn/read-string (str (:body r))) (catch Exception _ nil))]
+        (cond
+          (and (= 200 (:status r)) (map? v) (vector? (:reloaded v)) (not (:failed v)))
+          {:confirmed (:reloaded v)}
+
+          (:error r) {:unconfirmed (str "the reload request did not complete: " (:error r)) :pid pid}
+          (and (map? v) (contains? v :failed))
+          {:unconfirmed (str "reloading " (:failed v) " failed: " (:why v)) :pid pid}
+          :else {:unconfirmed (str "the dashboard answered " (:status r) ", not a reload") :pid pid})))))
+
+(defn- end-process!
+  "End process `pid` and return once it has exited: SIGTERM, then SIGKILL, sent again until it is
+   gone."
+  [pid]
+  (proc/stop-process! pid)
+  (loop [n 0]
+    (when (proc/process-alive? pid)
+      (when (and (pos? n) (zero? (mod n 50))) (p/shell {:continue true} "kill" "-9" (str pid)))
+      (Thread/sleep 100)
+      (recur (inc n)))))
+
+(defn- reload-in-place!
+  "The step after a pushed Surface-only landing: rebase the checkout the services load onto
+   origin's main, as `restart-daemon!` does, and ask the running dashboard to reload `seeds` there.
+   {:reloaded [ns …]} when it confirms — no process restarted, no core upgrade. Any other outcome
+   ends the dashboard process it asked and waits for it to exit, then runs `restart-daemon!`, whose
+   result it returns with :unconfirmed <why> and :ended <pid>."
+  [landed seeds]
+  (if-let [checkout (daemon-checkout)]
+    (or (rebase-checkout! checkout landed)
+        (if (empty? seeds)
+          {:reloaded []}
+          (let [{:keys [confirmed unconfirmed pid]} (ask-reload! seeds)]
+            (if confirmed
+              {:reloaded confirmed}
+              (do (when pid (end-process! pid))
+                  (assoc (restart-daemon! landed) :unconfirmed unconfirmed :ended pid))))))
+    not-supervised))
+
+(defn- after-push!
+  "What follows a push, by the footprint the gate carried: the in-place reload for a Surface-only
+   arc, the core upgrade for every other."
+  [landed {:keys [surface-only? seeds]}]
+  (if surface-only?
+    (reload-in-place! landed seeds)
+    (restart-daemon! landed)))
 
 (defn- report-restart!
-  "Print the landing's one `land · coordinator …` line and return the exit code it adds: only a
-   failure is one. The landing itself stands either way."
-  [{:keys [upgraded skipped failed way-out]}]
-  (cond
-    upgraded (do (println (str "land · core upgraded onto " (short-id upgraded))) 0)
-    skipped  (do (println (str "land · core not upgraded · " skipped "\n  " way-out)) 0)
-    :else    (do (println (str "land · core not upgraded · FAILED · " failed "\n  " way-out)) 1)))
+  "Print the landing's one `land · ` line about what followed the push and return the exit code it
+   adds: only a failure is one. The landing itself stands either way."
+  [{:keys [reloaded upgraded skipped failed way-out unconfirmed ended]}]
+  (let [prefix (when unconfirmed
+                 (str "dashboard reload not confirmed · " unconfirmed
+                      (when ended (str " · ended dashboard pid " ended)) " · "))]
+    (cond
+      reloaded (do (println (str "land · dashboard reloaded in place"
+                                 (if (seq reloaded)
+                                   (str " (" (count reloaded) " namespaces: " (str/join ", " reloaded) ")")
+                                   " (nothing to reload)")
+                                 " · core not upgraded"))
+                   0)
+      upgraded (do (println (str "land · " prefix "core upgraded onto " (short-id upgraded))) 0)
+      skipped  (do (println (str "land · " prefix "core not upgraded · " skipped "\n  " way-out)) 0)
+      :else    (do (println (str "land · " prefix "core not upgraded · FAILED · " failed "\n  " way-out)) 1))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :int]}
   land
   "bb nido:land — land a revision on nido's main through the gate (`gate!`): `:rev` when given,
    else the worktree's tip read once. Record the commit the gate landed on the worktree's
-   workstream (`record`), then upgrade the core onto it (`restart-daemon!`). No option skips that
-   step: a landing nido's services are not put onto changes nothing they do. A worktree no
-   workstream owns lands unrecorded, and says so. Returns an exit code: non-zero, naming the way
-   out, whenever nothing was pushed, a pushed landing could not be recorded, or the upgrade was
-   refused. The step follows any push, recorded or not."
+   workstream (`record`), then put the services on it by what the gate classified: a Surface-only
+   arc is reloaded in place in the running dashboard, and every other — or a reload the dashboard
+   does not confirm, once the dashboard it asked has exited — upgrades the core
+   (`restart-daemon!`). No option skips that step: a landing nido's services are not put onto
+   changes nothing they do. A worktree no workstream owns lands unrecorded, and says so. Returns
+   an exit code: non-zero, naming the way out, whenever nothing was pushed, a pushed landing could
+   not be recorded, or the upgrade was refused. The step follows any push, recorded or not."
   [& args]
   (let [[_ opts] (task-args/split-args args)
         given (or (some-> (:cwd opts) str) (System/getProperty "user.dir"))
         cwd   (or (lifecycle/worktree-from-cwd given) given)
-        {:keys [landed refused way-out]} (if-let [r (some-> (:rev opts) str)] (gate! cwd r) (gate! cwd))
+        {:keys [landed refused way-out footprint]} (if-let [r (some-> (:rev opts) str)] (gate! cwd r) (gate! cwd))
         restart (fn [code]
-                  ;; Even when the record failed: main holds the landing, so the core is put onto it too.
-                  (max code (report-restart! (restart-daemon! landed))))]
+                  ;; Even when the record failed: main holds the landing, so the services are put onto it too.
+                  (max code (report-restart! (after-push! landed footprint))))]
     (cond
       refused
       (do (println (str "land REFUSED · " refused))

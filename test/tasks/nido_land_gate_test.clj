@@ -3,10 +3,13 @@
    anything it cannot show, and leaves every other workspace's commits where they were."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
+            [clojure.edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [nido.review.layers :as layers]
             [nido.platform.jj :as jj]
+            [babashka.http-client :as http]
+            [nido.platform.process :as proc]
             [tasks.nido-land :as land]))
 
 ;; ── a real repository with a real origin ─────────────────────────────────────
@@ -55,10 +58,10 @@
 (defn- run-gate
   "Run the gate over `wt`, `r` the revision named (nil for none). `on-test` runs in place of
    bb nido:test with the landing's directory and returns its exit code."
-  [wt r & {:keys [on-test check-exit] :or {on-test (constantly 0) check-exit 0}}]
+  [wt r & {:keys [on-test check-exit tests] :or {on-test (constantly 0) check-exit 0}}]
   (let [checked (atom nil)
         result  (atom nil)
-        out     (with-redefs [land/run-tests on-test
+        out     (with-redefs [land/run-tests (fn [dir ts] (when tests (reset! tests ts)) (on-test dir))
                               land/run-check (fn [dir ws-cwd] (reset! checked [dir ws-cwd]) check-exit)]
                   (with-out-str (reset! result (if r (land/gate! wt r) (land/gate! wt)))))]
     {:result @result :out out :checked @checked}))
@@ -251,3 +254,126 @@
           out (with-out-str (reset! ret (#'land/report-restart! outcome)))]
       (is (= code @ret) (pr-str outcome))
       (is (= 1 (count (re-seq #"(?m)^land · core " out))) out))))
+
+;; ── the classification, and what follows a Surface-only push ─────────────────
+
+(deftest a-rename-names-both-of-its-paths
+  (is (= ["src/a/one.clj" "src/a/two.clj"] (#'land/summary-paths "R src/a/{one.clj => two.clj}")))
+  (is (= ["a/c" "a/b/c"] (#'land/summary-paths "R a/{ => b}/c")))
+  (is (= ["keep"] (#'land/summary-paths "M keep"))))
+
+(defn- surface-repo!
+  "A repository like `repo!` whose main declares a Surface band (app.ui.) and holds a Surface
+   namespace, a core one and a test reaching Surface; its worktree's change `A` writes `path`."
+  [path text]
+  (let [wt (repo!)
+        files {"canvas/bands.clj" "(ns canvas.bands)\n(Band Surface \"ui\" {:prefix [\"app.ui.\"]})\n(Band Tasks \"t\" {:prefix [\"tasks.\"]})\n"
+               "src/app/ui/page.clj" "(ns app.ui.page)\n(def v 1)\n"
+               "src/app/core/model.clj" "(ns app.core.model)\n"
+               "test/app/ui/page_test.clj" "(ns app.ui.page-test (:require [app.ui.page]))\n"
+               "test/app/core/model_test.clj" "(ns app.core.model-test (:require [app.core.model]))\n"}]
+    (main-moves! wt "base2.txt" "x\n")
+    (let [other (str (fs/path (fs/parent wt) (str "seed-" (random-uuid))))]
+      (jj wt "workspace" "add" "--name" (str (fs/file-name other)) "-r" "main@origin" other)
+      (doseq [[rel t] files]
+        (fs/create-dirs (fs/parent (fs/path other rel)))
+        (spit (str (fs/path other rel)) t))
+      (jj other "describe" "-m" "declare the bands")
+      (jj other "bookmark" "set" "main" "-r" "@")
+      (jj other "git" "push" "-b" "main")
+      (jj wt "workspace" "forget" (str (fs/file-name other)))
+      (jj wt "git" "fetch"))
+    ;; `repo!`'s own change writes a.txt, which is in no band: start A afresh on the new main.
+    (jj wt "abandon" "@-")
+    (jj wt "rebase" "-b" "@" "-d" "main@origin")
+    (fs/create-dirs (fs/parent (fs/path wt path)))
+    (spit (str (fs/path wt path)) text)
+    (jj wt "describe" "-m" "A")
+    (jj wt "new")
+    wt))
+
+(deftest a-surface-only-arc-runs-the-tests-that-reach-surface
+  (let [wt    (surface-repo! "src/app/ui/page.clj" "(ns app.ui.page)\n(def v 2)\n")
+        tests (atom ::unset)
+        {:keys [result]} (run-gate wt nil :tests tests)]
+    (is (:landed result))
+    (is (true? (get-in result [:footprint :surface-only?])))
+    (is (= '[app.ui.page] (get-in result [:footprint :seeds])))
+    (is (= '[app.ui.page-test] @tests) "the gate runs exactly the tests whose requires reach Surface")))
+
+(deftest an-arc-touching-anything-else-runs-the-whole-suite
+  (let [wt    (surface-repo! "src/app/core/model.clj" "(ns app.core.model)\n(def m 1)\n")
+        tests (atom ::unset)
+        {:keys [result]} (run-gate wt nil :tests tests)]
+    (is (:landed result))
+    (is (false? (get-in result [:footprint :surface-only?])))
+    (is (nil? @tests) "no set named: the whole suite")))
+
+(defn- in-place [{:keys [ask checkout rebase seeds] :or {checkout "/root" seeds '[app.ui.page]}}]
+  (let [events (atom [])]
+    (with-redefs [land/daemon-checkout (fn [] checkout)
+                  land/rebase-checkout! (fn [_ _] (swap! events conj :rebase) rebase)
+                  land/ask-reload! (fn [s] (swap! events conj [:ask s]) ask)
+                  land/end-process! (fn [pid] (swap! events conj [:end pid]))
+                  land/restart-daemon! (fn [l] (swap! events conj [:upgrade l]) {:upgraded l})]
+      {:result (#'land/reload-in-place! "tip" seeds) :events @events})))
+
+(deftest a-confirmed-reload-restarts-nothing
+  (let [{:keys [result events]} (in-place {:ask {:confirmed '[app.ui.page]}})]
+    (is (= {:reloaded '[app.ui.page]} result))
+    (is (= [:rebase [:ask '[app.ui.page]]] events) "the seeds are asked for, and no upgrade runs")))
+
+(deftest an-unconfirmed-reload-ends-the-dashboard-it-asked-then-upgrades
+  (let [{:keys [result events]} (in-place {:ask {:unconfirmed "boom" :pid 4242}})]
+    (is (= [:rebase [:ask '[app.ui.page]] [:end 4242] [:upgrade "tip"]] events)
+        "the process asked is ended before the upgrade runs")
+    (is (= {:upgraded "tip" :unconfirmed "boom" :ended 4242} result)))
+  (let [{:keys [events]} (in-place {:ask {:unconfirmed "no pid"}})]
+    (is (= [:rebase [:ask '[app.ui.page]] [:upgrade "tip"]] events)
+        "nothing was asked of a dashboard whose pid was not read, so nothing is ended")))
+
+(deftest a-failed-rebase-asks-for-no-reload
+  (let [{:keys [result events]} (in-place {:rebase {:failed "conflicts" :way-out "w"}})]
+    (is (:failed result))
+    (is (= [:rebase] events))))
+
+(deftest the-step-after-the-push-follows-the-footprint
+  (let [asked (atom nil)]
+    (with-redefs [land/reload-in-place! (fn [l s] (reset! asked [:reload l s]) {:reloaded s})
+                  land/restart-daemon! (fn [l] (reset! asked [:upgrade l]) {:upgraded l})]
+      (#'land/after-push! "tip" {:surface-only? true :seeds '[a]})
+      (is (= [:reload "tip" '[a]] @asked))
+      (#'land/after-push! "tip" {:surface-only? false :why "x"})
+      (is (= [:upgrade "tip"] @asked))
+      (#'land/after-push! "tip" nil)
+      (is (= [:upgrade "tip"] @asked) "no classification is not Surface-only"))))
+
+(deftest asking-the-dashboard-confirms-only-a-reload-it-reports
+  (let [posted (atom nil)
+        ask (fn [get-r post-r]
+              (with-redefs [http/get (fn [_ _] (if (instance? Exception get-r) (throw get-r) get-r))
+                            http/post (fn [_ opts] (reset! posted opts)
+                                        (if (instance? Exception post-r) (throw post-r) post-r))]
+                (#'land/ask-reload! '[app.ui.page])))
+        pid {:status 200 :body "{:pid 77}"}]
+    (is (= {:confirmed '[app.ui.page]} (ask pid {:status 200 :body "{:reloaded [app.ui.page]}"})))
+    (is (= {:namespaces '[app.ui.page]} (clojure.edn/read-string (:body @posted)))
+        "only the names cross")
+    (is (= 77 (:pid (ask pid {:status 500 :body "{:failed app.ui.page :why \"boom\" :reloaded []}"}))))
+    (is (:unconfirmed (ask pid {:status 500 :body "{:failed app.ui.page :why \"boom\" :reloaded []}"})))
+    (is (= 77 (:pid (ask pid (ex-info "timed out" {})))) "a request never answered is unconfirmed")
+    (is (= 77 (:pid (ask pid {:status 200 :body "not edn {"}))))
+    (is (= {:unconfirmed "the dashboard did not answer with its pid, so no reload was asked"}
+           (ask (ex-info "refused" {}) nil)))))
+
+(deftest ending-the-dashboard-returns-only-once-it-has-exited
+  (let [child (p/process ["sleep" "60"])
+        pid   (.pid (:proc child))]
+    (#'land/end-process! pid)
+    (is (not (proc/process-alive? pid)))))
+
+(deftest the-landing-says-what-followed-the-push
+  (let [line (fn [o] (with-out-str (#'land/report-restart! o)))]
+    (is (re-find #"(?m)^land · dashboard reloaded in place .*core not upgraded$" (line {:reloaded '[a b]})))
+    (is (re-find #"(?m)^land · dashboard reload not confirmed · boom · ended dashboard pid 9 · core upgraded onto tip$"
+                 (line {:upgraded "tip" :unconfirmed "boom" :ended 9})))))

@@ -8,11 +8,14 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.daemon.lifecycle :as daemon]
+            [canvas.design.footprint :as footprint]
             [fukan.common.typing.malli]))
 
 (Module nido-land
   "The landing gate: refuse a branch whose design does not stand right now, and record the landing
-   once main holds it."
+   once main holds it. HIDES the landing's workspace, the order of the gate's steps, the push, and
+   what follows it — the core upgrade, or for a Surface-only arc the dashboard's reload in place —
+   carrying the arc's classification on the gate's result."
   (Operation check
     "The landing gate: every question, and a refusal from any is a refusal."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
@@ -44,22 +47,27 @@
      to land, refused), bb nido:test there and the landing check over that workspace's files on the
      cwd's workstream, push, then forget the workspace. When no revision was named, a push origin
      took is followed by rebasing the cwd's arc onto origin's main, dropping what main's content
-     empties; a named revision leaves the cwd's commits where they were.
-     {:landed} or {:refused :way-out}; it records nothing."
-    {:signature [:=> [:catn [:cwd :string] [:rev [:? :string]]] :map] :delegates [check]})
+     empties; a named revision leaves the cwd's commits where they were. The arc is classified once,
+     over the copy of the tip, from its paths against origin's main (both sides of a rename) and the
+     declared bands: a Surface-only arc runs only the test namespaces that reach Surface, every
+     other the whole suite. {:landed :footprint} or {:refused :way-out}; it records nothing."
+    {:signature [:=> [:catn [:cwd :string] [:rev [:? :string]]] :map]
+     :delegates [check footprint/footprint]})
   (Operation restart-daemon!
-    "Put the coordinator on the code that landed: rebase the checkout the launchd daemon loads onto
-     origin's main at once, then record the landing as owed for the daemon to pay on its tick, and
-     say what it waits for. Never restarts, starts or signals the daemon. A rebase that fails,
-     conflicts or leaves the checkout without the landing is undone and owes nothing; a debt that
-     cannot be written leaves the rebase in place and is a failure.
-     {:owed <commit> :waits [<why>]} | {:skipped :way-out} | {:failed :way-out}."
+    "Put the core, the intake host and the dashboard on the code that landed: rebase the checkout
+     the supervised services load onto origin's main, then upgrade the core from it
+     (bb nido:core:upgrade), which restarts the other two once the new release serves. A rebase
+     that fails, conflicts or leaves the checkout without the landing is undone and upgrades
+     nothing. {:upgraded <commit>} | {:skipped :way-out} | {:failed :way-out}."
     {:signature [:=> [:catn [:landed :string]] :map]})
   (Operation land
     "bb nido:land: the gate over the revision given, else the worktree's tip read once; a line
      saying origin's main took the push, once it has; then the recording, on the worktree's
-     workstream, of the commit the gate landed; then a restart owed onto the landing for the
-     coordinator to pay. No option of the verb skips that step."
+     workstream, of the commit the gate landed; then the services put onto it by what the gate
+     classified — for a Surface-only arc the checkout rebased and the running dashboard asked to
+     reload in place, with no core upgrade; for every other, or a reload the dashboard does not
+     confirm once the dashboard it asked has exited, restart-daemon!. One `land · ` line says which.
+     No option of the verb skips that step."
     {:signature [:=> [:catn [:args [:* :any]]] :int] :delegates [gate! record restart-daemon!]})
   (Operation land-cmd
     "bb entry point for land: exits non-zero when nothing was landed, the landing was not recorded, or the restart failed."

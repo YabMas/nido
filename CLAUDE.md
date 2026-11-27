@@ -279,6 +279,18 @@ new release serves. A turn the core was running survives the upgrade — the new
 release takes it back at start. The landing prints one `land · core …` line saying
 what was upgraded, or why the previous release still serves.
 
+**A Surface-only landing reloads in place instead.** The gate classifies the arc
+from the paths it changes, read against the bands `canvas/` declares
+(`nido.design.footprint`): when every path is a Surface source file, a resource
+only Surface names, or a test file only the tests that reach Surface reach, the
+gate runs exactly the test namespaces whose requires reach `nido.ui.*`, and after
+the push the landing rebases the root checkout and asks the running dashboard to
+reload the changed namespaces in place — the core, the intake host and the
+dashboard keep running, and no core upgrade runs. The core's release then names an
+older commit than main; it loads no Surface namespace, and the next landing that is
+not Surface-only upgrades it. Anything short of the dashboard confirming the
+reload ends that dashboard process and takes the core upgrade as above.
+
 **Record the landing after the push.** `bb nido:land:record` closes the
 workstream and appends a `:merged` naming the pushed commit and the design that
 stands, so a landed workstream stops reading as owed a draft PR. It refuses,
