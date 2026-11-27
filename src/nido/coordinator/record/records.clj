@@ -230,3 +230,141 @@
      (map (juxt #(get-in (first %) [:from :holder]) identity)
           (partition-by #(get-in % [:from :holder]) rs)))
     (finally (drop-held-archive! project))))
+
+;; ── loops: a review loop's stream ────────────────────────────────────────────
+;;
+;; A loop's records are the events it emits, each under its event's name as `:kind`. They are not
+;; ledger events, so no ledger schema checks them: the loop that emits them is their one writer,
+;; and the review report is what folds them.
+
+(defn ^{:malli/schema [:=> [:cat :any :string] :string]} loop-key
+  "The core key of review loop `run-id` of `project`."
+  [project run-id]
+  (client/loop-key project run-id))
+
+(defn- refused! [what k o]
+  (when (client/unavailable? o) (client/value! o :events))
+  (when-not (:events o)
+    (throw (ex-info (str what " refused: " (pr-str (:refused o (:error o))))
+                    {:loop k :outcome o})))
+  o)
+
+(defn ^{:malli/schema [:=> [:cat :any :string :map] :string]} open-loop!
+  "Open review loop `run-id`'s stream in `project`, naming its workstream `:ws` (a core workstream
+   key), `:kind` and `:target`, and answer its key. Throws when the core refuses — a stream of that
+   name already opened, a loop naming no workstream — or cannot be reached."
+  [project run-id {:keys [ws kind target started-at]}]
+  (let [k (loop-key project run-id)]
+    (refused! "loop open" k
+              (client/command! k (str "open/" k)
+                               {:command :open-loop
+                                :loop (cond-> {:run-id run-id :project (name project) :ws ws
+                                               :kind kind :target target}
+                                        started-at (assoc :started-at started-at))}))
+    k))
+
+(defn ^{:malli/schema [:=> [:cat :string :keyword [:maybe :string]] :any]} end-loop!
+  "End loop stream `k` with terminal `status` at `at`. A stream already ended is left as it is."
+  [k status at]
+  (let [o (client/command! k (str "end/" k) {:command :end-loop :status status :at at})]
+    (if (= :loop-is-over (get-in o [:refused :reason])) o (refused! "loop end" k o))))
+
+(defn ^{:malli/schema [:=> [:cat :string [:? :map]] [:vector :map]]} loop-records
+  "The records of loop stream `k`, oldest first, each with its `:seq`; `opts` narrows them as
+   `client/records` does. Throws when the core is unreachable."
+  ([k] (loop-records k {}))
+  ([k opts] (client/value! (client/records k opts) :records)))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :map]]} loop-of
+  "Loop stream `k`'s summary — identity under :loop, :status (:running until it ends),
+   :record-count, :record-newest — or nil when no such loop was opened. Throws when the core is
+   unreachable."
+  [k]
+  (let [st (client/value! (client/state k) :state)]
+    (when (:loop st)
+      (cond-> {:loop (:loop st) :status (get-in st [:loop-end :status] :running)
+               :closed? (some? (:loop-end st))
+               :record-count (or (:record-count st) 0)
+               :record-newest (:record-newest st {})}
+        (get-in st [:loop-end :at]) (assoc :ended-at (get-in st [:loop-end :at]))))))
+
+(defn ^{:malli/schema [:=> [:cat :any] [:map-of :string :map]]} loops
+  "Every review loop of `project`, by run id, each its core summary. Throws when the core is
+   unreachable."
+  [project]
+  (client/value! (client/loops project) :loops))
+
+(defn ^{:malli/schema [:=> [:cat :any :string :map [:sequential :map] :keyword [:maybe :string]] :keyword]}
+  import-loop!
+  "Bring a loop run before loops were streams into the core whole — opened as `ident` ({:ws? :kind
+   :target :started-at}), holding `rs` in order, ended with `status` at `at` — in one commit.
+   Answers :imported, or :present when the core already holds a loop of that run id. Throws when
+   the core refuses otherwise or cannot be reached."
+  [project run-id ident rs status at]
+  (let [k (loop-key project run-id)
+        o (client/command! k (str "import/" k "/" (random-uuid))
+                           {:command :import-loop
+                            :loop (assoc (select-keys ident [:ws :kind :target :started-at])
+                                         :run-id run-id :project (name project))
+                            :records (vec rs) :status status :at at})]
+    (cond
+      (:events o) :imported
+      (#{:stream-not-empty :not-a-loop-command} (get-in o [:refused :reason])) :present
+      :else (do (refused! "loop import" k o) :imported))))
+
+(def ^:dynamic *append-retry-ms*
+  "How long a loop's appender keeps retrying one record the core does not answer — long enough to
+   outlast the core's restart onto a landing."
+  180000)
+
+(defn ^{:malli/schema [:=> [:cat :string] :map]} loop-appender
+  "An ordered appender for loop stream `k`, which this process alone writes:
+   `{:append! (fn [record]) :flush! (fn [timeout-ms]) :close! (fn [])}`. `append!` queues and
+   returns; one thread commits the records in order, each after the seq the last one was given,
+   and retries one the core cannot answer for up to `*append-retry-ms*` — a loop outlives the
+   core's restarts, and dropping what it emitted meanwhile would leave its stream short. `flush!`
+   waits until every queued record is committed or the timeout passes, answering whether the
+   queue drained; a record the core refused is reported once on stderr and skipped."
+  [k]
+  (let [q       (java.util.concurrent.LinkedBlockingQueue.)
+        pending (atom 0)
+        n       (atom nil)
+        stop    (Object.)
+        commit! (fn [r]
+                  (let [deadline (+ (System/currentTimeMillis) *append-retry-ms*)]
+                    (loop []
+                      (when (nil? @n)
+                        (let [c (client/record-count k)]
+                          (when-not (client/unavailable? c) (reset! n (:count c)))))
+                      (let [o (when @n (client/command! k (str "rec/" k "/" (inc @n))
+                                                        {:command :append-record :record r :after @n}))]
+                        (cond
+                          (:events o) (swap! n inc)
+                          (= :stale (get-in o [:refused :reason])) (do (reset! n nil) (recur))
+                          (and (or (nil? o) (client/unavailable? o) (:error o))
+                               (< (System/currentTimeMillis) deadline))
+                          (do (Thread/sleep 1000) (reset! n nil) (recur))
+                          :else (binding [*out* *err*]
+                                  (println "nido: loop record not kept on" k "-"
+                                           (pr-str (or (:refused o) (:error o) (:unavailable o))))))))))
+        worker  (doto (Thread. ^Runnable
+                       (fn []
+                         (loop []
+                           (let [r (.take q)]
+                             (when-not (identical? r stop)
+                               (try (commit! r)
+                                    (catch Throwable t
+                                      (binding [*out* *err*]
+                                        (println "nido: loop record not kept on" k "-" (.getMessage t))))
+                                    (finally (swap! pending dec)))
+                               (recur))))))
+                  (.setDaemon true)
+                  (.start))]
+    {:append! (fn [r] (swap! pending inc) (.put q r) nil)
+     :flush!  (fn [timeout-ms]
+                (let [until (+ (System/currentTimeMillis) timeout-ms)]
+                  (loop []
+                    (cond (zero? @pending) true
+                          (> (System/currentTimeMillis) until) false
+                          :else (do (Thread/sleep 20) (recur))))))
+     :close!  (fn [] (.put q stop) (.join worker 5000) nil)}))

@@ -1,6 +1,22 @@
 (ns nido.coordinator.record.activity
   "What is running against a workstream right now, and who is running it.
 
+   THE CLAIM IS A LEASE IN THE CORE. A workstream's review claim is a fact of its core state
+   (`nido.core.domain/review-claim`): `with-claim` takes it with :take-review-claim, renews it on a
+   heartbeat while the work runs, and releases it when the work returns or throws. A holder that
+   dies stops renewing, and its claim lapses once its lease ends — so the claim survives the
+   core's own restarts, which every landing makes, and a dead loop holds its workstream for at
+   most one lease. The holder reckons its own deadline as one lease from the moment it SENT the
+   last take or renewal the core granted, so its deadline never falls after the expiry the core
+   granted however late the answer came; once it passes unrenewed, the work is stopped — the
+   agents it launched are ended (`on-lapse!`) and `lapsed?` answers true, so no further round
+   runs. One case is accepted outside this: a holder frozen past its lease while agents it
+   launched keep running.
+
+   THE LOCK BELOW IS THE PREVIOUS CARRIER, kept beside the lease for one phase: a holder takes the
+   lease and then the lock, so a loop started from code that predates the lease is still excluded,
+   and a reader asks both. The rest of this docstring is that lock's.
+
    THE LOCK IS THE CLAIM. `activity.lock` is a lock target and holds no content:
    a holder takes it and keeps it for the life of the activity, and the operating
    system drops it when that process dies. So there is no lease to tune, no pid
@@ -56,6 +72,7 @@
    [malli.core :as m]
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.record.state :as cstate]
+   [nido.core.client :as client]
    [nido.platform.io :as io])
   (:import
    [java.nio.channels FileChannel]
@@ -161,8 +178,42 @@
 
 ;; ── Reading ─────────────────────────────────────────────────────────────────
 
+(def ^:dynamic *lease-ms*
+  "How long a review claim holds unrenewed. A dead loop holds its workstream for at most this; a
+   lease shorter than a loaded machine's pause between heartbeats would make a live loop stop
+   its own work. Bound shorter by tests only."
+  120000)
+
+(def ^:dynamic *renew-ms*
+  "How often a holder renews its claim: a quarter of the lease, so three renewals can go
+   unanswered before the holder's own deadline passes."
+  30000)
+
+(defn- now-ms [] (System/currentTimeMillis))
+
+(defn- core-claim
+  "The review claim the core holds unexpired on this workstream now, or nil. Throws when the core
+   cannot be reached."
+  [project ws-id]
+  (let [st (client/value! (client/state (client/ws-key project ws-id)) :state)]
+    (when-let [c (:review-claim st)]
+      (when (> (:lease-until c) (now-ms)) c))))
+
+(declare read-live-lock lock-held? refused? refused)
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
   read-live
+  "The claim held against this workstream right now, or nil when none is: the core's unexpired
+   review claim — {:run-id :kind :target :lease-until}, with what the holder's lock payload adds
+   (:pid, :started-at, :report-path) when it names the same run — else the payload of a lock held
+   by code that predates the lease."
+  [project ws-id]
+  (if-let [c (core-claim project ws-id)]
+    (let [p (read-live-lock project ws-id)]
+      (merge (when (= (:run-id p) (:run-id c)) (select-keys p [:pid :started-at :report-path])) c))
+    (read-live-lock project ws-id)))
+
+(defn- read-live-lock
   "The claim held against this workstream right now, or nil when none is.
 
    Probe, read, re-probe — and the third step is what makes the answer sound.
@@ -194,7 +245,13 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :boolean]}
   held?
-  "Whether anything holds this workstream's claim. Distinct from `read-live`
+  "Whether anything holds this workstream's claim: an unexpired review claim in the core, or the
+   lock of a holder that predates it."
+  [project ws-id]
+  (boolean (or (core-claim project ws-id) (lock-held? project ws-id))))
+
+(defn- lock-held?
+  "Whether anything holds this workstream's lock. Distinct from `read-live-lock`
    returning nil: a holder that has taken the lock and not yet renamed its
    payload into place is held with nothing to report."
   [project ws-id]
@@ -264,50 +321,21 @@
           ch
           (catch Throwable t (.close ch) (throw t)))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map [:=> [:cat] :any]] :any]}
-  with-claim
-  "Run `f` holding this workstream's activity claim, or refuse without running it
-   when someone else holds it.
+(defn- with-lock
+  "Run `f` holding this workstream's lock, published with `base`, or answer the refusal
+   `{::refused true ::holder <its payload>}` without running it. The previous carrier, taken
+   after the lease for one phase — see the namespace docstring.
 
-   A refusal is `{::refused true ::holder <the live claim, or nil>}`, and the two
-   keys are separate because they come apart: the lock attempt can lose and the
-   read still answer nil, when the holder exits in between. Ask `refused?`, never
-   whether a holder came back — a caller that inferred the refusal from the
-   holder reads that case as `f` having run and returned nil, which is the
-   misreading with no symptom, since nothing ran.
-
-   Refusing rather than waiting is the point, and it is what makes this a
-   different exclusion from every other one in nido: `platform.lock` and
-   `platform.io/with-file-lock` both block their loser and tell it nothing, and a
-   loser HERE has somewhere better to be — the holder's own live report. So the
-   refusal carries the holder's claim rather than a boolean.
-
-   `base` is the payload minus what this knows: :started-at and :pid. It is
-   validated before the lock is taken, so a claim nothing could render never
-   excludes anybody.
-
-   Released by closing the channel on every exit path including a throw. Never by
-   deleting: the lock file stays, and the OS drops the lock if this process dies
-   mid-activity. The payload is left behind too — it is debris the next reader's
-   probe will refuse to trust, and rewriting it on release would be a second
-   thing that could fail.
-
-   TAKEN UNDER THE WORKSTREAM'S APPEND LOCK, held only while the claim is taken,
-   so that a ledger writer asking `held?` under that lock gets an answer that
-   stands until its append is done: every claim taken before it is seen, and none
-   can be taken until it lets go. Opening a generation is that writer — a review
-   that claimed the workstream between its probe and its append would judge a
-   generation already closed. The append lock is taken BEFORE the path's monitor,
-   the order that writer takes them in, so the two never wait on each other."
+   TAKEN UNDER THE WORKSTREAM'S APPEND LOCK, held only while the lock is taken, the order a
+   ledger writer asking `held?` under that lock takes them in, so the two never wait on each
+   other. Released by closing the channel on every exit path including a throw; never by
+   deleting."
   [project ws-id base f]
   (let [lock-path (cstate/activity-lock-path project ws-id)
         payload   (validate (assoc base
                                    :started-at (clock/now-iso)
                                    :pid (.pid (java.lang.ProcessHandle/current))))
         release   (fn [^FileChannel ch]
-                    ;; Under the monitor for the same reason taking it is: between the two
-                    ;; steps this process holds a lock the holder table no longer accounts
-                    ;; for, and a reader that slipped in would end the claim by closing.
                     #_{:clj-kondo/ignore [:locking-suspicious-lock]}
                     (locking (monitor-for lock-path)
                       (swap! local-holders dissoc lock-path)
@@ -317,18 +345,139 @@
                   (io/with-file-lock (cstate/append-lock-path project ws-id)
                     #(vreset! taken (take-claim! lock-path (cstate/activity-path project ws-id)
                                                  payload)))
-                  ;; Letting go of the append lock can throw once the claim is taken, and a
-                  ;; claim nobody hands back would stand until this process dies.
                   (catch Throwable t (some-> @taken release) (throw t)))]
       (try
         (f)
         (finally (release ch)))
-      ;; The refusal is a fact of its own, carried by ::refused, and the holder
-      ;; rides beside it in ::holder. One key holding the claim could not say
-      ;; both: a holder that exits before this read leaves nothing to return,
-      ;; and `refused nil` would be indistinguishable from `f ran and gave nil`
-      ;; — which is the misreading with no symptom, since nothing ran.
-      {::refused true ::holder (read-live project ws-id)})))
+      {::refused true})))
+
+(def ^:dynamic ^:private *claim*
+  "The claim this thread's work runs under: {:lapsed (atom bool) :on-lapse (atom {id fn})}, or nil
+   outside one."
+  nil)
+
+(defn ^{:malli/schema [:=> [:cat] :boolean]}
+  lapsed?
+  "Whether the claim the calling work runs under has lapsed: its holder's own deadline passed
+   with no renewal granted. Work that asks it before each round runs no round after. False
+   outside a claim."
+  []
+  (boolean (some-> *claim* :lapsed deref)))
+
+(defn ^{:malli/schema [:=> [:cat [:=> [:cat] :any]] [:=> [:cat] :any]]}
+  on-lapse!
+  "Have `stop` called once if the claim the calling work runs under lapses — how what the work
+   launched is ended with it — and answer a fn that withdraws it. Outside a claim nothing is
+   registered. Called at once when the claim has already lapsed."
+  [stop]
+  (if-let [{:keys [lapsed on-lapse]} *claim*]
+    (let [id (Object.)]
+      (swap! on-lapse assoc id stop)
+      (when @lapsed (when-let [f (get @on-lapse id)] (swap! on-lapse dissoc id) (f)))
+      #(swap! on-lapse dissoc id))
+    (fn [])))
+
+(defn- claim-key [run-id what] (str "claim/" run-id "/" what "/" (random-uuid)))
+
+(defn- heartbeat!
+  "Renew `run-id`'s claim every `*renew-ms*` until `stop?`; once `deadline` (one lease from the
+   last granted take or renewal, as sent) passes unrenewed, lapse the claim: mark it and call
+   every `on-lapse` registered. A renewal refused because the claim no longer holds lapses it at
+   once. Answers the thread."
+  [k run-id deadline {:keys [lapsed on-lapse]} stop?]
+  (let [lease *lease-ms* renew *renew-ms*
+        lapse! (fn []
+                 (when (compare-and-set! lapsed false true)
+                   (binding [*out* *err*]
+                     (println "nido: the review claim of" run-id "lapsed unrenewed — stopping its work"))
+                   (doseq [[id f] @on-lapse]
+                     (swap! on-lapse dissoc id)
+                     (try (f) (catch Throwable _ nil)))))]
+    (doto (Thread. ^Runnable
+           (fn []
+            (try
+             (loop [last-try (now-ms)]
+               (when-not (or @stop? @lapsed)
+                 (Thread/sleep (long (min 1000 renew)))
+                 (let [t (now-ms)]
+                   (cond
+                     (>= t @deadline) (lapse!)
+                     (>= (- t last-try) renew)
+                     (let [o (client/command! k (claim-key run-id "renew")
+                                              {:command :renew-review-claim :run-id run-id
+                                               :now t :lease-ms lease})]
+                       (cond
+                         (:events o) (reset! deadline (+ t lease))
+                         (= :claim-not-held (get-in o [:refused :reason])) (when-not @stop? (lapse!)))
+                       (recur t))
+                     :else (recur last-try)))))
+             ;; Interrupted by the release that ends it.
+             (catch InterruptedException _ nil))))
+      (.setDaemon true)
+      (.start))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map [:=> [:cat] :any]] :any]}
+  with-claim
+  "Run `f` holding this workstream's review claim, or refuse without running it
+   when someone else holds it.
+
+   A refusal is `{::refused true ::holder <the live claim, or nil> ::same-work? bool}`, and the
+   keys are separate because they come apart: the claim can be refused and the holder be gone by
+   the time it is read. Ask `refused?`, never whether a holder came back — a caller that inferred
+   the refusal from the holder reads that case as `f` having run and returned nil, which is the
+   misreading with no symptom, since nothing ran. `::same-work?` is the core's answer to whether
+   the holder's kind and target are this taker's, so the caller can join rather than refuse.
+
+   Refusing rather than waiting is the point: a loser has somewhere better to be — the holder's
+   own loop stream. So the refusal carries the holder's claim rather than a boolean.
+
+   `base` is {:kind :target :run-id :report-path?}; it is validated before anything is taken, so
+   a claim nothing could render never excludes anybody. The core is asked first; a core that
+   cannot answer is thrown as an error, {:core :unreachable}, and nothing runs. Once taken, the
+   claim is renewed on a heartbeat while `f` runs and released when it returns or throws; the
+   lock of the previous carrier is taken after it, for one phase."
+  [project ws-id base f]
+  (validate (assoc base :started-at "-" :pid 0))
+  (let [k      (client/ws-key project ws-id)
+        run-id (:run-id base)
+        lease  *lease-ms*
+        sent   (now-ms)
+        o      (client/command! k (claim-key run-id "take")
+                                {:command :take-review-claim :run-id run-id :kind (:kind base)
+                                 :target (:target base) :now sent :lease-ms lease})]
+    (when (client/unavailable? o) (client/value! o :events))
+    (cond
+      (= :claim-held (get-in o [:refused :reason]))
+      {::refused true ::holder (read-live project ws-id)
+       ::same-work? (boolean (get-in o [:refused :same-work?]))}
+
+      (not (:events o))
+      (throw (ex-info (str "the core refused the review claim on " ws-id ": "
+                           (pr-str (or (:refused o) (:error o))))
+                      {:project project :ws-id ws-id :outcome o}))
+
+      :else
+      (let [deadline (atom (+ sent lease))
+            ctx      {:lapsed (atom false) :on-lapse (atom {})}
+            stop?    (atom false)
+            beat     (binding [*lease-ms* lease] (heartbeat! k run-id deadline ctx stop?))
+            release! (fn []
+                       (reset! stop? true)
+                       (client/command! k (claim-key run-id "release")
+                                        {:command :release-review-claim :run-id run-id}))]
+        (let [res (try
+                    (with-lock project ws-id base #(binding [*claim* ctx] (f)))
+                    (finally
+                      (release!)
+                      (.interrupt ^Thread beat)))]
+          (if (refused? res)
+            ;; A holder from before the lease has the lock: it is the one running, and it is read
+            ;; once this taker's own claim is released, so the reading is the holder's.
+            (let [their (read-live project ws-id)]
+              (assoc res ::holder their
+                     ::same-work? (and (some? their) (= (:kind base) (:kind their))
+                                       (= (:target base) (:target their)))))
+            res))))))
 
 (defn ^{:malli/schema [:=> [:cat :any] :boolean]}
   refused?
@@ -349,3 +498,10 @@
    business."
   [result]
   (when (map? result) (::holder result)))
+
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]}
+  same-work?
+  "Whether a `with-claim` refusal was by a holder doing the same work — the same kind and target —
+   which the caller joins rather than refuses."
+  [result]
+  (boolean (and (map? result) (::same-work? result))))

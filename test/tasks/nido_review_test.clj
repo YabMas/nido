@@ -12,6 +12,7 @@
    [nido.coordinator.record.session :as csession]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
+   [nido.test.claims :as claims]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.review.layers :as layers]
    [nido.review.loop :as rloop]
@@ -43,6 +44,9 @@
     (try
       (with-redefs [core/nido-root (constantly (str tmp))]
         (cstate/ensure-dirs!)
+        ;; A loop takes its workstream's claim in the core, so the ones these tests resolve to
+        ;; are workstreams the core holds.
+        (doseq [[p w] [[:nido "ws-1"] [:brian "ws-1"] [:p "ws-1"]]] (claims/held-by-core! p w))
         (f))
       (finally (fs/delete-tree tmp)))))
 

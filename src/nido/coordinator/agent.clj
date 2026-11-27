@@ -21,6 +21,7 @@
    [cheshire.core :as json]
    [clojure.java.io :as jio]
    [clojure.string :as str]
+   [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.runs :as runs]
    [nido.coordinator.record.state :as cstate]
    [nido.executor.registry :as registry]))
@@ -278,6 +279,9 @@
   (let [;; BEFORE the spawn, and that ordering is the whole point: refused after it, the agent
         ;; would already be running with no timer to stop it.
         budget-ms (capped-budget-ms (parse-budget-ms budget))
+        _         (when (activity/lapsed?)
+                    (throw (ex-info "not launched: the review claim this runs under lapsed"
+                                    {:claim :lapsed})))
         agent     (call-agent agent)
         caller    (caller-of agent)
         log-path  (or out-file (when run-id (cstate/run-agent-log run-id))
@@ -342,6 +346,11 @@
             (nprocess/with-child-registered
               jproc
               (fn []
+                ;; Launched under a review claim, the agent is ended with the claim when the claim
+                ;; lapses: its holder can no longer say it runs, and another loop may take the
+                ;; workstream.
+                (let [unlapse (activity/on-lapse! #(when (.isAlive jproc) (p/destroy-tree proc)))]
+                (try
                 (let [abandoned  (atom false)
                       copied     (future
                                    (try
@@ -380,4 +389,5 @@
                          (catch Exception e
                            (assoc report :status :failed
                                   :why (str "could not keep its answer at " out-path ": " (ex-message e)))))
-                    report))))))))))
+                    report))
+                (finally (unlapse))))))))))))

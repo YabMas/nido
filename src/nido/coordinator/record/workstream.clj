@@ -2211,11 +2211,20 @@
                                        (mapcat #(of (carried (:seq %))) (span-of w kind))))
                              distinct
                              vec)]
-          (append-locked! project ws-id w {:kind :generation}
-                          (pr-str (cond-> (dissoc gen :tensions :falsified)
-                                    (seq caused)    (assoc :tensions caused)
-                                    (seq falsified) (assoc :falsified falsified)))
-                          {:command :open-generation :now (System/currentTimeMillis)}))
+          ;; The core decides the opening against the claim at the time it carries, so a claim
+          ;; taken since the probe above refuses it there: the two are ordered by its one writer.
+          (try
+            (append-locked! project ws-id w {:kind :generation}
+                            (pr-str (cond-> (dissoc gen :tensions :falsified)
+                                      (seq caused)    (assoc :tensions caused)
+                                      (seq falsified) (assoc :falsified falsified)))
+                            {:command :open-generation :now (System/currentTimeMillis)})
+            (catch clojure.lang.ExceptionInfo e
+              (if-let [holder (when (= :review-claim-held (get-in (ex-data e) [:outcome :refused :reason]))
+                                (get-in (ex-data e) [:outcome :refused :holder]))]
+                (refuse (str "a review run of it is live — " (:run-id holder) "; let it finish first")
+                        {:run (:run-id holder)})
+                (throw e)))))
         (read-ws project ws-id)))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:or :map [:=> [:cat :Workstream] :map]]] :int]}

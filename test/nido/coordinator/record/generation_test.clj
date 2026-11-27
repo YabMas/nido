@@ -227,9 +227,10 @@
         (ws/open-generation! :brian id gen)
         (is (= 2 (generation/current (:entries (w)))) "once the run ends it opens")))))
 
-(deftest no-review-claims-the-workstream-while-a-generation-opens
-  ;; The probe and the append are one act to a review: a claim taken after the opening found none
-  ;; waits for its append, so the review reads the generation it opened, never the one it closed.
+(deftest a-claim-taken-while-a-generation-opens-refuses-the-opening
+  ;; The core orders the claim and the opening: a review that claimed after the opening's probe
+  ;; found none is decided first, so the opening is refused there and the review reads the
+  ;; generation that stands — never one closed under it.
   (with-tmp
     (fn []
       (let [[id add stamped w] (ledger)
@@ -250,9 +251,12 @@
                                   #(generation/current (:entries (w)))))]
             (Thread/sleep 300)
             (deliver go-on true)
-            @opening
-            (is (= 2 (deref review 5000 :timed-out))
-                "the review claimed only once the opening had appended")))))))
+            (is (thrown-with-msg? Exception #"a review run of it is live — review-1"
+                                  (try @opening (catch java.util.concurrent.ExecutionException e
+                                                  (throw (.getCause e))))))
+            (is (= 1 (deref review 5000 :timed-out))
+                "the review reads the generation that stands")
+            (is (= 1 (generation/current (:entries (w)))) "the refused opening wrote nothing")))))))
 
 (deftest a-retracted-baseline-belongs-to-every-generation
   (with-tmp

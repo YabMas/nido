@@ -9,6 +9,7 @@
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.activity :as activity]
+   [nido.test.claims :as claims]
    [nido.platform.core :as core]
    [nido.review.frontend :as frontend]
    [nido.review.record :as record]
@@ -19,7 +20,9 @@
 (use-fixtures :each
   (fn [f]
     (let [tmp (str (fs/create-temp-dir {:prefix "nido-review-claim"}))]
-      (try (with-redefs [core/nido-root (constantly tmp)] (f))
+      (try (with-redefs [core/nido-root (constantly tmp)]
+             (doseq [[p w] [[:brian "ws-1"] [:nido "ws-1"] [:nido "ws-9"]]] (claims/held-by-core! p w))
+             (f))
            (finally (fs/delete-tree tmp))))))
 
 (def their {:kind :diff-review :run-id "review-7" :pid 4242

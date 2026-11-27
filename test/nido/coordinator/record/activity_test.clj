@@ -11,6 +11,7 @@
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.state :as cstate]
+   [nido.core.client :as client]
    [nido.platform.core :as core]))
 
 (def ^:dynamic *root* nil)
@@ -20,6 +21,10 @@
     (let [tmp (str (fs/create-temp-dir {:prefix "nido-activity-test"}))]
       (try
         (with-redefs [core/nido-root (constantly tmp)]
+          ;; The claim is the core's; every workstream these take it on is one the core holds.
+          (doseq [w ["ws-1" "ws-2" "ws-3" "ws-4" "ws-5" "ws-6" "ws-7" "ws-8"]]
+            (client/command! (client/ws-key :nido w) (str "create/" w)
+                             {:command :create-workstream :identity {:project :nido :created-at "t"}}))
           (binding [*root* tmp] (f)))
         (finally (fs/delete-tree tmp))))))
 
@@ -34,7 +39,7 @@
        "         '[nido.platform.core :as core]"
        "         '[babashka.fs :as fs])"
        "(with-redefs [core/nido-root (constantly \"" root "\")]"
-       "  (a/with-claim " project " \"" ws-id "\" "
+       "  (#'a/with-lock " project " \"" ws-id "\" "
        "    {:kind :diff-review :run-id \"held-by-child\" :report-path nil}"
        "    (fn [] (spit \"" ready "\" \"1\")"
        "           (loop [] (when-not (fs/exists? \"" stop "\") (Thread/sleep 25) (recur))))))"))
@@ -271,3 +276,63 @@
                  (activity/with-claim :nido "ws-1" (assoc base :kind :not-a-kind)
                    (fn [] :never))))
     (is (nil? (activity/read-live :nido "ws-1")))))
+
+;; ── the lease in the core ────────────────────────────────────────────────────
+
+(defn- core-claim-of [ws-id]
+  (:review-claim (:state (client/state (client/ws-key :nido ws-id)))))
+
+(deftest the-claim-is-a-lease-the-core-holds-while-the-work-runs
+  (let [seen (activity/with-claim :nido "ws-7" (assoc base :target {:base "main"})
+               (fn [] (core-claim-of "ws-7")))]
+    (is (= {:run-id "review-abc" :kind :diff-review :target {:base "main"}}
+           (dissoc seen :lease-until)))
+    (is (> (:lease-until seen) (System/currentTimeMillis)))
+    (is (nil? (core-claim-of "ws-7")) "released once the work returns")
+    (is (not (activity/held? :nido "ws-7")))))
+
+(deftest a-second-taker-of-the-same-work-is-told-so-and-any-other-refused
+  (let [mine (assoc base :target {:base "main"})
+        res  (activity/with-claim :nido "ws-8" mine
+               (fn []
+                 [(activity/with-claim :nido "ws-8" (assoc mine :run-id "second") (constantly :ran))
+                  (activity/with-claim :nido "ws-8" (assoc mine :run-id "third" :target {:base "x"})
+                    (constantly :ran))]))
+        [same other] res]
+    (is (activity/refused? same))
+    (is (activity/same-work? same))
+    (is (= "review-abc" (:run-id (activity/refused same))))
+    (is (activity/refused? other))
+    (is (not (activity/same-work? other)))))
+
+(deftest a-claim-whose-renewals-go-unanswered-lapses-and-stops-its-work
+  (let [stopped (promise)
+        real    client/command!]
+    (binding [activity/*lease-ms* 400 activity/*renew-ms* 100]
+      (with-redefs [client/command! (fn [k key c]
+                                      (if (= :renew-review-claim (:command c))
+                                        (client/unavailable "/nowhere")
+                                        (real k key c)))]
+        (activity/with-claim :nido "ws-3" base
+          (fn []
+            (is (false? (activity/lapsed?)))
+            (activity/on-lapse! #(deliver stopped :ended))
+            (is (= :ended (deref stopped 5000 :still-running))
+                "what the work launched is ended once its deadline passes unrenewed")
+            (is (true? (activity/lapsed?)) "and no further round runs")))))))
+
+(deftest a-dead-holders-claim-lapses-without-anyone-releasing-it
+  (let [k (client/ws-key :nido "ws-5")]
+    (client/command! k "dead" {:command :take-review-claim :run-id "dead" :kind :diff-review
+                               :now (System/currentTimeMillis) :lease-ms 300})
+    (is (activity/refused? (activity/with-claim :nido "ws-5" base (constantly :ran))))
+    (Thread/sleep 400)
+    (is (nil? (activity/read-live :nido "ws-5")))
+    (is (= :ran (activity/with-claim :nido "ws-5" base (constantly :ran))))))
+
+(deftest a-core-that-cannot-answer-runs-nothing
+  (let [ran (atom false)]
+    (with-redefs [client/command! (fn [& _] (client/unavailable "/nowhere"))]
+      (is (= :unreachable (:core (ex-data (try (activity/with-claim :nido "ws-1" base #(reset! ran true))
+                                                (catch clojure.lang.ExceptionInfo e e)))))))
+    (is (false? @ran))))

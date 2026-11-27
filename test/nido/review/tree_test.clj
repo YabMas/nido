@@ -4,6 +4,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.record.activity :as activity]
+   [nido.test.claims :as claims]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
    [nido.session.lifecycle :as lifecycle]
@@ -405,6 +406,7 @@
             (spit (str (fs/path runs run "report.json"))
                   (str "{\"status\": \"interrupted\", \"target\": {\"cwd\": \"" work "\"}}")))
           (fs/create-dirs (cstate/workstream-dir :p "ws-1"))
+          (claims/held-by-core! :p "ws-1")
           (activity/with-claim :p "ws-1" {:kind :design-round :run-id "design-loop-held"
                                           :report-path nil}
             (fn []
