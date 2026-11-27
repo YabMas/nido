@@ -377,10 +377,11 @@
 (defn- macro-doubt
   "Why loading the top-level form `f` of namespace `n` may define a once-form its text does not
    show, or reach code that does, or nil. The form is judged fully expanded, as loading compiles
-   it: every macro call in it, clojure.core's included and at any depth, is expanded by the
-   definition the reload leaves in force, and what it expands to judged in turn, with the locals
-   its binding forms introduce (`locals`) told apart from what the namespace names. Refused: a
-   defonce or defmulti the expansion holds; at the top level, a macro from outside clojure.core;
+   it: every clojure.core macro call in it, at any depth, is expanded by the definition in force,
+   and what it expands to judged in turn, with the locals its binding forms introduce (`locals`)
+   told apart from what the namespace names. Refused: a defonce or defmulti the expansion holds; a
+   call, at any depth, of a macro from outside clojure.core, whose expansion may read what loading
+   gives it (&env, &form, the bound namespace and dynamic vars) and so is not reproduced here;
    a symbol in any position, called or as a value, that names one of the `code-reachers` or names
    nothing (`symbol-doubt`); a head whose definition the landing may make a macro; and an expansion
    that fails. What a symbol names is decided by `resolve-in` alone."
@@ -441,6 +442,12 @@
               (and (:macro j) top? (not= 'clojure.core (ns-name (:ns (meta (:macro j))))))
               (str "its top-level " h " is a macro from " (ns-name (:ns (meta (:macro j))))
                    ", which may define a defonce or defmulti")
+              ;; only clojure.core's expansions are taken as the loader's: any other macro is code
+              ;; that may read what loading hands it and the check cannot — its &env, its &form,
+              ;; the namespace and dynamic vars bound around it — so it is never expanded here
+              (and (:macro j) (not= 'clojure.core (ns-name (:ns (meta (:macro j))))))
+              (str "its " h " is a macro from " (ns-name (:ns (meta (:macro j))))
+                   ", whose expansion may depend on what loading gives it, which the check cannot reproduce")
               (:macro j)
               (let [m (meta (:macro j))
                     x (try (binding [*ns* (in-force-ns n)]

@@ -210,7 +210,7 @@
           (is (= top (:failed r)) label)
           (is (= [] (:reloaded r)) label)
           (is (= :old @(ns-resolve top 'state)) (str label ": nothing was re-evaluated"))))))
-  (testing "a nested macro from outside Surface is expanded: one expanding to a defonce refuses, any other reloads"
+  (testing "a nested macro from outside clojure.core refuses, whatever it expands to: the check cannot expand it as loading does"
     (let [{:keys [write! nsym dir tag]} (fixture!)
           lib  (symbol (str tag "lib.core"))
           top  (nsym "top")]
@@ -221,12 +221,13 @@
       (require top)
       (reload/remember-loaded!)
       (write! "top" (str "(:require [" lib " :as l])") "(def value (l/twice 2))\n")
-      (is (= {:reloaded [top]} (reload/reload! [top])))
-      (is (= 4 @(ns-resolve top 'value)))
+      (let [r (reload/reload! [top])]
+        (is (= top (:failed r)))
+        (is (= 2 @(ns-resolve top 'value)) "nothing was re-evaluated"))
       (write! "top" (str "(:require [" lib " :as l])") "(def value (l/once :new))\n")
       (let [r (reload/reload! [top])]
         (is (= top (:failed r)))
-        (is (str/includes? (:why r) "defonce"))))))
+        (is (= 2 @(ns-resolve top 'value)) "nothing was re-evaluated")))))
 
 (deftest what-loading-compiles-is-judged-whole
   (testing "a macro reached only through a clojure.core macro's expansion is judged"
@@ -577,3 +578,22 @@
         (is (= lib (:failed r)))
         (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")
         (is (nil? (ns-resolve lib 'evaluated)) "the library outside Surface was not evaluated")))))
+
+(deftest a-macro-from-outside-clojure-core-is-never-expanded-by-the-check
+  (testing "a nested library macro whose expansion reads &env refuses, rather than be judged by an expansion loading does not make"
+    (let [{:keys [write! nsym dir tag]} (fixture!)
+          lib  (symbol (str tag "envlib.core"))
+          ldir (fs/path (fs/parent (fs/parent dir)) ".." (str tag "envlib"))
+          base (nsym "base")
+          head (str "(:require [" lib " :as m])")]
+      (fs/create-dirs ldir)
+      (spit (str (fs/path ldir "core.clj"))
+            (str "(ns " lib ")\n(defmacro mk [v] (when (contains? &env 'x) (list 'clojure.core/defonce 'state v)))\n"))
+      (require lib)
+      (write! "base" head "(def v 1)\n(defn f [] (let [x 1] (m/mk :old)))\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" head "(def v 2)\n(defn f [] (let [x 1] (m/mk :new)))\n")
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")))))
