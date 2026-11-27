@@ -182,11 +182,10 @@
   "Run `f` holding this workstream's review claim, or refuse without running it
    when someone else holds it.
 
-   A refusal is `{::refused true ::holder <the live claim, or nil> ::same-work? bool}`, and the
-   keys are separate because they come apart: the claim can be refused and the holder be gone by
-   the time it is read. Ask `refused?`, never whether a holder came back — a caller that inferred
-   the refusal from the holder reads that case as `f` having run and returned nil, which is the
-   misreading with no symptom, since nothing ran. `::same-work?` is the core's answer to whether
+   A refusal is `{::refused true ::holder <the claim the core's decision named> ::same-work? bool}`:
+   the holder as the core answered the take, never a read after it, which a holder that let go in
+   between would leave empty. Ask `refused?` all the same, never whether a holder came back.
+   `::same-work?` is the core's answer to whether
    the holder's kind and target are this taker's, so the caller can join rather than refuse.
 
    Refusing rather than waiting is the point: a loser has somewhere better to be — the holder's
@@ -208,7 +207,9 @@
     (when (client/unavailable? o) (client/value! o :events))
     (cond
       (= :claim-held (get-in o [:refused :reason]))
-      {::refused true ::holder (read-live project ws-id)
+      ;; The holder the core's decision named, not a read after it: a holder that releases between
+      ;; the two would otherwise turn a caller the core answered with its run into a second taker.
+      {::refused true ::holder (get-in o [:refused :holder])
        ::same-work? (boolean (get-in o [:refused :same-work?]))}
 
       (not (:events o))
@@ -234,18 +235,14 @@
 (defn ^{:malli/schema [:=> [:cat :any] :boolean]}
   refused?
   "Whether a `with-claim` call refused. THE question a caller asks first, and it
-   is answered by the refusal itself rather than by what the refusal carries:
-   the take can be refused and the read still come back empty, when the holder
-   releases in between, and a caller that inferred the refusal from the holder
-   would read that as `f` having run and returned nil."
+   is answered by the refusal itself rather than by what the refusal carries."
   [result]
   (boolean (and (map? result) (::refused result))))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :map]]}
   refused
-  "The live claim a `with-claim` call refused to compete with — nil when it ran,
-   and nil ALSO when it refused and the holder was gone before it could be read.
-   Ask `refused?` first; this only says who, never whether. Callers branch on
+  "The claim a `with-claim` call refused to compete with, as the core's decision named it — nil
+   when it ran. Ask `refused?` first; this only says who, never whether. Callers branch on
    these two rather than on the keys, so the sentinel stays this namespace's
    business."
   [result]

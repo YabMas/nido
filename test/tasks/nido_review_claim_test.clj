@@ -194,13 +194,15 @@
         (with-redefs [activity/read-live (constantly (assoc their :run-id "review-8"))]
           (is (true? (stop?)) "a replacement holds it — what we attached to is over"))
         (with-redefs [activity/read-live (constantly nil)]
-          (is (true? (stop?))))))))
+          (is (true? (stop?))))
+        (with-redefs [activity/read-live (constantly their)
+                      records/loop-of    (constantly {:closed? true})]
+          (is (true? (stop?)) "its stream ended — followed until then, and no longer"))))))
 
-(deftest a-refusal-whose-holder-vanished-is-retried-and-then-said-out-loud
-  (testing "the take can be refused and the read still come back empty, when
-            the holder releases in between. Detecting the refusal from what it
-            carries reads that as the body having run — a review that reviewed
-            nothing, joined nobody and said nothing."
+(deftest a-refusal-whose-holder-let-go-still-joins-the-holder-the-core-named
+  (testing "the take can be refused and a read after it come back empty, when the holder
+            releases in between. The caller acts on the holder the core's refusal named — it
+            joins that run rather than taking the claim again and running a second review."
     (let [holding (promise)
           release (promise)
           holder  (future (activity/with-claim
@@ -211,16 +213,17 @@
         @holding
         (let [ran (atom false)
               err (java.io.StringWriter.)
-              res (binding [*err* err]
+              out (java.io.StringWriter.)
+              res (binding [*err* err *out* out]
                     (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-9"])
+                                  frontend/follow!   (constantly nil)
                                   activity/read-live (constantly nil)]
                       (review/claiming {:cwd "/in/a/session" :kind :diff-review
                                         :run-id "r"}
                                        (fn [] (reset! ran true) :ok))))]
           (is (false? @ran) "nothing ran — the claim was never taken")
-          (is (= :refused res) "and the sentinel is never handed back as a result")
-          (is (str/includes? (str err) "refused")
-              "a reader is told, rather than left with a command that exited 0"))
+          (is (= :detached res) "the named holder was joined; its stream holds no terminal status")
+          (is (str/includes? (str out) "attached to held-here")))
         (finally (deliver release :done) @holder)))))
 
 (deftest a-join-returns-the-holders-own-outcome
@@ -270,39 +273,18 @@
                             :nido "ws-1")))
           (is (= :detached @joined) "followed; its report says nothing else"))))))
 
-(deftest a-payload-is-confirmed-before-anything-is-decided-on-it
-  (testing "read-live may hand back a replacement's claim, and every decision made from one is
-            identity-sensitive: a join adopts that run's outcome, a refusal names its pid as
-            the process to kill"
-    (testing "a replacement that has taken its own claim: the runs differ"
-      (with-redefs [activity/read-live (constantly (assoc their :run-id "review-8"))]
-        (is (nil? (@#'review/confirmed-holder their :nido "ws-1")))))
-    (testing "A FINISHED REPORT IS NOT A DEAD HOLDER. A run finalizes its report and then keeps
-              the claim through its post-processing — the diff loop's design verdict launches an
-              agent and can hold it for minutes — so a holder is confirmed by its claim alone"
-      (ended-loop! :nido "review-7" :converged)
-      (with-redefs [activity/read-live (constantly their)]
-        (is (= their (@#'review/confirmed-holder their :nido "ws-1")))))))
-
 (deftest a-finished-runs-status-never-becomes-this-invocations-answer
-  (testing "a payload can be read while the claim changes hands, so the run we
-            attached to may not be the one that held it. WHY following stopped is
-            what says which: a replacement holding the claim means the payload
-            was the previous holder's, and its verdict was reached before this
-            request existed."
-    (let [stale {:kind :diff-review :target {:base "main"} :run-id "review-old"
-                 :pid 4242 :started-at "2026-09-03T09:00:00Z"}
-          out   (java.io.StringWriter.)
-          res   (binding [*out* out]
-                  (with-redefs [frontend/follow! (constantly :detached)
-                                ;; a DIFFERENT run holds the claim once we stop
-                                activity/read-live (constantly (assoc stale :run-id "review-new"))]
-                    (review/join-or-refuse! {:kind :diff-review :target {:base "main"}}
-                                            stale :nido "ws-8")))]
-      (is (not= :converged res)
-          "the previous holder's verdict is not this run's to report")
-      (is (= :detached res))
-      (is (str/includes? (str out) "was replaced while this watched it"))))
+  (testing "the holder is the one the core named when it refused this take, so its verdict is
+            this invocation's answer even when another run holds the claim once following stops"
+    (let [_   (ended-loop! :nido "review-old" :converged)
+          was {:kind :diff-review :target {:base "main"} :run-id "review-old"
+               :pid 4242 :started-at "2026-09-03T09:00:00Z"}
+          res (with-redefs [frontend/follow! (constantly :detached)
+                            activity/read-live (constantly (assoc was :run-id "review-new"))]
+                (binding [*out* (java.io.StringWriter.)]
+                  (review/join-or-refuse! {:kind :diff-review :target {:base "main"}}
+                                           was :nido "ws-8")))]
+      (is (= :converged res))))
 
   (testing "and a holder that finished and LET GO is the one this asked about,
             so its verdict is the answer — the in-process driver reads this
@@ -431,3 +413,15 @@
                                                {:run-id "holder-run" :kind :design-round :target {:seq 3}}
                                                :nido "ws-1"))))]
       (is (str/includes? out "ended sufficient")))))
+
+(deftest a-loop-that-threw-before-finishing-leaves-its-stream-for-settlement
+  (let [ra (frontend/report-atom {:run-id "review-threw" :status "running" :rounds []})]
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (#'review/with-loop-stream {:project :nido :ws-id "ws-1" :kind :diff-review
+                                             :target {:base "main"} :run-id "review-threw"
+                                             :report-atom ra :sink (frontend/sink-of ra)}
+                                            #(throw (ex-info "a fixer launch refused" {})))))
+    (let [sm (records/loop-of (records/loop-key :nido "review-threw"))]
+      (is (some? sm))
+      (is (not (:closed? sm))
+          "unended, so `reconcile/dead-loops` finds it once the claim is let go and settles it"))))

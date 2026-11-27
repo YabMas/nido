@@ -66,17 +66,16 @@
   (is (true? (activity/held? :nido "ws-2"))))
 
 (deftest a-refusal-is-told-apart-from-a-body-that-returned-nothing
-  (testing "what a refusal carries cannot answer whether a take refused: a holder that releases
-            before it is read carries nothing, and a caller reading THAT as a run would report a
-            review nothing performed"
+  (testing "a refusal is asked of `refused?`, never inferred from a body's result"
     (is (false? (activity/refused? (activity/with-claim :nido "ws-6" base (constantly nil))))
         "a body that ran and returned nil is not a refusal")
     (held-elsewhere! "ws-6" "held-elsewhere")
     (is (true? (activity/refused? (activity/with-claim :nido "ws-6" base (constantly :ran)))))
-    (testing "and when the holder cannot be read, refused? still says so"
+    (testing "and the holder is the one the core's decision named, even when a read after it
+              finds the claim already let go"
       (with-redefs [activity/read-live (constantly nil)]
         (let [res (activity/with-claim :nido "ws-6" base (constantly :ran))]
-          (is (nil? (activity/refused res)))
+          (is (= "held-elsewhere" (:run-id (activity/refused res))))
           (is (true? (activity/refused? res))))))))
 
 (deftest rejects-a-payload-outside-the-vocabulary

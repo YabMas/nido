@@ -1270,10 +1270,8 @@
    the machinery rather than about the work, and `pipeline` classifies it as
    one.
 
-   Whether the run this names was really the claim's holder is the caller's
-   business rather than this fn's: a payload can be read while the claim changes
-   hands, and `join-or-refuse!` decides that from what holds the claim once
-   following stops. See the `superseded?` binding there."
+   Which run this names is the caller's business rather than this fn's:
+   `join-or-refuse!` names the holder the core's refusal of its take returned."
   [loop-key]
   (or (terminal-status loop-key) :detached))
 
@@ -1352,99 +1350,27 @@
                     " — Ctrl-C detaches, the run keeps going"))
       (frontend/follow!
        (cond-> {:loop-key    (their-loop project their)
-                ;; The claim is the liveness — but the question is whether
-                ;; THIS holder has it, not whether anybody does. A follower that
-                ;; asked the workstream-wide question would keep painting a
-                ;; finished run's frozen report for as long as its replacement
-                ;; ran, and call it live. Reading the claim answers both at once.
-                :stop? #(not= (:run-id their)
-                              (:run-id (activity/read-live project ws-id)))}
+                ;; Whether THIS holder still has the claim, not whether anybody does: a
+                ;; follower asking the workstream-wide question would keep painting a
+                ;; finished run's frozen report for as long as its replacement ran.
+                ;; Followed until its stream ends — or, for a holder that died with it unended, until
+                ;; the claim is no longer its.
+                :stop? #(or (:closed? (try (records/loop-of (their-loop project their))
+                                           (catch Exception _ nil)))
+                            (not= (:run-id their)
+                                  (:run-id (activity/read-live project ws-id))))}
          render-fn (assoc :render-fn render-fn)))
-      ;; WHY following stopped is what says whether the run we watched was the
-      ;; one that held the claim. Two things end a follow, and only one of them
-      ;; leaves a verdict this invocation may report:
-      ;;
-      ;;   the claim is free      — the holder we followed finished and let go,
-      ;;                            so its report is the answer to this request.
-      ;;   another run holds it   — the payload we attached to was the PREVIOUS
-      ;;                            holder's, read while the claim changed hands
-      ;;                            and before the replacement published. That
-      ;;                            run reached its verdict before this request
-      ;;                            existed, and adopting it would report a
-      ;;                            review nobody asked for.
-      ;;
-      ;; Asked here rather than at attach time because a terminal report cannot
-      ;; answer it: a run finalizes its report and then holds the claim through
-      ;; its post-processing, so `already finished` is the normal state of a
-      ;; holder that is still working.
-      (let [superseded? (when-let [now (activity/read-live project ws-id)]
-                          (not= (:run-id their) (:run-id now)))
-            status      (if superseded? :detached
-                            (holder-outcome (their-loop project their)))]
+      ;; The holder is the one the core's own decision named when it refused this take, so
+      ;; its terminal status answers this request — never a re-read of the claim afterwards,
+      ;; which a holder that finished and let go would leave empty.
+      (let [status (holder-outcome (their-loop project their))]
         (println (str "detached — " (:run-id their)
-                      (cond
-                        superseded?          " was replaced while this watched it"
-                        (= :detached status) " is no longer running, and left no terminal status"
-                        :else                (str " ended " (name status)))))
+                      (if (= :detached status)
+                        " is no longer running, and left no terminal status"
+                        (str " ended " (name status)))))
         status))
     (do (binding [*out* *err*] (println (refusal-lines mine their)))
         :refused))))
-
-(def ^:private unconfirmed-holder-attempts
-  "How many times to take the claim again when the holder we lost to cannot be
-   confirmed. A hair, because every one of these windows is a read or two wide
-   and closes on its own: either the workstream is free now and the retry simply
-   runs, or somebody is holding it, has published, and the retry is handed their
-   claim."
-  3)
-
-(def ^:private unconfirmed-holder-wait-ms 100)
-
-(def ^:private unconfirmed-holder-lines
-  "What to say when the claim is held by something we cannot pin down: the
-   holder released it between our refused take and our read, or handed the claim
-   on while we read it. Rare, and
-   printed only after retrying — but it has to be printed, because the
-   alternative was a review command that reviewed nothing, joined nobody, said
-   nothing and exited 0."
-  (str "refused: this workstream is claimed, but the holder could not be"
-       " confirmed — it ended, handed the claim on, or had not yet said what it"
-       " was running.\n"
-       "  nothing was reviewed — run it again."))
-
-(defn- confirmed-holder
-  "`their` when it is still the claim's holder and its run has not already
-   ended, or nil when nothing may be decided on it.
-
-   `read-live` has ONE accepted window, and it is the one that matters here: a
-   payload read while the claim changes hands is the PREVIOUS holder's, one
-   activity stale. Every decision downstream is identity-sensitive — a join
-   adopts that run's terminal status as the answer to a request it predates, and
-   a refusal names its pid as the process to end — so the payload is confirmed
-   rather than trusted.
-
-   Read again and require the SAME run. That catches a replacement which has
-   already published its own claim, which is the shape that can actually mislead
-   a caller: it would join or name a run that no longer owns anything.
-
-   A FINISHED REPORT IS NOT A DEAD HOLDER, and requiring otherwise was wrong. A
-   run finalizes its report and then keeps the claim through its post-processing
-   — the diff loop's design verdict launches an agent and can hold it for
-   minutes — so `report is terminal` rejected a holder that was working, and the
-   second caller was told to kill a run doing exactly what it should. The window
-   it did catch, where a replacement holds the lock and has not published so both
-   reads answer with the run that ended, is self-correcting: a follower stops on
-   the same identity test the moment the replacement publishes, and the cost is
-   one frame of a finished report rather than a refusal a person has to act on.
-
-   Unconfirmed is not refused. It is `ask again`, which is what the caller's
-   loop does, and it is the same fail-toward-absent direction the reader
-   protocol already takes: under-report a live claim for one poll rather than
-   act on a dead one."
-  [their project ws-id]
-  (when (and their
-             (= (:run-id their) (:run-id (activity/read-live project ws-id))))
-    their))
 
 (def ^:private loop-end-flush-ms
   "How long a loop waits, as it ends, for the records it emitted to reach its stream."
@@ -1460,9 +1386,10 @@
    its kind and target, written first with the report as it stands (`:report-opened`), then with
    every record `sink` was sent, last with the report as it was sealed (`:report-final`, which a
    reader below the review band reads whole rather than folding the stream), and ended once `f`
-   returns or throws with the status the report reached — a report still running when `f` ends
-   is ended :abandoned. A loop a person interrupted is left unended: what it was holding is kept
-   by whoever settles it (`reconcile/settle-abandoned!`), which ends it once that is done."
+   returns or throws with the status the report reached. A loop a person interrupted, or one whose
+   report is still running when `f` ends — it threw before finishing — is left unended: what it
+   was holding is kept by whoever settles it (`reconcile/settle-abandoned!`, or
+   `end-dead-loops!` for a record round), which ends it once that is done."
   [{:keys [project ws-id kind target run-id report-atom sink]} f]
   (let [k (records/open-loop! project run-id {:ws (client/ws-key project ws-id) :kind kind
                                               :target target :started-at (:started-at @report-atom)
@@ -1478,11 +1405,14 @@
         (append! {:kind :report-final :report (frontend/sealed @report-atom)})
         (let [drained? (flush! loop-end-flush-ms)
               st       (:status @report-atom)
-              status   (if (or (nil? st) (= "running" (name st))) :abandoned (keyword (name st)))]
+              ;; A body that threw before its report reached a terminal status did not finish its
+              ;; work: its stream is left unended, as an interrupted one is, so `reconcile` finds it
+              ;; once the claim is let go and settles what it was holding before ending it.
+              status   (if (or (nil? st) (= "running" (name st))) :unfinished (keyword (name st)))]
           (when-not drained?
             (binding [*out* *err*]
               (println "review-loop: some of what" run-id "emitted did not reach its stream")))
-          (when-not (= :interrupted status)
+          (when-not (#{:interrupted :unfinished} status)
             (try (records/end-loop! k status (str (java.time.Instant/now)) (count (:rounds @report-atom)))
                  (catch Exception e
                    (binding [*out* *err*]
@@ -1519,36 +1449,28 @@
    Under the claim the loop's stream is open (`with-loop-stream`) when
    `:report-atom` is given: the records `:sink` holds and receives reach it.
 
-   A refusal is read from `refused?` and never from the holder it carries. The
-   two come apart: a claim can be lost to a holder that exits before its payload
-   is read, and a refusal with nothing in it is the one result that must not be
-   mistaken for `f` having run — nothing did. A holder that cannot be confirmed
-   is the same shape of answer: take the claim again rather than decide anything
-   about a run that may already be over."
+   A refusal is read from `refused?`, and the holder it carries is the one the
+   core's decision named — joined or refused as it is, and followed until its
+   stream ends even when it lets the claim go first."
   [{:keys [cwd kind target run-id render-fn report-atom sink] :as opts} f]
   (if-let [[project ws-id :as claimed] (if (contains? opts :ws) (:ws opts) (claimed-workstream cwd))]
-    (loop [attempts unconfirmed-holder-attempts]
-      (let [;; The one identity the claim was taken on is the one every round resolves.
-            f   #(binding [stages/*claimed-ws* claimed] (f))
-            res (activity/with-claim project ws-id
-                  {:kind kind :target target
-                   :run-id run-id}
-                  (if report-atom
-                    #(with-loop-stream {:project project :ws-id ws-id :kind kind :target target
-                                        :run-id run-id :report-atom report-atom
-                                        :sink (or sink (frontend/sink-of report-atom))}
-                       f)
-                    f))]
-        (if-not (activity/refused? res)
-          res
-          (if-let [their (confirmed-holder (activity/refused res) project ws-id)]
-            (join-or-refuse! {:kind kind :target target :render-fn render-fn}
-                             their project ws-id)
-            (if (pos? attempts)
-              (do (Thread/sleep unconfirmed-holder-wait-ms)
-                  (recur (dec attempts)))
-              (do (binding [*out* *err*] (println unconfirmed-holder-lines))
-                  :refused))))))
+    (let [;; The one identity the claim was taken on is the one every round resolves.
+          f   #(binding [stages/*claimed-ws* claimed] (f))
+          res (activity/with-claim project ws-id
+                {:kind kind :target target
+                 :run-id run-id}
+                (if report-atom
+                  #(with-loop-stream {:project project :ws-id ws-id :kind kind :target target
+                                      :run-id run-id :report-atom report-atom
+                                      :sink (or sink (frontend/sink-of report-atom))}
+                     f)
+                  f))]
+      (if-not (activity/refused? res)
+        res
+        ;; The holder the core's refusal named, acted on as named: re-read, a holder that let go
+        ;; in between would leave nothing to join, and this caller would take the claim again.
+        (join-or-refuse! {:kind kind :target target :render-fn render-fn}
+                         (activity/refused res) project ws-id)))
     (do (binding [*out* *err*] (println (no-workstream-lines cwd)))
         :refused)))
 
