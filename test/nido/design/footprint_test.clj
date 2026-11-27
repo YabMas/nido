@@ -141,7 +141,9 @@
 
 (deftest a-file-declaring-more-than-one-namespace-is-not-surface-only
   (doseq [[label text] [["a second ns form" "(ns app.ui.extra)\n(ns app.core.extra (:require [app.ui.page]))"]
-                        ["an in-ns" "(ns app.ui.extra)\n(in-ns 'app.core.extra)\n(require 'app.ui.page)"]]]
+                        ["an in-ns" "(ns app.ui.extra)\n(in-ns 'app.core.extra)\n(require 'app.ui.page)"]
+                        ["a second ns form naming the same one" "(ns app.ui.extra)\n(ns app.ui.extra (:require [app.core.model]))"]
+                        ["a nested qualified ns form" "(ns app.ui.extra)\n(when true (clojure.core/ns app.ui.extra (:require [app.core.model])))"]]]
     (let [t (tree! (assoc base "src/app/ui/extra.clj" text))
           r (fp/footprint t ["src/app/ui/style.clj"])]
       (is (false? (:surface-only? r)) label)

@@ -11,7 +11,7 @@
 (defn- fixture!
   "A classpath root holding three namespaces under nido.ui.<tag>.: base, top (which requires base
    and caches a value computed from it) and aside (which requires nothing of them). Answers
-   {:tag :write! :ns :dir}."
+   {:tag :write! :nsym :dir}."
   []
   (let [tag  (str "rlfx" (str/replace (subs (str (random-uuid)) 0 8) #"[^a-z0-9]" "x"))
         root (fs/create-temp-dir {:prefix "nido-reload-"})
@@ -23,11 +23,11 @@
                   (spit (str (fs/path dir (str leaf ".clj")))
                         (str "(ns " (nsn leaf) " " requires ")\n" body))))]
     (cp/add-classpath (str root))
-    {:tag tag :write! write! :ns nsn :dir dir}))
+    {:tag tag :write! write! :nsym nsn :dir dir}))
 
 (deftest a-reload-sweeps-dependents-after-what-they-require
-  (let [{:keys [write! ns]} (fixture!)
-        base (ns "base") top (ns "top") aside (ns "aside")]
+  (let [{:keys [write! nsym]} (fixture!)
+        base (nsym "base") top (nsym "top") aside (nsym "aside")]
     (write! "base" "(defn v [] 1)\n(defonce kept (atom :old))\n(defonce changed (atom :old))\n")
     (write! "top" (str "(:require [" base " :as b])") "(def cached (b/v))\n")
     (write! "aside" "(def stamp (Object.))\n")
@@ -49,8 +49,8 @@
             "a namespace requiring none of them is not re-evaluated")))))
 
 (deftest a-reload-that-throws-names-the-namespace
-  (let [{:keys [write! ns]} (fixture!)
-        base (ns "base")]
+  (let [{:keys [write! nsym]} (fixture!)
+        base (nsym "base")]
     (write! "base" "(def v 1)\n")
     (require base)
     (reload/remember-loaded!)
@@ -66,8 +66,8 @@
       (is (= [] (:reloaded r))))))
 
 (deftest a-namespace-not-loaded-is-left-unloaded
-  (let [{:keys [write! ns]} (fixture!)
-        n (ns "never")]
+  (let [{:keys [write! nsym]} (fixture!)
+        n (nsym "never")]
     (write! "never" "(def v 1)\n")
     (is (= {:reloaded []} (reload/reload! [n])))
     (is (nil? (find-ns n)))))
@@ -75,8 +75,8 @@
 (deftest a-namespace-a-reload-first-loads-keeps-its-unchanged-defonces
   (testing "a dependency a landing gives an existing namespace is remembered as the reload loaded it,
             so the next reload unmaps only the defonces whose forms changed"
-    (let [{:keys [write! ns]} (fixture!)
-          top (ns "top") fresh (ns "fresh")]
+    (let [{:keys [write! nsym]} (fixture!)
+          top (nsym "top") fresh (nsym "fresh")]
       (write! "top" "(def v 1)\n")
       (require top)
       (reload/remember-loaded!)
@@ -93,8 +93,8 @@
 (deftest a-reload-orders-through-a-namespace-it-first-loads
   (testing "a loaded namespace that now requires a new one, which requires another the landing
             changed, is reloaded after that one — so the new one loads against the new definitions"
-    (let [{:keys [write! ns]} (fixture!)
-          a (ns "a") b (ns "b") z (ns "z")]
+    (let [{:keys [write! nsym]} (fixture!)
+          a (nsym "a") b (nsym "b") z (nsym "z")]
       (write! "z" "(defn v [] 1)\n")
       (write! "a" "(def v 1)\n")
       (doseq [n [z a]] (require n))
@@ -109,8 +109,8 @@
 (deftest an-unchanged-defonce-holding-reader-created-values-keeps-its-value
   (testing "a regex, a fn literal and a syntax-quote gensym read fresh each parse, so the form is
             compared by its source text — left alone, the defonce keeps its value"
-    (let [{:keys [write! ns]} (fixture!)
-          base (ns "base")
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base")
           body (fn [v] (str "(defonce kept (atom {:p #\"x\" :f #(inc %) :q `(a# b)}))\n(def v " v ")\n"))]
       (write! "base" (body 1))
       (require base)
@@ -123,8 +123,8 @@
 
 (deftest a-changed-defonce-inside-a-top-level-form-is-unmapped
   (testing "a defonce nested in a top-level do is seen, and a change to that form unmaps it"
-    (let [{:keys [write! ns]} (fixture!)
-          base (ns "base")]
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base")]
       (write! "base" "(do (defonce state (atom :old)))\n(do (defonce kept (atom :old)))\n")
       (require base)
       (reload/remember-loaded!)
@@ -136,8 +136,8 @@
 
 (deftest a-sibling-or-quoted-form-changing-leaves-a-defonce-alone
   (testing "a defonce in a top-level do is its own form, and quoted data naming it is none"
-    (let [{:keys [write! ns]} (fixture!)
-          base (ns "base")
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base")
           body (fn [v] (str "(do (defonce kept (atom :initial)) (def version " v "))\n"
                             "(defonce state (atom :initial))\n"
                             "(def example '(defonce state " v "))\n"))]
@@ -154,8 +154,8 @@
 
 (deftest a-dependent-through-a-cljc-namespace-is-swept-in
   (testing "a .cljc link contributes its requires, so what reaches through it is reloaded"
-    (let [{:keys [write! ns dir]} (fixture!)
-          base (ns "base") mid (ns "mid") top (ns "top")]
+    (let [{:keys [write! nsym dir]} (fixture!)
+          base (nsym "base") mid (nsym "mid") top (nsym "top")]
       (write! "base" "(defn v [] 1)\n")
       (spit (str (fs/path dir "mid.cljc"))
             (str "(ns " mid " (:require [" base " :as b]))\n(def cached (b/v))\n"))
@@ -168,8 +168,8 @@
 
 (deftest a-once-form-the-text-cannot-show-refuses-the-whole-reload
   (testing "a qualified top-level defonce is compared like a bare one"
-    (let [{:keys [write! ns]} (fixture!)
-          base (ns "base")]
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base")]
       (write! "base" "(clojure.core/defonce state (atom :old))\n")
       (require base)
       (reload/remember-loaded!)
@@ -181,8 +181,8 @@
                           ["inside a when" "(when true (defonce state (atom :v)))\n"]
                           ["in a defonce's body" "(defonce outer (do (defonce inner 1) 2))\n"]
                           ["a project macro" "(defmacro defstate [n v] `(defonce ~n ~v))\n(defstate state (atom :v))\n"]]]
-      (let [{:keys [write! ns]} (fixture!)
-            base (ns "base") top (ns "top")]
+      (let [{:keys [write! nsym]} (fixture!)
+            base (nsym "base") top (nsym "top")]
         (write! "base" "(def v 1)\n")
         (write! "top" (str "(:require [" base "])") "(def seen 1)\n")
         (require top)
@@ -198,8 +198,8 @@
   (testing "a Surface helper the landing turns into a macro refuses its callers, at the top level or nested"
     (doseq [[label call] [["at the top level" "(b/mk :new)\n"]
                           ["in a def's initializer" "(def value (b/mk :new))\n"]]]
-      (let [{:keys [write! ns]} (fixture!)
-            base (ns "base") top (ns "top")]
+      (let [{:keys [write! nsym]} (fixture!)
+            base (nsym "base") top (nsym "top")]
         (write! "base" "(defn mk [v] v)\n")
         (write! "top" (str "(:require [" base " :as b])") "(defonce state :old)\n")
         (require top)
@@ -211,9 +211,9 @@
           (is (= [] (:reloaded r)) label)
           (is (= :old @(ns-resolve top 'state)) (str label ": nothing was re-evaluated"))))))
   (testing "a nested macro from outside Surface is expanded: one expanding to a defonce refuses, any other reloads"
-    (let [{:keys [write! ns dir tag]} (fixture!)
+    (let [{:keys [write! nsym dir tag]} (fixture!)
           lib  (symbol (str tag "lib.core"))
-          top  (ns "top")]
+          top  (nsym "top")]
       (fs/create-dirs (fs/path (fs/parent (fs/parent dir)) ".." (str tag "lib")))
       (spit (str (fs/path (fs/parent (fs/parent dir)) ".." (str tag "lib") "core.clj"))
             (str "(ns " lib ")\n(defmacro once [v] `(defonce ~'saved ~v))\n(defmacro twice [v] `(* 2 ~v))\n"))
@@ -230,9 +230,9 @@
 
 (deftest what-loading-compiles-is-judged-whole
   (testing "a macro reached only through a clojure.core macro's expansion is judged"
-    (let [{:keys [write! ns dir tag]} (fixture!)
+    (let [{:keys [write! nsym dir tag]} (fixture!)
           lib (symbol (str tag "xlib.core"))
-          top (ns "top")
+          top (nsym "top")
           ldir (fs/path (fs/parent (fs/parent dir)) ".." (str tag "xlib"))]
       (fs/create-dirs ldir)
       (spit (str (fs/path ldir "core.clj"))
@@ -248,8 +248,8 @@
     (doseq [[label helper] [["by ^:macro" "(defn ^:macro mk [_ _ v] (list 'clojure.core/defonce 'state v))\n"]
                             ["by an attribute map" "(defn mk {:macro true} [_ _ v] (list 'clojure.core/defonce 'state v))\n"]]
             [where caller] [["in another namespace" :other] ["in its own namespace" :own]]]
-      (let [{:keys [write! ns]} (fixture!)
-            base (ns "base") top (ns "top")]
+      (let [{:keys [write! nsym]} (fixture!)
+            base (nsym "base") top (nsym "top")]
         (write! "base" "(defn mk [v] v)\n")
         (write! "top" (str "(:require [" base " :as b])") "(defonce state :old)\n")
         (require top)
@@ -262,8 +262,8 @@
           (is (= top (:failed r)) (str label ", " where))
           (is (= :old @(ns-resolve top 'state)) (str label ", " where ": nothing was re-evaluated"))))))
   (testing "a top-level call of a code evaluator refuses"
-    (let [{:keys [write! ns]} (fixture!)
-          base (ns "base")]
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base")]
       (write! "base" "(def v 1)\n")
       (require base)
       (reload/remember-loaded!)
@@ -276,8 +276,8 @@
   (doseq [[label helper] [["by a trailing attribute map"
                            "(defn mk ([_ _] nil) ([_ _ v] (list 'clojure.core/defonce 'state v)) {:macro true})\n"]
                           ["by ^:macro on a def" "(def ^:macro mk (fn [_ _ v] (list 'clojure.core/defonce 'state v)))\n"]]]
-    (let [{:keys [write! ns]} (fixture!)
-          base (ns "base") top (ns "top")]
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base") top (nsym "top")]
       (write! "base" "(defn mk [v] v)\n")
       (write! "top" (str "(:require [" base " :as b])") "(defonce state :old)\n")
       (require top)
@@ -298,8 +298,8 @@
                         ["require passed to apply" "(apply require ['clojure.set :reload])\n"]
                         ["an ns form requiring with :reload" :ns]
                         ["an ns form loading a file" :ns-load]]]
-    (let [{:keys [write! ns]} (fixture!)
-          base (ns "base")]
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base")]
       (write! "base" "(def v 1)\n(defonce state :old)\n")
       (require base)
       (reload/remember-loaded!)
@@ -311,8 +311,8 @@
         (is (= base (:failed r)) label)
         (is (= 1 @(ns-resolve base 'v)) (str label ": nothing was re-evaluated")))))
   (testing "a local that shares a name with one of them is no reference to it"
-    (let [{:keys [write! ns]} (fixture!)
-          base (ns "base")]
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base")]
       (write! "base" "(defn f [{:keys [load]}] load)\n")
       (require base)
       (reload/remember-loaded!)
@@ -321,8 +321,8 @@
 
 (deftest every-symbol-is-judged-by-what-it-names-where-it-stands
   (testing "an evaluator renamed by :refer-clojure refuses"
-    (let [{:keys [write! ns]} (fixture!)
-          base (ns "base")]
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base")]
       (write! "base" "(def v 1)\n")
       (require base)
       (reload/remember-loaded!)
@@ -331,9 +331,9 @@
         (is (= base (:failed r)))
         (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated"))))
   (testing "a library macro referred as defonce is no plain once-form"
-    (let [{:keys [write! ns dir tag]} (fixture!)
+    (let [{:keys [write! nsym dir tag]} (fixture!)
           lib  (symbol (str tag "olib.core"))
-          base (ns "base")
+          base (nsym "base")
           ldir (fs/path (fs/parent (fs/parent dir)) ".." (str tag "olib"))
           head (str "(:refer-clojure :exclude [defonce]) (:require [" lib " :refer [defonce]])")]
       (fs/create-dirs ldir)
@@ -348,8 +348,8 @@
         (is (= base (:failed r)))
         (is (= :old @(ns-resolve base 'hidden)) "nothing was re-evaluated"))))
   (testing "a nested symbol that names nothing refuses"
-    (let [{:keys [write! ns]} (fixture!)
-          base (ns "base")]
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base")]
       (write! "base" "(def v 1)\n")
       (require base)
       (reload/remember-loaded!)
@@ -360,8 +360,8 @@
 
 (deftest what-a-source-declares-is-judged-in-evaluation-order
   (testing "a macro called before its name is redefined refuses"
-    (let [{:keys [write! ns]} (fixture!)
-          base (ns "base")]
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base")]
       (write! "base" "(def v 1)\n")
       (require base)
       (reload/remember-loaded!)
@@ -370,8 +370,8 @@
         (is (= base (:failed r)))
         (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated"))))
   (testing "a second ns form naming another namespace refuses"
-    (let [{:keys [write! ns tag]} (fixture!)
-          base  (ns "base")
+    (let [{:keys [write! nsym tag]} (fixture!)
+          base  (nsym "base")
           other (symbol (str tag "other.ns"))]
       (write! "base" "(def v 1)\n")
       (require base)
@@ -379,4 +379,18 @@
       (write! "base" (str "(def v 2)\n(ns " other ")\n(def leaked 1)\n"))
       (let [r (reload/reload! [base])]
         (is (= base (:failed r)))
-        (is (nil? (find-ns other)) "nothing was evaluated in the other namespace")))))
+        (is (nil? (find-ns other)) "nothing was evaluated in the other namespace"))
+      ;; a loaded namespace whose source cannot be read refuses every later reload
+      (write! "base" "(def v 1)\n"))))
+
+(deftest a-dependent-declared-through-a-qualified-ns-is-swept-in
+  (let [{:keys [write! nsym dir]} (fixture!)
+        base (nsym "base") top (nsym "top")]
+    (write! "base" "(defn v [] 1)\n")
+    (spit (str (fs/path dir "top.clj"))
+          (str "(clojure.core/ns " top " (:require [" base " :as b]))\n(def cached (b/v))\n"))
+    (require top)
+    (reload/remember-loaded!)
+    (write! "base" "(defn v [] 2)\n")
+    (is (= {:reloaded [base top]} (reload/reload! [base])))
+    (is (= 2 @(ns-resolve top 'cached)))))

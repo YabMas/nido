@@ -53,10 +53,21 @@
           (symbol (str head "." n)))))
     :else []))
 
-(defn- requires
-  "The namespaces `text`'s ns form requires."
+(defn- declared
+  "The ns form `text` declares as babashka reads it — the dashboard's runtime — by the one reading
+   the classification uses (`footprint/declared-ns`). Throws when that reading refuses the text or
+   finds no ns form in it."
   [text]
-  (let [ns-form (first (filter #(and (seq? %) (= 'ns (first %))) (forms text)))]
+  (or (first (footprint/declared-ns text))
+      (throw (ex-info "it declares no namespace" {}))))
+
+(defn- requires
+  "The namespaces the ns form `text` declares requires (`declared`), tagged with `n` when the text
+   cannot be read that way."
+  [n text]
+  (let [ns-form (try (declared text)
+                     (catch Exception ex
+                       (throw (ex-info (ex-message ex) {::unreadable n}))))]
     (set (for [clause (drop 2 ns-form)
                :when (and (seq? clause) (#{:require :use} (first clause)))
                spec (rest clause)
@@ -123,9 +134,9 @@
   "What `text`'s ns form makes a symbol name, as the loader will read it: {:self ns :aliases {alias
    lib} :refers {sym [lib name]} :all #{lib} :core {sym core-name}} — a lib referred whole names
    whatever it defines, and :core is what :refer-clojure leaves of clojure.core, its :only, :exclude
-   and :rename applied (all of it when the form has none)."
+   and :rename applied (all of it when the form has none). Throws when `declared` does."
   [text]
-  (let [ns-form (first (filter #(and (seq? %) (= 'ns (first %))) (forms text)))
+  (let [ns-form (declared text)
         rc      (some #(when (and (seq? %) (= :refer-clojure (first %))) (apply hash-map (rest %)))
                       (drop 2 ns-form))
         core    (let [all  (set (keys (ns-publics 'clojure.core)))
@@ -392,7 +403,8 @@
    re-evaluate a namespace outside Surface. Quoted data defines nothing. Keys are text, not the value read from it, since a read creates a fresh regex or gensym
    each time and those compare unequal."
   [n text]
-  (let [env (ns-env text)
+  (try
+   (let [env (ns-env text)
         own (definers text)]
     (reduce (fn [acc f]
               (let [h (when (seq? f) (first f))]
@@ -412,7 +424,9 @@
 
                   :else (if-let [why (macro-doubt n env own #{} f true)] (reduced {:unsure why}) acc))))
             {:forms {}}
-            (top-forms (forms text)))))
+            (top-forms (forms text))))
+   (catch Exception ex
+     {:unsure (str "its namespace, or one it calls into, cannot be read: " (ex-message ex))})))
 
 (defonce ^:private loaded-forms
   ;; ns -> the once-forms its loaded code was evaluated from: every Surface namespace loaded when
@@ -518,11 +532,19 @@
       (let [loaded (loaded-surface)
             text   (memoize source-of)
             texts  (into {} (keep (fn [n] (when-let [t (text n)] [n t]))) loaded)
-            graph  (memoize (fn [n] (if-let [t (text n)] (set (filter surface? (requires t))) #{})))
-            plan   (sweep (map symbol names) loaded graph)
-            onces  (into {} (for [n plan :let [t (get texts n)] :when t] [n (once-forms n t)]))]
-        (if-let [n (some #(when (nil? (get texts %)) %) plan)]
-          {:failed n :why "its source is not on the classpath" :reloaded []}
+            graph  (memoize (fn [n] (if-let [t (text n)] (set (filter surface? (requires n t))) #{})))
+            plan   (try (sweep (map symbol names) loaded graph)
+                        (catch clojure.lang.ExceptionInfo ex
+                          (if-let [n (::unreadable (ex-data ex))]
+                            {:failed n :why (str "what it requires cannot be read: " (ex-message ex)) :reloaded []}
+                            (throw ex))))
+            onces  (when-not (map? plan)
+                     (into {} (for [n plan :let [t (get texts n)] :when t] [n (once-forms n t)])))]
+        (cond
+          (map? plan) plan
+          (some #(nil? (get texts %)) plan)
+          {:failed (some #(when (nil? (get texts %)) %) plan) :why "its source is not on the classpath" :reloaded []}
+          :else
           (if-let [[n o] (first (filter (comp :unsure val) (sort-by key onces)))]
             ;; refused before any reload, so nothing is left half-reloaded
             {:failed n :why (str "the reload cannot tell its defonce and defmulti forms apart: " (:unsure o))

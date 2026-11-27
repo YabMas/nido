@@ -33,34 +33,36 @@
   [#{:bb :clj} #{:clj}])
 
 (defn- declarations
-  "Every form of `forms` that declares or enters a namespace: a top-level ns form (top-level `do`s
-   opened), and any form naming in-ns at any depth outside quoted data. A nested form headed `ns` is
-   not one, since a local may carry that name."
+  "Every form of `forms`, at any depth outside quoted data, that declares or enters a namespace: a
+   form headed ns, bare or clojure.core-qualified — a nested one too, since loading evaluates it
+   wherever it sits, and a local of that name is no reason to skip it — and any symbol naming
+   in-ns."
   [forms]
-  (letfn [(top [f] (if (and (seq? f) (= 'do (first f))) (mapcat top (rest f)) [f]))
-          (enters [f]
+  (letfn [(walk [f]
             (cond
               (and (seq? f) (= 'quote (first f))) nil
+              (and (seq? f) ('#{ns clojure.core/ns} (first f))) (cons f (mapcat walk (rest f)))
               (and (symbol? f) (= "in-ns" (name f))) [f]
-              (coll? f) (mapcat enters f)
+              (coll? f) (mapcat walk f)
               :else nil))]
-    (mapcat (fn [f] (if (and (seq? f) ('#{ns clojure.core/ns} (first f))) [f] (enters f)))
-            (mapcat top forms))))
+    (mapcat walk forms)))
 
-(defn- ns-forms
-  "The ns form of `text` — the first form that is one, whatever precedes it — as each runtime reads
-   it, or nil when no runtime reads one. Throws when the text cannot be read, and when it declares
-   or enters any namespace besides that one — a second ns form naming another, an in-ns — whose
-   requires would otherwise be lost from the graph."
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe [:vector :any]]]}
+  declared-ns
+  "The one ns form `text` declares, as each runtime that loads it reads it — bb first, then the JVM
+   — or nil when no runtime reads one. Throws when the text cannot be read, and when a runtime's
+   read holds any declaration besides that one ns form — a second ns form, however nested or
+   whatever it names, or an in-ns — whose requires the one form does not show. The single reading
+   of a source's namespace and requires: the classification's graph and the dashboard's reload
+   both take theirs from it."
   [text]
   (let [reads (for [features runtime-features
                     :let [opts (e/normalize-opts (assoc parse-opts :features features))
-                          ds   (declarations (e/parse-string-all text opts))
-                          f    (first ds)]
-                    :when f]
-                (if (and (seq? f) (every? #(and (seq? %) (= (second f) (second %))) ds))
-                  f
-                  (throw (ex-info (str "it declares or enters more than one namespace, or enters one by in-ns, so what it requires cannot be read")
+                          ds   (declarations (e/parse-string-all text opts))]
+                    :when (seq ds)]
+                (if (and (= 1 (count ds)) (seq? (first ds)))
+                  (first ds)
+                  (throw (ex-info "it declares or enters a namespace more than once, or by in-ns, so what it requires cannot be read"
                                   {}))))]
     (when (seq reads) (vec reads))))
 
@@ -110,7 +112,7 @@
               :let [rel  (str (fs/relativize tree f))
                     text (when (some #{(fs/extension f)} source-exts) (slurp (str f)))
                     nsfs (when text
-                           (or (try (ns-forms text)
+                           (or (try (declared-ns text)
                                     (catch Exception ex
                                       (throw (ex-info (str rel ": " (ex-message ex)) {:path rel}))))
                                (throw (ex-info (str rel " is a namespace source with no ns form, so what it requires cannot be read")

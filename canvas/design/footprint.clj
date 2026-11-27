@@ -17,6 +17,11 @@
      namespaces reaching-tests selects."
     {:signature [:=> [:catn [:tree :string] [:paths [:sequential :string]]] :map]
      :delegates [reaching-tests]})
+  (Operation declared-ns
+    "The one ns form a source declares, as each runtime reads it, refusing a source that declares
+     or enters a namespace any other way — the single reading of a namespace and its requires, the
+     classification's graph and the dashboard's reload alike."
+    {:signature [:=> [:catn [:text :string]] [:maybe [:vector :any]]]})
   (Operation reaching-tests
     "The test namespaces at a tree, in the bb and the JVM suite alike, whose transitive requires
      reach a Surface source namespace."
