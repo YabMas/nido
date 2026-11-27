@@ -422,3 +422,42 @@
         (is (= lib (:failed r)))
         (is (= 1 @(ns-resolve top 'v)) "nothing was re-evaluated"))
       (write! "top" "(def v 1)\n"))))
+
+(deftest a-binding-is-judged-as-the-loader-puts-it-in-force
+  (testing "a name a :use excludes names clojure.core's, not the library's"
+    (let [{:keys [write! nsym dir tag]} (fixture!)
+          lib  (symbol (str tag "elib.core"))
+          base (nsym "base")
+          ldir (fs/path (fs/parent (fs/parent dir)) ".." (str tag "elib"))
+          head (str "(:use [" lib " :exclude [eval]])")]
+      (fs/create-dirs ldir)
+      (spit (str (fs/path ldir "core.clj"))
+            (str "(ns " lib " (:refer-clojure :exclude [eval]))\n(defn eval [x] x)\n"))
+      (write! "base" head "(def v 1)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" head "(def v 2)\n(def value (eval '(defonce hidden :new)))\n")
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated"))))
+  (testing "a ns option the reload does not model refuses"
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base")]
+      (write! "base" "(def v 1)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" "(:require [clojure.set :as s :unheard-of true])" "(def v 2)\n")
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated"))
+      (write! "base" "(def v 1)\n")))
+  (testing "a call before its landed definition meets the macro loaded now"
+    (let [{:keys [write! nsym]} (fixture!)
+          base (nsym "base")]
+      (write! "base" "(def v 1)\n(defmacro mk [] '(clojure.core/defonce hidden :old))\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" "(def v 2)\n(mk)\n(defn mk [] nil)\n")
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)))
+        (is (= 1 @(ns-resolve base 'v)) "nothing was re-evaluated")))))

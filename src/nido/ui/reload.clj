@@ -130,31 +130,54 @@
                            (str/starts-with? (name (first f)) "def"))]
             [(second f) f])))
 
+(defn- unmodelled!
+  "Throws: the ns form holds `what`, which the resolution environment does not model, so what a
+   symbol names there cannot be told the way the loader tells it."
+  [what]
+  (throw (ex-info (str "its ns form holds " what ", which the reload does not model") {})))
+
 (defn- ns-env
   "What `text`'s ns form makes a symbol name, as the loader will read it: {:self ns :aliases {alias
-   lib} :refers {sym [lib name]} :all #{lib} :core {sym core-name}} — a lib referred whole names
-   whatever it defines, and :core is what :refer-clojure leaves of clojure.core, its :only, :exclude
-   and :rename applied (all of it when the form has none). Throws when `declared` does."
+   lib} :refers {sym [lib name]} :all {lib #{excluded …}} :core {sym core-name}} — a lib referred
+   whole names whatever it defines except what its :exclude or :rename takes away, and :core is
+   what :refer-clojure leaves of clojure.core, its :only, :exclude and :rename applied (all of it
+   when the form has none). Every clause and option is applied as the loader applies it; one this
+   does not model throws, as does `declared`."
   [text]
   (let [ns-form (declared text)
-        rc      (some #(when (and (seq? %) (= :refer-clojure (first %))) (apply hash-map (rest %)))
-                      (drop 2 ns-form))
+        clauses (filter seq? (drop 2 ns-form))
+        _       (doseq [c clauses
+                        :when (not (#{:require :use :refer-clojure :import :gen-class :load} (first c)))]
+                  (unmodelled! (str "a " (pr-str (first c)) " clause")))
+        rc      (some #(when (= :refer-clojure (first %)) (apply hash-map (rest %))) clauses)
+        _       (when-let [k (first (remove #{:exclude :only :rename} (keys rc)))]
+                  (unmodelled! (str "the :refer-clojure option " k)))
         core    (let [all  (set (keys (ns-publics 'clojure.core)))
                       kept (cond->> (if (:only rc) (set (:only rc)) all)
                              (:exclude rc) (remove (set (:exclude rc))))
                       base (zipmap kept kept)]
                   (reduce (fn [m [old new]] (cond-> (dissoc m old) (contains? m old) (assoc new old)))
                           base (:rename rc)))]
-    (reduce (fn [env [kind lib {:keys [as refer rename only]}]]
-              (let [refer (if (= :use kind) (or only :all) refer)
-                    env   (cond-> (assoc-in env [:aliases lib] lib) as (assoc-in [:aliases as] lib))
-                    env   (if (= :all refer)
-                            (update env :all (fnil conj #{}) lib)
-                            (reduce #(assoc-in %1 [:refers %2] [lib %2]) env (when (sequential? refer) refer)))]
-                (reduce (fn [e [old new]] (assoc-in e [:refers new] [lib old])) env rename)))
-            {:self (second ns-form) :core core}
-            (for [clause (drop 2 ns-form)
-                  :when (and (seq? clause) (#{:require :use} (first clause)))
+    (reduce (fn [env [kind lib {:keys [as as-alias refer rename only exclude] :as opts}]]
+              (when-let [k (first (remove #{:as :as-alias :refer :rename :only :exclude} (keys opts)))]
+                (unmodelled! (str "the libspec option " k " on " lib)))
+              (let [refer (cond (= :use kind) (or only :all) only only :else refer)
+                    env   (cond-> (assoc-in env [:aliases lib] lib)
+                            as       (assoc-in [:aliases as] lib)
+                            as-alias (assoc-in [:aliases as-alias] lib))
+                    env   (cond
+                            (= :all refer)
+                            (assoc-in env [:all lib] (into (set exclude) (keys rename)))
+                            (or (nil? refer) (sequential? refer))
+                            (reduce #(assoc-in %1 [:refers %2] [lib %2])
+                                    env (remove (set (concat exclude (keys rename))) refer))
+                            :else (unmodelled! (str "the :refer " (pr-str refer) " on " lib)))]
+                (reduce (fn [e [old new]]
+                          (-> e (update :refers dissoc old) (assoc-in [:refers new] [lib old])))
+                        env rename)))
+            {:self (second ns-form) :core core :all {}}
+            (for [clause clauses
+                  :when (#{:require :use} (first clause))
                   spec (rest clause)
                   [lib opts] (libspec-entries spec)]
               [(first clause) lib opts]))))
@@ -171,10 +194,12 @@
       (contains? own s)        [(:self env) s]
       (get-in env [:refers s]) (get-in env [:refers s])
       :else
-      (if-let [lib (first (filter #(if (surface? %)
-                                     (some-> (source-of %) definers (contains? s))
-                                     (some-> (find-ns %) ns-publics (contains? s)))
-                                  (:all env)))]
+      (if-let [lib (first (for [[lib excluded] (:all env)
+                                :when (and (not (excluded s))
+                                           (if (surface? lib)
+                                             (some-> (source-of lib) definers (contains? s))
+                                             (some-> (find-ns lib) ns-publics (contains? s))))]
+                            lib))]
         [lib s]
         (if-let [c (get-in env [:core s])]
           ['clojure.core c]
@@ -214,15 +239,21 @@
 
 (defn- landed-doubt
   "Why `sym`, defined in `defs` (`definers` of the landed source of `lib`, whose ns form is `env`),
-   may be a macro the loaded definition does not show, or nil."
+   may be a macro the loaded definition does not show, or nil. Both bindings a call may meet are
+   judged: the landed definition, and the var loaded now, which is the one in force for a call the
+   reload evaluates before the landed definition runs — so either being a macro refuses."
   [lib sym env defs]
   (if-let [form (get defs sym)]
-    (if (= ::several form)
+    (cond
+      (some-> (find-ns lib) ns-interns (get sym) meta :macro)
+      (str lib "/" sym " is loaded as a macro, which a call before its landed definition still expands")
+      (= ::several form)
       (str lib "/" sym " is defined more than once, so what a call of it names depends on where it sits")
+      :else
       (case (definition-kind env defs sym form)
-      :fn      nil
-      :macro   (str lib "/" sym " is a macro in its landed source, which may define a defonce or defmulti")
-      :unknown (str lib "/" sym " is defined by a " (first form) " form, which may make it a macro")))
+        :fn      nil
+        :macro   (str lib "/" sym " is a macro in its landed source, which may define a defonce or defmulti")
+        :unknown (str lib "/" sym " is defined by a " (first form) " form, which may make it a macro")))
     (str lib "/" sym " is defined by no form its landed source shows, so it may be a macro")))
 
 (def ^:private code-reachers
