@@ -288,3 +288,33 @@
         (is (#{base top} (:failed r)) label)
         (is (= [] (:reloaded r)) label)
         (is (= :old @(ns-resolve top 'state)) (str label ": nothing was re-evaluated"))))))
+
+(deftest a-reference-to-code-that-loads-code-refuses-in-any-position
+  (doseq [[label body] [["eval passed to apply" "(apply eval ['(defonce state :new)])\n"]
+                        ["eval in a partial" "(def run! (partial eval))\n(run! '(defonce state :new))\n"]
+                        ["eval through its var" "(#'clojure.core/eval '(defonce state :new))\n"]
+                        ["eval reached by name" "((resolve 'eval) '(defonce state :new))\n"]
+                        ["a require with :reload" "(require 'clojure.set :reload)\n"]
+                        ["require passed to apply" "(apply require ['clojure.set :reload])\n"]
+                        ["an ns form requiring with :reload" :ns]
+                        ["an ns form loading a file" :ns-load]]]
+    (let [{:keys [write! ns]} (fixture!)
+          base (ns "base")]
+      (write! "base" "(def v 1)\n(defonce state :old)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (case body
+        :ns      (write! "base" "(:require [clojure.set] :reload)" "(def v 2)\n(defonce state :old)\n")
+        :ns-load (write! "base" "(:load \"/nido/ui/none\")" "(def v 2)\n(defonce state :old)\n")
+        (write! "base" (str "(def v 2)\n" body)))
+      (let [r (reload/reload! [base])]
+        (is (= base (:failed r)) label)
+        (is (= 1 @(ns-resolve base 'v)) (str label ": nothing was re-evaluated")))))
+  (testing "a local that shares a name with one of them is no reference to it"
+    (let [{:keys [write! ns]} (fixture!)
+          base (ns "base")]
+      (write! "base" "(defn f [{:keys [load]}] load)\n")
+      (require base)
+      (reload/remember-loaded!)
+      (write! "base" "(defn f [{:keys [load]}] (let [eval load] (eval)))\n")
+      (is (= {:reloaded [base]} (reload/reload! [base]))))))

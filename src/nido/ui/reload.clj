@@ -165,10 +165,15 @@
       :unknown (str lib "/" sym " is defined by a " (first form) " form, which may make it a macro"))
     (str lib "/" sym " is defined by no form its landed source shows, so it may be a macro")))
 
-(def ^:private evaluators
-  "The clojure.core functions that evaluate code, or remake a var's metadata, when called: a
-   once-form or a macro they make is in no form the source shows."
-  '#{eval load load-string load-file load-reader alter-meta! reset-meta!})
+(def ^:private code-reachers
+  "The clojure.core vars through which code reaches code no form of the source shows: those that
+   evaluate or load code (and so may define a once-form, or re-evaluate a namespace outside
+   Surface), those that reach a var by its name (and so may reach any of these), those that move
+   evaluation to another namespace, and those that remake a var's metadata (and so may make it a
+   macro). A reference to one, called or passed as a value, refuses the reload."
+  '#{eval load load-string load-file load-reader require use requiring-resolve
+     resolve ns-resolve find-var intern ns-map ns-publics ns-interns ns-refers ns-aliases
+     in-ns alter-meta! reset-meta!})
 
 (defn- judge-var
   "How `sym` in `lib` stands as a head, by what will be in force when the reload evaluates it: nil
@@ -186,10 +191,33 @@
     (let [v (some-> (find-ns lib) ns-interns (get sym))]
       (cond
         (nil? v)            (str lib "/" sym " resolves to nothing loaded, so it may be a macro the landing added")
-        (and (= 'clojure.core lib) (evaluators sym))
-        (str "it calls " sym ", which may define a defonce or defmulti no form shows")
         (:macro (meta v))   {:macro v}
         :else               nil))))
+
+(defn- resolve-landed
+  "[lib sym] for what the symbol `s` names in namespace `n`, by the landed ns form `env` and the
+   landed top-level definitions `own`, or nil for one that names nothing there — a local, interop."
+  [n env own s]
+  (let [nsp (namespace s)]
+    (cond
+      nsp                      [(get-in env [:aliases (symbol nsp)] (symbol nsp)) (symbol (name s))]
+      (contains? own s)        [(ns-name (the-ns n)) s]
+      (get-in env [:refers s]) (get-in env [:refers s])
+      :else
+      (if-let [lib (first (filter #(if (surface? %)
+                                     (some-> (source-of %) definers (contains? s))
+                                     (some-> (find-ns %) ns-publics (contains? s)))
+                                  (:all env)))]
+        [lib s]
+        (when (contains? (ns-publics 'clojure.core) s) ['clojure.core s])))))
+
+(defn- reach-doubt
+  "Why the symbol `s`, in any position of a form of `n`, refuses the reload: it names one of the
+   `code-reachers`. nil otherwise."
+  [n env own s]
+  (let [[lib sym] (resolve-landed n env own s)]
+    (when (and (= 'clojure.core lib) (code-reachers sym))
+      (str "it refers to " sym ", which may evaluate or load code no form shows"))))
 
 (defn- judge-head
   "How the head symbol `h` of a call in namespace `n` stands (`judge-var`), resolved by the landed
@@ -222,41 +250,94 @@
           top? (str "its top-level " h " resolves to nothing loaded, so it may be a macro the landing added")
           :else nil)))))
 
+(defn- bound-syms
+  "Every symbol a binding form binds — conservatively, every symbol it holds."
+  [x]
+  (set (filter symbol? (tree-seq coll? seq [x]))))
+
 (defn- macro-doubt
   "Why loading the top-level form `f` of namespace `n` may define a once-form its text does not
-   show, or nil. The form is judged fully expanded, as loading compiles it: every macro call in it,
-   clojure.core's included and at any depth, is expanded by the definition the reload leaves in
-   force, and what it expands to judged in turn. Refused: a defonce or defmulti the expansion
-   holds; at the top level, a macro from outside clojure.core; a call of a code evaluator; a head
-   whose definition the landing may make a macro, or nothing can name; and an expansion that fails."
-  [n env own f top?]
+   show, or reach code that does, or nil. The form is judged fully expanded, as loading compiles
+   it: every macro call in it, clojure.core's included and at any depth, is expanded by the
+   definition the reload leaves in force, and what it expands to judged in turn, with the locals
+   its binding forms introduce (`locals`) told apart from what the namespace names. Refused: a
+   defonce or defmulti the expansion holds; at the top level, a macro from outside clojure.core;
+   a reference in any position, called or as a value, to one of the `code-reachers`; a head whose
+   definition the landing may make a macro, or nothing can name; and an expansion that fails."
+  [n env own locals f top?]
+  (let [walk (fn walk
+               ([xs] (walk locals xs))
+               ([ls xs] (some #(macro-doubt n env own ls % false) xs)))]
+    (cond
+      (symbol? f) (when-not (locals f) (reach-doubt n env own f))
+      (and (seq? f) (= 'quote (first f))) nil
+      (seq? f)
+      (let [h (first f)]
+        (cond
+          (#{'let* 'loop*} h)
+          (let [[bv & body] (rest f)]
+            (loop [[[b init] & more] (partition 2 bv) ls locals]
+              (if (nil? b)
+                (walk ls body)
+                (or (macro-doubt n env own ls init false) (recur more (into ls (bound-syms b)))))))
+
+          (= 'letfn* h)
+          (let [[bv & body] (rest f)
+                ls (into locals (take-nth 2 bv))]
+            (or (walk ls (take-nth 2 (rest bv))) (walk ls body)))
+
+          (= 'fn* h)
+          (let [[nm & more] (rest f)
+                ls     (cond-> locals (symbol? nm) (conj nm))
+                more   (if (symbol? nm) more (rest f))
+                arities (if (vector? (first more)) [more] more)]
+            (some (fn [[params & body]] (walk (into ls (bound-syms params)) body)) arities))
+
+          (= 'catch h)
+          (let [[_ _ e & body] f] (walk (cond-> locals (symbol? e) (conj e)) body))
+
+          (= '. h)
+          (let [[_ target m & args] f]
+            (or (macro-doubt n env own locals target false)
+                (walk (if (seq? m) (concat (rest m) args) args))))
+
+          (and (symbol? h) (locals h)) (walk (rest f))
+
+          (and (symbol? h) (once-name? h))
+          (str "its " h " is a defonce or defmulti that is not a plain top-level form")
+
+          :else
+          (let [j (when (symbol? h) (or (reach-doubt n env own h) (judge-head n env own h top?)))]
+            (cond
+              (string? j) j
+              (and (:macro j) top? (not= 'clojure.core (ns-name (:ns (meta (:macro j))))))
+              (str "its top-level " h " is a macro from " (ns-name (:ns (meta (:macro j))))
+                   ", which may define a defonce or defmulti")
+              (:macro j)
+              (let [m (meta (:macro j))
+                    x (try (binding [*ns* (the-ns n)]
+                             (macroexpand-1 (cons (symbol (str (ns-name (:ns m))) (str (:name m))) (rest f))))
+                           (catch Throwable _ ::failed))]
+                (cond
+                  (= ::failed x) (str "its " h " is a macro whose expansion failed")
+                  (= x f)        (walk (rest f))
+                  :else          (macro-doubt n env own locals x top?)))
+              (symbol? h) (some #(macro-doubt n env own locals % (and top? (= 'do h))) (rest f))
+              :else (walk f)))))
+      (map? f) (walk (mapcat identity f))
+      (coll? f) (walk f)
+      :else nil)))
+
+(defn- ns-doubt
+  "Why the ns form `f` refuses the reload, or nil: it asks a require to reload what it names, or
+   loads a file by a :load clause, either of which may re-evaluate a namespace outside Surface. Its
+   requires are otherwise the ones the reload already orders."
+  [f]
   (cond
-    (and (seq? f) (= 'quote (first f))) nil
-    (seq? f)
-    (let [h (first f)
-          j (when (symbol? h)
-              (cond
-                (once-name? h)
-                (str "its " h " is a defonce or defmulti that is not a plain top-level form")
-                :else (judge-head n env own h top?)))]
-      (cond
-        (string? j) j
-        (and (:macro j) top? (not= 'clojure.core (ns-name (:ns (meta (:macro j))))))
-        (str "its top-level " h " is a macro from " (ns-name (:ns (meta (:macro j))))
-             ", which may define a defonce or defmulti")
-        (:macro j)
-        (let [m (meta (:macro j))
-              x (try (binding [*ns* (the-ns n)]
-                       (macroexpand-1 (cons (symbol (str (ns-name (:ns m))) (str (:name m))) (rest f))))
-                     (catch Throwable _ ::failed))]
-          (cond
-            (= ::failed x) (str "its " h " is a macro whose expansion failed")
-            (= x f)        (some #(macro-doubt n env own % false) (rest f))
-            :else          (macro-doubt n env own x top?)))
-        :else (some #(macro-doubt n env own % (and top? (= 'do h))) (if (symbol? h) (rest f) f))))
-    (map? f) (some #(macro-doubt n env own % false) (mapcat identity f))
-    (coll? f) (some #(macro-doubt n env own % false) f)
-    :else nil))
+    (some #{:reload :reload-all} (tree-seq coll? seq f))
+    "its ns form requires with :reload, which may re-evaluate a namespace outside Surface"
+    (some #(and (seq? %) (= :load (first %))) f)
+    "its ns form loads a file by :load, which may evaluate code no form shows"))
 
 (defn- once-forms
   "{:forms {var-symbol [key …]}} for the defonce and defmulti forms of `text`, the source of loaded
@@ -268,9 +349,10 @@
    other mention of either — inside a `let`, a `when`, a body, under another qualifier — and any
    top-level call of a macro from outside clojure.core or of a head `n` does not resolve, and any
    call at any depth — a plain one's body included — of a macro that expands to either, or whose
-   definition the landing may change (`macro-doubt`), is a once-form the reload cannot tell changed
-   or not, so the reload is refused rather than risk serving its old value. Quoted data defines
-   nothing. Keys are text, not the value read from it, since a read creates a fresh regex or gensym
+   definition the landing may change, and any reference to code that evaluates or loads code
+   (`macro-doubt`), is a once-form the reload cannot tell changed or not, so the reload is refused
+   rather than risk serving its old value; so is an ns form that requires with :reload, which may
+   re-evaluate a namespace outside Surface. Quoted data defines nothing. Keys are text, not the value read from it, since a read creates a fresh regex or gensym
    each time and those compare unequal."
   [n text]
   (let [env (ns-env text)
@@ -280,15 +362,18 @@
                 (cond
                   (and ('#{defonce defmulti clojure.core/defonce clojure.core/defmulti} h)
                        (symbol? (second f)) (not (mentions-once? (nnext f))))
-                  (if-let [why (some #(macro-doubt n env own % false) (nnext f))]
+                  (if-let [why (some #(macro-doubt n env own #{} % false) (nnext f))]
                     (reduced {:unsure why})
                     (update-in acc [:forms (second f)] (fnil conj []) (source-span text f)))
+
+                  ('#{ns clojure.core/ns} h)
+                  (if-let [why (ns-doubt f)] (reduced {:unsure why}) acc)
 
                   (mentions-once? f)
                   (reduced {:unsure (str "it holds a defonce or defmulti that is not a plain top-level form"
                                          (when (symbol? h) (str ", in its top-level " h)))})
 
-                  :else (if-let [why (macro-doubt n env own f true)] (reduced {:unsure why}) acc))))
+                  :else (if-let [why (macro-doubt n env own #{} f true)] (reduced {:unsure why}) acc))))
             {:forms {}}
             (top-forms (forms text)))))
 
