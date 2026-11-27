@@ -4,15 +4,18 @@
    [cheshire.core :as json]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.record.activity :as activity]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.session :as csession]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.source.queue :as queue]
    [nido.platform.core :as core]
+   [nido.review.frontend :as frontend]
    [nido.review.reconcile :as reconcile]
    [nido.review.report :as report]
    [nido.review.stages :as stages]
-   [nido.session.lifecycle :as lifecycle])
+   [nido.session.lifecycle :as lifecycle]
+   [nido.test.claims :as claims])
   (:import
    [java.time Instant]))
 
@@ -42,32 +45,46 @@
    {:phase "warden" :status "ok" :started-at "t1" :ended-at "t2" :rulings []}
    {:phase "fix" :status "running" :started-at "t2" :ended-at nil}])
 
-(defn- write-run!
-  "One run dir holding `report`, plus an `agent-files` map of `{name age-ms}` —
-   the entries a run's own agents write, which are the only ones the quiet
-   window is measured over.
+(defn- loop-key [run-id] (records/loop-key :brian run-id))
 
-   `age-ms` ages report.json AND the directory itself, because that pair is what
-   one `report/persist!` touches: it stages through `report.json.tmp` and renames
-   it over, and the rename creates and removes a directory entry. Stamped last so
-   writing the agent files does not bump it back to now."
+(defn- write-run!
+  "One run whose loop stream in the core holds `report` — left unended when it is still
+   running or was stopped and never settled, as a dead loop leaves it, else ended with its
+   status — and a run dir holding an `agent-files` map of `{name age-ms}`: the entries a run's
+   own agents write, which are the only ones the quiet window is measured over.
+
+   `age-ms` ages the run dir itself, as a loop's own writes would, and dates a report whose start
+   is a placeholder to `age-ms` ago. Stamped last so writing the agent files does not bump it
+   back to now."
   ([report age-ms] (write-run! report age-ms {}))
   ([report age-ms agent-files]
-   (let [dir (cstate/run-dir (:run-id report))
-         p   (str (fs/path dir "report.json"))
-         t   (System/currentTimeMillis)]
+   (let [run-id (:run-id report)
+         dir    (cstate/run-dir run-id)
+         t      (System/currentTimeMillis)
+         ;; A run with no agent write is dated by its start, so a report whose start is a
+         ;; placeholder started `age-ms` ago.
+         report (if (try (Instant/parse (str (:started-at report))) (catch Exception _ nil))
+                  report
+                  (assoc report :started-at (str (Instant/ofEpochMilli (- t age-ms)))))
+         k      (records/open-loop! :brian run-id {:ws "brian/ws-1" :kind :diff-review
+                                                   :target {:base "main"}})]
+     (records/append-loop! k [{:kind :report-opened :report (frontend/sealed report)}])
+     (when-not (or (= "running" (:status report))
+                   (and (= "interrupted" (:status report)) (nil? (:settled report))))
+       (records/end-loop! k (keyword (:status report)) "2026-01-01T00:00:00Z"))
      (fs/create-dirs dir)
-     (spit p (json/generate-string report))
      (doseq [[nm age] agent-files]
        (let [f (str (fs/path dir nm))]
          (spit f "")
          (fs/set-last-modified-time f (- t age))))
-     (fs/set-last-modified-time p (- t age-ms))
      (fs/set-last-modified-time dir (- t age-ms))
-     p)))
+     k)))
 
 (defn- read-back [run-id]
-  (json/parse-string (slurp (str (fs/path (cstate/run-dir run-id) "report.json"))) true))
+  (frontend/stream-report (loop-key run-id)))
+
+(defn- ended? [run-id]
+  (:closed? (records/loop-of (loop-key run-id))))
 
 (defn- ended-ms-ago
   "How long before now `run-id`'s settled report says it ended."
@@ -85,6 +102,7 @@
                     lifecycle/session-from-cwd (constantly {:project :brian
                                                             :session "fix-thing"})
                     ws/of-session (constantly "ws-1")]
+        (claims/held-by-core! :brian "ws-1")
         (f))
       (finally (fs/delete-tree tmp)))))
 
@@ -270,9 +288,9 @@
        ;; report.json, the tmp it renames over, and the directory entry that
        ;; rename creates and removes. Only agent.log says when a fixer last did
        ;; anything, and here that was five minutes ago.
-       (let [p (write-run! (report-in "review-dead" tree fixing) 0
-                           {"agent.log" (* 5 60 1000)})]
-         (spit (str p ".tmp") "")
+       (do (write-run! (report-in "review-dead" tree fixing) 0
+                       {"agent.log" (* 5 60 1000)})
+         (spit (str (fs/path (cstate/run-dir "review-dead") "report.json.tmp")) "")
          (let [out (reconcile/settle! {:cwd tree :run-id "review-mine"})]
            (is (empty? (:writing out))
                "the window exists to wait out a live fixer; counting the loop's
@@ -295,13 +313,13 @@
             stopped PRODUCING — dating it to the engine's dying write hands the
             analysis a run that went on working after everything was reaped")))))
 
-(deftest an-orphan-whose-agents-never-wrote-is-dated-by-its-report
+(deftest an-orphan-whose-agents-never-wrote-is-dated-by-its-start
   (in-tmp-home
    (fn []
      (with-redefs [queue/enqueue! (constantly "/q/1.edn")]
        ;; A run killed before it launched anybody. There is no agent moment to
-       ;; name and the report's own mtime is the last thing anybody can say
-       ;; about it; left to a missing one, `:ended-at` would read 1970.
+       ;; name and its start is the one thing its report can say about when it
+       ;; was alive; left to a missing one, `:ended-at` would read 1970.
        (write-run! (report-in "review-dead" tree reviewing) (* 5 60 1000))
        (reconcile/settle! {:cwd tree :run-id "review-mine"})
        (let [lag (ended-ms-ago "review-dead")]
@@ -591,3 +609,21 @@
     (is (empty? @appended))
     (is (= :appended (:ledger (settle "2026-10-02T11:00:00Z")))
         "a run started in the current generation settles as before")))
+
+(deftest a-dead-loop-is-ended-only-once-no-claim-names-it
+  (in-tmp-home
+   (fn []
+     (let [k (records/open-loop! :brian "design-loop-dead" {:ws "brian/ws-1" :kind :design-round})]
+       (records/append-loop! k [{:kind :report-opened :report {:run-id "design-loop-dead" :status "running"}}])
+       (activity/with-claim :brian "ws-1" {:kind :design-round :run-id "design-loop-dead"
+                                           :report-path nil}
+         (fn []
+           (is (empty? (reconcile/end-dead-loops!))
+               "an unexpired claim naming the run is a live loop, however quiet")
+           (is (not (ended? "design-loop-dead")))))
+       (is (= ["design-loop-dead"] (reconcile/end-dead-loops!))
+           "once the claim is let go nothing will end the stream but this")
+       (is (= :abandoned (:status (records/loop-of k))))
+       (is (= "running" (:status (records/sealed-report :brian "design-loop-dead")))
+           "sealed with the report as the stream left it")
+       (is (empty? (reconcile/end-dead-loops!)) "an ended stream is never ended again")))))

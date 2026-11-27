@@ -5,8 +5,8 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.record.activity :as activity]
-   [nido.coordinator.view.activity :as act]
-   [nido.coordinator.view.workstreams :as wsv]))
+   [nido.coordinator.view.workstreams :as wsv]
+   [nido.review.frontend :as fe]))
 
 (deftest nothing-underway-renders-nothing
   (testing "nil rather than a placeholder, so a caller decides whether to draw
@@ -47,15 +47,15 @@
                       {:phase "fix" :status "running" :layers []}]}]})
 
 (deftest a-running-round-reads-as-where-it-has-got
-  (is (= {:round 2 :phase :fix :findings 2} (act/round-progress a-diff-review-report))
+  (is (= {:round 2 :phase :fix :findings 2} (fe/round-progress a-diff-review-report))
       "the current round, the phase running in it, and what its review raised —
        never the first round's findings, which that round already worked through")
   (is (= "review round 2 · fixing · 2 findings"
          (wsv/doing-label {:source :claim :kind :diff-review
-                           :progress (act/round-progress a-diff-review-report)}))))
+                           :progress (fe/round-progress a-diff-review-report)}))))
 
 (deftest a-record-round-counts-its-judges-findings
-  (let [p (act/round-progress
+  (let [p (fe/round-progress
            {:rounds [{:round 1 :status "running"
                       :phases [{:phase "judge" :status "ok" :findings [{:id 1}]}
                                {:phase "amend" :status "running" :findings []}]}]})]
@@ -68,12 +68,12 @@
          (wsv/doing-label {:source :claim :kind :diff-review
                            :progress {:round 1 :phase nil :findings 0}}))
       "no phase running is said by leaving it out, not by guessing one")
-  (is (nil? (act/round-progress {:rounds []})))
+  (is (nil? (fe/round-progress {:rounds []})))
   (is (= "reviewing the diff" (wsv/doing-label {:source :claim :kind :diff-review}))
       "and a claim whose report could not be read keeps the kind's own phrase"))
 
 (deftest a-review-still-judging-says-how-far-it-has-read
-  (let [p (act/round-progress
+  (let [p (fe/round-progress
            {:rounds [{:round 3 :status "running"
                       :phases [{:phase "review" :status "running"
                                 :layers [{:label "a" :status "running" :findings nil}

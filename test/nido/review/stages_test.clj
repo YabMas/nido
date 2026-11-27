@@ -9,6 +9,7 @@
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.phase :as phase]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as ws]
    [nido.platform.core :as core]
@@ -483,13 +484,12 @@
 (deftest the-stack-is-read-against-an-entry-from-before-entries-kept-layers
   ;; explore/identity: `Stack since entry 60: that entry kept no layers`, while entry 60's report
   ;; still held its eight layer rows — and the base had moved, which nothing said.
-  (let [tmp  (str (fs/create-temp-dir))
-        path (str (fs/path tmp "report.json"))]
-    (spit path (json/generate-string
-                {:rounds [{:phases [{:phase "review"
+  (let [sealed {:rounds [{:phases [{:phase "review"
                                      :layers [{:label "a" :index 0 :patch-hash "p1"}
-                                              {:label "stack" :stack? true :patch-hash "s"}]}]}]}))
-    (with-redefs [ws/latest-entry (fn [_ _ _] {:seq 60 :base "main" :report-path path})]
+                                              {:label "stack" :stack? true :patch-hash "s"}]}]}]}]
+    (with-redefs [ws/latest-entry (fn [_ _ _] {:seq 60 :base "main"
+                                               :report-path "/home/x/.nido/runs/review-60/report.json"})
+                  records/sealed-report (fn [p id] (when (= [:brian "review-60"] [p id]) sealed))]
       (let [prev (stages/stack-since-last-review :brian "ws-1" {} [{:label "a" :index 0 :patch-hash "p2"}]
                                                  "explore/identity--doors")]
         (is (= [{:label "a" :patch-hash "p1"}] (:layers prev)))

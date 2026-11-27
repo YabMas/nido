@@ -16,9 +16,8 @@
    facts and the core's state, which this band may not reach) and nothing below `of` reads
    anything."
   (:require
-   [babashka.fs :as fs]
-   [cheshire.core :as json]
-   [nido.coordinator.record.activity :as claims]))
+   [nido.coordinator.record.activity :as claims]
+   [nido.coordinator.record.records :as records]))
 
 (def Observation
   "Everything `of` reads.
@@ -206,7 +205,7 @@
       (#{:asking :stuck} k) nil
 
       (and claim (= :working k))
-      (into {:source :claim} (select-keys claim [:kind :run-id :report-path :started-at :pid :progress]))
+      (into {:source :claim} (select-keys claim [:kind :run-id :started-at :pid :progress]))
 
       k
       (-> core (dissoc :kind) (assoc :source :core :activity k))
@@ -311,56 +310,22 @@
 
 ;; ── What the records hold ───────────────────────────────────────────────────
 
-(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :map]]}
-  round-progress
-  "How far a running round has got, read off the report it keeps as it goes:
-   {:round n :phase <keyword or nil> :findings n}, or nil for a report with no
-   round yet.
-
-   Both loops that take a claim persist this report on every event, and share
-   its outline — rounds, each a sequence of phases — so one reading serves both.
-   `:findings` counts what the CURRENT round's judging phase raised (`review`
-   for a diff review, per layer; `judge` for a record round), which is what the
-   rest of that round is working through. `:phase` is the one still running, nil
-   between phases. While a diff review's judging is still running, `:judged` of
-   `:of` layers have been read, so a count of nothing so far is not mistaken for
-   a clean round."
-  [report]
-  (when-let [r (last (:rounds report))]
-    (let [phases (:phases r)
-          judged (filter #(#{"review" "judge"} (:phase %)) phases)
-          open   (first (filter #(and (= "running" (:status %)) (seq (:layers %))) judged))]
-      (cond->
-       {:round    (:round r)
-        :phase    (some #(when (= "running" (:status %)) (keyword (:phase %))) phases)
-        :findings (+ (reduce + (for [p judged
-                                     l (:layers p)
-                                     :let [n (:findings l)]
-                                     :when (number? n)]
-                                 n))
-                     (reduce + (for [p judged
-                                     :let [f (:findings p)]
-                                     :when (sequential? f)]
-                                 (count f))))}
-        open (assoc :judged (count (filter #(number? (:findings %)) (:layers open)))
-                    :of     (count (:layers open)))))))
-
 (defn- with-progress
-  "`claim` with its running round's progress beside it, when its report can be read. A report
-   that is missing or mid-write leaves the claim as it was: the progress decorates the label and
-   is never why a row says something is running."
-  [claim]
-  (let [path (:report-path claim)]
-    (if-let [p (when (and path (fs/exists? path))
-                 (try (round-progress (json/parse-string (slurp path) true))
-                      (catch Exception _ nil)))]
-      (assoc claim :progress p)
-      claim)))
+  "`claim` with its running round's progress beside it: the newest :progress record of its loop's
+   stream in the core. A loop that has written none yet, or a core that cannot answer, leaves the
+   claim as it was: the progress decorates the label and is never why a row says something is
+   running."
+  [project claim]
+  (if-let [p (when-let [run-id (:run-id claim)]
+               (try (:progress (records/newest-record (records/loop-key project run-id) :progress))
+                    (catch Exception _ nil)))]
+    (assoc claim :progress p)
+    claim))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
   observe
   "The activity claim held against workstream `ws-id` right now, with its round's :progress when
-   its report can be read, or nil. Asked only while the core's turn on it is :working: a claim is
+   its loop stream holds one, or nil. Asked only while the core's turn on it is :working: a claim is
    never what says something runs, only what a running turn is doing."
   [project ws-id]
-  (some-> (claims/read-live project ws-id) with-progress))
+  (some->> (claims/read-live project ws-id) (with-progress project)))

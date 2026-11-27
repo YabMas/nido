@@ -1268,7 +1268,7 @@
   "Curated render of a `:review` ledger event: the verdict + counts the event
    itself carries, then the per-round detail (review · warden · fix, each round's
    findings under it) once `:detail` is hydrated. Degrades to the verdict alone
-   when the run dir that held report.json is gone.
+   when the core holds no sealed report of the loop.
 
    Rounds start FOLDED — see review-round — and unfold through `pos`, the pane's
    reading position, so the 3s poll re-renders them exactly as the reader left
@@ -1276,7 +1276,7 @@
    round unfolded: with nothing to click, the detail has to be on the page."
   [{:keys [status base base-rev rounds findings-fixed fix-attempts defects-settled
            findings-remaining findings-kept remaining-handed
-           targets-reviewed targets-skipped report-path summary detail]} pos]
+           targets-reviewed targets-skipped run-id report-path summary detail]} pos]
   (let [cwd    (get-in detail [:target :cwd])
         files  (get-in detail [:target :files])
         rounds* (:rounds detail)
@@ -1335,10 +1335,11 @@
                                   (when pos (pane-fragment (toggle-round pos round)))
                                   r))
                   rounds*))
-       [:p.empty (if (str/blank? (str report-path))
-                   "No round detail — this event recorded no report path."
-                   "Round detail is no longer on disk (the run dir was cleaned).")])
-     (when report-path [:p.meta "full report → " [:code report-path]])]))
+       [:p.empty (if (str/blank? (str (or run-id report-path)))
+                   "No round detail — this event names no loop."
+                   "No round detail — the core holds no sealed report of this loop.")])
+     (when-let [id (or run-id (some->> report-path str (re-find #"/runs/([^/]+)/report\.json$") second))]
+       [:p.meta "full report → " [:code (str "bb nido:runs:show " id " :json true")]])]))
 
 (defn- design-verdict-card
   "A carried verdict is labelled on the meta line rather than rendered as a

@@ -1142,15 +1142,15 @@
           (proposal/of-project pk))))
 
 (defn- review-detail
-  "The review-loop's own report.json — target, rounds, per-round phases and their
-   findings — for a `:review-report` event. The ledger event carries the verdict
-   and the counts and POINTS at the report (report/ReviewReport, deliberately: the
-   rounds are too big to embed), so a surface that wants the rounds hydrates them
-   at read time. nil when the event points nowhere, the run dir has since been
-   cleaned, or the file won't parse — the reader then shows the counts alone."
-  [{:keys [report-path]}]
-  (when-not (str/blank? report-path)
-    (try (io/read-json report-path)
+  "The review loop's own report — target, rounds, per-round phases and their findings — for a
+   `:review-report` event, read from the :report-final record its loop stream in the core ends
+   with. The ledger event carries the verdict and the counts and NAMES the loop (report/
+   ReviewReport, deliberately: the rounds are too big to embed), so a surface that wants the
+   rounds hydrates them at read time. nil when the entry names no loop, its stream holds no
+   sealed report, or the core cannot answer — the reader then shows the counts alone."
+  [project report]
+  (when-let [run-id (records/entry-loop-id report)]
+    (try (records/sealed-report project run-id)
          (catch Throwable _ nil))))
 
 (defn- hydrate
@@ -1158,9 +1158,9 @@
    `:review-report` has any today; every other format passes through untouched.
    Applied where ONE report is rendered (report-at / latest-report), never in
    index-row — an index needs titles, not every round of every review."
-  [report]
+  [project report]
   (if (= :review-report (:format report))
-    (assoc report :detail (review-detail report))
+    (assoc report :detail (review-detail project report))
     report))
 
 (defn- first-line
@@ -1215,9 +1215,9 @@
    whatever detail it points at — a :qa-walk with its plan's steps (`hydrate-qa`). Callers select `seq` from the entries themselves,
    so a miss means the ledger changed under the read — nil, not the latest entry
    silently swapped in."
-  [ledger entries seq]
+  [project ledger entries seq]
   (let [by-seq (into {} (map (juxt :seq identity)) entries)]
-    (some->> (get by-seq seq) (entry->report ledger) hydrate
+    (some->> (get by-seq seq) (entry->report ledger) (hydrate project)
              (hydrate-qa (:project ledger) (:id ledger)))))
 
 (defn- intake-fallback
@@ -1245,7 +1245,7 @@
   (let [{:keys [ledger entries]} (active-ledger project ws-id)
         newest (last (remove #(cws/status-kinds (:kind %)) entries))]
     (if newest
-      (hydrate (entry->report ledger newest))
+      (hydrate project (entry->report ledger newest))
       (intake-fallback project ws-id))))
 
 (defn- owed-seq
@@ -1274,7 +1274,7 @@
   (let [{:keys [ledger entries]} (active-ledger project ws-id)
         owed (owed-seq position)]
     (if (and owed (not= owed (:seq report)))
-      (or (report-at ledger entries owed) report)
+      (or (report-at project ledger entries owed) report)
       report)))
 
 (defn- gate-report
@@ -1666,7 +1666,7 @@
            ;; Only a ledger with no work record still reads (there is no entry to
            ;; bind to, and latest-report is where the intake-text fallback lives).
            latest-r (if work-e
-                      (hydrate (entry->report ledger work-e))
+                      (hydrate project (entry->report ledger work-e))
                       (latest-report project ws-id))
            ;; Read ONCE and used twice — by the heading and by the arc beneath
            ;; it. Asking pipeline/of a second time for the arc would be a second
@@ -1739,7 +1739,7 @@
         ;; A ledger renders only what the reader opened. With no record of the work —
         ;; no ledger, or only status entries a close or stage move wrote — the intake
         ;; text is the pane's only content, so it stands in unasked.
-        :report       (cond sel    (report-at ledger entries sel)
+        :report       (cond sel    (report-at project ledger entries sel)
                             work-e nil
                             :else  latest-r)
         ;; What the pane's live ACTIONS derive from — which is not what the
@@ -1813,7 +1813,7 @@
                       (group-by :kind)
                       (map (fn [[k es]] (if (and owed-e (= k (:kind owed-e))) owed-e (last es))))
                       (sort-by :seq))
-        records  (mapv #(hydrate (entry->report ledger %)) chosen)
+        records  (mapv #(hydrate project (entry->report ledger %)) chosen)
         intent   (last (filter #(= :intent (:format %)) records))
         decision (->> entries (filter #(= :conduct-decision (:kind %))) last)
         d        (some->> decision (entry->report ledger))
@@ -2373,25 +2373,38 @@
 (declare owed-revivals)
 
 
-(defn- file-mtime [path] (.lastModified (java.io.File. (str path))))
+(defn- loop-stamp
+  "Where the review loop holding workstream state `st`'s claim has got, and whether that claim's
+   lease still holds — nil when no claim is held. The loop's position is what the feed delivered
+   of its stream (`wcore/loop-position`), read from the core when nothing follows the feed here;
+   the lease is read against the clock, since a lease ends without any commit."
+  [project st]
+  (when-let [{:keys [run-id lease-until]} (:review-claim st)]
+    (let [k (core-client/loop-key project run-id)]
+      [(> lease-until (System/currentTimeMillis))
+       (if (:following? @wcore/mirror)
+         (get-in @wcore/mirror [:loops k])
+         (try (wcore/loop-position (core-client/value! (core-client/state k) :state))
+              (catch Exception _ nil)))])))
 
 (defn- entry-stamp
   "Everything a held row is derived from, as a value: the workstream's own files, the event logs
-   of the sessions nido drives under it, the report of the review its running turn holds the
-   claim for, the Notion facts of its own page, and its committed state in the core, by hash.
-   `files` is the files half, taken before the row was read, so a write landing during the read
-   moves it next time. The core's half is what puts an ask, a turn or a closure on the row: a
-   commit there writes no file, so a stamp without it kept the row as it was when the feed
-   delivered one. A claim taken renames its payload into the workstream's directory, which
-   `files` sees; its review rewrites the report on every event, its last among them, which is
-   how the row hears both its progress and its end."
-  ([project ws-id files e facts]
-   (entry-stamp project ws-id files e facts (hash (:state (core-of project ws-id)))))
-  ([_project _ws-id files {:keys [page-id row]} facts core-hash]
-   [files
-    (some-> (get-in row [:doing :report-path]) file-mtime)
-    (get facts page-id)
-    core-hash]))
+   of the sessions nido drives under it, the Notion facts of its own page, its committed state in
+   the core, by hash, and the position of the review loop holding its claim with whether that
+   lease still holds (`loop-stamp`). `files` is the files half, taken before the row was read, so
+   a write landing during the read moves it next time. The core's half is what puts an ask, a
+   turn, a closure or a claim on the row: a commit there writes no file, so a stamp without it
+   kept the row as it was when the feed delivered one. A loop's progress is records on its own
+   stream, which the workstream's state does not move with; a lease that lapses moves nothing in
+   the core at all."
+  [files {:keys [page-id]} facts core lstamp]
+  [files lstamp (get facts page-id) (hash core)])
+
+(defn- stamp-now
+  "`entry-stamp` of the row held as `e`, its core half read now."
+  [project ws-id files e facts]
+  (let [core (:state (core-of project ws-id))]
+    (entry-stamp files e facts core (loop-stamp project core))))
 
 (defn- compute-entry
   "One held row for `ws-id`, read whole from its records, or nil when it no longer exists.
@@ -2401,7 +2414,8 @@
     (let [;; The core's half of the stamp, like the files', is taken BEFORE the row reads it: a
           ;; commit the feed applies during the read then moves the stamp next time. Taken after,
           ;; it recorded a state the row never saw, and the row kept its stale reading.
-          core-hash (hash (:state (core-of project ws-id)))
+          core      (:state (core-of project ws-id))
+          lstamp    (loop-stamp project core)
           sessions  (cws/sessions project ws-id)
           row       (with-status project (wsv/workstream-row project w facts))
           ;; A stuck run is read apart from the engagement, which reads a closed workstream
@@ -2437,7 +2451,7 @@
                                    :label   (wsv/label w sessions)
                                    :outcome (or (:outcome closed) :done)
                                    :workers (mapv :name (remove :conductor sessions))})}]
-      (assoc e :stamp (entry-stamp project ws-id files e facts core-hash)))))
+      (assoc e :stamp (entry-stamp files e facts core lstamp)))))
 
 (defn- refresh-entry
   "`e`, the held row for `ws-id`, as a refresh that reaches it leaves it: recomputed when its
@@ -2447,7 +2461,7 @@
   [project ws-id e facts]
   (let [wd    (java.io.File. (str (cstate/workstream-dir project ws-id)))
         files (ws-files-stamp project wd)]
-    (if (and e (some? (second files)) (= (:stamp e) (entry-stamp project ws-id files e facts)))
+    (if (and e (some? (second files)) (= (:stamp e) (stamp-now project ws-id files e facts)))
       e
       (when (some? (second files))
         (compute-entry project ws-id files facts)))))
@@ -3957,7 +3971,7 @@
   (let [p      (keyword (name project))
         n      (pipeline/owed-blocker p ws-id)
         {:keys [ledger entries]} (active-ledger p ws-id)
-        report (report-at ledger entries n)
+        report (report-at project ledger entries n)
         at     (click-seq payload)
         chosen (chosen-options report action-id payload)
         answer (cond

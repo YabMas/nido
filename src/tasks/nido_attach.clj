@@ -11,6 +11,7 @@
   (:require
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.activity :as activity]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.workstream :as cws]
    [nido.coordinator.work :as work]
    [nido.platform.task-args :as task-args]
@@ -66,7 +67,7 @@
     (println (str "attached to " (:run-id holder) " (pid " (:pid holder)
                   ", since " (:started-at holder) ")"
                   " — Ctrl-C detaches, the run keeps going"))
-    (frontend/follow! {:report-path (:report-path holder)
+    (frontend/follow! {:loop-key    (records/loop-key project (:run-id holder))
                        :render-fn   (frame-for project ws-id holder)
                        :stop? #(not= (:run-id holder)
                                      (:run-id (activity/read-live project ws-id)))})
@@ -76,8 +77,9 @@
     ;; holder that is still working.
     (let [now         (activity/read-live project ws-id)
           replacement (when (and now (not= (:run-id holder) (:run-id now))) now)
-          s           (:status (frontend/read-report (:report-path holder)))
-          status      (if (and (string? s) (not= "running" s)) (keyword s) :detached)]
+          s           (try (:status (records/loop-of (records/loop-key project (:run-id holder))))
+                           (catch Exception _ nil))
+          status      (if (and s (not= :running s)) s :detached)]
       (println (str "detached — " (:run-id holder)
                     (cond
                       replacement          " was replaced while this watched it"

@@ -52,7 +52,9 @@
         "the count is work sent out, not defects removed, and the terminal line
          is where a human reads it while nothing else has said otherwise yet")
     (is (not (str/includes? s "1 fixed")))
-    (is (str/includes? s "report.json"))))
+    (is (str/includes? s "Full report: bb nido:runs:show review-1 :json true")
+        "the report is pointed at as the command that reads it from the core")
+    (is (not (str/includes? s "report.json")))))
 
 (deftest plain-line-narrates-transitions
   (is (str/includes?

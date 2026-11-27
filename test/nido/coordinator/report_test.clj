@@ -774,7 +774,13 @@
     (is (str/includes? md "3 of 8 targets read this run")
         "a clean verdict over three of eight targets is mostly a memory, and the
          entry is where that has to survive the run dir being reclaimed")
-    (is (str/includes? md "report.json"))))
+    (is (str/includes? md "bb nido:runs:show review-abc :json true")
+        "an entry from before entries named their loop is pointed at the loop by the run id in
+         its path's name")
+    (is (not (str/includes? md "report.json")) "and never at the file")
+    (is (str/includes? (report/report->markdown (-> valid-review (dissoc :report-path)
+                                                    (assoc :run-id "review-new")))
+                       "bb nido:runs:show review-new :json true"))))
 
 (deftest report->markdown-review-says-when-the-whole-stack-was-read
   (is (str/includes? (report/report->markdown

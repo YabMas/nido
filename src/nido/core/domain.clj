@@ -121,7 +121,7 @@
                         ; :records, in append order, each its record with the :seq it was given,
                         ; :record-count, and :record-newest {kind seq}: each kind's newest record.
                         ; A loop's carries :loop {:run-id :project :ws :kind :target :started-at
-                        ; :imported?} and, once ended, :loop-end {:status :at}.
+                        ; :imported?} and, once ended, :loop-end {:status :at :rounds}.
                         ; A workstream's :review-claim {:run-id :kind :target :lease-until} is the
                         ; loop that last took its review claim; it holds only while unexpired.
 
@@ -447,8 +447,8 @@
 (defmethod evolve :loop-opened [state {:keys [loop]}]
   (assoc state :loop loop))
 
-(defmethod evolve :loop-ended [state {:keys [status at]}]
-  (assoc state :loop-end (cond-> {:status status} at (assoc :at at))))
+(defmethod evolve :loop-ended [state {:keys [status at rounds]}]
+  (assoc state :loop-end (cond-> {:status status} at (assoc :at at) rounds (assoc :rounds rounds))))
 
 (defmethod evolve :review-claim-taken [state {:keys [claim]}]
   (assoc state :review-claim claim))
@@ -875,18 +875,21 @@
     :else (accept {:event :loop-opened
                    :loop (select-keys loop [:run-id :project :ws :kind :target :started-at])})))
 
-(defmethod decide :end-loop [state {:keys [status at]}]
+(defmethod decide :end-loop [state {:keys [status at rounds]}]
   (cond
     (not (:loop state))      (refuse :not-a-loop)
     (:loop-end state)        (refuse :loop-is-over)
     (not (keyword? status))  (refuse :loop-end-needs-a-status)
-    :else (accept (cond-> {:event :loop-ended :status status} at (assoc :at at)))))
+    (and (some? rounds) (not (nat-int? rounds))) (refuse :loop-rounds-is-a-count)
+    :else (accept (cond-> {:event :loop-ended :status status}
+                    at (assoc :at at) rounds (assoc :rounds rounds)))))
 
-(defmethod decide :import-loop [state {:keys [loop records status at]}]
+(defmethod decide :import-loop [state {:keys [loop records status at rounds]}]
   (cond
     (not= empty-state state)   (refuse :stream-not-empty)
     (loop-malformed loop false) (refuse (loop-malformed loop false))
     (not (keyword? status))    (refuse :loop-end-needs-a-status)
+    (and (some? rounds) (not (nat-int? rounds))) (refuse :loop-rounds-is-a-count)
     (not (every? #(and (map? %) (keyword? (:kind %)) (not (contains? % :seq))) records))
     (refuse :record-needs-a-kind)
     :else (apply accept
@@ -895,7 +898,8 @@
                     :loop (assoc (select-keys loop [:run-id :project :ws :kind :target :started-at])
                                  :imported? true)}]
                   (map-indexed (fn [i r] {:event :record-appended :record r :seq (inc i)}) records)
-                  [(cond-> {:event :loop-ended :status status} at (assoc :at at))]))))
+                  [(cond-> {:event :loop-ended :status status}
+                     at (assoc :at at) rounds (assoc :rounds rounds))]))))
 
 (defn ^{:malli/schema [:=> [:cat :map :int] [:maybe :map]]} review-claim
   "The review claim that holds on workstream `state` at epoch ms `now`: its :review-claim while
@@ -1381,7 +1385,8 @@
                :closed? (some? (:loop-end state)) :asking? false
                :record-count (record-count state)
                :record-newest (:record-newest state {})}
-        (get-in state [:loop-end :at]) (assoc :ended-at (get-in state [:loop-end :at])))
+        (get-in state [:loop-end :at]) (assoc :ended-at (get-in state [:loop-end :at]))
+        (get-in state [:loop-end :rounds]) (assoc :rounds (get-in state [:loop-end :rounds])))
 
       :else (workstream-summary state))))
 

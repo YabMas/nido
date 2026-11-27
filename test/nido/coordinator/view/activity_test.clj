@@ -21,7 +21,7 @@
 (deftest a-claim-says-what-a-working-turn-is-doing-and-nothing-more
   (testing "beside a :working turn it describes the turn, with its round's progress"
     (let [a (act/of (assoc quiet :core {:kind :working :turn "t"} :claim claim))]
-      (is (= {:source :claim :kind :diff-review :run-id "r" :report-path "/r.json" :progress {:round 2}}
+      (is (= {:source :claim :kind :diff-review :run-id "r" :progress {:round 2}}
              (:doing a)))
       (is (:live a))))
   (testing "with nothing the core does, a claim is a process holding a lock: nothing runs"

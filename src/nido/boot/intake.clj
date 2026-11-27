@@ -206,7 +206,8 @@
     (review-tree/reap-ended! (cstate/runs-dir))
     (reclaim/forget-dangling-everywhere!))
   (when (due? :settle-reviews now-ms (:review-settle-interval-ms defaults))
-    (review-reconcile/settle-abandoned! {}))
+    (review-reconcile/settle-abandoned! {})
+    (review-reconcile/end-dead-loops!))
   (when (due? :expire-inbox now-ms (:inbox-sweep-interval-ms defaults))
     (doseq [p (registered-projects)]
       (work/expire-stale! p (:inbox-expiry-ms defaults) now-ms)))

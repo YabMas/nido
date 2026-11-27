@@ -263,10 +263,12 @@
                                         started-at (assoc :started-at started-at))}))
     k))
 
-(defn ^{:malli/schema [:=> [:cat :string :keyword [:maybe :string]] :any]} end-loop!
-  "End loop stream `k` with terminal `status` at `at`. A stream already ended is left as it is."
-  [k status at]
-  (let [o (client/command! k (str "end/" k) {:command :end-loop :status status :at at})]
+(defn ^{:malli/schema [:=> [:cat :string :keyword [:maybe :string] [:? [:maybe :int]]] :any]} end-loop!
+  "End loop stream `k` with terminal `status` at `at`, having run `rounds` rounds. A stream
+   already ended is left as it is."
+  [k status at & [rounds]]
+  (let [o (client/command! k (str "end/" k) (cond-> {:command :end-loop :status status :at at}
+                                              rounds (assoc :rounds rounds)))]
     (if (= :loop-is-over (get-in o [:refused :reason])) o (refused! "loop end" k o))))
 
 (defn ^{:malli/schema [:=> [:cat :string [:? :map]] [:vector :map]]} loop-records
@@ -286,7 +288,15 @@
                :closed? (some? (:loop-end st))
                :record-count (or (:record-count st) 0)
                :record-newest (:record-newest st {})}
-        (get-in st [:loop-end :at]) (assoc :ended-at (get-in st [:loop-end :at]))))))
+        (get-in st [:loop-end :at]) (assoc :ended-at (get-in st [:loop-end :at]))
+        (get-in st [:loop-end :rounds]) (assoc :rounds (get-in st [:loop-end :rounds]))))))
+
+(defn ^{:malli/schema [:=> [:cat :string :keyword] [:maybe :map]]} newest-record
+  "Loop stream `k`'s newest record of `kind`, or nil when it holds none. Throws when the core is
+   unreachable."
+  [k kind]
+  (when-let [n (get-in (loop-of k) [:record-newest kind])]
+    (first (loop-records k {:from n :to n}))))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:map-of :string :map]]} loops
   "Every review loop of `project`, by run id, each its core summary. Throws when the core is
@@ -294,19 +304,57 @@
   [project]
   (client/value! (client/loops project) :loops))
 
-(defn ^{:malli/schema [:=> [:cat :any :string :map [:sequential :map] :keyword [:maybe :string]] :keyword]}
+(defn ^{:malli/schema [:=> [:cat] [:map-of :string :map]]} all-loops
+  "Every review loop the core holds, whatever its project, by core key, each its summary. Throws
+   when the core is unreachable."
+  []
+  (let [ps (->> (client/value! (client/workstreams) :workstreams)
+                (filter client/loop-key?)
+                (map #(second (re-find #"^loop:([^/]+)/" %)))
+                distinct)]
+    (into {} (for [p ps, [id sm] (loops p)] [(loop-key p id) sm]))))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe [:tuple :string :map]]]} loop-of-run
+  "The loop stream whose run is `run-id`, whatever its project, as [core-key summary], or nil
+   when the core holds none. Throws when the core is unreachable."
+  [run-id]
+  (some (fn [[k sm]] (when (= run-id (get-in sm [:loop :run-id])) [k sm])) (all-loops)))
+
+(defn ^{:malli/schema [:=> [:cat :string] :string]} report-command
+  "The command that prints loop `run-id`'s report as JSON — what a reader is pointed at, in place
+   of a file."
+  [run-id]
+  (str "bb nido:runs:show " run-id " :json true"))
+
+(defn ^{:malli/schema [:=> [:cat :any :string] [:maybe :map]]} sealed-report
+  "The report loop `run-id` of `project` was sealed with — the :report-final record its stream
+   ends with, as a reader outside the loop's process holds it — or nil when its stream holds
+   none. Throws when the core is unreachable."
+  [project run-id]
+  (:report (newest-record (loop-key project run-id) :report-final)))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :string]]} entry-loop-id
+  "The loop a ledger entry names: its :run-id, or, for an entry written before entries named
+   their loop, the run directory its :report-path names — read off the name, never off the
+   file. nil when it names neither."
+  [{:keys [run-id report-path]}]
+  (or (some-> run-id str not-empty)
+      (some->> report-path str (re-find #"/runs/([^/]+)/report\.json$") second)))
+
+(defn ^{:malli/schema [:=> [:cat :any :string :map [:sequential :map] :keyword [:maybe :string] [:? [:maybe :int]]] :keyword]}
   import-loop!
   "Bring a loop run before loops were streams into the core whole — opened as `ident` ({:ws? :kind
    :target :started-at}), holding `rs` in order, ended with `status` at `at` — in one commit.
    Answers :imported, or :present when the core already holds a loop of that run id. Throws when
    the core refuses otherwise or cannot be reached."
-  [project run-id ident rs status at]
+  [project run-id ident rs status at & [rounds]]
   (let [k (loop-key project run-id)
         o (client/command! k (str "import/" k "/" (random-uuid))
-                           {:command :import-loop
-                            :loop (assoc (select-keys ident [:ws :kind :target :started-at])
-                                         :run-id run-id :project (name project))
-                            :records (vec rs) :status status :at at})]
+                           (cond-> {:command :import-loop
+                                    :loop (assoc (select-keys ident [:ws :kind :target :started-at])
+                                                 :run-id run-id :project (name project))
+                                    :records (vec rs) :status status :at at}
+                             rounds (assoc :rounds rounds)))]
     (cond
       (:events o) :imported
       (#{:stream-not-empty :not-a-loop-command} (get-in o [:refused :reason])) :present
@@ -368,3 +416,14 @@
                           (> (System/currentTimeMillis) until) false
                           :else (do (Thread/sleep 20) (recur))))))
      :close!  (fn [] (.put q stop) (.join worker 5000) nil)}))
+
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :map] [:? :int]] :boolean]} append-loop!
+  "Append `rs` to loop stream `k` in order, now, from a process that is not the loop's own — the
+   settling of a loop that died. Answers whether every one was committed within `timeout-ms`
+   (30 s by default)."
+  ([k rs] (append-loop! k rs 30000))
+  ([k rs timeout-ms]
+   (let [{:keys [append! flush! close!]} (loop-appender k)]
+     (try (run! append! rs)
+          (flush! timeout-ms)
+          (finally (close!))))))

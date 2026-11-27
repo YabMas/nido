@@ -24,9 +24,9 @@
    succeeded. Every failure here is swallowed to stderr, exactly as
    `tasks.nido-review/append-review-entry!` does for the ledger."
   (:require
-   [babashka.fs :as fs]
    [clojure.string :as str]
    [nido.coordinator.control :as control]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.review.provenance :as provenance]
    [nido.review.retreat :as retreat]))
@@ -215,7 +215,7 @@
                                " reading" (when (not= 1 readings) "s")))))))
 
 (defn- diff-payload
-  [{:keys [run-id report-path status rounds fix-attempts repairs-unverified defects-settled defects-introduced
+  [{:keys [run-id status rounds fix-attempts repairs-unverified defects-settled defects-introduced
            findings-remaining findings-kept remaining-handed remaining-parked
            targets-reviewed targets-skipped unfixable parked standing
            drift unavailable stood-in base in-flight errored design-verdict verdict-implementation
@@ -258,7 +258,7 @@
                                       (when unrecorded " · not recorded"))
              :run-id             (str run-id)
              :run-dir            (cstate/run-dir (str run-id))
-             :report-path        report-path
+             :report             (records/report-command (str run-id))
              :status             (name (or status :unknown))
              :rounds             (or rounds 0)
              :fix-attempts       (n fix-attempts)
@@ -429,7 +429,7 @@
    moved-rounds`): the run judged a tree under construction, and what those rounds confirmed banked
    only where the elements it rests on did not move — said, or a run that settled nothing while the
    session built reads as judges that never agreed."
-  [{:keys [loop run-id report-path status rounds launched judged amended unappended judge-unappended weakened unasked retreat-classes disputed
+  [{:keys [loop run-id status rounds launched judged amended unappended judge-unappended weakened unasked retreat-classes disputed
            record-seq still-broken still-asked asks stood-in reviewed-project reviewed-session reviewed-ws-id
            machinery unrecorded spent spent-awaiting cap amend-prompt unreadable stale-at-start repair repaired?
            amender continued subject variance readable-from moved-rounds amended-seq out-of-reach split-ask]
@@ -447,7 +447,7 @@
                                                  (if repaired? " amended, not re-judged" " still broken"))))
              :run-id      (str run-id)
              :run-dir     (cstate/run-dir (str run-id))
-             :report-path report-path
+             :report      (records/report-command (str run-id))
              :status      (name (or status :unknown))
              :rounds      (or rounds 0)
              :headline    (str "Status: " (name (or status :unknown)) " · " (or rounds 0) " rounds, "
@@ -720,8 +720,9 @@
    not be running — an envelope sitting in the queue dir is picked up on the
    next drain, so a review run with the daemon down is analysed when it comes
    back up rather than lost."
-  [{:keys [report-path] :as run}]
-  (when (worth-analysing? run (boolean (and report-path (fs/exists? (str report-path)))))
+  [{:keys [run-id] :as run}]
+  (when (worth-analysing? run (boolean (and run-id (try (records/loop-of-run (str run-id))
+                                                        (catch Exception _ nil)))))
     (try
       (cstate/ensure-dirs!)
       (control/fire! (:project target) (:trigger target) (payload run))

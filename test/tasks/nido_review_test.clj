@@ -10,6 +10,7 @@
    [nido.coordinator.agent :as agent]
    [nido.coordinator.report :as report]
    [nido.coordinator.record.session :as csession]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
    [nido.test.claims :as claims]
@@ -118,15 +119,10 @@
            the reading two runs ended `unfixable` without"))))
 
 (defn- run-loop-writing-a-report
-  "A stubbed engine that leaves a report where the real one would, so the
-   enqueue gate — which refuses a run with no report to read — sees a run that
-   produced something."
+  "A stubbed engine ending on `status`. The enqueue gate refuses a run whose report nothing can
+   read, and the claimed loop's stream is what it reads."
   [status]
-  (fn [cfg]
-    (let [rp (fs/path (cstate/run-dir (:run-id cfg)) "report.json")]
-      (fs/create-dirs (fs/parent rp))
-      (spit (str rp) "{}"))
-    {:status status :history []}))
+  (fn [_cfg] {:status status :history []}))
 
 (deftest loop-cmd-queues-exactly-one-analysis-for-the-finished-run
   ;; Fires once per RUN, never per round, and only after the loop returns.
@@ -143,11 +139,9 @@
    `queue-analysis!` is where the loop's remainder and the judge's are summed, so
    it is the only place the whole count can be read."
   [final report]
-  (let [run-id (str "review-" (random-uuid))
-        rp     (str (fs/path (cstate/run-dir run-id) "report.json"))]
-    (fs/create-dirs (fs/parent rp))
-    (spit rp "{}")
-    (t/queue-analysis! "/w" final report rp
+  (let [run-id (str "review-" (random-uuid))]
+    (records/open-loop! :nido run-id {:ws "nido/ws-x" :kind :diff-review})
+    (t/queue-analysis! "/w" final report nil
                        {:run-id run-id :dry-run? false} "ws-x")
     (:payload (first (queued-envelopes)))))
 
@@ -277,9 +271,10 @@
     (is (empty? (queued-envelopes)))))
 
 (deftest loop-cmd-queues-no-analysis-when-the-run-left-no-report
-  ;; The shape that spawned phantom sessions: the command driven with the engine
-  ;; stubbed out, so nothing was written and there is nothing to analyse.
-  (with-redefs [rloop/run-loop (fn [_] {:status :converged :history []})]
+  ;; The shape that spawned phantom sessions: a run whose report nothing can read
+  ;; — here, a core that holds no stream of it — so there is nothing to analyse.
+  (with-redefs [rloop/run-loop (fn [_] {:status :converged :history []})
+                records/loop-of-run (constantly nil)]
     (t/loop-cmd ":cwd" "/w")
     (is (empty? (queued-envelopes))
         "no report on disk means no session is provisioned to go and read one")))
@@ -661,9 +656,10 @@
 
 (deftest a-run-with-no-particulars-says-the-status-and-what-it-asks
   ;; Two lines, and the second is the whole of what most runs ask of a reader.
-  (is (= ["review-loop: clean · report /runs/r/report.json"
+  (is (= ["review-loop: clean · report bb nido:runs:show r :json true"
           "  → two readings of the same diff each reported nothing"]
-         (t/outcome-lines {:status :clean} {:rounds []} "/runs/r/report.json"))))
+         (t/outcome-lines {:status :clean} {:rounds []} "r"))
+      "the report is pointed at as the command that reads it from the core, never as a file"))
 
 (deftest an-unavailable-reviewer-says-what-it-wants-before-what-it-asks
   ;; The reviewer's own sentence carries the reset hour, which is the one fact
@@ -909,7 +905,7 @@
 (deftest review-event-derives-verdict-and-counts
   (let [final  {:status :escalated :findings [{:file "a" :line-start 1 :title "x"}
                                               {:file "b" :line-start 2 :title "y"}]}
-        report {:summary {:rounds 3 :fix-attempts 4}
+        report {:run-id "r" :summary {:rounds 3 :fix-attempts 4}
                 :target  {:base "main" :base-rev "deadbee"}}
         ev     (t/review-event final report "/runs/r/report.json")]
     (is (= :review-report (:format ev)))
@@ -919,7 +915,8 @@
     (is (= 3 (:rounds ev)))
     (is (= 4 (:fix-attempts ev)))
     (is (= 2 (:findings-remaining ev)))
-    (is (= "/runs/r/report.json" (:report-path ev)))))
+    (is (= "r" (:run-id ev)) "the entry names its loop by run id")
+    (is (not (contains? ev :report-path)) "and never by a run-directory path")))
 
 (deftest review-event-defaults-missing-counts-to-zero
   (let [ev (t/review-event {:status :review-failed}
@@ -2807,19 +2804,21 @@
 ;; ── A stopped run's answer, appended as written ─────────────────────────────
 
 (defn- stopped-run!
-  "A baseline run's report on disk, ended `status` in round 2 with its judge having read entry 4
+  "A baseline run whose loop stream ended `status` in round 2 with its judge having read entry 4
    and its answer set aside at the returned path."
   [status]
   (let [run-id (str "baseline-loop-" (random-uuid))
         dir    (cstate/run-dir run-id)
-        answer (str (fs/path dir "amend-round-2.edn"))]
+        answer (str (fs/path dir "amend-round-2.edn"))
+        k      (records/open-loop! :nido run-id {:ws "nido/ws-1" :kind :baseline-round})]
     (fs/create-dirs dir)
-    (spit (str (fs/path dir "report.json"))
-          (json/generate-string
-           {:status status :target {:cwd "/wt"}
-            :rounds [{:round 2
-                      :phases [{:phase "judge" :judged-seq 4}
-                               {:phase "amend" :tree {:amendment {:path answer :state "record"}}}]}]}))
+    (records/append-loop!
+     k [{:kind :report-final
+         :report {:status status :target {:cwd "/wt"}
+                  :rounds [{:round 2
+                            :phases [{:phase "judge" :judged-seq 4}
+                                     {:phase "amend" :tree {:amendment {:path answer :state "record"}}}]}]}}])
+    (records/end-loop! k (keyword status) "2026-01-01T00:00:00Z")
     [run-id answer]))
 
 (defn- append-stopped

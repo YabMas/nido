@@ -3,6 +3,7 @@
    control (that lives in the frontend) — just the rendered block as a string."
   (:require
    [clojure.string :as str]
+   [nido.coordinator.record.records :as records]
    [nido.review.retreat :as retreat])
   (:import
    [java.time Instant Duration]))
@@ -432,7 +433,7 @@
              (str "  ·  " (:rounds s) " round(s), "
                   n " repair" (when (not= 1 n) "s") " dispatched")))
          (fate-tally findings)
-         "\n  Full report: <run-dir>/report.json")))
+         "\n  Full report: " (records/report-command (str (:run-id report))))))
 
 (defn ^{:malli/schema [:=> [:cat :any :map] [:maybe :string]]}
   plain-line
@@ -605,4 +606,4 @@
          "\n\n  Status: " (:status report)
          (when-let [s (:summary report)]
            (str "  ·  " (:rounds s) " round(s)"))
-         "\n  Full report: <run-dir>/report.json")))
+         "\n  Full report: " (records/report-command (str (:run-id report))))))

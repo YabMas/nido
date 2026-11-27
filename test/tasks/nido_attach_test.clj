@@ -6,6 +6,7 @@
    [clojure.test :refer [deftest is]]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.activity :as activity]
+   [nido.coordinator.record.records :as records]
    [nido.test.units :as units]
    [nido.coordinator.record.workstream :as ws]
    [nido.platform.core :as core]
@@ -79,23 +80,19 @@
     (fn []
       (let [id      (a-ws)
             stale   {:kind :diff-review :run-id "r-1" :pid 1
-                     :report-path "/nowhere/r-1.json"
                      :started-at "2026-09-08T00:00:00Z"}
             live    {:kind :diff-review :run-id "r-2" :pid 2
-                     :report-path "/nowhere/r-2.json"
                      :started-at "2026-09-08T00:01:00Z"}
             painted (atom [])]
-        (with-redefs [frontend/follow! (fn [{:keys [report-path]}]
-                                         (swap! painted conj report-path))
-                      frontend/read-report (fn [p] {:status (if (= p "/nowhere/r-1.json")
-                                                              "converged"
-                                                              "clean")})
+        (with-redefs [frontend/follow! (fn [{:keys [loop-key]}]
+                                         (swap! painted conj loop-key))
+                      records/loop-of (fn [k] {:status (if (= k "loop:brian/r-1") :converged :clean)})
                       ;; The claim is r-2's once r-1's frames stop, and free
                       ;; once r-2's do.
                       activity/read-live (fn [_ _] (when (= 1 (count @painted)) live))]
           (is (= :clean (attach/follow-holder! :brian id stale))
               "r-1's terminal report was never this invocation's to report")
-          (is (= ["/nowhere/r-1.json" "/nowhere/r-2.json"] @painted)
+          (is (= ["loop:brian/r-1" "loop:brian/r-2"] @painted)
               "the replacement is followed, not merely noticed"))))))
 
 ;; ── What a person is told when nothing will run ─────────────────────────────

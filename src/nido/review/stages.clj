@@ -11,6 +11,7 @@
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.phase :as phase]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
@@ -1549,14 +1550,14 @@
     (if (seq parts) (str/join " · " parts) "unchanged")))
 
 (defn- reported-layers
-  "The `[{:label :patch-hash}]` the last round of the report at `path` reviewed or skipped, bottom
-   first, the composition pass out — nil when the file is gone or holds no such rows. What an entry
-   from before entries kept :layers can still be read against, while its run dir lasts."
-  [path]
+  "The `[{:label :patch-hash}]` the last round of the loop `entry` names reviewed or skipped,
+   bottom first, the composition pass out, off the report its stream was sealed with — nil when
+   the core holds no such report, or it holds no such rows. What an entry from before entries
+   kept :layers can still be read against."
+  [project entry]
   (try
-    (when (and path (fs/exists? (str path)))
-      (let [r      (json/parse-string (slurp (str path)) true)
-            review (some->> (:rounds r) (keep #(last (filter (fn [ph] (= "review" (:phase ph))) (:phases %))))
+    (when-let [r (some->> (records/entry-loop-id entry) (records/sealed-report project))]
+      (let [review (some->> (:rounds r) (keep #(last (filter (fn [ph] (= "review" (:phase ph))) (:phases %))))
                             last)]
         (not-empty (into [] (comp (remove :stack?)
                                   (filter :label)
@@ -1571,8 +1572,8 @@
    `{:seq <that entry> :layers <its layers> :delta <stack-delta> :line <stack-delta-line>}`;
    `{:seq n}` alone when that entry kept no layers and its report can no longer say which it
    ended over; nil when no run has recorded one, or there is no workstream. An entry written
-   before entries kept :layers is read through its :report-path (`reported-layers`), marked
-   `:from-report`. `base`, this run's, beside that entry's when they differ, is `:base-was` and
+   before entries kept :layers is read through the report its loop's stream was sealed with
+   (`reported-layers`), marked `:from-report`. `base`, this run's, beside that entry's when they differ, is `:base-was` and
    said on the line: a range read whole again because its base moved is otherwise a cache miss
    nothing explains. Reads the ledger, that report and the `cache` the round already holds, and
    writes nothing."
@@ -1580,7 +1581,7 @@
   ([project ws-id cache targets base]
    (when-let [prev (and project ws-id (ws/latest-entry project ws-id :review))]
      (let [kept     (seq (:layers prev))
-           layers   (or kept (reported-layers (:report-path prev)))
+           layers   (or kept (reported-layers project prev))
            base-was (when (and base (:base prev) (not= (str base) (str (:base prev))))
                       (str (:base prev)))
            moved    (when base-was (str "base was " base-was))]

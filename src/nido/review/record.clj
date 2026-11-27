@@ -52,6 +52,7 @@
    [nido.coordinator.report.ask :as ask]
    [nido.coordinator.report.model :as model]
    [nido.coordinator.record.generation :as generation]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
@@ -7963,14 +7964,13 @@
         (seq withdrawn)                  (assoc :contradicts-held-clause withdrawn)))))
 
 (defn- run-status
-  "The status a review run `run-id` ended in, read off its report in the run dir, or nil when there
-   is no report to read. A run's own account of itself — `interrupted`, `max-iters`, `sufficient` —
-   which is what a reader joining two runs by hand went to the run dir for."
+  "The status a review run `run-id` ended in, read off its loop stream in the core, or nil when
+   the core holds no such loop or cannot answer. A run's own account of itself — `interrupted`,
+   `max-iters`, `sufficient` — which is what a reader joining two runs by hand went to the run
+   dir for."
   [run-id]
-  (let [path (fs/path (cstate/run-dir (str run-id)) "report.json")]
-    (when (fs/exists? path)
-      (try (some-> (json/parse-string (slurp (str path)) true) :status str)
-           (catch Exception _ nil)))))
+  (try (some-> (records/loop-of-run (str run-id)) second :status name)
+       (catch Exception _ nil)))
 
 (defn- unread-stale
   "The questions run `run-id`'s last amender put, as `{id reason}` off its report in the run dir.

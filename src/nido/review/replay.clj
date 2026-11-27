@@ -7,7 +7,7 @@
    none was tried against the runs it would also govern. Four of them — settle on two judges,
    alternate the judge, re-ask an omission, distrust unchecked-over-held — were each right about
    their own run and together kept design-loop-7d596499 going for 25 rounds. The rounds every run
-   already went through are on disk; replaying them through `run-loop` is the cheapest experiment
+   already went through are in its loop stream; replaying them through `run-loop` is the cheapest experiment
    there is, and it runs the engine's own code rather than a model of it.
 
    What a replay can and cannot say. Each recorded round is handed back to the engine as its judge
@@ -17,12 +17,13 @@
    its recorded status, and nothing earlier can end there. So a replay answers whether the engine would
    now stop this run sooner, and on what — which is the question a terminator change asks."
   (:require
-   [babashka.fs :as fs]
-   [cheshire.core :as json]
    [clojure.string :as str]
-   [nido.coordinator.record.state :as cstate]
+   [nido.coordinator.record.records :as records]
+   [nido.review.frontend :as frontend]
    [nido.review.loop :as rloop]
-   [nido.review.record :as record]))
+   [nido.review.record :as record])
+  (:import
+   [java.time Duration Instant]))
 
 (defn- judge-of [rd]
   (some #(when (= "judge" (:phase %)) %) (:phases rd)))
@@ -53,7 +54,7 @@
                                                     :amended? (amended? rd)}))]
                       (if (< (inc i) n)
                         (assoc c :control :next-round)
-                        (assoc c :status (keyword (str (:status report)))))))
+                        (assoc c :status (keyword (str (some-> (:status report) name)))))))
             out (rloop/run-loop
                  {:run-id      (:run-id report)
                   :pipeline    [{:name :judge :run judge}]
@@ -62,23 +63,22 @@
                   :changed?    (fn [_ prior] (boolean (:amended? (last prior))))
                   :open        record/round-open})]
         {:run-id   (:run-id report)
-         :recorded {:status (keyword (str (:status report))) :rounds n}
+         :recorded {:status (keyword (str (some-> (:status report) name))) :rounds n}
          :replayed (cond-> {:status (:status out) :rounds (:iter out)}
                      (:stalled-on out) (assoc :stalled-on (:stalled-on out)))}))))
 
 (defn ^{:malli/schema [:=> [:cat :int] [:vector :map]]}
   replay-recent!
-  "`replay` over every record run whose run dir moved in the last `days` days."
+  "`replay` over every record run started in the last `days` days, each its loop stream's report
+   (`frontend/stream-report`). Throws when the core cannot be reached."
   [days]
-  (let [cutoff (- (System/currentTimeMillis) (* days 86400000))]
+  (let [since (str (.minus (Instant/now) (Duration/ofDays days)))]
     (into []
-          (comp (filter #(re-find #"^(design|baseline)-loop-" (str (fs/file-name %))))
-                (filter #(> (.toMillis (fs/last-modified-time %)) cutoff))
-                (map #(fs/path % "report.json"))
-                (filter fs/exists?)
-                (keep #(try (replay (json/parse-string (slurp (str %)) true))
-                            (catch Exception _ nil))))
-          (when (fs/exists? (cstate/runs-dir)) (fs/list-dir (cstate/runs-dir))))))
+          (comp (filter (fn [[_ sm]] (re-find #"^(design|baseline)-loop-" (str (get-in sm [:loop :run-id])))))
+                (filter (fn [[_ sm]] (>= (compare (str (get-in sm [:loop :started-at])) since) 0)))
+                (keep (fn [[k _]] (try (some-> (frontend/stream-report k) replay)
+                                       (catch Exception _ nil)))))
+          (records/all-loops))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]}
   diverged?

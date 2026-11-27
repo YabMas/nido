@@ -10,6 +10,7 @@
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.records :as records]
+   [nido.coordinator.view.activity :as act]
    [nido.test.claims :as claims]
    [nido.platform.core :as core]
    [nido.review.frontend :as frontend]
@@ -26,6 +27,12 @@
              (f))
            (finally (fs/delete-tree tmp))))))
 
+(defn- ended-loop!
+  "A loop stream of `run-id` on `project`'s ws-1, ended `status` — a holder that finished."
+  [project run-id status]
+  (let [k (records/open-loop! project run-id {:ws (str (name project) "/ws-1") :kind :diff-review})]
+    (records/end-loop! k status "2026-09-03T10:30:00Z")))
+
 (def their {:kind :diff-review :run-id "review-7" :pid 4242
             :started-at "2026-09-03T10:00:00Z"
             :report-path "/runs/review-7/report.json"})
@@ -38,7 +45,7 @@
       (is (not (str/includes? msg ":diff-review"))))
     (testing "carries what the reader needs next: the report, and the pid they
               would have to end — ending a run is theirs to decide"
-      (is (str/includes? msg "/runs/review-7/report.json"))
+      (is (str/includes? msg "bb nido:runs:show review-7 :json true"))
       (is (str/includes? msg "4242"))
       (is (str/includes? msg "kill 4242")))
     (testing "says WHY, so the refusal is not just a locked door"
@@ -111,10 +118,39 @@
                          (frontend/amend! ra assoc :status "converged")
                          :done)))
     (let [k (records/loop-key :nido "review-s")]
-      (is (= [:report-opened :run-started :report-amended] (map :kind (records/loop-records k))))
+      (is (= [:report-opened :run-started :report-amended :report-final]
+             (map :kind (records/loop-records k)))
+          "every event, every change outside one, and last the report as it was sealed")
+      (is (= "converged" (:status (records/sealed-report :nido "review-s"))))
       (is (= :converged (:status (records/loop-of k))))
       (is (= "converged" (:status (frontend/stream-report k)))
           "the stream folds to the report the loop held"))))
+
+(deftest a-rows-progress-is-read-from-the-loop-stream
+  (let [ra   (frontend/report-atom {:run-id "review-p" :status "running" :rounds []})
+        emit (frontend/emit-fn ra "/nonexistent/report.json" (constantly nil) false)
+        seen (atom [])]
+    (with-redefs [review/claimed-workstream (constantly [:nido "ws-1"])
+                  nido.review.report/persist! (fn [& _] nil)]
+      (review/claiming {:cwd "/in/a/session" :kind :diff-review :run-id "review-p"
+                        :report-path nil :report-atom ra}
+                       (fn []
+                         (emit {:event :run-started :run-id "review-p" :cwd "/w" :base "main" :at "t0"})
+                         (emit {:event :phase-started :iter 1 :phase :review :at "t1"})
+                         (emit {:event :phase-started :iter 1 :phase :review :at "t1"})
+                         ;; The writer is asynchronous; a row reads what the core holds.
+                         (loop [n 0]
+                           (let [o (act/observe :nido "ws-1")]
+                             (if (or (:progress o) (> n 200))
+                               (swap! seen conj o)
+                               (do (Thread/sleep 25) (recur (inc n))))))
+                         :done)))
+    (let [k (records/loop-key :nido "review-p")]
+      (is (= {:round 1 :phase :review :findings 0} (:progress (first @seen)))
+          "the row's progress is the loop stream's newest :progress record")
+      (is (= 1 (count (filter #(= :progress (:kind %)) (records/loop-records k))))
+          "written when the progress moves, not on every event"))
+    (is (nil? (act/observe :nido "ws-1")) "and once the claim is let go no row says it runs")))
 
 (deftest the-claim-vocabulary-covers-every-record-loop
   (testing "a loop whose claim nobody enumerated must fail loudly rather than
@@ -195,10 +231,10 @@
             that reads what they return as a work outcome, and classifies
             anything it does not recognise as :escalate. A follower reporting
             that it followed turns a holder's :sufficient into a parked blocker."
-    (let [rp (str (fs/path (fs/create-temp-dir) "report.json"))]
-      (spit rp "{\"run-id\":\"review-7\",\"status\":\"sufficient\",\"rounds\":[]}")
+    (do
+      (ended-loop! :nido "review-7" :sufficient)
       (with-redefs [frontend/follow! (constantly :detached)]
-        (let [holder (assoc their :report-path rp)
+        (let [holder their
               joined (atom nil)]
           (with-out-str (reset! joined (review/join-or-refuse! {:kind :diff-review}
                                                                holder :nido "ws-1")))
@@ -209,7 +245,7 @@
         (let [joined (atom nil)]
           (with-out-str (reset! joined (review/join-or-refuse!
                                         {:kind :diff-review}
-                                        (assoc their :report-path "/no/such/report.json")
+                                        (assoc their :run-id "review-unstreamed")
                                         :nido "ws-1")))
           (is (= :detached @joined)))))))
 
@@ -293,10 +329,9 @@
   (testing "and a holder that finished and LET GO is the one this asked about,
             so its verdict is the answer — the in-process driver reads this
             return as a work outcome, and :detached there parks a blocker"
-    (let [rp   (str (fs/path (fs/create-temp-dir) "report.json"))
-          _    (spit rp "{\"status\":\"converged\",\"rounds\":[]}")
+    (let [_    (ended-loop! :nido "review-old" :converged)
           mine {:kind :diff-review :target {:base "main"} :run-id "review-old"
-                :pid 4242 :started-at "t" :report-path rp}
+                :pid 4242 :started-at "t"}
           res  (atom nil)]
       (with-redefs [frontend/follow! (constantly :detached)
                     activity/read-live (constantly nil)]   ; claim free again

@@ -3,7 +3,9 @@
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is]]
    [nido.coordinator.record.state :as cstate]
-   [nido.coordinator.record.trend :as trend]))
+   [nido.coordinator.record.records :as records]
+   [nido.coordinator.record.trend :as trend]
+   [nido.platform.core :as core]))
 
 (defn- run [kind day status rounds minutes]
   {:kind kind :day day :status status :outcome (trend/outcome status)
@@ -18,12 +20,13 @@
 (deftest a-report-names-its-loop-by-its-run-id
   (is (= {:run-id "design-loop-1" :kind :design :day "2026-10-21" :status "asked"
           :outcome :handed :rounds 2 :minutes 30.0}
-         (trend/figures {"run-id" "design-loop-1" "status" "asked"
-                         "started-at" "2026-10-21T20:00:00Z" "ended-at" "2026-10-21T20:30:00Z"
-                         "rounds" [{} {}]})))
-  (is (nil? (trend/figures {"run-id" "design-loop-1" "status" "running" "started-at" "2026-10-21T20:00:00Z"}))
+         (trend/figures {:loop {:run-id "design-loop-1" :started-at "2026-10-21T20:00:00Z"}
+                         :status :asked :ended-at "2026-10-21T20:30:00Z" :rounds 2})))
+  (is (nil? (trend/figures {:loop {:run-id "design-loop-1" :started-at "2026-10-21T20:00:00Z"}
+                            :status :running}))
       "a run still going has no outcome to count")
-  (is (nil? (trend/figures {"run-id" "nido-session-recovery-1" "status" "done" "started-at" "2026-10-21T20:00:00Z"}))))
+  (is (nil? (trend/figures {:loop {:run-id "nido-session-recovery-1" :started-at "2026-10-21T20:00:00Z"}
+                            :status :done}))))
 
 (deftest failed-runs-are-left-out-of-the-rates
   (let [s (trend/summary [(run :diff "2026-10-01" "clean" 2 10)
@@ -62,3 +65,18 @@
       (trend/release! :nido "2026-10-25" "measuring the stall fix")
       (is (true? (trend/released? :nido "2026-10-25")))
       (is (false? (trend/released? :nido "2026-10-26"))))))
+
+(deftest recent-runs-are-read-off-the-loop-streams-the-core-holds
+  (with-redefs [core/nido-root (constantly (str (fs/create-temp-dir)))]
+    (let [today (str (java.time.LocalDate/now))
+          start (str today "T08:00:00Z")]
+      (records/end-loop! (records/open-loop! :nido "design-loop-a" {:ws "nido/ws-1" :kind :design-round
+                                                                    :started-at start})
+                         :asked (str today "T08:30:00Z") 2)
+      (records/open-loop! :brian "review-b" {:ws "brian/ws-1" :kind :diff-review :started-at start})
+      (records/import-loop! :brian "review-old" {:kind :diff-review :started-at "2020-01-01T00:00:00Z"}
+                            [] :clean "2020-01-01T01:00:00Z" 1)
+      (is (= [{:run-id "design-loop-a" :kind :design :day today :status "asked"
+               :outcome :handed :rounds 2 :minutes 30.0}]
+             (trend/read-recent! 7))
+          "a running loop has no outcome yet, and one started before the window is outside it"))))

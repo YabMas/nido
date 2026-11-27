@@ -30,10 +30,10 @@
    [clojure.string :as str]
    [clojure.edn :as edn]
    [nido.coordinator.record.activity :as activity]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
    [nido.design.check :as design]
-   [nido.review.frontend :as frontend]
    [nido.review.layers :as layers]
    [nido.review.pass :as pass]
    [nido.session.lifecycle :as lifecycle]
@@ -391,25 +391,36 @@
         answer))))
 
 (defn- held-claims
-  "The run ids of every activity claim held now, in any project's workstreams, and whether one is
-   held by something whose payload cannot be read yet. Read from the claims themselves, so a run
-   whose session has left the registry — stopped while its round still holds the claim — is
-   still found holding it."
+  "The run ids of every review claim held now, in any project's workstreams, and whether one is
+   held by something whose payload cannot be read yet. The core's unexpired claims, which name
+   their run whether or not its session is still registered — a run stopped while its round
+   still holds the claim is found holding it — beside any activity lock a loop from before the
+   core held claims still takes. A core that cannot answer is read as an unread claim: nothing
+   is reaped while who holds what cannot be told."
   []
-  (let [projects (fs/path (cstate/nido-root) "projects")]
+  (let [projects (fs/path (cstate/nido-root) "projects")
+        core     (try {:run-ids (activity/live-run-ids) :unread? false}
+                      (catch Exception _ {:run-ids #{} :unread? true}))]
     (reduce
      (fn [acc lock]
        (let [ws-dir  (fs/parent lock)
              project (keyword (str (fs/file-name (fs/parent (fs/parent ws-dir)))))
              ws-id   (str (fs/file-name ws-dir))]
-         (if-not (activity/held? project ws-id)
+         (if-not (activity/lock-held? project ws-id)
            acc
-           (if-let [run-id (:run-id (activity/read-live project ws-id))]
+           (if-let [run-id (:run-id (activity/read-live-lock project ws-id))]
              (update acc :run-ids conj run-id)
              (assoc acc :unread? true)))))
-     {:run-ids #{} :unread? false}
+     core
      (when (fs/directory? projects)
        (fs/glob projects "*/workstreams/*/activity.lock")))))
+
+(defn- ended-loops
+  "The run id of every loop stream the core holds ended, or nil when the core cannot answer."
+  []
+  (try (into #{} (keep (fn [[_ sm]] (when (:closed? sm) (get-in sm [:loop :run-id]))))
+             (records/all-loops))
+       (catch Exception _ nil)))
 
 (defn- claim-held?
   "Whether a run still holds a workstream's activity claim: a held claim names `run-id`, or one is
@@ -422,7 +433,7 @@
 (defn ^{:malli/schema [:=> [:cat :Path] [:map [:reaped [:sequential :string]]
                                          [:failed [:sequential [:tuple :string :string]]]]]}
   reap-ended!
-  "Remove the produced tree of every run under `runs-dir` whose report says the run has ended,
+  "Remove the produced tree of every run under `runs-dir` whose loop stream the core holds ended,
    answering the run ids reaped and, for each one jj would not remove, why.
 
    `with-reading!` removes a tree only from inside the round, so a round that never gets back
@@ -431,24 +442,23 @@
    The tree stays on disk and stays registered, and every later jj operation in the repo carries
    it. This is the removal such a round never reached.
 
-   A run has ended when its report holds a status other than `running`. A `running` report is
-   left whatever its age, as is a run with no readable report: nothing here can tell either
-   from a round still reading its tree. Nor is a tree whose run still holds its workstream's
-   activity claim, since the shutdown hook seals the report while the round may still be
+   A run has ended when the core holds its loop stream ended. An unended stream is left whatever
+   its age, as is a run with no stream, or any run while the core cannot answer: nothing here can
+   tell either from a round still reading its tree. Nor is a tree whose run an unexpired review
+   claim still names, since the shutdown hook ends the stream while the round may still be
    reading. The workspace is named for the run, as `with-reading!` names it, and is removed
    from inside the tree itself, since the worktree the round was produced for may be gone. A
    tree jj no longer lists has its working-copy commit abandoned, read from the tree itself, and
    is deleted."
   [runs-dir]
   (let [runs   (when (fs/directory? runs-dir) (fs/list-dir runs-dir))
-        claims (delay (held-claims))]
+        claims (delay (held-claims))
+        ended  (delay (ended-loops))]
     (reduce
      (fn [acc run]
        (let [run-id (str (fs/file-name run))
-             dir    (fs/path run "tree")
-             report (frontend/read-report (str (fs/path run "report.json")))
-             status (:status report)]
-         (if (or (not (fs/directory? dir)) (nil? status) (= "running" status))
+             dir    (fs/path run "tree")]
+         (if (or (not (fs/directory? dir)) (not (contains? @ended run-id)))
            acc
            (try
              (if (claim-held? @claims run-id)

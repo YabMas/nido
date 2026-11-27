@@ -28,7 +28,6 @@
    [nido.test.runs :as test-runs]
    [nido.coordinator.record.workstream :as workstream]
    [nido.coordinator.view.workstreams :as wsv]
-   [nido.platform.io :as nido-io]
    [nido.notion.client :as notion-client]
    [nido.notion.views :as views]
    [nido.slack.client :as slack-client]
@@ -1324,11 +1323,11 @@
               "index titles come from each event's fields via report/report-title"))))))
 
 (defn- review-event
-  "A :review ledger event pointing at `path` (the review-loop's report.json)."
-  [path]
+  "A :review ledger event naming loop `run-id`."
+  [run-id]
   (pr-str {:format :review-report :status :converged :base "main" :base-rev "abc123"
            :rounds 2 :fix-attempts 1 :defects-settled 1 :findings-remaining 0
-           :targets-reviewed 1 :targets-skipped 0 :report-path path}))
+           :targets-reviewed 1 :targets-skipped 0 :run-id run-id}))
 
 (def ^:private review-report-json
   {:schema 1 :run-id "review-1" :status "converged"
@@ -1340,48 +1339,47 @@
                                    :line-start 10 :line-end 12}]}
                       {:phase "fix" :status "ok" :commit "deadbeefcafe" :fixed-count 1}]}]})
 
-(deftest review-entry-hydrates-its-rounds-from-the-report-it-points-at
-  ;; The ledger event carries the verdict + counts and POINTS at report.json; the
-  ;; reader hydrates the rounds so a surface can show what the review found.
+(deftest review-entry-hydrates-its-rounds-from-the-loop-it-names
+  ;; The ledger event carries the verdict + counts and NAMES its loop; the reader
+  ;; hydrates the rounds from the report the loop's stream was sealed with, so a
+  ;; surface can show what the review found.
   (with-tmp
-    (fn [tmp]
-      (let [path (str (fs/path tmp "report.json"))
-            id   (:id (workstream/create! :brian {:external-refs []}))]
-        (nido-io/write-json! path review-report-json)
-        (workstream/append-entry! :brian id {:kind :review} (review-event path))
+    (fn [_tmp]
+      (let [id (:id (workstream/create! :brian {:external-refs []}))
+            k  (records/open-loop! :brian "review-1" {:ws (str "brian/" id) :kind :diff-review})]
+        (records/append-loop! k [{:kind :report-final :report review-report-json}])
+        (records/end-loop! k :converged "2026-01-01T00:00:00Z")
+        (workstream/append-entry! :brian id {:kind :review} (review-event "review-1"))
         (let [r (:report (work/workstream :brian id 1))]
           (is (= :review-report (:format r)))
-          (is (= 1 (count (get-in r [:detail :rounds]))) "rounds come from report.json")
+          (is (= 1 (count (get-in r [:detail :rounds]))) "rounds come from the loop's stream")
           (is (= "Off by one"
                  (-> r :detail :rounds first :phases first :findings first :title
                      (str/replace #"^\[P\d\]\s*" "")))
               "findings ride along with their round"))))))
 
-(deftest review-entry-degrades-when-the-report-is-gone
-  ;; Run dirs get cleaned; the event must still render its verdict.
+(deftest review-entry-degrades-when-the-loop-holds-no-report
+  ;; A loop the core holds no sealed report of: the event must still render its verdict.
   (with-tmp
-    (fn [tmp]
+    (fn [_tmp]
       (let [id (:id (workstream/create! :brian {:external-refs []}))]
-        (workstream/append-entry! :brian id {:kind :review}
-                                  (review-event (str (fs/path tmp "gone.json"))))
+        (workstream/append-entry! :brian id {:kind :review} (review-event "review-gone"))
         (let [r (:report (work/workstream :brian id 1))]
           (is (= :converged (:status r)) "the verdict survives")
-          (is (nil? (:detail r)) "a missing report.json hydrates to nil, not a throw"))))))
+          (is (nil? (:detail r)) "no sealed report hydrates to nil, not a throw"))))))
 
 (deftest review-index-row-does-not-hydrate
   ;; The index needs titles, not every round of every review — a corrupt or absent
   ;; report.json must not cost the index anything.
   (with-tmp
-    (fn [tmp]
-      (let [path (str (fs/path tmp "broken.json"))
-            id   (:id (workstream/create! :brian {:external-refs []}))]
-        (spit path "{not json")
+    (fn [_tmp]
+      (let [id (:id (workstream/create! :brian {:external-refs []}))]
         (workstream/append-entry! :brian id {:kind :impl} "# One\n\nx")
-        (workstream/append-entry! :brian id {:kind :review} (review-event path))
+        (workstream/append-entry! :brian id {:kind :review} (review-event "review-unsealed"))
         (is (= ["Review: converged" "One"] (mapv :title (:entries (work/workstream :brian id))))
-            "the index reads titles off the events themselves, never report.json")
+            "the index reads titles off the events themselves, never the loop's stream")
         (is (nil? (:detail (:report (work/workstream :brian id 2))))
-            "and opening the entry survives an unparseable report.json — no detail")))))
+            "and opening the entry survives a loop with no sealed report — no detail")))))
 
 (deftest screen-overview-and-detail-groups-are-identical
   ;; The same view-state must produce the same :groups regardless of whether a

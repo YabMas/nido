@@ -1,13 +1,13 @@
 (ns nido.review.analysis-test
   (:require
    [clojure.string :as str]
-   [babashka.fs :as fs]
    [clojure.test :refer [deftest is]]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.source.queue :as queue]
    [nido.review.analysis :as analysis]))
 
 (def a-run
-  {:run-id "review-abc" :report-path "/r/report.json" :status :converged
+  {:run-id "review-abc" :status :converged
    :base "main" :rounds 3 :fix-attempts 5 :defects-settled 3 :findings-remaining 1
    :targets-reviewed 3 :targets-skipped 5
    :reviewed-project :brian :reviewed-session "fix/thing" :reviewed-ws-id "ws-1"})
@@ -29,7 +29,8 @@
         "what the run removed travels beside what it dispatched — the two are
          different sizes, and an analysis grading the loop needs both")
     (is (= 1 (:findings-remaining p)))
-    (is (= "/r/report.json" (:report-path p)))))
+    (is (= "bb nido:runs:show review-abc :json true" (:report p))
+        "the report is pointed at as the command that reads it from the core, never as a file")))
 
 (deftest the-payload-says-how-much-of-the-stack-was-read
   ;; A status is a status of something. A `clean` over three targets out of
@@ -362,18 +363,16 @@
        true)))
 
 (defn- with-report
-  "a-run pointed at a report file that actually exists — the enqueue gate now
-   requires one."
+  "`run` with a loop stream in the core behind it — the enqueue gate requires one."
   [run f]
-  (let [tmp (fs/create-temp-dir)
-        rp  (str (fs/path tmp "report.json"))]
-    (try (spit rp "{}") (f (assoc run :report-path rp))
-         (finally (fs/delete-tree tmp)))))
+  (with-redefs [records/loop-of-run (fn [id] (when (= id (:run-id run)) ["loop:brian/x" {}]))]
+    (f run)))
 
 (deftest enqueue-writes-nothing-for-a-run-whose-report-is-gone
   (let [called (atom false)]
-    (with-redefs [queue/enqueue! (fn [_] (reset! called true) "/q/1")]
-      (is (nil? (analysis/enqueue! (assoc a-run :report-path "/definitely/not/here.json"))))
+    (with-redefs [queue/enqueue! (fn [_] (reset! called true) "/q/1")
+                  records/loop-of-run (constantly nil)]
+      (is (nil? (analysis/enqueue! a-run)))
       (is (false? @called)))))
 
 (deftest enqueue-returns-nil-rather-than-throwing-when-the-queue-is-unwritable
@@ -402,7 +401,7 @@
 ;; reading is whether any round launched a judge — never the status it ended on.
 
 (def a-design-run
-  {:loop :design :run-id "design-loop-1" :report-path "/r/report.json" :status :cleared
+  {:loop :design :run-id "design-loop-1" :status :cleared
    :rounds 2 :launched 2 :judged 2 :amended 1 :weakened 3 :disputed 0 :record-seq 14
    :still-broken [:stratified]
    :reviewed-project :nido :reviewed-session "record-round-analysis" :reviewed-ws-id "ws-9"})
@@ -680,7 +679,7 @@
 (deftest a-settled-run-publishes-a-count-it-could-not-make-as-unknown
   ;; A run killed holding a P1 was headlined `0 still open`. Zero and unknown
   ;; are opposite instructions to whoever reads the board.
-  (let [p (analysis/payload {:run-id "review-x" :report-path "/r" :status "orphaned"
+  (let [p (analysis/payload {:run-id "review-x" :status "orphaned"
                              :rounds 1 :fix-attempts nil :defects-settled 0
                              :findings-remaining 3 :findings-kept 0
                              :in-flight {:round 1 :phase "fix"}})]
@@ -692,7 +691,7 @@
       "a finished run's absent count is nothing to report, as it always was"))
 
 (deftest a-settled-run-a-later-record-replaced-is-not-called-a-memory-gap
-  (let [h (:headline (analysis/payload {:run-id "review-x" :report-path "/r" :status "orphaned"
+  (let [h (:headline (analysis/payload {:run-id "review-x" :status "orphaned"
                                         :rounds 1 :reviewed-ws-id "ws-1"
                                         :review-entry {:ledger "superseded"}}))]
     (is (str/includes? h "had already written its own record, which stands"))

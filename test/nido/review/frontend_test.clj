@@ -4,6 +4,8 @@
    [cheshire.core :as json]
    [clojure.string :as str]
    [babashka.fs :as fs]
+   [nido.coordinator.record.records :as records]
+   [nido.platform.core :as core]
    [nido.platform.process :as nprocess]
    [nido.review.frontend :as frontend]
    [nido.review.report :as report]
@@ -271,18 +273,18 @@
            against — so a followed report paints exactly what its own process paints"))))
 
 (deftest follow-paints-the-holders-frame-and-stops-when-the-holder-goes
-  (let [dir     (str (fs/create-temp-dir))
-        path    (str (fs/path dir "report.json"))
-        a       (atom nil)
-        emit    (frontend/emit-fn a path clock false)
-        _       (emit {:event :run-started :run-id "held" :cwd "/w" :base "main"
-                       :at "2026-06-30T14:00:00Z"})
+  (with-redefs [core/nido-root (constantly (str (fs/create-temp-dir)))]
+  (let [k       (records/open-loop! :p "held" {:ws "p/ws-1" :kind :diff-review})
+        _       (records/append-loop! k [{:kind :report-opened :report {}}
+                                         (frontend/event->record
+                                          {:event :run-started :run-id "held" :cwd "/w" :base "main"
+                                           :at "2026-06-30T14:00:00Z"})])
         painted (atom [])
         polls   (atom 0)
         out     (with-out-str
                   (reset! painted [])
                   (frontend/follow!
-                   {:report-path path
+                   {:loop-key    k
                     :clock       clock
                     :poll-ms     1
                     :plain?      false
@@ -293,27 +295,21 @@
                     :stop?       #(do (Thread/sleep 30)
                                       (>= (swap! polls inc) 4))}))]
     (is (some #{"held"} @painted)
-        "the frame it painted was built from the HOLDER's report, not one of its own")
+        "the frame it painted was built from the HOLDER's stream, not a report of its own")
     (is (str/includes? out "the holder is judging")
-        "and that frame reached the screen")))
+        "and that frame reached the screen"))))
 
 (deftest follow-writes-nothing
-  (let [dir   (str (fs/create-temp-dir))
-        path  (str (fs/path dir "report.json"))
-        a     (atom nil)
-        emit  (frontend/emit-fn a path clock false)
-        _     (emit {:event :run-started :run-id "held" :cwd "/w" :base "main"
-                     :at "2026-06-30T14:00:00Z"})
-        before (slurp path)
-        listing #(set (map str (fs/list-dir dir)))
-        files-before (listing)]
-    (frontend/follow! {:report-path path :clock clock :poll-ms 1
-                       :geom-fn   (constantly {:rows 24 :cols 80})
-                       :render-fn (constantly "frame")
-                       :stop?     (constantly true)})
-    (is (= before (slurp path)) "the holder's report is untouched")
-    (is (= files-before (listing))
-        "and nothing new appears beside it — no lock, no ledger, no report of its own")))
+  (with-redefs [core/nido-root (constantly (str (fs/create-temp-dir)))]
+    (let [k      (records/open-loop! :p "held" {:ws "p/ws-1" :kind :diff-review})
+          _      (records/append-loop! k [{:kind :report-opened :report {:run-id "held"}}])
+          before (records/loop-records k)]
+      (frontend/follow! {:loop-key k :clock clock :poll-ms 1
+                         :geom-fn   (constantly {:rows 24 :cols 80})
+                         :render-fn (constantly "frame")
+                         :stop?     (constantly true)})
+      (is (= before (records/loop-records k))
+          "the holder's stream is untouched — a follower appends nothing to it"))))
 
 (deftest follow-waits-rather-than-failing-when-there-is-nothing-to-paint-yet
   (let [dir     (str (fs/create-temp-dir))
@@ -321,7 +317,7 @@
         polls   (atom 0)]
     (is (= :detached
            (frontend/follow!
-            {:report-path (str (fs/path dir "not-yet.json"))
+            {:loop-key    "loop:p/not-yet"
              :clock       clock
              :poll-ms     1
              :geom-fn     (constantly {:rows 24 :cols 80})

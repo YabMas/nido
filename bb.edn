@@ -617,7 +617,7 @@
 
   nido:runs:show
   {:requires ([tasks.nido-runs :as nido-runs])
-   :doc "Show full run.edn + last 50 lines of agent.log: <run-id>"
+   :doc "Show a run: a review loop's summary and report from the core ([:json true] prints the report alone, as JSON), else run.edn + last 50 lines of agent.log: <run-id>"
    :task (apply nido-runs/show *command-line-args*)}
 
   nido:workstream:entry:add

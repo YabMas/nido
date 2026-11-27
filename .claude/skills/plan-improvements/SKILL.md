@@ -23,7 +23,7 @@ bb nido:improvement:owed :project nido   # every owed proposal, its evidence, an
 bb nido:review:trend                     # which loop is regressing, on which measure
 ```
 
-Each proposal names its run; `~/.nido/runs/<run-id>/report.json` is the evidence. Open `agent.log` only for a question the report cannot answer.
+Each proposal names its run; its report — `bb nido:runs:show <run-id> :json true`, read from the core — is the evidence. Open `agent.log` only for a question the report cannot answer.
 
 ## 2. Group by cause
 

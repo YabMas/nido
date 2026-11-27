@@ -1049,7 +1049,8 @@
     (is (not (str/includes? html "a real correctness risk")) "no warden reasoning")
     (is (not (str/includes? html "src/a.clj:32-35")) "no locations")
     (is (str/includes? html "?entry=7&amp;rounds=1") "clicking Round 1 unfolds it")
-    (is (str/includes? html "/runs/review-1/report.json") "where the full report lives")))
+    (is (str/includes? html "bb nido:runs:show review-1 :json true")
+        "where the full report lives: the command that reads it from the core")))
 
 (deftest workstream-pane-unfolds-the-rounds-the-reader-asked-for
   (let [html (review-pane #{1})]
@@ -1070,7 +1071,7 @@
               (assoc sample-ws :report (dissoc review-report :detail)) {})]
     (is (str/includes? html "converged"))
     (is (str/includes? html "2 rounds · 1 settled (1 dispatched) · 0 remaining"))
-    (is (str/includes? html "no longer on disk"))
+    (is (str/includes? html "the core holds no sealed report of this loop"))
     (is (not (str/includes? html "Round 1")))))
 
 (def ^:private blocker-with-options

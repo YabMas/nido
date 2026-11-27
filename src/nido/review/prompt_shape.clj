@@ -17,8 +17,8 @@
    prompt change something `bb nido:review:prompts` can look back on."
   (:require
    [babashka.fs :as fs]
-   [cheshire.core :as json]
    [clojure.string :as str]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.trend :as trend]
    [nido.review.digest :as digest])
@@ -120,15 +120,14 @@
 (defn ^{:malli/schema [:=> [:cat [:sequential :map]] [:vector :map]]}
   variants
   "Each run under the variant its first judge round was shown — `{:stance <digest|nil> :checks
-   [...]}` — with that run's figures (`trend/figures`), for runs that have finished."
+   [...]}` — with that run's figures off its loop stream (`trend/figures`), for runs that have
+   finished. Throws when the core cannot be reached."
   [prompts]
-  (vec
-   (for [[run-id ps] (group-by :run-id prompts)
-         :let [first-judge (first (sort-by :file (filter (comp judge-kinds :kind) ps)))
-               report      (fs/path (cstate/runs-dir) run-id "report.json")
-               figs        (when (and first-judge (fs/exists? report))
-                             (try (trend/figures (json/parse-string (slurp (str report))))
-                                  (catch Exception _ nil)))]
-         :when figs]
-     (assoc figs :variant {:stance (get-in first-judge [:shape :stance :digest])
-                           :checks (get-in first-judge [:shape :checks])}))))
+  (let [by-run (into {} (map (fn [sm] [(get-in sm [:loop :run-id]) sm])) (vals (records/all-loops)))]
+   (vec
+    (for [[run-id ps] (group-by :run-id prompts)
+          :let [first-judge (first (sort-by :file (filter (comp judge-kinds :kind) ps)))
+                figs        (when first-judge (some-> (by-run run-id) trend/figures))]
+          :when figs]
+      (assoc figs :variant {:stance (get-in first-judge [:shape :stance :digest])
+                            :checks (get-in first-judge [:shape :checks])})))))

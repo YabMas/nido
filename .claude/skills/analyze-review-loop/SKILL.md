@@ -11,18 +11,19 @@ You analyse **the loop, not the code it reviewed**, and **the whole run, not its
 
 ## Boundaries
 
-1. **Never touch the reviewed branch.** You get `{{event/reviewed-project}} / {{event/reviewed-session}}` as names, not a path. Everything you need is in the run dir and nido's ledger; wanting the diff is itself a finding about what the report records.
+1. **Never touch the reviewed branch.** You get `{{event/reviewed-project}} / {{event/reviewed-session}}` as names, not a path. Everything you need is in the run's report (its loop stream in the core), its agents' logs in the run dir, and nido's ledger; wanting the diff is itself a finding about what the report records.
 2. **Never edit code.** This `:lite` worktree is a symlink to `~/Code/nido`; an edit lands outside any branch. You write `artifacts/analysis.md` and one record of what this run did.
 
 ## 1. Read the run
 
 ```bash
 echo '{:phase :investigating :note "Reading the run"}' > _run-status.edn
-jq '{status, rounds: .summary.rounds, target, machinery}' "<report-path>"
+bb nido:runs:show <run-id> :json true > artifacts/loop-report.json   # the loop's report, from the core
+jq '{status, rounds: .summary.rounds, target, machinery}' artifacts/loop-report.json
 bb nido:workstream:show :project <reviewed-project> :ws-id <reviewed-ws-id>
 ```
 
-`report.json` holds every round's phases. A **diff run** has `review` (per-layer findings), `warden` (`:decision`, per-finding `:rulings` with `:handle` — the cross-round identity), and `fix` (`:fixes`, plus `:declined`, `:rolled-back`, `:launch-failed`, `:unattempted`). A **record run** (`baseline-loop-…`/`design-loop-…`) has `judge` and `amend`; its report lists only the broken checks, so count from `bb nido:review:figures :project <p> :run-id <run-id>` and quote it. Stderr is in `*-round-N.err.log` (the whole story of a `:review-failed`); each agent's transcript is in its own `*.log`.
+The report holds every round's phases. A **diff run** has `review` (per-layer findings), `warden` (`:decision`, per-finding `:rulings` with `:handle` — the cross-round identity), and `fix` (`:fixes`, plus `:declined`, `:rolled-back`, `:launch-failed`, `:unattempted`). A **record run** (`baseline-loop-…`/`design-loop-…`) has `judge` and `amend`; its report lists only the broken checks, so count from `bb nido:review:figures :project <p> :run-id <run-id>` and quote it. Stderr is in `*-round-N.err.log` (the whole story of a `:review-failed`); each agent's transcript is in its own `*.log`.
 
 ## 2. Build the arc
 
@@ -36,7 +37,7 @@ One table: **every finding (or check/claim) against every round** — reported w
 ## 3. Read the machinery at the revision that ran
 
 ```bash
-REV=$(jq -r '.machinery.rev // empty' "<report-path>")
+REV=$(jq -r '.machinery.rev // empty' artifacts/loop-report.json)
 jj --ignore-working-copy file show -r "$REV" src/nido/review/<file>.clj
 ```
 
@@ -76,7 +77,7 @@ cat > artifacts/analysis.edn <<'EDN'
  :observations [{:kind :waste   ; :waste | :miss | :misfire | :friction | :working-well
                  :where "answered-cache" :summary "…" :evidence "…"
                  :proposal "…"}]  ; optional
- :report-path "<report-path>" :artifact "artifacts/analysis.md"}
+ :artifact "artifacts/analysis.md"}
 EDN
 bb nido:run:record :project nido :kind review-analysis :file artifacts/analysis.edn
 echo '{:phase :complete :note "Analysis filed" :artifact "artifacts/analysis.md"}' > _run-status.edn

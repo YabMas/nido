@@ -42,6 +42,7 @@
    [babashka.fs :as fs]
    [nido.coordinator.agent :as agent]
    [nido.coordinator.record.activity :as activity]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
    [nido.review.analysis :as analysis]
@@ -125,34 +126,45 @@
   (or (= "running" (:status r))
       (and (= report/interrupted-status (:status r)) (nil? (:settled r)))))
 
-(defn- unsettled-reviews
-  "Every diff-review run dir whose report is `unsettled?`, whatever tree it
-   read, oldest write first — `own-run-id`, the caller's own run, excluded.
+(defn- dead-loops
+  "Every loop stream the core holds unended whose run no unexpired review claim names, by core
+   key, each its summary — `own-run-id`, the caller's own run, excluded.
 
-   Whether a `running` one is dead is not this fn's to say: it is a live run
-   until something that holds its claim says otherwise. See `orphans` and
+   Dead because of the order a live loop keeps: it holds its workstream's claim from before its
+   stream opens until after it ends, renewing the lease while it runs. A stream unended under no
+   unexpired claim was left by a process that is gone, and one still named by a claim is a live
+   loop's however long it has been quiet. Throws when the core cannot be reached."
+  [own-run-id]
+  (let [live (activity/live-run-ids)]
+    (into {}
+          (filter (fn [[_ sm]]
+                    (let [id (get-in sm [:loop :run-id])]
+                      (and (not (:closed? sm)) (not (live id)) (not= own-run-id id)))))
+          (records/all-loops))))
+
+(defn- unsettled-reviews
+  "Every diff-review loop the core holds unended whose run no unexpired claim names
+   (`dead-loops`) and whose report is `unsettled?`, whatever tree it read, oldest write first —
+   `own-run-id`, the caller's own run, excluded. Each carries its report as its stream folds it.
+
+   Whether such a run is dead is what the claim says, not this fn: see `orphans` and
    `settle-abandoned!`."
   [own-run-id]
-  (let [d (cstate/runs-dir)]
-    (if-not (fs/exists? d)
-      []
-      (->> (fs/list-dir d)
-           (filter fs/directory?)
-           (keep (fn [dir]
-                   (let [report-path (str (fs/path dir "report.json"))
-                         r           (frontend/read-report report-path)]
-                     (when (and r
-                                (unsettled? r)
-                                (some? (get-in r [:target :base]))
-                                (not= own-run-id (:run-id r)))
-                       {:run-id      (:run-id r)
-                        :run-dir     (str dir)
-                        :report-path report-path
-                        :report      r
-                        :in-flight   (report/in-flight r)
-                        :last-write  (last-write-ms dir)}))))
-           (sort-by #(or (:last-write %) 0))
-           vec))))
+  (->> (dead-loops own-run-id)
+       (keep (fn [[k sm]]
+               (when (= :diff-review (get-in sm [:loop :kind]))
+                 (let [run-id (get-in sm [:loop :run-id])
+                       dir    (cstate/run-dir run-id)
+                       r      (frontend/stream-report k)]
+                   (when (and r (unsettled? r) (some? (get-in r [:target :base])))
+                     {:run-id     run-id
+                      :loop-key   k
+                      :run-dir    (str dir)
+                      :report     r
+                      :in-flight  (report/in-flight r)
+                      :last-write (when (fs/directory? dir) (last-write-ms dir))})))))
+       (sort-by #(or (:last-write %) 0))
+       vec))
 
 (defn ^{:malli/schema [:=> [:cat :Path [:maybe :string]] [:sequential :map]]}
   orphans
@@ -161,20 +173,16 @@
    `own-run-id` is the caller's own run, excluded.
 
    Sound only because the caller holds the claim: two live runs on one tree are
-   exactly what the claim excludes, so a report still saying `running` under a
-   held claim belongs to a process that is gone. A claimless review — one
+   exactly what the claim excludes, so a loop still unended under a held claim
+   belongs to a process that is gone. A claimless review — one
    outside a nido session — must not call this, having excluded nothing.
 
    Diff reviews alone, told by their `:base`: a record round names none, judges
    a ledger entry rather than the tree, and is analysed by nothing.
 
-   Every run dir under ~/.nido/runs is opened, because nothing indexes runs by
-   the tree they read: a report names its cwd and no path runs the other way.
-   Nothing prunes a review run dir either — `bb nido:runs:clean` plans off the
-   coordinator's own Run records, which a review run does not write — so this
-   grows with the machine's whole review history. Measured at ~0.1s over 500
-   reports, against a review run measured in minutes, and it happens once per
-   run rather than once per round."
+   Only the loops the core holds unended are folded, and an ended loop is never
+   one: a loop that ended on its own, or was settled, is out of the scan for
+   good."
   [cwd own-run-id]
   (filterv #(= cwd (get-in % [:report :target :cwd])) (unsettled-reviews own-run-id)))
 
@@ -213,10 +221,9 @@
    the branch mid-repair whatever its count of targets read — and `payload`
    publishes its phase, so the analysis is told which kind of orphan it holds
    rather than left to infer it from a run dir that is normally gone by then."
-  [{:keys [run-id report-path report in-flight entry recorded]} reviewed]
+  [{:keys [run-id report in-flight entry recorded]} reviewed]
   (let [cover (report/coverage report)]
     (merge {:run-id             run-id
-            :report-path        report-path
             :status             (:status report)
             :base               (get-in report [:target :base])
             :rounds             (or (get-in report [:summary :rounds]) 0)
@@ -287,7 +294,7 @@
    row's one hop of attention, and a run that stopped did not finish paying it:
    a row it never put in front of a warden would otherwise drop at the next run
    having been read by nobody."
-  [pre post prior report-path]
+  [pre post prior run-id]
   (let [final   (report/as-final pre)
         own     (verdict/owed-rows final)
         seen    (into #{} (comp (mapcat (juxt :id :handle)) (remove nil?))
@@ -318,7 +325,7 @@
                                    (get-in post [:summary :fix-attempts]))
              :defects-settled    (count (verdict/settled-by-fixing final))
              :findings-remaining (count open)
-             :report-path        report-path}
+             :run-id             (str run-id)}
       (seq open)       (assoc :open open)
       (seq kept)       (assoc :kept kept :findings-kept (count kept))
       (seq made)       (assoc :defects-introduced (count made))
@@ -423,8 +430,10 @@
 
 (defn- observed-ms
   "`observed-at`, in epoch millis."
-  [{:keys [last-write report-path]}]
-  (or last-write (.toMillis (fs/last-modified-time report-path))))
+  [{:keys [last-write report]}]
+  (or last-write
+      (try (some-> (:started-at report) str Instant/parse .toEpochMilli) (catch Exception _ nil))
+      (System/currentTimeMillis)))
 
 (defn- observed-at
   "When this orphan was last seen alive, as the instant string `report/orphaned`
@@ -434,10 +443,10 @@
    stopped producing anything, which is what an `:ended-at` reconstructed after
    the fact can honestly claim to be.
 
-   The report's own mtime for a run none of whose agents ever wrote. There is no
-   agent moment to name, and the loop persisting its last event is then the last
-   thing anybody can say about the run — a nil left to reach `Instant` would date
-   it to 1970."
+   The run's start for a run none of whose agents ever wrote. There is no agent
+   moment to name, and when it started is then the one thing its report can say
+   about when it was alive — a nil left to reach `Instant` would date it to
+   1970."
   [orphan]
   (str (Instant/ofEpochMilli (observed-ms orphan))))
 
@@ -456,6 +465,16 @@
           (ops :shell)                             :unknown
           :else                                    false)))))
 
+(defn- end-dead!
+  "End dead loop stream `k` with `report` as what it was sealed with: a :report-final record of
+   it, then the stream ended :abandoned — a loop that died reached no end of its own, whatever
+   its report was stamped with after the fact. Throws when the record could not be committed, so
+   the stream is never ended without it."
+  [k report]
+  (when-not (records/append-loop! k [{:kind :report-final :report (frontend/sealed report)}])
+    (throw (ex-info (str "could not seal the stream of " k) {:loop k})))
+  (records/end-loop! k :abandoned (str (Instant/now)) (count (:rounds report))))
+
 (defn- settle-one!
   "Force one orphan terminal, keep what it was holding on the workstream it
    reviewed, and OFFER it to the analysis.
@@ -464,7 +483,7 @@
    otherwise — see `report/settled`. A report the hook already sealed keeps the
    status it has, and is not offered to the analysis: settling it adds only the
    entry, which is all a person's stop outside `fix` ever lacked. The report is stamped with who settled it
-   and when, under `:settled`, because it is rewritten here by code that is not
+   and when, under `:settled`, because it is sealed here by code that is not
    the code that ran it, and an analysis reading it weeks later has to be able
    to say which.
 
@@ -477,24 +496,27 @@
    it refuses. `analyse?` false skips the offer outright — see
    `settle-abandoned!`.
 
-   Best-effort, and the failure direction is the safe one: a report that could
-   not be rewritten stays non-terminal, so the next claimant finds it again and
-   refuses again rather than walking past a tree nobody vouched for."
+   Its loop stream is then ended (`end-dead!`), which is what takes it out of
+   every later scan.
+
+   Best-effort, and the failure direction is the safe one: a stream that could
+   not be ended stays unended, so the next claimant finds it again and refuses
+   again rather than walking past a tree nobody vouched for."
   ([orphan reviewed] (settle-one! orphan reviewed true))
-  ([{:keys [run-id report report-path in-flight] :as orphan} reviewed analyse?]
+  ([{:keys [run-id loop-key report in-flight] :as orphan} reviewed analyse?]
    (try
      (let [open?    (= "running" (:status report))
            post     (-> (cond-> report open? (report/settled (observed-at orphan)))
                         (assoc :settled {:at        (str (Instant/now))
                                          :machinery (provenance/loaded-from)}))
            prior    (or (some-> (get-in report [:target :cwd]) stages/prior-open) [])
-           entry    (settled-entry report post prior report-path)
+           entry    (settled-entry report post prior run-id)
            recorded (append-settled! entry reviewed (:started-at report))
            post     (report/with-review-entry post recorded)
            o        (assoc orphan :report post :entry entry :recorded recorded
                            :wrote? (when-let [f (:fixing in-flight)]
                                      (fixer-wrote? run-id f (:round in-flight))))]
-       (report/persist! post report-path)
+       (end-dead! loop-key post)
        (cond-> o
          (and analyse? open?) (assoc :analysis (analysis/enqueue! (analysis-run o reviewed)))))
      (catch Exception e
@@ -596,4 +618,25 @@
                       (when-not (activity/refused? res)
                         (when (or (seq (:settled res)) (seq (:writing res)))
                           (assoc res :cwd cwd)))))))
-          (distinct (keep #(get-in % [:report :target :cwd]) (unsettled-reviews nil))))))
+          (distinct (keep #(get-in % [:report :target :cwd])
+                          (try (unsettled-reviews nil) (catch Exception _ [])))))))
+
+(defn ^{:malli/schema [:=> [:cat] [:vector :string]]}
+  end-dead-loops!
+  "End every loop stream a dead loop left unended (`dead-loops`) that holds nothing to settle — a
+   record round, or a diff review whose report reached a terminal status before its process
+   went — with the report its stream folds to, answering the run ids ended. A diff review whose
+   report is `unsettled?` is left to `settle-abandoned!`, which keeps its inheritance first.
+   Nothing is ended while the core cannot say which claims hold: [] then."
+  []
+  (try
+    (into []
+          (keep (fn [[k sm]]
+                  (let [r (frontend/stream-report k)]
+                    (when-not (and (= :diff-review (get-in sm [:loop :kind]))
+                                   r (unsettled? r) (some? (get-in r [:target :base])))
+                      (try (end-dead! k (or r {}))
+                           (get-in sm [:loop :run-id])
+                           (catch Exception _ nil))))))
+          (dead-loops nil))
+    (catch Exception _ [])))

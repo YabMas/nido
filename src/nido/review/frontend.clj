@@ -7,8 +7,11 @@
 
    A loop's stream holds its report as records a reader folds back: the report
    it opened with (:report-opened), each event it emitted under the event's name
-   as :kind, and each change made to the report outside an event (:report-amended,
-   the top-level keys it changed). `stream-report` is that fold, and `follow!`
+   as :kind, each change made to the report outside an event (:report-amended,
+   the top-level keys it changed), how far its round has got whenever that
+   moves (:progress, `round-progress`), which is all a board row reads, and, last,
+   the report as it was sealed (:report-final, `sealed`), which is what a reader
+   that cannot fold the stream reads whole. An imported loop holds that one record. `stream-report` is that fold, and `follow!`
    paints it as it grows."
   (:require
    [babashka.fs :as fs]
@@ -100,6 +103,14 @@
     (when (seq changes) (sink-append! (sink-of ra) {:kind :report-amended :changes changes}))
     new))
 
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :map]]}
+  sealed
+  "`report` as a reader of it outside this process holds it: through JSON, as report.json always
+   carried it — keywords read back as strings, keys as keywords — so a :report-final record and
+   an imported report.json read alike."
+  [report]
+  (some-> report json/generate-string (json/parse-string true)))
+
 (defn ^{:malli/schema [:=> [:cat :any [:sequential :map]] :any]}
   fold-records
   "The report `rs` — a loop stream's records, oldest first — fold to over `report`: nil when
@@ -108,9 +119,19 @@
   (reduce (fn [r rec]
             (case (:kind rec)
               :report-opened  (:report rec)
+              :report-final   (:report rec)
               :report-amended (merge r (:changes rec))
+              :progress       r
               (report/apply-event r (record->event rec) nil)))
           report rs))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :map]]}
+  opened-report
+  "The report loop stream `k` opened with — its target and identity, before any round — or nil
+   when it holds none. Reads one record. Throws when the core cannot be reached."
+  [k]
+  (let [r (first (records/loop-records k {:from 1 :to 1}))]
+    (when (#{:report-opened :report-final} (:kind r)) (:report r))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :map]]}
   stream-report
@@ -118,6 +139,40 @@
    reached."
   [k]
   (fold-records nil (records/loop-records k)))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :map]]}
+  round-progress
+  "How far a running round has got, read off the report it keeps as it goes:
+   {:round n :phase <keyword or nil> :findings n}, or nil for a report with no
+   round yet.
+
+   The loop computes it as it folds each event and writes it to its stream as a :progress record
+   whenever it moves, which is what a board row reads. Both loops share the report's outline — rounds, each a sequence of phases — so one reading serves both.
+   `:findings` counts what the CURRENT round's judging phase raised (`review`
+   for a diff review, per layer; `judge` for a record round), which is what the
+   rest of that round is working through. `:phase` is the one still running, nil
+   between phases. While a diff review's judging is still running, `:judged` of
+   `:of` layers have been read, so a count of nothing so far is not mistaken for
+   a clean round."
+  [report]
+  (when-let [r (last (:rounds report))]
+    (let [phases (:phases r)
+          judged (filter #(#{"review" "judge"} (:phase %)) phases)
+          open   (first (filter #(and (= "running" (:status %)) (seq (:layers %))) judged))]
+      (cond->
+       {:round    (:round r)
+        :phase    (some #(when (= "running" (:status %)) (keyword (:phase %))) phases)
+        :findings (+ (reduce + (for [p judged
+                                     l (:layers p)
+                                     :let [n (:findings l)]
+                                     :when (number? n)]
+                                 n))
+                     (reduce + (for [p judged
+                                     :let [f (:findings p)]
+                                     :when (sequential? f)]
+                                 (count f))))}
+        open (assoc :judged (count (filter #(number? (:findings %)) (:layers open)))
+                    :of     (count (:layers open)))))))
 
 (defn ^{:malli/schema [:=> [:cat :any :Path :any :boolean [:? :any]] :any]}
   emit-fn
@@ -138,11 +193,16 @@
   ([report-atom report-path clock plain?]
    (emit-fn report-atom report-path clock plain? (sink-of report-atom)))
   ([report-atom report-path clock plain? sink]
-   (let [lock (Object.)]
+   (let [lock (Object.)
+         seen (volatile! nil)]
      (fn [event]
        (locking lock
-         (let [r (swap! report-atom report/apply-event event clock)]
+         (let [r (swap! report-atom report/apply-event event clock)
+               p (round-progress r)]
            (sink-append! sink (event->record event))
+           (when (and p (not= p @seen))
+             (vreset! seen p)
+             (sink-append! sink {:kind :progress :progress p}))
            (report/persist! r report-path)
            (when plain?
              (when-let [line (render/plain-line r event)]
@@ -407,7 +467,8 @@
 
 (defn ^{:malli/schema [:=> [:cat :Path] [:maybe :map]]}
   read-report
-  "A report off disk, or nil when it is absent or unreadable.
+  "A report.json off disk, or nil when it is absent or unreadable — what the one-time import of
+   the loops from before loop streams reads, and nothing else.
 
    Safe to call at any moment because `persist!` writes by atomic rename, so a
    reader sees a whole report or the previous one — never a torn file. Keywords
@@ -425,10 +486,10 @@
   "Paint someone else's run until they finish, then return `:detached`.
 
    The whole of joining a live review, and it costs almost nothing because two
-   things were already true: the holder writes its report by atomic rename on
-   every event, and `render` is a pure projection of a report. So a follower is
-   the same animator over a different frame source — this process reads the file
-   the holder is writing and paints the holder's own frame.
+   things were already true: the holder appends every event to its loop stream
+   (`:loop-key`), and `render` is a pure projection of a report. So a follower is
+   the same animator over a different frame source — this process folds the
+   stream the holder is writing and paints the holder's own frame.
 
    WHICH frame comes from the caller as `:render-fn` (report → now → string),
    because the projection is not one function. A record loop paints itself with
@@ -446,19 +507,17 @@
    watched, because the holder's liveness is a lock and a lock has no event.
    Interrupting the follower unwinds through the animator's own `finally`, so
    the screen is restored and the holder never learns it was watched."
-  [{:keys [report-path loop-key stop? clock poll-ms geom-fn render-fn] :as opts
+  [{:keys [loop-key stop? clock poll-ms geom-fn render-fn] :as opts
     :or   {clock #(Instant/now) poll-ms 400 render-fn render/frame}}]
   (let [;; A loop stream is read as it grows: only the records past the last one folded.
         folded   (atom {:report nil :seq 0})
         read!    (fn []
-                   (if loop-key
-                     (try (let [{report :report n :seq} @folded
-                                rs (records/loop-records loop-key {:from (inc n)})]
-                            (when (seq rs)
-                              (reset! folded {:report (fold-records report rs) :seq (:seq (peek rs))}))
-                            (:report @folded))
-                          (catch Exception _ (:report @folded)))
-                     (read-report report-path)))
+                   (try (let [{report :report n :seq} @folded
+                              rs (records/loop-records loop-key {:from (inc n)})]
+                          (when (seq rs)
+                            (reset! folded {:report (fold-records report rs) :seq (:seq (peek rs))}))
+                          (:report @folded))
+                        (catch Exception _ (:report @folded))))
         frame-fn (fn [now]
                    (if-let [r (read!)]
                      (render-fn r now)

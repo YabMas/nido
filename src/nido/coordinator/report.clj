@@ -2346,8 +2346,8 @@
    [:round    {:optional true} int?]])
 
 (def ReviewReport
-  "The review-loop outcome as one terminal ledger event (verdict + counts). Points
-   at the full report.json rather than embedding it. `:at` is stamped by the ledger."
+  "The review-loop outcome as one terminal ledger event (verdict + counts). Names
+   its loop by :run-id rather than embedding the rounds. `:at` is stamped by the ledger."
   [:map {:closed true}
    [:format             [:= :review-report]]
    ;; Every terminal status the loop can reach, and the enum is CLOSED — an
@@ -2698,7 +2698,12 @@
    [:layers {:optional true} [:vector [:map {:closed true}
                                        [:label      string?]
                                        [:patch-hash {:optional true} string?]]]]
-   [:report-path        [:maybe string?]]
+   ;; The loop this is the outcome of, by run id: its stream in the core holds the
+   ;; rounds, which are too big to embed. An entry written before entries named
+   ;; their loop carries its run directory's :report-path instead — read for the
+   ;; run id in its name, never opened.
+   [:run-id             {:optional true} string?]
+   [:report-path        {:optional true} [:maybe string?]]
    ;; Dormant extension point: no caller populates :summary yet (review-event omits it).
    ;; Kept for a future emitter wanting a one-line human note on the timeline card.
    [:summary            {:optional true} string?]
@@ -5874,11 +5879,20 @@
                         (when inherited "  _(carried from the previous run)_")
                         (when because (str "\n  - " because)))))))
 
+(defn- loop-report-command
+  "The command printing the report of the loop an entry names — by :run-id, or, for an entry from
+   before entries named their loop, the run id in its :report-path's name — or nil. A reader is
+   pointed at the loop's stream in the core, never at a file."
+  [run-id report-path]
+  (when-let [id (or (some-> run-id str not-empty)
+                    (some->> report-path str (re-find #"/runs/([^/]+)/report\.json$") second))]
+    (str "bb nido:runs:show " id " :json true")))
+
 (defn- review->markdown [{:keys [status base base-rev rounds findings-fixed
                                  fix-attempts defects-settled defects-introduced
                                  findings-remaining findings-kept remaining-handed
                                  remaining-parked targets-reviewed targets-skipped
-                                 report-path
+                                 run-id report-path
                                  summary open kept conflicted drift reshaped
                                  rolled-back launch-failed standing errored
                                  stratum-undeclared]}]
@@ -6035,7 +6049,7 @@
               (str/join "\n" (for [{:keys [layer strata]} stratum-undeclared]
                                (str "- **" layer "** — " (str/join ", " strata))))))
        (when summary (str "\n" summary))
-       (when report-path (str "\nfull report → " report-path))])))
+       (when-let [c (loop-report-command run-id report-path)] (str "\nfull report → `" c "`"))])))
 
 (defn- record-findings->markdown
   "Findings from a round over a record. What each one CITES leads, because that
@@ -6396,7 +6410,7 @@
                (when-not (str/blank? (str evidence)) (str "\n  — " evidence))
                (when proposal (str "\n  → " proposal))))
         [(when artifact (str "\n" artifact))
-         (when report-path (str "\n`" report-path "`"))]))))
+         (when-let [c (loop-report-command run-id report-path)] (str "\n`" c "`"))]))))
 
 (defn- improvement-decision->markdown
   [{:keys [analysis-seq observation verdict decided-by note]}]

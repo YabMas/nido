@@ -1,6 +1,6 @@
 ;; src/nido/coordinator/record/trend.clj
 (ns nido.coordinator.record.trend
-  "How the review loops converge across runs, read off every run's report.json.
+  "How the review loops converge across runs, read off every loop stream the core holds.
 
    One run's analysis says what that run did; nothing said what the loops do. Between 2026-09-01
    and 2026-10-22 the improvement sweep landed some 226 changes to the review machinery on per-run
@@ -17,8 +17,8 @@
    would not launch). :failed is left out of the rates: an outage says nothing about convergence."
   (:require
    [babashka.fs :as fs]
-   [cheshire.core :as json]
    [clojure.string :as str]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate])
   (:import
    [java.time Duration Instant LocalDate]))
@@ -55,39 +55,33 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]}
   figures
-  "One run's figures off its report, or nil for a report that is not a finished review loop."
-  [report]
-  (let [run-id (str (get report "run-id"))
+  "One run's figures off its loop stream's summary in the core (`records/loops`), or nil for a
+   loop that is not a finished review loop."
+  [{lp :loop :keys [status rounds ended-at]}]
+  (let [run-id (str (:run-id lp))
         kind   (kind-of run-id)
-        start  (get report "started-at")
-        status (get report "status")]
-    (when (and kind start (not= "running" status) (not= "dry-run" status))
+        start  (:started-at lp)
+        status (some-> status name)]
+    (when (and kind start status (not= "running" status) (not= "dry-run" status))
       {:run-id  run-id
        :kind    kind
        :day     (subs start 0 10)
        :status  status
        :outcome (outcome status)
-       :rounds  (count (get report "rounds"))
-       :minutes (some->> (get report "ended-at") (minutes start))})))
+       :rounds  (or rounds 0)
+       :minutes (some->> ended-at (minutes start))})))
 
 (defn ^{:malli/schema [:=> [:cat :int] [:vector :map]]}
   read-recent!
-  "The figures of every review-loop run started in the last `days` days.
-
-   Narrowed on the run dir's modification time before any report is parsed: a long run's report
-   is megabytes, and the sweep asks this every poll."
+  "The figures of every review-loop run started in the last `days` days, read off the summaries
+   of the loop streams the core holds — no record content, so the sweep can ask this every poll.
+   Throws when the core cannot be reached."
   [days]
-  (let [cutoff (- (System/currentTimeMillis) (* (inc days) 86400000))
-        since  (str (.minusDays (LocalDate/now) days))]
+  (let [since (str (.minusDays (LocalDate/now) days))]
     (into []
-          (comp (filter #(kind-of (str (fs/file-name %))))
-                (filter #(> (.toMillis (fs/last-modified-time %)) cutoff))
-                (map #(fs/path % "report.json"))
-                (filter fs/exists?)
-                (keep #(try (figures (json/parse-string (slurp (str %))))
-                            (catch Exception _ nil)))
+          (comp (keep figures)
                 (filter #(>= (compare (:day %) since) 0)))
-          (when (fs/exists? (cstate/runs-dir)) (fs/list-dir (cstate/runs-dir))))))
+          (vals (records/all-loops)))))
 
 (defn- median [xs]
   (let [xs (vec (sort (remove nil? xs))) n (count xs)]

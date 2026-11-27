@@ -209,8 +209,8 @@
              :rounds             (or (get-in report [:summary :rounds]) 0)
              :fix-attempts       (or (get-in report [:summary :fix-attempts]) 0)
              :defects-settled    (count (verdict/settled-by-fixing final))
-             :findings-remaining (count open)
-             :report-path        report-path}
+             :findings-remaining (count open)}
+      (:run-id report) (assoc :run-id (str (:run-id report)))
       (seq open)      (assoc :open open)
       (seq (get-in final [:carry :inherited-answers]))
       (assoc :inherited-answered (report/answered-rows (get-in final [:carry :inherited-answers])))
@@ -1111,7 +1111,7 @@
                " — one tree cannot answer both.\n")
           (str "  " (get kind-labels (:kind mine) (str (:kind mine)))
                " would review the same tree from underneath it.\n"))
-        (when-let [rp (:report-path their)] (str "  its report: " rp "\n"))
+        (when-let [id (:run-id their)] (str "  its report: " (records/report-command (str id)) "\n"))
         (if (and coordinator-pid (= (long coordinator-pid) (:pid their)))
           (str "  the coordinator daemon is running it (pid " (:pid their)
                ") — ending that process would take down every other workstream"
@@ -1240,30 +1240,26 @@
     :else []))
 
 (defn- terminal-status
-  "The status a run has ENDED on, or nil while it is still running — or when it cannot be read at
-   all, which is indistinguishable from here and asks the same thing of every caller: do not treat
-   this run as finished. Read off the loop's stream in the core when it has one (`loop-key`), else
-   off the report a loop from before streams wrote."
-  ([report-path] (terminal-status report-path nil))
-  ([report-path loop-key]
-   (if-let [lp (when loop-key (try (records/loop-of loop-key) (catch Exception _ nil)))]
-     (let [s (:status lp)] (when (and s (not= :running s)) (keyword s)))
-     (let [s (:status (frontend/read-report report-path))]
-       (when (and (string? s) (not= "running" s)) (keyword s))))))
+  "The status a run has ENDED on, read off loop stream `loop-key` in the core, or nil while it is
+   still running — or when it cannot be read at all, which is indistinguishable from here and
+   asks the same thing of every caller: do not treat this run as finished."
+  [loop-key]
+  (when-let [lp (when loop-key (try (records/loop-of loop-key) (catch Exception _ nil)))]
+    (let [s (:status lp)] (when (and s (not= :running s)) (keyword s)))))
 
 (defn- holder-outcome
-  "The terminal status the run we followed ended on, read off its own report, or
-   :detached when the report cannot say.
+  "The terminal status the run we followed ended on, read off its own loop stream, or
+   :detached when the stream cannot say.
 
    A JOINER'S RETURN IS A WORK OUTCOME, not a description of what it did. The
    record loops have an in-process caller — `lane.drive/run-stage!` — that reads
    the returned status through `pipeline/disposition`, so a follower reporting
    that it followed makes a holder's :sufficient into an unrecognised terminal,
    and an unrecognised terminal parks a blocker. The holder already wrote the
-   answer by atomic rename; this reads it rather than inventing one.
+   answer by ending its stream; this reads it rather than inventing one.
 
-   :detached only when the report is unreadable or still says `running` — the
-   holder died mid-write, or its path was never published. That is a fact about
+   :detached only when the stream is unreadable or still unended — the holder
+   died before ending it, or never opened one. That is a fact about
    the machinery rather than about the work, and `pipeline` classifies it as
    one.
 
@@ -1271,9 +1267,8 @@
    business rather than this fn's: a payload can be read while the claim changes
    hands, and `join-or-refuse!` decides that from what holds the claim once
    following stops. See the `superseded?` binding there."
-  ([report-path] (holder-outcome report-path nil))
-  ([report-path loop-key]
-   (or (terminal-status report-path loop-key) :detached)))
+  [loop-key]
+  (or (terminal-status loop-key) :detached))
 
 (def ^:private verb-stages
   "The pipeline stage each of these verbs runs, so a verb can be compared with
@@ -1303,11 +1298,9 @@
                " `bb nido:attach` runs whatever the ledger chooses."))))))
 
 (defn- their-loop
-  "The key of the loop stream `their` claim's run writes, or nil when that run opened none — a
-   loop started from code that predates loop streams, which only its report.json follows."
+  "The key of the loop stream `their` claim's run writes."
   [project their]
-  (let [k (records/loop-key project (:run-id their))]
-    (when (try (records/loop-of k) (catch Exception _ nil)) k)))
+  (records/loop-key project (:run-id their)))
 
 (defn ^{:malli/schema [:=> [:cat :map :any :ProjectName :WorkstreamId] :any]}
   join-or-refuse!
@@ -1341,8 +1334,7 @@
                     ", since " (:started-at their) ")"
                     " — Ctrl-C detaches, the run keeps going"))
       (frontend/follow!
-       (cond-> {:report-path (:report-path their)
-                :loop-key    (their-loop project their)
+       (cond-> {:loop-key    (their-loop project their)
                 ;; The lock is still the liveness — but the question is whether
                 ;; THIS holder has it, not whether anybody does. A follower that
                 ;; asked the workstream-wide question would keep painting a
@@ -1371,7 +1363,7 @@
       (let [superseded? (when-let [now (activity/read-live project ws-id)]
                           (not= (:run-id their) (:run-id now)))
             status      (if superseded? :detached
-                            (holder-outcome (:report-path their) (their-loop project their)))]
+                            (holder-outcome (their-loop project their)))]
         (println (str "detached — " (:run-id their)
                       (cond
                         superseded?          " was replaced while this watched it"
@@ -1449,8 +1441,11 @@
 (defn- with-loop-stream
   "Run `f` with loop `run-id`'s stream open in the core: opened naming the workstream it claimed,
    its kind and target, written first with the report as it stands (`:report-opened`), then with
-   every record `sink` was sent, and ended once `f` returns or throws with the status the report
-   reached — a report still running when `f` ends is ended :abandoned."
+   every record `sink` was sent, last with the report as it was sealed (`:report-final`, which a
+   reader below the review band reads whole rather than folding the stream), and ended once `f`
+   returns or throws with the status the report reached — a report still running when `f` ends
+   is ended :abandoned. A loop a person interrupted is left unended: what it was holding is kept
+   by whoever settles it (`reconcile/settle-abandoned!`), which ends it once that is done."
   [{:keys [project ws-id kind target run-id report-atom sink]} f]
   (let [k (records/open-loop! project run-id {:ws (client/ws-key project ws-id) :kind kind
                                               :target target :started-at (:started-at @report-atom)})
@@ -1460,16 +1455,18 @@
     (try
       (f)
       (finally
+        (append! {:kind :report-final :report (frontend/sealed @report-atom)})
         (let [drained? (flush! loop-end-flush-ms)
               st       (:status @report-atom)
               status   (if (or (nil? st) (= "running" (name st))) :abandoned (keyword (name st)))]
           (when-not drained?
             (binding [*out* *err*]
               (println "review-loop: some of what" run-id "emitted did not reach its stream")))
-          (try (records/end-loop! k status (str (java.time.Instant/now)))
-               (catch Exception e
-                 (binding [*out* *err*]
-                   (println "review-loop: could not end the stream of" run-id "-" (.getMessage e)))))
+          (when-not (= :interrupted status)
+            (try (records/end-loop! k status (str (java.time.Instant/now)) (count (:rounds @report-atom)))
+                 (catch Exception e
+                   (binding [*out* *err*]
+                     (println "review-loop: could not end the stream of" run-id "-" (.getMessage e))))))
           (close!))))))
 
 (defn ^{:malli/schema [:=> [:cat :Path] [:maybe [:tuple :keyword :string]]]}
@@ -1702,25 +1699,25 @@
    ;; ── the branch was judged, and jj would not let the loop act on it ──
    :stack-unmovable "jj refused a step the loop needed on the stack after the review and the rulings, which both stand, as do the repairs that landed first — the error above names the step and what jj said; clear that before re-running, or the re-run reviews whatever jj left"})
 
-(defn ^{:malli/schema [:=> [:cat :map :map :string] [:sequential :string]]}
+(defn ^{:malli/schema [:=> [:cat :map :map :any] [:sequential :string]]}
   outcome-lines
   "What a finished run says on the terminal: the status, the particulars only
    this run holds, and the sentence saying what the status asks of you.
 
    Returned rather than printed so the sentences can be asserted on — this is
    the whole of what an operator gets when the run is over, and the report it
-   points at is a JSON file in a run dir.
+   points at is read from the loop's stream by the command it names.
 
    `final` is the terminal ctx and `report` is the whole run; both are needed
    because a ctx is rebuilt every round, so anything a middle round did is
    remembered by the report alone."
-  [final report report-path]
+  [final report run-id]
   (let [status (:status final)
         {:keys [unavailable conflicted drift]} final
         refused  (refused-repairs final)
         unstarted (stages/unstarted-fixers (get-in final [:carry :fixer-launches]))
         reshaped (report/applied-reshapes report)]
-    (cond-> [(str "review-loop: " (name status) " · report " report-path)]
+    (cond-> [(str "review-loop: " (name status) " · report " (records/report-command (str run-id)))]
       ;; A reviewer that refused said what it wants — credits, a login, an hour
       ;; to come back at — and a reader standing here has nowhere else to have
       ;; got that from.
@@ -2032,7 +2029,7 @@
     ;; of whoever ran this. A coordinator-driven round says it a second
     ;; time, through the lane's disposition and a gate entry; a round a
     ;; person ran themselves says it here or nowhere.
-    (run! println (outcome-lines final @report-atom report-path))
+    (run! println (outcome-lines final @report-atom (:run-id config)))
     (record-post-loop-writes! entry devs report-atom report-path)
     ;; The verdict's entry BEFORE the halt, because it is the answer to the question
     ;; the halt asks: a halt filed first is a gate offering to decline findings the
@@ -2544,7 +2541,7 @@
                     (str " · entry " (:asked-seq final) "'s question still stands, unanswered — no judge"
                          " or amender launched"))
                   (some->> (flip-rate ledger run-id) (str " · "))
-                  " · report " report-path))
+                  " · report " (records/report-command (str run-id))))
     ;; Before anything below can throw: the run is over, and how it went is worth reading whatever
     ;; the rest of this prints.
     (queue-record-analysis! cwd ledger kind final @report-atom report-path {:run-id run-id :dry-run? dry-run?})
@@ -2927,7 +2924,8 @@
   [run-id]
   (let [kind   (some #(when (str/starts-with? (str run-id) (str % "-loop-")) (keyword %))
                      ["baseline" "design"])
-        report (frontend/read-report (str (fs/path (cstate/run-dir run-id) "report.json")))
+        report (try (some-> (records/loop-of-run (str run-id)) first frontend/stream-report)
+                    (catch Exception _ nil))
         round  (last (:rounds report))
         phase  #(some (fn [ph] (when (= % (:phase ph)) ph)) (:phases round))
         amend  (get-in (phase "amend") [:tree :amendment])]

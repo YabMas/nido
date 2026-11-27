@@ -78,17 +78,36 @@
 ;; ── following the feed ───────────────────────────────────────────────────────
 
 (defonce ^{:doc "What the feed has delivered: {:pos n :ws {ws-key {:state :awaiting :pos}}
-  :following? bool :connected? bool :caught-up promise}. :caught-up is delivered once the first
+  :loops {loop-key position} :following? bool :connected? bool :caught-up promise}. :caught-up is delivered once the first
   catch-up has been applied whole."}
   mirror
   (atom {:pos 0 :ws {} :following? false :connected? false :caught-up (promise)}))
 
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] :map]} loop-position
+  "Where loop stream state `st` has got, as a board row reads it: the workstream it claimed
+   (:ws, a core key), its :record-count, its newest record of each kind (:newest) and whether it
+   has :ended?. No record content."
+  [st]
+  {:ws           (get-in st [:loop :ws])
+   :record-count (or (:record-count st) 0)
+   :newest       (:record-newest st {})
+   :ended?       (some? (:loop-end st))})
+
 (defn- apply-message
-  "`m` with feed message's stream held — unless it is a run, which is no workstream: the mirror
-   holds workstreams only, and moves past a run's message without keeping it."
+  "`m` with feed message's stream held: a workstream's state whole, a loop's position
+   (`loop-position`) under :loops, and nothing of a run, which the mirror moves past."
   [m {:keys [ws pos state awaiting]}]
   (cond-> (update m :pos max pos)
-    (client/workstream-key? ws) (assoc-in [:ws ws] {:state state :awaiting (vec awaiting) :pos pos})))
+    (client/workstream-key? ws) (assoc-in [:ws ws] {:state state :awaiting (vec awaiting) :pos pos})
+    (client/loop-key? ws)       (assoc-in [:loops ws] (loop-position state))))
+
+(defn- changed-workstream
+  "The workstream feed message `m` moves a row of: its own stream, or the one the loop it is
+   names, or nil."
+  [m]
+  (cond
+    (client/workstream-key? (:ws m)) (:ws m)
+    (client/loop-key? (:ws m))       (get-in m [:state :loop :ws])))
 
 (def ^:private caught-up-wait-ms
   "How long after following starts a read may wait for the first catch-up before answering what
@@ -100,7 +119,8 @@
 (defn ^{:malli/schema [:=> [:cat :map :map :boolean] :boolean]} receive!
   "Apply feed message `m` to `mirror`, given whether this connection's catch-up is over, and call
    what it owes: during a catch-up nothing per workstream, and once it ends `:on-caught-up`,
-   once; after it `:on-change` with each workstream a live message changes. Answers whether the
+   once; after it `:on-change` with each workstream a live message changes — a loop's message
+   changes the workstream that loop claimed. Answers whether the
    connection is caught up after `m`.
 
    A catch-up is applied whole before anything refreshes: refreshing each of a few thousand
@@ -119,8 +139,8 @@
 
     :else
     (do (swap! mirror apply-message m)
-        (when (and on-change (client/workstream-key? (:ws m)))
-          (try (on-change (:ws m)) (catch Exception _ nil)))
+        (when-let [ws (and on-change (changed-workstream m))]
+          (try (on-change ws) (catch Exception _ nil)))
         true)))
 
 (defn ^{:malli/schema [:=> [:cat [:? :map]] :nil]} follow!

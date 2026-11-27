@@ -4,12 +4,13 @@
    Conventions: kwargs are `:keyword value`."
   (:require
    [babashka.fs :as fs]
-   [cheshire.core :as json]
    [clojure.edn :as edn]
    [clojure.pprint :as pp]
    [clojure.string :as str]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.platform.task-args :as task-args]
+   [nido.review.frontend :as frontend]
    [nido.review.probe :as probe]
    [nido.review.prompt-shape :as shape]
    [nido.review.record :as record]
@@ -38,8 +39,10 @@
                                            (-> e (dissoc :file) (assoc :text t))))
                                        e))))))
 
-(defn- worktree-of [run-dir]
-  (let [r (try (json/parse-string (slurp (str (fs/path run-dir "report.json"))) true) (catch Exception _ nil))
+(defn- worktree-of
+  "The worktree loop `run-id` reviewed, off the report its stream opened with, or nil."
+  [loop-keys run-id]
+  (let [r (some-> (loop-keys run-id) (as-> k (try (frontend/opened-report k) (catch Exception _ nil))))
         w (or (get-in r [:target :code-cwd]) (get-in r [:target :cwd]))]
     (when (and w (not (str/includes? w "/.nido/runs/")) (fs/directory? w)) w)))
 
@@ -53,11 +56,12 @@
         per      (or (some-> (:per-worktree opts) str parse-long) 2)
         days     (or (some-> (:days opts) str parse-long) 14)
         cutoff   (- (System/currentTimeMillis) (* days 86400000))
+        lks      (into {} (map (fn [[k sm]] [(get-in sm [:loop :run-id]) k])) (records/all-loops))
         cands    (for [d (fs/list-dir (cstate/runs-dir))
                        :when (str/starts-with? (str (fs/file-name d)) "design-loop-")
                        :let [p (fs/path d "design-decision-round-1-prompt.txt")]
                        :when (and (fs/exists? p) (> (.toMillis (fs/last-modified-time p)) cutoff))
-                       :let [text (slurp (str p)) w (worktree-of d)]
+                       :let [text (slurp (str p)) w (worktree-of lks (str (fs/file-name d)))]
                        :when (and w (str/includes? text "PROJECT STANCE")
                                   (not (str/includes? text "data-shaped       —")))]
                    {:prompt (str p) :schema (str (fs/path d "design-decision-round-1-schema.json"))

@@ -199,6 +199,21 @@
     (when-let [c (:review-claim st)]
       (when (> (:lease-until c) (now-ms)) c))))
 
+(defn ^{:malli/schema [:=> [:cat] [:set :string]]} live-run-ids
+  "The run id of every review claim the core holds unexpired now, on any workstream of any
+   project. Throws when the core cannot be reached."
+  []
+  (let [now (now-ms)
+        ps  (->> (client/value! (client/workstreams) :workstreams)
+                 (filter client/workstream-key?)
+                 (keep #(first (client/split-key %)))
+                 distinct)]
+    (into #{} (for [p ps
+                    [_ sm] (client/value! (client/summaries p) :summaries)
+                    :let [c (:review-claim sm)]
+                    :when (and c (> (:lease-until c) now))]
+                (:run-id c)))))
+
 (declare read-live-lock lock-held? refused? refused)
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
@@ -213,7 +228,8 @@
       (merge (when (= (:run-id p) (:run-id c)) (select-keys p [:pid :started-at :report-path])) c))
     (read-live-lock project ws-id)))
 
-(defn- read-live-lock
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
+  read-live-lock
   "The claim held against this workstream right now, or nil when none is.
 
    Probe, read, re-probe — and the third step is what makes the answer sound.
@@ -250,7 +266,8 @@
   [project ws-id]
   (boolean (or (core-claim project ws-id) (lock-held? project ws-id))))
 
-(defn- lock-held?
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :boolean]}
+  lock-held?
   "Whether anything holds this workstream's lock. Distinct from `read-live-lock`
    returning nil: a holder that has taken the lock and not yet renamed its
    payload into place is held with nothing to report."

@@ -4,6 +4,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.record.activity :as activity]
+   [nido.coordinator.record.records :as records]
    [nido.test.claims :as claims]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
@@ -333,7 +334,8 @@
       (finally (fs/delete-tree root)))))
 
 (defn- run-with-tree!
-  "A run directory under `runs` named `run-id`, whose report says `status` (no report when nil),
+  "A run directory under `runs` named `run-id`, whose loop stream in the core is ended with
+   `status` — opened and not ended when `running`, never opened when nil —
    holding a tree produced at `rev` and registered as `run-id`, as `with-reading!` leaves one
    whose round never returned to remove it. The tree carries a file so its working-copy commit
    is not empty."
@@ -345,7 +347,9 @@
     (spit (str (fs/path dir "overlay.txt")) "laid over the revision\n")
     (jj/jj! dir "status")
     (when status
-      (spit (str (fs/path run "report.json")) (str "{\"status\": \"" status "\"}")))
+      (let [k (records/open-loop! :p run-id {:ws "p/ws-1" :kind :design-round})]
+        (when-not (= "running" status)
+          (records/end-loop! k (keyword status) "2026-01-01T00:00:00Z"))))
     dir))
 
 (deftest an-ended-run-s-tree-is-reaped-and-a-live-one-is-left
@@ -396,15 +400,12 @@
   ;; The shutdown hook seals the report while the round may still be inside with-reading!'s
   ;; function, and the round holds its workstream's claim until it returns. Stopping the session
   ;; drops its registry entry and not the claim, so the claim is found with no session registered.
-  (let [{:keys [root home base work]} (repo!)
+  (let [{:keys [root home base]} (repo!)
         runs (str (fs/path root "runs"))]
     (try
       (with-redefs [core/nido-root (constantly (str (fs/path root "nido")))]
         (let [held  (run-with-tree! home runs "design-loop-held" "interrupted" base)
               other (run-with-tree! home runs "design-loop-other" "interrupted" base)]
-          (doseq [run ["design-loop-held" "design-loop-other"]]
-            (spit (str (fs/path runs run "report.json"))
-                  (str "{\"status\": \"interrupted\", \"target\": {\"cwd\": \"" work "\"}}")))
           (fs/create-dirs (cstate/workstream-dir :p "ws-1"))
           (claims/held-by-core! :p "ws-1")
           (activity/with-claim :p "ws-1" {:kind :design-round :run-id "design-loop-held"
