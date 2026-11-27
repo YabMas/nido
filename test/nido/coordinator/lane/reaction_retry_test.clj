@@ -1,6 +1,7 @@
 (ns nido.coordinator.lane.reaction-retry-test
   "The retry rule's own state: a policy from a trigger's declaration, a delay doubling to its
-   ceiling, one durable record per (project, trigger, identity), an attempt counted once."
+   ceiling, one durable record per (project, trigger, identity), an attempt counted once under
+   an ordinal never reset, and a newer identity superseding an older one in one write."
   (:require
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is use-fixtures]]
@@ -39,13 +40,32 @@
       (retry/attempted! record 1 {:kind :unit :turn "u attempt 1"})
       (is (= 1 (:attempts (retry/record "brian" "triage-new" "page-1@E1")))))))
 
-(deftest supersede-answers-the-blocker-an-exhausted-record-kept
+(deftest a-renewed-budget-keeps-the-ordinal
+  (let [r (retry/arm! (assoc reaction :policy (retry/policy {:attempts 1})))]
+    (retry/ended! r :failed :failed)
+    (let [{:keys [record attempt]} (first (retry/due (+ (System/currentTimeMillis) 400000)))]
+      (retry/attempted! record attempt {:kind :unit :turn "t1"}))
+    (is (= :exhausted (retry/ended! (retry/record "brian" "triage-new" "page-1@E1") :failed :failed)))
+    (retry/exhausted! (retry/record "brian" "triage-new" "page-1@E1") "ws-1")
+    (is (= :pending (retry/answered! (retry/record "brian" "triage-new" "page-1@E1") "Try again")))
+    (let [rec (retry/record "brian" "triage-new" "page-1@E1")]
+      (is (= [0 1] [(:attempts rec) (:ordinal rec)]) "the budget renewed, the ordinal kept")
+      (is (= 2 (:attempt (first (retry/due)))) "the next attempt takes an ordinal never used"))))
+
+(deftest supersede-arms-the-newer-record-in-the-write-that-replaces-the-older
   (let [r (retry/arm! reaction)]
     (retry/exhausted! r "ws-1")
     (retry/blocker-kept! r 7)
-    (is (= [{:owner "ws-1" :seq 7}] (retry/supersede! :brian :triage-new "BR-9" "page-1@E2")))
-    (is (= :superseded (:state (retry/record "brian" "triage-new" "page-1@E1"))))
-    (is (= [] (retry/supersede! :brian :triage-new nil "x")) "an item with no ref is superseded by nothing")))
+    (let [newer (retry/supersede! (-> reaction (dissoc :target :owner) (assoc :identity "page-1@E2")))]
+      (is (= ["page-1@E1"] (:supersedes newer)))
+      (is (= [{:kind :unit} "ws-1"] [(:target newer) (:owner newer)]) "it takes over target and owner")
+      (is (= [:pending false 0] [(:state newer) (:awaiting? newer) (:ordinal newer)]))
+      (is (= 1 (:attempt (first (retry/due)))) "its first attempt is due at once"))
+    (let [old (retry/record "brian" "triage-new" "page-1@E1")]
+      (is (= [:superseded "page-1@E2" [7]] [(:state old) (:superseded-by old) (:blockers old)])
+          "the older record keeps the blocker the intake host still answers"))
+    (is (nil? (retry/supersede! (assoc reaction :identity "page-1@E3" :ref nil)))
+        "an item with no ref is superseded by nothing")))
 
 (deftest the-rule-leaves-out-what-it-caused
   (let [r (assoc (retry/arm! reaction) :blockers [7 9])]

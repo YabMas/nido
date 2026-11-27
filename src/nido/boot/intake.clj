@@ -94,27 +94,45 @@
                  (= :deactivated (ws/activation w))))))
 
 (defn- answer-superseded!
-  "Answer, as nido, each kept blocker a superseded record left standing unanswered."
-  [project identity blockers]
-  (doseq [{:keys [owner seq]} blockers
-          :when (and owner (not-any? #(= seq (:blocker-seq %)) (ws/entries-of project owner :blocker-answered)))]
-    (ws/append-entry! project owner {:kind :blocker-answered}
-                       (pr-str {:format :blocker-answered :blocker-seq seq :by :nido
-                                :summary (str "A newer change to the item (" identity ") reacts on its own;"
-                                              " this one is no longer retried.")}))))
+  "Answer, as nido, the kept blocker superseded record `r` left standing unanswered: no person's
+   act and no grants, its words naming the newer identity that took the reaction over."
+  [r]
+  (let [project (keyword (:project r))
+        owner   (:owner r)
+        kept    (last (:blockers r))]
+    (when (and owner kept
+               (not-any? #(= kept (:blocker-seq %)) (ws/entries-of project owner :blocker-answered)))
+      (ws/append-entry! project owner {:kind :blocker-answered}
+                        (pr-str {:format :blocker-answered :blocker-seq kept :by :nido
+                                 :summary (str "A newer change to the item (" (:superseded-by r)
+                                               ") took this reaction over; this question no longer"
+                                               " stands.")})))))
+
+(defn- reaction-of [{:keys [project trigger payload event-id]} p]
+  {:project project :trigger (:name trigger) :identity event-id
+   :ref (:id (work/external-ref payload)) :payload payload :skill (:skill trigger) :policy p})
 
 (defn- arm-reaction!
-  "Arm the reaction an opted-in fire just opened, and supersede every older identity's record
-   for its item."
-  [{:keys [project trigger payload event-id]} target owner]
+  "Arm the reaction an opted-in fire just opened."
+  [{:keys [trigger event-id] :as routed} target owner]
   (when-let [p (and event-id (retry/policy (:retry trigger)))]
-    (let [ref (:id (work/external-ref payload))]
-      (retry/arm! {:project project :trigger (:name trigger) :identity event-id :ref ref
-                   :payload payload :skill (:skill trigger) :policy p :target target :owner owner})
-      (answer-superseded! project event-id (retry/supersede! project (:name trigger) ref event-id)))))
+    (retry/arm! (assoc (reaction-of routed p) :target target :owner owner))))
+
+(defn- arrival
+  "What an opted-in fire `routed` is to the retry rule, told apart before any first-fire guard:
+   :replay — its identity already holds a retry record, so it starts nothing; :newer — its item's
+   older reaction under the same trigger is :pending or :exhausted, so it takes that reaction
+   over; nil — a first fire, or a trigger that does not opt in."
+  [{:keys [project trigger payload event-id]}]
+  (when (and event-id (retry/policy (:retry trigger)))
+    (cond
+      (retry/record project (:name trigger) event-id) :replay
+      (seq (retry/older project (:name trigger) (:id (work/external-ref payload)) event-id)) :newer)))
 
 (defn- route-fire!
-  "One routed fire: dropped with a word when its breaker is open or it is a dry run, penned when
+  "One routed fire. For a trigger that opts into retry, a replay starts nothing and a newer
+   identity takes its item's older retry over (`arrival`), before the breaker or any first-fire
+   guard. Otherwise: dropped with a word when its breaker is open or it is a dry run, penned when
    its trigger queues, skipped when its ticket is settled, else started in the core — as a run
    when its trigger is a `:run?` one, as a workstream's unit otherwise."
   [routed]
@@ -122,6 +140,12 @@
         label (str (name (:project routed)) "/" (name tname))]
     (cond
       (:error routed) (warn "dropping envelope — " (pr-str routed))
+      ;; Sorted before the breaker too: a newer change it dropped would leave the older retry to
+      ;; be attempted after it. Taken over, the newer attempt is what the breaker holds back.
+      (= :replay (arrival routed)) (println "nido intake:" label "repeat — starts nothing" (:event-id routed))
+      (= :newer (arrival routed))
+      (do (retry/supersede! (reaction-of routed (retry/policy (-> routed :trigger :retry))))
+          (println "nido intake:" label "newer change takes over its retry" (:event-id routed)))
       (breakers/tripped? (:project routed) tname) (warn "trigger breaker open — skipping " label)
       (-> routed :trigger :dry-run?) (println "nido intake: dry run —" label "would fire")
       (= :queue (-> routed :trigger :intake)) (work/enqueue-inbox! routed)
@@ -177,12 +201,17 @@
    exhausted one to the person, read the person's answers to the blockers it kept, and dispatch
    each attempt now due — through the trigger's breaker, not the triage gate, admitted only while
    its reaction is idle and unsettled. An attempt held back waits and is not counted. A reaction
-   whose owner closed or was deactivated is settled, neither attempted nor asked."
+   whose owner closed or was deactivated is settled, neither attempted nor asked. A superseded
+   record's kept blocker still unanswered is answered, as nido."
   [triggers-by-project]
+  (retry/heal!)
   (doseq [r (retry/records)]
     (try
       (let [project (keyword (:project r))]
         (cond
+          (and (= :superseded (:state r)) (not (:stale-answered? r)))
+          (do (answer-superseded! r) (retry/stale-answered! r))
+
           (and (#{:pending :exhausted} (:state r)) (:owner r) (owner-ended? project (:owner r)))
           (retry/settle! r)
 

@@ -789,9 +789,13 @@ trigger opts its reactions into the retry rule (`nido.coordinator.lane.reaction-
 `:retry true`, or `{:attempts 5 :backoff "5m" :ceiling "2h"}` (the defaults): a reaction idle and
 unsettled is attempted again on its own unit (or as a new run), the delay doubling to the
 ceiling, through the trigger's breaker and the halt but not the triage gate. Past the cap a
-:blocker on its owner workstream asks the person — **Try again** starts a fresh count, **Let it
-be** stops it. A newer change to the item supersedes a pending retry; a closed or deactivated
-owner settles it. Retry state lives under `~/.nido/coordinator/retry/`. A skill may register a
+:blocker on its owner workstream asks the person — **Try again** renews the attempt budget,
+**Let it be** stops it. Every attempt runs under its record's next ordinal, never reset, so a
+renewed attempt never reuses a key the core already committed. Dispatch sorts an opted-in fire
+before any first-fire guard: a repeat starts nothing; a newer change to an item whose retry is
+pending or exhausted takes that retry over — its unit and owner — and is attempted once the unit
+is idle and unsettled, the older retry's unanswered question answered by nido on the next pass;
+anything else is a first fire. A closed or deactivated owner settles it. Retry state lives under `~/.nido/coordinator/retry/`. A skill may register a
 settled? predicate reading nido's own records; `:triage-bug` does (a standing verdict, or a ticket
 status past investigating).
 

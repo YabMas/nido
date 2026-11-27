@@ -3608,7 +3608,7 @@
   fire-key
   "The core command key a fire `routed` of trigger `tname` is admitted under. A trigger-routed
    fire carries its envelope's identity (:event-id), and is keyed by its target and that identity
-   — plus its attempt number when the retry rule issued it (:attempt) — so the same envelope
+   — plus its attempt ordinal when the retry rule issued it (:attempt) — so the same envelope
    dispatched again repeats as a no-op. A fire made by hand carries none, and is keyed by
    `fallback`, as it always was."
   [kind project tname {:keys [event-id attempt]} fallback]
@@ -3688,8 +3688,14 @@
         ref     (external-ref (:payload routed))
         pre     (when ref (cws/find-by-ref project (:adapter ref) (:id ref)))
         tname   (name (-> routed :trigger :name))
-        units   #(vals (:units (wcore/state project %)))]
+        units   #(vals (:units (wcore/state project %)))
+        ;; The unit this very fire names: dispatched again, it finds its own unit open, which is
+        ;; its own outcome repeating, not another reaction underway.
+        own     (when (:event-id routed)
+                  (str tname "-" (digest8 (fire-key "fire" project tname routed nil))))]
     (cond
+      (and pre own (some #(and (= own (:id %)) (= :open (:status %))) (units (:id pre))))
+      {:result :opened :ws-id (:id pre) :unit own}
       (and pre (true? (:once-per-ref? (:payload routed)))) {:result :settled :ws-id (:id pre)}
       (and pre (some #(and (= :open (:status %)) (= tname (:trigger %))) (units (:id pre))))
       {:result :running :ws-id (:id pre)}
@@ -3751,8 +3757,8 @@
 
 (defn ^{:malli/schema [:=> [:cat :map :map] :map]}
   attempt!
-  "Dispatch attempt `(:attempt routed)` of the reaction at `target` for fire `routed`, keyed by
-   its target, the envelope's identity and that attempt number (`fire-key`): a new turn of the
+  "Dispatch the attempt of ordinal `(:attempt routed)` of the reaction at `target` for fire
+   `routed`, keyed by its target, the envelope's identity and that ordinal (`fire-key`): a new turn of the
    trigger's skill on the reaction's own unit while it is open, else a new unit on the item's
    workstream, or for a run reaction a new run. Answers {:result :opened|:refused :target}, the
    target the attempt's outcome is read from. A refusal — the unit's session not up, say — is an
@@ -3765,7 +3771,9 @@
       (let [k  (fire-key "fire" project tname routed nil)
             st (wcore/state project ws-id)]
         (if (= :open (get-in st [:units unit :status]))
-          (let [turn (str unit " attempt " (:attempt routed))
+          ;; Named from the key: a newer identity that took the reaction over attempts on the
+          ;; same unit under ordinals the older one also used.
+          (let [turn (str unit " attempt " (:attempt routed) " " (digest8 k))
                 spec (get-in (fire-unit routed unit "") [:first-turn :spec])]
             {:result (if (wcore/admitted? (wcore/act! project ws-id {:command :start-turn :turn turn
                                                                      :unit unit :spec spec}

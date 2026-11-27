@@ -4,18 +4,25 @@
 
    A REACTION is the unit a trigger-routed fire opened or the run it started. A trigger opts its
    reactions in by data alone — `:retry true`, or {:attempts :backoff :ceiling} (`policy`). A
-   reaction that failed is attempted again after :backoff doubled per attempt made, capped at
-   :ceiling, at most :attempts times (5m, 2h and 5 by default). Past the cap it is put to the
-   person: a :blocker on the reaction's owner workstream, options \"Try again\" and \"Let it be\".
+   reaction that failed is attempted again after :backoff doubled per attempt of its current
+   budget, capped at :ceiling, at most :attempts times per budget (5m, 2h and 5 by default). Past
+   the cap it is put to the person: a :blocker on the reaction's owner workstream, options
+   \"Try again\" — which renews the budget — and \"Let it be\".
+
+   Every attempt takes the next ORDINAL of its record: a count of every attempt the record ever
+   admitted, never reset, so no two attempts of one record are admitted under one core key. The
+   budget (:attempts) is what a \"Try again\" renews; the ordinal (:ordinal) is never renewed.
 
    This namespace holds the rule and its state; the intake host holds the world. The host arms a
    reaction when an opted-in fire opens it, tells the rule how each armed reaction ended, asks it
-   which attempts are due, dispatches them through the same guards as a first fire, and writes
-   the blockers it answers. The rule never calls deliver!, writes an envelope or reaches an
+   which attempts are due, dispatches them — through the halt and the breaker, not a first fire's
+   guards — and writes the blockers it answers. Dispatch tells a fire apart before any first-fire
+   guard: a replay (`record` of its identity exists) arms nothing; a newer identity for an item
+   whose older reaction is :pending or :exhausted is `supersede!`d onto that reaction. The rule never calls deliver!, writes an envelope or reaches an
    adapter: admission stays once per event identity whether or not a retry of it is pending.
 
    STATE is one record per reaction under nido's home, keyed by (project, trigger, envelope
-   identity) — never by ref — holding the attempts made, when the next is due, the item's ref, the
+   identity) — never by ref — holding its ordinal and budget, when the next is due, the item's ref, the
    owner workstream once it has one, the blockers it kept, and one :state of :pending, :settled,
    :exhausted, :superseded or :dropped. A :pending record is either awaiting its reaction's outcome
    (:awaiting? true) or due at :due-at. A restart resumes every :pending record where it was.
@@ -90,23 +97,39 @@
   [project trigger identity]
   (io/read-edn (path-of project trigger identity)))
 
-(defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
-  records
-  "Every retry record, oldest armed first."
-  []
+(defn- read-records []
   (let [d (retry-dir)]
     (if-not (fs/exists? d)
       []
       (->> (fs/glob d "*.edn") (keep #(try (io/read-edn (str %)) (catch Exception _ nil)))
            (sort-by (juxt :armed-at :identity)) vec))))
 
+(defn- replaced
+  "The [project trigger identity] → newer identity of every record a newer record's :supersedes
+   names: the newer record is the write that supersedes them, whether or not their own files
+   were rewritten after it."
+  [rs]
+  (into {} (for [r rs, old (:supersedes r)] [[(:project r) (:trigger r) old] (:identity r)])))
+
+(defn- as-superseded [rec by]
+  (if (#{:pending :exhausted} (:state rec))
+    (-> rec (assoc :state :superseded :awaiting? false :superseded-by by) (dissoc :due-at :at-cap?))
+    rec))
+
+(defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
+  records
+  "Every retry record, oldest armed first — each one a newer record superseded read as
+   :superseded."
+  []
+  (let [rs  (read-records)
+        rep (replaced rs)]
+    (mapv #(if-let [by (rep [(:project %) (:trigger %) (:identity %)])] (as-superseded % by) %) rs)))
+
 (defn- update-record!
   "Apply `f` to the record of (project trigger identity) as one serialised update; answer the
    record written. `f` may answer nil to leave it absent."
   [project trigger identity f]
   (io/update-edn! (path-of project trigger identity) f))
-
-(defn- k [{:keys [project trigger identity]}] [project trigger identity])
 
 ;; ── the rule ─────────────────────────────────────────────────────────────────
 
@@ -122,8 +145,61 @@
                     (or existing
                         (-> (select-keys reaction [:ref :payload :skill :policy :target :owner])
                             (assoc :project (name project) :trigger (name trigger) :identity identity
-                                   :state :pending :awaiting? true :attempts 0 :blockers []
-                                   :armed-at (clock/now-iso)))))))
+                                   :state :pending :awaiting? true :attempts 0 :ordinal 0
+                                   :first-fire? true :blockers [] :armed-at (clock/now-iso)))))))
+
+(defn ^{:malli/schema [:=> [:cat :any :any [:maybe :string] :string] [:vector :map]]}
+  older
+  "The :pending or :exhausted records of identities other than `identity` for item `ref` under
+   `project` and `trigger` — what a newer identity for the item supersedes. None for an item with
+   no ref."
+  [project trigger ref identity]
+  (if-not ref
+    []
+    (filterv #(and (= (name project) (:project %)) (= (name trigger) (:trigger %))
+                   (= ref (:ref %)) (not= identity (:identity %))
+                   (#{:pending :exhausted} (:state %)))
+             (records))))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]}
+  supersede!
+  "A newer identity's reaction to an item whose older reactions are :pending or :exhausted —
+   {:project :trigger :identity :ref :payload :skill :policy}: in one write its record is armed,
+   taking over the newest older reaction's target and owner and naming every older one under
+   :supersedes, which makes them :superseded (`records` reads them so from that write on). Its
+   first attempt is due at once, admitted once its unit is idle and unsettled. Answers its
+   record, or nil where the item holds no older record; a record already armed for the identity
+   is answered as it stands."
+  [{:keys [project trigger identity ref] :as reaction}]
+  (let [olds (older project trigger ref identity)]
+    (when (seq olds)
+      (let [newest (last olds)
+            rec    (update-record! (name project) (name trigger) identity
+                                   (fn [existing]
+                                     (or existing
+                                         (-> (select-keys reaction [:ref :payload :skill :policy])
+                                             (assoc :project (name project) :trigger (name trigger)
+                                                    :identity identity :state :pending :awaiting? false
+                                                    :attempts 0 :ordinal 0 :first-fire? false :blockers []
+                                                    :target (:target newest) :owner (:owner newest)
+                                                    :supersedes (mapv :identity olds)
+                                                    :armed-at (clock/now-iso) :due-at (clock/now-iso))))))]
+        ;; The older files are rewritten after, for whoever reads one alone; `heal!` completes a
+        ;; rewrite a crash cut short.
+        (doseq [o olds]
+          (update-record! (:project o) (:trigger o) (:identity o) #(as-superseded % identity)))
+        rec))))
+
+(defn ^{:malli/schema [:=> [:cat] :any]}
+  heal!
+  "Rewrite as :superseded every record a newer record's :supersedes names that a crash left
+   :pending or :exhausted on disk."
+  []
+  (let [rs (read-records)]
+    (doseq [[[p t id] by] (replaced rs)
+            :let [r (some #(when (= [p t id] [(:project %) (:trigger %) (:identity %)]) %) rs)]
+            :when (and r (#{:pending :exhausted} (:state r)))]
+      (update-record! p t id #(as-superseded % by)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :keyword [:? :any]] [:maybe :keyword]]}
   ended!
@@ -156,24 +232,28 @@
 (defn ^{:malli/schema [:=> [:cat [:? :any]] [:vector :map]]}
   due
   "The attempts owed now: each :pending record not awaiting an outcome, its delay elapsed and its
-   cap not reached, as {:record :attempt}, :attempt the number it is admitted under."
+   budget's cap not reached, as {:record :attempt}, :attempt the ordinal it is admitted under —
+   the record's next, never one an earlier attempt of it used."
   [& [now-ms]]
   (let [now (or now-ms (System/currentTimeMillis))]
-    (vec (for [{:keys [state awaiting? at-cap? due-at attempts] :as r} (records)
+    (vec (for [{:keys [state awaiting? at-cap? due-at ordinal] :as r} (records)
                :when (and (= :pending state) (not awaiting?) (not at-cap?) due-at
                           (<= (.toEpochMilli (java.time.Instant/parse due-at)) now))]
-           {:record r :attempt (inc attempts)}))))
+           {:record r :attempt (inc (or ordinal 0))}))))
 
 (defn ^{:malli/schema [:=> [:cat :map :int :map] :map]}
   attempted!
-  "Record that attempt `n` was admitted on `target`: the reaction is awaited again. Recording the
-   same attempt twice — one interrupted after its admission and dispatched again under its own
+  "Record that the attempt of ordinal `n` was admitted on `target`: the record's ordinal becomes
+   `n`, its budget counts one more attempt, and the reaction is awaited again. Recording the same
+   ordinal twice — an attempt interrupted after its admission and dispatched again under its own
    key — counts it once."
   [r n target]
   (update-record! (:project r) (:trigger r) (:identity r)
                   (fn [rec]
-                    (if (= n (inc (:attempts rec)))
-                      (-> rec (assoc :attempts n :awaiting? true :target target) (dissoc :due-at))
+                    (if (= n (inc (or (:ordinal rec) 0)))
+                      (-> rec (assoc :ordinal n :attempts (inc (:attempts rec)) :awaiting? true
+                                     :target target)
+                          (dissoc :due-at))
                       rec))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
@@ -183,41 +263,29 @@
   (update-record! (:project r) (:trigger r) (:identity r)
                   #(assoc % :state :settled :awaiting? false :settled-at (clock/now-iso))))
 
-(defn- unanswered-blocker [rec] (when (= :exhausted (:state rec)) (last (:blockers rec))))
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  stale-answered!
+  "Record that superseded record `r` has no kept blocker left standing — answered, or never kept
+   — so no later pass reads its owner for one."
+  [r]
+  (update-record! (:project r) (:trigger r) (:identity r) #(assoc % :stale-answered? true)))
 
-(defn ^{:malli/schema [:=> [:cat :any :any [:maybe :string] :string] [:vector :map]]}
-  supersede!
-  "A newer identity `identity` for item `ref` opened its reaction under `trigger`: every :pending
-   or :exhausted record of an older identity for the same project, trigger and ref becomes
-   :superseded. Answers the kept blockers that may stand unanswered, as [{:owner :seq}], for the
-   host to answer. An item with no ref is superseded by nothing."
-  [project trigger ref identity]
-  (if-not ref
-    []
-    (vec (for [r (records)
-               :when (and (= (name project) (:project r)) (= (name trigger) (:trigger r))
-                          (= ref (:ref r)) (not= identity (:identity r))
-                          (#{:pending :exhausted} (:state r)))
-               :let [blocker (unanswered-blocker r)]
-               :when (do (update-record! (:project r) (:trigger r) (:identity r)
-                                         #(assoc % :state :superseded :awaiting? false
-                                                 :superseded-by identity))
-                         blocker)]
-           {:owner (:owner r) :seq blocker}))))
-
-(defn- blocker-body [{:keys [trigger ref identity attempts last-outcome]}]
-  (let [item (or ref identity)]
+(defn- blocker-body [{:keys [trigger ref identity ordinal first-fire? last-outcome]}]
+  (let [item  (or ref identity)
+        tries (+ (or ordinal 0) (if (false? first-fire?) 0 1))]
     {:format  :blocker
      :summary (str "nido's " trigger " trigger reacted to " item " and the reaction failed "
-                   (inc attempts) " time" (when (pos? attempts) "s")
-                   " — the first fire and " attempts " retr" (if (= 1 attempts) "y" "ies")
+                   tries " time" (when (not= 1 tries) "s")
+                   (if (false? first-fire?)
+                     " — every attempt since it took over an earlier change's reaction"
+                     (str " — the first fire and " ordinal " retr" (if (= 1 ordinal) "y" "ies")))
                    ", the last ending " (name (or last-outcome :unknown)) ". The item has not changed "
                    "since, so nothing will try it again unless you say so.")
      :needs   (str "Should nido try reacting to " item " again?")
-     :after   (str "Try again starts a fresh run of attempts with the same backoff; Let it be "
+     :after   (str "Try again renews its budget of attempts, with the same backoff; Let it be "
                    "leaves the item as it stands. A new change to the item reacts on its own either way.")
      :options [{:label "Try again"
-                :summary (str "Attempt the " trigger " reaction to " item " again, with a fresh count.")}
+                :summary (str "Attempt the " trigger " reaction to " item " again, with a renewed budget.")}
                {:label "Let it be"
                 :summary (str "Stop retrying the " trigger " reaction to " item ".")}]}))
 
@@ -241,7 +309,8 @@
 (defn ^{:malli/schema [:=> [:cat :map [:maybe :string]] :any]}
   answered!
   "The person answered the record's kept blocker with the branch labelled `label`: \"Try again\"
-   makes it :pending with its count reset, due now — answered :pending; \"Let it be\" makes it
+   makes it :pending with its budget renewed and its ordinal kept, due now — so its next attempt
+   is admitted under an ordinal no earlier attempt used — answered :pending; \"Let it be\" makes it
    :dropped — answered :dropped. Any other answer leaves it :exhausted and answers {:blocker
    content} for a fresh blocker restating the two options."
   [r label]

@@ -96,9 +96,9 @@
           (intake/dispatch-claims! t)
           (intake/retry-pass! t)
           (is (= 1 (:attempts (the-record))))
-          (is (contains? (turns-of c k) (str (:unit target) " attempt 1"))
+          (is (some #(.startsWith ^String % (str (:unit target) " attempt 1 ")) (turns-of c k))
               "the attempt is a new turn on the reaction's own unit")
-          (testing "the attempt is keyed by its target, the identity and its number"
+          (testing "the attempt is keyed by its target, the identity and its ordinal"
             (is (some #(= "fire/brian/watch/event/page-1@E1/attempt/1" (:key %)) @(:sent c)))))))))
 
 (deftest an-attempt-is-not-made-while-the-trigger-breaker-is-open-or-the-reaction-is-settled
@@ -187,10 +187,22 @@
           (ws/append-entry! :brian (:owner r) {:kind :blocker-answered}
                             (pr-str {:format :blocker-answered :blocker-seq (last (:blockers r))
                                      :letter "A" :label "Try again" :summary "Attempt it again."}))
-          (intake/retry-pass! t)
-          (is (= :pending (:state (the-record))) "its own blocker and answer settle nothing")
-          (is (= 1 (:attempts (the-record))) "a fresh count, and a further attempt made at once")
-          (is (true? (:awaiting? (the-record)))))))))
+          (let [k     (wcore/ws-key :brian (:owner r))
+                turns (turns-of c k)
+                sent  (count @(:sent c))]
+            (intake/retry-pass! t)
+            (let [r' (the-record)]
+              (is (= :pending (:state r')) "its own blocker and answer settle nothing")
+              (is (= 1 (:attempts r')) "a renewed budget, and a further attempt made at once")
+              (is (= 3 (:ordinal r')) "under the next ordinal, never one an earlier attempt used")
+              (is (true? (:awaiting? r')))
+              (let [new-sent (drop sent @(:sent c))]
+                (is (some #(= "fire/brian/triage-new/event/page-1@E1/attempt/3" (:key %)) new-sent))
+                (is (not-any? #(re-find #"/attempt/[12]$" (str (:key %))) new-sent)
+                    "no key an earlier attempt committed is sent again"))
+              (let [fresh (remove turns (turns-of c k))]
+                (is (= 1 (count fresh)) "the renewed attempt actually runs: a new turn in the core")
+                (is (= fresh [(:turn (:target r'))]) "and it is the turn the record awaits")))))))))
 
 (deftest closing-the-owner-settles-a-pending-reaction
   (with-home
@@ -210,19 +222,142 @@
               "no attempt was sent")
           (is (empty? (ws/entries-of :brian owner :blocker)) "and no blocker"))))))
 
-(deftest a-new-identity-supersedes-a-pending-retry
+(defn- deliver-as! [event-id]
+  (sources/emit-broadcast! {:type :test-src :source-config {:type :test-src :view :bugs :project :brian}
+                            :event-id event-id :payload {:id "BR-9" :title "Crash"}}))
+
+(defn- unit-turns [c ws-id unit]
+  (->> (vals (:turns (get @(:states c) (wcore/ws-key :brian ws-id))))
+       (filter #(= unit (:unit %))) (map :id) set))
+
+(deftest a-real-change-takes-over-a-retry-while-the-older-triage-is-open-and-idle
+  (with-home
+    (fn [c]
+      (retry/register-settled! :triage-bug work/triage-settled?)
+      ;; The triage gate, as it answers a ticket whose triage unit is still open: underway. It
+      ;; refuses every first fire here, so whatever runs for the item got past it by supersession.
+      (with-redefs [nido.coordinator.record.tickets/gate-decision (fn [_ _] :skip-active)]
+      (let [t (tbp triage)]
+        (with-redefs [nido.coordinator.record.tickets/gate-decision (fn [_ _] :spawn)]
+          (deliver-as! "page-1@E1")
+          (intake/dispatch-claims! t))
+        (let [old (the-record) {:keys [ws-id unit]} (:target old)]
+          (end-turn! c (:target old) :failed)
+          (intake/retry-pass! t)
+          (is (= :open (get-in @(:states c) [(wcore/ws-key :brian ws-id) :units unit :status]))
+              "the failed triage's unit is still open, and idle")
+          (deliver-as! "page-1@E2")
+          (intake/dispatch-claims! t)
+          (let [newer (retry/record "brian" "triage-new" "page-1@E2")]
+            (is (= :superseded (:state (retry/record "brian" "triage-new" "page-1@E1"))))
+            (is (= :pending (:state newer)))
+            (is (= [unit (:owner old)] [(:unit (:target newer)) (:owner newer)])
+                "the newer identity takes over the older reaction's unit and owner"))
+          (let [before (unit-turns c ws-id unit)]
+            (intake/retry-pass! t)
+            (let [newer (retry/record "brian" "triage-new" "page-1@E2")]
+              (is (= 1 (:ordinal newer)) "attempted at once, the unit being idle and unsettled")
+              (is (some #(= "fire/brian/triage-new/event/page-1@E2/attempt/1" (:key %)) @(:sent c)))
+              (is (= 1 (count (remove before (unit-turns c ws-id unit))))
+                  "as a new turn on the older reaction's unit"))
+            (is (= 1 (count (vals (:units (get @(:states c) (wcore/ws-key :brian ws-id))))))
+                "no second unit opened"))))))))
+
+(deftest a-real-change-is-not-refused-by-the-first-fire-checks-but-a-first-fire-still-is
   (with-home
     (fn [c]
       (let [t (tbp watched)]
-        (deliver! "page-1@E1")
+        (deliver-as! "page-1@E1")
         (intake/dispatch-claims! t)
         (let [old (the-record)]
           (end-turn! c (:target old) :failed)
           (intake/retry-pass! t)
-          ;; Its unit closed, the item's next change opens a reaction of its own.
-          (swap! (:states c) update (wcore/ws-key :brian (:owner old))
-                 (fn [st] (update st :units update-vals #(assoc % :status :closed))))
-          (deliver! "page-1@E2")
+          (testing "over a pending retry, the newer identity is not answered :running"
+            (deliver-as! "page-1@E2")
+            (intake/dispatch-claims! t)
+            (is (= :superseded (:state (retry/record "brian" "watch" "page-1@E1"))))
+            (intake/retry-pass! t)
+            (is (= 1 (:ordinal (retry/record "brian" "watch" "page-1@E2")))))
+          (testing "with no pending or exhausted retry of the item, an identity is a first fire"
+            (retry/settle! (retry/record "brian" "watch" "page-1@E2"))
+            (let [sent (count @(:sent c))]
+              (deliver-as! "page-1@E3")
+              (intake/dispatch-claims! t)
+              (is (nil? (retry/record "brian" "watch" "page-1@E3"))
+                  "open-fire!'s :running answer refuses it while the unit is open: nothing armed")
+              (is (not-any? #(re-find #"page-1@E3" (str (:key %))) (drop sent @(:sent c)))
+                  "and nothing sent to the core"))))))))
+
+(deftest a-real-change-under-an-open-breaker-still-replaces-the-older-retry
+  (with-home
+    (fn [c]
+      (let [t (tbp watched)]
+        (deliver-as! "page-1@E1")
+        (intake/dispatch-claims! t)
+        (end-turn! c (:target (the-record)) :failed)
+        (intake/retry-pass! t)
+        (make-due!)
+        (with-redefs [nido.coordinator.daemon.breakers/tripped? (constantly true)]
+          (deliver-as! "page-1@E2")
           (intake/dispatch-claims! t)
+          (intake/retry-pass! t)
+          (is (= :superseded (:state (retry/record "brian" "watch" "page-1@E1")))
+              "the older retry is replaced, so it is never attempted after the newer change")
+          (is (= 0 (:ordinal (retry/record "brian" "watch" "page-1@E2")))
+              "the newer attempt is what the breaker holds back"))
+        (intake/retry-pass! t)
+        (is (= 1 (:ordinal (retry/record "brian" "watch" "page-1@E2"))) "and it runs once the breaker closes")
+        (is (zero? (:ordinal (retry/record "brian" "watch" "page-1@E1"))))))))
+
+(deftest a-repeat-starts-no-second-retry
+  (with-home
+    (fn [c]
+      (let [t   (tbp watched)
+            env {:broadcast {:type :test-src :source-config {:type :test-src :view :bugs :project :brian}
+                             :event-id "page-1@E1" :payload {:id "BR-9" :title "Crash"}}}]
+        (deliver-as! "page-1@E1")
+        (intake/dispatch-claims! t)
+        (end-turn! c (:target (the-record)) :failed)
+        (intake/retry-pass! t)
+        (make-due!)
+        (intake/retry-pass! t)
+        (let [r    (the-record)
+              sent (count @(:sent c))]
+          (is (= 1 (:ordinal r)))
+          ;; The envelope dispatched again, as a restart does with a claimed one.
+          (intake/dispatch! env t)
+          (intake/dispatch! env t)
+          (is (= 1 (count (retry/records))) "one record for the identity")
+          (is (= r (the-record)) "the record is untouched: no budget renewed, no ordinal reset")
+          (is (= sent (count @(:sent c))) "the repeat sends nothing to the core"))))))
+
+(deftest a-replaced-retrys-question-is-answered-by-the-next-pass
+  (with-home
+    (fn [c]
+      (let [t (tbp watched)]
+        (deliver-as! "page-1@E1")
+        (intake/dispatch-claims! t)
+        (fail-through-cap! c t)
+        (let [old   (the-record)
+              owner (:owner old)
+              kept  (last (:blockers old))]
+          (is (= :exhausted (:state old)))
+          (is (= kept (pipeline/owed-blocker :brian owner)) "its question is on Needs you")
+          (deliver-as! "page-1@E2")
+          (intake/dispatch-claims! t)
+          (testing "a crash after the newer record's write leaves the older file stale; the pass heals it"
+            (#'retry/update-record! "brian" "watch" "page-1@E1" #(assoc % :state :exhausted))
+            (is (= :superseded (:state (first (filter #(= "page-1@E1" (:identity %)) (retry/records)))))
+                "read as superseded from the newer record's write on"))
+          (intake/retry-pass! t)
           (is (= :superseded (:state (retry/record "brian" "watch" "page-1@E1"))))
-          (is (= :pending (:state (retry/record "brian" "watch" "page-1@E2")))))))))
+          (let [answers (filter #(= kept (:blocker-seq %)) (ws/entries-of :brian owner :blocker-answered))]
+            (is (= 1 (count answers)) "answered once")
+            (is (= :nido (:by (first answers))))
+            (is (nil? (:grants (first answers))) "carrying no grants")
+            (is (re-find #"page-1@E2" (:summary (first answers))) "naming the newer identity"))
+          (is (not= kept (pipeline/owed-blocker :brian owner)) "no stale question stays on Needs you")
+          (intake/retry-pass! t)
+          (is (= 1 (count (filter #(= kept (:blocker-seq %))
+                                  (ws/entries-of :brian owner :blocker-answered))))
+              "a later pass answers nothing twice"))))))

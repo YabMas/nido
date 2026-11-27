@@ -430,7 +430,7 @@
     {:signature [:=> [:catn [:routed :map] [:unit :string] [:goal :string]] :map]})
   (Operation fire-key
     "The core command key a fire is admitted under: its target and its envelope's identity, plus
-     the attempt number the retry rule issued it under — so an envelope dispatched again repeats as
+     the attempt ordinal the retry rule issued it under — so an envelope dispatched again repeats as
      a no-op. A fire made by hand, carrying no identity, is keyed by the fallback it names."
     {:signature [:=> [:catn [:kind :string] [:project :any] [:trigger :string] [:routed :map] [:fallback :any]] :string]})
   (Operation open-reaction!
@@ -448,7 +448,7 @@
     {:signature [:=> [:catn [:project ProjectName] [:target :map]] :map]})
   (Operation attempt!
     "Dispatch one attempt of a reaction, keyed by its target, the envelope's identity and the
-     attempt number: a new turn on its own unit while open, else a new unit on the item's
+     attempt ordinal: a new turn on its own unit while open, else a new unit on the item's
      workstream, or a new run. Answers {:result :target}."
     {:signature [:=> [:catn [:routed :map] [:target :map]] :map] :delegates [fire-key start-reaction!]})
   (Operation triage-settled?
