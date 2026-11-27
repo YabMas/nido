@@ -294,7 +294,9 @@ def parse_claude_jsonl(path, source, keys):
                                                     "sidechain": sidechain}))
                 return rs, es
             text = _text_of(c)
-            if o.get("isMeta") or o.get("isCompactSummary"):
+            # Injected text, not a person's prompt: a transcript marks it isMeta,
+            # a stream log isSynthetic (a skill's body, for one).
+            if o.get("isMeta") or o.get("isSynthetic") or o.get("isCompactSummary"):
                 kind = "meta_prompt"
             else:
                 kind = "prompt"
@@ -673,14 +675,16 @@ def main():
         from datetime import datetime
         until_s = datetime.fromisoformat(a.until.replace("Z", "+00:00")).timestamp()
     for c in sorted(codex_logs, key=lambda c: (c["file"], c["launch"])):
-        if until_s and _mtime(c["file"]) >= until_s:
-            continue  # written after the window closed
         sid = c["codex_sid"]
         if sid and sid in rollouts:
             # Hand the log's attribution keys to the rollout's rows.
             c["rollout"] = rollouts[sid]["rollout"]
             c["rollout_tasks"] = rollouts[sid]["tasks"]
             totals.append(checked("total", {**c, "kind": "rollout-link"}))
+        elif until_s and _mtime(c["file"]) >= until_s:
+            # The cutoff bounds each row by what dates it: a link's rollout rows
+            # carry their own timestamps, a footer only its log's last write.
+            continue  # written after the window closed
         elif c["rounded_total"] is not None:
             totals.append(checked("total", {**c, "kind": "aggregate",
                                             "tokens": c["rounded_total"],

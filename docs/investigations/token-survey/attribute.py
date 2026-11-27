@@ -394,22 +394,48 @@ def main():
             elif k == "result" and e.get("out") is not None:
                 results_out[(e["file"], e["launch"])] += e["out"]
 
-    mark_ords = {}
+    # Skill transitions are read off the launch, not off one file: every copy
+    # of it (a stream, its transcript) contributes its markers, each placed in
+    # the launch's own order just before the first response after it in its file
+    # — or after that file's last response when none follows — so a prompt only
+    # the transcript records still governs a response only the stream holds.
+    launch_marks = None
 
-    def skill_at(fp, ord_):
-        marks = skill_marks.get(fp)
-        if not marks:
+    def build_launch_marks():
+        in_file = collections.defaultdict(list)   # file -> [(ord, response)]
+        for r in responses:
+            in_file[r["file"]].append((r["ord"], r))
+            if r.get("transcript") and r["transcript"] != r["file"]:
+                in_file[r["transcript"]].append((r["transcript_ord"], r))
+        out = collections.defaultdict(list)
+        for fp, marks in skill_marks.items():
+            rs = sorted(in_file.get(fp, []), key=lambda x: x[0])
+            if not rs:
+                continue
+            ords = [x[0] for x in rs]
+            for o, role, _ in marks:
+                # A Skill call carries the ordinal of the response that made it,
+                # which keeps the role it had: the mark acts from the next one.
+                k = bisect.bisect_right(ords, o)
+                at, side = (rs[k][1], 0) if k < len(rs) else (rs[-1][1], 2)
+                out[launch_of(at)].append(((tuple(at["_launch_ord"]), side, o), role))
+        for v in out.values():
+            v.sort(key=lambda x: x[0])
+        return {k: ([m[0] for m in v], [m[1] for m in v]) for k, v in out.items()}
+
+    def skill_of(r):
+        nonlocal launch_marks
+        if launch_marks is None:
+            launch_marks = build_launch_marks()
+        got = launch_marks.get(launch_of(r))
+        if not got:
             return None
-        ords = mark_ords.get(fp)
-        if ords is None:
-            ords = mark_ords[fp] = [m[0] for m in marks]
-        # Only marks strictly before the response: a Skill call carries the
-        # ordinal of the response that made it, which keeps the role it had.
-        i = bisect.bisect_left(ords, ord_) - 1
+        keys, roles = got
+        i = bisect.bisect_left(keys, (tuple(r["_launch_ord"]), 1)) - 1
         # The latest marker governs: a Skill call starts its skill's role, and
         # one that maps to none returns the turn to its base role; a prompt
         # ends whatever skill ran before it, starting its own '/<skill>' if any.
-        return marks[i][1] if i >= 0 else None
+        return roles[i] if i >= 0 else None
 
     # ---------------------------------------------------------- codex links
     rollout_log = collections.defaultdict(list)   # rollout -> its log launches, in order
@@ -551,8 +577,7 @@ def main():
                     else:
                         role = "implementation seats"
             # Within any turn, a skill started in it holds the role that follows.
-            fp = r.get("transcript") or r["file"]
-            sr = skill_at(fp, r.get("transcript_ord", r["ord"]) if r.get("transcript") else r["ord"])
+            sr = skill_of(r)
             if sr:
                 role = sr
             prompt_tok_chars = first_prompt.get(r.get("transcript") or r["file"])
