@@ -440,7 +440,7 @@ def main():
                 stream_out[k] += r.get("out") or 0
 
     # Fresh launches: first response of each launch whose record shows a fresh start.
-    seen_sid_in_run = collections.defaultdict(set)
+    seen_conv = collections.defaultdict(set)   # container -> conversations launched in it
     log_mtime = {(l["run_dir"], l["file"]): l["mtime"] for l in by_table["log_file"]}
 
     out_rows = []
@@ -468,7 +468,7 @@ def main():
 
     launch_first = set()
     for r in responses:
-        lk = (r["file"], r.get("launch"))
+        lk = launch_of(r)
         if lk not in launch_first:
             launch_first.add(lk)
             r["_first_in_launch"] = True
@@ -595,20 +595,30 @@ def main():
     def launch_freshness(r):
         """Whether a launch started fresh (True), carried a conversation (False) or
         shows neither (None), from the launch's own record alone, whatever rule
-        claims its rows: a core turn's run number, a review run's sessions, or
-        the transcript file's first message."""
+        claims its rows. A launch of a conversation already launched in the same
+        container (a core turn's directory, a review run, a file) carries it on.
+        Otherwise a core turn's run-1 starts fresh and a later run resumes; a
+        review run's first launch of a session starts fresh; and a transcript
+        shows it in its first message."""
         if not r.get("_first_in_launch"):
             return None
+        if r.get("_link") and r.get("_link_launch") is None:
+            return None   # launches of one log that its rollout cannot separate
+        container = (r.get("turn_dir") if r["src"] == "turn-stream"
+                     else r.get("_review_run") or r["file"])
+        conv = (r.get("sid"), r.get("agent"))
+        if r.get("sid"):
+            if conv in seen_conv[container]:
+                return False
+            seen_conv[container].add(conv)
+        by_transcript = {"fresh": True, "carried": False}.get(r.get("file_start"))
+        if r.get("agent"):
+            return by_transcript   # a subagent's own conversation: its transcript's start
         if r["src"] == "turn-stream":
             return r.get("turn_run") == 1
-        run = r.get("_review_run")
-        if run:
-            sid = r.get("sid")
-            carried = sid in seen_sid_in_run[run]
-            if sid:
-                seen_sid_in_run[run].add(sid)
-            return not carried
-        return {"fresh": True, "carried": False}.get(r.get("file_start"))
+        if r.get("_review_run"):
+            return True
+        return by_transcript
 
     pending_sub = []
     for r in responses:
@@ -713,6 +723,13 @@ def sid_of(r):
     return r.get("sid")
 
 
+def launch_of(r):
+    """A launch: one conversation's run in one log — the file, its init ordinal,
+    and the subagent whose conversation it is, if any."""
+    k = f'{r["file"]}#{r.get("launch")}'
+    return k + f'@{r["agent"]}' if r.get("agent") else k
+
+
 def make_row(r, role, ws_id, rule, run_id, attempt, rnd, fresh, pchars):
     measured_cats = [c for c in ("inp", "cr", "cw", "out") if r.get(c) is not None]
     return {
@@ -725,7 +742,7 @@ def make_row(r, role, ws_id, rule, run_id, attempt, rnd, fresh, pchars):
         "first_prompt_chars": pchars if r.get("_first_in_launch") else None,
         "first_in_launch": bool(r.get("_first_in_launch")),
         "sidechain": bool(r.get("sidechain")), "subagent_of": r.get("subagent_of"),
-        "file": r["file"], "sid": r.get("sid"), "launch_key": f'{r["file"]}#{r.get("launch")}',
+        "file": r["file"], "sid": r.get("sid"), "launch_key": launch_of(r),
         "file_start": r.get("file_start"),
         "_turn_dir": r.get("turn_dir"), "turn_run": r.get("turn_run"),
     }

@@ -487,8 +487,10 @@ def main():
     unknown = [r for r in firsts if r.get("fresh") is None]
     w("### System-prompt size")
     w("")
-    w(f"Read only from launches whose own record shows a fresh start: a core turn's run-1, the first launch of "
-      f"a session in a review run, or a transcript whose first record has no parent. Of {len(firsts):,} launches, "
+    w(f"Read only from launches whose own record shows a fresh start: the first launch of its session in a core "
+      f"turn's run-1 or in a review run, or a transcript whose first record has no parent. A later launch of a "
+      f"conversation already launched there resumes it, and launches of one log that its rollout cannot separate "
+      f"show neither. Of {len(firsts):,} launches, "
       f"{len(fresh):,} ({pct(len(fresh), len(firsts))}) are fresh, {len(carried):,} ({pct(len(carried), len(firsts))}) "
       f"resume a carried conversation and {len(unknown):,} ({pct(len(unknown), len(firsts))}) show neither "
       f"(freshness unknown); only the fresh ones are measured here. A fresh launch's starting context (its first "

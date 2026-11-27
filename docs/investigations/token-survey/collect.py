@@ -135,6 +135,9 @@ def parse_claude_jsonl(path, source, keys):
                 row = {"mid": msg["id"], "ts": o.get("timestamp"), "model": msg.get("model"),
                        "src": source, "file": path, "ord": ord_, "sid": sid,
                        "cwd": o.get("cwd"), "sidechain": sidechain, "launch": launch,
+                       # The subagent conversation it belongs to: a stream names
+                       # the spawning call, a transcript the agent's id.
+                       "agent": o.get("parent_tool_use_id") or o.get("agentId"),
                        "entrypoint": o.get("entrypoint")}
                 row.update(_claude_usage(msg["usage"]))
                 row.update(keys)
@@ -171,7 +174,8 @@ def parse_claude_jsonl(path, source, keys):
     for r in responses:
         # The file's own start: no parent is a fresh conversation, a parent is one
         # carried over from before the file, and no message at all shows neither.
-        r["file_start"] = ("unknown" if first_parent == "unseen"
+        # Only a transcript records parents; a stream log's lines carry none.
+        r["file_start"] = ("unknown" if first_parent == "unseen" or source != "transcript"
                            else "fresh" if first_parent is None else "carried")
     return responses, events, failures
 
@@ -582,8 +586,8 @@ def merge_copy(copies, row):
             prev[k] = row[k]
     prev["sidechain"] = prev.get("sidechain") or row.get("sidechain")
     if SRC_RANK[row["src"]] < SRC_RANK[prev["src"]]:
-        for k in ("src", "file", "ord", "launch", "turn_dir", "turn_run", "run_dir"):
-            if row.get(k) is not None or k in ("src", "file", "ord", "launch"):
+        for k in ("src", "file", "ord", "launch", "agent", "turn_dir", "turn_run", "run_dir"):
+            if row.get(k) is not None or k in ("src", "file", "ord", "launch", "agent"):
                 prev[k] = row.get(k)
     if row["src"] == "transcript":
         prev["transcript"] = row["file"]

@@ -179,8 +179,8 @@ The context a call sends is its input + cache-read + cache-write tokens. Per rol
 | review loop: fix | 7,636 | 109.5k | 236.6k | 18 | 97.7% |
 | review loop: warden | 981 | 73.2k | 102.0k | 1 | 81.5% |
 | review loop: verdict | 1,032 | 70.1k | 92.2k | 6 | 88.1% |
-| implementation seats | 18,303 | 110.9k | 261.4k | 3 | 97.9% |
-| local CI/fix | 133 | 191.0k | 214.8k | 50 | 99.2% |
+| implementation seats | 18,303 | 110.9k | 261.4k | 4 | 97.9% |
+| local CI/fix | 133 | 191.0k | 214.8k | 40 | 99.2% |
 | landing | 87 | 84.9k | 121.1k | 30 | 97.3% |
 | conductor turns | 10,603 | 30.3k | 45.9k | 3 | 81.3% |
 | operator chat | 775 | 64.1k | 74.0k | 4 | 93.4% |
@@ -193,11 +193,11 @@ Calls whose context exceeds 200k tokens: 17,264 (11.4% of calls), carrying **28.
 
 ### Repeated reads
 
-Of 27,130 `Read` calls, **6,966 (25.7%) re-read a path already read in the same launch**. Their results come to an estimated 9.2M tokens on the call that first receives them, and 166.2M more re-sent, because every later call in the launch re-sends them until the context is compacted (estimated at 4 characters per token). Codex reads files through scripts that run several commands and name no path, so which of its results are repeated reads is unknown: its 15,673 tool calls returned an estimated 632.1M tokens over every call that carried them (17.8% of all tool-result tokens), an unknown part of which belongs in this figure.
+Of 27,130 `Read` calls, **6,949 (25.6%) re-read a path already read in the same launch**. Their results come to an estimated 9.2M tokens on the call that first receives them, and 164.2M more re-sent, because every later call in the launch re-sends them until the context is compacted (estimated at 4 characters per token). Codex reads files through scripts that run several commands and name no path, so which of its results are repeated reads is unknown: its 15,673 tool calls returned an estimated 632.1M tokens over every call that carried them (18.3% of all tool-result tokens), an unknown part of which belongs in this figure.
 
 ### Subagent fan-out
 
-Responses made inside subagents: **1.48B tokens (9.1%)** over 193 subagent launches; 190 `Agent`/`Task` calls were recorded. By role:
+Responses made inside subagents: **1.48B tokens (9.1%)** over 233 subagent launches; 190 `Agent`/`Task` calls were recorded. By role:
 
 | role | subagent tokens | share of the role |
 |---|---:|---:|
@@ -209,54 +209,54 @@ Responses made inside subagents: **1.48B tokens (9.1%)** over 193 subagent launc
 
 ### System-prompt size
 
-Read only from launches whose own record shows a fresh start: a core turn's run-1, the first launch of a session in a review run, or a transcript whose first record has no parent. Of 12,519 launches, 11,304 (90.3%) are fresh, 1,178 (9.4%) resume a carried conversation and 37 (0.3%) show neither (freshness unknown); only the fresh ones are measured here. A fresh launch's starting context (its first call's input + cache-write + cache-read) holds the system prompt, the tool definitions and the first prompt; the first prompt is estimated from its recorded text at 4 characters per token, and the remainder is reported as the harness's system prompt and tools (an estimate).
+Read only from launches whose own record shows a fresh start: the first launch of its session in a core turn's run-1 or in a review run, or a transcript whose first record has no parent. A later launch of a conversation already launched there resumes it, and launches of one log that its rollout cannot separate show neither. Of 12,626 launches, 10,452 (82.8%) are fresh, 2,136 (16.9%) resume a carried conversation and 38 (0.3%) show neither (freshness unknown); only the fresh ones are measured here. A fresh launch's starting context (its first call's input + cache-write + cache-read) holds the system prompt, the tool definitions and the first prompt; the first prompt is estimated from its recorded text at 4 characters per token, and the remainder is reported as the harness's system prompt and tools (an estimate).
 
 | role | fresh launches | median starting context (measured) | median first prompt (est.) | median harness system prompt + tools (est.) |
 |---|---:|---:|---:|---:|
-| intake/triage | 4 | 54.4k | 183 | 54.2k |
-| baseline authoring | 295 | 160.5k | 526 | 159.9k |
+| intake/triage | 3 | 54.4k | 180 | 54.2k |
+| baseline authoring | 119 | 45.0k | 482 | 44.5k |
 | baseline rounds: judge | 865 | 32.9k | 15.9k | 16.9k |
 | baseline rounds: amend | 698 | 45.9k | 16.4k | 30.8k |
-| design authoring | 284 | 110.6k | 486 | 110.1k |
+| design authoring | 73 | 44.9k | 515 | 44.4k |
 | design rounds: judge | 2,365 | 26.2k | 2.6k | 19.9k |
 | design rounds: amend | 1,278 | 50.9k | 19.4k | 31.3k |
 | review loop: judge | 411 | 28.1k | 5.3k | 23.2k |
 | review loop: fix | 64 | 50.3k | 4.2k | 45.8k |
 | review loop: warden | 303 | 28.3k | 14.3k | 10.0k |
 | review loop: verdict | 167 | 54.3k | 11.2k | 45.9k |
-| implementation seats | 841 | 60.9k | 421 | 60.6k |
+| implementation seats | 374 | 50.0k | 386 | 49.7k |
 | conductor turns | 2,679 | 28.1k | 367 | 27.7k |
 | review-loop analysis | 140 | 53.2k | 310 | 52.9k |
 | review-queue grooming | 3 | 51.3k | 118 | 51.2k |
 | title sweep | 514 | 78.0k | 61 | 78.0k |
 | unattributed | 305 | 27.8k | 1.7k | 23.1k |
 
-88 fresh launches have no recorded first prompt (its text is in neither a prompt file nor the transcript), so their first prompt cannot be separated from the harness; they are left out of the estimate above.
+91 fresh launches have no recorded first prompt (its text is in neither a prompt file nor the transcript), so their first prompt cannot be separated from the harness; they are left out of the estimate above.
 
-Median harness estimate per model: claude-opus-5-5: 27.7k (8,857 launches); gpt-6.1-sol: 22.9k (1,763 launches); claude-haiku-5-5: 78.0k (519 launches); claude-fable-5-2: 29.3k (69 launches); claude-sonnet-5-5: 27.5k (6 launches); claude-opus-5: 23.8k (2 launches).
+Median harness estimate per model: claude-opus-5-5: 27.7k (8,000 launches); gpt-6.1-sol: 22.9k (1,763 launches); claude-haiku-5-5: 78.0k (521 launches); claude-fable-5-2: 29.3k (69 launches); claude-sonnet-5-5: 27.5k (6 launches); claude-opus-5: 23.8k (2 launches).
 
-Because the prefix is re-sent on every call of the launch, the harness estimate summed over every call of the fresh launches comes to **4.36B tokens (26.8%)**, 91.9% of it in cache-read by those calls' recorded categories.
+Because the prefix is re-sent on every call of the launch, the harness estimate summed over every call of the fresh launches comes to **3.55B tokens (21.8%)**, 90.4% of it in cache-read by those calls' recorded categories.
 
 ### Tool output volume
 
-Tool results add an estimated 201.8M tokens on the call that first receives them and 3.34B re-sent on the calls after that one in the same launch, up to the next compaction (a call whose context is under half the previous call's; 4 characters per token). Largest tools:
+Tool results add an estimated 202.1M tokens on the call that first receives them and 3.26B re-sent on the calls after that one in the same launch, up to the next compaction (a call whose context is under half the previous call's; 4 characters per token). Largest tools:
 
 | tool | calls | result tokens when returned (est.) | re-sent on later calls (est.) |
 |---|---:|---:|---:|
-| Bash | 73,792 | 50.8M | 1.80B |
-| Read | 27,131 | 45.7M | 766.2M |
+| Bash | 73,792 | 51.0M | 1.72B |
+| Read | 27,131 | 45.7M | 766.5M |
 | exec | 15,662 | 85.9M | 546.1M |
 | Grep | 28,406 | 14.9M | 203.7M |
 | Glob | 1,935 | 660.8k | 6.4M |
-| WebFetch | 59 | 145.9k | 4.9M |
 | mcp__nido-conductor__state | 2,683 | 2.6M | 2.0M |
-| Agent | 190 | 43.3k | 2.5M |
-| ToolSearch | 3,109 | 366.0k | 762.6k |
-| WebSearch | 61 | 57.8k | 1.0M |
-| Write | 2,338 | 111.2k | 852.0k |
-| Edit | 2,482 | 105.8k | 745.0k |
+| Agent | 190 | 86.2k | 3.5M |
+| WebFetch | 59 | 145.9k | 1.1M |
+| ToolSearch | 3,109 | 366.1k | 769.3k |
+| Write | 2,338 | 111.2k | 821.2k |
+| mcp__plugin_figma_figma__get_metadata | 13 | 16.1k | 841.4k |
+| Edit | 2,482 | 105.8k | 716.6k |
 
-10,870 results exceed 20,000 characters; the part above that line accounts for an estimated 356.0M tokens including re-sends.
+10,870 results exceed 20,000 characters; the part above that line accounts for an estimated 356.1M tokens including re-sends.
 
 ### Retries
 
@@ -268,16 +268,16 @@ An entity is a workstream, or a run that names no workstream. Its reason is the 
 
 | # | workstream / run | title | phase with most tokens | tokens | share | reason |
 |---:|---|---|---|---:|---:|---|
-| 1 | `brian/ws-20261120-d22b85` | Citations composed server-side per style and scope | implementation seats (56.0%) | 682.8M | 4.2% | tool-output share: 31.4% vs median 1.0% (32.7×) |
-| 2 | `brian/ws-20261125-c094c2` | Student access: Visible, Hidden, Excluded | implementation seats (59.5%) | 567.0M | 3.5% | tool-output share: 22.1% vs median 1.0% (23.0×) |
-| 3 | `brian/ws-20261124-f23d19` | Teacher toggles dialogue mode in editor | implementation seats (38.9%) | 435.6M | 2.7% | tool-output share: 24.9% vs median 1.0% (25.9×) |
-| 4 | `brian/ws-20261125-f0a73d` | Scheduled activity visibility window | implementation seats (55.1%) | 374.3M | 2.3% | tool-output share: 33.2% vs median 1.0% (34.6×) |
+| 1 | `brian/ws-20261120-d22b85` | Citations composed server-side per style and scope | implementation seats (56.0%) | 682.8M | 4.2% | tool-output share: 27.1% vs median 1.0% (28.2×) |
+| 2 | `brian/ws-20261125-c094c2` | Student access: Visible, Hidden, Excluded | implementation seats (59.5%) | 567.0M | 3.5% | tool-output share: 29.0% vs median 1.0% (30.2×) |
+| 3 | `brian/ws-20261124-f23d19` | Teacher toggles dialogue mode in editor | implementation seats (38.9%) | 435.6M | 2.7% | tool-output share: 24.8% vs median 1.0% (25.8×) |
+| 4 | `brian/ws-20261125-f0a73d` | Scheduled activity visibility window | implementation seats (55.1%) | 374.3M | 2.3% | tool-output share: 32.4% vs median 1.0% (33.7×) |
 | 5 | `nido/ws-20261125-69172e` | Unify workstream activity into one model | design rounds (49.5%) | 364.0M | 2.2% | tool-output share: 20.8% vs median 1.0% (21.6×) |
-| 6 | `brian/ws-20261116-325d89` | LaTeX in generated PDFs renders as maths | implementation seats (44.1%) | 277.4M | 1.7% | tool-output share: 18.8% vs median 1.0% (19.5×) |
-| 7 | `brian/ws-20261125-e58316` | Teacher views label Oral AI Dialogue apart from Written activities | implementation seats (74.2%) | 273.3M | 1.7% | tool-output share: 55.4% vs median 1.0% (57.6×) |
+| 6 | `brian/ws-20261116-325d89` | LaTeX in generated PDFs renders as maths | implementation seats (44.1%) | 277.4M | 1.7% | tool-output share: 18.0% vs median 1.0% (18.8×) |
+| 7 | `brian/ws-20261125-e58316` | Teacher views label Oral AI Dialogue apart from Written activities | implementation seats (74.2%) | 273.3M | 1.7% | tool-output share: 27.8% vs median 1.0% (28.9×) |
 | 8 | `nido/ws-20261123-0ee6ff` | Surface all open asks, isolate unit turns | design rounds (61.5%) | 267.2M | 1.6% | tool-output share: 19.2% vs median 1.0% (20.0×) |
-| 9 | `brian/ws-20261124-35a103` | Teacher quiz pictures and AI Dialogue changes | implementation seats (45.4%) | 236.7M | 1.5% | tool-output share: 22.8% vs median 1.0% (23.7×) |
-| 10 | `brian/ws-20261119-1c9605` | Sync toggle for dialogue course materials | implementation seats (51.3%) | 235.8M | 1.4% | tool-output share: 27.5% vs median 1.0% (28.6×) |
+| 9 | `brian/ws-20261124-35a103` | Teacher quiz pictures and AI Dialogue changes | implementation seats (45.4%) | 236.7M | 1.5% | tool-output share: 26.2% vs median 1.0% (27.3×) |
+| 10 | `brian/ws-20261119-1c9605` | Sync toggle for dialogue course materials | implementation seats (51.3%) | 235.8M | 1.4% | tool-output share: 26.5% vs median 1.0% (27.6×) |
 
 ## 6. Candidate levers, ranked by tokens saved
 
@@ -286,12 +286,12 @@ Each saving is computed from the rows of the driver it targets, under the assump
 | rank | lever | driver | assumption | input | cache-read | cache-write | output | saving | share of all tokens | confidence |
 |---:|---|---|---|---:|---:|---:|---:|---:|---:|---|
 | 1 | Compact or restart a launch once its context passes 200k (back to 100k) | context size | each call above 200k sends 100k instead, split across its own categories | 718.5k | 2.85B | 27.0M | 0 | **2.87B** | 17.6% | low (46% attributed & measured) |
-| 2 | Halve the system prompt + tool definitions fresh launches carry (fewer tools, shorter briefings) | system-prompt size | half of each fresh launch's harness estimate, on every call of the launch, in that call's recorded categories | 32.0M | 2.01B | 144.4M | 0 | **2.18B** | 13.4% | medium (98% attributed & measured) |
-| 3 | Cap every review loop at 3 rounds (park instead of running round 4+) | rounds | every token spent in rounds 4 and later is not spent | 25.1M | 1.66B | 91.3M | 22.7M | **1.85B** | 11.4% | medium (94% attributed & measured) |
+| 2 | Cap every review loop at 3 rounds (park instead of running round 4+) | rounds | every token spent in rounds 4 and later is not spent | 25.1M | 1.66B | 91.3M | 22.7M | **1.85B** | 11.4% | medium (94% attributed & measured) |
+| 3 | Halve the system prompt + tool definitions fresh launches carry (fewer tools, shorter briefings) | system-prompt size | half of each fresh launch's harness estimate, on every call of the launch, in that call's recorded categories | 32.0M | 1.60B | 137.5M | 0 | **1.77B** | 10.9% | medium (97% attributed & measured) |
 | 4 | Halve subagent fan-out (answer narrow lookups in the parent) | subagent fan-out | half of all subagent tokens | 10.1k | 720.5M | 15.6M | 3.0M | **739.1M** | 4.5% | low (49% attributed & measured) |
-| 5 | Truncate tool results to 20,000 characters (page the rest on request) | tool output volume | the part of each result above 20,000 characters, on every call that carries it, in that call's recorded categories | 15.2M | 335.5M | 5.3M | 0 | **356.0M** | 2.2% | medium (87% attributed & measured) |
+| 5 | Truncate tool results to 20,000 characters (page the rest on request) | tool output volume | the part of each result above 20,000 characters, on every call that carries it, in that call's recorded categories | 15.2M | 335.6M | 5.4M | 0 | **356.1M** | 2.2% | medium (87% attributed & measured) |
 | 6 | Remove the causes of reasks and relaunches (schema-valid first answers) | retries | every retry launch's tokens | 7.8k | 181.1M | 23.3M | 4.3M | **208.7M** | 1.3% | high (100% attributed & measured) |
-| 7 | Stop re-reading files already in context (read once per launch, or diff-only re-reads) | repeated reads | every repeated read's result, on every call that carries it, in that call's recorded categories | 3.3k | 170.9M | 4.6M | 0 | **175.5M** | 1.1% | medium (99% attributed & measured) |
+| 7 | Stop re-reading files already in context (read once per launch, or diff-only re-reads) | repeated reads | every repeated read's result, on every call that carries it, in that call's recorded categories | 3.2k | 168.8M | 4.5M | 0 | **173.4M** | 1.1% | medium (99% attributed & measured) |
 
 The savings overlap (a late round's calls are also long-context calls), so they do not add up. A saving split by a call's recorded categories leaves out a category the call did not record: no call lacked one.
 
