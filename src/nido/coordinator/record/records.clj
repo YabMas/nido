@@ -372,11 +372,15 @@
    and retries one the core cannot answer for up to `*append-retry-ms*`, under the key and seq it
    was first sent with, so a commit whose reply was lost is answered, not made twice — a loop outlives the
    core's restarts, and dropping what it emitted meanwhile would leave its stream short. `flush!`
-   waits until every queued record is committed or the timeout passes, answering whether the
-   queue drained; a record the core refused is reported once on stderr and skipped."
+   waits until every queued record is committed or the timeout passes, answering whether every
+   record appended so far is committed — false when the queue did not drain in time or any record
+   was not kept. That answer is what a stream may be ended on: an end sent on a false one could
+   commit ahead of a record still queued, or close a stream missing one. A record the core refused
+   is reported once on stderr and skipped."
   [k]
   (let [q       (java.util.concurrent.LinkedBlockingQueue.)
         pending (atom 0)
+        kept    (atom true)
         n       (atom nil)
         stop    (Object.)
         commit! (fn [r]
@@ -397,6 +401,7 @@
                           ;; committing a second time under the next seq.
                           (do (Thread/sleep 1000) (recur))
                           :else (do (reset! n nil)
+                                    (reset! kept false)
                                     (binding [*out* *err*]
                                       (println "nido: loop record not kept on" k "-"
                                                (pr-str (or (:refused o) (:error o) (:unavailable o)))))))))))
@@ -410,6 +415,7 @@
                                       ;; Its outcome unknown: the next record reads the count
                                       ;; again rather than taking this one's key and seq.
                                       (reset! n nil)
+                                      (reset! kept false)
                                       (binding [*out* *err*]
                                         (println "nido: loop record not kept on" k "-" (.getMessage t))))
                                     (finally (swap! pending dec)))
@@ -420,7 +426,7 @@
      :flush!  (fn [timeout-ms]
                 (let [until (+ (System/currentTimeMillis) timeout-ms)]
                   (loop []
-                    (cond (zero? @pending) true
+                    (cond (zero? @pending) @kept
                           (> (System/currentTimeMillis) until) false
                           :else (do (Thread/sleep 20) (recur))))))
      :close!  (fn [] (.put q stop) (.join worker 5000) nil)}))
@@ -428,7 +434,7 @@
 (defn ^{:malli/schema [:=> [:cat :string [:sequential :map] [:? :int]] :boolean]} append-loop!
   "Append `rs` to loop stream `k` in order, now, from a process that is not the loop's own — the
    settling of a loop that died. Answers whether every one was committed within `timeout-ms`
-   (30 s by default)."
+   (30 s by default) — `flush!`'s answer, which a caller ends the stream on."
   ([k rs] (append-loop! k rs 30000))
   ([k rs timeout-ms]
    (let [{:keys [append! flush! close!]} (loop-appender k)]

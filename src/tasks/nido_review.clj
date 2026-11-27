@@ -1386,8 +1386,9 @@
    its kind and target, written first with the report as it stands (`:report-opened`), then with
    every record `sink` was sent, last with the report as it was sealed (`:report-final`, which a
    reader below the review band reads whole rather than folding the stream), and ended once `f`
-   returns or throws with the status the report reached. A loop a person interrupted, or one whose
-   report is still running when `f` ends — it threw before finishing — is left unended: what it
+   returns or throws with the status the report reached, once everything it emitted is committed.
+   A loop a person interrupted, one whose report is still running when `f` ends — it threw before
+   finishing — or one whose records did not all reach the core in time is left unended: what it
    was holding is kept by whoever settles it (`reconcile/settle-abandoned!`, or
    `end-dead-loops!` for a record round), which ends it once that is done."
   [{:keys [project ws-id kind target run-id report-atom sink]} f]
@@ -1409,10 +1410,13 @@
               ;; work: its stream is left unended, as an interrupted one is, so `reconcile` finds it
               ;; once the claim is let go and settles what it was holding before ending it.
               status   (if (or (nil? st) (= "running" (name st))) :unfinished (keyword (name st)))]
+          ;; Ended only once everything it emitted is committed: an end sent while a record is still
+          ;; queued could commit first and get that record — the sealed report among them — refused
+          ;; for good. Not drained, the stream is left unended for `reconcile` to seal and end.
           (when-not drained?
             (binding [*out* *err*]
-              (println "review-loop: some of what" run-id "emitted did not reach its stream")))
-          (when-not (#{:interrupted :unfinished} status)
+              (println "review-loop: some of what" run-id "emitted did not reach its stream — left unended")))
+          (when (and drained? (not (#{:interrupted :unfinished} status)))
             (try (records/end-loop! k status (str (java.time.Instant/now)) (count (:rounds @report-atom)))
                  (catch Exception e
                    (binding [*out* *err*]

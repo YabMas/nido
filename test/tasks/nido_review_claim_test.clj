@@ -425,3 +425,16 @@
       (is (some? sm))
       (is (not (:closed? sm))
           "unended, so `reconcile/dead-loops` finds it once the claim is let go and settles it"))))
+
+(deftest a-loop-whose-records-did-not-all-commit-is-not-ended-over-them
+  (let [ra    (frontend/report-atom {:run-id "review-slow" :status "converged" :rounds []})
+        ended (atom [])]
+    (with-redefs [records/loop-appender (fn [_] {:append! (fn [_]) :flush! (constantly false) :close! (fn [])})
+                  records/end-loop!     (fn [& args] (swap! ended conj args))]
+      (binding [*err* (java.io.StringWriter.)]
+        (#'review/with-loop-stream {:project :nido :ws-id "ws-1" :kind :diff-review
+                                    :target {:base "main"} :run-id "review-slow"
+                                    :report-atom ra :sink (frontend/sink-of ra)}
+                                   (constantly :done))))
+    (is (empty? @ended)
+        "an end sent now could commit ahead of the queued records and get the sealed report refused")))

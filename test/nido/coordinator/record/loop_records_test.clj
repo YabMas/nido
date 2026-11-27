@@ -68,3 +68,14 @@
         "each record is committed once, though the first commit's reply was lost")
     (is (= (str "rec/" k "/1") (first @sent) (second @sent))
         "the retry kept its key")))
+
+(deftest a-flush-answers-whether-every-record-was-committed-not-only-whether-the-queue-drained
+  (let [k (records/open-loop! :nido "review-4" {:ws "nido/ws-1" :kind :diff-review :target {:base "main"}
+                                                :started-at "t0"})
+        {:keys [append! flush! close!]} (binding [*err* (java.io.StringWriter.)] (records/loop-appender k))]
+    (binding [*err* (java.io.StringWriter.)]
+      (append! {:kind :fix-progress :i 0})
+      (append! {:i 1})                       ; refused by the core: a record names its kind
+      (is (false? (flush! 10000))
+          "a stream may not be ended on it: the record it skipped is missing for good"))
+    (close!)))
