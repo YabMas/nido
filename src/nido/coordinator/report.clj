@@ -3102,7 +3102,8 @@
    was shown as settled and found against anyway, naming the confirmation that had settled it —
    a settlement that was shielding a false claim, recorded where it was caught.
    :splits and :unpaired are where this judgement and the reading before it of the same record at
-   the same tree disagree: :splits each id that reading held or owed and this one refuted, :unpaired
+   the same tree disagree: :splits each id that reading held or owed and this one refuted, with the
+   judge that held it when that was kept, :unpaired
    each id it ruled holds where that reading ruled owed, or the reverse. A split never pairs, so the
    id is read again; holds and owed both say the claim is sound, so from independent judges they
    pair. Both are kept because otherwise the later ruling silently replaces the earlier one.
@@ -3129,7 +3130,8 @@
    where the clause owed one — or ruled false under a confirmation. Such a subject is :unruled and
    none of its confirmation is counted (`nido.review.record/held-to-clauses`); the clauses of a
    phase or an :open note are named here only. :clause-readings is each listed clause the judgement
-   ruled — false, or held citing what a held ruling owes — with the words it ruled on, which is
+   ruled — false, or held citing what a held ruling owes — with the words it ruled on and the part
+   of its subject they are, which is
    what a later reading of the same clause is compared against: its key is a position, and an amendment moves what sits there.
    :confirmed-over-findings is each confirmation whose evidence reads a site the
    same judgement's own finding against another subject cites — recorded, not ruled, since a
@@ -3139,7 +3141,8 @@
    [:incomplete-clauses {:optional true} [:map-of string? [:vector {:min 1} string?]]]
    [:clause-readings {:optional true} [:map-of string? [:map {:closed true}
                                                         [:ruling [:enum :held :false]]
-                                                        [:text string?]]]]
+                                                        [:text string?]
+                                                        [:field {:optional true} keyword?]]]]
    [:confirmed-over-findings {:optional true} [:vector [:map {:closed true}
                                                         [:id string?] [:site string?]]]]
    [:unchecked  {:optional true} [:vector [:map {:closed true} [:id string?] [:reason string?]
@@ -3156,7 +3159,8 @@
    [:overrides-settled {:optional true} [:vector [:map {:closed true}
                                                   [:id string?] [:seq int?] [:ws-id string?]]]]
    [:splits     {:optional true} [:vector [:map {:closed true}
-                                           [:id string?] [:was [:enum :holds :owed]]]]]
+                                           [:id string?] [:was [:enum :holds :owed]]
+                                           [:held-by {:optional true} string?]]]]
    [:unpaired   {:optional true} [:vector [:map {:closed true}
                                            [:id string?]
                                            [:was [:enum :holds :owed]]

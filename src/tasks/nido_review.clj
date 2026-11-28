@@ -2947,7 +2947,9 @@
    count, concatenated; its overturned confirmations and same-text splits summed. :flip-rate sums
    both halves across runs, so it is the rate over every comparable reading, not a mean of rates.
    Per subject its reversals and repairs of an earlier run's finding, per clause its contradicted
-   holdings, summed; :clause-flip-rate is summed as :flip-rate is."
+   holdings, summed; :clause-flip-rate is summed as :flip-rate is. Per pair of judges, each measure
+   of who held what the other refuted, and each ordered pair's flips and pairs, summed — so whether
+   one judge's sound readings are systematically the other's refutations is read across runs."
   [figures]
   (letfn [(add [acc tallies]
             (reduce-kv (fn [a k {:keys [broken alone at-end asked asked-at-end cleared
@@ -3007,6 +3009,8 @@
      :repairs            (counts :repairs)
      :contradicted-clauses (counts :contradicted-clauses)
      :clause-flip-rate   (reduce #(merge-with + %1 %2) {:flips 0 :pairs 0} (keep :clause-flip-rate figures))
+     :overturned-by      (reduce #(merge-with (partial merge-with +) %1 %2) {} (keep :overturned-by figures))
+     :flip-rate-by       (reduce #(merge-with (partial merge-with +) %1 %2) {} (keep :flip-rate-by figures))
      :spent       (reduce (fn [acc [id n]]
                             (update acc id #(-> (or % {:runs 0 :max 0})
                                                 (update :runs inc)

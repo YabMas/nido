@@ -2557,8 +2557,10 @@
    named (`settled/enumeration-mark`): the ledger keeps no clause's evidence, and that search is
    what lets the confirmation count toward settling an inventory (`settled/banked?`).
 
-   :clause-readings is `{key {:ruling :held|:false :text}}`, each listed clause the judgement ruled
-   false or held with what a held ruling owes (`open-clauses`), with the words it ruled on. The text
+   :clause-readings is `{key {:ruling :held|:false :text :field}}`, each listed clause the judgement
+   ruled false or held with what a held ruling owes (`open-clauses`), with the words it ruled on and
+   the part of its subject they are (`subject-clauses`' :field) — an :interface clause can be held by
+   finding every member it lists, which says nothing of whether the list is complete. The text
    is what lets a later reading be compared with this one: a key is a clause's position in its
    subject, so after an amendment the same key can name another sentence. A clause ruled false
    with no counterexample anywhere — no file:line of its own, and no finding refuting its subject
@@ -2594,12 +2596,12 @@
         refuted  (into #{} (mapcat refuted-ids) (:findings result))
         readings (into (sorted-map)
                        (for [[id cs] owed
-                             {:keys [key text]} cs
+                             {:keys [key text field]} cs
                              :let  [{r :ruling :keys [evidence]} (get rulings key)]
                              :when (and r (not (open-any key))
                                         (not (and (= :false r) (empty? (site-spans evidence))
                                                   (not (refuted id)))))]
-                         [key {:ruling r :text text}]))
+                         [key (cond-> {:ruling r :text text} field (assoc :field field))]))
         affirmed (set (concat (:confirmed result) (:owed result)))
         judged   (into affirmed (keep :claim-id) (:findings result))
         cross?   (fn [cs] (every? :cross? cs))
@@ -6960,6 +6962,13 @@
   (merge (zipmap (:owed record) (repeat :owed))
          (zipmap (settled/checked-confirmations record) (repeat :holds))))
 
+(defn- judge-name
+  "Who answered a judgement, as the figures count it — the stand-in named with whom it stood in for.
+   nil for a judgement appended before who answered was kept."
+  [{:keys [reviewer instead-of]}]
+  (when reviewer
+    (str (name reviewer) (when instead-of (str " for " (name instead-of))))))
+
 (defn- held-clauses
   "Per clause of `judgements` — one run's, oldest first — whose latest ruling in them was held, the
    entry that held it and whether its judge could run commands (`:executes?` of its :judged-by):
@@ -7015,7 +7024,9 @@
    Where the two disagree on holds and owed, whoever gave them, it is kept as
    :unpaired `[{:id :was :now}]`, since otherwise the run keeps the later ruling and nothing shows
    there were two. An id the reading before held or owed and this one refutes is a :split
-   `[{:id :was}]` — unless it was settled, which :overrides-settled says. An id the reading before
+   `[{:id :was :held-by}]` — unless it was settled, which :overrides-settled says. :held-by is the
+   judge of the reading before (`judge-name`), absent where it was not kept: a split is two judges
+   disagreeing, and which held and which refuted is what a reader weighs either by. An id the reading before
    read and this one declared unchecked stays :read-once: it was read once, and a run must not end
    on it. A tool failing (:tool-failure) excuses it only where the reading before was already
    paired: a judge whose sandbox refused it has said nothing about the claim, and the other judge,
@@ -7091,9 +7102,11 @@
                                :let [was (before id)]
                                :when (and was (not= was now))]
                            {:id id :was was :now now}))
+          held-by   (into {} (keep (fn [[id r]] (when-let [n (judge-name (:judged-by r))] [id n])))
+                          (merge {} stood carried))
           splits    (vec (for [[id was] (sort-by key before)
                                :when (and (found id) (not (contains? settled id)))]
-                           {:id id :was was}))
+                           (cond-> {:id id :was was} (held-by id) (assoc :held-by (held-by id)))))
           unpaired? (into (set (keys once-held))
                           (keep (fn [[id r]] (when (:first-reading r) id)))
                           carried)
@@ -8088,13 +8101,6 @@
                  (into (when (= :ask (:recommend decision))
                          (map (fn [c] [:check (:check c)]) (underivable-checks decision)))))}))
 
-(defn- judge-name
-  "Who answered a judgement, as the figures count it — the stand-in named with whom it stood in for.
-   nil for a judgement appended before who answered was kept."
-  [{:keys [reviewer instead-of]}]
-  (when reviewer
-    (str (name reviewer) (when instead-of (str " for " (name instead-of))))))
-
 (defn- relation-flips
   "Per baseline id, how often `decisions` — one run's, in ledger order — ruled it the other way from
    the decision before: `{id {:stands->breaks n :breaks->stands n}}`, ids never flipped absent. Read
@@ -8251,6 +8257,82 @@
                     judgements)]
     (when (pos? (:pairs out)) (select-keys out [:flips :pairs]))))
 
+(defn- overturned-by
+  "Which judge held what another then refuted, in `judgements` — one run's, oldest first — so a
+   pairing in which one judge's sound readings are the other's refutations shows across runs, which
+   the per-subject counts cannot say. `texts` is as `reading-variance` takes it, or nil.
+
+     :overturned-by {{:held-by a :refuted-by b} {measure n}}
+       :splits                  refutations of a subject the reading before of the same record at
+                                the same tree held or owed (`:splits`)
+       :text-splits             refutations of a subject's text the last reading of it at the same
+                                tree ruled sound (`reading-variance`'s, held-then-refuted only)
+       :clause-splits           clauses ruled false that the last ruling of the same words at the
+                                same tree held (`clause-flip-rate`'s, held-then-refuted only)
+       :contradicted-clauses    clauses ruled false that the run had held in the same words
+                                (`:contradicts-held-clause`), the holder the entry it names
+       :interface-clause-splits, :interface-contradicted   of the two clause counts, the clauses of
+                                an :interface — where a judge can hold a list by finding each member
+                                it names and never ask whether it is complete
+     :flip-rate-by  {{:first a :then b} {:flips n :pairs m}}  :flip-rate per ordered pair of judges,
+                                so a split count can be read against how often the pair met
+
+   A judge is `judge-name` of its :judged-by, \"unrecorded\" where none was kept. A split recorded
+   before it named its holder is given the run's last earlier judgement that ruled the subject
+   sound, which is the reading before whenever that came from this run. Measures absent at zero."
+  [judgements texts]
+  (let [sound?  #{:confirmed :owed}
+        who     #(or (judge-name (:judged-by %)) "unrecorded")
+        bump    (fn [a held refuted measure]
+                  (update-in a [:overturned-by {:held-by held :refuted-by refuted} measure] (fnil inc 0)))
+        step
+        (fn [acc j]
+          (let [by       (who j)
+                tree     (:code-identity j)
+                subjects (when texts (texts j))
+                readings (readings-of j)
+                acc      (reduce (fn [a {:keys [id held-by]}]
+                                   (bump a (or held-by (get-in a [:sound-by id]) "unrecorded") by :splits))
+                                 acc (:splits j))
+                acc      (reduce (fn [a {:keys [clause] n :seq}]
+                                   (cond-> (bump a (get-in a [:by-seq n] "unrecorded") by :contradicted-clauses)
+                                     (= :interface (get-in j [:clause-readings clause :field]))
+                                     (bump (get-in a [:by-seq n] "unrecorded") by :interface-contradicted)))
+                                 acc (:contradicts-held-clause j))
+                acc      (if-not (and subjects tree)
+                           acc
+                           (reduce (fn [a [id r]]
+                                     (let [k    [id (get subjects id) tree]
+                                           prev (get-in a [:last-text k])]
+                                       (if (= :unchecked r)
+                                         a
+                                         (cond-> (assoc-in a [:last-text k] {:r r :by by})
+                                           prev (update-in [:flip-rate-by {:first (:by prev) :then by} :pairs] (fnil inc 0))
+                                           (and prev (not= (sound? (:r prev)) (sound? r)))
+                                           (update-in [:flip-rate-by {:first (:by prev) :then by} :flips] (fnil inc 0))
+                                           (and prev (sound? (:r prev)) (= :refuted r))
+                                           (bump (:by prev) by :text-splits)))))
+                                   acc readings))
+                acc      (if-not tree
+                           acc
+                           (reduce-kv (fn [a k {:keys [ruling text field]}]
+                                        (let [at   [k text tree]
+                                              prev (get-in a [:last-clause at])
+                                              flip (and (= :held (:ruling prev)) (= :false ruling))]
+                                          (cond-> (assoc-in a [:last-clause at] {:ruling ruling :by by})
+                                            flip (bump (:by prev) by :clause-splits)
+                                            (and flip (= :interface field))
+                                            (bump (:by prev) by :interface-clause-splits))))
+                                      acc (:clause-readings j)))]
+            (cond-> (reduce (fn [a [id r]] (cond-> a (sound? r) (assoc-in [:sound-by id] by)))
+                            acc readings)
+              (:seq j) (assoc-in [:by-seq (:seq j)] by))))
+        out (reduce step {} judgements)]
+    (cond-> {}
+      (seq (:overturned-by out)) (assoc :overturned-by (:overturned-by out))
+      (seq (:flip-rate-by out))  (assoc :flip-rate-by (update-vals (:flip-rate-by out)
+                                                                   #(merge {:flips 0 :pairs 0} %))))))
+
 (defn- claims-named
   "Each claim `decision`'s findings name, whatever check carries them, as `[id check kind]`.
    `check` is the one the finding is filed under — broken, underivable, or held (:filed-under) — or
@@ -8343,7 +8425,9 @@
       :reversals          {id n}
       :repairs            {id n}
       :contradicted-clauses {key n}
-      :clause-flip-rate   {:flips n :pairs m}}
+      :clause-flip-rate   {:flips n :pairs m}
+      :overturned-by      {{:held-by reviewer :refuted-by reviewer} {measure n}}
+      :flip-rate-by       {{:first reviewer :then reviewer} {:flips n :pairs m}}}
 
    Every check a decision derived has a row, so a run whose checks all held says what it answered
    rather than printing an empty map. :alone and :at-end are over every defect a decision found — a
@@ -8424,6 +8508,11 @@
    clause rulings (`clause-flip-rate`) — beside the claim series, which a held clause turning false
    inside an already-refuted subject never moves. Each present only when non-empty.
 
+   :overturned-by attributes those disagreements to the judges on each side — per pair, which held
+   and which refuted, the splits, the text splits, the clause splits and the contradicted clauses,
+   and of the clause ones those of an :interface — and :flip-rate-by is :flip-rate per ordered pair
+   (`overturned-by`). The text measures only given `texts`. Each present only when non-empty.
+
    `amended`, when given, is the seqs of the records the run appended. One newer than its last
    decision is an amendment no judge read: a check or claim that decision left broken is then
    :amended-unjudged rather than :at-end — handed to an amender and never re-read, so not known
@@ -8469,6 +8558,7 @@
         repaired  (frequencies (map :id (filter #(true? (:restated? %)) overturns)))
         withdrawn (frequencies (mapcat #(map :clause (:contradicts-held-clause %)) judgements))
         cflip-rate (clause-flip-rate (sort-by :seq judgements))
+        by-judge  (overturned-by (sort-by :seq judgements) texts)
         statuses  (mapv check-statuses decisions)
         ;; One round's defects and what it asked about, each tagged by the tally it belongs to: a
         ;; check keyword and a claim id do not compare, and `alone` has to see both.
@@ -8515,6 +8605,7 @@
       (seq repaired)  (assoc :repairs (into (sorted-map) repaired))
       (seq withdrawn) (assoc :contradicted-clauses (into (sorted-map) withdrawn))
       cflip-rate      (assoc :clause-flip-rate cflip-rate)
+      (seq by-judge)  (merge by-judge)
 
       (seq decisions)
       (assoc :decisions (count decisions)

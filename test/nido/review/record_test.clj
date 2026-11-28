@@ -401,8 +401,8 @@
                                 "c#2" {:ruling :held :evidence ["a.clj:2"] :search ""}
                                 "c#3" {:ruling :false :evidence [] :search ""}}}
               owed)]
-    (is (= {"c#1" {:ruling :held :text "It reads once."}
-            "c#3" {:ruling :false :text "It caches."}}
+    (is (= {"c#1" {:ruling :held :text "It reads once." :field :statement}
+            "c#3" {:ruling :false :text "It caches." :field :statement}}
            (:clause-readings r))
         "the words are kept with the ruling, since a later amendment can put other words at the key")
     (is (not (contains? (:clause-readings r) "c#2"))
@@ -439,13 +439,13 @@
         asked {:claim-id "hl" :cites ["x"] :claim "q" :for-person true}]
     (is (nil? (:clause-readings (#'record/held-to-clauses {:findings [asked] :clause-rulings noted} owed)))
         "with only an open note and a question behind it, a false ruling has no counterexample to compare a holding with")
-    (is (= {"hl#1" {:ruling :false :text "Rows carry page ranges."}}
+    (is (= {"hl#1" {:ruling :false :text "Rows carry page ranges." :field :statement}}
            (:clause-readings (#'record/held-to-clauses
                               {:findings [asked]
                                :clause-rulings (assoc-in noted ["hl#1" :evidence] ["src/files.clj:72"])}
                               owed)))
         "a false ruling citing code is a reading whatever finding sits beside it")
-    (is (= {"hl#1" {:ruling :false :text "Rows carry page ranges."}}
+    (is (= {"hl#1" {:ruling :false :text "Rows carry page ranges." :field :statement}}
            (:clause-readings (#'record/held-to-clauses
                               {:findings [(dissoc asked :for-person)] :clause-rulings noted} owed)))
         "and so is one whose counterexample a refutation of its subject carries")))
@@ -549,7 +549,8 @@
                                       {:carried {"enrolment-deleter" {:ruling :holds :judged-by codex}
                                                  "settled-one"       {:ruling :holds :judged-by codex}}
                                        :settled {"settled-one" {:ws-id "ws-1" :seq 2}}})]
-    (is (= [{:id "enrolment-deleter" :was :holds}] (:splits r)))
+    (is (= [{:id "enrolment-deleter" :was :holds :held-by "codex"}] (:splits r))
+        "the split names the judge that held what this one refuted")
     (is (= ["settled-one"] (map :id (:overrides-settled r)))
         "a settled confirmation refuted is an override, said once and not twice")
     (is (report/validate-event :baseline-review (assoc r :verdict :falsified :reason "r" :baseline-seq 1))
@@ -629,6 +630,35 @@
         "only readings of one record at one tree are compared: a moved tree or a new record is no flip"))
   (is (= {"c" 1} (:splits (record/run-figures [{:format :baseline-review :seq 1 :baseline-seq 1
                                                 :splits [{:id "c" :was :holds}]}])))))
+
+;; Watched (a392f7, 4516d6): codex ruled sound at a record seq what claude then refuted, 3 pairs in
+;; 4, and the figures counted the splits and the flips without saying which judge was on which side.
+(deftest figures-say-which-judge-held-what-the-other-refuted
+  (let [d (fn [n by & {:as more}]
+            (merge {:format :design-decision :seq n :design-seq 37 :code-identity "t"
+                    :recommend :proceed :checks [] :judged-by {:reviewer by}}
+                   more))
+        no {:claim-id "c" :cites ["x"] :claim "no"}
+        iface {"m#1" {:ruling :held :text "exports a, b." :field :interface}}
+        f (record/run-figures
+           [(d 1 :codex :confirmed ["c"] :checked-at {"c" ["a.clj:1"]} :clause-readings iface)
+            (d 2 :claude :findings [no] :splits [{:id "c" :was :holds :held-by "codex"}]
+               :clause-readings (assoc-in iface ["m#1" :ruling] :false)
+               :contradicts-held-clause [{:clause "m#1" :seq 1}])
+            (d 3 :codex :confirmed ["c"] :checked-at {"c" ["a.clj:1"]})
+            (d 4 :claude :findings [no] :splits [{:id "c" :was :holds}])]
+           nil (constantly {"c" "It holds."}))
+        pair {:held-by "codex" :refuted-by "claude"}]
+    (is (= {pair {:splits 2 :text-splits 2 :clause-splits 1 :interface-clause-splits 1
+                  :contradicted-clauses 1 :interface-contradicted 1}}
+           (:overturned-by f))
+        "each disagreement is keyed by who held and who refuted; a split recorded without its holder is given the run's last sound reading")
+    (is (= {{:first "codex" :then "claude"} {:flips 2 :pairs 2}
+            {:first "claude" :then "codex"} {:flips 1 :pairs 1}}
+           (:flip-rate-by f))
+        "the flip rate per ordered pair, so a split count reads against how often the pair met")
+    (is (nil? (:overturned-by (record/run-figures [(d 1 :codex :confirmed ["c"] :checked-at {"c" ["a.clj:1"]})])))
+        "a run in which nobody refuted what another held attributes nothing")))
 
 ;; Watched: a judge confirmed chat-door with evidence and filed a stratified gap naming it, and the
 ;; confirmation was discarded — though a gap refutes nothing.

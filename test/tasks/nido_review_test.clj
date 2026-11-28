@@ -2648,6 +2648,9 @@
       (let [all (read-string (with-out-str (t/figures-cmd* {:project "nido"})))]
         (is (= {:flips 1 :pairs 2} (:clause-flip-rate all)) "summed over every run's comparable clause rulings")
         (is (= {"a#2" 1} (:contradicted-clauses all)))
+        (is (= {{:held-by "unrecorded" :refuted-by "unrecorded"} {:contradicted-clauses 1 :clause-splits 1}}
+               (:overturned-by all))
+            "summed per pair of judges, an entry that kept no judge counted as such rather than dropped")
         (is (= [{"a" 1} {"a" 1}] [(:reversals all) (:repairs all)])
             "a repair confirmed and a reversal stay apart when the runs are summed"))
       (is (= "clause flips 1/1" (#'t/flip-rate [:nido "ws-1"] "b1"))
