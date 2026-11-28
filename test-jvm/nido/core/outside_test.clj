@@ -294,6 +294,40 @@
         (is (re-find #"/nido-run-[0-9a-f]{16}\.scope$" cg) "its own scope")
         (is (= "50" cap) "under its own cap")))))
 
+(deftest a-run-past-its-memory-cap-dies-alone-as-any-dying-run
+  ;; Host test (design seq 68, a-capped-job-dies-alone, accepted until the build): the run's scope is
+  ;; capped at 64M; the run asks for 400M, the kernel kills its scope whole, the runner reports an
+  ;; ordinary :failed, and this JVM — the core here — and a sibling run go on.
+  (when-let [scope (turn/probe-scope "systemd-run" 50 "64M")]
+    (let [child-f (java.io.File/createTempFile "big-run-child" ".pid")]
+    (with-core [{:keys [s cmd! root]} {:scope scope}]
+      (doseq [u ["u" "v"] c (sessions/ready {:command :open-unit :unit u :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
+      (cmd! "ws" {:command :start-turn :turn "big" :unit "u"
+                  :spec (spec (str "sleep 60 & echo $! > " child-f "; "
+                                   "python3 -c 'x = bytearray(400*1024*1024); print(\"{:outcome :completed}\")'"))})
+      (cmd! "ws" {:command :start-turn :turn "small" :unit "v" :spec (spec "sleep 1; echo '{:outcome :completed}'")})
+      (is (await-until #(= :failed (:status (turn-of s "ws" "big"))) 15000) "an ordinary failed run")
+      (is (= :ended-without-outcome (get-in (turn-of s "ws" "big") [:detail :reason]))
+          "the outcome its output carries: none")
+      (let [child (parse-long (str/trim (slurp child-f)))]
+        (is (some? child))
+        (is (await-until #(not (.isPresent (ProcessHandle/of child))) 5000)
+            "every process of its scope went with it"))
+      (is (await-until #(= :completed (:status (turn-of s "ws" "small"))) 10000) "a sibling run goes on")
+      (is (.isAlive (ProcessHandle/current)) "and so does the core")))))
+
+(deftest a-runs-processes-rank-900
+  ;; Host test (ranks-order-the-host-oom): the wrapper, the run it forks and the run's own child.
+  (when-let [scope (test-scope 50)]
+    (with-core [{:keys [s cmd! root]} {:scope scope}]
+      (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
+      (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+                  :spec (spec (str "cat /proc/$PPID/oom_score_adj /proc/self/oom_score_adj; "
+                                   "sh -c 'cat /proc/self/oom_score_adj'; echo '{:outcome :completed}'"))})
+      (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
+      (is (= ["900" "900" "900"]
+             (take 3 (str/split-lines (slurp (io/file (turn/run-dir (turn/turn-dir root "ws" "t") 1) "out")))))))))
+
 (deftest a-scoped-run-is-cancelled-through-the-port
   (when-let [scope (test-scope 50)]
     (with-core [{:keys [s cmd! root]} {:scope scope}]
