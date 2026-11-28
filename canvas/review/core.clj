@@ -296,6 +296,13 @@
     "A reviewer's answers to inherited rows, `{id {:by :round :evidence}}`, as rows sorted by id —
      the shape the report's review phase and the `:review` entry carry them in."
     {:signature [:=> [:catn [:answers [:maybe :map]]] [:vector :map]]})
+  (Operation per-refutation
+    "A judge phase's finding rows, one per refutation the judgement made: a broken check's row
+     becomes one row for each of the judgement's findings filed under it on the same side of the
+     person's question, each naming the check and that finding's claim, cites and evidence — so
+     the report and the cap's headline count and name what an amendment answered."
+    {:signature [:=> [:catn [:rows [:maybe [:sequential :map]]] [:findings [:maybe [:sequential :map]]]]
+                 [:vector :map]]})
   (Operation with-review-entry
     "The report carrying what became of the run's own `:review` ledger entry.
 

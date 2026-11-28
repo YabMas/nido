@@ -577,20 +577,29 @@
       (seq (:conflicted ctx))  (assoc :conflicted (vec (:conflicted ctx)))
       (seq (:unattempted ctx)) (assoc :unattempted (vec (:unattempted ctx))))))
 
-(defn- with-filed
-  "A judge phase's finding `rows`, each that stands for a broken check — it has a :status, which
-   only a check row does — carrying `:filed`: the claim, cites and evidence of every one of the
-   judgement's own `findings` filed under that check. The row is keyed on the check so no
-   amendment can move it, and so says what broke but not the judge's case for it; that case is
-   what makes a finding disputable, and without it the report shows a refutation resting on
-   documentation exactly as it shows one resting on the code."
+(defn ^{:malli/schema [:=> [:cat [:maybe [:sequential :map]] [:maybe [:sequential :map]]] [:vector :map]]}
+  per-refutation
+  "A judge phase's finding `rows`, one per refutation the judgement made: a row standing for a
+   broken check — it has a :status, which only a check row does — becomes one row for each of the
+   judgement's own `findings` filed under that check on the same side of the person's question,
+   carrying the check, its status and note, and that finding's claim, cites and evidence. A row
+   with nothing filed under it, and every other row, stays as it is. The loop hands a broken check
+   on as one row, keyed on the check so no amendment can move it, so without this four refutations
+   of three claims read as one finding, and a reader cannot tell which claims an amendment answered
+   nor weigh a refutation resting on documentation apart from one resting on the code."
   [rows findings]
-  (mapv (fn [row]
-          (let [filed (when (and (:check row) (:status row))
-                        (into [] (comp (filter #(= (:check row) (:check %)))
-                                       (map #(select-keys % [:claim-id :claim :cites :evidence])))
-                              findings))]
-            (cond-> row (seq filed) (assoc :filed filed))))
+  (into []
+        (mapcat (fn [row]
+                  (let [filed (when (and (:check row) (:status row))
+                                (filter #(and (= (:check row) (:check %))
+                                              (= (boolean (:for-person row)) (boolean (:for-person %))))
+                                        findings))]
+                    (if (seq filed)
+                      (for [f filed]
+                        (-> (dissoc row :evidence)
+                            (merge (select-keys f [:claim-id :claim :cites :evidence]))
+                            (assoc :claim-ids (into [] (keep (comp not-empty str)) [(:claim-id f)]))))
+                      [row]))))
         rows))
 
 (defn- claim-rows
@@ -669,8 +678,8 @@
       ;; person and each derived check's status under :derived — held and underivable included,
       ;; which :findings never holds — so a proceed over four held checks is not read as a round
       ;; that answered nothing. :findings-made is how many findings the decision itself holds, since
-      ;; :findings carries one row per broken check whatever number of findings named it, and one per
-      ;; claim refuted under no check. :made is every finding the decision holds, each marked
+      ;; :findings carries only what the round handed on, and a broken check no finding was filed
+      ;; under as one row. :made is every finding the decision holds, each marked
       ;; advisory, for-person or derivable (`made`) — :findings is only what the round handed on — and
       ;; :asked the round's findings it held for the person rather than handing on, as the stage
       ;; carried them (`:asked-findings`). :reads-again is why the next round runs on nothing amended:
@@ -722,7 +731,7 @@
       ;; else on the phase is that entry's, not this run's. :append-refused is what the ledger said
       ;; when it would not take the judgement (`nido.review.record/refusal`) — a judged round with
       ;; neither seq and no refusal was never offered to a ledger.
-      ;; A finding row standing for a broken check carries :filed — see `with-filed`.
+      ;; A broken check is one row per finding filed under it — see `per-refutation`.
       ;; :veto is what the stall check was handed for a round repeating the last one's findings
       ;; (`nido.review.record/record-round-veto`): per repeated identity whether it moved, the sites
       ;; both rounds share and the anchors taken out first, and which spent subjects made it yield.
@@ -736,14 +745,14 @@
       ;; beside a codex failure reads as a round that judged.
       :judge  (cond-> (assoc ph :verdict (some-> (get-in ctx [:record :verdict]) name)
                                 :outcome (some-> (get-in ctx [:record :outcome]) name)
-                                :findings (with-filed (:findings ctx) (get-in ctx [:record :findings])))
+                                :findings (per-refutation (:findings ctx) (get-in ctx [:record :findings])))
                 (:judged-seq ctx)   (assoc :judged-seq (:judged-seq ctx))
                 (:appended-seq ctx) (assoc :appended-seq (:appended-seq ctx))
                 (:reused-seq ctx)   (assoc :reused-seq (:reused-seq ctx))
                 (:append-refused ctx) (assoc :append-refused (:append-refused ctx) :status "refused")
                 (get-in ctx [:record :recommend])
                 (assoc :recommend (name (get-in ctx [:record :recommend]))
-                       :findings (claim-rows (with-filed (:findings ctx) (get-in ctx [:record :findings])))
+                       :findings (claim-rows (per-refutation (:findings ctx) (get-in ctx [:record :findings])))
                        :findings-made (count (get-in ctx [:record :findings])))
                 (seq (get-in ctx [:record :findings]))
                 (assoc :made (made (:record ctx)))

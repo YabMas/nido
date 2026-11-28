@@ -204,6 +204,10 @@
      its second reading — the entry, its question, the owed ids it was about. The two readings split
      over a decision, which another reading cannot make."
     {:signature [:=> [:catn [:final :map]] [:maybe :map]]})
+  (Operation amendment-changed
+    "The ids of the subjects a record entry rewrote against the entry it supersedes — none when it
+     supersedes nothing or either cannot be read."
+    {:signature [:=> [:catn [:project :keyword] [:ws-id :string] [:n :int]] [:set :string]]})
   (Operation cap-account
     "What the cap ended a record run between — an owed second reading, an amendment not yet read, a
      second reading that overturned a sufficient verdict, findings left unamended — read off the

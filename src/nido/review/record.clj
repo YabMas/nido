@@ -59,6 +59,7 @@
    [nido.platform.core :as core]
    [nido.review.codex :as codex]
    [nido.review.loop :as rloop]
+   [nido.review.report :as rreport]
    [nido.review.retreat :as retreat]
    [nido.review.settled :as settled]
    [nido.review.stages :as stages]
@@ -10769,10 +10770,14 @@
   "What the cap ended a record run between, read off its terminal ctx `final`, or nil when the cap
    did not end it. The terminal line and the analysis headline both print this, so a run that ended
    holding no findings never reads as one that left findings open, and a second reading that
-   overturned a sufficient verdict is not reported as an ordinary cap."
+   overturned a sufficient verdict is not reported as an ordinary cap. Findings are counted one
+   per refutation (`nido.review.report/per-refutation`), as the report lists them, and an
+   amendment no judge has read names the claims it answers."
   [final]
   (let [{:keys [status iter findings amended? owed-reading amend-prompt]} final
-        n           (count findings)
+        rows        (rreport/per-refutation findings (get-in final [:record :findings]))
+        n           (count rows)
+        claims      (into [] (comp (mapcat :claim-ids) (distinct)) rows)
         quiet       (get-in final [:carry :quiet :iter])
         overturned? (and (pos? n) quiet (= quiet (dec iter)))
         counted     (str n " finding" (when (not= 1 n) "s"))]
@@ -10796,6 +10801,7 @@
              (str "; round " iter "'s amendment"
                   (when-let [s (get-in final [:carry :under-repair :seq])] (str " (entry " s ")"))
                   " answers " (if overturned? "them" (str "the " counted " below"))
+                  (when (seq claims) (str " (on " (str/join ", " claims) ")"))
                   " and has not been read — re-run to judge it")
              (pos? n)
              (str ", and the " counted " below " (if (= 1 n) "was" "were")

@@ -3075,6 +3075,17 @@
       (is (str/includes? s "round 3 was the second reading of round 2's sufficient verdict and overturned it, 2 findings open"))
       (is (str/includes? s "round 3's amendment (entry 31)"))
       (is (str/includes? s "has not been read"))))
+  (testing "an unread amendment of a design counts its refutations and names their claims"
+    ;; ffb221: four findings across three claims, all under goal-served, headlined as one.
+    (let [filed  (fn [id] {:check :goal-served :claim-id id :claim "q" :cites [id]})
+          made   (mapv filed ["deploy-once" "deploy-once" "last-life" "bystander"])
+          handed [{:check :goal-served :status :broken :note "n"
+                   :claim-ids ["deploy-once" "last-life" "bystander"]}]
+          s      (record/cap-account {:status :max-iters :iter 3 :findings handed :amended? true
+                                      :record {:format :design-decision :recommend :amend
+                                               :findings made}
+                                      :carry {:under-repair {:seq 12}}})]
+      (is (str/includes? s "round 3's amendment (entry 12) answers the 4 findings below (on deploy-once, last-life, bystander) and has not been read"))))
   (testing "findings left with no amendment name the prompt written for them"
     (is (str/includes? (record/cap-account {:status :max-iters :iter 1 :findings [a-finding]
                                             :amend-prompt "/runs/r/amend-prompt-round-1.md"})

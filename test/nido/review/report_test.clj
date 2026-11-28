@@ -783,11 +783,14 @@
                (report/apply-event {:event :phase-finished :iter 1 :phase :judge :at "t2"
                                     :ctx {:record {:format :design-decision :recommend :ask
                                                    :asks "scope?" :findings [finding]}
-                                          :findings [{:check :goal-served :status :broken :note "n"}]}}
+                                          :findings [{:check :goal-served :status :broken :note "n"
+                                                      :for-person true}]}}
                                    nil))
         ph (first (:phases (first (:rounds r))))]
     (is (= 1 (:findings-made ph)))
-    (is (= [{:claim "over-serves" :cites ["c"]}] (:filed (first (:findings ph)))))))
+    (is (= [{:check :goal-served :status :broken :note "n" :for-person true
+             :claim "over-serves" :cites ["c"] :claim-ids []}]
+           (:findings ph)))))
 
 (deftest a-design-judge-phase-records-every-finding-its-decision-made
   ;; The :ask branch hands the report only the derivable part and a proceed hands it nothing, so the
@@ -845,10 +848,32 @@
                                                      {:claim-ids ["c2"] :claim "other" :cites ["x"]}]}}
                                    nil))
         [row claim-row] (:findings (first (:phases (first (:rounds r)))))]
-    (is (= [(dissoc finding :check)] (:filed row))
+    (is (= (dissoc finding :check) (select-keys row [:claim-id :claim :cites :evidence]))
         "the claim, cites and evidence are what a reader weighs a disputable finding by")
-    (is (nil? (:filed claim-row))
+    (is (= [:goal-served :broken] [(:check row) (:status row)]))
+    (is (= "other" (:claim claim-row))
         "a claim finding is the judge's own finding already, and carries its case on itself")))
+
+(deftest a-broken-check-is-reported-one-row-per-refutation-filed-under-it
+  ;; ffb221: round 3 made four findings across three claims, all under goal-served, and the report
+  ;; and the headline both recorded one finding, so no reader could tell which claims the
+  ;; amendment no judge read had touched.
+  (let [filed  (fn [id] {:check :goal-served :claim-id id :claim (str id " holds") :cites [id]})
+        made   [(filed "one-deploy-charges-once") (filed "one-deploy-charges-once")
+                (filed "one-last-life-per-process") (filed "bystander-charge-bounded")]
+        handed [{:check :goal-served :status :broken :note "n"
+                 :claim-ids ["one-deploy-charges-once" "one-last-life-per-process"
+                             "bystander-charge-bounded"]}]
+        rows   (report/per-refutation handed made)]
+    (is (= 4 (count rows)))
+    (is (= ["one-deploy-charges-once" "one-deploy-charges-once" "one-last-life-per-process"
+            "bystander-charge-bounded"]
+           (map :claim-id rows)))
+    (is (every? #(= :goal-served (:check %)) rows) "each row still names the check it broke")
+    (is (= 4 (count (report/per-refutation handed (conj made (assoc (filed "asked") :for-person true)))))
+        "a finding filed for the person is the person's half of the check, not this row's")
+    (is (= handed (report/per-refutation handed []))
+        "a broken check nothing was filed under is still one row: its note is the defect")))
 
 (deftest a-record-round-names-the-entries-it-judged-and-appended
   (let [r  (-> (report/init {:run-id "r" :cwd "/w" :base nil :started-at "t0"})
