@@ -41,8 +41,9 @@
 
 (Kind GithubPayload
   "What the `:github` source delivers, tagged by :kind. A merge carries its PR's merge time; an
-   assignment change carries the issue's update time, which issue intake orders by
-   ([lane-settles-by-version])."
+   assignment change carries the issue's update time as GitHub reported it — for an issue GitHub
+   no longer shows, the one its last complete listing reported — which issue intake orders by,
+   an unassignment after an assignment of the same time ([lane-settles-by-version])."
   [:or [:map [:kind [:= "pr-merged"]] [:project :string] [:repo :string] [:pr :string]
              [:number :int] [:url :string] [:title :string] [:merged-at :string]
              [:base {:optional true} :string]]
@@ -57,11 +58,12 @@
    fields. A linked page whose status changed carries the page's edit time, which notion-sync
    orders by ([lane-settles-by-version]), and the same sync facts a :notion-pages report of that
    edit carries — its status and its ball holders — so whichever of the two is recorded first
-   decides the same sync action; it is for the Lane alone (:lane-only?)."
+   decides the same sync action; it is for the Lane alone (:lane-only?), which resolves the page's
+   workstream itself, since no payload carries nido's own state ([one-event-shape])."
   [:or [:map [:kind [:= "page-entered"]] [:page-id :string] [:url :string]
              [:title [:maybe :string]] [:created-time :string] [:edited-time :string]
              [:properties [:map-of :keyword :any]] [:priority {:optional true} :any]]
-       [:map [:kind [:= "page-status"]] [:lane-only? [:= true]] [:ws-id :string]
+       [:map [:kind [:= "page-status"]] [:lane-only? [:= true]]
              [:page-id :string] [:br :string] [:status [:maybe :string]] [:edited-time :string]
              [:ballholders [:vector [:map [:id :string] [:name {:optional true} [:maybe :string]]]]]]])
 
@@ -140,6 +142,58 @@
        [:map [:type [:= :improvement-sweep]] [:source-config SourceConfig] [:event-id EventId] [:payload ImprovementSweepPayload]]
        [:map [:type [:= :drain]]             [:source-config SourceConfig] [:event-id EventId] [:payload DrainPayload]]])
 
+(Module source-queue
+  "The envelope queue every arrival waits in, one file per envelope, each with an identity.
+
+   A directory rather than a channel, and that is the durability: an envelope written while the
+   daemon is down is picked up on the next drain rather than lost. HIDES where envelopes, claims,
+   taken identities and quarantined events are kept, and how a claimed envelope's thrown
+   dispatches are kept — how often, the last refusal and when — until it retires, for intake
+   status to list ([refused-dispatch-shown]). A keyed envelope — every broadcast, and a
+   direct-target one queued under a key — is admitted once per key: the key stays taken while it
+   waits, while it is claimed and once it is retired. An envelope is retired only once its
+   dispatch returned; until then every dispatch pass takes it back, as [dispatch-at-least-once]
+   states."
+  {:child [Envelope]}
+  (Operation admit!
+    "Queue an envelope under a key unless the key is taken — waiting, claimed or retired.
+     Queueing and taking the key are one write. Answers :delivered, :duplicate or :failed; never
+     throws."
+    {:signature [:=> [:catn [:key :string] [:envelope Envelope]] [:enum :delivered :duplicate :failed]]
+     :delegates [cstate/queue-dir cstate/fired-keys-dir]})
+  (Operation quarantine-dir "Where malformed files and rejected events are kept."
+    {:signature [:=> [:catn] Path]})
+  (Operation quarantine! "Keep a refused value with why it was refused, for a person to read."
+    {:signature [:=> [:catn [:value :any] [:why :any]] Path] :delegates [quarantine-dir]})
+  (Operation drain!
+    "Claim every pending envelope and return them; a claimed one stays claimed, its key taken,
+     until it is retired. It reads back what admit! wrote and checks no event against a schema
+     again ([event-parsed-once]); a file that does not read at all is quarantined."
+    {:signature [:=> [:catn] [:vector Envelope]] :delegates [cstate/queue-dir quarantine-dir]})
+  (Operation claimed
+    "The envelopes claimed and not retired, by this host or one before it — taken back by every
+     dispatch pass, in no order."
+    {:signature [:=> [:catn] [:vector Envelope]] :delegates [quarantine-dir]})
+  (Operation dispatch-threw!
+    "Record that a claimed envelope's dispatch threw, with the refusal and when, durably beside its
+     claim — counted once per thrown dispatch ([refused-dispatch-shown])."
+    {:signature [:=> [:catn [:envelope :map] [:refusal :string]] :any]})
+  (Operation refused
+    "Each claimed envelope whose dispatch has thrown, with how often, the last refusal and when —
+     read by intake status whether or not the intake host runs ([refused-dispatch-shown])."
+    {:signature [:=> [:catn] [:vector [:map [:envelope Envelope] [:count :int] [:refusal :string] [:at :string]]]]})
+  (Operation retire!
+    "Retire a claimed envelope once its dispatch returned: a keyed one moves to fired-keys, which
+     keeps its key taken; an unkeyed one is deleted. What was recorded of its thrown dispatches is
+     dropped with the claim."
+    {:signature [:=> [:catn [:envelope :map]] :any] :delegates [cstate/fired-keys-dir]})
+  (Operation enqueue-keyed!
+    "Queue a direct-target envelope under a key unless the key is taken; its identity is the key."
+    {:signature [:=> [:catn [:key :string] [:envelope Envelope]] :map]
+     :delegates [admit!]})
+  (Operation enqueue! "Write an envelope into the queue under an id the queue gives it."
+    {:signature [:=> [:catn [:envelope Envelope]] :any] :delegates [cstate/queue-dir]}))
+
 (Module source-registry
   "The plugin registry and the push contract: sources register at load time, and the intake
    host starts each configured instance on deliver! — start!(source-config, deliver!) answering
@@ -196,7 +250,7 @@
      accepts — then admit the parsed event once per (source-config, event id). Answers, never
      throwing, as [deliver-parses-and-answers] states."
     {:signature [:=> [:catn [:event :map]] [:enum :delivered :duplicate :rejected :failed]]
-     :delegates [lookup admission-key]}))
+     :delegates [lookup admission-key admit! quarantine!]}))
 
 (Module source-state
   "Each source config's own state file: its last poll snapshot, its watermark, its breaker.
@@ -216,47 +270,6 @@
     {:signature [:=> [:catn [:config-hash :string]] :any] :delegates [state-path]})
   (Operation list-state-hashes "Every source config that has state on disk."
     {:signature [:=> [:catn] [:vector :string]] :delegates [sources-dir]}))
-
-(Module source-queue
-  "The envelope queue every arrival waits in, one file per envelope, each with an identity.
-
-   A directory rather than a channel, and that is the durability: an envelope written while the
-   daemon is down is picked up on the next drain rather than lost. HIDES where envelopes, claims,
-   taken identities and quarantined events are kept. A keyed envelope — every broadcast, and a
-   direct-target one queued under a key — is admitted once per key: the key stays taken while it
-   waits, while it is claimed and once it is retired. An envelope is retired only once its
-   dispatch returned; until then every dispatch pass takes it back, as [dispatch-at-least-once]
-   states."
-  {:child [Envelope]}
-  (Operation admit!
-    "Queue an envelope under a key unless the key is taken — waiting, claimed or retired.
-     Queueing and taking the key are one write. Answers :delivered, :duplicate or :failed; never
-     throws."
-    {:signature [:=> [:catn [:key :string] [:envelope Envelope]] [:enum :delivered :duplicate :failed]]
-     :delegates [cstate/queue-dir cstate/fired-keys-dir]})
-  (Operation quarantine-dir "Where malformed files and rejected events are kept."
-    {:signature [:=> [:catn] Path]})
-  (Operation quarantine! "Keep a refused value with why it was refused, for a person to read."
-    {:signature [:=> [:catn [:value :any] [:why :any]] Path] :delegates [quarantine-dir]})
-  (Operation drain!
-    "Claim every pending envelope and return them; a claimed one stays claimed, its key taken,
-     until it is retired. It reads back what admit! wrote and checks no event against a schema
-     again ([event-parsed-once]); a file that does not read at all is quarantined."
-    {:signature [:=> [:catn] [:vector Envelope]] :delegates [cstate/queue-dir quarantine-dir]})
-  (Operation claimed
-    "The envelopes claimed and not retired, by this host or one before it — taken back by every
-     dispatch pass, in no order."
-    {:signature [:=> [:catn] [:vector Envelope]] :delegates [quarantine-dir]})
-  (Operation retire!
-    "Retire a claimed envelope once its dispatch returned: a keyed one moves to fired-keys, which
-     keeps its key taken; an unkeyed one is deleted."
-    {:signature [:=> [:catn [:envelope :map]] :any] :delegates [cstate/fired-keys-dir]})
-  (Operation enqueue-keyed!
-    "Queue a direct-target envelope under a key unless the key is taken; its identity is the key."
-    {:signature [:=> [:catn [:key :string] [:envelope Envelope]] :map]
-     :delegates [admit!]})
-  (Operation enqueue! "Write an envelope into the queue under an id the queue gives it."
-    {:signature [:=> [:catn [:envelope Envelope]] :any] :delegates [cstate/queue-dir]}))
 
 (Module source-events
   "Routing: one envelope becomes the fire requests it resolves to.

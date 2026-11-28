@@ -35,7 +35,7 @@
   {:about [record-workstream] :evidence "round"})
 
 (Claim notion-edits-are-entries
-  "A status change a person makes in Notion reaches a workstream only as a ledger entry: one naming the status seen — appended by the Notion poller, or, for a status cached before the poller recorded entries, once by the status backfill — or the close or stage choice the Notion sync sweep records for it; status reads no Notion cache."
+  "A status change a person makes in Notion reaches a workstream only as a ledger entry: a :notion-status that notion-sync appends as it consumes a Notion adapter's page event — a :notion-view page-status or a :notion-pages page change — or, for a status cached before such entries were recorded, once by the status backfill; or the close or stage choice notion-sync makes for a report it recorded. status reads no Notion cache."
   {:about [lane-notion-sync status] :evidence "round"})
 
 (Claim layers-are-entries

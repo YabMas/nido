@@ -16,8 +16,8 @@
 
    HIDES how a reaction's retry is recorded and kept — one record per (project, trigger, envelope
    identity) under nido's home, its owner among it once it has one, which entries on the owner it
-   caused — its attempt ordinal and the budget a \"Try again\" renews, how its delay doubles and
-   is capped, when it is exhausted or superseded, and which skills registered a settled?
+   caused — its attempt ordinal, how often the core refused the attempt of each ordinal, and the
+   budget a \"Try again\" renews, how its delay doubles and is capped, when it is exhausted or superseded, and which skills registered a settled?
    predicate."
   (Operation policy "A trigger's :retry declaration as {:attempts :backoff-ms :ceiling-ms}, or nil."
     {:signature [:=> [:catn [:declaration :any]] [:maybe :map]] :delegates [source/duration-ms]})

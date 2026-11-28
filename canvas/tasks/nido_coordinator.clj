@@ -7,13 +7,16 @@
    work plane and make it shallow."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [fukan.common.typing.malli]))
+            [fukan.common.typing.malli]
+            [canvas.coordinator.source.core :as queue]))
 
 (Module nido-coordinator
   "Bb task entry points for the coordinator daemon."
   (Operation status
-    "The `status` entry point."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
+    "The `status` entry point. Among the sources it lists every claimed envelope whose dispatch
+     has thrown — its source type and source-config, its identity, the last refusal, how often and
+     when last — as [refused-dispatch-shown] states; it asks nobody about one."
+    {:signature [:=> [:catn [:args [:* :any]]] :any] :delegates [queue/refused]})
   (Operation sweep-hold-lines
     "The status lines for what holds each improvement sweep; a stuck hold names the close that releases it, and an unreadable reading is said rather than read as no hold."
     {:signature [:=> [:catn [:holds [:maybe [:vector :map]]]] [:vector :string]]})

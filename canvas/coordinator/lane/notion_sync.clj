@@ -39,7 +39,7 @@
   (Operation record-status!
     "Append a :notion-status carrying the report's status, event id and edit time to a
      workstream, for a report newer-report? admits and not yet recorded — whatever status it
-     names; its only writer."
+     names, the status absent where the page shows none; its only writer."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:event :map]] :any]
      :delegates [newer-report? workstream/append-entry!]})
   (Operation on-page-status!

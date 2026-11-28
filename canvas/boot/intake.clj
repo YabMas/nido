@@ -4,6 +4,7 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.typing.malli]
+            [canvas.coordinator.source.core :as queue]
             [canvas.platform.project :refer [ProjectName]]))
 
 (Module boot-intake
@@ -13,13 +14,18 @@
    It reads no external system on a timer: every source is started on deliver! and stopped,
    and polls, where it must, inside its own adapter.
 
-   HIDES which sources and triggers run, their limits and breakers, and how an arrival becomes
-   commands."
+   HIDES which source instances run — for the enabled triggers, the board views, and each project
+   whose GitHub or notion-sync config is on — and how a routed envelope becomes core commands and
+   Lane consumer calls, how a due retry attempt is dispatched, and its applied store: the applied
+   mark for each Lane consumer and event id, how often a dispatch threw the refusal of each refused
+   core command key, the units or asks a core-settlement function chose under a write key, and
+   each outbound write marked under a write key."
   (Operation dispatch!
     "Route one drained envelope: a drain fire to lane-drain, an envelope of the retired run
      machinery dropped with a word, anything else a source event for trigger matching — and a
      GitHub or Notion page event, whether or not a trigger matches it, for its project's Lane
-     consumers."
+     consumers. An event whose payload is marked :lane-only? (the :notion-view source's
+     page-status) goes to its project's Lane consumers alone, never to trigger matching."
     {:signature [:=> [:catn [:envelope :map] [:triggers-by-project :map]] :any]})
   (Operation dispatch-claims!
     "One dispatch pass: claim what the queue holds and dispatch, whole and independently, every
@@ -27,7 +33,7 @@
      only once its dispatch returned; one that throws stays claimed and stops no other. No order
      is promised ([dispatch-at-least-once]). A Lane consumer is run through the applied store's
      guard ([applied-once-per-identity])."
-    {:signature [:=> [:catn [:triggers-by-project :map]] :any] :delegates [dispatch! apply-once!]})
+    {:signature [:=> [:catn [:triggers-by-project :map]] :any] :delegates [dispatch! apply-once! queue/drain! queue/claimed queue/retire! queue/dispatch-threw!]})
   (Operation apply-once!
     "Run one project's Lane consumer on one event once: not at all when the applied store holds
      its mark; else under its write key (record-workstream's with-write-key) — the project, the
@@ -42,7 +48,9 @@
      its reaction is idle and unsettled. A closed or deactivated owner settles its reaction."
     {:signature [:=> [:catn [:triggers-by-project :map]] :any]})
   (Operation tick!
-    "One pass of the loop. A halt stops intake — nothing is drained or polled — and nothing else."
+    "One pass of the loop: a dispatch pass and a retry pass. A halt holds back both — no envelope
+     is dispatched and no retry attempt is made; the host calls into no adapter
+     to make it observe anything ([contract-is-push])."
     {:signature [:=> [:catn] :any]})
   (Operation run!
     "Run the intake host until the process ends: register the source plugins, warn of a cluster
