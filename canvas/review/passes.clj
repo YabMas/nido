@@ -524,6 +524,12 @@
      `where` freehand and abbreviates, so a row matches a path either is a whole trailing
      segment of — never a bare substring, which would hand a reviewer a row about another file."
     {:signature [:=> [:catn [:files :any] [:where :any]] :boolean]})
+  (Operation written-by
+    "A verdict's `:unraised` rows, each naming the layer whose commits last wrote its line. By
+     the line and not the file, because two layers touching one file is when an analysis has to
+     ask which reading missed the defect; a row the branch did not write names nobody."
+    {:signature [:=> [:catn [:cwd Path] [:final :any] [:rows :any]] :any]
+     :delegates [in-files?]})
   (Operation across-amendment
     "The last verdict when it judged a record the current design has since superseded, holding
      only the `:unraised` rows the amendment does not name. Its JUDGMENT answered another

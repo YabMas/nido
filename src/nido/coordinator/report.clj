@@ -2770,10 +2770,12 @@
   "A located defect the design judge found in the code that no round of the run
    raised. The one part of a verdict that counts as a defect the branch keeps —
    advice, landing chores and questions for a person go in `:needs`, which
-   counts as nothing."
+   counts as nothing. `:written-by` is the layer whose commits last wrote the
+   line, where a blame could say (`nido.review.stages/written-by`)."
   [:map {:closed true}
    [:where string?]
-   [:what  string?]])
+   [:what  string?]
+   [:written-by {:optional true} string?]])
 
 (def UnverifiedInvariant
   "An invariant the design judge could not confirm from what it could read, and

@@ -5143,6 +5143,48 @@
     (is (not (stages/in-files? files "the region model"))
         "a row naming no file is in no range")))
 
+(deftest an-unraised-row-names-the-layer-that-wrote-its-line
+  ;; Two layers touch one file. Placing by the file gives it to the higher one
+  ;; whichever wrote the defect, so a report could not say which layer's reading
+  ;; missed it.
+  (let [dir  (str (fs/create-temp-dir {:prefix "nido-written-by"}))
+        tip  #(str/trim (:out (jj/jj! dir "log" "--no-graph" "-r" "@-" "-T" "commit_id")))
+        file (str (fs/path dir "src/s.clj"))]
+    (try
+      (jj/jj! dir "git" "init" ".")
+      (fs/create-dirs (fs/path dir "src"))
+      (spit file "base1\nbase2\nbase3\n")
+      (jj/jj! dir "commit" "-m" "base")
+      (let [base (tip)]
+        (spit file "base1\nbase2\nbase3\na4\n")
+        (jj/jj! dir "commit" "-m" "layer a")
+        (let [a (tip)]
+          (spit file "base1\nb2\nbase3\na4\n")
+          (jj/jj! dir "commit" "-m" "layer b")
+          (let [b     (tip)
+                rows  [{:where "s.clj:4" :what "from a"}
+                       {:where "src/s.clj:2-3 (f)" :what "from b"}
+                       {:where "s.clj:1" :what "before the branch"}
+                       {:where "other.clj:1" :what "in no range"}]
+                final {:reviews [{:target {:label "a" :from base :to a}}
+                                 {:target {:label "stack" :stack? true :from base :to "@"}}]
+                       :skipped [{:label "b" :from a :to b}]}]
+            (is (= [{:where "s.clj:4" :what "from a" :written-by "a"}
+                    {:where "src/s.clj:2-3 (f)" :what "from b" :written-by "b"}
+                    {:where "s.clj:1" :what "before the branch"}
+                    {:where "other.clj:1" :what "in no range"}]
+                   (stages/written-by dir final rows))
+                "a skipped layer's line is its own, and a line the branch did not write is nobody's")
+            (is (= "stack"
+                   (:written-by (first (stages/written-by
+                                        dir {:reviews [{:target {:label "stack" :stack? true
+                                                                 :from base :to "@"}}]}
+                                        rows))))
+                "a branch with no layers names the whole branch")
+            (is (= rows (stages/written-by (str (fs/path dir "gone")) final rows))
+                "a blame jj cannot give leaves the rows as they were"))))
+      (finally (fs/delete-tree dir)))))
+
 (deftest a-standing-row-about-a-file-the-branch-never-touches-is-not-a-reviewers-question
   ;; The reviewer is told out of range is a silence, so such a row could only
   ;; come back unraised and be copied forward as kept, run after run.

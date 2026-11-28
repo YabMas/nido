@@ -1787,4 +1787,6 @@
                                     (pending-claims design progress))
                     (against-the-run final standing prior)
                     (outside-the-change (get-in report [:target :files]))
+                    (as-> v (cond-> v (seq (:unraised v))
+                              (update :unraised #(stages/written-by cwd final %))))
                     (cond-> run-id (assoc :run-id run-id)))))))))

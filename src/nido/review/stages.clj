@@ -2500,6 +2500,64 @@
                 (str/ends-with? f (str "/" %)))
            (map str files)))))
 
+(defn- verdict-row-line
+  "The line a design verdict's row names — the number after its file's `:` —
+   or nil, so `a/b.clj:12-20 (f)` is 12."
+  [where]
+  (some-> (re-find #"^[^\s:]+:(\d+)" (str/trim (str where))) second parse-long))
+
+(defn- blamed-ranges
+  "The ranges `final`'s last round reviewed, read, skipped or lost, one per
+   label: every layer's, or the whole branch's where the branch has no layers."
+  [final]
+  (let [ts (vals (reduce (fn [m t] (cond-> m (not (contains? m (:label t))) (assoc (:label t) t)))
+                         {}
+                         (filter #(and (:label %) (:from %) (:to %))
+                                 (concat (map :target (:reviews final))
+                                         (:skipped final) (:failed final)))))]
+    (or (seq (remove :stack? ts)) (filter :stack? ts))))
+
+(defn ^{:malli/schema [:=> [:cat :Path :any :any] :any]}
+  written-by
+  "`rows`, a design verdict's `:unraised`, each stamped `:written-by` with the
+   label of the range whose commits last wrote the line its `where` names, at
+   `@`. A row whose line predates the branch, whose file no range touches or
+   matches more than one path, or that names no line stays as it is.
+
+   By the line, not by the file: two layers touching one file is the case an
+   analysis needs it for, and `placed-on`'s file rule gives that file to the
+   higher of them whichever wrote the defect. Matched on change ids, which a
+   fix round's rewrite of a layer keeps. Never throws: a blame jj cannot give
+   is a row unstamped, not a verdict lost."
+  [cwd final rows]
+  (if (empty? rows)
+    rows
+    (try
+      (let [ranges (delay (mapv (fn [{:keys [label from to]}]
+                                  (let [{:keys [exit out]} (jj/jj! cwd "log" "--no-graph"
+                                                                   "-r" (str from ".." to)
+                                                                   "-T" "change_id ++ \"\\n\"")]
+                                    {:label   label
+                                     :changes (if (zero? exit) (set (str/split-lines (str out))) #{})
+                                     :files   (pass/changed-files cwd from to)}))
+                                (blamed-ranges final)))
+            blame  (memoize (fn [path]
+                              (let [{:keys [exit out]} (jj/jj! cwd "file" "annotate" "-r" "@"
+                                                               "-T" "commit.change_id() ++ \"\\n\""
+                                                               (str (fs/path (str cwd) path)))]
+                                (when (zero? exit) (str/split-lines (str out))))))]
+        (mapv (fn [{:keys [where] :as row}]
+                (let [line  (verdict-row-line where)
+                      paths (when line
+                              (into #{} (filter #(in-files? [%] where)) (mapcat :files @ranges)))
+                      change (when (= 1 (count paths))
+                               (nth (blame (first paths)) (dec line) nil))
+                      label (when change
+                              (some #(when (contains? (:changes %) change) (:label %)) @ranges))]
+                  (cond-> row label (assoc :written-by (str label)))))
+              rows))
+      (catch Exception _ rows))))
+
 (defn- named-by?
   "Whether `design`'s text names the file `where` locates its row in, by its
    last segment — the spelling a record is likeliest to use."
