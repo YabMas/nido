@@ -494,15 +494,31 @@
    three quarters the heap fills the cap it is killed at; an explicit -Xmx still wins."
   "-XX:MaxRAMPercentage=75")
 
+(def ^:private pre-job-heap-var
+  "Where a job keeps the JAVA_TOOL_OPTIONS it was started with, for a session placed beneath it to
+   restore: \"x\" before the value when it had one, empty when it had none. Set by the outermost
+   job only, so a job beneath a job keeps what preceded them both."
+  "NIDO_PRE_JOB_JAVA_TOOL_OPTIONS")
+
 (defn- rank-script
   "The shell that becomes the placed command: it sets its own oom_score_adj — inherited by the
-   command it execs, which keeps its pid — and, for a job, the heap option, then execs its
-   arguments verbatim. A rank the kernel refuses still runs the command."
+   command it execs, which keeps its pid — and its JVM options, then execs its arguments verbatim.
+   A job appends the heap option; a session started beneath a job puts back what preceded the
+   job's, so the option sizes only JVMs a job's cap bounds. A rank the kernel refuses still runs
+   the command."
   [placement]
   (str "echo " (get ranks placement) " > /proc/self/oom_score_adj 2>/dev/null; "
-       (when (= :job placement)
-         (str "JAVA_TOOL_OPTIONS=\"${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }" job-heap-option "\"; "
-              "export JAVA_TOOL_OPTIONS; "))
+       (case placement
+         :job     (str "if [ -z \"${" pre-job-heap-var "+x}\" ]; then "
+                       pre-job-heap-var "=\"${JAVA_TOOL_OPTIONS+x}${JAVA_TOOL_OPTIONS-}\"; "
+                       "export " pre-job-heap-var "; fi; "
+                       "JAVA_TOOL_OPTIONS=\"${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }" job-heap-option "\"; "
+                       "export JAVA_TOOL_OPTIONS; ")
+         :session (str "if [ -n \"${" pre-job-heap-var "+x}\" ]; then "
+                       "if [ -n \"$" pre-job-heap-var "\" ]; then "
+                       "JAVA_TOOL_OPTIONS=\"${" pre-job-heap-var "#x}\"; export JAVA_TOOL_OPTIONS; "
+                       "else unset JAVA_TOOL_OPTIONS; fi; "
+                       "unset " pre-job-heap-var "; fi; "))
        "exec \"$@\""))
 
 (defn ^{:malli/schema [:=> [:cat :string [:enum :job :session] :map] [:vector :string]]}

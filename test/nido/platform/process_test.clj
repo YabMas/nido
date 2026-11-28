@@ -147,8 +147,33 @@
         script (nth argv (- (count argv) 2))]
     (is (some #{"--slice=nido-sessions.slice"} argv))
     (is (= #{"OOMPolicy=continue"} (props argv)) "no memory cap, and one OOM kill stops nothing else")
-    (is (re-find #"^echo 200 > /proc/self/oom_score_adj" script))
-    (is (not (str/includes? script "JAVA_TOOL_OPTIONS")) "a session JVM keeps its own heap setting")))
+    (is (re-find #"^echo 200 > /proc/self/oom_score_adj" script))))
+
+(defn- jvm-options-through
+  "The JAVA_TOOL_OPTIONS a command sees when started through `placements` in turn, outermost
+   first, from an environment whose JAVA_TOOL_OPTIONS is `jto` (nil: unset)."
+  [jto placements]
+  (let [script (fn [p] (let [argv (sut/placement-argv "systemd-run" p {:memory-max "1G"})]
+                         (nth argv (- (count argv) 2))))
+        argv (concat (mapcat (fn [p] ["sh" "-c" (script p) "sh"]) placements)
+                     ["sh" "-c" "printf %s \"${JAVA_TOOL_OPTIONS-UNSET}\""])
+        env (cond-> (into {} (remove (fn [[k]] (#{"JAVA_TOOL_OPTIONS" "NIDO_PRE_JOB_JAVA_TOOL_OPTIONS"} k)))
+                          (System/getenv))
+              jto (assoc "JAVA_TOOL_OPTIONS" jto))]
+    (:out (apply babashka.process/shell {:out :string :env env} argv))))
+
+(deftest a-session-started-beneath-a-job-gets-back-the-jvm-options-it-preceded
+  ;; Regression: a session a run started inherited the run's MaxRAMPercentage=75, so its uncapped
+  ;; JVMs sized their default heap to three quarters of the host.
+  (is (= "-Xss1m -XX:MaxRAMPercentage=75" (jvm-options-through "-Xss1m" [:job])) "a job appends it")
+  (doseq [jto [nil "" "-Xss1m"]]
+    (is (= (if (nil? jto) "UNSET" jto) (jvm-options-through jto [:job :session]))
+        "a session beneath a job sees what preceded the job")
+    (is (= (if (nil? jto) "UNSET" jto) (jvm-options-through jto [:job :job :session]))
+        "and beneath a job beneath a job, what preceded them both")
+    (is (= (if (nil? jto) "UNSET" jto) (jvm-options-through jto [:session])) "a session alone changes nothing"))
+  (is (= "-XX:MaxRAMPercentage=75" (jvm-options-through nil [:job :session :job]))
+      "a job beneath a session sizes to its own cap again"))
 
 (deftest the-three-ranks-and-the-jobs-ceiling
   (is (= {:job 900 :session 200} sut/ranks))
