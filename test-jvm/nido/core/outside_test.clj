@@ -349,6 +349,16 @@
             (finally (turn/stop! live))))
         (finally (writer/stop! w) (store/close s))))))
 
+(deftest a-runs-scope-is-a-capped-job-in-the-jobs-slice
+  (let [argv (turn/scope-argv {:systemd-run "systemd-run" :tasks-max 8000} "/r" "t" 1)
+        props (set (map second (filter #(= "-p" (first %)) (partition 2 1 argv))))]
+    (is (= "12G" turn/run-memory-max))
+    (is (some #{"--slice=nido-jobs.slice"} argv))
+    (is (= #{"TasksMax=8000" "MemoryMax=12G" "MemorySwapMax=0" "OOMPolicy=kill"} props))
+    (is (re-find #"^echo 900 > /proc/self/oom_score_adj" (nth argv (- (count argv) 2)))
+        "the job's rank is platform-process's prefix, not the wrapper's")
+    (is (not (str/includes? @#'turn/wrapper "oom_score_adj")) "core-turn's wrapper writes no rank")))
+
 (deftest without-a-user-systemd-manager-runs-start-as-before
   (is (nil? (turn/probe-scope nil 8000)) "no systemd-run")
   (is (nil? (turn/probe-scope "/nonexistent/systemd-run" 8000)) "no such binary")

@@ -64,7 +64,8 @@
    it does end."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [nido.core.domain :as d])
+            [nido.core.domain :as d]
+            [nido.platform.process :as proc])
   (:import [java.io File]
            [java.lang ProcessHandle]
            [java.net URLEncoder]
@@ -313,46 +314,42 @@
   (let [digest (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes (str rdir) StandardCharsets/UTF_8))]
     (str "nido-run-" (apply str (map #(format "%02x" (bit-and % 0xff)) (take 8 digest))) ".scope")))
 
+(def run-memory-max
+  "The memory one run may hold, set as its own scope's MemoryMax beside `run-tasks-max`, with no
+   swap. A run past it is killed whole by the kernel inside its scope, and nothing outside it is.
+   12G against the clj-kondo jobs of 2026-11-27, with a run's own agent and shells at about 1-2 GB
+   beside them: it kills the 13 and 18 GB ones and lets the 10 GB one through."
+  "12G")
+
 (defn ^{:malli/schema [:=> [:cat [:maybe :map] :string :string :int] [:sequential :string]]} scope-argv
-  "What to run in front of the wrapper so the run in `rdir` (turn `turn`, run `run`) is in a scope
-   of its own with `scope`'s `:tasks-max`; empty without a scope. The command after it reaches the
-   run verbatim: systemd-run otherwise expands `$NAME` and `$$` in it, rewriting any argument — an
-   agent's prompt — that holds a `$`."
+  "What to run in front of the wrapper so the run in `rdir` (turn `turn`, run `run`) is placed as a
+   job (`nido.platform.process/placement-argv`) in a scope of its own, under `scope`'s
+   `:tasks-max` and `:memory-max` (default `run-memory-max`); empty without a scope. The command
+   after it reaches the run verbatim: systemd-run otherwise expands `$NAME` and `$$` in it,
+   rewriting any argument — an agent's prompt — that holds a `$`."
   [scope rdir _turn _run]
-  (if-let [{:keys [systemd-run tasks-max]} scope]
-    [systemd-run "--user" "--scope" "--quiet" "--collect" "--expand-environment=no"
-     (str "--unit=" (scope-unit rdir))
-     "-p" (str "TasksMax=" tasks-max) "--"]
+  (if-let [{:keys [systemd-run tasks-max memory-max]} scope]
+    (proc/placement-argv systemd-run :job {:unit (scope-unit rdir) :tasks-max tasks-max
+                                           :memory-max (or memory-max run-memory-max)})
     []))
 
-(defn ^{:malli/schema [:=> [:cat [:maybe :string] :int] [:maybe :map]]} probe-scope
-  "A scope for runs — {:systemd-run :tasks-max} — when `systemd-run` (a path, or nil for none on
-   PATH) can start one under a user systemd manager; nil when it cannot, and runs start as they
-   did before scopes: in the core's own cgroup, under its limits. Asked once, by starting a scope
-   that runs `true`, since a binary on PATH proves no manager answers — with every flag a run's
-   scope is started with, so a systemd too old to take one (`--expand-environment`, systemd 254)
-   starts runs unscoped rather than failing each."
-  [systemd-run tasks-max]
-  (when systemd-run
-    (try
-      (let [p (-> (ProcessBuilder. ^java.util.List [systemd-run "--user" "--scope" "--quiet" "--collect"
-                                                   "--expand-environment=no" "-p" (str "TasksMax=" tasks-max) "--" "true"])
-                  (.redirectErrorStream true)
-                  (.redirectOutput java.lang.ProcessBuilder$Redirect/DISCARD)
-                  (.start))]
-        (if (and (.waitFor p 10 TimeUnit/SECONDS) (zero? (.exitValue p)))
-          {:systemd-run systemd-run :tasks-max tasks-max}
-          (do (.destroyForcibly p) nil)))
-      (catch Exception _ nil))))
+(defn ^{:malli/schema [:=> [:cat [:maybe :string] :int [:? :string]] [:maybe :map]]} probe-scope
+  "A scope for runs — {:systemd-run :tasks-max :memory-max} — when `systemd-run` (a path, or nil
+   for none on PATH) can place a job under a user systemd manager; nil when it cannot, and runs
+   start as they did before scopes: in the core's own cgroup, under its limits. Asked once, by
+   placing a job that runs `true` with every property a run's scope is started with
+   (`nido.platform.process/placement-available?`), since a binary on PATH proves no manager
+   answers, and a systemd too old to take one starts runs unscoped rather than failing each."
+  ([systemd-run tasks-max] (probe-scope systemd-run tasks-max run-memory-max))
+  ([systemd-run tasks-max memory-max]
+   (when (proc/placement-available? systemd-run {:tasks-max tasks-max :memory-max memory-max})
+     {:systemd-run systemd-run :tasks-max tasks-max :memory-max memory-max})))
 
 (defn- default-scope
   "A scope per run on Linux, where a user systemd manager can give one; nil elsewhere (macOS keeps
    every run in the core's own process group)."
   []
-  (when (str/starts-with? (str/lower-case (System/getProperty "os.name")) "linux")
-    (probe-scope (some (fn [d] (let [f (io/file d "systemd-run")] (when (.canExecute f) (str f))))
-                       (str/split (or (System/getenv "PATH") "") (re-pattern File/pathSeparator)))
-                 run-tasks-max)))
+  (probe-scope (proc/host-systemd-run) run-tasks-max))
 
 ;; ── the runner ───────────────────────────────────────────────────────────────
 
@@ -574,8 +571,9 @@
      :refusals             (fn [] -> int or nil) forks the host has refused so far
                            (default `cgroup-pid-refusals`); a failed run during which it rose is
                            reported :resource-exhausted
-     :scope                {:systemd-run path :tasks-max n} to start each run in a transient scope
-                           of its own under that cap, or nil to start runs in the core's cgroup;
+     :scope                {:systemd-run path :tasks-max n :memory-max size} to place each run as a
+                           job in a transient scope of its own under those caps, or nil to start
+                           runs in the core's cgroup;
                            absent, `probe-scope` with `run-tasks-max` on Linux, nil elsewhere
      :settle-ms            how long a run reads settled before it is ended
                            (default 2 minutes)
@@ -598,7 +596,8 @@
                          (let [sc (default-scope)]
                            (binding [*out* *err*]
                              (println "nido.core.turn:" (if sc
-                                                          (str "each run starts in a scope of its own, TasksMax=" (:tasks-max sc))
+                                                          (str "each run starts as a job in a scope of its own, TasksMax=" (:tasks-max sc)
+                                                               " MemoryMax=" (:memory-max sc))
                                                           "no user systemd scope; runs start in the core's cgroup")))
                            sc))
                 :settle-ms settle-ms :kill-grace-ms kill-grace-ms :kill-retry-ms kill-retry-ms

@@ -3,6 +3,7 @@
    nido-archetecture-review design). Its claims are in canvas.claims.core-target."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.platform.process :as process]
             [fukan.common.typing.malli]))
 
 (Module core-turn
@@ -57,14 +58,18 @@
      whose hierarchical counters already hold it, and not when a sibling's own cap refused it."
     {:signature [:=> [:catn [:root :string] [:cgroup :string]] [:maybe :int]]})
   (Operation scope-argv
-    "What runs in front of a run so it is in a transient scope of its own, under the scope's
-     process cap; nothing without a scope."
+    "What runs in front of a run so it is placed as a job in a transient scope of its own, under
+     the scope's process and memory caps — the placement platform-process gives, the run naming
+     only its limits; nothing without a scope."
     {:signature [:=> [:catn [:scope [:maybe :map]] [:run-dir :string] [:turn :string] [:run :int]]
-                 [:sequential :string]]})
+                 [:sequential :string]]
+     :delegates [process/placement-argv]})
   (Operation probe-scope
-    "A scope for runs when systemd-run can start one under a user systemd manager; none when it
-     cannot, and runs start in the core's own cgroup as before."
-    {:signature [:=> [:catn [:systemd-run [:maybe :string]] [:tasks-max :int]] [:maybe :map]]})
+    "A scope for runs when a user systemd manager places a job with every property a run's scope
+     carries; none when it cannot, and runs start in the core's own cgroup as before."
+    {:signature [:=> [:catn [:systemd-run [:maybe :string]] [:tasks-max :int] [:memory-max [:? :string]]]
+                 [:maybe :map]]
+     :delegates [process/placement-available?]})
   (Operation stop!
     "Stop converging; runs keep running for the next daemon to take back."
     {:signature [:=> [:catn [:runner :map]] :nil]}))
