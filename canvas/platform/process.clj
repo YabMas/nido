@@ -140,11 +140,11 @@
     "The processes in a cgroup, its own members only."
     {:signature [:=> [:catn [:cgroup :string]] [:vector :int]]})
   (Operation unit-cgroup
-    "The cgroup of a user unit under this process's user manager, or nil."
-    {:signature [:=> [:catn [:unit :string]] [:maybe :string]]
-     :delegates [cgroup-of]})
+    "The cgroup of a user unit as the user manager names it, or nil."
+    {:signature [:=> [:catn [:unit :string]] [:maybe :string]]})
   (Operation memory-floor-blocker
-    "The topmost ancestor of a cgroup whose memory.low is 0 — why a MemoryLow on it protects
-     nothing — or nil when the floor is effective."
+    "Why a cgroup's MemoryLow does not hold in full now — the first ancestor holding less than it
+     asks for, and what it holds, derived as the kernel derives effective protection — or nil
+     when it does."
     {:signature [:=> [:catn [:cgroup :string] [:root [:? :string]] [:recursive? [:? :boolean]]]
-                 [:maybe :string]]}))
+                 [:maybe :map]]}))

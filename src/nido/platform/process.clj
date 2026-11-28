@@ -584,14 +584,14 @@
   (boolean
    (when systemd-run
      (try
-       (ensure-jobs-slice!)
-       (let [p (-> (ProcessBuilder. ^java.util.List (conj (placement-argv systemd-run :job limits) "true"))
-                   (.redirectErrorStream true)
-                   (.redirectOutput java.lang.ProcessBuilder$Redirect/DISCARD)
-                   (.start))]
-         (if (and (.waitFor p 10 java.util.concurrent.TimeUnit/SECONDS) (zero? (.exitValue p)))
-           true
-           (do (.destroyForcibly p) false)))
+       (when (ensure-jobs-slice!)
+         (let [p (-> (ProcessBuilder. ^java.util.List (conj (placement-argv systemd-run :job limits) "true"))
+                     (.redirectErrorStream true)
+                     (.redirectOutput java.lang.ProcessBuilder$Redirect/DISCARD)
+                     (.start))]
+           (if (and (.waitFor p 10 java.util.concurrent.TimeUnit/SECONDS) (zero? (.exitValue p)))
+             true
+             (do (.destroyForcibly p) false))))
        (catch Exception _ false)))))
 
 (defn ^{:malli/schema [:=> [:cat] [:maybe :string]]}
@@ -647,27 +647,57 @@
 
 (defn- recursive-protection?
   "Whether the cgroup2 hierarchy is mounted with memory_recursiveprot (systemd's default), under
-   which a cgroup whose memory.low is 0 still hands its children a share of what its parent grants."
+   which a cgroup's protection it does not claim is shared among its children by their usage."
   []
   (boolean (some->> (read-proc "/proc/mounts") (re-find #"(?m)^\S+ /sys/fs/cgroup cgroup2 \S*memory_recursiveprot"))))
 
-(defn ^{:malli/schema [:=> [:cat :string [:? :string] [:? :boolean]] [:maybe :string]]}
+(defn- effective-protection
+  "The kernel's `effective_protection` (mm/page_counter.c): what a cgroup using `usage` and asking
+   for `setting` holds of the `parent-effective` its parent holds, when the parent uses
+   `parent-usage` and its children together claim `siblings` (each its usage up to its setting).
+   Claims past what the parent holds are scaled down to it; with `recursive?` what the children
+   leave unclaimed is shared among them by their unprotected usage."
+  [usage parent-usage setting parent-effective siblings recursive?]
+  (let [protected (min usage setting)]
+    (cond
+      (> siblings parent-effective) (quot (*' protected parent-effective) siblings)
+      (and recursive? (> parent-effective siblings) (> usage protected) (> parent-usage siblings))
+      (+' protected (quot (*' (-' parent-effective siblings) (-' usage protected)) (-' parent-usage siblings)))
+      :else protected)))
+
+(defn ^{:malli/schema [:=> [:cat :string [:? :string] [:? :boolean]] [:maybe :map]]}
   memory-floor-blocker
-  "Why a MemoryLow on cgroup `cgroup` protects nothing: the ancestor whose memory.low of 0 cuts
-   it off, or nil when the floor is effective. A child gets no more protection than its parent
-   holds, so without `recursive?` (memory_recursiveprot) it is the first ancestor, from the top,
-   granting none; with it a 0 passes down whatever is granted above it, and only a top-level 0
-   — nothing above it can grant — cuts it off. Only root can raise one under user.slice. Read
-   under the hierarchy mounted at `root` (default /sys/fs/cgroup, as the host mounts it)."
+  "Why the MemoryLow on cgroup `cgroup` does not hold in full now, or nil when it does: derived as
+   the kernel derives effective protection (`effective-protection`), from the top-level cgroup —
+   which holds what it asks for — down every ancestor to `cgroup`, from each level's memory.low
+   and memory.current and its siblings'. Answers {:at the first level holding less than `cgroup`
+   asks for, :low that level's memory.low, :holds what `cgroup` holds, :wants what it asks for (its
+   memory.low, up to its usage)}. A snapshot: a share depends on usage, so it moves with load. Only
+   root can raise a floor above the user manager. Read under the hierarchy mounted at `root`
+   (default /sys/fs/cgroup, as the host mounts it), with `recursive?` memory_recursiveprot."
   ([cgroup] (memory-floor-blocker cgroup "/sys/fs/cgroup" (recursive-protection?)))
   ([cgroup root recursive?]
-   (let [parts (vec (remove str/blank? (str/split cgroup #"/")))
-         levels (for [n (range 1 (count parts))
-                      :let [cg (str "/" (str/join "/" (take n parts)))]]
-                  [cg (= "0" (some-> (read-proc (str root cg "/memory.low")) str/trim))])]
-     (if recursive?
-       (let [[cg zero?] (first levels)] (when zero? cg))
-       (some (fn [[cg zero?]] (when zero? cg)) levels)))))
+   (let [num (fn [dir file] (let [v (some-> (read-proc (str dir "/" file)) str/trim)]
+                              (cond (= "max" v) Long/MAX_VALUE v (or (parse-long v) 0) :else 0)))
+         low (fn [dir] (num dir "memory.low"))
+         usage (fn [dir] (num dir "memory.current"))
+         parts (vec (remove str/blank? (str/split cgroup #"/")))
+         chain (mapv #(str "/" (str/join "/" (take % parts))) (range 1 (inc (count parts))))
+         dir #(str root %)
+         elows (reduce (fn [acc cg]
+                         (let [parent (str/replace cg #"/[^/]+$" "")
+                               kids (->> (fs/list-dir (dir parent)) (filter fs/directory?) (map str))
+                               siblings (reduce +' 0 (map #(min (usage %) (low %)) kids))]
+                           (conj acc (effective-protection (usage (dir cg)) (usage (dir parent)) (low (dir cg))
+                                                           (peek acc) siblings recursive?))))
+                       [(low (dir (first chain)))]
+                       (rest chain))
+         target (dir (peek chain))
+         wants (min (usage target) (low target))
+         holds (peek elows)]
+     (when (or (zero? (low target)) (< holds wants))
+       (let [at (or (some (fn [[cg e]] (when (< e wants) cg)) (map vector chain elows)) (peek chain))]
+         {:at at :low (low (dir at)) :holds holds :wants wants})))))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :int] [:enum :session]] :map]}
   adopt!

@@ -629,19 +629,30 @@ a runaway job dies alone. A JVM started as a job sizes its default heap to ¾ of
 next start takes whatever a stop left in its cgroup that no running run or live session claims.
 
 **The core's memory floor** is the one setting the host can refuse: `memory.low` is 0 on
-`user.slice`, so `MemoryLow=8G` protects nothing until root grants it once.
-`bb nido:core:status` prints `floor:` saying which. The one-time grant, with the cgroup2
-hierarchy mounted `memory_recursiveprot` (systemd's default — see `grep cgroup2 /proc/mounts`):
+`user.slice` and below it, so `MemoryLow=8G` protects nothing until it is granted once.
+`bb nido:core:status` prints `floor:` saying what the core holds now, derived as the kernel
+derives it down every ancestor. Every ancestor must grant it, `memory_recursiveprot` or not: under
+it a cgroup that grants none passes on only a share of what is above it, split with its siblings
+by usage — and `app.slice` sits beside `nido.slice`, which holds the sessions and the jobs. Root
+grants the top three, once:
 
 ```bash
-sudo mkdir -p /etc/systemd/system/user.slice.d
-printf '[Slice]\nMemoryLow=8G\n' | sudo tee /etc/systemd/system/user.slice.d/50-nido-memory-floor.conf
+for u in user.slice user-$(id -u).slice; do
+  sudo mkdir -p /etc/systemd/system/$u.d
+  printf '[Slice]\nMemoryLow=8G\n' | sudo tee /etc/systemd/system/$u.d/50-nido-memory-floor.conf
+done
+sudo mkdir -p /etc/systemd/system/user@$(id -u).service.d
+printf '[Service]\nMemoryLow=8G\n' | sudo tee /etc/systemd/system/user@$(id -u).service.d/50-nido-memory-floor.conf
 sudo systemctl daemon-reload
 ```
 
-Without `memory_recursiveprot`, every ancestor must grant it: the same drop-in also for
-`user-<uid>.slice` and (as `[Service]`) `user@<uid>.service`, and, unprivileged,
-`~/.config/systemd/user/app.slice.d/50-nido-memory-floor.conf` then `systemctl --user daemon-reload`.
+and the user grants `app.slice`, unprivileged:
+
+```bash
+mkdir -p ~/.config/systemd/user/app.slice.d
+printf '[Slice]\nMemoryLow=8G\n' > ~/.config/systemd/user/app.slice.d/50-nido-memory-floor.conf
+systemctl --user daemon-reload
+```
 
 Triggers live at `~/.nido/projects/<project>/triggers.edn`; envelopes hit
 `~/.nido/coordinator/queue/`.

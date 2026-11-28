@@ -184,30 +184,71 @@
   (is (false? (sut/placement-available? "/nonexistent/systemd-run" {:memory-max "1G"})))
   (is (false? (sut/placement-available? "false" {:memory-max "1G"}))))
 
+(deftest a-jobs-slice-that-refuses-its-ceiling-places-nothing
+  ;; Regression: the probe dropped ensure-jobs-slice!'s answer, so jobs were placed in a slice
+  ;; with no ceiling whenever the manager refused it.
+  (with-redefs [sut/ensure-jobs-slice! (constantly false)]
+    (is (false? (sut/placement-available? "true" {:memory-max "1G"}))
+        "a job scope that starts does not make up for a slice without its ceiling"))
+  (with-redefs [sut/ensure-jobs-slice! (constantly true)]
+    (is (true? (sut/placement-available? "true" {:memory-max "1G"})) "both hold: jobs are placed")))
+
 (deftest a-scope-name-is-a-unit-name-and-never-repeats
   (let [a (sut/scope-name "fukan") b (sut/scope-name "fukan")]
     (is (re-matches #"nido-fukan-[0-9a-f]{32}\.scope" a))
     (is (not= a b))))
 
-(deftest the-memory-floor-is-blocked-by-the-first-ancestor-granting-none
-  (let [root (str (fs/create-temp-dir))
-        put! (fn [cg v] (let [d (fs/path root (subs cg 1))] (fs/create-dirs d) (spit (str (fs/path d "memory.low")) v)))]
-    (try
-      (put! "/user.slice" "0")
-      (put! "/user.slice/u.service" "0")
-      (put! "/user.slice/u.service/app.slice" "max")
-      (doseq [recursive? [false true]]
-        (is (= "/user.slice" (sut/memory-floor-blocker "/user.slice/u.service/app.slice/nido-core.service" root recursive?))
-            "a top-level ancestor granting none is named, however protection is passed down"))
-      (put! "/user.slice" "8589934592")
-      (is (= "/user.slice/u.service" (sut/memory-floor-blocker "/user.slice/u.service/app.slice/nido-core.service" root false))
-          "without recursive protection, the first ancestor granting none")
-      (is (nil? (sut/memory-floor-blocker "/user.slice/u.service/app.slice/nido-core.service" root true))
-          "with it, a 0 below a grant passes the grant down")
-      (put! "/user.slice/u.service" "max")
-      (is (nil? (sut/memory-floor-blocker "/user.slice/u.service/app.slice/nido-core.service" root false))
-          "every ancestor grants some: the floor is effective")
-      (finally (fs/delete-tree root)))))
+(def ^:private G (* 1024 1024 1024))
+
+(defn- cgroup-tree!
+  "Write cgroups under `root`, each {path [memory.low memory.current]}."
+  [root levels]
+  (doseq [[cg [low cur]] levels]
+    (let [d (fs/path root (subs cg 1))]
+      (fs/create-dirs d)
+      (spit (str (fs/path d "memory.low")) (str low))
+      (spit (str (fs/path d "memory.current")) (str cur)))))
+
+(deftest the-memory-floor-is-derived-as-the-kernel-derives-it
+  (let [core "/user.slice/u.service/app.slice/nido-core.service"
+        host (fn [user u app]
+               {"/user.slice" [user (* 60 G)]
+                "/user.slice/u.service" [u (* 60 G)]
+                "/user.slice/u.service/app.slice" [app (* 20 G)]
+                "/user.slice/u.service/nido.slice" [0 (* 40 G)]
+                core [(* 8 G) (* 10 G)]})]
+    (testing "a top-level ancestor granting none holds nothing below it, however protection passes"
+      (let [root (str (fs/create-temp-dir))]
+        (try (cgroup-tree! root (host 0 0 0))
+             (doseq [r? [false true]]
+               (is (= {:at "/user.slice" :low 0 :holds 0 :wants (* 8 G)}
+                      (sut/memory-floor-blocker core root r?))))
+             (finally (fs/delete-tree root)))))
+    (testing "only user.slice granting: without recursive protection the first 0 cuts it off"
+      (let [root (str (fs/create-temp-dir))]
+        (try (cgroup-tree! root (host (* 8 G) 0 0))
+             (is (= "/user.slice/u.service" (:at (sut/memory-floor-blocker core root false))))
+             (finally (fs/delete-tree root)))))
+    (testing "only user.slice granting, under recursive protection: app.slice gets a usage share
+              beside nido.slice, and the core holds that share, not 8G"
+      ;; 8G unclaimed at u.service, split app 20 : nido 40 → app.slice ~2.67G, all of it the core's.
+      (let [root (str (fs/create-temp-dir))]
+        (try (cgroup-tree! root (host (* 8 G) 0 0))
+             (let [{:keys [at holds wants]} (sut/memory-floor-blocker core root true)]
+               (is (= "/user.slice/u.service/app.slice" at))
+               (is (< (* 2.6 G) holds (* 2.7 G)))
+               (is (= (* 8 G) wants)))
+             (finally (fs/delete-tree root)))))
+    (testing "every ancestor granting: the floor holds in full"
+      (let [root (str (fs/create-temp-dir))]
+        (try (cgroup-tree! root (host (* 8 G) (* 8 G) (* 8 G)))
+             (doseq [r? [false true]] (is (nil? (sut/memory-floor-blocker core root r?))))
+             (finally (fs/delete-tree root)))))
+    (testing "a core asking for no floor is named itself"
+      (let [root (str (fs/create-temp-dir))]
+        (try (cgroup-tree! root (assoc (host (* 8 G) (* 8 G) (* 8 G)) core [0 (* 10 G)]))
+             (is (= core (:at (sut/memory-floor-blocker core root true))))
+             (finally (fs/delete-tree root)))))))
 
 (deftest a-units-cgroup-does-not-depend-on-where-its-caller-runs
   ;; Regression: from an SSH or tty login the caller sits in session-N.scope, outside

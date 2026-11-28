@@ -38,8 +38,8 @@
    It outlives a child's OOM kill (OOMPolicy=continue: systemd's default stops the unit, which is
    how a Chrome renderer's kill took the core down three times on 2026-11-27), ranks lowest of
    what nido starts (OOMScoreAdjust=100, the floor an unprivileged user unit reaches), and asks for
-   a memory floor (MemoryLow=8G) the host grants only when root has given user.slice one —
-   `bb nido:core:status` says whether it has."
+   a memory floor (MemoryLow=8G) the host grants only when every ancestor of the unit grants one,
+   which above the user manager only root can — `bb nido:core:status` says whether it holds."
   [dir]
   (let [ps (release/paths)
         clj (or (some-> (fs/which "clojure") str) "clojure")]
@@ -161,14 +161,20 @@
       (do (println "core upgrade REFUSED —" (:why r) "— restored" (:restored r))
           (System/exit 1)))))
 
+(defn- gib [n] (format "%.1fG" (/ (double n) 1024 1024 1024)))
+
 (defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:maybe :string]]} memory-floor-line
-  "What the core's MemoryLow=8G buys on this host, for the core running in cgroup `cgroup`: nil
-   where it runs in none (not running, or not Linux)."
+  "What the core's MemoryLow=8G buys on this host now, for the core running in cgroup `cgroup`,
+   as the kernel derives it down the core's ancestors (`nido.platform.process/memory-floor-blocker`):
+   nil where it runs in none (not running, or not Linux)."
   [cgroup]
   (when cgroup
-    (if-let [blocker (proc/memory-floor-blocker cgroup)]
-      (str "NOT effective — " blocker " grants no memory.low, which only root can raise"
-           " (the one-time drop-in in CLAUDE.md, \"The core's memory floor\")")
+    (if-let [{:keys [at low holds wants]} (proc/memory-floor-blocker cgroup)]
+      (if (and (= at cgroup) (zero? low))
+        "NOT effective — the installed core unit asks for no memory.low (bb nido:core:upgrade renders MemoryLow=8G)"
+        (str "NOT effective — the core holds " (gib holds) " of the " (gib wants) " it asks for now; "
+             at (if (zero? low) " grants no memory.low" (str " grants only " (gib low) " to share"))
+             " (the one-time drop-ins in CLAUDE.md, \"The core's memory floor\")"))
       "effective (MemoryLow=8G)")))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} status

@@ -26,10 +26,17 @@
       (is (str/includes? unit "OOMPolicy=continue\n") (name k))
       (is (not (str/includes? unit "OOMScoreAdjust=")) "they keep the manager's default rank"))))
 
-(deftest the-floor-says-which-ancestor-grants-none
+(deftest the-floor-says-what-the-core-holds-and-where-it-is-lost
   (is (nil? (nido-core/memory-floor-line nil)) "nothing to say without a running core")
-  (with-redefs [nido.platform.process/memory-floor-blocker (constantly "/user.slice")]
-    (is (str/includes? (nido-core/memory-floor-line "/user.slice/x/nido-core.service") "NOT effective — /user.slice")))
+  (let [g (* 1024 1024 1024)]
+    (with-redefs [nido.platform.process/memory-floor-blocker (constantly {:at "/user.slice" :low 0 :holds 0 :wants (* 8 g)})]
+      (is (str/includes? (nido-core/memory-floor-line "/user.slice/x/nido-core.service")
+                         "NOT effective — the core holds 0.0G of the 8.0G it asks for now; /user.slice grants no memory.low")))
+    (with-redefs [nido.platform.process/memory-floor-blocker (constantly {:at "/user.slice/x/app.slice" :low (* 8 g) :holds (* 2 g) :wants (* 8 g)})]
+      (is (str/includes? (nido-core/memory-floor-line "/user.slice/x/nido-core.service")
+                         "holds 2.0G of the 8.0G it asks for now; /user.slice/x/app.slice grants only 8.0G to share"))))
+  (with-redefs [nido.platform.process/memory-floor-blocker (constantly {:at "/user.slice/x/nido-core.service" :low 0 :holds 0 :wants 0})]
+    (is (str/includes? (nido-core/memory-floor-line "/user.slice/x/nido-core.service") "the installed core unit asks for no memory.low")))
   (with-redefs [nido.platform.process/memory-floor-blocker (constantly nil)]
     (is (str/starts-with? (nido-core/memory-floor-line "/user.slice/x/nido-core.service") "effective"))))
 
