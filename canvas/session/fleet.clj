@@ -14,7 +14,11 @@
    Every probe can FAIL to answer, and that is modelled rather than papered over: `signals-ok?`
    says whether the snapshot is trustworthy, and a candidate is only a candidate when the signals
    that would have contradicted it actually answered. Reclaiming a session because a probe was
-   silent is how you kill the one somebody was using."
+   silent is how you kill the one somebody was using.
+
+   HIDES where machine memory is read: through platform-host where /proc exists (MemTotal, and
+   MemTotal less MemAvailable as what is in use — the reading the admission gate admits
+   against), else sysctl and vm_stat."
   (Operation machine-bytes "Physical RAM, or nil when it cannot be read."
     {:signature [:=> [:catn] [:maybe :int]]})
   (Operation in-use-bytes "What the machine has committed right now."

@@ -6,6 +6,7 @@
    [nido.platform.core :as core]
    [nido.coordinator.control :as control]
    [nido.coordinator.work :as work]
+   [nido.platform.admission :as admission]
    [nido.platform.host :as host]
    [nido.coordinator.record.proposal]
    [nido.coordinator.record.workstream :as ws]
@@ -332,6 +333,8 @@
     (reset! readings nil)
     (try
       (with-redefs [control/coordinator-pid (constantly nil)
+                    ;; the gate's status reads the host itself; this counts the card's reads
+                    admission/status        (constantly nil)
                     host/read-host          (fn [_] (swap! calls inc) (throw (ex-info "boom" {})))]
         (let [first-model (#'server/host-model)]
           (#'server/host-model)

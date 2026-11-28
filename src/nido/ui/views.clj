@@ -2717,10 +2717,85 @@
    :postgres "postgres"
    :other    "other processes"})
 
+(defn- gate-line
+  "The memory admission gate in one line: whether it measured, what it holds and what waits. Absent
+   when the model was not asked for it; said when it could not be read."
+  [host]
+  (when (contains? host :gate)
+    (if-let [{:keys [measured? unmeasured leases waiters]} (:gate host)]
+      (str "memory gate " (if measured?
+                            "measured"
+                            (str "unmeasured — cannot read " (str/join " or " (map name (sort unmeasured)))
+                                 ", starting work anyway"))
+           " · " (count leases) (if (= 1 (count leases)) " lease" " leases")
+           " · " (count waiters) " waiting")
+      "memory gate could not be read")))
+
+(defn- duration-words
+  "`ms` as a person reads an idle time: minutes under two hours, hours under two days, else days."
+  [ms]
+  (cond (nil? ms)                "never seen"
+        (< ms (* 2 3600000))     (str (quot ms 60000) " min")
+        (< ms (* 2 86400000))    (str (quot ms 3600000) " h")
+        :else                    (str (quot ms 86400000) " days")))
+
+(defn- gate-section
+  "The gate on the host page: each lease and each waiter, the waiters in the order they will be
+   admitted."
+  [{:keys [gate] :as host}]
+  (when (contains? host :gate)
+    (list
+     [:h3 "Memory admission"]
+     (if-not gate
+       [:p.ops-empty "The memory gate could not be read."]
+       (list
+        (when (and (empty? (:leases gate)) (empty? (:waiters gate)))
+          [:p.ops-empty "Nothing holds a lease, and nothing waits."])
+        (when (seq (:leases gate))
+          [:table
+           [:tr [:th "kind"] [:th "reserved"] [:th "pid"] [:th "nested in"]]
+           (for [{:keys [kind cost-bytes holder nested-in]} (:leases gate)]
+             [:tr [:td (name kind)] [:td (process/human-bytes cost-bytes)] [:td holder]
+              [:td.mono (or nested-in "—")]])])
+        (when (seq (:waiters gate))
+          (list
+           [:div.meta "Waiting, in the order they will start:"]
+           [:table
+            [:tr [:th "kind"] [:th "priority"] [:th "pid"] [:th "nested in"]]
+            (for [{:keys [kind priority holder nested-in]} (:waiters gate)]
+              [:tr [:td (name kind)] [:td priority] [:td holder] [:td.mono (or nested-in "—")]])])))))))
+
+(defn- idle-section
+  "The sessions up and idle past the fleet's declared period, dearest first — the ones a person
+   could stop to make room. Offered, never stopped: stopping one is the person's act, on the
+   Operations panel."
+  [{:keys [idle] :as host}]
+  (when (contains? host :idle)
+    (list
+     [:h3 "Idle sessions"]
+     (cond
+       (nil? idle)
+       [:p.ops-empty "The fleet could not be read."]
+
+       (not (:readable? idle))
+       [:p.ops-empty "Not every activity probe answered, so nothing is offered as idle."]
+
+       (empty? (:sessions idle))
+       [:p.ops-empty "No session is idle past the declared period."]
+
+       :else
+       (list
+        [:div.meta "Up, and nobody has driven them for a while — candidates to stop to make room:"]
+        [:table
+         [:tr [:th "session"] [:th "memory"] [:th "idle"]]
+         (for [{:keys [project session bytes idle-ms]} (:sessions idle)]
+           [:tr [:td (str project "/" session)] [:td (process/human-bytes bytes)]
+            [:td (duration-words idle-ms)]])])))))
+
 (defn- host-figures
   "The host's figures as lines, shared by the card and its page so the two cannot disagree. A
    figure the host did not give says so rather than reading as zero."
-  [{:keys [cores load memory disk coordinator kinds]}]
+  [{:keys [cores load memory disk coordinator kinds] :as host}]
   (let [bytes process/human-bytes]
     [(if load
        (format "load %.1f · 15m %.1f / %d cores" (:one load) (:fifteen load) cores)
@@ -2737,7 +2812,8 @@
          "coordinator CPU: measuring…"))
      (when kinds
        (str/join " · " (for [{:keys [kind rss-bytes] n :count} kinds]
-                         (str (name kind) " " n " (" (bytes rss-bytes) ")"))))]))
+                         (str (name kind) " " n " (" (bytes rss-bytes) ")"))))
+     (gate-line host)]))
 
 (defn- host-card
   "The host card: what the machine nido runs on has left, and what nido's processes cost. Toned
@@ -2892,8 +2968,9 @@
 
 (defn ^{:malli/schema [:=> [:cat :HostModel] :string]}
   host-fragment
-  "The host page's body, patched under #host by its poll: the card's figures, then each kind's
-   processes, heaviest first."
+  "The host page's body, patched under #host by its poll: the card's figures, the memory gate's
+   leases and waiters, the sessions idle long enough to stop, then each kind's processes,
+   heaviest first."
   [{:keys [unreadable need kinds coordinator] :as host}]
   (str
    (h/html
@@ -2907,6 +2984,8 @@
         (when coordinator
           [:div.meta (str "coordinator pid " (:pid coordinator)
                           (when-let [r (:rss-bytes coordinator)] (str " · " (process/human-bytes r))))])
+        (gate-section host)
+        (idle-section host)
         [:p.meta.host-note
          "Grouped from every process your account runs, by command and parent: a process that is "
          "none of these counts as the kind of its nearest parent that is. Claude Code's own "

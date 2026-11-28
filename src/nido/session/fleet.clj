@@ -26,6 +26,7 @@
    [babashka.fs :as fs]
    [babashka.process :refer [shell]]
    [clojure.string :as str]
+   [nido.platform.host :as host]
    [nido.platform.process :as process]
    [nido.session.state :as state]))
 
@@ -41,20 +42,20 @@
       (when (zero? exit) (str/trim out)))
     (catch Exception _ nil)))
 
+(defn- proc-memory
+  "MemTotal and MemAvailable through platform-host, where /proc gives them; nil elsewhere."
+  []
+  (try (:memory (host/read-host {:path "/"})) (catch Throwable _ nil)))
+
 (defn ^{:malli/schema [:=> [:cat] [:maybe :int]]}
   machine-bytes
-  "Physical RAM in bytes, or nil when it can't be read."
+  "Physical RAM in bytes, or nil when it can't be read: /proc's MemTotal on Linux, sysctl on macOS."
   []
-  (some-> (sh-out "sysctl" "-n" "hw.memsize") parse-long))
+  (or (:total-bytes (proc-memory))
+      (some-> (sh-out "sysctl" "-n" "hw.memsize") parse-long)))
 
-(defn ^{:malli/schema [:=> [:cat] [:maybe :int]]}
-  in-use-bytes
-  "Memory the machine currently has committed: active + wired + compressed.
-
-   This is what Activity Monitor calls \"Memory Used\", and it is the right
-   denominator for the budget — the fleet does not compete with an empty
-   machine, it competes with Brave, Slack and OrbStack. Free and inactive pages
-   are excluded because they are available for the next allocation."
+(defn- vm-stat-in-use
+  "macOS: active + wired + compressed pages, from vm_stat."
   []
   (when-let [out (sh-out "vm_stat")]
     (let [page  (or (some-> (re-find #"page size of (\d+) bytes" out) second parse-long) 4096)
@@ -65,6 +66,20 @@
       (* page (+ (pages "Pages active")
                  (pages "Pages wired down")
                  (pages "Pages occupied by compressor"))))))
+
+(defn ^{:malli/schema [:=> [:cat] [:maybe :int]]}
+  in-use-bytes
+  "Memory the machine currently has committed: active + wired + compressed.
+
+   This is what Activity Monitor calls \"Memory Used\", and it is the right
+   denominator for the budget — the fleet does not compete with an empty
+   machine, it competes with Brave, Slack and OrbStack. Free and inactive pages
+   are excluded because they are available for the next allocation. On Linux it is MemTotal less
+   MemAvailable — the same reading the admission gate admits against."
+  []
+  (if-let [{:keys [total-bytes available-bytes]} (proc-memory)]
+    (- total-bytes available-bytes)
+    (vm-stat-in-use)))
 
 ;; ── the worktree -> session-home join ───────────────────────────────────────
 

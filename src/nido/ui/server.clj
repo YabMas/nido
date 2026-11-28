@@ -6,6 +6,7 @@
             [clojure.string :as str]
             [nido.notion.client :as client]
             [nido.coordinator.view.host :as host-view]
+            [nido.platform.admission :as admission]
             [nido.platform.core :as core]
             [nido.platform.host :as host]
             [nido.platform.process :as proc]
@@ -434,27 +435,58 @@
   ;; coordinator's tick.
   (atom nil))
 
-(defn- host-model
-  "The host card's model, from a read attempted no more than `host-max-age-ms` before. A read that
-   throws costs the card its figures, never the page."
+(def ^:private idle-max-age-ms
+  "How old the fleet's idle sessions may be when the host page is answered from them. A fleet
+   snapshot runs lsof over every process, so it is read at most this often, whatever the poll."
+  30000)
+
+(defonce ^:private idle-reading
+  ;; {:read-ns <System/nanoTime> :idle <{:readable? :sessions} or nil>} — the last fleet read.
+  (atom nil))
+
+(defn- idle-sessions
+  "The sessions up and idle past the fleet's declared period, from a read no older than
+   `idle-max-age-ms`; nil when the fleet could not be read."
   []
-  (let [pid (try (control/coordinator-pid) (catch Throwable _ nil))
-        {:keys [current previous]}
-        (locking host-readings
-          (let [{:keys [read-ns current] :as held} @host-readings
-                now-ns (System/nanoTime)
-                age-ms (when read-ns (quot (- now-ns read-ns) 1000000))]
-            (if (and age-ms (< age-ms host-max-age-ms))
-              held
-              (let [r (try (host/read-host {:path (core/nido-home) :cpu-pids (if pid #{pid} #{})})
-                           (catch Throwable _ nil))]
-                (reset! host-readings
-                        {:read-ns  now-ns
-                         :current  r
-                         :previous (when (and current (< age-ms host-rate-window-ms))
-                                     current)})))))]
-    (try (host-view/host-model current previous pid)
-         (catch Throwable _ {:unreadable :host}))))
+  (locking idle-reading
+    (let [{:keys [read-ns idle] :as held} @idle-reading
+          now-ns (System/nanoTime)]
+      (if (and read-ns (< (quot (- now-ns read-ns) 1000000) idle-max-age-ms))
+        idle
+        (:idle (reset! idle-reading
+                       {:read-ns now-ns
+                        :idle    (try (let [rows (fleet/snapshot)]
+                                        {:readable? (fleet/signals-ok? rows)
+                                         :sessions  (mapv #(select-keys % [:project :session :bytes :idle-ms])
+                                                          (fleet/candidates rows))})
+                                      (catch Throwable _ nil))}))))))
+
+(defn- host-model
+  "The host card's model, from a read attempted no more than `host-max-age-ms` before — the
+   memory gate's status read with it. A read that throws costs the card its figures, never the
+   page. `page?` adds the fleet's idle sessions, which only the host page shows."
+  ([] (host-model false))
+  ([page?]
+   (let [pid (try (control/coordinator-pid) (catch Throwable _ nil))
+         {:keys [current previous gate]}
+         (locking host-readings
+           (let [{:keys [read-ns current] :as held} @host-readings
+                 now-ns (System/nanoTime)
+                 age-ms (when read-ns (quot (- now-ns read-ns) 1000000))]
+             (if (and age-ms (< age-ms host-max-age-ms))
+               held
+               (let [r (try (host/read-host {:path (core/nido-home) :cpu-pids (if pid #{pid} #{})})
+                            (catch Throwable _ nil))]
+                 (reset! host-readings
+                         {:read-ns  now-ns
+                          :current  r
+                          :gate     (try (admission/status) (catch Throwable _ nil))
+                          :previous (when (and current (< age-ms host-rate-window-ms))
+                                      current)})))))]
+     (try (host-view/host-model current previous pid
+                                (cond-> {:gate gate}
+                                  page? (assoc :idle (idle-sessions))))
+          (catch Throwable _ {:unreadable :host})))))
 
 (defn- operations-home-cards []
   ;; Notices are no workstream's question, so they are here rather than in the needs-you list. An
@@ -1129,10 +1161,10 @@
       ["operations" "host"]
       (html-response 200 (views/host-page
                           (let [vs (view-state req)] (rail-ctx req :operations (:scope vs) (needs-screen vs)))
-                          (host-model)))
+                          (host-model true)))
 
       ["_fragment" "operations" "host"]
-      (sse-response (sse-fragment (views/host-fragment (host-model))))
+      (sse-response (sse-fragment (views/host-fragment (host-model true))))
 
       ;; GET /operations/recovery — session recovery and its activity feed
       ["operations" "recovery"]
