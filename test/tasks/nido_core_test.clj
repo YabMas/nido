@@ -43,3 +43,25 @@
       (with-out-str (nido-core/upgrade))
       (is (= ["nido-core" "nido-intake" "nido-dashboard"] (mapv first @installed)))
       (is (= "continue" (:oom-policy (second (first @installed))))))))
+
+(deftest an-upgrade-first-adopts-a-live-sessions-process-out-of-what-it-reaches
+  (let [home (str (java.nio.file.Files/createTempDirectory "upgrade-home" (make-array java.nio.file.attribute.FileAttribute 0)))
+        reached (.start (ProcessBuilder. ["sleep" "30"]))
+        elsewhere (.start (ProcessBuilder. ["sleep" "30"]))
+        orig nido.platform.process/cgroup-of
+        put! (fn [rel s] (let [f (java.io.File. (str home "/" rel))] (.mkdirs (.getParentFile f)) (spit f s)))]
+    (try
+      (put! "state/brian--a/session.edn" (pr-str {:service-states {:repl {:pid (.pid reached)}}}))
+      (put! "state/brian--b/session.edn" (pr-str {:service-states {:repl {:pid (.pid elsewhere)}}}))
+      (with-redefs [nido.platform.process/cgroup-of
+                    (fn [p] (let [real (orig p)]
+                              (cond (some-> real (str/includes? "/nido-session-")) real
+                                    (= p (.pid reached)) "/user.slice/u/user@1000.service/app.slice/nido-intake.service"
+                                    :else "/user.slice/u/user@1000.service/app.slice/somebody.scope")))]
+        (let [tried (nido-core/adopt-live-sessions! {:home home})]
+          (is (= [(.pid reached)] (mapv :pid tried)) "only a process the upgrade reaches is tried")
+          (when (nido.platform.process/host-systemd-run)
+            (is (= [(.pid reached)] (:adopted (first tried))))
+            (is (str/includes? (orig (.pid reached)) "/nido-sessions.slice/nido-session-"))
+            (is (= "200" (str/trim (slurp (str "/proc/" (.pid reached) "/oom_score_adj"))))))))
+      (finally (.destroy reached) (.destroy elsewhere)))))

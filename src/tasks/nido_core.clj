@@ -94,20 +94,70 @@
     (when-not (zero? (:exit r)) (throw (ex-info (str "rebuild failed: " (:err r)) {:dir release-dir})))
     (println " " (str/trim (:out r)))))
 
+(def ^:private upgrade-reached
+  "Where a live session's process can sit that an upgrade's stop or restarts reach: the core's
+   unit, the bb services' units, and a run's scope."
+  #"/(nido-core\.service|nido-intake\.service|nido-dashboard\.service|nido-run-[0-9a-f]+\.scope)$")
+
+(defn- descendants-of [pid]
+  (if-let [ph (.orElse (java.lang.ProcessHandle/of pid) nil)]
+    (mapv #(.pid ^java.lang.ProcessHandle %) (iterator-seq (.iterator (.descendants ^java.lang.ProcessHandle ph))))
+    []))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} adopt-live-sessions!
+  "Try to move every process a live session claims (`nido.core.release/session-claimed-pids` of
+   home `(:home ps)`), each with its descendants now, that sits where the upgrade reaches it
+   (`upgrade-reached`) into a session scope of its own at rank 200 (`nido.platform.process/adopt!`).
+   Answers one {:pid :cgroup :adopted [..] :failed [{:pid :why}]} per service it tried: a process it
+   could not move stays where it was — in nido-core.service the start's sweep spares it, since its
+   session still claims it; in a bb unit, that unit's restart ends it, as restarts did before."
+  [ps]
+  (vec (for [pid (sort (release/session-claimed-pids (:home ps)))
+             :let [cg (proc/cgroup-of pid)]
+             :when (and cg (re-find upgrade-reached cg))]
+         (let [tree (into [pid] (filter #(some->> (proc/cgroup-of %) (re-find upgrade-reached))) (descendants-of pid))]
+           (assoc (proc/adopt! tree :session) :pid pid :cgroup cg)))))
+
+(defn- report-adoptions!
+  "Print what the adoption did, naming each process it could not move."
+  [tried]
+  (doseq [{:keys [pid scope adopted failed]} tried]
+    (when (seq adopted)
+      (println (str "  session " pid ": adopted " (count adopted) " process(es) into " scope)))
+    (doseq [{p :pid why :why} failed]
+      (println (str "  session " pid ": NOT adopted " p " — " why)))))
+
+(defn- report-ended!
+  "Name each process the adoption could not move out of a bb unit that the unit's restart ended."
+  [tried]
+  (doseq [{:keys [cgroup failed]} tried
+          :when (re-find #"/nido-(intake|dashboard)\.service$" cgroup)
+          {p :pid} failed
+          :when (not (proc/process-alive? p))]
+    (println (str "  ended by the restart of " (last (str/split cgroup #"/")) ": " p))))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} upgrade
   "Make this checkout's code the running release through a gated restart; when it does not bind
    the socket, the previous release is restored and started. Exits 1 when it was restored. A live
    upgrade restarts the intake host and the dashboard onto the checkout. Every start writes the
-   service's unit as it renders now and reloads the manager first."
+   service's unit as it renders now and reloads the manager first. Before it stops the core it
+   tries to adopt every live session's process out of the units and run scopes the stop and the
+   restarts reach (`adopt-live-sessions!`), and names each process it could not, and each one a
+   restart then ended."
   [& _]
   (let [dir (nido-dir) rev (release-name dir)
+        ;; Before the stop: a live session's process the core, a bb service or a run started is
+        ;; moved out of what the stop and the restarts reach, wherever the manager will move it.
+        tried (adopt-live-sessions! (release/paths))
+        _ (report-adoptions! tried)
         r (release/upgrade! {:from-dir dir :rev rev
                              :stop! #(service! supervisor/stop!)
                              :start! #(service! (fn [] (supervisor/install! (service-spec dir))))
                              :rebuild! rebuild!})]
     (if (:live r)
       (do (println "core upgraded: release" (:live r) "is live")
-          (restart-bb-services! dir))
+          (restart-bb-services! dir)
+          (report-ended! tried))
       (do (println "core upgrade REFUSED —" (:why r) "— restored" (:restored r))
           (System/exit 1)))))
 
