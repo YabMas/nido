@@ -990,6 +990,19 @@
     {:others others :code code :defs defs :missing missing
      :refuses? (if restart? (shared-defs? defs) (shared-runtime? existing))}))
 
+(defn- with-session-lease
+  "Run `f`, the start of a session's services, under a lease of the :session-start kind, held
+   for the start and released however it ends. Waits while the host's memory cannot take it."
+  [session-name f]
+  (let [lease (admission/admit! :session-start
+                                {:on-wait #(core/log-step (str "Waiting for memory to start "
+                                                               session-name "'s services: " %))})]
+    (when (:refused lease)
+      (throw (ex-info (str "Memory admission refused " session-name "'s start: :session-start has no "
+                           "measured cost — measure it with bb nido:bench:costs :kinds [:session-start]")
+                      lease)))
+    (try (f) (finally (admission/release! lease)))))
+
 (defn- join!
   "Put the session `session-name` in `project-dir` on the live runtime `existing`. When the
    runtime already runs everything the joiner asks for, nothing is provisioned: it is recorded as a
@@ -1044,8 +1057,9 @@
                               (str ", which asks for " (str/join ", " (map (comp name :name) missing)))
                               ", onto a checkout of its own")))
         (stop-services! existing (:instance-id existing))
-        (start-services! project-dir (:project-name existing) (:instance-id existing) session-edn
-                         opts others (:project-dir existing) prepared)
+        (with-session-lease session-name
+          #(start-services! project-dir (:project-name existing) (:instance-id existing) session-edn
+                            opts others (:project-dir existing) prepared))
         nil))
       (let [join    #(assoc % :members (assoc (state/members %) (str project-dir) session-name))
             runtime (join existing)]
@@ -1060,19 +1074,6 @@
                     (select-keys opts [:run-dir :profile]))
           (reconcile-app! runtime))
         nil))))
-
-(defn- with-session-lease
-  "Run `f`, the start of a session's services, under a lease of the :session-start kind, held
-   for the start and released however it ends. Waits while the host's memory cannot take it."
-  [session-name f]
-  (let [lease (admission/admit! :session-start
-                                {:on-wait #(core/log-step (str "Waiting for memory to start "
-                                                               session-name "'s services: " %))})]
-    (when (:refused lease)
-      (throw (ex-info (str "Memory admission refused " session-name "'s start: :session-start has no "
-                           "measured cost — measure it with bb nido:bench:costs :kinds [:session-start]")
-                      lease)))
-    (try (f) (finally (admission/release! lease)))))
 
 (defn ^{:malli/schema [:=> [:cat :Path :map] :any]}
   start-session!

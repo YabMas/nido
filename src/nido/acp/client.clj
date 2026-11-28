@@ -61,26 +61,44 @@
   (fail-pending! pending "the agent process exited")
   (try (on-message {:method "_nido/exited"}) (catch Throwable _ nil)))
 
-(defn- request
-  "Send a request and wait for its answer, up to `timeout-ms` (nil waits for as long as it takes)."
-  [{:keys [pending next-id] :as conn} method params timeout-ms]
-  (let [id (swap! next-id inc)
-        pr (promise)]
-    (swap! pending assoc id pr)
-    (write! conn {:id id :method method :params params})
-    (let [resp (if timeout-ms (deref pr timeout-ms ::timeout) @pr)]
+(defn- await-answer
+  "`pr`'s answer, or ::timeout once `timeout-ms` has passed without one, counted from the last
+   moment `held?` said the agent's process was still waiting to start the agent."
+  [pr timeout-ms held?]
+  (loop [deadline (+ (System/currentTimeMillis) timeout-ms)]
+    (let [resp (deref pr 1000 ::timeout)
+          now  (System/currentTimeMillis)]
       (cond
-        (= ::timeout resp) (do (swap! pending dissoc id)
-                               (throw (ex-info (str "ACP " method " timed out") {:method method})))
-        (:error resp)      (throw (ex-info (str "ACP " method ": " (get-in resp [:error :message]))
-                                           {:method method :error (:error resp)}))
-        :else              (:result resp)))))
+        (not= ::timeout resp) resp
+        (held?)               (recur (+ now timeout-ms))
+        (>= now deadline)     ::timeout
+        :else                 (recur deadline)))))
+
+(defn- request
+  "Send a request and wait for its answer, up to `timeout-ms` (nil waits for as long as it takes)
+   of the time `held?` does not say the process is still waiting."
+  ([conn method params timeout-ms] (request conn method params timeout-ms (constantly false)))
+  ([{:keys [pending next-id] :as conn} method params timeout-ms held?]
+   (let [id (swap! next-id inc)
+         pr (promise)]
+     (swap! pending assoc id pr)
+     (write! conn {:id id :method method :params params})
+     (let [resp (if timeout-ms (await-answer pr timeout-ms held?) @pr)]
+       (cond
+         (= ::timeout resp) (do (swap! pending dissoc id)
+                                (throw (ex-info (str "ACP " method " timed out") {:method method})))
+         (:error resp)      (throw (ex-info (str "ACP " method ": " (get-in resp [:error :message]))
+                                            {:method method :error (:error resp)}))
+         :else              (:result resp))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   connect!
   "Start the agent `:command` (a vector) in `:dir` with `:env` added, and initialize it. Returns
-   the connection. `:on-message` receives every notification and agent request."
-  [{:keys [on-message] :as opts}]
+   the connection. `:on-message` receives every notification and agent request. While `:held?`
+   (a fn of no arguments) answers true — the command is waiting to start the agent, as an
+   admission wrapper does — initialize's timeout does not run. A connect that throws destroys the
+   process it started."
+  [{:keys [on-message held?] :or {held? (constantly false)} :as opts}]
   (let [{:keys [in out destroy]} (open-process opts)
         conn {:writer  (io/writer in)
               :reader  (io/reader out)
@@ -90,10 +108,11 @@
     (doto (Thread. #(read-loop conn (or on-message (fn [_]))) "acp-reader")
       (.setDaemon true)
       (.start))
-    (let [init (request conn "initialize"
-                        {:protocolVersion    protocol-version
-                         :clientCapabilities {:fs {:readTextFile false :writeTextFile false} :terminal false}}
-                        request-timeout-ms)]
+    (let [init (try (request conn "initialize"
+                             {:protocolVersion    protocol-version
+                              :clientCapabilities {:fs {:readTextFile false :writeTextFile false} :terminal false}}
+                             request-timeout-ms held?)
+                    (catch Throwable e (destroy) (throw e)))]
       (assoc conn :agent-capabilities (:agentCapabilities init)))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]}

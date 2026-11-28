@@ -210,8 +210,14 @@
              (let [cwd    (worktree! chat)
                    owner  (Object.)
                    _      (swap! chats update k assoc :owner owner)
-                   conn   (acp/connect! {:command (admission/wrap-command :agent-run adapter-command) :dir cwd
-                                         :on-message #(on-message k owner %)})
+                   ;; The adapter waits for memory inside its wrapper, which marks the wait with
+                   ;; this file; initialize's timeout does not run while it is there.
+                   wait   (str (fs/path (fs/temp-dir) (str "nido-chat-wait-" (random-uuid))))
+                   conn   (try (acp/connect! {:command (admission/wrap-command :agent-run adapter-command) :dir cwd
+                                              :env {"NIDO_ADMISSION_WAIT_FILE" wait}
+                                              :held? #(fs/exists? wait)
+                                              :on-message #(on-message k owner %)})
+                               (finally (fs/delete-if-exists wait)))
                    meta   (session-meta chat)
                    known  (read-acp-id k)
                    acp-id (if known

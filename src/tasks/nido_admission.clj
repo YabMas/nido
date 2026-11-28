@@ -27,9 +27,19 @@
 (defn- err! [& xs]
   (binding [*out* *err*] (apply println xs) (flush)))
 
+(defn- hold-terminal-signals!
+  "Leave SIGINT and SIGQUIT to the command. It shares the wrapper's process group, so a Ctrl-C or
+   Ctrl-\\ at a terminal reaches it directly, and it decides what they mean — to an interactive
+   agent, Ctrl-C interrupts a generation. The wrapper only waits it out. A no-op handler rather
+   than SIG_IGN, because an ignored signal stays ignored across the command's exec."
+  []
+  (doseq [s ["INT" "QUIT"]]
+    (sun.misc.Signal/handle (sun.misc.Signal. s) (reify sun.misc.SignalHandler (handle [_ _] nil)))))
+
 (defn- run-holding!
   "Run `argv` holding `lease`, with its process covered by it, and answer its exit code."
   [lease argv]
+  (hold-terminal-signals!)
   (let [pb    (doto (ProcessBuilder. ^java.util.List (vec argv)) (.inheritIO))
         env   (.environment pb)
         _     (.remove env wait-file-env)

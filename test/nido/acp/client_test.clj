@@ -95,3 +95,30 @@
         ((:destroy streams))
         (is (true? (deref exited 2000 nil)))
         (is (thrown? Exception @turn))))))
+
+(deftest initialize-does-not-time-out-while-the-process-waits-to-start-the-agent
+  ;; An admission wrapper waits for memory before the adapter exists; that wait is not the agent's.
+  (let [{:keys [streams out!]} (fake-agent (constantly nil))
+        waiting  (atom true)
+        answered (promise)]
+    (with-redefs [acp/request-timeout-ms 300
+                  acp/open-process       (fn [_] streams)]
+      (future (deliver answered (try (acp/connect! {:command ["x"] :held? #(deref waiting)})
+                                     (catch Throwable e e))))
+      (Thread/sleep 2500)
+      (is (not (realized? answered)) "held past its timeout, initialize is still waiting")
+      (reset! waiting false)
+      (out! {:jsonrpc "2.0" :id 1 :result {:protocolVersion 1}})
+      (let [conn (deref answered 3000 ::none)]
+        (is (map? conn) "answered once the agent starts, it connects")
+        (when (map? conn) (acp/close! conn))))))
+
+(deftest a-connect-that-fails-destroys-its-process
+  (let [{:keys [streams]} (fake-agent (constantly nil))
+        destroyed (promise)]
+    (with-redefs [acp/request-timeout-ms 200
+                  acp/open-process       (fn [_] (assoc streams :destroy #(do ((:destroy streams))
+                                                                              (deliver destroyed true))))]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"initialize timed out"
+                            (acp/connect! {:command ["x"]})))
+      (is (true? (deref destroyed 1000 false)) "the process it started is not left waiting"))))

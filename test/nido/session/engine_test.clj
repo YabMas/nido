@@ -5,6 +5,7 @@
    [babashka.process :as bp]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [nido.platform.admission :as admission]
    [nido.platform.core :as core]
    [nido.platform.process :as proc]
    [nido.session.checkout :as checkout]
@@ -600,6 +601,27 @@
           (is (= wt-a (:project-dir rt)) "out of the worktree it ran out of")
           (is (= #{:repl :pg :app} (set (keys (:service-states rt))))))
         (is (= #{"a" "b"} (set @briefed)) "a is told what the runtime came up on")))))
+
+(deftest a-restarting-join-starts-the-runtime-under-a-session-start-lease
+  ;; The cold restart a join makes is a full bring-up, and it is admitted like any other.
+  (with-runtime-home
+    (fn [_ wt-b]
+      (let [held    (atom nil)
+            starts  (atom [])]
+        (with-redefs [engine/load-session-edn (constantly {:services fake-services})
+                      admission/admit!        (fn [kind & _] (reset! held kind) {:id "l" :kind kind})
+                      admission/release!      (fn [_] (reset! held nil))
+                      service/stop-service!   (fn [& _] nil)
+                      service/start-service!  (fn [svc & _] (swap! starts conj [(:name svc) @held])
+                                                {:state {:pid 2} :context {:port 1}})
+                      launcher/write-artifacts! (fn [& _] nil)]
+          (state/write-session! "p--ws-1" (assoc (state/read-session "p--ws-1")
+                                                 :service-defs [{:type :process :name :repl}]))
+          (engine/start-session! wt-b {:runtime-key "ws-1" :session-name "b"
+                                       :profile {:services :all :worktree {:strategy :git-worktree}}}))
+        (is (= [[:pg :session-start] [:repl :session-start] [:app :session-start]] @starts)
+            "every service the restart starts, starts under the lease")
+        (is (nil? @held) "and the lease is released once it is done")))))
 
 (deftest a-joiner-asking-for-nothing-new-provisions-nothing
   (with-runtime-home
