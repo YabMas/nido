@@ -304,6 +304,32 @@
           (finally (turn/stop! live))))
       (finally (writer/stop! w) (store/close s)))))
 
+;; A run the store read as waiting, whose wait ended while no daemon watched it, is told admitted
+;; by the daemon that takes it back: the store's reading is where the watcher starts from.
+(deftest a-taken-back-run-whose-wait-ended-unwatched-reads-working
+  (let [dir (temp-dir) root (str dir "/turns") db (str dir "/core.db")
+        s (store/open db)
+        w (writer/start s {})
+        n (atom 0)
+        cmd! (fn [c] (deref (writer/submit! w {:key (str "k" (swap! n inc)) :ws "ws" :command c}) 10000 nil))
+        dead (turn/start {:root root :executors {:fake fake} :submit (fn [_] nil)})]
+    (try
+      (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! c))
+      (cmd! {:command :start-turn :turn "t" :unit "u" :spec (spec "sleep 6; echo '{:outcome :completed}'")})
+      (turn/changed! dead [{:ws "ws" :state (store/state s "ws")}])
+      (is (await-until #(.exists (io/file (turn/run-dir (turn/turn-dir root "ws" "t") 1) "pid")) 10000))
+      ;; What the dead daemon's watcher told the store before it died; the wait has since ended.
+      (cmd! {:command :record-waiting :turn "t" :run 1 :waiting? true})
+      (turn/stop! dead)
+      (is (= :waiting-memory (:kind (d/activity (store/state s "ws")))))
+      (let [live (turn/start {:root root :executors {:fake fake} :submit #(writer/submit! w %)})]
+        (try
+          (turn/take-back! live "ws" (store/state s "ws"))
+          (is (await-until #(= :working (:kind (d/activity (store/state s "ws")))) 4000)
+              "read as working, not as waiting for memory")
+          (finally (turn/stop! live))))
+      (finally (writer/stop! w) (store/close s)))))
+
 ;; ── a scope per run ──────────────────────────────────────────────────────────
 
 (defn- test-scope

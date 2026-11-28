@@ -307,10 +307,12 @@
 (defn- resume-command
   "The command that reopens conversation `id` where it ran, with permissions skipped as every
    session nido starts runs — typed into a person's terminal, so it waits there for memory under
-   an agent-run lease like every agent session nido starts."
+   an agent-run lease like every agent session nido starts. Never nested in a lease of the process
+   building it: the terminal that runs it is inside none of them."
   [id]
   (str/join " " (map process/quoted (admission/wrap-command
-                                     :agent-run ["claude" "--resume" id "--dangerously-skip-permissions"]))))
+                                     :agent-run ["claude" "--resume" id "--dangerously-skip-permissions"]
+                                     {:nest? false}))))
 
 (defn- running-conversations
   "Every conversation Claude Code lists with a live process (`claude agents --json --all`), keyed

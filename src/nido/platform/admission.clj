@@ -318,6 +318,22 @@
         env  (*inherited-lease*)]
     (or mine (when (and env (ids env)) env))))
 
+(defn- nested-claim
+  "`id` when it names a live lease that holds or covers this process or one of its ancestors —
+   a start made here is then inside it — else nil: a claimed nesting is never taken at its word.
+   Where the host gives no process table (macOS), a live lease is."
+  [id]
+  (when-let [lease (and id (some #(when (and (= :leased (:state %)) (= id (:id %))) %) (read-records)))]
+    (if-let [processes (:processes (*read-host*))]
+      (let [parent (into {} (map (juxt :pid :ppid)) processes)
+            inside (conj (set (:covers lease)) (:holder lease))]
+        (loop [p (self-pid) seen #{}]
+          (cond
+            (contains? inside p)             id
+            (or (nil? p) (zero? p) (seen p)) nil
+            :else                            (recur (parent p) (conj seen p)))))
+      id)))
+
 ;; ---------------------------------------------------------------------------
 ;; Operations
 ;; ---------------------------------------------------------------------------
@@ -347,7 +363,9 @@
    held, lets a caller say what it is waiting for rather than appear to hang."
   [kind {:keys [priority on-wait nested-in] :or {priority 0}}]
   (if-let [{:keys [peak-bytes]} (get (*read-cost-table*) kind)]
-    (let [id  (new-id)
+    (let [;; Read before the start's lock exists, so a reading that throws leaves nothing held.
+          nest (nested-claim (or nested-in (enclosing)))
+          id  (new-id)
           _   (.mkdirs (io/file (str (*root*))))
           tmp (file (*root*) (str id ".lock.tmp"))
           ch  (open-channel tmp)]
@@ -361,7 +379,7 @@
                     (let [rec {:id        id :state :waiting :kind kind :cost-bytes peak-bytes
                                :holder    (self-pid) :covers #{} :priority priority
                                :arrival   (System/currentTimeMillis)
-                               :nested-in (or nested-in (enclosing))}]
+                               :nested-in nest}]
                       (write-record! rec)
                       rec)))]
         (try
@@ -424,22 +442,28 @@
   (-> (io/resource "nido/platform/admission.clj") .toURI java.io.File.
       .getParentFile .getParentFile .getParentFile .getParentFile str))
 
-(defn ^{:malli/schema [:=> [:cat :keyword [:vector :string]] [:vector :string]]}
+(defn ^{:malli/schema [:function
+                       [:=> [:cat :keyword [:vector :string]] [:vector :string]]
+                       [:=> [:cat :keyword [:vector :string] [:map [:nest? {:optional true} :boolean]]]
+                        [:vector :string]]]}
   wrap-command
   "The argv that runs `argv` once a start of `kind` is admitted, holding its lease for the
    command's life — what a caller prefixes a launch with, so the wait happens inside the launched
    process. A start made from inside a lease this thread holds, or that this process was started
-   under, is nested in it. A refused kind exits non-zero without running `argv`.
+   under, is nested in it — unless `:nest? false`, for an argv that is run somewhere else, as a
+   command typed into a person's terminal is, and so is inside no lease of this one's. A refused
+   kind exits non-zero without running `argv`.
 
    While the command waits, the file `NIDO_ADMISSION_WAIT_FILE` names in the environment, when it
    names one, exists; the command does not inherit the variable."
-  [kind argv]
-  (let [nested (enclosing)
-        dir    (nido-dir)]
-    (into [(bb-binary) "--classpath" (str dir "/src:" dir "/resources") "-m" "tasks.nido-admission"
-           "run" ":kind" (pr-str kind)]
-          (concat (when nested [":nested-in" (pr-str nested)])
-                  ["--"] argv))))
+  ([kind argv] (wrap-command kind argv {}))
+  ([kind argv {:keys [nest?] :or {nest? true}}]
+   (let [nested (when nest? (enclosing))
+         dir    (nido-dir)]
+     (into [(bb-binary) "--classpath" (str dir "/src:" dir "/resources") "-m" "tasks.nido-admission"
+            "run" ":kind" (pr-str kind)]
+           (concat (when nested [":nested-in" (pr-str nested)])
+                   ["--"] argv)))))
 
 (defn ^{:malli/schema [:=> [:cat] :GateStatus]}
   status

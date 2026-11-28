@@ -370,10 +370,12 @@
 (defn- watch-waiting!
   "While run [ws turn run] lives, tell the core whenever it starts or stops waiting for memory —
    whether the admission wrapper's file in `rdir` is there — so a surface reads a waiting run as
-   waiting, not as an agent working. One command per change, keyed by the run and the change."
-  [{:keys [live submit ^ScheduledExecutorService timer]} ws turn run rdir]
+   waiting, not as an agent working. One command per change, keyed by the run and the change,
+   counted from `committed`, whether the store already reads the run as waiting: a wait that ended
+   while no daemon watched is told on the first look."
+  [{:keys [live submit ^ScheduledExecutorService timer]} ws turn run rdir committed]
   (let [k        [ws turn run]
-        told     (atom false)
+        told     (atom (boolean committed))
         task     (promise)
         check    (fn []
                    (try
@@ -478,8 +480,9 @@
   "Watch the run [ws turn run] in `rdir` until it ends, from `process` when this daemon started it,
    else from its lock; arm its deadline for what remains of `deadline-ms`. A run the runner had
    already ended (`ended-by`) is ended again for the same reason, so it is reported stuck while it
-   lives on and its outcome is the one that reason gives."
-  [{:keys [live refusals ^ScheduledExecutorService timer] :as runner} executor ws turn run rdir ^Process process deadline-ms]
+   lives on and its outcome is the one that reason gives. `waiting?` is whether the store reads the
+   run as waiting for memory."
+  [{:keys [live refusals ^ScheduledExecutorService timer] :as runner} executor ws turn run rdir ^Process process deadline-ms waiting?]
   (let [launched (or (read-kept (launched-file rdir) parse-long)
                      (System/currentTimeMillis))
         remaining (max 0 (- (+ launched deadline-ms) (System/currentTimeMillis)))]
@@ -493,7 +496,7 @@
                         (long remaining) TimeUnit/MILLISECONDS)]
       (swap! live assoc-in [[ws turn run] :deadline] dl))
     ;; The deadline counts a run's wait for memory: it is armed from the launch, not the admission.
-    (watch-waiting! runner ws turn run rdir)
+    (watch-waiting! runner ws turn run rdir waiting?)
     (doto (Thread. ^Runnable (fn []
                                (try (if process (.waitFor process) (await-lock-free! rdir))
                                     (on-end! runner executor ws turn run rdir)
@@ -556,7 +559,7 @@
                                          (System/currentTimeMillis)))
                        nil))]
           (when p
-            (watch! runner executor ws (:id t) run rdir p (or (:deadline-ms spec) default-deadline-ms))))))))
+            (watch! runner executor ws (:id t) run rdir p (or (:deadline-ms spec) default-deadline-ms) false)))))))
 
 (defn- converge!
   "Start or cancel what workstream `ws`'s committed `state` says, that this runner has not."
@@ -684,7 +687,8 @@
          (if (lock-free? rdir)
            ;; Its exit is recorded, which clears a stuck report.
            (submit-outcome! runner ws turn run (ended-outcome runner executor [ws turn run] rdir (run-refusals rdir)))
-           (do (watch! runner executor ws turn run rdir nil (or (get-in t [:spec :deadline-ms]) default-deadline-ms))
+           (do (watch! runner executor ws turn run rdir nil (or (get-in t [:spec :deadline-ms]) default-deadline-ms)
+                   (= run (:waiting-memory t)))
                (end-run! runner ws turn run (:ended-by t)))))
 
        (or (nil? executor) (not (.exists (launched-file rdir))))
@@ -699,7 +703,8 @@
        (submit-outcome! runner ws turn run (ended-outcome runner executor [ws turn run] rdir (run-refusals rdir)))
 
        :else
-       (watch! runner executor ws turn run rdir nil (or (get-in t [:spec :deadline-ms]) default-deadline-ms)))
+       (watch! runner executor ws turn run rdir nil (or (get-in t [:spec :deadline-ms]) default-deadline-ms)
+               (= run (:waiting-memory t))))
      (catch Throwable e (report! (str "taking back " ws " " turn " run " run) e))))
   nil)
 

@@ -237,3 +237,33 @@
       (let [l (admission/admit! :light {})]
         (is (= (pr-str (:id l)) (second (drop-while #(not= ":nested-in" %) (admission/wrap-command :fukan ["x"])))))
         (admission/release! l)))))
+
+(deftest a-claimed-nesting-is-checked-not-taken-at-its-word
+  (testing "a lease that has ended nests nothing"
+    (let [gone (admission/admit! :light {})]
+      (admission/release! gone)
+      (swap! reading assoc :available-bytes 0)
+      (let [w (admit-async :light {:nested-in (:id gone)})]
+        (is (wait-until #(= 1 (count (:waiters (admission/status))))))
+        (is (= [nil] (mapv :nested-in (:waiters (admission/status)))) "it waits as a start not nested")
+        (future-cancel w)
+        (is (wait-until #(empty? (:waiters (admission/status))))))))
+  (testing "a live lease that neither holds nor covers this process nests nothing"
+    (swap! reading assoc :available-bytes (* 64 GiB))
+    (let [other (admission/admit! :light {})]
+      ;; The same lease, as another process holds it: not this one, nor an ancestor of it.
+      (#'admission/write-record! {:id (:id other) :state :leased :kind :light :cost-bytes GiB
+                                  :holder 999999999 :covers #{} :priority 0 :arrival 1 :nested-in nil})
+      (swap! reading assoc :available-bytes 0)
+      (let [w (admit-async :light {:nested-in (:id other)})]
+        (is (wait-until #(= 1 (count (:waiters (admission/status))))))
+        (is (= [nil] (mapv :nested-in (:waiters (admission/status)))))
+        (future-cancel w))
+      (admission/release! other))))
+
+(deftest a-command-run-elsewhere-is-not-nested-in-this-process
+  (let [l (admission/admit! :light {})]
+    (is (not-any? #{":nested-in"} (admission/wrap-command :agent-run ["claude"] {:nest? false}))
+        "a command typed into another terminal is inside none of this process's leases")
+    (is (some #{":nested-in"} (admission/wrap-command :agent-run ["claude"])))
+    (admission/release! l)))
