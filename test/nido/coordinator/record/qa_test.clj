@@ -285,13 +285,16 @@
           (let [w1 (add! :qa-walk (walk p1 [["open" :pass] ["check" :fail]]))
                 w2 (do (is (= {:state :failed :plan p1 :surface :product :walks [w1] :earlier []} (r)))
                        (add! :qa-walk (walk p1 [["open" :pass] ["check" :pass]])))]
-            (testing "a later walk with no build between does not outweigh a failed one"
-              (is (= :failed (:state (r)))))
-            (testing "a build since makes every earlier walk count for nothing — they are named :earlier"
-              (build! add! d)
-              (is (= {:state :owed :plan p1 :surface :product :walks [] :earlier [w1 w2]} (r))))
-            (let [w (add! :qa-walk (walk p1 [["open" :pass] ["check" :pass]]))]
-              (is (= {:state :passed :plan p1 :surface :product :walks [w] :earlier [w1 w2]} (r)))))
+            (testing "a later walk with no build between supersedes a failed one: the newest decides"
+              (is (= {:state :passed :plan p1 :surface :product :walks [w1 w2] :earlier []} (r))))
+            (let [w3 (add! :qa-walk (walk p1 [["open" :pass] ["check" :fail]]))]
+              (testing "a failing walk after a passing one, with no build between, fails the reading"
+                (is (= {:state :failed :plan p1 :surface :product :walks [w1 w2 w3] :earlier []} (r))))
+              (testing "a build since makes every earlier walk count for nothing — they are named :earlier"
+                (build! add! d)
+                (is (= {:state :owed :plan p1 :surface :product :walks [] :earlier [w1 w2 w3]} (r))))
+              (let [w (add! :qa-walk (walk p1 [["open" :pass] ["check" :pass]]))]
+                (is (= {:state :passed :plan p1 :surface :product :walks [w] :earlier [w1 w2 w3]} (r))))))
           (testing ":blocked is not passed"
             (add! :qa-walk (walk p1 [["open" :pass] ["check" :blocked]]))
             (is (= :failed (:state (r)))))
@@ -454,7 +457,7 @@
     (is (= :qa (stage-of-next :plan-qa)))
     (is (= :implementation (stage-of-next :address-qa)))))
 
-(deftest a-declared-project-walks-before-it-lands-and-a-failed-walk-returns-through-the-build
+(deftest a-declared-project-walks-before-it-lands-and-the-newest-walk-of-the-build-decides
   (with-tmp
     (fn [_]
       (let [[id add!] (ledger)
@@ -477,7 +480,9 @@
             (is (= :qa-failed (at)))
             (is (= :implementation (:stage (p/of :brian id))))
             (add! :qa-walk (walk pl [["open" :pass] ["check" :pass]]))
-            (is (= :qa-failed (at)) "a later walk with no build between does not outweigh the failure")
+            (is (= :release-candidate (at)) "a re-walk of the same build that passes supersedes the failure")
+            (add! :qa-walk (walk pl [["open" :pass] ["check" :fail]]))
+            (is (= :qa-failed (at)) "and a failing re-walk after it fails it again")
             (add! :layer-completed {:format :layer-completed :design {:seq d} :layer 1 :of 1})
             (is (= :implemented (at)) "the fix is built: the review is owed again")
             (review!)
@@ -684,6 +689,45 @@
                     [second-shot] (get-in (second items) [:numbered_list_item :children])]
                 (is (= {:type "file_upload" :file_upload {:id "up-1"}} (:image first-shot)))
                 (is (str/includes? (text-of second-shot) "could not be uploaded"))))))))))
+
+(deftest a-failed-walk-superseded-by-a-re-walk-of-the-same-build-reads-passed-and-shows-on-the-way
+  (with-tmp
+    (fn [tmp]
+      (let [[id add!] (ledger)
+            d    (designed! add!)
+            png  (str (fs/path tmp "shot.png"))
+            _    (spit png "bytes")
+            dg   (tw/screenshot-add* {:file png})
+            walk (fn [pl outcomes] (update (walk pl outcomes) :results
+                                           (fn [rs] (mapv #(assoc % :screenshots [dg]) rs))))]
+        (with-redefs [project/qa (constantly :browser)]
+          (build! add! d)
+          (let [pl  (add! :qa-plan (product-plan d))
+                w1  (add! :qa-walk (-> (walk pl [["open" :pass] ["check" :fail]])
+                                       (noted "check" "the page timed out")
+                                       (assoc :note "played as a teacher")))
+                w2  (add! :qa-walk (-> (walk pl [["open" :pass] ["check" :pass]])
+                                       (noted "check" "the total read 12")
+                                       (assoc :note "re-walked: the timeout was the environment")))
+                qa  (work/workstream-qa :brian id)
+                txt (#'tw/brief-text qa)
+                nb  (#'tw/brief-notion qa (fn [_ _] {:id "up"}))
+                text-of (fn [b] (apply str (map #(get-in % [:text :content]) (get-in b [(keyword (:type b)) :rich_text]))))]
+            (testing "the newest walk of the build decides; the superseded one stays named"
+              (is (= {:state :passed :plan pl :surface :product :walks [w1 w2] :earlier []} (:reading qa))))
+            (testing "the report carries the superseded walk's steps not passed, and none for the newest"
+              (is (= [[w1 false [["check" :fail "the page timed out"]]] [w2 true nil]]
+                     (map (fn [w] [(:seq w) (:passed? w) (some->> (:results w) (map (juxt :id :outcome :note)))])
+                          (:walks (:report qa)))))
+              (is (= [] (:earlier (:report qa)))))
+            (testing "the brief shows it under How it was walked, in the text and the Notion body alike"
+              (is (str/includes? txt (str "How it was walked\n- Walk 1: played as a teacher\n"
+                                          "- Walk 1, step 2 — failed: the page timed out\n"
+                                          "- Walk 2: re-walked: the timeout was the environment")))
+              (is (str/includes? txt "2 of 2 steps passed, on 2 walks of the build that lands."))
+              (is (not (str/includes? txt "Earlier walks")))
+              (is (some #{"Walk 1, step 2 — failed: the page timed out"}
+                        (map text-of (get-in nb [:callout :children])))))))))))
 
 (deftest show-prints-the-landing-brief-or-says-there-is-none
   (with-tmp

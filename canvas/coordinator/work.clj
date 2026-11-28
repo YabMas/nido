@@ -158,8 +158,9 @@
   (Operation qa-report*
     "A workstream's QA report, derived on read and stored nowhere, from its QA reading, the plan it
      stands on and the walks it names: every plan step with what the newest counted walk recorded
-     of it, who played each of the plan's roles in that walk, every counted walk's note, the earlier
-     walks that did not pass with their failing steps, whether the plan has Also check items, and
+     of it, who played each of the plan's roles in that walk, every counted walk's note — with its
+     failing steps where a newer walk superseded it and it did not pass — the earlier walks that did
+     not pass with their failing steps, whether the plan has Also check items, and
      the passed-steps tally — nil without a counted walk of a :product plan."
     {:signature [:=> [:catn [:reading :map] [:plan [:maybe :map]] [:walks [:map-of :int :map]]] [:maybe :map]]})
   (Operation workstream-qa

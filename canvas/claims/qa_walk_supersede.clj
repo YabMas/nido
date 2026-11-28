@@ -1,0 +1,39 @@
+(ns canvas.claims.qa-walk-supersede
+  "The claims the qa-walk-supersede design (workstream ws-20261128-58b9af) commits nido to: the
+   newest walk of a QA plan recorded after the newest build decides the QA reading's state, so a
+   re-walk of the same build supersedes the walks before it, and a superseded walk that did not
+   pass still shows in the QA report and the landing brief as a finding on the way. It restates
+   qa-has-one-reading (from canvas.claims.qa-stage) and report-is-derived, brief-carries-report and
+   notion-report-layout (from canvas.claims.qa-walk-report), and replaces
+   failure-returns-through-build. Each Claim's name is the claim's id, its docstring the
+   statement, and its :about the elements it is about."
+  (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.lane.drive :refer [lane-pipeline]]
+            [canvas.coordinator.record.standing :refer [record-standing qa*]]
+            [canvas.coordinator.report :refer [coordinator-report]]
+            [canvas.coordinator.work :refer [coordinator-work]]
+            [canvas.tasks.nido-workstream :refer [nido-workstream]]))
+
+(Claim qa-has-one-reading
+  "A workstream's QA is answered by one reading in record-standing from the ledger — the plans citing the governing design, their walks, and the newest build — and from whether the project declares :qa, which its caller passes in: lane-pipeline reads platform-project's `qa` beside the landing declaration it already reads. Which kinds are a build is a per-kind fact of coordinator-report's registry; record-standing reads the newest build by it, and implementation-review-passed? asks record-standing for that newest build instead of naming the kinds itself. The reading is a value carrying its state, the seq of the plan it stands on and that plan's surface, :product or :none; in every state the plan it stands on is the newest plan citing the governing design, and there is none when no plan cites it. Its state is exactly one of :off, :not-applicable, :owed, :failed or :passed: :off without the declaration; :not-applicable while the newest such plan is :none, whatever earlier plans or walks say; :failed while the newest walk of the newest plan recorded after the newest build has a step not :pass; :passed while that walk passes every step; :owed when no such walk exists. The fold, the arc, show and the brief all ask that reading, and take the plan from it."
+  {:about [record-standing lane-pipeline coordinator-report] :evidence "round"})
+
+(Claim newest-walk-decides
+  "Of the walks of the plan recorded after the newest build, the newest decides the reading's state and the earlier ones are superseded: a failed walk holds the reading :failed until a newer walk of the same plan passes every step or something else the reading stands on moves it — among them a build is recorded, a newer :qa-plan cites the governing design, the governing design changes, the project stops declaring :qa, or a QA entry cannot be read — and a failing walk recorded after a passing one reads :failed. A superseded walk stays named in the reading's :walks, which names every walk of the plan recorded after the newest build, oldest first. While the reading is :failed or :owed the workstream is placed as [qa-gates-the-candidate] says, at no position whose next action is :land."
+  {:about [qa* lane-pipeline] :evidence "round"})
+
+(Claim report-is-derived
+  "The QA report is one value, derived on read in coordinator-work and stored nowhere, from the QA reading and the plan and walks it names by seq: every plan step in plan order with its number, action and the result the newest counted walk recorded for it (outcome, note, screenshots); every counted walk with its :app and :note and, for a counted walk other than the newest that did not pass, the steps it did not pass with their outcome and note; every walk of the plan recorded before the newest build that did not pass, with its :app and :note and the steps it did not pass with their outcome and note; whether the plan carries Also check items, which no walk carries out; and the tally of passed steps in the newest counted walk."
+  {:about [coordinator-work] :evidence "round"})
+
+(Claim brief-carries-report
+  "nido-workstream renders the landing brief from the QA reading, its plan and the QA report: under a :passed reading it is the plan's sections followed by one section, 'Tested before landing', rendered from the report; under :not-applicable it is the one-line reason, with no report; under any other state there is no brief. A failed or blocked step can therefore reach a brief only from a walk that no longer decides: an earlier walk's, before the newest build, or a counted walk's that a newer walk of the same build superseded."
+  {:about [nido-workstream] :evidence "round"})
+
+(Claim notion-report-layout
+  "In Notion the report sits inside the QA instructions callout after Not in this change: a 'Tested before landing' heading; one summary line (how many of the plan's steps passed, on how many walks of the build that lands); 'How it was walked' with each counted walk's note, attributed to its walk when there is more than one, and after a counted walk that did not pass its steps that did not pass with their outcome and note; 'Earlier walks' with each earlier walk that did not pass, giving its note and naming its steps that did not pass with their outcome and note; a line saying the Also check items were not walked when the plan has any; and a collapsed toggle 'Step results' holding one numbered item per step, matching the step's number above, with its outcome and note and its screenshots as images nested under it. A screenshot that could not be uploaded is replaced by a line saying so, and never stops the brief."
+  {:about [nido-workstream] :evidence "round"})
+
+(Claim superseding-walk-tested
+  "A test run by `bb nido:test` asserts that a plan's failing walk followed by a passing walk, both recorded after the same build, reads :passed with both named in :walks; that a passing walk followed by a failing walk after the same build reads :failed; and that the landing brief of the first renders the superseded walk's not-passed steps under How it was walked. docs/reference/qa-brief.md says the newest walk of the build that lands decides, and how a superseded walk that did not pass shows."
+  {:about [qa* nido-workstream] :evidence "round"})

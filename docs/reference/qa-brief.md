@@ -110,9 +110,13 @@ a brief nido did not render from a walk carries no `Tested before landing`.
 A brief written at landing ends with one more section, `Tested before
 landing`, rendered from the walks of the plan — the agent's run of every step
 against the session's app, each result recorded with its outcome, a note and at
-least one screenshot. A brief is written only once the newest walk of the build
-that lands passed every step, so the section reports a passing walk; what did
-not pass shows only as an earlier walk's. In order:
+least one screenshot. The newest walk of the build that lands decides: a
+re-walk of the same build supersedes the walks before it, so a failed walk is
+cleared by a later one that passes every step, and a passing walk is undone by
+a later one that does not. A brief is written only once that newest walk
+passed every step, so the section reports a passing walk; what did not pass
+shows only as a walk's that no longer decides — one the newest walk of the same
+build superseded, or one before the last change. In order:
 
     Tested before landing   heading
     summary          one line: how many of the plan's steps passed, on how
@@ -120,7 +124,10 @@ not pass shows only as an earlier walk's. In order:
                      passed, on 1 walk of the build that lands."
     How it was walked  each counted walk's note, verbatim — the walker's own
                      account of who it played and what it could not do. With
-                     more than one walk, each line names its walk ("Walk 2: …").
+                     more than one walk, each line names its walk ("Walk 2: …"),
+                     and a superseded walk that did not pass is followed by
+                     each step it did not pass, as Earlier walks names them —
+                     "Walk 1, step 6 — failed: the save stayed disabled".
     Earlier walks    only when a walk before the last change did not pass:
                      its note, then each step it did not pass, with its
                      outcome (failed, or blocked — a step the walk could not

@@ -3,7 +3,8 @@
    commits nido to: the QA report derived on read from the walks the QA reading names, the landing
    brief carrying it as text and as the Notion body /land sends, the QA screenshot root owned by
    the record layer, the dashboard drawing QA plans and walks and the Land row's QA line, and the
-   docs and the test that hold the rendering. Each Claim's name is the claim's id, its docstring
+   docs and the test that hold the rendering. The report, the brief and its Notion layout now
+   stand as canvas.claims.qa-walk-supersede restates them, a superseded walk shown. Each Claim's name is the claim's id, its docstring
    the statement, and its :about the elements it is about."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.record.standing :refer [qa*]]
@@ -13,25 +14,13 @@
             [canvas.tasks.nido-workstream :refer [nido-workstream show*]]
             [canvas.ui.surface :refer [ui-server ui-views]]))
 
-(Claim report-is-derived
-  "The QA report is one value, derived on read in coordinator-work and stored nowhere, from the QA reading and the plan and walks it names by seq: every plan step in plan order with its number, action and the result the newest counted walk recorded for it (outcome, note, screenshots); every counted walk with its :app and :note; every walk of the plan recorded before the newest build that did not pass, with its :app and :note and the steps it did not pass with their outcome and note; whether the plan carries Also check items, which no walk carries out; and the tally of passed steps in the newest counted walk."
-  {:about [coordinator-work] :evidence "round"})
-
 (Claim reading-names-earlier
   "The QA reading also names, as :earlier, the seqs of its plan's walks recorded before the newest build; they never enter its state, which stays exactly as one-qa-reading states it."
   {:about [qa*] :evidence "round"})
 
-(Claim brief-carries-report
-  "nido-workstream renders the landing brief from the QA reading, its plan and the QA report: under a :passed reading it is the plan's sections followed by one section, 'Tested before landing', rendered from the report; under :not-applicable it is the one-line reason, with no report; under any other state there is no brief. A failed or blocked step can therefore reach a brief only as an earlier walk's, before the newest build."
-  {:about [nido-workstream] :evidence "round"})
-
 (Claim one-report-two-forms
   "The brief's text that show* prints and the Notion callout body a nido-workstream verb prints for /land are both rendered in nido-workstream from the same brief and QA report, so the two say the same steps, outcomes, notes and caveats; /land sends the verb's body and composes no brief text of its own."
   {:about [show* nido-workstream] :evidence "round"})
-
-(Claim notion-report-layout
-  "In Notion the report sits inside the QA instructions callout after Not in this change: a 'Tested before landing' heading; one summary line (how many of the plan's steps passed, on how many walks of the build that lands); 'How it was walked' with each counted walk's note, attributed to its walk when there is more than one; 'Earlier walks' with each earlier walk that did not pass, giving its note and naming its steps that did not pass with their outcome and note; a line saying the Also check items were not walked when the plan has any; and a collapsed toggle 'Step results' holding one numbered item per step, matching the step's number above, with its outcome and note and its screenshots as images nested under it. A screenshot that could not be uploaded is replaced by a line saying so, and never stops the brief."
-  {:about [nido-workstream] :evidence "round"})
 
 (Claim screenshots-owned-by-record
   "The QA screenshot root is named in record-workstream alone, which keeps and fetches screenshots through core-images; the task layer's keeping, its pre-append digest check and the work plane's fetch for the dashboard all go through it."

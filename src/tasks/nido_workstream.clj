@@ -235,6 +235,13 @@
   [{:keys [outcome note]}]
   (str (outcome-words outcome (some-> outcome name)) (when note (str " — " note))))
 
+(defn- step-line
+  "A step a walk did not pass, as the report names it under that walk — `Walk 1, step 2 — failed:
+   the note`."
+  [walk-name {:keys [n outcome note]}]
+  (str walk-name ", step " n " — " (str/lower-case (outcome-words outcome (name outcome)))
+       (when note (str ": " note))))
+
 (defn- report-parts
   "The report's section, `Tested before landing`, as the parts both forms render:
    {:summary :walked [line …] :earlier [line …] :also-check <line|nil> :steps [step …]}."
@@ -243,16 +250,15 @@
         many? (< 1 (count walks))]
     {:summary    (str (:passed tally) " of " (plural (:of tally) "step") " passed, on "
                       (plural (count walks) "walk") " of the build that lands.")
-     :walked     (vec (for [{:keys [seq note]} walks]
-                        (str (when many? (str (names seq) ": "))
-                             (or note "no note was recorded."))))
+     :walked     (vec (mapcat (fn [{:keys [seq note results]}]
+                                (cons (str (when many? (str (names seq) ": "))
+                                           (or note "no note was recorded."))
+                                      (map #(step-line (names seq) %) results)))
+                              walks))
      :earlier    (vec (mapcat (fn [{:keys [seq note results]}]
                                 (cons (str (names seq) ", before the last change: "
                                            (or note "no note was recorded."))
-                                      (for [{:keys [n outcome] :as r} results]
-                                        (str (names seq) ", step " n " — "
-                                             (str/lower-case (outcome-words outcome (name outcome)))
-                                             (when (:note r) (str ": " (:note r)))))))
+                                      (map #(step-line (names seq) %) results)))
                               earlier))
      :also-check (when also-check? "The Also check items were not walked.")
      :steps      steps}))

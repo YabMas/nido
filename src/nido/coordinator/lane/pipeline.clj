@@ -66,8 +66,9 @@
    ;; The goal the newest survey was scoped for was replaced — the survey is
    ;; owed again, before anything that stands on it.
    :goal-superseded
-   ;; QA, in a project that declares it. A walk of the plan, recorded since the newest build,
-   ;; failed a step: the build is owed a fix, which records a build and so owes a walk again.
+   ;; QA, in a project that declares it. The newest walk of the plan, recorded since the newest
+   ;; build, failed a step: the build is owed a fix, which records a build and so owes a walk
+   ;; again — or a re-walk of the same build that passes, which supersedes it.
    :qa-failed
    ;; The implementation review passed and QA is owed: the plan is walked, or — where the newest
    ;; plan citing the governing design is no :product plan, because none is recorded — written.

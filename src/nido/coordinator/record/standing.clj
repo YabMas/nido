@@ -758,15 +758,16 @@
    it stands on is the newest :qa-plan citing the governing design, in every state, and there is
    none when no plan cites it — then :plan and :surface are absent. :walks are that plan's walks
    recorded after the newest build (`newest-build`): a walk observes the build it follows, so one
-   recorded before a later build says nothing about the change as it stands. :earlier names the
-   plan's walks recorded before that build — what a report says was found on the way — and never
-   enters the state. The state is:
+   recorded before a later build says nothing about the change as it stands. Of those, the NEWEST
+   decides: a re-walk of the same build supersedes the walks before it, which stay named in :walks
+   as what was found on the way. :earlier names the plan's walks recorded before that build — what
+   a report says was found before the last change — and never enters the state. The state is:
 
      :off             the project declares no :qa
      :not-applicable  the plan is :none — whatever earlier plans or walks say
-     :failed          a counted walk has a step not :pass
-     :passed          at least one walk counts, and none failed
-     :owed            otherwise: no plan, or no walk of it since the newest build
+     :owed            no plan, or no walk of it since the newest build
+     :passed          the newest walk since the newest build passed every step
+     :failed          the newest walk since the newest build has a step not :pass
 
    FAILS CLOSED like the rest of standing: where the index claims a plan, or a walk of a :product
    plan, that cannot be read, the reading is :owed with :indeterminate? and :blocked
@@ -796,9 +797,10 @@
                 (not declared?)               :off
                 lost?                         :owed
                 (= :none (:surface plan))     :not-applicable
-                (some #(not (report/walk-passed? %)) walks) :failed
-                (seq walks)                   :passed
-                :else                         :owed)]
+                (empty? walks)                :owed
+                (report/walk-passed? (last walks)) :passed
+                :else                         :failed
+)]
     (cond-> {:state state :walks (mapv :seq walks) :earlier (mapv :seq early)}
       plan  (assoc :plan (:seq plan) :surface (:surface plan))
       lost? (assoc :indeterminate? true

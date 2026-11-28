@@ -1486,7 +1486,9 @@
     :newest <seq>                      that walk
     :cast [{:role :account} …]         who played each of the plan's roles in that walk; [] for a
                                        walk of a plan from before roles
-    :walks [{:seq :app :note :passed?} …]  every counted walk, oldest first
+    :walks [{:seq :app :note :passed? :results} …]  every counted walk, oldest first; one a newer
+                                       walk superseded that did not pass carries :results, its
+                                       steps not :pass as :earlier's do
     :earlier [{:seq :app :note :results [step result …]} …]  every walk recorded before the
                                        newest build that did not pass, with its steps not :pass
     :also-check? <bool>                the plan carries Also check items, which no walk carries out
@@ -1498,6 +1500,13 @@
       (let [by-step (fn [w] (into {} (map (juxt :step identity)) (:results w)))
             numbered (map-indexed (fn [i st] [(inc i) st]) (:steps plan))
             n-of     (into {} (map (fn [[n st]] [(:id st) [n st]])) numbered)
+            failing  (fn [w] (vec (for [r (sort-by #(first (n-of (:step %))) (:results w))
+                                        :when (not= :pass (:outcome r))
+                                        :let [[n st] (n-of (:step r))]]
+                                    (cond-> {:n n :id (:step r) :action (:action st)
+                                             :outcome (:outcome r)
+                                             :screenshots (vec (:screenshots r))}
+                                      (:note r) (assoc :note (:note r))))))
             results  (by-step newest)
             steps    (vec (for [[n {:keys [id action expected]}] numbered
                                 :let [r (get results id)]]
@@ -1507,21 +1516,16 @@
         {:steps       steps
          :newest      (:seq newest)
          :cast        (vec (:cast newest))
-         :walks       (vec (for [w counted]
-                             (cond-> {:seq (:seq w) :passed? (report/walk-passed? w)}
+         :walks       (vec (for [w counted
+                                 :let [passed? (report/walk-passed? w)]]
+                             (cond-> {:seq (:seq w) :passed? passed?}
                                (:app w)  (assoc :app (:app w))
-                               (:note w) (assoc :note (:note w)))))
+                               (:note w) (assoc :note (:note w))
+                               (and (not passed?) (not= (:seq w) (:seq newest))) (assoc :results (failing w)))))
          :earlier     (vec (for [s (:earlier reading)
                                  :let [w (get walks s)]
                                  :when (and w (not (report/walk-passed? w)))]
-                             (cond-> {:seq s
-                                      :results (vec (for [r (sort-by #(first (n-of (:step %))) (:results w))
-                                                          :when (not= :pass (:outcome r))
-                                                          :let [[n st] (n-of (:step r))]]
-                                                      (cond-> {:n n :id (:step r) :action (:action st)
-                                                               :outcome (:outcome r)
-                                                               :screenshots (vec (:screenshots r))}
-                                                        (:note r) (assoc :note (:note r)))))}
+                             (cond-> {:seq s :results (failing w)}
                                (:app w)  (assoc :app (:app w))
                                (:note w) (assoc :note (:note w)))))
          :also-check? (boolean (seq (:also-check plan)))
