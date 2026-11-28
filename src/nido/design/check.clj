@@ -94,13 +94,21 @@
    complete."
   "8G")
 
+(defn ^{:malli/schema [:=> [:cat [:sequential :string] :string [:sequential :string]] [:sequential :string]]}
+  fukan-argv
+  "The argv that runs fukan verb `verb` with `flags` through the configured `cmd`, placed as a
+   capped job (`fukan-memory-max`) in a scope of its own where the host places jobs, and as it
+   always did where it does not. Every fukan verb nido starts, a long-lived one included, starts so."
+  [cmd verb flags]
+  (concat (proc/place :job {:unit (proc/scope-name "fukan") :memory-max fukan-memory-max})
+          cmd [verb] flags))
+
 (defn- run-fukan
   "Run one fukan verb over `worktree`, or `::timeout`. The verb is appended to the configured
    `:cmd`, so a project that consumes fukan differently overrides one thing rather than two; it
    runs placed as a capped job where the host places jobs, and as it always did where it does not."
   [{:keys [cmd]} worktree verb flags timeout-ms]
-  (let [argv (concat (proc/place :job {:unit (proc/scope-name "fukan") :memory-max fukan-memory-max})
-                     cmd [verb] flags)
+  (let [argv (fukan-argv cmd verb flags)
         proc (process/process argv {:dir (str worktree) :out :string :err :string})
         done (deref proc timeout-ms ::timeout)]
     (when (= ::timeout done) (process/destroy-tree proc))

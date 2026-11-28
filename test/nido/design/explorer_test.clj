@@ -52,3 +52,18 @@
         (with-redefs [project/get-project (constantly nil)]
           (is (nil? (explorer/start! "p" d))))
         (finally (fs/delete-tree d))))))
+
+(deftest the-explorer-starts-placed-as-a-capped-job
+  ;; Regression: the explorer started straight from the dashboard, in its unit, with no job scope,
+  ;; cap or rank — the one fukan verb that bypassed the placement every other verb gets.
+  (let [d (canvas-dir)
+        placed (atom nil)]
+    (try
+      (with-redefs [project/get-project
+                    (constantly {:design {:cmd ["sh" "-c" "echo \"$1\" >&2; exit 2" "--"]}})
+                    nido.platform.process/place
+                    (fn [placement limits] (reset! placed [placement limits]) ["env"])]
+        (let [a (settled (explorer/start! "p" d))]
+          (is (= [:job "8G"] (some-> @placed (update 1 :memory-max))) "a job capped as every fukan verb is")
+          (is (= "explore" (:error a)) "the verb follows the placement, verbatim")))
+      (finally (fs/delete-tree d)))))

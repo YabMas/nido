@@ -704,7 +704,8 @@
   "Move the live processes `pids` into a transient scope of their own at `placement` — today
    only :session: `sessions-slice`, OOMPolicy=continue, rank 200 — through the user manager,
    which moves them while they run. Answers {:scope name :adopted [pid] :failed [{:pid :why}]}:
-   a pid the manager would not move stays where it was, and is named."
+   a pid the manager would not move stays where it was, and is named; so is one it moved whose
+   rank the kernel refused, which sits in the scope at the rank it had."
   [pids placement]
   (let [unit (scope-name (name placement))
         live (filterv process-alive? pids)
@@ -718,11 +719,17 @@
         (let [moved? (fn [p] (some-> (cgroup-of p) (str/ends-with? (str "/" unit))))]
           ;; The manager answers before it has moved every pid; give it a moment to.
           (loop [n 0] (when (and (< n 20) (not (every? moved? live))) (Thread/sleep 50) (recur (inc n))))
-          (let [{adopted true missed false} (group-by (comp boolean moved?) live)]
-            (doseq [p adopted]
-              (try (spit (str "/proc/" p "/oom_score_adj") (str (get ranks placement)))
-                   (catch Exception _ nil)))
-            {:scope unit :adopted (vec adopted)
-             :failed (into gone (map (fn [p] {:pid p :why "the manager did not move it"})) missed)}))
+          (let [{moved true missed false} (group-by (comp boolean moved?) live)
+                rank (get ranks placement)
+                {ranked true unranked false}
+                (group-by (fn [p] (try (spit (str "/proc/" p "/oom_score_adj") (str rank)) true
+                                       (catch Exception _ false)))
+                          moved)]
+            {:scope unit :adopted (vec ranked)
+             :failed (-> gone
+                         (into (map (fn [p] {:pid p :why "the manager did not move it"})) missed)
+                         (into (map (fn [p] {:pid p :why (str "moved into " unit " but its oom_score_adj "
+                                                               rank " was refused")}))
+                               unranked))}))
         {:scope nil :adopted []
          :failed (into gone (map (fn [p] {:pid p :why "the manager refused the scope"})) live)}))))

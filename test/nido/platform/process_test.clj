@@ -259,3 +259,17 @@
                               {:exit 0 :out (if (= "nido-core.service" (last argv)) (str core "\n") "\n")})]
       (is (= core (sut/unit-cgroup "nido-core.service")) "the manager names it, from a login scope too")
       (is (nil? (sut/unit-cgroup "not-running.service")) "a unit with no cgroup has none"))))
+
+(deftest an-adopted-pid-whose-rank-is-refused-is-named-not-adopted
+  ;; Regression: a refused oom_score_adj 200 write was swallowed and the pid reported adopted, so
+  ;; the upgrade never named a session process left in its scope without its rank.
+  (let [me (.pid (java.lang.ProcessHandle/current))
+        unit (atom nil)]
+    (with-redefs [sut/scope-name (fn [_] (reset! unit "nido-session-x.scope"))
+                  sut/bus-call (constantly true)
+                  sut/cgroup-of (fn [_] (str "/a/" @unit))
+                  spit (fn [& _] (throw (java.io.IOException. "Permission denied")))]
+      (let [{:keys [adopted failed]} (sut/adopt! [me] :session)]
+        (is (= [] adopted))
+        (is (= [me] (map :pid failed)))
+        (is (re-find #"oom_score_adj 200 was refused" (:why (first failed))))))))

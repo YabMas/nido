@@ -18,7 +18,7 @@
     "Start an explorer over a directory's declaration and answer its handle at once, or nil when
      the directory declares no design. It dies with the process that started it."
     {:signature [:=> [:catn [:project-name ProjectName] [:dir :string]] [:maybe :map]]
-     :delegates [check/design-of]})
+     :delegates [check/design-of check/fukan-argv]})
   (Operation address
     "Where an explorer is as far as it has said: starting, serving on a port, or failed with why."
     {:signature [:=> [:catn [:handle [:maybe :map]]] :map]})

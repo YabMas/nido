@@ -121,6 +121,13 @@
      `design-of` is what says whether it does."
     {:signature [:=> [:catn [:project-name ProjectName]] [:vector :string]]
      :delegates [project/get-project]})
+  (Operation fukan-argv
+    "The argv that runs one fukan verb through the configured command, placed as a job capped at
+     8G where the host places jobs. Every fukan verb nido starts starts through it, the
+     explorer's included."
+    {:signature [:=> [:catn [:cmd [:sequential :string]] [:verb :string] [:flags [:sequential :string]]]
+                 [:sequential :string]]
+     :delegates [process/place process/scope-name]})
   (Operation describe
     "The declared design as a document, asked of FUKAN rather than read off disk — fukan is what
      knows which vocabularies were instantiated and which nodes are the project's own.
@@ -137,7 +144,7 @@
      declaration is written in. Never an exit code."
     {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string]
                             [:design [:? [:maybe DesignConfig]]]] CheckResult]
-     :delegates [design-of process/place process/scope-name]})
+     :delegates [design-of fukan-argv]})
   (Operation offender-line
     "One offender row as a line, its columns labelled by the law's own variable names — which is
      what makes a four-name row readable instead of leaving the reader to guess which is which."
