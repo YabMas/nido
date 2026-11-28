@@ -258,6 +258,11 @@
    :doc "Run a command once the memory admission gate admits a start of its kind, holding its lease for the command's life: :kind <kind> [:priority n] [:nested-in <lease>] -- <argv...>. What nido.platform.admission/wrap-command prefixes a launch with. Exits 3 without running it when the kind has no measured cost."
    :task (apply nido-admission/run *command-line-args*)}
 
+  nido:admission:demo
+  {:requires ([tasks.nido-admission :as nido-admission])
+   :doc "Demonstrate the memory gate on this host: two fukan checks started at once, with the headroom narrowed so only one fits; records start/end times, OOM kills and swap. [:out <file.edn>]"
+   :task (apply nido-admission/demo *command-line-args*)}
+
   nido:admission:status
   {:requires ([tasks.nido-admission :as nido-admission])
    :doc "Print the memory admission gate now: MemAvailable and pressure (or which could not be read), the live leases and the waiters in the order they will be admitted."

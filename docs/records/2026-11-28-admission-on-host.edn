@@ -1,0 +1,27 @@
+{:admissible-bytes 5461248000,
+ :combined-cost 7281664000,
+ :swap-used-peak 8553664512,
+ :oom-kills 0,
+ :jobs
+ [{:start 1795861783129,
+   :end 1795861895180,
+   :job 1,
+   :launched 1795861783087,
+   :exit 0,
+   :log []}
+  {:start 1795861974763,
+   :end 1795862081674,
+   :job 2,
+   :launched 1795861784590,
+   :exit 0,
+   :log
+   ["nido admission: waiting to start fukan — needs 49105 MiB, 47137 MiB free of what leases owe"]}],
+ :host "devbox",
+ :swap-growth-bytes 0,
+ :mem-available 53311160320,
+ :kind :fukan,
+ :at "2026-11-28T10:34:41.676088966Z",
+ :headroom-bytes 47849912320,
+ :serialized? true,
+ :cost-bytes 3640832000,
+ :swap-used-before 8553664512}

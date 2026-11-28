@@ -16,6 +16,7 @@
    variable, so a start nested in it cannot mark its caller waiting."
   (:require
    [babashka.fs :as fs]
+   [clojure.pprint]
    [clojure.string :as str]
    [nido.platform.admission :as admission]
    [nido.platform.task-args :as task-args]))
@@ -92,10 +93,88 @@
       (println (str "  " (name kind) "  priority " priority "  pid " holder
                     (when nested-in (str "  nested in " nested-in)))))))
 
+(declare demo)
+
 (defn -main
   "`run` or `status`, for a `bb -m tasks.nido-admission` that has no bb.edn to find the tasks in."
   [& [verb & args]]
   (case verb
     "run"    (apply run args)
     "status" (apply status args)
+    "demo"   (apply demo args)
     (do (err! "usage: bb -m tasks.nido-admission run|status …") (System/exit 2))))
+
+;; ---------------------------------------------------------------------------
+;; The on-host demonstration
+;; ---------------------------------------------------------------------------
+
+(defn- slurp-proc
+  "A /proc file read as bytes: it reports size 0, and slurp's stream throws on it under babashka."
+  [path]
+  (String. ^bytes (fs/read-all-bytes path) "UTF-8"))
+
+(defn- meminfo-kib [label]
+  (some->> (slurp-proc "/proc/meminfo") (re-find (re-pattern (str "(?m)^" label ":\\s+(\\d+) kB"))) second parse-long))
+
+(defn- oom-kills []
+  (some->> (slurp-proc "/proc/vmstat") (re-find #"(?m)^oom_kill (\d+)") second parse-long))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  demo
+  "Run two heavy jobs of `:kind` (default :fukan — a real fukan check over this checkout's
+   canvas) at once through the gate, with the headroom narrowed so that what the gate may admit
+   against covers one job's cost and not two, and record when each started and ended, the host's
+   OOM kills and its swap. Writes the record to `:out` (EDN) and prints it."
+  [& args]
+  (let [[_ {:keys [out]}] (task-args/split-args args)
+        dir        (System/getProperty "user.dir")
+        cost       (-> ((deref #'admission/*read-cost-table*)) :fukan :peak-bytes)
+        avail      (* 1024 (meminfo-kib "MemAvailable"))
+        ;; One cost and a half fits: the first job is admitted, the second is not until it ends.
+        headroom   (max 0 (- avail (long (* 1.5 cost))))
+        fukan      ["clojure" "-M:fukan" "-m" "fukan.cli" "check" "--src" "src" "--spec-dirs" "canvas"]
+        job        (fn [n]
+                     (let [argv (admission/wrap-command
+                                 :fukan ["sh" "-c" (str "echo START $(date +%s%3N); "
+                                                       (str/join " " fukan) " >/dev/null 2>&1; "
+                                                       "echo END $(date +%s%3N)")])
+                           pb   (doto (ProcessBuilder. ^java.util.List argv)
+                                  (.directory (java.io.File. dir))
+                                  (.redirectErrorStream true))
+                           _    (.put (.environment pb) "NIDO_ADMISSION_HEADROOM_BYTES" (str headroom))
+                           t0   (System/currentTimeMillis)
+                           p    (.start pb)]
+                       (future
+                         (let [lines (line-seq (java.io.BufferedReader. (java.io.InputStreamReader. (.getInputStream p))))
+                               ts    (into {} (keep #(when-let [[_ k v] (re-find #"^(START|END) (\d+)" %)]
+                                                       [(keyword (str/lower-case k)) (parse-long v)]))
+                                           (doall lines))]
+                           (assoc ts :job n :launched t0 :exit (.waitFor p)
+                                  :log (vec (remove #(re-find #"^(START|END) " %) lines)))))))
+        swap0      (* 1024 (- (meminfo-kib "SwapTotal") (meminfo-kib "SwapFree")))
+        oom0       (oom-kills)
+        swap-peak  (atom swap0)
+        sampler    (future (loop [] (reset! swap-peak (max @swap-peak (* 1024 (- (meminfo-kib "SwapTotal") (meminfo-kib "SwapFree")))))
+                             (Thread/sleep 1000) (recur)))
+        a          (job 1)
+        _          (Thread/sleep 1500)
+        b          (job 2)
+        ra @a rb @b
+        _          (future-cancel sampler)
+        record     {:at                (str (java.time.Instant/now))
+                    :host              (str/trim (slurp "/etc/hostname"))
+                    :kind              :fukan
+                    :cost-bytes        cost
+                    :mem-available     avail
+                    :headroom-bytes    headroom
+                    :admissible-bytes  (- avail headroom)
+                    :combined-cost     (* 2 cost)
+                    :jobs              [ra rb]
+                    :serialized?       (boolean (and (:end ra) (:start rb) (>= (:start rb) (:end ra))))
+                    :oom-kills         (- (oom-kills) oom0)
+                    :swap-used-before  swap0
+                    :swap-used-peak    @swap-peak
+                    :swap-growth-bytes (- @swap-peak swap0)}]
+    (when out (spit out (with-out-str (clojure.pprint/pprint record))))
+    (clojure.pprint/pprint record)
+    record))
