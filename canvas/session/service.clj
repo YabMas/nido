@@ -15,7 +15,9 @@
    nido has never heard of, and it is why this namespace implements nothing but the no-op
    default of stop-recorded!."
   (Operation start-service!
-    "Bring one declared service up, contributing whatever the rest of the session may reference."
+    "Bring one declared service up, contributing whatever the rest of the session may reference.
+     A :process service is placed as a session — a scope of its own in nido-sessions.slice at
+     rank 200, uncapped — whatever process started it, through platform-process."
     {:signature [:=> [:catn [:service-def :map] [:ctx :map] [:opts :any]] :map]})
   (Operation stop-service!
     "Bring one declared service down, given what starting it saved."

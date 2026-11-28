@@ -122,16 +122,22 @@
    The shell records $! itself, in the same command that detaches it, so no check made here
    afterwards — exit code, stdout a login profile may have written to — can stand between the
    detach and the record. Until the engine writes session.edn, after every other service is
-   up, the pid file is the only thing on disk that names the process."
+   up, the pid file is the only thing on disk that names the process.
+
+   The shell is placed as a session (`nido.platform.process/place`): a scope of its own in
+   nido-sessions.slice at rank 200 with no memory cap, which the detached process stays in once
+   the shell exits — whatever started it, the core, a run or a person — so a job's cap or kill
+   never reaches it. Where the host places nothing it starts in its caller's cgroup, as before."
   [{:keys [command project-dir git-dir log-path pid-path svc-name]}]
   (let [cmd (str "nohup " command " > "
                  (proc/quoted log-path)
                  " 2>&1 & printf %s $! > " (proc/quoted pid-path))
         ;; A runtime run out of its own checkout is told where git is (`checkout/git-dir`).
-        result (shell {:continue true :out :string :err :string
-                       :dir project-dir :shutdown nil
-                       :env (proc/project-shell-env (when git-dir {"GIT_DIR" git-dir}))}
-                      "bash" "-lc" cmd)
+        result (apply shell {:continue true :out :string :err :string
+                             :dir project-dir :shutdown nil
+                             :env (proc/project-shell-env (when git-dir {"GIT_DIR" git-dir}))}
+                      (concat (proc/place :session {:unit (proc/scope-name "session")})
+                              ["bash" "-lc" cmd]))
         pid (recorded-pid pid-path)]
     (when-not (zero? (:exit result))
       (throw (ex-info (str "Failed to start " (name svc-name))

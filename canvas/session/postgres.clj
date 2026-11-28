@@ -10,6 +10,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.vocab.patterns.fulfilment :refer [Fulfilment]]
             [canvas.coordinator.record.state :refer [Path]]
+            [canvas.platform.process :as process]
             [canvas.platform.project :refer [ProjectName]]
             [canvas.session.service :as service]
             [canvas.session.state :as sstate]
@@ -160,10 +161,13 @@
   (Operation clone-pgdata! "APFS copy-on-write clone of a data directory."
     {:signature [:=> [:catn [:source-data-dir Path] [:target-data-dir Path]] :any]
      :delegates [template-stopped?]})
-  (Operation pg-ctl-start! "Start a cluster on a port, with server settings that override its postgresql.conf."
+  (Operation pg-ctl-start!
+    "Start a cluster on a port, with server settings that override its postgresql.conf, placed as
+     a session — its postmaster in a scope of its own in nido-sessions.slice at rank 200,
+     uncapped — whoever started it."
     {:signature [:=> [:catn [:bin-dir Path] [:data-dir Path] [:pg-port :int] [:log-path Path]
                             [:socket-dir [:? :any]] [:server-settings [:? [:map-of :string :any]]]] :any]
-     :delegates [pg-cmd]})
+     :delegates [pg-cmd process/place process/scope-name]})
   (Operation wait-for-tcp! "Block until a port accepts connections, or give up."
     {:signature [:=> [:catn [:pg-port :int] [:opts [:? :any]]] :any]})
   (Operation pg-ctl-stop! "Stop a cluster. True on a clean shutdown."

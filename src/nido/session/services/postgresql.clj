@@ -235,15 +235,18 @@
    ;; spawns from launchd have a minimal env (Stage 4 plist) and trigger this;
    ;; setting locale explicitly here protects every caller regardless of
    ;; ambient env. en_US.UTF-8 is a safe, ubiquitous macOS default.
-   (let [result (shell {:continue true :out :string :err :string :shutdown nil
-                        :extra-env {"LC_ALL" "en_US.UTF-8"
-                                    "LANG"   "en_US.UTF-8"}}
-                       (pg-cmd bin-dir "pg_ctl")
-                       "start" "-D" data-dir
-                       "-l" log-path
-                       "-o" (str "-p " pg-port " -k " socket-dir " -h 127.0.0.1"
-                                 (apply str (for [[k v] server-settings] (str " -c " k "=" v))))
-                       "-w")]
+   ;; Placed as a session (`nido.platform.process/place`): the postmaster pg_ctl forks stays in
+   ;; a scope of its own in nido-sessions.slice at rank 200, uncapped, whoever started it.
+   (let [result (apply shell {:continue true :out :string :err :string :shutdown nil
+                              :extra-env {"LC_ALL" "en_US.UTF-8"
+                                          "LANG"   "en_US.UTF-8"}}
+                       (concat (proc/place :session {:unit (proc/scope-name "pg")})
+                               [(pg-cmd bin-dir "pg_ctl")
+                                "start" "-D" data-dir
+                                "-l" log-path
+                                "-o" (str "-p " pg-port " -k " socket-dir " -h 127.0.0.1"
+                                          (apply str (for [[k v] server-settings] (str " -c " k "=" v))))
+                                "-w"]))]
      (when-not (zero? (:exit result))
        ;; pg_ctl writes "could not start server" to stderr but the actual
        ;; FATAL line is in log-path — slurp it so callers see the real reason.

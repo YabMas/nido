@@ -338,3 +338,24 @@
             (is (every? string? rs) "no start fails on the link")
             (is (fs/sym-link? (fs/path home "bin" "nido-front"))))))
       (finally (fs/delete-tree home)))))
+
+;; A session's service is placed on its own, whoever starts it: a scope in nido-sessions.slice at
+;; rank 200, uncapped — the placement platform-process gives, asked for by name.
+
+(deftest start-service-places-the-process-as-a-session
+  (let [tmp (fs/create-temp-dir)
+        asked (atom [])]
+    (try
+      (with-redefs [core/nido-home (constantly (str tmp))
+                    core/log-step (constantly nil)
+                    proc/place (fn [placement limits] (swap! asked conj [placement limits]) [])]
+        (let [svc {:type :process :name :repl :command "sleep 30"}
+              {:keys [state]} (service/start-service! svc {:session {:project-name "proj"
+                                                                    :project-dir (str tmp)
+                                                                    :instance-id "inst-placed"}} {})]
+          (try
+            (is (= [:session] (mapv first @asked)))
+            (is (re-matches #"nido-session-[0-9a-f]{32}\.scope" (:unit (second (first @asked)))))
+            (is (not (contains? (second (first @asked)) :memory-max)) "no memory cap")
+            (finally (proc/stop-process! (:pid state))))))
+      (finally (fs/delete-tree tmp)))))
