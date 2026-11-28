@@ -107,12 +107,21 @@
      :delegates [forget-dangling-workspaces!]}))
 
 (Module bench-memory
-  "Measuring what a session actually costs in memory, lever by lever.
+  "Measuring what nido's work actually costs in memory: a session, lever by lever, and each job
+   kind the admission gate admits, once per kind, for its cost table.
 
    Exists because the fleet's budget arithmetic is only as good as its estimate of a typical
-   session, and that estimate should be measured rather than assumed."
+   session, and the gate's admission only as good as its costs, and both should be measured
+   rather than assumed.
+
+   HIDES how a job's memory is measured: the peak resident size of its whole process tree,
+   sampled across its run, per lever for a session and once per kind for the cost table."
   (Operation snapshot "A process's memory, broken down."
     {:signature [:=> [:catn [:pid :any]] :map]})
   (Operation run-all! "Run every lever for a project and write the per-lever results."
     {:signature [:=> [:catn [:project-name ProjectName] [:opts [:* :any]]] :any]
-     :delegates [snapshot]}))
+     :delegates [snapshot]})
+  (Operation measure-costs!
+    "Measure each admitted job kind's peak and write the admission cost table, every entry with
+     the measurement it came from."
+    {:signature [:=> [:catn [:opts :map]] :map]}))

@@ -68,6 +68,13 @@
                             (real-cost-table))))
     (fs/delete bad)))
 
+(deftest the-checked-in-cost-table-measures-every-kind-nido-admits
+  (let [table (real-cost-table)]
+    (doseq [k [:fukan :session-start :agent-run]]
+      (testing (str k)
+        (is (pos-int? (get-in table [k :peak-bytes])))
+        (is (pos-int? (get-in table [k :measured :samples])))))))
+
 (deftest a-start-is-held-while-memory-less-what-leases-owe-is-below-its-cost
   (let [first-lease (admission/admit! :heavy {})]
     (testing "admitted while it fits"

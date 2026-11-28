@@ -18,11 +18,14 @@
   (:require
    [babashka.fs :as fs]
    [babashka.process :refer [shell]]
+   [babashka.process]
    [clojure.edn :as edn]
    [clojure.pprint :as pprint]
    [clojure.string :as str]
+   [nido.design.check :as design]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
+   [nido.platform.host :as host]
    [nido.platform.process :as proc]
    [nido.session.engine :as engine]
    [nido.session.lifecycle :as lifecycle]
@@ -456,3 +459,147 @@
       (println)
       (println (str "Wrote " (count results) " row(s) to " csv-path))
       {:csv csv-path :rows results})))
+
+;; ---------------------------------------------------------------------------
+;; The admission cost table
+;; ---------------------------------------------------------------------------
+;;
+;; What `nido.platform.admission` admits each job kind against: the peak resident size of the
+;; job's whole process tree, sampled across its run. One entry per kind, each carrying the
+;; measurement it came from; the gate refuses a kind with none rather than guess.
+
+(def ^:private sample-ms 250)
+
+(defn- tree-rss
+  "Resident bytes of every process under the `roots` (each root included), from one /proc read."
+  [roots]
+  (let [ps       (or (:processes (host/read-host {:path "/"})) [])
+        children (group-by :ppid ps)
+        by-pid   (into {} (map (juxt :pid identity)) ps)]
+    (loop [todo (vec (filter by-pid roots)) seen #{} total 0]
+      (if-let [p (peek todo)]
+        (if (seen p)
+          (recur (pop todo) seen total)
+          (recur (into (pop todo) (map :pid (children p)))
+                 (conj seen p)
+                 (+ total (or (:rss-bytes (by-pid p)) 0))))
+        total))))
+
+(defn- sampling
+  "Sample `(roots)` every `sample-ms` until `(done?)`; answer the peak tree RSS seen."
+  [roots done?]
+  (loop [peak 0]
+    (let [peak (max peak (tree-rss (roots)))]
+      (if (done?)
+        peak
+        (do (Thread/sleep (long sample-ms)) (recur peak))))))
+
+(defn- run-sampled!
+  "Run `argv` in `dir` to its end, sampling its tree. Answers `{:peak-bytes :exit :ms}`; an exit
+   outside `ok-exits` (default #{0}) is a broken sample and throws."
+  [argv dir & {:keys [ok-exits] :or {ok-exits #{0}}}]
+  (let [t0   (System/currentTimeMillis)
+        p    (babashka.process/process argv {:dir (str dir) :out :string :err :string})
+        pid  (.pid ^java.lang.Process (:proc p))
+        peak (sampling (constantly [pid]) #(not (.isAlive ^java.lang.Process (:proc p))))
+        {:keys [exit err]} @p]
+    (when-not (ok-exits exit)
+      (throw (ex-info (str (str/join " " (take 4 argv)) "… exited " exit ": " (str/trim (str err)))
+                      {:argv argv :exit exit})))
+    {:peak-bytes peak :exit exit :ms (- (System/currentTimeMillis) t0)}))
+
+(def ^:private agent-prompt
+  (str "Read bb.edn and README.md in this directory with your tools, then reply with one line: "
+       "how many tasks bb.edn defines. Do not edit anything."))
+
+(defn- cost-benches
+  "Each admitted kind's bench: a description, and a thunk that runs one sample and answers its
+   peak. `nido-dir` is the checkout measured over — nido's own canvas is the largest model a
+   fukan reading here takes, and its tree what an agent run works in."
+  [nido-dir {:keys [session-project session-name]}]
+  {:fukan
+   {:bench (str "fukan check over nido's canvas (" nido-dir ")")
+    :run   (fn []
+             (let [{:keys [cmd src spec-dirs]} (design/design-of "nido" nido-dir)]
+               ;; check exits 1 when the code does not stand the declaration up — a reading all the same
+               (run-sampled! (concat cmd ["check" "--src" src "--spec-dirs" (str/join "," spec-dirs)])
+                             nido-dir :ok-exits #{0 1})))}
+
+   :agent-run
+   {:bench (str "claude -p over nido's checkout, reading two files with its tools")
+    :run   (fn []
+             (run-sampled! ["claude" "-p" agent-prompt "--output-format" "json"
+                            "--setting-sources" "user,project" "--dangerously-skip-permissions"]
+                           nido-dir))}
+
+   :session-start
+   {:bench (str "nido:session:up of " session-project "/" session-name
+                " (worktree, shared PG attach, repl JVM, app), to the end of its start")
+    :run   (fn []
+             (let [opts {:project session-project}
+                   wt   (ensure-worktree! session-project session-name nil)
+                   _    (try (lifecycle/down! session-name opts) (catch Exception _))
+                   self (.pid (java.lang.ProcessHandle/current))
+                   kids (fn [] (into [] (map #(.pid ^java.lang.ProcessHandle %))
+                                     (iterator-seq (.iterator (.children (java.lang.ProcessHandle/current))))))
+                   done (promise)
+                   t0   (System/currentTimeMillis)
+                   peak (future (sampling #(cond-> (kids)
+                                             (wait-for-repl-pid (str wt)) (conj (wait-for-repl-pid (str wt))))
+                                          #(realized? done)))]
+               (try
+                 (lifecycle/up! session-name opts)
+                 (deliver done true)
+                 {:peak-bytes @peak :exit 0 :ms (- (System/currentTimeMillis) t0) :self self}
+                 (finally
+                   (deliver done true)
+                   (try (lifecycle/down! session-name opts) (catch Exception _))))))}})
+
+(defn- cost-table-file [nido-dir]
+  (fs/file nido-dir "resources" "nido" "admission" "costs.edn"))
+
+(defn- host-name []
+  (or (some-> (try (slurp "/etc/hostname") (catch Exception _ nil)) str/trim not-empty)
+      (System/getenv "HOSTNAME")
+      "unknown"))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  measure-costs!
+  "Measure each admitted job kind's peak — the peak resident size of its whole process tree,
+   sampled across `:samples` runs (default 3) — and write the admission cost table, one entry per
+   kind with the measurement it came from. `:kinds` picks (default: every kind); a kind not
+   measured this run keeps the entry it had. Writes into the checkout at `:nido-dir` (default:
+   the one this runs from). Answers the table written."
+  [{:keys [kinds samples nido-dir session-project session-name]
+    :or   {samples 3 session-project "brian" session-name "cost-bench"}}]
+  (let [nido-dir (str (or nido-dir (core/nido-source-dir)))
+        benches  (cost-benches nido-dir {:session-project session-project :session-name session-name})
+        kinds    (or (seq (map keyword kinds)) (keys benches))
+        file     (cost-table-file nido-dir)
+        old      (when (fs/exists? file) (edn/read-string (slurp file)))
+        measured (into {}
+                       (for [k kinds
+                             :let [{:keys [bench run]} (or (benches k)
+                                                           (throw (ex-info (str "no bench for kind " k) {:kind k})))
+                                   _     (println (str "measuring " (name k) " — " bench))
+                                   runs  (vec (for [i (range samples)]
+                                                (let [r (run)]
+                                                  (println (format "  sample %d: peak %.2f GiB in %.1fs" (inc i)
+                                                                   (/ (double (:peak-bytes r)) 1073741824)
+                                                                   (/ (:ms r) 1000.0)))
+                                                  r)))]]
+                         [k {:kind       k
+                             :peak-bytes (apply max (map :peak-bytes runs))
+                             :measured   {:at      (str (java.time.Instant/now))
+                                          :host    (host-name)
+                                          :samples samples
+                                          :bench   (str "bb nido:bench:costs — " bench
+                                                        "; peaks " (str/join ", " (map :peak-bytes runs)))}}]))
+        table    (merge (into {} (map (juxt :kind identity)) (:costs old)) measured)
+        out      {:costs (vec (sort-by :kind (vals table)))}]
+    (fs/create-dirs (fs/parent file))
+    (spit file (str ";; The admission cost table: each job kind's measured peak, written by\n"
+                    ";; `bb nido:bench:costs`. Never edit a figure by hand — re-measure it.\n"
+                    (with-out-str (pprint/pprint out))))
+    (println (str "wrote " file))
+    out))

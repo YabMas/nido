@@ -49,6 +49,12 @@
     (apply bench/run-all! project-name (mapcat identity kwargs))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  costs
+  "Measure the admission cost table. See nido.bench.memory/measure-costs!."
+  [& args]
+  (bench/measure-costs! (parse-opts args)))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   levers
   "List known bench levers."
   [& _args]

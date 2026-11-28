@@ -14,6 +14,9 @@
   (Operation memory
     "Run the memory-bench matrix for a project. See nido.bench.memory/run-all!."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
+  (Operation costs
+    "Measure the admission cost table. See nido.bench.memory/measure-costs!."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation levers
     "List known bench levers."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})

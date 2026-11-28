@@ -1,0 +1,27 @@
+;; The admission cost table: each job kind's measured peak, written by
+;; `bb nido:bench:costs`. Never edit a figure by hand — re-measure it.
+{:costs
+ [{:kind :agent-run,
+   :peak-bytes 488517632,
+   :measured
+   {:at "2026-11-28T10:15:52.263821931Z",
+    :host "devbox",
+    :samples 3,
+    :bench
+    "bb nido:bench:costs — claude -p over nido's checkout, reading two files with its tools; peaks 472383488, 488517632, 469250048"}}
+  {:kind :fukan,
+   :peak-bytes 3640832000,
+   :measured
+   {:at "2026-11-28T10:15:04.131844601Z",
+    :host "devbox",
+    :samples 3,
+    :bench
+    "bb nido:bench:costs — fukan check over nido's canvas (/home/yabmas/Code/nido-worktrees/memory-aware-executor); peaks 3640832000, 3591499776, 3616522240"}}
+  {:kind :session-start,
+   :peak-bytes 2385907712,
+   :measured
+   {:at "2026-11-28T10:20:16.153080124Z",
+    :host "devbox",
+    :samples 2,
+    :bench
+    "bb nido:bench:costs — nido:session:up of brian/cost-bench (worktree, shared PG attach, repl JVM, app), to the end of its start; peaks 2365403136, 2385907712"}}]}
