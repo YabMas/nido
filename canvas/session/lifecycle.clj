@@ -30,7 +30,10 @@
    It also hides which directories are a session's own to remove: only its worktree-path inside
    the project's worktrees dir, never the project directory, anything above it, or a source
    checkout. destroy! and the recreating up! refuse any other with {:reason :not-owned :path …},
-   before they stop or remove anything — the one place every removal path ends."
+   before they stop or remove anything — the one place every removal path ends.
+
+   Every verb's start of a session's services waits for a lease of the :session-start kind from
+   platform-admission, held for that start: a bring-up waits for memory measured to fit it."
   {:child [BootHandoff]}
   (Operation resolve-project "The active project: explicit, then cwd, then registry."
     {:signature [:=> [:catn [:opts :map]] [:maybe ProjectName]]})

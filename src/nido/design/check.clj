@@ -21,6 +21,7 @@
             [babashka.process :as process]
             [clojure.edn :as edn]
             [clojure.string :as str]
+            [nido.platform.admission :as admission]
             [nido.platform.process :as proc]
             [nido.platform.project :as project])
   (:import [java.security MessageDigest]))
@@ -109,11 +110,14 @@
           cmd [verb] flags))
 
 (defn- run-fukan
-  "Run one fukan verb over `worktree`, or `::timeout`. The verb is appended to the configured
-   `:cmd`, so a project that consumes fukan differently overrides one thing rather than two; it
-   runs placed as a capped job where the host places jobs, and as it always did where it does not."
+  "Run one fukan verb over `worktree`, once the memory admission gate admits it, or `::timeout`.
+   The verb is appended to the configured `:cmd`, so a project that consumes fukan differently
+   overrides one thing rather than two; it runs placed as a capped job where the host places
+   jobs, and as it always did where it does not."
   [{:keys [cmd]} worktree verb flags timeout-ms]
-  (let [argv (fukan-argv cmd verb flags)
+  ;; Under a lease of the fukan kind, taken inside the launched process: a reading waits there
+  ;; for memory measured to fit it, and its budget counts the wait.
+  (let [argv (admission/wrap-command :fukan (vec (fukan-argv cmd verb flags)))
         proc (process/process argv {:dir (str worktree) :out :string :err :string})
         done (deref proc timeout-ms ::timeout)]
     (when (= ::timeout done) (process/destroy-tree proc))

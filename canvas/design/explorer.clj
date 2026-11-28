@@ -11,7 +11,9 @@
 
    HIDES how the explorer is asked for — the project's fukan command with the `explore` verb — and
    how its port is learned: port 0 and the one line it announces once listening, which is also the
-   only readiness signal there is. Like `design-check` it never reads the model; fukan draws it.
+   only readiness signal there is; and that its start waits for a lease of the fukan kind from
+   platform-admission, held for the process's life. Like `design-check` it never reads the model;
+   fukan draws it.
    A directory rather than a revision, for the reason `diff` takes one: the caller holds the
    revision and materializes it."
   (Operation start!

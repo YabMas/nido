@@ -4,6 +4,7 @@
    [babashka.process :refer [shell]]
    [clojure.edn :as edn]
    [clojure.string :as str]
+   [nido.platform.admission :as admission]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [nido.platform.io :as io]
@@ -1060,6 +1061,19 @@
           (reconcile-app! runtime))
         nil))))
 
+(defn- with-session-lease
+  "Run `f`, the start of a session's services, under a lease of the :session-start kind, held
+   for the start and released however it ends. Waits while the host's memory cannot take it."
+  [session-name f]
+  (let [lease (admission/admit! :session-start
+                                {:on-wait #(core/log-step (str "Waiting for memory to start "
+                                                               session-name "'s services: " %))})]
+    (when (:refused lease)
+      (throw (ex-info (str "Memory admission refused " session-name "'s start: :session-start has no "
+                           "measured cost — measure it with bb nido:bench:costs :kinds [:session-start]")
+                      lease)))
+    (try (f) (finally (admission/release! lease)))))
+
 (defn ^{:malli/schema [:=> [:cat :Path :map] :any]}
   start-session!
   "Bring the session in `project-dir` up on the runtime `(:runtime-key opts)` names, using the
@@ -1123,8 +1137,9 @@
                                  (ex-message e)))))
       (if join?
         (join! project-dir (:session-name opts) existing session-edn opts)
-        (start-services! project-dir project-name instance-id session-edn opts
-                         (if existing (still-on project-dir existing) {}) project-dir)))))
+        (with-session-lease (:session-name opts)
+          #(start-services! project-dir project-name instance-id session-edn opts
+                            (if existing (still-on project-dir existing) {}) project-dir))))))
 
 (defn ^{:malli/schema [:=> [:cat :Path :map :any [:maybe :any]] :any]}
   restart-session!

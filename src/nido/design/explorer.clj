@@ -11,7 +11,8 @@
   (:require [babashka.process :as process]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [nido.design.check :as design]))
+            [nido.design.check :as design]
+            [nido.platform.admission :as admission]))
 
 (def ^:private announcement
   "The one line `fukan.cli explore` prints to stdout once it is listening."
@@ -23,13 +24,16 @@
    and answer the handle `address` and `stop!` take — nil when `dir` declares no design.
 
    Returns at once: the process takes seconds to build the model, and until it announces its port
-   `address` answers `:starting`. It is given port 0 and reports the one it got, so two projects'
+   `address` answers `:starting` — and while it waits for memory, under its lease of the fukan
+   kind, held for the process's life. It is given port 0 and reports the one it got, so two projects'
    explorers never contend for a port. It runs placed as a capped job, as every fukan verb does
    (`nido.design.check/fukan-argv`). The process dies with this one."
   [project-name dir]
   (when-let [{:keys [cmd spec-dirs]} (design/design-of project-name dir)]
-    (let [proc   (process/process (design/fukan-argv cmd "explore" ["--spec-dirs" (str/join "," spec-dirs)
-                                                                    "--port" "0"])
+    (let [proc   (process/process (admission/wrap-command
+                                   :fukan (vec (design/fukan-argv cmd "explore"
+                                                                  ["--spec-dirs" (str/join "," spec-dirs)
+                                                                   "--port" "0"])))
                                   {:dir (str dir) :err :string :shutdown process/destroy})
           status (atom {:status :starting})]
       ;; stdout carries the announcement and nothing else; stderr is kept for when it never comes

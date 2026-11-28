@@ -110,7 +110,10 @@
 
    Every fukan verb runs as a job — a scope of its own in nido-jobs.slice, capped at 8G — wherever
    it is called from; the placement is platform-process's, and a verb the cap kills reads as
-   undecidable."
+   undecidable.
+
+   Every fukan process it starts waits for a lease of the fukan kind from platform-admission, held
+   for the process's life; a reading's budget counts that wait."
   {:child [DesignConfig CheckResult DesignDocument Refusal DesignDiff DeclaredElements]}
   (Operation design-of
     "A project's design configuration, or nil when it declares none."
