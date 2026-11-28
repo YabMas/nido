@@ -1,6 +1,7 @@
 (ns nido.platform.process-test
   (:require
    [babashka.fs :as fs]
+   [babashka.process]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.process :as sut]))
@@ -182,3 +183,13 @@
       (is (nil? (sut/memory-floor-blocker "/user.slice/u.service/app.slice/nido-core.service" root false))
           "every ancestor grants some: the floor is effective")
       (finally (fs/delete-tree root)))))
+
+(deftest a-units-cgroup-does-not-depend-on-where-its-caller-runs
+  ;; Regression: from an SSH or tty login the caller sits in session-N.scope, outside
+  ;; user@<uid>.service, and the unit's cgroup was not found at all — so status printed no floor.
+  (let [core "/user.slice/user-1000.slice/user@1000.service/app.slice/nido-core.service"]
+    (with-redefs [sut/cgroup-of (constantly "/user.slice/user-1000.slice/session-3.scope")
+                  babashka.process/shell (fn [_ & argv]
+                              {:exit 0 :out (if (= "nido-core.service" (last argv)) (str core "\n") "\n")})]
+      (is (= core (sut/unit-cgroup "nido-core.service")) "the manager names it, from a login scope too")
+      (is (nil? (sut/unit-cgroup "not-running.service")) "a unit with no cgroup has none"))))

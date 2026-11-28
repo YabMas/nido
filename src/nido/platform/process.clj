@@ -618,15 +618,16 @@
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]}
   unit-cgroup
-  "The cgroup of user unit `unit` (e.g. \"nido-core.service\") under this process's user manager,
-   or nil when it has none: a unit not running, or a host without one."
+  "The cgroup of user unit `unit` (e.g. \"nido-core.service\") as the user manager names it, or
+   nil when it has none: a unit not running, or a host without one. Asked of the manager, so it
+   answers the same from a login session's scope as from inside the manager's own tree."
   [unit]
-  (when-let [mgr (some->> (cgroup-of (.pid (java.lang.ProcessHandle/current)))
-                          (re-find #"^.*/user@\d+\.service"))]
-    (some->> (fs/glob (str "/sys/fs/cgroup" mgr) (str "**/" unit) {:follow-links false})
-             (filter fs/directory?)
-             first str
-             (#(subs % (count "/sys/fs/cgroup"))))))
+  (try
+    (let [{:keys [exit out]} (shell {:continue true :out :string :err :string}
+                                    "systemctl" "--user" "show" "-p" "ControlGroup" "--value" unit)
+          cg (str/trim (str out))]
+      (when (and (zero? exit) (str/starts-with? cg "/")) cg))
+    (catch Exception _ nil)))
 
 (defn- recursive-protection?
   "Whether the cgroup2 hierarchy is mounted with memory_recursiveprot (systemd's default), under
