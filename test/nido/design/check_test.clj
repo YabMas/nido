@@ -6,6 +6,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.design.check :as design]
+   [nido.platform.process]
    [nido.platform.project :as project]))
 
 (defn- worktree-with
@@ -367,3 +368,24 @@
       (let [{:keys [status error]} (design/diff "p" "/head" "/base")]
         (is (= :undecidable status))
         (is (str/includes? error "the base's"))))))
+
+(deftest every-fukan-verb-runs-as-a-job-capped-at-8g
+  (let [wt (worktree-with {"canvas/bands.clj" "(ns canvas.bands)"})
+        asked (atom nil)]
+    (try
+      (with-redefs [project/get-project (constantly {:design {:cmd (answering "{:violations []}" 0)}})
+                    nido.platform.process/place (fn [placement limits]
+                                                  (reset! asked [placement limits])
+                                                  ["env" "PLACED=1"])]
+        (is (= :satisfied (:status (design/check "p" wt))))
+        (is (= :job (first @asked)))
+        (is (= "8G" (:memory-max (second @asked)) design/fukan-memory-max))
+        (is (re-matches #"nido-fukan-[0-9a-f]{32}\.scope" (:unit (second @asked)))))
+      (finally (fs/delete-tree wt)))))
+
+(deftest a-fukan-verb-killed-by-a-signal-is-undecidable
+  (let [wt (worktree-with {"canvas/bands.clj" "(ns canvas.bands)"})]
+    (try
+      (with-redefs [project/get-project (constantly {:design {:cmd ["sh" "-c" "kill -9 $$"]}})]
+        (is (= :undecidable (:status (design/check "p" wt))) "as the cap's kill reads"))
+      (finally (fs/delete-tree wt)))))

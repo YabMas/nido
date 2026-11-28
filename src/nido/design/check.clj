@@ -21,6 +21,7 @@
             [babashka.process :as process]
             [clojure.edn :as edn]
             [clojure.string :as str]
+            [nido.platform.process :as proc]
             [nido.platform.project :as project])
   (:import [java.security MessageDigest]))
 
@@ -85,11 +86,21 @@
     (when (seq files)
       (assoc cfg :files (mapv str (sort-by str files))))))
 
+(def fukan-memory-max
+  "The memory one fukan verb may hold: it runs as a job (`nido.platform.process/place`) in a
+   scope of its own with this MemoryMax and no swap, wherever it is called from — a run, a session
+   briefing in the core, a person's shell — and its JVM sizes its heap to three quarters of it. A
+   verb the cap kills exits by signal, which reads as `:undecidable` like any check that did not
+   complete."
+  "8G")
+
 (defn- run-fukan
   "Run one fukan verb over `worktree`, or `::timeout`. The verb is appended to the configured
-   `:cmd`, so a project that consumes fukan differently overrides one thing rather than two."
+   `:cmd`, so a project that consumes fukan differently overrides one thing rather than two; it
+   runs placed as a capped job where the host places jobs, and as it always did where it does not."
   [{:keys [cmd]} worktree verb flags timeout-ms]
-  (let [argv (concat cmd [verb] flags)
+  (let [argv (concat (proc/place :job {:unit (proc/scope-name "fukan") :memory-max fukan-memory-max})
+                     cmd [verb] flags)
         proc (process/process argv {:dir (str worktree) :out :string :err :string})
         done (deref proc timeout-ms ::timeout)]
     (when (= ::timeout done) (process/destroy-tree proc))

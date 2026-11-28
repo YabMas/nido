@@ -3,6 +3,7 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.platform.process :as process]
             [canvas.platform.project :as project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
@@ -105,7 +106,11 @@
    Two things it deliberately is NOT. Not a checker — fukan owns what a violation is, and a
    second opinion here would be a second design. And not an opinion about what to DO with one: a
    briefing warns, a landing gate refuses, a review loop hands it to a fixer, which is why every
-   reading returns a status rather than exiting."
+   reading returns a status rather than exiting.
+
+   Every fukan verb runs as a job — a scope of its own in nido-jobs.slice, capped at 8G — wherever
+   it is called from; the placement is platform-process's, and a verb the cap kills reads as
+   undecidable."
   {:child [DesignConfig CheckResult DesignDocument Refusal DesignDiff DeclaredElements]}
   (Operation design-of
     "A project's design configuration, or nil when it declares none."
@@ -132,7 +137,7 @@
      declaration is written in. Never an exit code."
     {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string]
                             [:design [:? [:maybe DesignConfig]]]] CheckResult]
-     :delegates [design-of]})
+     :delegates [design-of process/place process/scope-name]})
   (Operation offender-line
     "One offender row as a line, its columns labelled by the law's own variable names — which is
      what makes a four-name row readable instead of leaving the reader to guess which is which."
