@@ -23,6 +23,7 @@
    [clojure.pprint :as pprint]
    [clojure.string :as str]
    [nido.design.check :as design]
+   [nido.platform.admission :as admission]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [nido.platform.host :as host]
@@ -496,12 +497,17 @@
 
 (defn- run-sampled!
   "Run `argv` in `dir` to its end, sampling its tree. Answers `{:peak-bytes :exit :ms}`; an exit
-   outside `ok-exits` (default #{0}) is a broken sample and throws."
-  [argv dir & {:keys [ok-exits] :or {ok-exits #{0}}}]
-  (let [t0   (System/currentTimeMillis)
-        p    (babashka.process/process argv {:dir (str dir) :out :string :err :string})
-        pid  (.pid ^java.lang.Process (:proc p))
-        peak (sampling (constantly [pid]) #(not (.isAlive ^java.lang.Process (:proc p))))
+   outside `ok-exits` (default #{0}) is a broken sample and throws. With `wrapped?`, `argv` is an
+   admission wrapper's, and only what it runs is sampled, never the wrapper itself."
+  [argv dir & {:keys [ok-exits wrapped?] :or {ok-exits #{0}}}]
+  (let [t0    (System/currentTimeMillis)
+        p     (babashka.process/process argv {:dir (str dir) :out :string :err :string})
+        pid   (.pid ^java.lang.Process (:proc p))
+        roots (if wrapped?
+                #(into [] (map (fn [^java.lang.ProcessHandle h] (.pid h)))
+                       (iterator-seq (.iterator (.children (.toHandle ^java.lang.Process (:proc p))))))
+                (constantly [pid]))
+        peak  (sampling roots #(not (.isAlive ^java.lang.Process (:proc p))))
         {:keys [exit err]} @p]
     (when-not (ok-exits exit)
       (throw (ex-info (str (str/join " " (take 4 argv)) "… exited " exit ": " (str/trim (str err)))
@@ -528,9 +534,11 @@
    :agent-run
    {:bench (str "claude -p over nido's checkout, reading two files with its tools")
     :run   (fn []
-             (run-sampled! ["claude" "-p" agent-prompt "--output-format" "json"
-                            "--setting-sources" "user,project" "--dangerously-skip-permissions"]
-                           nido-dir))}
+             ;; An agent session like any nido starts, so it waits for memory under its lease.
+             (run-sampled! (admission/wrap-command
+                            :agent-run ["claude" "-p" agent-prompt "--output-format" "json"
+                                        "--setting-sources" "user,project" "--dangerously-skip-permissions"])
+                           nido-dir :wrapped? true))}
 
    :session-start
    {:bench (str "nido:session:up of " session-project "/" session-name

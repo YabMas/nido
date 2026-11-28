@@ -84,8 +84,14 @@
   (Operation wrap-command
     "The argv that runs `argv` once a start of `kind` is admitted, holding its lease for the
      command's life — what a caller prefixes a launch with so the wait happens inside the
-     launched process. A refused kind exits non-zero without running `argv`."
-    {:signature [:=> [:catn [:kind :keyword] [:argv [:vector :string]]] [:vector :string]]})
+     launched process. A start built inside a lease is nested in it, unless `:nest? false`: an
+     argv run somewhere else, as a command typed into a person's terminal is, is inside none of
+     the building process's leases. A refused kind exits non-zero without running `argv`."
+    {:signature [:function
+                 [:=> [:catn [:kind :keyword] [:argv [:vector :string]]] [:vector :string]]
+                 [:=> [:catn [:kind :keyword] [:argv [:vector :string]]
+                       [:opts [:map [:nest? {:optional true} :boolean]]]]
+                  [:vector :string]]]})
   (Operation status
     "The gate now: measured, or naming the readings it could not take."
     {:signature [:=> [:catn] GateStatus]}))

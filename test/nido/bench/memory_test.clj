@@ -32,3 +32,15 @@
                     (catch clojure.lang.ExceptionInfo e (:reason (ex-data e))))))
         (is (empty? @touched)))
       (finally (fs/delete-tree tmp)))))
+
+(deftest the-agent-run-bench-is-an-agent-session-under-its-lease
+  ;; Its claude -p is a real agent session, so it waits for memory like any other; and only what
+  ;; the wrapper runs is sampled, so the wrapper's own memory is not in the measured cost.
+  (let [seen (atom nil)]
+    (with-redefs-fn {#'bench/run-sampled! (fn [argv dir & opts] (reset! seen {:argv argv :opts (apply hash-map opts)})
+                                            {:peak-bytes 1 :exit 0 :ms 1})}
+      #((get-in (#'bench/cost-benches "/tmp" {}) [:agent-run :run])))
+    (let [{:keys [argv opts]} @seen]
+      (is (= ["run" ":kind" ":agent-run"] (take 3 (drop-while #(not= "run" %) argv))))
+      (is (= "claude" (second (drop-while #(not= "--" %) argv))))
+      (is (true? (:wrapped? opts))))))
