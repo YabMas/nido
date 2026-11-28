@@ -7,7 +7,11 @@
             [fukan.common.vocab.code.module :refer [Module]]))
 
 (Module platform-process
-  "Spawned children, port allocation, and process measurement."
+  "Spawned children, port allocation, and process measurement — and where a process sits in the
+   host's memory. HIDES how a command is placed in, or a live process adopted into, a transient
+   systemd user scope in a nido slice with properties and an oom_score_adj, and whether this host
+   has a user manager that can: a caller names a placement (job or session) and its limits, and
+   runs the prefix it is given."
   (Operation stop-live-children!
     "Stop every registered child still running, returning how many. Called from the shutdown
      hook AND directly by tests — a reaper that only runs at JVM exit is one nothing can check."
@@ -98,4 +102,48 @@
   (Operation load-average
     "The machine's 1-minute load average, or nil when it cannot be read. What tells a slow
      reading apart from a busy machine."
-    {:signature [:=> [:catn] [:maybe :double]]}))
+    {:signature [:=> [:catn] [:maybe :double]]})
+  (Operation placement-argv
+    "What runs in front of a command so it is placed: a job in nido-jobs.slice with a hard memory
+     cap, no swap, OOMPolicy=kill and rank 900, its JVMs sized to the cap; a session in
+     nido-sessions.slice, uncapped, OOMPolicy=continue, at rank 200. The command reaches it verbatim."
+    {:signature [:=> [:catn [:systemd-run :string] [:placement [:enum :job :session]] [:limits :map]]
+                 [:vector :string]]})
+  (Operation scope-name
+    "A unit name for a transient scope of one kind, unique to the call."
+    {:signature [:=> [:catn [:kind :string]] :string]})
+  (Operation ensure-jobs-slice!
+    "Give nido-jobs.slice its ceiling — MemoryHigh=40G, MemoryMax=48G, MemorySwapMax=0 — at runtime."
+    {:signature [:=> [:catn] :boolean]})
+  (Operation placement-available?
+    "Whether a user manager places jobs here: the slice takes its ceiling and a job scope with
+     every property a job is placed with starts `true`. None where there is no systemd-run."
+    {:signature [:=> [:catn [:systemd-run [:maybe :string]] [:limits :map]] :boolean]
+     :delegates [ensure-jobs-slice! placement-argv]})
+  (Operation host-systemd-run
+    "systemd-run's path on a Linux host that has one; nil elsewhere."
+    {:signature [:=> [:catn] [:maybe :string]]})
+  (Operation place
+    "The prefix placing a command at a placement on this host, probed once per process; empty
+     where no manager places, and the command starts where its caller is, as before."
+    {:signature [:=> [:catn [:placement [:enum :job :session]] [:limits :map]] [:vector :string]]
+     :delegates [host-systemd-run placement-available? placement-argv]})
+  (Operation adopt!
+    "Move live processes into a session scope of their own at rank 200, naming each the manager
+     would not move."
+    {:signature [:=> [:catn [:pids [:sequential :int]] [:placement [:enum :session]]] :map]
+     :delegates [scope-name process-alive?]})
+  (Operation cgroup-of
+    "The cgroup a pid is in."
+    {:signature [:=> [:catn [:pid :int]] [:maybe :string]]})
+  (Operation cgroup-pids
+    "The processes in a cgroup, its own members only."
+    {:signature [:=> [:catn [:cgroup :string]] [:vector :int]]})
+  (Operation unit-cgroup
+    "The cgroup of a user unit under this process's user manager, or nil."
+    {:signature [:=> [:catn [:unit :string]] [:maybe :string]]
+     :delegates [cgroup-of]})
+  (Operation memory-floor-blocker
+    "The topmost ancestor of a cgroup whose memory.low is 0 — why a MemoryLow on it protects
+     nothing — or nil when the floor is effective."
+    {:signature [:=> [:catn [:cgroup :string] [:root [:? :string]]] [:maybe :string]]}))

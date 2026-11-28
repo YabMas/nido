@@ -458,3 +458,215 @@
         (when (and sec (seq id))
           {:id id :began-at (str (java.time.Instant/ofEpochSecond (parse-long sec)))})))
     (catch Exception _ nil)))
+
+;; ── placement: where a process sits in the host's memory ─────────────────────
+;;
+;; Three placements, ranked. The core is its own unit (rendered by the daemon's adapter, rank
+;; 100, the floor an unprivileged user unit reaches). A SESSION's service runs in a transient
+;; scope of its own in `sessions-slice` at rank 200 with no memory cap. A JOB — a core run, a
+;; fukan verb — runs in a scope of its own in `jobs-slice` with a hard cap at rank 900, so a
+;; runaway is killed among the jobs and a host-wide OOM prefers a job to the core or a session.
+;; How a placement is made is this namespace's alone: a caller names the placement and limits it
+;; wants and runs the prefix it is given in front of its command.
+
+(def jobs-slice
+  "The slice every job's scope sits in. Its dash makes it `nido.slice/nido-jobs.slice`."
+  "nido-jobs.slice")
+
+(def sessions-slice
+  "The slice every session service's scope sits in, beside the jobs' under `nido.slice`."
+  "nido-sessions.slice")
+
+(def ranks
+  "The oom_score_adj each placement gives the process it starts, which every descendant that does
+   not set its own inherits. The core's own rank (100) is its unit's, rendered by the daemon."
+  {:job 900 :session 200})
+
+(def jobs-slice-limits
+  "What every job together may hold: the ceiling on `jobs-slice`. 48G is the host's 89 GB less
+   the core (~6 GB), the sessions (~25-30 GB) and about 8 GB for the desktop and kernel; past
+   MemoryHigh the kernel throttles jobs, at MemoryMax its memory-cgroup OOM picks one among them."
+  {"MemoryHigh" "40G" "MemoryMax" "48G" "MemorySwapMax" "0"})
+
+(def job-heap-option
+  "The JVM option every job runs with, appended to any JAVA_TOOL_OPTIONS it already has: a JVM
+   sizes its default heap at a quarter of its cgroup's cap, so under an 8G job that is 2 GB. At
+   three quarters the heap fills the cap it is killed at; an explicit -Xmx still wins."
+  "-XX:MaxRAMPercentage=75")
+
+(defn- rank-script
+  "The shell that becomes the placed command: it sets its own oom_score_adj — inherited by the
+   command it execs, which keeps its pid — and, for a job, the heap option, then execs its
+   arguments verbatim. A rank the kernel refuses still runs the command."
+  [placement]
+  (str "echo " (get ranks placement) " > /proc/self/oom_score_adj 2>/dev/null; "
+       (when (= :job placement)
+         (str "JAVA_TOOL_OPTIONS=\"${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }" job-heap-option "\"; "
+              "export JAVA_TOOL_OPTIONS; "))
+       "exec \"$@\""))
+
+(defn ^{:malli/schema [:=> [:cat :string [:enum :job :session] :map] [:vector :string]]}
+  placement-argv
+  "What to run in front of a command so it is placed at `placement` through `systemd-run`: a
+   transient user scope of its own named `:unit`, in the placement's slice, with its rank.
+   A :job scope carries `:memory-max` (a systemd size, e.g. \"12G\"), MemorySwapMax=0 and
+   OOMPolicy=kill — a job past its cap dies whole — and `:tasks-max` when given. A :session
+   scope carries no memory cap and OOMPolicy=continue, so an OOM kill of one process in it never
+   stops the rest. The command after it reaches the process verbatim: systemd-run expands no `$`."
+  [systemd-run placement {:keys [unit memory-max tasks-max]}]
+  (into [systemd-run "--user" "--scope" "--quiet" "--collect" "--expand-environment=no"]
+        (concat
+         (when unit [(str "--unit=" unit)])
+         [(str "--slice=" (if (= :job placement) jobs-slice sessions-slice))]
+         (case placement
+           :job     (concat ["-p" (str "MemoryMax=" memory-max) "-p" "MemorySwapMax=0" "-p" "OOMPolicy=kill"]
+                            (when tasks-max ["-p" (str "TasksMax=" tasks-max)]))
+           :session ["-p" "OOMPolicy=continue"])
+         ["--" "sh" "-c" (rank-script placement) "sh"])))
+
+(defn ^{:malli/schema [:=> [:cat :string] :string]}
+  scope-name
+  "A unit name for a transient scope of `kind` (a word: \"session\", \"fukan\"), unique to this
+   call: no two placements share a scope, and a scope still being collected is never reused."
+  [kind]
+  (str "nido-" kind "-" (str/replace (str (java.util.UUID/randomUUID)) "-" "") ".scope"))
+
+(defn- size-bytes
+  "A systemd size (\"48G\", \"512M\", \"0\") in bytes."
+  [s]
+  (let [[_ n u] (re-find #"^(\d+)([KMGT]?)$" (str s))]
+    (* (parse-long n) (case u "K" 1024 "M" (* 1024 1024) "G" (* 1024 1024 1024)
+                         "T" (* 1024 1024 1024 1024) 1))))
+
+(defn- bus-call
+  "Call the user manager's D-Bus method `method` with signature `sig` and `args`; whether it
+   answered. Through busctl, the manager's own client: nothing here links a D-Bus library."
+  [method sig & args]
+  (try
+    (zero? (:exit (apply shell {:continue true :out :string :err :string}
+                         (into ["busctl" "--user" "call" "org.freedesktop.systemd1"
+                                "/org/freedesktop/systemd1" "org.freedesktop.systemd1.Manager"
+                                method sig]
+                               (map str args)))))
+    (catch Exception _ false)))
+
+(defn ^{:malli/schema [:=> [:cat] :boolean]}
+  ensure-jobs-slice!
+  "Give `jobs-slice` its ceiling (`jobs-slice-limits`), at runtime, whether or not it is active
+   yet: the manager loads the slice to take them. Whether it answered."
+  []
+  (apply bus-call "SetUnitProperties" "sba(sv)" jobs-slice "true" (count jobs-slice-limits)
+         (mapcat (fn [[k v]] [k "t" (size-bytes v)]) jobs-slice-limits)))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string] :map] :boolean]}
+  placement-available?
+  "Whether `systemd-run` (a path, or nil for none) can place a job on this host: the jobs' slice
+   takes its ceiling and a job scope with `limits` — every property a job is placed with — starts
+   `true` and exits 0 within 10s. A binary on PATH proves no manager answers, and a systemd too
+   old for a flag would refuse every job, so the probe is a placement."
+  [systemd-run limits]
+  (boolean
+   (when systemd-run
+     (try
+       (ensure-jobs-slice!)
+       (let [p (-> (ProcessBuilder. ^java.util.List (conj (placement-argv systemd-run :job limits) "true"))
+                   (.redirectErrorStream true)
+                   (.redirectOutput java.lang.ProcessBuilder$Redirect/DISCARD)
+                   (.start))]
+         (if (and (.waitFor p 10 java.util.concurrent.TimeUnit/SECONDS) (zero? (.exitValue p)))
+           true
+           (do (.destroyForcibly p) false)))
+       (catch Exception _ false)))))
+
+(defn ^{:malli/schema [:=> [:cat] [:maybe :string]]}
+  host-systemd-run
+  "systemd-run's path on this host when it is Linux and has one on PATH; nil elsewhere (macOS)."
+  []
+  (when (str/starts-with? (str/lower-case (System/getProperty "os.name")) "linux")
+    (some (fn [d] (let [f (java.io.File. ^String d "systemd-run")] (when (.canExecute f) (str f))))
+          (str/split (or (System/getenv "PATH") "") (re-pattern java.io.File/pathSeparator)))))
+
+(def ^:private host-placement
+  (delay (let [sr (host-systemd-run)]
+           (when (placement-available? sr {:memory-max "1G"}) sr))))
+
+(defn ^{:malli/schema [:=> [:cat [:enum :job :session] :map] [:vector :string]]}
+  place
+  "What to run in front of a command to place it at `placement` with `limits` on this host
+   (`placement-argv`), or [] where no user manager places jobs — and the command starts where its
+   caller is, as before placements. The host is probed once per process."
+  [placement limits]
+  (if-let [sr @host-placement]
+    (placement-argv sr placement limits)
+    []))
+
+(defn ^{:malli/schema [:=> [:cat :int] [:maybe :string]]}
+  cgroup-of
+  "The cgroup v2 path `pid` is in, as /proc/<pid>/cgroup names it; nil when it cannot be read."
+  [pid]
+  (some->> (read-proc (str "/proc/" pid "/cgroup"))
+           str/split-lines
+           (some #(when (str/starts-with? % "0::") (subs % 3)))))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:vector :int]]}
+  cgroup-pids
+  "The processes in cgroup `cgroup` (a path as `cgroup-of` names it), its own members only; empty
+   when it cannot be read."
+  [cgroup]
+  (vec (keep parse-long (some-> (read-proc (str "/sys/fs/cgroup" cgroup "/cgroup.procs"))
+                                str/split-lines))))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]}
+  unit-cgroup
+  "The cgroup of user unit `unit` (e.g. \"nido-core.service\") under this process's user manager,
+   or nil when it has none: a unit not running, or a host without one."
+  [unit]
+  (when-let [mgr (some->> (cgroup-of (.pid (java.lang.ProcessHandle/current)))
+                          (re-find #"^.*/user@\d+\.service"))]
+    (some->> (fs/glob (str "/sys/fs/cgroup" mgr) (str "**/" unit) {:follow-links false})
+             (filter fs/directory?)
+             first str
+             (#(subs % (count "/sys/fs/cgroup"))))))
+
+(defn ^{:malli/schema [:=> [:cat :string [:? :string]] [:maybe :string]]}
+  memory-floor-blocker
+  "Why a MemoryLow on cgroup `cgroup` protects nothing: the first of its ancestors, from the top,
+   whose memory.low is 0 — the kernel grants a child no more protection than its parent holds —
+   or nil when every ancestor grants some. Only root can raise one under user.slice. Read under
+   the hierarchy mounted at `root` (default /sys/fs/cgroup)."
+  ([cgroup] (memory-floor-blocker cgroup "/sys/fs/cgroup"))
+  ([cgroup root]
+   (let [parts (vec (remove str/blank? (str/split cgroup #"/")))]
+     (some (fn [n]
+             (let [cg (str "/" (str/join "/" (take n parts)))]
+               (when (= "0" (some-> (read-proc (str root cg "/memory.low")) str/trim))
+                 cg)))
+           (range 1 (count parts))))))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :int] [:enum :session]] :map]}
+  adopt!
+  "Move the live processes `pids` into a transient scope of their own at `placement` — today
+   only :session: `sessions-slice`, OOMPolicy=continue, rank 200 — through the user manager,
+   which moves them while they run. Answers {:scope name :adopted [pid] :failed [{:pid :why}]}:
+   a pid the manager would not move stays where it was, and is named."
+  [pids placement]
+  (let [unit (scope-name (name placement))
+        live (filterv process-alive? pids)
+        gone (mapv (fn [p] {:pid p :why "not running"}) (remove (set live) pids))]
+    (if (empty? live)
+      {:scope nil :adopted [] :failed gone}
+      (if (apply bus-call "StartTransientUnit" "ssa(sv)a(sa(sv))" unit "fail" 4
+                 (concat ["PIDs" "au" (count live)] live
+                         ["Slice" "s" sessions-slice "OOMPolicy" "s" "continue"
+                          "CollectMode" "s" "inactive-or-failed" 0]))
+        (let [moved? (fn [p] (some-> (cgroup-of p) (str/ends-with? (str "/" unit))))]
+          ;; The manager answers before it has moved every pid; give it a moment to.
+          (loop [n 0] (when (and (< n 20) (not (every? moved? live))) (Thread/sleep 50) (recur (inc n))))
+          (let [{adopted true missed false} (group-by (comp boolean moved?) live)]
+            (doseq [p adopted]
+              (try (spit (str "/proc/" p "/oom_score_adj") (str (get ranks placement)))
+                   (catch Exception _ nil)))
+            {:scope unit :adopted (vec adopted)
+             :failed (into gone (map (fn [p] {:pid p :why "the manager did not move it"})) missed)}))
+        {:scope nil :adopted []
+         :failed (into gone (map (fn [p] {:pid p :why "the manager refused the scope"})) live)}))))

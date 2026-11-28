@@ -1,6 +1,7 @@
 (ns nido.platform.process-test
   (:require
    [babashka.fs :as fs]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.process :as sut]))
 
@@ -119,3 +120,61 @@
             pid (.pid p)]
         (.waitFor p)
         (is (= :gone (sut/process-started pid)))))))
+
+;; ---------------------------------------------------------------------------
+;; placement — the argv that places a command, and the readings around it
+;; ---------------------------------------------------------------------------
+
+(defn- props [argv]
+  (set (map second (filter #(= "-p" (first %)) (partition 2 1 argv)))))
+
+(deftest a-job-is-placed-capped-in-the-jobs-slice-at-rank-900
+  (let [argv (sut/placement-argv "systemd-run" :job {:unit "u.scope" :memory-max "12G" :tasks-max 8000})
+        script (nth argv (- (count argv) 2))]
+    (is (= ["systemd-run" "--user" "--scope"] (take 3 argv)))
+    (is (some #{"--expand-environment=no"} argv) "the command reaches the job verbatim")
+    (is (some #{"--unit=u.scope"} argv))
+    (is (some #{"--slice=nido-jobs.slice"} argv))
+    (is (= #{"MemoryMax=12G" "MemorySwapMax=0" "OOMPolicy=kill" "TasksMax=8000"} (props argv)))
+    (is (re-find #"^echo 900 > /proc/self/oom_score_adj" script))
+    (is (str/includes? script "-XX:MaxRAMPercentage=75") "the job's JVMs size to its cap")
+    (is (str/includes? script "${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }") "appended to any it has")
+    (is (= ["--" "sh" "-c" script "sh"] (take-last 5 argv)) "then the command's own argv, verbatim")))
+
+(deftest a-session-is-placed-uncapped-in-the-sessions-slice-at-rank-200
+  (let [argv (sut/placement-argv "systemd-run" :session {:unit "s.scope"})
+        script (nth argv (- (count argv) 2))]
+    (is (some #{"--slice=nido-sessions.slice"} argv))
+    (is (= #{"OOMPolicy=continue"} (props argv)) "no memory cap, and one OOM kill stops nothing else")
+    (is (re-find #"^echo 200 > /proc/self/oom_score_adj" script))
+    (is (not (str/includes? script "JAVA_TOOL_OPTIONS")) "a session JVM keeps its own heap setting")))
+
+(deftest the-three-ranks-and-the-jobs-ceiling
+  (is (= {:job 900 :session 200} sut/ranks))
+  (is (= {"MemoryHigh" "40G" "MemoryMax" "48G" "MemorySwapMax" "0"} sut/jobs-slice-limits)))
+
+(deftest no-manager-places-nothing
+  (is (false? (sut/placement-available? nil {:memory-max "1G"})))
+  (is (false? (sut/placement-available? "/nonexistent/systemd-run" {:memory-max "1G"})))
+  (is (false? (sut/placement-available? "false" {:memory-max "1G"}))))
+
+(deftest a-scope-name-is-a-unit-name-and-never-repeats
+  (let [a (sut/scope-name "fukan") b (sut/scope-name "fukan")]
+    (is (re-matches #"nido-fukan-[0-9a-f]{32}\.scope" a))
+    (is (not= a b))))
+
+(deftest the-memory-floor-is-blocked-by-the-first-ancestor-granting-none
+  (let [root (str (fs/create-temp-dir))
+        put! (fn [cg v] (let [d (fs/path root (subs cg 1))] (fs/create-dirs d) (spit (str (fs/path d "memory.low")) v)))]
+    (try
+      (put! "/user.slice" "0")
+      (put! "/user.slice/u.service" "0")
+      (put! "/user.slice/u.service/app.slice" "max")
+      (is (= "/user.slice" (sut/memory-floor-blocker "/user.slice/u.service/app.slice/nido-core.service" root))
+          "the topmost ancestor granting none is named")
+      (put! "/user.slice" "8589934592")
+      (is (= "/user.slice/u.service" (sut/memory-floor-blocker "/user.slice/u.service/app.slice/nido-core.service" root)))
+      (put! "/user.slice/u.service" "max")
+      (is (nil? (sut/memory-floor-blocker "/user.slice/u.service/app.slice/nido-core.service" root))
+          "every ancestor grants some: the floor is effective")
+      (finally (fs/delete-tree root)))))
