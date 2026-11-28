@@ -223,6 +223,8 @@
       ;; nothing to claim here.
       (pos? (+ (:reviewed cover) (:skipped cover)))
       (assoc :targets-reviewed (:reviewed cover) :targets-skipped (:skipped cover))
+      (:converged-then-found cover)
+      (assoc :targets-converged-then-found (:converged-then-found cover))
       ;; Why no reviewer ran, when that is how the run ended. The status names
       ;; the condition and this is the only durable copy of what to do about it:
       ;; the report lives in a run dir that is routinely gone by the time anyone
@@ -759,6 +761,7 @@
        :targets-reviewed   (:reviewed cover)
        :targets-skipped    (:skipped cover)
        :targets-paired     (:paired cover)
+       :targets-converged-then-found (:converged-then-found cover)
        ;; Where a throw ended the run, which the payload titles as `died in` —
        ;; see `analysis/payload`.
        :errored            (report/errored report)

@@ -968,6 +968,22 @@
         "a layer that converged with an earlier run's reading names that run")
     (is (= 1 (:paired (report/coverage r))))))
 
+(deftest a-convergence-a-later-reading-falsified-is-counted-per-target
+  ;; ws-20261017-db8927: the two-reading rule is measured, not assumed.
+  (let [warden (fn [r iter labels]
+                 (-> r
+                     (report/apply-event {:event :phase-started :iter iter :phase :warden :at "t1"} nil)
+                     (report/apply-event {:event :phase-finished :iter iter :phase :warden :at "t2"
+                                          :ctx {:findings [] :converged-then-found labels}}
+                                         nil)))
+        r      (-> (report/init {:run-id "r" :cwd "/w" :base "main" :started-at "t0"})
+                   (warden 3 ["markers"])
+                   (warden 4 ["markers" "links"]))]
+    (is (= 2 (:converged-then-found (report/coverage r))))
+    (is (nil? (:converged-then-found (report/coverage (report/init {:run-id "r" :cwd "/w" :base "main"
+                                                                     :started-at "t0"}))))
+        "omitted when no convergence was falsified")))
+
 (deftest a-review-is-attributed-to-the-last-round-that-read-a-design
   ;; explore/identity: round 1 judged under entry 27, round 2 errored before reading one, and the
   ;; whole judgement was refused as :no-design.

@@ -162,7 +162,8 @@
    the `Design:` line, as the question the verdict leaves.
 
    `:targets-paired` is how many of the targets read converged by pairing with an
-   earlier run's reading, said in the Coverage line, and `:ws-closed` a closure
+   earlier run's reading, and `:targets-converged-then-found` how many raised something new at
+   a patch the run held converged, both said in the Coverage line, and `:ws-closed` a closure
    the reviewed workstream already carried: a run's entries land after it.
 
    A `Design:` line says the verdict in the headline too, and that it was
@@ -220,7 +221,8 @@
            drift unavailable stood-in base in-flight errored design-verdict verdict-implementation
            verdict-unverified verdict-unraised verdict-advice
            design-carried-from review-entry reviewed-project reviewed-session reviewed-ws-id
-           machinery owed-reading ruled-not-dispatched previous-stack ws-closed targets-paired] :as run}]
+           machinery owed-reading ruled-not-dispatched previous-stack ws-closed targets-paired
+           targets-converged-then-found] :as run}]
   ;; `:in-flight` is the reconciler's reading of an orphan's report and is the
   ;; same value `worth-analysing?` gates on; the phase is the half of it that
   ;; means something to a reader, so it is published and the round is not.
@@ -296,7 +298,12 @@
                                       ;; converged, but not on two readings of this run's.
                                       (when (pos? (or targets-paired 0))
                                         (str " (" targets-paired " paired with an earlier run's reading)"))
-                                      ", " (or targets-skipped 0) " carried from an earlier run\n"
+                                      ", " (or targets-skipped 0) " carried from an earlier run"
+                                      ;; A convergence a later reading at the same patch falsified.
+                                      (when (pos? (or targets-converged-then-found 0))
+                                        (str ", " targets-converged-then-found
+                                             " read again at a converged patch and found something new"))
+                                      "\n"
                                       ;; What the stack is against the last run's entry, so a
                                       ;; clean reading of a layer put back to content an earlier
                                       ;; run fixed is read as that rather than as a second pass.

@@ -2956,7 +2956,8 @@
                   cache/write! (fn [_ _ c] (swap! written conj c) true)
                   agent/launch! (fn [_] {:num-turns 1 :result-error? false
                                          :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"all settled\",\"findings\":[{\"id\":\"aa11\",\"disposition\":\"closed\",\"because\":\"out of scope\"}]}\n```"})]
-      (let [ctx {:config {:cwd "/w" :run-id "r"} :iter 1
+      (let [ctx {:config {:cwd "/w" :run-id "r"} :iter 2
+                 :history [{:iter 1 :findings [{:id "aa11" :handle "aa11" :disposition :closed}]}]
                  :reviews [{:target {:label "core" :patch-hash "h-core"}}]
                  :findings [{:id "aa11" :title "x" :from-layer "core"}]}
             out ((:run stages/warden-stage) ctx)]
@@ -2967,6 +2968,59 @@
         (is (= :read-once (:status (get (last @written) "h-core")))
             "a settled finding leaves the layer owing nothing, which is one
              reading of this content and not the pair")))))
+
+(deftest a-reading-that-raises-something-new-is-not-quiet-whoever-owns-it
+  ;; ws-20261012-be947d: a layer read twice at one patch raised a new P2 on its
+  ;; second reading, owned by another layer — so both readings paired as quiet by
+  ;; owner, the layer converged, and it was skipped for the rest of the run.
+  (let [written (atom [])
+        warden  (fn [ctx]
+                  (with-redefs [stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                                stages/discover-design-record (fn [_] nil)
+                                stages/read-stance (fn [_] nil)
+                                cache/read-cache (fn [& _] {})
+                                cache/write! (fn [_ _ c] (swap! written conj c) true)
+                                agent/launch! (fn [_] {:num-turns 1 :result-error? false
+                                                       :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"settled\",\"findings\":[{\"id\":\"bb22\",\"disposition\":\"closed\",\"owner_layer\":\"reconcile\",\"because\":\"out of scope\"}]}\n```"})]
+                    ((:run stages/warden-stage) ctx)))
+        base    {:config {:cwd "/w" :run-id "r"} :iter 2
+                 :reviews [{:target {:label "summaries" :patch-hash "h-s"}}]
+                 :findings [{:id "bb22" :title "new" :from-layer "summaries"}]
+                 :carry {:quiet-reads #{"h-s"}}}]
+    (let [out (warden base)]
+      (is (= :partial (:status (get (last @written) "h-s")))
+          "a quiet reading on record does not pair with one that raised a new handle")
+      (is (= ["summaries"] (:read-once out))
+          "and the run goes back for the layer rather than ending on that reading")
+      (is (not (contains? (get-in out [:carry :quiet-reads]) "h-s"))
+          "the pair restarts: the earlier quiet reading is dropped"))
+    (testing "a re-report of a defect the run already holds stays quiet"
+      (reset! written [])
+      (warden (assoc base :history [{:iter 1 :findings [{:id "bb22" :handle "bb22"}]}]))
+      (is (= :converged (:status (get (last @written) "h-s")))))))
+
+(deftest a-converged-patch-that-raises-something-new-is-counted
+  ;; ws-20261017-db8927: a patch banked converged after two quiet readings held
+  ;; three real defects, and nothing in the run counted the convergence it
+  ;; falsified.
+  (with-redefs [stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                stages/discover-design-record (fn [_] nil)
+                stages/read-stance (fn [_] nil)
+                cache/read-cache (fn [& _] {})
+                cache/write! (fn [& _] true)
+                agent/launch! (fn [_] {:num-turns 1 :result-error? false
+                                       :result-text "```json\n{\"decision\":\"continue\",\"reason\":\"r\",\"findings\":[{\"id\":\"cc33\",\"disposition\":\"fix\",\"owner_layer\":\"markers\"}]}\n```"})]
+    (let [out ((:run stages/warden-stage)
+               {:config {:cwd "/w" :run-id "r"} :iter 4
+                :reviews [{:target {:label "markers" :patch-hash "h-m"}}
+                          {:target {:label "links" :patch-hash "h-l"}}]
+                :skipped [{:label "core" :patch-hash "h-c"}
+                          {:label "held" :patch-hash "h-p" :park-held true}]
+                :findings [{:id "cc33" :title "residue" :from-layer "markers"}]
+                :carry {:converged-reads #{"h-m"}}})]
+      (is (= ["markers"] (:converged-then-found out)))
+      (is (= #{"h-m" "h-c"} (get-in out [:carry :converged-reads]))
+          "a skip on a convergence is held, a skip on a park is not"))))
 
 (deftest a-held-round-enters-the-history-with-its-rulings
   ;; review-f6db14a5: the warden parked a finding and stopped, the hold made the
@@ -5882,7 +5936,9 @@
     (is (= [[core :partial]] (stages/pair-quiet-readings [[core :partial]] #{"h"} #{"h"}))
         "and the second earns the reading, not the convergence the park withholds")
     (is (= [[core :partial]] (stages/pair-quiet-readings [[core :partial]] #{} #{}))
-        "a reading that owed something is no quiet reading at all")))
+        "a reading that owed something is no quiet reading at all")
+    (is (= [[core :partial]] (stages/pair-quiet-readings [[core :converged]] #{"h"} #{}))
+        "nor is one that raised something new, even with nothing owed of its target")))
 
 (deftest a-quiet-round-over-a-standing-park-is-not-clean
   ;; review-036204ac wrote `clean` with `reason.parked [08469cff]` in the same

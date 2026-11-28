@@ -2466,6 +2466,10 @@
    ;; make. Absent only on a run that resolved no targets at all.
    [:targets-reviewed {:optional true} int?]
    [:targets-skipped  {:optional true} int?]
+   ;; How many targets were read at a patch the run held converged and raised a
+   ;; defect the run had not met: the two-reading rule's misses, summed across
+   ;; runs into a rate against the targets read. Omitted at zero.
+   [:targets-converged-then-found {:optional true} int?]
    ;; The remaining findings themselves, not only how many. A count answers
    ;; "did this run finish clean"; it cannot answer "what is it waiting for",
    ;; which for a run that ended holding a park is the only question there is.

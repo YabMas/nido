@@ -1738,7 +1738,8 @@
 ;; `read-once-targets` and `with-quiet-reads` read what the write resolved, so
 ;; they belong to the same reasoning and are called from the same two stages.
 (declare record-review! record-statuses! salvaged-statuses unanswered-of
-         read-once-targets with-quiet-reads quiet-patches paired-with-earlier)
+         read-once-targets with-quiet-reads quiet-patches paired-with-earlier
+         with-converged-reads)
 
 (defn- review-target!
   "One target's review, as a VALUE: the reviewer's result, or `{:target …
@@ -2116,9 +2117,10 @@
             parked?  (some #(and (= :park (:disposition %)) (park-blocks? %))
                            (run-owed reading))
             sampled  (when-not parked? (read-once-targets statuses))
-            paired   (paired-with-earlier reading (quiet-patches results []))
+            paired   (paired-with-earlier reading (quiet-patches results [] #{}))
             ctx'     (-> (with-quiet-reads reading statuses
-                                           (quiet-patches results []))
+                                           (quiet-patches results [] #{}))
+                         (with-converged-reads statuses)
                          (cond-> (seq paired) (assoc :paired-with-earlier paired))
                          (assoc :control (if (seq sampled) :next-round :stop)
                                 :status (cond
@@ -3128,25 +3130,61 @@
    whenever any other layer moved in between: one run ended `converged` having
    recorded convergence for none of the four layers it had just read.
 
+   A reading that is not quiet earns nothing, even where nothing is owed of its
+   target: its reviewer raised a defect this run had not met — see
+   `quiet-patches` — so the pair restarts and the patch is read again.
+
    A target whose patch could not be hashed is in no store and can pair with
    nothing. It is recorded nowhere and holds nothing open — `reviewed-statuses`
    drops it before this sees it — so unknown content costs the next run a review
    rather than costing this one a round it could never finish."
   [statuses known quiet]
-  (mapv (fn [[t _ :as pair]]
-          (if (and (contains? quiet (:patch-hash t))
-                   (not (contains? known (:patch-hash t))))
+  (mapv (fn [[t status :as pair]]
+          (cond
+            (not (contains? quiet (:patch-hash t)))
+            (if (= :converged status) [t :partial] pair)
+
+            (not (contains? known (:patch-hash t)))
             [t :read-once]
-            pair))
+
+            :else pair))
         statuses))
+
+(defn- seen-handles
+  "Every identity a finding this run has already been filed under: the ruled
+   rounds' findings and the rows the last run left owed, by id and by handle."
+  [ctx]
+  (into #{} (comp (mapcat (juxt :id :handle)) (remove nil?))
+        (concat (mapcat :findings (:history ctx))
+                (get-in ctx [:carry :inherited-open]))))
+
+(defn- raised-new
+  "The labels of the targets whose reviewer reported a finding under an identity
+   not in `seen` — a defect this run had not met before this reading."
+  [findings seen]
+  (into #{} (comp (remove #(or (contains? seen (:handle %)) (contains? seen (:id %))))
+                  (keep :from-layer))
+        findings))
 
 (defn- quiet-patches
   "The patches this round READ and left nothing owed of by what the round
-   itself found — `converged-targets` with no park in the reckoning. What still
-   holds such a target open is carried from before this reading, and says
-   nothing about what the reading saw; see `pair-quiet-readings`."
-  [reviews findings]
-  (into #{} (map :patch-hash) (converged-targets reviews findings nil)))
+   itself found — `converged-targets` with no park in the reckoning — and whose
+   reviewer raised nothing new. What still holds such a target open is carried
+   from before this reading, and says nothing about what the reading saw; see
+   `pair-quiet-readings`.
+
+   New is by handle, not by owner. Ownership says who repairs a defect, and a
+   layer that owns none of what its reviewer reported has nothing to repair —
+   but a reviewer that reports a defect the run had not met at a byte-identical
+   patch is the non-determinism the two-reading rule exists to catch, and read
+   by owner that reading paired as quiet and the layer was skipped from then on.
+   Re-reports of what the run already holds — a defect routed to the layer that
+   owns it, a row the last run left — are what a fresh reviewer is expected to
+   say again, and stay quiet. `seen` is `seen-handles`."
+  [reviews findings seen]
+  (let [new (raised-new findings seen)]
+    (into #{} (comp (remove #(contains? new (:label %))) (map :patch-hash))
+          (converged-targets reviews findings nil))))
 
 (defn- quiet-before
   "The patches a reading that left nothing owed is already on record for, out of
@@ -3222,6 +3260,43 @@
    still owed of, and so what no round may end the run over."
   [statuses]
   (into [] (comp (filter #(= :read-once (second %))) (map first)) statuses))
+
+(defn- unquiet-targets
+  "The targets nothing is owed of whose reading this round was not quiet — a
+   reviewer that raised a defect the run had not met, owned elsewhere or
+   settled. Owed a reading like a `:read-once` one, since the pair restarted on
+   it; without that a round the warden stops ends the run on the reading that
+   found something new."
+  [ctx statuses quiet]
+  (let [parks   (vals (get-in ctx [:carry :parks] {}))
+        granted (into #{} (map :label) (converged-targets (:reviews ctx) (:findings ctx) parks))]
+    (into [] (comp (map first)
+                   (filter #(and (contains? granted (:label %))
+                                 (not (contains? quiet (:patch-hash %))))))
+          statuses)))
+
+(defn- converged-then-found
+  "The labels of targets read this round at a patch the run had held converged
+   whose reviewer raised a defect the run had not met: the two-reading rule's
+   misses, measured rather than assumed. See `with-converged-reads`."
+  [ctx seen]
+  (let [held (get-in ctx [:carry :converged-reads] #{})
+        new  (raised-new (:findings ctx) seen)]
+    (into [] (comp (map :target)
+                   (filter #(and (contains? held (:patch-hash %)) (contains? new (:label %))))
+                   (map :label))
+          (:reviews ctx))))
+
+(defn- with-converged-reads
+  "ctx with the patches this run held converged folded into the carry: the
+   targets it skipped on a convergence (not on a park) and the ones this round
+   resolved `:converged`. Never dropped — a convergence that a later reading
+   falsifies is the event `converged-then-found` counts."
+  [ctx statuses]
+  (let [hs (concat (keep (fn [t] (when-not (:park-held t) (:patch-hash t))) (:skipped ctx))
+                   (keep (fn [[t s]] (when (= :converged s) (:patch-hash t))) statuses))]
+    (cond-> ctx
+      (seq hs) (update-in [:carry :converged-reads] (fnil into #{}) hs))))
 
 (defn- merge-answered
   "One row per finding, out of the two sources of answers about a target.
@@ -3335,7 +3410,7 @@
     (record-statuses! cwd ctx
                       (reviewed-statuses (:reviews ctx) (:findings ctx) parks)
                       (reopened-patches (:skipped ctx) (:findings ctx) parks)
-                      (quiet-patches (:reviews ctx) (:findings ctx)))))
+                      (quiet-patches (:reviews ctx) (:findings ctx) (seen-handles ctx)))))
 
 (defn- record-statuses!
   "Write one cache entry per `[target status]` pair, each carrying what the run
@@ -4171,8 +4246,11 @@
             ;; below is decided off what was written rather than off a second
             ;; derivation of the same rule.
             statuses (record-review! cwd ctx')
-            sampled  (read-once-targets statuses)
-            paired   (paired-with-earlier ctx' (quiet-patches (:reviews ctx') (:findings ctx')))
+            seen     (seen-handles ctx')
+            quiet    (quiet-patches (:reviews ctx') (:findings ctx') seen)
+            sampled  (into (read-once-targets statuses) (unquiet-targets ctx' statuses quiet))
+            found    (converged-then-found ctx' seen)
+            paired   (paired-with-earlier ctx' quiet)
             ;; A stop over a layer read quiet once ends the ROUND and not the
             ;; run. The warden is never told which layers are on their first
             ;; reading — it rules on findings, and this is a fact about content
@@ -4190,9 +4268,10 @@
             hold?    (and (seq sampled) (= :stop (:control ctx')) (not (:status ctx')))]
         ;; A held round runs no fix stage, which is where a round is otherwise
         ;; entered in `:history`, so it is entered here.
-        (cond-> (with-quiet-reads ctx' statuses
-                                  (quiet-patches (:reviews ctx') (:findings ctx')))
+        (cond-> (-> (with-quiet-reads ctx' statuses quiet)
+                    (with-converged-reads statuses))
           (seq sampled) (assoc :first-reading (mapv :label sampled))
+          (seq found)   (assoc :converged-then-found found)
           (seq paired)  (assoc :paired-with-earlier paired)
           hold? (-> (assoc :read-once (mapv :label sampled) :control :next-round)
                     with-round-history))))))

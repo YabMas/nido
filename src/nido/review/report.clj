@@ -1004,6 +1004,10 @@
                    ;; continuing round goes back for them too, and without this the read of an
                    ;; unchanged layer the round after is explained only by matching patch hashes.
                    (seq (:first-reading ctx)) (assoc :first-reading (vec (:first-reading ctx)))
+                   ;; The layers read at a patch this run held converged whose reviewer raised
+                   ;; something new — what `coverage` counts the two-reading rule's misses by.
+                   (seq (:converged-then-found ctx))
+                   (assoc :converged-then-found (vec (:converged-then-found ctx)))
                    (seq (:paired-with-earlier ctx))
                    (assoc :paired-with-earlier (vec (:paired-with-earlier ctx)))))
       ;; The finding ids a fixer was handed, not only how many. It is the join
@@ -1242,7 +1246,11 @@
    it is in, and this is a question about the run.
 
    `:paired`, when any, is how many of the reviewed converged on one reading here paired with an
-   earlier run's (`:paired-with-earlier`): read here once, so not read twice by this run."
+   earlier run's (`:paired-with-earlier`): read here once, so not read twice by this run.
+
+   `:converged-then-found`, when any, is how many targets were read at a patch the run held
+   converged and raised a defect the run had not met there (`stages/converged-then-found`) — a
+   convergence the evidence later falsified, which nothing else in a run counts."
   [report]
   (let [by-label (->> (:rounds report)
                       (mapcat :phases)
@@ -1253,10 +1261,13 @@
         read?    (fn [group] (boolean (some read-statuses (statuses group))))
         skipped? (fn [group] (every? #(= "skipped" %) (statuses group)))
         paired   (into #{} (comp (mapcat :phases) (mapcat :paired-with-earlier) (keep :label))
+                       (:rounds report))
+        found    (into #{} (comp (mapcat :phases) (mapcat :converged-then-found))
                        (:rounds report))]
     (cond-> {:reviewed (count (filter read? by-label))
              :skipped  (count (filter skipped? by-label))}
-      (seq paired) (assoc :paired (count paired)))))
+      (seq paired) (assoc :paired (count paired))
+      (seq found)  (assoc :converged-then-found (count found)))))
 
 (defn ^{:malli/schema [:=> [:cat :ReviewReport] [:vector :map]]}
   stood-in
