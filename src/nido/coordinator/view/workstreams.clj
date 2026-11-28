@@ -426,6 +426,7 @@
 (def ^:private core-activity-labels
   "What the core doing each `activity` is called: as what is happening, not which part runs."
   {:working  "agent working"
+   :waiting-memory "waiting for memory"
    :deciding "conductor deciding"
    :starting "starting session"})
 

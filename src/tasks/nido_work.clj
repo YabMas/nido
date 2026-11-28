@@ -9,6 +9,7 @@
    [nido.session.launcher :as launcher]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.state :as state]
+   [nido.platform.admission :as admission]
    [nido.platform.task-args :as task-args]))
 
 (defn- toml-value [v]
@@ -111,4 +112,5 @@
     ;; keeps the gate from depending on when the session was last brought up.
     (when home (launcher/ensure-worktree-baseline! dir home))
     ;; Hand off to the interactive agent in the worktree (inherit the terminal).
-    (p/exec cmd {:dir dir})))
+    ;; The agent waits for memory in the terminal it runs in, under an agent-run lease.
+    (p/exec (admission/wrap-command :agent-run (mapv str cmd)) {:dir dir})))

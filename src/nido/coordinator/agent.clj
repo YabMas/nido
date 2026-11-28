@@ -15,6 +15,7 @@
    See spec §Agent launch."
   (:require
    [babashka.fs :as fs]
+   [nido.platform.admission :as admission]
    [nido.platform.process :as nprocess]
    [babashka.process :as p]
    [cheshire.core :as json]
@@ -301,11 +302,14 @@
                               ;; call's output.
                               log-from (if (fs/exists? log-path) (fs/size log-path) 0)
                               _ (doseq [[path content] (:files argv-of)] (spit path content))
+                              ;; the agent waits for memory inside the launched process, under
+                              ;; its lease — whichever adapter's agent it is
+                              admitted (admission/wrap-command :agent-run (vec argv))
                               cmd (if run-id
                                     (let [lock-path (str (fs/path (cstate/run-locks-dir run-id) (str (random-uuid) ".lock")))]
                                       (fs/create-dirs (cstate/run-locks-dir run-id))
-                                      (holding-run-lock lock-path argv))
-                                    argv)]
+                                      (holding-run-lock lock-path admitted))
+                                    admitted)]
                           (assoc argv-of :cmd cmd :log-from log-from))))
                     (catch Exception e
                       {:refused (str "could not set up the call to " (name agent) ": " (ex-message e))}))

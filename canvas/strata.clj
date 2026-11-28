@@ -196,7 +196,8 @@
 
 (Stratum core-outside
   "The world nido does not own, as the core sees it: a Turn run, resumed, cancelled or taken back
-   with one outcome, the ask an agent raises, the external effects a commit recorded attempted
+   with one outcome, and, while a run waits for admission, that it is waiting for memory; the ask
+   an agent raises, the external effects a commit recorded attempted
    under their key, and observations that carry their age and expire."
   {:provided-by [core-turn core-ask-tool core-reconcile]
    :rests-on    [core-commit core-rules]})

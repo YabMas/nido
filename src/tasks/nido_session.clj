@@ -40,6 +40,7 @@
    [nido.coordinator.record.session-events :as session-events]
    [nido.coordinator.work :as work]
    [nido.platform.core :as core]
+   [nido.platform.admission :as admission]
    [nido.platform.process :as process]
    [nido.platform.project :as project]
    [nido.platform.task-args :as task-args]
@@ -305,9 +306,11 @@
 
 (defn- resume-command
   "The command that reopens conversation `id` where it ran, with permissions skipped as every
-   session nido starts runs."
+   session nido starts runs — typed into a person's terminal, so it waits there for memory under
+   an agent-run lease like every agent session nido starts."
   [id]
-  (str "claude --resume " id " --dangerously-skip-permissions"))
+  (str/join " " (map process/quoted (admission/wrap-command
+                                     :agent-run ["claude" "--resume" id "--dangerously-skip-permissions"]))))
 
 (defn- running-conversations
   "Every conversation Claude Code lists with a live process (`claude agents --json --all`), keyed

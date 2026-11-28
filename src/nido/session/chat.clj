@@ -34,6 +34,7 @@
             [clojure.edn :as edn]
             [nido.acp.client :as acp]
             [nido.acp.transcript :as transcript]
+            [nido.platform.admission :as admission]
             [nido.platform.core :as core]
             [nido.session.lifecycle :as lifecycle]))
 
@@ -209,7 +210,7 @@
              (let [cwd    (worktree! chat)
                    owner  (Object.)
                    _      (swap! chats update k assoc :owner owner)
-                   conn   (acp/connect! {:command adapter-command :dir cwd
+                   conn   (acp/connect! {:command (admission/wrap-command :agent-run adapter-command) :dir cwd
                                          :on-message #(on-message k owner %)})
                    meta   (session-meta chat)
                    known  (read-acp-id k)

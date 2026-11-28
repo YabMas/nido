@@ -220,9 +220,12 @@
     (is (= [[:up "quiz" "brian"]] (filter #(= :up (first %)) @calls))
         "the conflicted worktree is never started")
     (let [tabs (filter #(= :tab (first %)) @calls)]
-      (is (= [["conflicted" "claude --resume c-conf --dangerously-skip-permissions"]]
-             (map (fn [[_ s o]] [s (:command o)]) tabs))
+      (is (= ["conflicted"] (map second tabs))
           "the running conversation is left alone; the other reopens")
+      (is (str/ends-with? (:command (nth (first tabs) 2))
+                          (str "'tasks.nido-admission' 'run' ':kind' ':agent-run' '--' "
+                               "'claude' '--resume' 'c-conf' '--dangerously-skip-permissions'"))
+          "reopened under an agent-run lease")
       (is (str/ends-with? (:dir (nth (first tabs) 2)) "/brian-worktrees/conflicted")
           "in the cwd it ran in"))
     (is (str/includes? out "already running in /running"))

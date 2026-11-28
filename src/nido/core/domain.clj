@@ -235,6 +235,12 @@
   [t]
   (boolean (and (run-awaited? t) (= (:run t) (get-in t [:stuck :run])))))
 
+(defn- waiting-memory?
+  "Whether turn `t`'s current run is waiting for memory: launched, and not yet admitted by the
+   host's memory gate (`:record-waiting`), so its agent has not started."
+  [t]
+  (boolean (and (:waiting-memory t) (= (:run t) (:waiting-memory t)) (run-awaited? t))))
+
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]} stuck-run
   "The workstream's stuck run (`stuck?`) as {:turn :run :reason}, with the :unit when it has one,
    or nil. The one reading every surface's stuck mark comes from, through `activity`."
@@ -254,6 +260,9 @@
      :stuck     a turn's run was ended — it gave its final answer, passed its deadline or was
                 cancelled — and its process lives on regardless (`stuck?`): nothing it does is
                 read until it exits, so it is neither working nor deciding
+     :waiting-memory
+                a unit's turn, or the conductor's, has been launched and waits for the host's
+                memory gate to admit it (`:record-waiting`): nothing of its agent runs yet
      :working   a unit's turn runs, or resumes with its call answered
      :deciding  the conductor runs or resumes, a unit's turn waits on the conductor's answer to
                 its call, or the conductor is owed a wake: its inbox holds items
@@ -286,10 +295,12 @@
         stuck
 
         (turn #(and (:unit %) (#{:running :resolved} (:status %))))
-        (of :working (turn #(and (:unit %) (#{:running :resolved} (:status %)))))
+        (let [t (turn #(and (:unit %) (#{:running :resolved} (:status %))))]
+          (of (if (waiting-memory? t) :waiting-memory :working) t))
 
         (turn #(and (conductor-turn? %) (#{:running :resolved} (:status %))))
-        (of :deciding (turn #(and (conductor-turn? %) (#{:running :resolved} (:status %)))))
+        (let [t (turn #(and (conductor-turn? %) (#{:running :resolved} (:status %))))]
+          (of (if (waiting-memory? t) :waiting-memory :deciding) t))
 
         (turn #(and (:unit %) (= :asked (:status %))))
         (of :deciding (turn #(and (:unit %) (= :asked (:status %)))))
@@ -514,6 +525,11 @@
 
 (defmethod evolve :turn-stuck [state {:keys [turn run reason]}]
   (assoc-in state [:turns turn :stuck] {:run run :reason reason}))
+
+(defmethod evolve :turn-waiting [state {:keys [turn run waiting?]}]
+  (if waiting?
+    (assoc-in state [:turns turn :waiting-memory] run)
+    (update-in state [:turns turn] dissoc :waiting-memory)))
 
 (defmethod evolve :turn-exited [state {:keys [turn run]}]
   ;; A store-cancelled turn's run ended: its exit is recorded, and it stays cancelled.
@@ -935,6 +951,14 @@
       (and run (not= run (:run t)))  (refuse :stale-run :turn turn :run run :current (:run t))
       (stuck? t)                     (refuse :already-stuck :turn turn :run (:run t))
       :else (accept {:event :turn-stuck :turn turn :run (:run t) :reason reason}))))
+
+(defmethod decide :record-waiting [state {:keys [turn run waiting?]}]
+  (let [t (get-in state [:turns turn])]
+    (cond
+      (nil? t)                      (refuse :no-such-turn :turn turn)
+      (not (run-awaited? t))        (refuse :turn-not-running :turn turn :status (:status t))
+      (and run (not= run (:run t))) (refuse :stale-run :turn turn :run run :current (:run t))
+      :else (accept {:event :turn-waiting :turn turn :run (:run t) :waiting? (boolean waiting?)}))))
 
 (defmethod decide :resume-turn [state {:keys [turn]}]
   (let [t (get-in state [:turns turn])]

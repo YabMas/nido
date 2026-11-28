@@ -78,6 +78,30 @@
     (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
     (is (= {:summary "default"} (:detail (turn-of s "ws" "t"))))))
 
+(def ^:private starved
+  "An executor whose runs the memory gate can never admit: their launch declares a headroom no host
+   has, so the wrapper waits."
+  (assoc fake :launch (fn [ctx] (assoc ((:launch fake) ctx)
+                                       :env {"NIDO_ADMISSION_HEADROOM_BYTES" "1000000000000000"}))))
+
+(deftest a-run-waits-for-memory-inside-itself-and-reads-waiting
+  (testing "admitted: the agent runs under its lease"
+    (with-core [{:keys [s cmd!]} {}]
+      (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
+      (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+                  :spec (spec "test -n \"$NIDO_ADMISSION_LEASE\" && echo '{:outcome :completed}'")})
+      (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 20000))))
+  (testing "held back: launched at once, read as waiting for memory, and ended like any run"
+    (with-core [{:keys [s cmd! root]} {:executors {:fake starved}}]
+      (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
+      (cmd! "ws" {:command :start-turn :turn "t" :unit "u" :spec (spec "echo '{:outcome :completed}'")})
+      (is (await-until #(.exists (io/file (turn/run-dir (turn/turn-dir root "ws" "t") 1) "pid")) 10000)
+          "its directory, lock and pid exist: the runner launched it")
+      (is (await-until #(= :waiting-memory (:kind (d/activity (store/state s "ws")))) 15000)
+          "the core reads it waiting, not working")
+      (cmd! "ws" {:command :hold-unit :unit "u"})
+      (is (await-until #(= :cancelled (:status (turn-of s "ws" "t"))) 15000)))))
+
 (deftest an-asked-turn-ends-and-resumes-with-its-resolution
   (with-core [{:keys [s cmd! root]} {}]
     (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
@@ -359,7 +383,9 @@
           w (writer/start s {})
           n (atom 0)
           cmd! (fn [c] (deref (writer/submit! w {:key (str "k" (swap! n inc)) :ws "ws" :command c}) 10000 nil))
-          dead (turn/start {:root root :executors {:fake fake} :submit (fn [_] nil) :scope scope})]
+          ;; the admission wrapper's own threads would count against these tiny caps, which are
+          ;; set to what each run itself forks
+          dead (turn/start {:root root :executors {:fake fake} :submit (fn [_] nil) :scope scope :admit identity})]
       (try
         (doseq [u ["a" "b" "c"]
                 c (sessions/ready {:command :open-unit :unit u :project "p" :goal "g"} "/tmp")]
@@ -374,7 +400,7 @@
         (Thread/sleep 1500)
         (turn/stop! dead)
         (let [live (turn/start {:root root :executors {:fake fake} :submit #(writer/submit! w %)
-                                :refusals (constantly nil) :scope scope})
+                                :refusals (constantly nil) :scope scope :admit identity})
               t #(get-in (store/state s "ws") [:turns %])]
           (try
             (turn/take-back! live "ws" (store/state s "ws"))

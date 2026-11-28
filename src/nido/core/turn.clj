@@ -63,6 +63,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.core.domain :as d]
+            [nido.platform.admission :as admission]
             [nido.platform.process :as proc])
   (:import [java.io File]
            [java.lang ProcessHandle]
@@ -131,6 +132,10 @@
 (defn- lock-file [rdir] (io/file rdir "lock"))
 (defn- pid-file [rdir] (io/file rdir "pid"))
 (defn- launched-file [rdir] (io/file rdir "launched"))
+(defn- waiting-file
+  "Present while the run waits for memory, before its agent starts: the admission wrapper makes it
+   as it starts waiting and removes it once admitted (`NIDO_ADMISSION_WAIT_FILE`)."
+  [rdir] (io/file rdir "waiting-memory"))
 (defn- refusals-file [rdir] (io/file rdir "pid-refusals"))
 (defn- refusals-before-file
   "Where the forks refused at the core's cgroups just before the run's launch are kept, so that a
@@ -362,6 +367,26 @@
   (submit {:key (str "stuck/" ws "/" turn "/" run) :ws ws
            :command {:command :record-stuck :turn turn :run run :reason why}}))
 
+(defn- watch-waiting!
+  "While run [ws turn run] lives, tell the core whenever it starts or stops waiting for memory —
+   whether the admission wrapper's file in `rdir` is there — so a surface reads a waiting run as
+   waiting, not as an agent working. One command per change, keyed by the run and the change."
+  [{:keys [live submit ^ScheduledExecutorService timer]} ws turn run rdir]
+  (let [k        [ws turn run]
+        told     (atom false)
+        task     (promise)
+        check    (fn []
+                   (try
+                     (if-not (contains? @live k)
+                       (some-> (deref task 0 nil) (.cancel false))
+                       (let [now (.exists (waiting-file rdir))]
+                         (when (not= now @told)
+                           (reset! told now)
+                           (submit {:key (str "waiting/" ws "/" turn "/" run "/" (if now "on" "off")) :ws ws
+                                    :command {:command :record-waiting :turn turn :run run :waiting? now}}))))
+                     (catch Throwable t (report! (str "watching " rdir " wait for memory") t))))]
+    (deliver task (.scheduleWithFixedDelay timer ^Runnable check 500 2000 TimeUnit/MILLISECONDS))))
+
 (defn- submit-outcome!
   [{:keys [submit]} ws turn run outcome]
   (submit {:key (outcome-key ws turn run) :ws ws
@@ -467,6 +492,8 @@
     (let [dl (.schedule timer ^Runnable (fn [] (end-run! runner ws turn run :deadline))
                         (long remaining) TimeUnit/MILLISECONDS)]
       (swap! live assoc-in [[ws turn run] :deadline] dl))
+    ;; The deadline counts a run's wait for memory: it is armed from the launch, not the admission.
+    (watch-waiting! runner ws turn run rdir)
     (doto (Thread. ^Runnable (fn []
                                (try (if process (.waitFor process) (await-lock-free! rdir))
                                     (on-end! runner executor ws turn run rdir)
@@ -502,7 +529,8 @@
                                                             (into ["python3" "-c" wrapper
                                                                    (str (lock-file rdir)) (str (pid-file rdir))
                                                                    (if scope (str (refusals-file rdir)) "")])
-                                                            (into argv)))
+                                                            ;; the agent waits for memory here, inside its run
+                                                            (into ((:admit runner) (vec argv)))))
                    (.directory (io/file (or (:cwd spec) tdir)))
                    (.redirectInput (java.lang.ProcessBuilder$Redirect/from (io/file "/dev/null")))
                    (.redirectOutput (io/file rdir "out"))
@@ -511,7 +539,8 @@
               ;; act — whatever the executor: no executor needs to know to say it. A run's turn is
               ;; told its run, never a workstream: it has none to write to.
               _ (.putAll (.environment pb) (update-keys (merge env (cond-> {(if run-stream? "NIDO_CORE_RUN" "NIDO_CORE_WS") ws
-                                                                            "NIDO_CORE_TURN" (:id t)}
+                                                                            "NIDO_CORE_TURN" (:id t)
+                                                                            "NIDO_ADMISSION_WAIT_FILE" (str (waiting-file rdir))}
                                                                      (:unit t) (assoc "NIDO_CORE_UNIT" (:unit t))))
                                                         str))
               ;; A start the host refuses — the core's own fork, under the same limit as every
@@ -583,13 +612,17 @@
                            stuck (default 30 seconds)
      :kill-retry-ms        how often a run being ended is tried again while no process of it can
                            be reached yet (default 200 ms)
+     :admit                (fn [argv] -> argv) what a run's argv is launched through so it waits
+                           for memory inside itself (default: platform-admission's wrap-command
+                           with the agent-run kind)
    Feed it committed changes with `changed!`; take back what a previous daemon left with
    `take-back!`."
-  [{:keys [root executors default-executor submit default-deadline-ms refusals settle-ms check-ms kill-grace-ms kill-retry-ms]
+  [{:keys [root executors default-executor submit default-deadline-ms refusals settle-ms check-ms kill-grace-ms kill-retry-ms admit]
     :as opts
     :or {default-deadline-ms (* 2 60 60 1000) refusals cgroup-pid-refusals
-         settle-ms (* 2 60 1000) check-ms 15000 kill-grace-ms 30000 kill-retry-ms 200}}]
-  (let [runner {:root root :executors executors :default-executor default-executor :submit submit
+         settle-ms (* 2 60 1000) check-ms 15000 kill-grace-ms 30000 kill-retry-ms 200
+         admit #(admission/wrap-command :agent-run %)}}]
+  (let [runner {:root root :executors executors :default-executor default-executor :submit submit :admit admit
                 :default-deadline-ms default-deadline-ms
                 :refusals refusals
                 :scope (if (contains? opts :scope)

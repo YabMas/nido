@@ -19,7 +19,13 @@
    resolution, takes back a turn by the handle recorded when it started (a turn
    outlives the daemon that started it). A spec that names no executor runs on the
    default the runner was started with. The port is where an executor's output is parsed: output
-   that is not one of the four outcomes is the outcome failed."
+   that is not one of the four outcomes is the outcome failed.
+
+   Every run waits for memory inside its own launched process, under an agent-run lease from
+   platform-admission, after its directory, lock and pid exist — so every committed :running turn
+   is still launched at once and take-back still reads an absent directory as never started. The
+   run's deadline counts the wait, and the runner tells the core when a run starts and stops
+   waiting (:record-waiting), so the core reads it as waiting for memory, not as working."
   (Operation parse-outcome
     "An executor's report as one of the four outcomes; anything else is failed."
     {:signature [:=> [:catn [:report :any]] :map]})
