@@ -2925,9 +2925,10 @@
    broken at the end — and for a check, in how many rounds it was derived, held and underivable.
    A subject a person was asked about also carries :asked, in how many rounds, and :asked-at-end, in
    how many runs the last decision asked about it, and :amended-unjudged, in how many runs an
-   amendment no judge read followed the decision that broke it; :asks is the runs that asked, their
-   asking rounds, how many ended asking, the decisions carrying a question on any recommendation,
-   the proceeds among them, those backed by a broken check, and how many runs ended proceeding
+   amendment no judge read followed the decision that broke it; :asks is the runs that asked, the
+   decisions carrying a question on any recommendation, those that recommended :ask, how many runs
+   ended on a question, the proceeds among the carrying, those backed by a broken check, and how
+   many runs ended proceeding
    with a question for a person. :contradicted sums the read-once confirmations a later reading
    denied, and :amended-after counts the runs that ended on an amendment no judge read. Per
    stratum, its level judges' readings summed; per claim found false, per subject confirmed, left
@@ -2974,13 +2975,13 @@
     {:runs        (count figures)
      :checks      (reduce add (sorted-map) (keep :checks figures))
      :claims      (reduce add (sorted-map) (keep :claims figures))
-     :asks        (reduce #(-> %1 (update :runs inc) (update :rounds + (:rounds %2))
+     :asks        (reduce #(-> %1 (update :runs inc) (update :recommended-ask + (or (:recommended-ask %2) 0))
                                (update :at-end + (if (:at-end %2) 1 0))
                                (update :carried + (or (:carried %2) 0))
                                (update :proceeding + (or (:proceeding %2) 0))
                                (update :backed + (or (:backed %2) 0))
                                (update :end-proceeding + (if (:question %2) 1 0)))
-                          {:runs 0 :rounds 0 :at-end 0 :carried 0 :proceeding 0 :backed 0
+                          {:runs 0 :carried 0 :recommended-ask 0 :at-end 0 :proceeding 0 :backed 0
                            :end-proceeding 0}
                           (keep :asks figures))
      :derivations (reduce add (sorted-map) (keep :derivations figures))

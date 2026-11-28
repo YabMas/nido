@@ -8013,8 +8013,8 @@
 (defn- tally
   "Per key, in how many of `rounds` it was broken, in how many it was the only thing broken, and
    whether it was broken in the last of them. `rounds` is each round's set of broken keys, in order.
-   `asked`, when given, is each round's set of keys it asked a person about instead — never broken
-   in that round — and a key asked in any round also carries :asked, how many, and :asked-at-end,
+   `asked`, when given, is each round's set of keys it asked a person about, which may also be broken
+   in that round, and a key asked in any round also carries :asked, how many, and :asked-at-end,
    whether in the last: outstanding at the end, as a broken one is, but the person's to answer."
   ([rounds] (tally rounds nil))
   ([rounds asked]
@@ -8397,7 +8397,7 @@
                                         :alone n :at-end bool
                                         :filed n :cleared kind :moved-to [check]}}
                    :claims      {claim-id {:broken n :alone n :at-end bool :under {check n}}}
-                   :asks        {:rounds n :at-end bool :carried n :proceeding n :backed n
+                   :asks        {:carried n :recommended-ask n :at-end bool :proceeding n :backed n
                                  :question str}
                    :strata      {stratum {:read n :fits n :widens n :misplaced n :not-a-level n :failed n}}
       :reviews   n :derivations {derivation {:broken n :alone n :at-end bool}}
@@ -8451,15 +8451,19 @@
    finding a round made, as `claims-named` does for a design.
 
    What a decision asked a person about is not a defect (`outstanding`): a check or claim the
-   question is about carries :asked n and :asked-at-end beside :broken, and is never counted broken
-   in that round, so a run that ended on a question does not read as one that ended unrepaired.
-   :asks counts the decisions that recommended :ask, and says whether the last did — the one figure
-   for a round that asked and filed nothing the question could be keyed on. A decision carrying a
-   question on another recommendation stops for a person too — a proceed over a design that owes
-   one a grant, an amend asking once repaired — so beside them :carried counts every decision whose
-   :asks is non-blank, :proceeding the proceeds among them, :backed those that broke a check beside
-   the question, and :question is the last decision's own question when it proceeds carrying one:
-   the run then ends at a person, though no judge recommended :ask.
+   question is about carries :asked n and :asked-at-end beside :broken, so a run that ended on a
+   question does not read as one that ended unrepaired. A finding that is the person's is never
+   counted broken, but a claim the same decision also refuted by another finding is: asked and
+   broken are each counted. A decision carrying a question is about its findings' claims and the
+   claims its :asks-about names, which is where a second reading keeps the first's ask.
+
+   :asks is the one figure for a round that asked and filed nothing the question could be keyed on.
+   A decision stops for a person on any recommendation that carries a question — an :ask, a proceed
+   over a design that owes one a grant, an amend asking once repaired — so :carried counts every
+   decision whose :asks is non-blank, and :at-end says whether the last decision carried one or
+   recommended :ask. :recommended-ask counts the :ask recommendations alone, :proceeding the proceeds
+   among the carrying, :backed those that broke a check beside the question, and :question is the
+   last decision's own question when it proceeds carrying one.
 
    :confirmed counts, per subject, the judgements of either kind that confirmed it — and
    :contradicted, beside it, the read-once confirmations of it a later reading at the same tree
@@ -8566,8 +8570,15 @@
         defect-tally (tally (mapv :broken open) (mapv :asked open))
         named     (mapv (comp vec claims-named) decisions)
         ids-of    (fn [kind ns] (into #{} (keep (fn [[id _ k]] (when (= kind k) id))) ns))
-        claim-tally (tally (mapv #(apply disj (ids-of :broken %) (ids-of :asked %)) named)
-                           (mapv #(ids-of :asked %) named))
+        asks?     (fn [d] (or (= :ask (:recommend d)) (not (str/blank? (str (:asks d))))))
+        ;; A second reading that files its question under no claim still holds the first's, whose
+        ;; claims it keeps in :asks-about — by id or clause key, and beside element ids, so only the
+        ;; ids a finding of the run named are read as claims.
+        known     (into #{} (comp cat (map first) (remove #{"the record"})) named)
+        about     (fn [d] (when (asks? d)
+                            (into #{} (comp (map (comp first clause-ref)) (filter known)) (:asks-about d))))
+        claim-tally (tally (mapv #(ids-of :broken %) named)
+                           (mapv #(into (ids-of :asked %2) (about %1)) decisions named))
         under     (reduce (fn [acc ns]
                             (reduce (fn [a [id c]] (update-in a [id c] (fnil inc 0)))
                                     acc (distinct (keep (fn [[id c]] (when c [id c])) ns))))
@@ -8631,9 +8642,9 @@
                                      (get under id) (assoc :under (into (sorted-map) (get under id))))]))))
 
       (or (some true? asking) (seq carrying))
-      (assoc :asks (cond-> {:rounds     (count (filter true? asking))
-                            :at-end     (boolean (last asking))
-                            :carried    (count carrying)
+      (assoc :asks (cond-> {:carried    (count carrying)
+                            :recommended-ask (count (filter true? asking))
+                            :at-end     (boolean (some-> (peek decisions) asks?))
                             :proceeding (count (filter #(= :proceed (:recommend %)) carrying))
                             :backed     (count (filter #(some #{:broken} (vals (check-statuses %)))
                                                        carrying))}
@@ -10220,7 +10231,9 @@
   "The :ask a round's amend stage appends when it stops for a person over `out-of-reach`: one
    question per line, its own id (`questions-carried` against `asked`, the standing ask), and a
    :for-person finding under each claim a line names, so a later amend of it is held
-   (`ledger-asked`) and a re-ask of it is read as one (`reasked`). The checks and the reading's
+   (`ledger-asked`) and a re-ask of it is read as one (`reasked`). Each finding is filed under the
+   check the line's finding was, and a line naming a check and no claim files a claim-less one
+   there, so the check reads as the person's (`outstanding`) rather than as broken at the end. The checks and the reading's
    identity are `decision`'s, the judgement of `design` the amendment answered, which this ask
    stands beside.
 
@@ -10232,9 +10245,11 @@
                    :let [ids   (line-ids l)
                          label (if (seq ids) (str "[" (str/join "] [" ids) "]") (str (:claim l)))]]
                {:ids ids
+                :under (into {} (filter val) (select-keys (:finding l) [:check :filed-under]))
                 :text (str label (when (and (seq ids) (not= label (str (:claim l)))) (str " (" (:claim l) ")"))
                            ": " (str/trim (str (:because l))))})
         ids  (vec (distinct (mapcat :ids qs)))
+        cite [(str "the amend stage's :out-of-reach, round " iter)]
         n    (:design-seq decision)
         ask  (cond-> {:format     :design-decision
                       :design-seq n
@@ -10251,10 +10266,12 @@
                                                         " read it against the code — \"" now "\""))))
                       :checks     (:checks decision)
                       :questions  (mapv #(hash-map :id "" :text (:text %)) qs)}
-               (seq ids) (assoc :asks-about ids
-                                :findings (vec (for [q qs, id (:ids q)]
-                                                 {:claim-id id :claim (:text q) :for-person true
-                                                  :cites [(str "the amend stage's :out-of-reach, round " iter)]})))
+               (seq ids) (assoc :asks-about ids)
+               (some #(or (seq (:ids %)) (:check (:under %))) qs)
+               (assoc :findings (vec (for [q qs
+                                           id (or (seq (:ids q)) (when (:check (:under q)) [nil]))]
+                                       (cond-> (merge (:under q) {:claim (:text q) :for-person true :cites cite})
+                                         id (assoc :claim-id id)))))
                run-id    (assoc :run-id (str run-id)))
         ask  (merge ask (select-keys decision [:confirmed :code-identity :subject-identities :unruled :relation-unruled]))
         ask  (questions-carried ask asked n)]

@@ -1814,10 +1814,49 @@
         f (record/run-figures [(d :amend "lock risk or saving?" (check :goal-served :broken))
                                (d :proceed "lock risk or saving?" (check :goal-served :held))
                                (d :proceed "is the :revisit worth it?" (check :goal-served :held))])]
-    (is (= {:rounds 0 :at-end false :carried 3 :proceeding 2 :backed 1
+    (is (= {:carried 3 :recommended-ask 0 :at-end true :proceeding 2 :backed 1
             :question "is the :revisit worth it?"}
            (:asks f))
-        "how often a design stops at a person, not only how often a judge recommended :ask")))
+        "how often a design stops at a person, not only how often a judge recommended :ask")
+    (is (= [:carried :recommended-ask] (take 2 (keys (:asks f))))
+        "a run whose every decision carried a question does not open on a zero")))
+
+;; design-loop-59390625: the run ended :asked over the amender's :out-of-reach after a judge
+;; recommended :amend, carrying the question, and the figures said :at-end false.
+(deftest a-run-ending-on-any-decision-that-carries-a-question-ends-asking
+  (is (true? (get-in (record/run-figures [{:format :design-decision :recommend :ask :asks "q?"}
+                                          {:format :design-decision :recommend :amend :asks "q, once repaired?"}])
+                     [:asks :at-end])))
+  (is (false? (get-in (record/run-figures [{:format :design-decision :recommend :ask :asks "q?"}
+                                           {:format :design-decision :recommend :proceed}])
+                      [:asks :at-end]))
+      "a question an earlier round asked and the last did not carry is not open at the end"))
+
+;; design-loop-c76f3334: separation-holds read {:broken 0 :alone 1} though R7 refuted it, because
+;; the same decision also asked about it.
+(deftest a-claim-a-decision-both-asks-about-and-refutes-is-counted-both
+  (let [f (record/run-figures [{:format :design-decision :recommend :ask :asks "which?"
+                                :checks [(check :goal-served :broken)]
+                                :findings [{:check :goal-served :claim-id "sep" :for-person true}
+                                           {:claim-id "sep" :claim "the seam leaks"}]}])]
+    (is (= {:broken 1 :alone 1 :at-end true :asked 1 :asked-at-end true}
+           (dissoc (get-in f [:claims "sep"]) :under)))))
+
+;; design-loop-d7c4c8f7: the second reading filed its question under no claim, and the claim the
+;; first reading asked about read {:asked 1 :asked-at-end false}.
+(deftest a-second-reading-s-ask-is-about-the-claims-it-carried
+  (let [f (record/run-figures
+           [{:format :design-decision :recommend :ask :asks "may the criterion change?"
+             :checks [(check :goal-served :broken)]
+             :findings [{:check :goal-served :claim-id "ctx" :for-person true}]}
+            {:format :design-decision :recommend :ask :asks "the finish line still says…"
+             :checks [(check :goal-served :broken)]
+             :findings [{:check :goal-served :for-person true}]
+             :asks-about ["ctx" "ctx#2" "m-element"]}])]
+    (is (= {:broken 0 :alone 0 :at-end false :asked 2 :asked-at-end true}
+           (dissoc (get-in f [:claims "ctx"]) :under)))
+    (is (nil? (get-in f [:claims "m-element"]))
+        "an id no finding of the run named as a claim is not read as one")))
 
 (deftest an-amendment-no-judge-read-is-not-broken-at-the-end
   ;; commit-msg-gate: relation-honest was repaired by the amendment after the last decision and
@@ -1872,7 +1911,7 @@
         "an underivable check an :ask carries is what the run stopped on, so it is outstanding")
     (is (nil? (get-in f [:claims "the record"]))
         "a claim-less question is the ask itself, not a broken claim called `the record`")
-    (is (= {:rounds 1 :at-end true} (select-keys (:asks f) [:rounds :at-end]))
+    (is (= {:recommended-ask 1 :at-end true} (select-keys (:asks f) [:recommended-ask :at-end]))
         "a round that asked is counted whether or not it filed anything the question keys on")))
 
 (deftest outstanding-splits-the-amenders-from-the-persons
@@ -2748,12 +2787,23 @@
              (:questions ask))
           "each line is its own question, by an id later readings keep")
       (is (str/includes? (:asks ask) "the done-when says zero duplicates"))
-      (is (= [{:claim-id "one-row-per-content" :for-person true}]
-             (map #(select-keys % [:claim-id :for-person]) (:findings ask))))
+      (is (= [{:claim-id "one-row-per-content" :check :goal-served :for-person true}]
+             (map #(select-keys % [:claim-id :check :for-person]) (:findings ask)))
+          "filed under the check the line was, so the figures read that check as the person's")
       (is (= [(check :relation-honest :broken)] (:checks ask)) "the judgement's checks, which it stands beside")
       (is (str/starts-with? (:reason ask) "Asked by the amend stage"))
       (is (= 6 (:asked-seq out)))
       (is (= :amend-stage (:asked-by out)) "the status line says a guard asked, not the judge"))
+    (testing "a line naming a check and no claim files the question under that check"
+      (let [[_ _ decided] (with-amend {:writes (fn [p] (spit p (pr-str {:out-of-reach [{:finding 1 :because "scope?"}]})))}
+                                      (ctx :findings [(check :goal-served :broken)]
+                                           :record (decision :amend :checks [(check :goal-served :broken)])))
+            ask (first decided)]
+        (is (= [{:check :goal-served :for-person true}]
+               (map #(select-keys % [:claim-id :check :for-person]) (:findings ask))))
+        (is (true? (get-in (record/run-figures [(decision :amend :checks [(check :goal-served :broken)]) ask])
+                           [:checks :goal-served :asked-at-end]))
+            "the check the run stopped on is the person's at the end, not broken")))
     (testing "an ask the ledger refuses ends the run unrecorded, as the judge stage's does"
       (let [[out] (go {:ask-throws? true})]
         (is (= :unrecorded (:status out)))
