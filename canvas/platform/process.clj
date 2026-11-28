@@ -146,4 +146,5 @@
   (Operation memory-floor-blocker
     "The topmost ancestor of a cgroup whose memory.low is 0 — why a MemoryLow on it protects
      nothing — or nil when the floor is effective."
-    {:signature [:=> [:catn [:cgroup :string] [:root [:? :string]]] [:maybe :string]]}))
+    {:signature [:=> [:catn [:cgroup :string] [:root [:? :string]] [:recursive? [:? :boolean]]]
+                 [:maybe :string]]}))

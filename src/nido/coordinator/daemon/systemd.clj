@@ -118,11 +118,14 @@
    :bb-path, :nido-dir (WorkingDirectory), :log-path (stdout and stderr, appended) and
    :path-env (the daemon's PATH), and optionally :nido-home, set as the daemon's NIDO_HOME, and
    :kill-mode, the unit's KillMode — systemd's default, control-group, kills every process the
-   service started when it stops, including those that left its session to outlive it.
+   service started when it stops, including those that left its session to outlive it — and the
+   memory settings: :oom-policy (OOMPolicy — systemd's default, stop, stops the whole unit when
+   the kernel OOM-kills any process in it), :oom-score-adjust and :memory-low.
 
    RestartSec=10 matches launchd's ThrottleInterval, so a daemon that dies at once on start is
    retried every ten seconds rather than spun."
-  [{:keys [bb-path nido-dir log-path path-env nido-home kill-mode argv description]}]
+  [{:keys [bb-path nido-dir log-path path-env nido-home kill-mode oom-policy oom-score-adjust memory-low
+           argv description]}]
   (str "[Unit]\n"
        "Description=" (or description "nido coordinator") "\n"
        "After=network-online.target\n"
@@ -137,6 +140,9 @@
        "Restart=always\n"
        "RestartSec=10\n"
        (when kill-mode (str "KillMode=" kill-mode "\n"))
+       (when oom-policy (str "OOMPolicy=" oom-policy "\n"))
+       (when oom-score-adjust (str "OOMScoreAdjust=" oom-score-adjust "\n"))
+       (when memory-low (str "MemoryLow=" memory-low "\n"))
        "StandardOutput=append:" log-path "\n"
        "StandardError=append:" log-path "\n"
        "\n"

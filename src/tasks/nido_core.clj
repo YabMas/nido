@@ -13,7 +13,8 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [nido.coordinator.daemon.supervisor :as supervisor]
-            [nido.core.release :as release]))
+            [nido.core.release :as release]
+            [nido.platform.process :as proc]))
 
 (defn- nido-dir [] (str (fs/canonicalize (System/getProperty "user.dir"))))
 
@@ -31,7 +32,14 @@
   "The core's supervised service, for the nido checkout `dir`. Stopping it stops the daemon only:
    a turn runs in a session of its own so it outlives the daemon (`nido.core.turn`), which systemd
    honours only under KillMode=process — under its default it kills the whole unit, and a turn
-   that upgrades the core kills itself, and the upgrade with it, half way."
+   that upgrades the core kills itself, and the upgrade with it, half way. What a stop leaves, the
+   core's next start takes (`nido.core.release/sweep!`).
+
+   It outlives a child's OOM kill (OOMPolicy=continue: systemd's default stops the unit, which is
+   how a Chrome renderer's kill took the core down three times on 2026-11-27), ranks lowest of
+   what nido starts (OOMScoreAdjust=100, the floor an unprivileged user unit reaches), and asks for
+   a memory floor (MemoryLow=8G) the host grants only when root has given user.slice one —
+   `bb nido:core:status` says whether it has."
   [dir]
   (let [ps (release/paths)
         clj (or (some-> (fs/which "clojure") str) "clojure")]
@@ -39,25 +47,28 @@
      :log-path (str (:core ps) "/core.log") :path-env (System/getenv "PATH")
      :nido-home (System/getenv "NIDO_HOME")
      :description "nido core" :kill-mode "process"
+     :oom-policy "continue" :oom-score-adjust 100 :memory-low "8G"
      :argv [clj "-J--enable-native-access=ALL-UNNAMED" "-M" "-m" "nido.core.release" "run" dir]}))
 
 (defn ^{:malli/schema [:=> [:cat :keyword :string] :map]} bb-service-spec
   "The supervised service of bb process `k` — :intake, the intake host, or :dashboard — run from the
-   nido checkout `dir`, which they read at start."
+   nido checkout `dir`, which they read at start. Like the core's, it outlives a child's OOM kill."
   [k dir]
   (let [bb (str (fs/which "bb"))]
     {:bb-path bb :nido-dir dir :log-path (str (:core (release/paths)) "/" (name k) ".log")
      :path-env (System/getenv "PATH") :nido-home (System/getenv "NIDO_HOME")
-     :description (str "nido " (name k))
+     :description (str "nido " (name k)) :oom-policy "continue"
      :argv [bb "--config" (str dir "/bb.edn") (case k :intake "nido:intake:run" :dashboard "nido:ui")]}))
 
 (defn- service! [verb] (supervisor/with-service :core verb))
 
 (defn- restart-bb-services!
-  "Restart the intake host and the dashboard, which read the checkout's code only at start."
-  []
+  "Restart the intake host and the dashboard from checkout `dir`, which they read only at start —
+   each unit written as it renders now and the manager reloaded first, so an installed unit never
+   lags the checkout that last upgraded it."
+  [dir]
   (doseq [k [:intake :dashboard]]
-    (let [r (supervisor/with-service k supervisor/restart!)]
+    (let [r (supervisor/with-service k #(supervisor/install! (bb-service-spec k dir)))]
       (println (str "  " (name k) ": " (if (:ok? r) "restarted" (str "NOT restarted — " (:err r))))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} install
@@ -86,18 +97,29 @@
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} upgrade
   "Make this checkout's code the running release through a gated restart; when it does not bind
    the socket, the previous release is restored and started. Exits 1 when it was restored. A live
-   upgrade restarts the intake host and the dashboard onto the checkout."
+   upgrade restarts the intake host and the dashboard onto the checkout. Every start writes the
+   service's unit as it renders now and reloads the manager first."
   [& _]
   (let [dir (nido-dir) rev (release-name dir)
         r (release/upgrade! {:from-dir dir :rev rev
                              :stop! #(service! supervisor/stop!)
-                             :start! #(service! supervisor/start!)
+                             :start! #(service! (fn [] (supervisor/install! (service-spec dir))))
                              :rebuild! rebuild!})]
     (if (:live r)
       (do (println "core upgraded: release" (:live r) "is live")
-          (restart-bb-services!))
+          (restart-bb-services! dir))
       (do (println "core upgrade REFUSED —" (:why r) "— restored" (:restored r))
           (System/exit 1)))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:maybe :string]]} memory-floor-line
+  "What the core's MemoryLow=8G buys on this host, for the core running in cgroup `cgroup`: nil
+   where it runs in none (not running, or not Linux)."
+  [cgroup]
+  (when cgroup
+    (if-let [blocker (proc/memory-floor-blocker cgroup)]
+      (str "NOT effective — " blocker " grants no memory.low, which only root can raise"
+           " (the one-time drop-in in CLAUDE.md, \"The core's memory floor\")")
+      "effective (MemoryLow=8G)")))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} status
   "Which release the core runs, and whether it answers on its socket."
@@ -107,7 +129,9 @@
     (println "current: " (or (some-> (release/current-release ps) fs/file-name) "none"))
     (println "running: " (or (:rev rel) "unknown") (when-let [pid (:pid rel)] (str "(pid " pid ")")))
     (println "serving: " (if (release/serving? ps 2000) "yes" "NO"))
-    (println "service: " (pr-str (service! supervisor/status)))))
+    (println "service: " (pr-str (service! supervisor/status)))
+    (when-let [line (memory-floor-line (proc/unit-cgroup "nido-core.service"))]
+      (println "floor:   " line))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} start [& _] (prn (service! supervisor/start!)))
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} stop [& _] (prn (service! supervisor/stop!)))

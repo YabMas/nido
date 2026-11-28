@@ -617,6 +617,32 @@ and the service.
 does until it is restarted. `bb nido:core:upgrade` restarts all three onto the
 checkout it is run in, which is what `bb nido:land` does after a landing.
 
+**Where an out-of-memory kill lands (Linux).** Three placements, ranked. The core's unit
+carries `OOMPolicy=continue` (a kernel OOM kill of a child — a Chrome renderer, a leftover shell
+— no longer stops the core), `OOMScoreAdjust=100` and `MemoryLow=8G`; the intake's and the
+dashboard's carry `OOMPolicy=continue`. Each session service and Postgres cluster runs in a scope
+of its own in `nido-sessions.slice` at rank 200 with no cap. Every job — a core run, a fukan
+check — runs in a scope of its own in `nido-jobs.slice` at rank 900 with a hard cap (12G per
+run, 8G per check, no swap, `OOMPolicy=kill`), and the slice caps all jobs together at 48G, so
+a runaway job dies alone. A JVM started as a job sizes its default heap to ¾ of its cap.
+`bb nido:core:install` and `bb nido:core:upgrade` both rewrite the three unit files; the core's
+next start takes whatever a stop left in its cgroup that no running run or live session claims.
+
+**The core's memory floor** is the one setting the host can refuse: `memory.low` is 0 on
+`user.slice`, so `MemoryLow=8G` protects nothing until root grants it once.
+`bb nido:core:status` prints `floor:` saying which. The one-time grant, with the cgroup2
+hierarchy mounted `memory_recursiveprot` (systemd's default — see `grep cgroup2 /proc/mounts`):
+
+```bash
+sudo mkdir -p /etc/systemd/system/user.slice.d
+printf '[Slice]\nMemoryLow=8G\n' | sudo tee /etc/systemd/system/user.slice.d/50-nido-memory-floor.conf
+sudo systemctl daemon-reload
+```
+
+Without `memory_recursiveprot`, every ancestor must grant it: the same drop-in also for
+`user-<uid>.slice` and (as `[Service]`) `user@<uid>.service`, and, unprivileged,
+`~/.config/systemd/user/app.slice.d/50-nido-memory-floor.conf` then `systemctl --user daemon-reload`.
+
 Triggers live at `~/.nido/projects/<project>/triggers.edn`; envelopes hit
 `~/.nido/coordinator/queue/`.
 

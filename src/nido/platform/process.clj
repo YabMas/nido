@@ -628,20 +628,29 @@
              first str
              (#(subs % (count "/sys/fs/cgroup"))))))
 
-(defn ^{:malli/schema [:=> [:cat :string [:? :string]] [:maybe :string]]}
+(defn- recursive-protection?
+  "Whether the cgroup2 hierarchy is mounted with memory_recursiveprot (systemd's default), under
+   which a cgroup whose memory.low is 0 still hands its children a share of what its parent grants."
+  []
+  (boolean (some->> (read-proc "/proc/mounts") (re-find #"(?m)^\S+ /sys/fs/cgroup cgroup2 \S*memory_recursiveprot"))))
+
+(defn ^{:malli/schema [:=> [:cat :string [:? :string] [:? :boolean]] [:maybe :string]]}
   memory-floor-blocker
-  "Why a MemoryLow on cgroup `cgroup` protects nothing: the first of its ancestors, from the top,
-   whose memory.low is 0 — the kernel grants a child no more protection than its parent holds —
-   or nil when every ancestor grants some. Only root can raise one under user.slice. Read under
-   the hierarchy mounted at `root` (default /sys/fs/cgroup)."
-  ([cgroup] (memory-floor-blocker cgroup "/sys/fs/cgroup"))
-  ([cgroup root]
-   (let [parts (vec (remove str/blank? (str/split cgroup #"/")))]
-     (some (fn [n]
-             (let [cg (str "/" (str/join "/" (take n parts)))]
-               (when (= "0" (some-> (read-proc (str root cg "/memory.low")) str/trim))
-                 cg)))
-           (range 1 (count parts))))))
+  "Why a MemoryLow on cgroup `cgroup` protects nothing: the ancestor whose memory.low of 0 cuts
+   it off, or nil when the floor is effective. A child gets no more protection than its parent
+   holds, so without `recursive?` (memory_recursiveprot) it is the first ancestor, from the top,
+   granting none; with it a 0 passes down whatever is granted above it, and only a top-level 0
+   — nothing above it can grant — cuts it off. Only root can raise one under user.slice. Read
+   under the hierarchy mounted at `root` (default /sys/fs/cgroup, as the host mounts it)."
+  ([cgroup] (memory-floor-blocker cgroup "/sys/fs/cgroup" (recursive-protection?)))
+  ([cgroup root recursive?]
+   (let [parts (vec (remove str/blank? (str/split cgroup #"/")))
+         levels (for [n (range 1 (count parts))
+                      :let [cg (str "/" (str/join "/" (take n parts)))]]
+                  [cg (= "0" (some-> (read-proc (str root cg "/memory.low")) str/trim))])]
+     (if recursive?
+       (let [[cg zero?] (first levels)] (when zero? cg))
+       (some (fn [[cg zero?]] (when zero? cg)) levels)))))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :int] [:enum :session]] :map]}
   adopt!

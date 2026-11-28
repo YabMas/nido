@@ -59,5 +59,6 @@
     "A fresh daemon in place of the running one."
     {:signature [:=> [:catn] :map] :delegates [sh! unit-name]})
   (Operation render-unit
-    "The unit file for this machine's paths. Pure."
+    "The unit file for this machine's paths, with the kill mode and the OOM settings — OOMPolicy,
+     OOMScoreAdjust, MemoryLow — its service asks for. Pure."
     {:signature [:=> [:catn [:opts :map]] :string]}))
