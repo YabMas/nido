@@ -3,14 +3,16 @@
    claims are in canvas.claims.core-cutover."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.platform.process :as process]
             [fukan.common.typing.malli]))
 
 (Module core-release
   "The core daemon's composition root: store, writer, feed, api, turn runner, conductor rules and
    provisioner assembled into one supervised JVM process, started, health-gated and upgraded.
 
-   HIDES how the daemon is assembled from its modules, what its health gate checks, and how an
-   upgrade hands the command socket from one release to the next.
+   HIDES how the daemon is assembled from its modules, what its health gate checks, how an
+   upgrade hands the command socket from one release to the next, and what its start takes of
+   what the last stop left in its cgroup.
 
    It supplies the conductor rules the readers that ask nido's own verbs in the checkout: what the
    recipe owes a workstream, and a drain's coordinator brief."
@@ -51,4 +53,18 @@
     "Make a release of a checkout live, or restore the one that ran: stop the daemon, rebuild the
      stored state when the fold changed, start it, and keep the release only if it serves in time.
      Answers {:live rev} or {:restored previous-rev :why}."
-    {:signature [:=> [:catn [:opts :map]] :map]}))
+    {:signature [:=> [:catn [:opts :map]] :map]})
+  (Operation session-claimed-pids
+    "The processes live sessions claim under a nido home: each service pid a session record names,
+     and the postmaster of every cluster under the home."
+    {:signature [:=> [:catn [:home :string]] [:set :int]]})
+  (Operation leftovers
+    "Of the pids in the core's cgroup, those its start takes: all but its own JVM and the claimed
+     roots, each with its descendants."
+    {:signature [:=> [:catn [:in :map]] [:vector :int]]})
+  (Operation sweep!
+    "At start, once the runs recorded running are read, end every process in nido-core.service
+     other than the core's JVM that no running run and no live session claims, judged then. Only
+     the unit's own main process sweeps."
+    {:signature [:=> [:catn [:paths :map] [:run-pids [:sequential :int]]] :any]
+     :delegates [leftovers session-claimed-pids process/cgroup-of process/cgroup-pids]}))

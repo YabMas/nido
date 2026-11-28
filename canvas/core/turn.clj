@@ -70,6 +70,10 @@
     {:signature [:=> [:catn [:systemd-run [:maybe :string]] [:tasks-max :int] [:memory-max [:? :string]]]
                  [:maybe :map]]
      :delegates [process/placement-available?]})
+  (Operation live-run-pids
+    "The wrapper pids of the runs still live under a turn root — their locks held — for the core's
+     start sweep to spare, each with its descendants."
+    {:signature [:=> [:catn [:root :string]] [:vector :int]]})
   (Operation stop!
     "Stop converging; runs keep running for the next daemon to take back."
     {:signature [:=> [:catn [:runner :map]] :nil]}))

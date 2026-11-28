@@ -12,7 +12,8 @@
      release.edn           {:rev :pid :started-at}, written once the socket is bound
 
    A START is the only recovery path (see `run!`): open the store, pass the health gate, take back
-   every turn recorded running, hand the rules and the provisioner every workstream not closed,
+   every turn recorded running, take what the last stop left in the core's cgroup (`sweep!`), hand
+   the rules and the provisioner every workstream not closed,
    and only then bind the socket. Nothing is committed before the gate passes, and nothing needs a
    shutdown step.
 
@@ -27,7 +28,8 @@
   (:refer-clojure :exclude [run!])
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [nido.platform.process :as proc]))
 
 ;; ── where it lives ───────────────────────────────────────────────────────────
 
@@ -89,6 +91,78 @@
 ;; ── a start ──────────────────────────────────────────────────────────────────
 
 (defn- log [& xs] (binding [*out* *err*] (apply println "nido.core.release:" xs) (flush)))
+
+;; ── what a stop left ─────────────────────────────────────────────────────────
+
+(defn- pids-in
+  "Every integer :pid anywhere in `x`, a session record's service or member states."
+  [x]
+  (cond (map? x) (concat (when (pos-int? (:pid x)) [(:pid x)]) (mapcat pids-in (vals x)))
+        (coll? x) (mapcat pids-in x)
+        :else nil))
+
+(defn- postmaster-pid [^java.io.File pg-data]
+  (try (some-> (io/file pg-data "postmaster.pid") slurp str/split-lines first str/trim parse-long)
+       (catch Exception _ nil)))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:set :int]]} session-claimed-pids
+  "The processes live sessions claim under nido home `home`: every service pid a session record
+   (state/<instance>/session.edn) names, and the postmaster of every cluster under the home — the
+   shared clusters', whose sessions name them by mode and not by pid, and the per-session ones."
+  [home]
+  (let [kids (fn [d] (or (.listFiles (io/file d)) []))]
+    (set (concat
+          (for [^java.io.File d (kids (str home "/state"))
+                :let [f (io/file d "session.edn")]
+                :when (.exists f)
+                pid (try (pids-in (select-keys (edn/read-string (slurp f)) [:service-states :member-states]))
+                         (catch Exception _ nil))]
+            pid)
+          (for [base ["state" "shared" "templates"]
+                ^java.io.File d (kids (str home "/" base))
+                :let [pid (postmaster-pid (io/file d "pg-data"))]
+                :when pid]
+            pid)))))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:vector :int]]} leftovers
+  "Of `in-cgroup`, the pids in the core's cgroup, those the start sweep takes: every one but the
+   core's own (`own`) and its descendants, and the roots `claimed` — running runs' wrappers, live
+   sessions' services — with theirs, each read through `descendants` (pid -> pids) at this moment."
+  [{:keys [own in-cgroup claimed descendants]}]
+  (let [spared (into #{} (mapcat #(cons % (descendants %))) (cons own claimed))]
+    (vec (remove spared in-cgroup))))
+
+(defn- descendants-of [pid]
+  (if-let [ph (.orElse (java.lang.ProcessHandle/of pid) nil)]
+    (mapv #(.pid ^java.lang.ProcessHandle %) (iterator-seq (.iterator (.descendants ^java.lang.ProcessHandle ph))))
+    []))
+
+(defn ^{:malli/schema [:=> [:cat :map [:sequential :int]] :any]} sweep!
+  "Take what a stop left in nido-core.service: once the start has read which runs its store records
+   running and taken them back, end every process in the core's cgroup other than this JVM that
+   neither a running run under `(:turns ps)` (`run-pids`, its wrapper with its descendants) nor a
+   live session (`session-claimed-pids`) claims, judged now — a SIGTERM, then a kill five seconds
+   on. The unit keeps KillMode=process, so its stop only ever kills the JVM; whatever any stop left
+   goes here. Only the unit's own main process sweeps — systemd names it in SYSTEMD_EXEC_PID,
+   which its children inherit but whose value is not theirs — and only in nido-core.service: run
+   anywhere else, or as anything the core started, its cgroup is somebody else's."
+  [ps run-pids]
+  (let [own (.pid (java.lang.ProcessHandle/current))
+        cg (proc/cgroup-of own)]
+    (when (and cg (str/ends-with? cg "/nido-core.service")
+               (= (str own) (System/getenv "SYSTEMD_EXEC_PID")))
+      (let [takes (leftovers {:own own :in-cgroup (proc/cgroup-pids cg)
+                              :claimed (into (vec run-pids) (session-claimed-pids (:home ps)))
+                              :descendants descendants-of})
+            hs (keep #(.orElse (java.lang.ProcessHandle/of %) nil) takes)]
+        (when (seq takes)
+          (log "taking" (count takes) "processes a stop left in nido-core.service:" (pr-str takes))
+          (doseq [^java.lang.ProcessHandle h hs] (.destroy h))
+          (let [end (+ (System/currentTimeMillis) 5000)]
+            (loop [] (when (and (some #(.isAlive ^java.lang.ProcessHandle %) hs) (< (System/currentTimeMillis) end))
+                       (Thread/sleep 100) (recur))))
+          (doseq [^java.lang.ProcessHandle h hs :when (.isAlive h)] (.destroyForcibly h)))
+        takes))))
 
 (defn- with-running-turns
   "The workstreams of `wss` ({:ws :state}) whose state records a turn whose run the core awaits
@@ -210,6 +284,10 @@
       ;; workstream as a commit would: what they owed at a kill is issued again, keyed.
       (doseq [{:keys [ws state]} (with-running-turns all-wss)]
         ((req 'nido.core.turn/take-back!) runner ws state))
+      ;; Once the runs recorded running are read, whatever a stop left that none of them and no
+      ;; live session claims goes; nothing has been started yet that it could take.
+      (try (sweep! ps ((req 'nido.core.turn/live-run-pids) (:turns ps)))
+           (catch Throwable t (log "the start sweep failed:" (.getMessage t))))
       ;; After the take-back, so a turn that died with the host is recorded ended before the
       ;; session it ran in is recorded lost.
       (account-for-boot! (io/file (:core ps) "host-boot.edn") submit all-wss)

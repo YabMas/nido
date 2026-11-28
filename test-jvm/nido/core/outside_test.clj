@@ -359,6 +359,16 @@
         "the job's rank is platform-process's prefix, not the wrapper's")
     (is (not (str/includes? @#'turn/wrapper "oom_score_adj")) "core-turn's wrapper writes no rank")))
 
+(deftest the-live-runs-are-named-for-the-start-sweep-to-spare
+  (with-core [{:keys [s cmd! root]} {:scope nil}]
+    (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
+    (cmd! "ws" {:command :start-turn :turn "t" :unit "u" :spec (spec "sleep 2; echo '{:outcome :completed}'")})
+    (let [pid-f (io/file (turn/run-dir (turn/turn-dir root "ws" "t") 1) "pid")]
+      (is (await-until #(.exists pid-f) 10000))
+      (is (= [(parse-long (str/trim (slurp pid-f)))] (turn/live-run-pids root)) "its wrapper, while it runs")
+      (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
+      (is (await-until #(empty? (turn/live-run-pids root)) 5000) "and nothing once it has ended"))))
+
 (deftest without-a-user-systemd-manager-runs-start-as-before
   (is (nil? (turn/probe-scope nil 8000)) "no systemd-run")
   (is (nil? (turn/probe-scope "/nonexistent/systemd-run" 8000)) "no such binary")

@@ -48,3 +48,30 @@
              {:ws "cancelled-exited" :state {:turns {"t" {:status :cancelled :ended-by :takeover :run 1 :exited 1}}}}
              {:ws "deadline"         :state {:turns {"t" {:status :cancelled :run 1 :exited 1}}}}]]
     (is (= ["cancelled-live"] (map :ws (#'release/with-running-turns wss))))))
+
+;; ── the start sweep ──────────────────────────────────────────────────────────
+
+(deftest the-sweep-takes-only-what-nothing-claims
+  (let [tree {10 [11 12] 20 [21] 30 [] 40 [41] 50 []}]
+    (is (= [30 50]
+           (release/leftovers {:own 10 :in-cgroup [10 11 12 20 21 30 40 41 50]
+                               :claimed [20 40] :descendants #(get tree % [])}))
+        "the core and its children, a running run's wrapper and a live session's service with
+         theirs are spared; the rest — a renderer, a stale shell — are taken")
+    (is (= [] (release/leftovers {:own 10 :in-cgroup [10] :claimed [] :descendants (constantly [])})))))
+
+(deftest a-live-sessions-services-and-every-cluster-are-claimed
+  (let [home (str (java.nio.file.Files/createTempDirectory "sweep-home" (make-array java.nio.file.attribute.FileAttribute 0)))
+        put! (fn [rel s] (let [f (java.io.File. (str home "/" rel))] (.mkdirs (.getParentFile f)) (spit f s)))]
+    (put! "state/brian--a/session.edn" (pr-str {:service-states {:repl {:pid 101 :pid-file "x"} :pg {}}
+                                               :member-states {"/w" {:local-edn {:path "p"}}}}))
+    (put! "state/brian--b/session.edn" "not edn {")
+    (put! "state/brian--c/worktree.edn" (pr-str {:pid 999}))
+    (put! "state/brian--c/pg-data/postmaster.pid" "202\n/data\n")
+    (put! "shared/brian/pg-data/postmaster.pid" "303\n/data\n")
+    (is (= #{101 202 303} (release/session-claimed-pids home))
+        "a record's service pids and every postmaster; a down session's worktree.edn claims nothing")))
+
+(deftest a-core-outside-its-unit-sweeps-nothing
+  ;; This JVM is no nido-core.service: its cgroup is a test runner's, which the sweep must never take.
+  (is (nil? (release/sweep! {:home "/nonexistent"} []))))

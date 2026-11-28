@@ -669,6 +669,20 @@
      (catch Throwable e (report! (str "taking back " ws " " turn " run " run) e))))
   nil)
 
+(defn ^{:malli/schema [:=> [:cat :string] [:vector :int]]} live-run-pids
+  "The wrapper pids of every run under `root` still live — its lock held — as the core's start
+   sweep reads them to spare each run's processes: the wrapper and its descendants. A run whose
+   directory keeps no lock or pid, or whose lock is free, has none to spare."
+  [root]
+  (vec (for [^File wd (or (.listFiles (io/file root)) [])
+             ^File td (or (.listFiles wd) [])
+             ^File rd (or (.listFiles td) [])
+             :when (and (.isDirectory rd) (str/starts-with? (.getName rd) "run-")
+                        (.exists (lock-file rd)) (.exists (pid-file rd)))
+             :let [pid (run-pid rd)]
+             :when (and pid (not (try (lock-free? rd) (catch Exception _ true))))]
+         pid)))
+
 (defn ^{:malli/schema [:=> [:cat :map :string :map] [:maybe [:sequential :string]]]} attach-argv
   "What a person runs to enter turn `turn` of `ws`'s session, or nil when its executor has none."
   [{:keys [root executors]} ws {turn :id :as t}]
