@@ -2644,7 +2644,9 @@
                                    (r "b2" 4 :clause-readings (cl :held))]}]
     (with-redefs [ws/list-ids     (constantly ["ws-1"])
                   ws/entries-of   (fn [_ _ kind] (get entries kind))
-                  ws/entry-at-seq (fn [_ _ _] {:format :baseline :load-bearing [{:id "a" :property "p"}]})]
+                  ws/entry-at-seq (fn [_ _ _] {:format :baseline :load-bearing [{:id "a" :property "p"}]})
+                  ws/read-ws      (constantly {:entries [{:seq 9 :amended-by "b1"}]})
+                  record/amendment-changed (constantly #{"a"})]
       (let [all (read-string (with-out-str (t/figures-cmd* {:project "nido"})))]
         (is (= {:flips 1 :pairs 2} (:clause-flip-rate all)) "summed over every run's comparable clause rulings")
         (is (= {"a#2" 1} (:contradicted-clauses all)))

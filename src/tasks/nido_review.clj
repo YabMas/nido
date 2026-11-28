@@ -2909,15 +2909,16 @@
       (into #{} (mapcat (comp keys settled/subjects)) records))))
 
 (defn- amended-by
-  "The seqs of the records `run-id` appended as amendments, on the workstreams its entries `es` were
-   read from — the index's :amended-by stamp. Empty when none can be read."
+  "The records `run-id` appended as amendments, on the workstreams its entries `es` were read from
+   — the index's :amended-by stamp — as `{seq changed-ids}` (`record/amendment-changed`). Empty
+   when none can be read."
   [project es run-id]
   (try
-    (into #{} (for [w  (distinct (keep (comp ::ws meta) es))
-                    e  (:entries (ws/read-ws project w))
-                    :when (= (str run-id) (str (:amended-by e)))]
-                (:seq e)))
-    (catch Exception _ #{})))
+    (into {} (for [w  (distinct (keep (comp ::ws meta) es))
+                   e  (:entries (ws/read-ws project w))
+                   :when (= (str run-id) (str (:amended-by e)))]
+               [(:seq e) (record/amendment-changed project w (:seq e))]))
+    (catch Exception _ {})))
 
 (defn- summed
   "Many runs' figures, per check, per check-less refuted claim and per derivation: in how many runs
@@ -2947,7 +2948,7 @@
    Per subject, its reading sequence in each run, the runs' joined by ` | `; every refuted-after
    count, concatenated; its overturned confirmations and same-text splits summed. :flip-rate sums
    both halves across runs, so it is the rate over every comparable reading, not a mean of rates.
-   Per subject its reversals and repairs of an earlier run's finding, per clause its contradicted
+   Per subject its reversals, the rounds they held, and repairs of an earlier run's finding, per clause its contradicted
    holdings, summed; :clause-flip-rate is summed as :flip-rate is. Per pair of judges, each measure
    of who held what the other refuted, and each ordered pair's flips and pairs, summed — so whether
    one judge's sound readings are systematically the other's refutations is read across runs."
@@ -3007,6 +3008,7 @@
      :text-splits        (counts :text-splits)
      :flip-rate          (reduce #(merge-with + %1 %2) {:flips 0 :pairs 0} (keep :flip-rate figures))
      :reversals          (counts :reversals)
+     :reversal-rounds    (counts :reversal-rounds)
      :repairs            (counts :repairs)
      :contradicted-clauses (counts :contradicted-clauses)
      :clause-flip-rate   (reduce #(merge-with + %1 %2) {:flips 0 :pairs 0} (keep :clause-flip-rate figures))

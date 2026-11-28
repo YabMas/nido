@@ -1563,6 +1563,18 @@
                  first
                  (subject-delta prev))))))
 
+(defn ^{:malli/schema [:=> [:cat :keyword :string :int] [:set :string]]}
+  amendment-changed
+  "The ids of the subjects the record at `n` on `ws-id` rewrote against the entry it supersedes
+   (`subject-delta`'s :changed) — none when it supersedes nothing or either cannot be read."
+  [project ws-id n]
+  (or (try (let [is  (ws/entry-at-seq project ws-id n)
+                 was (some->> (get-in is [:supersedes :seq]) (ws/entry-at-seq project ws-id))]
+             (when (and (map? is) (map? was))
+               (set (:changed (subject-delta was is)))))
+           (catch Exception _ nil))
+      #{}))
+
 (declare lineage-of loop-why-prefix hot-areas lineage-entries)
 
 (defn- in-span
@@ -8423,6 +8435,7 @@
       :text-splits        {id n}
       :flip-rate          {:flips n :pairs m}
       :reversals          {id n}
+      :reversal-rounds    {id n}
       :repairs            {id n}
       :contradicted-clauses {key n}
       :clause-flip-rate   {:flips n :pairs m}
@@ -8506,7 +8519,11 @@
 
    :reversals and :repairs split the run's `:overturns` — confirmations of an id an earlier run had
    found against — by the row's :restated?: of the same words, the judges disagreeing; of words
-   restated since, a repair confirmed. A row recorded before it carried :restated? is in neither.
+   restated since, a repair confirmed. Each counts, per id, the distinct earlier findings (by :seq)
+   overturned, because every round re-reports an overturn that still stands; :reversal-rounds is
+   the judgements that carried a reversal of the id. A repair is this run's only when one of its
+   own amendments rewrote the id (`amended`), so a restatement an earlier run or a person made is
+   in neither. A row recorded before it carried :restated? is in neither.
    :contradicted-clauses counts, per clause key, the judgements that ruled false a clause the run
    had held in the same words (`:contradicts-held-clause`), and :clause-flip-rate is :flip-rate over
    clause rulings (`clause-flip-rate`) — beside the claim series, which a held clause turning false
@@ -8517,7 +8534,8 @@
    and of the clause ones those of an :interface — and :flip-rate-by is :flip-rate per ordered pair
    (`overturned-by`). The text measures only given `texts`. Each present only when non-empty.
 
-   `amended`, when given, is the seqs of the records the run appended. One newer than its last
+   `amended`, when given, is `{seq changed-ids}`: each record the run appended, with the ids of the
+   subjects it rewrote against the record it superseded (`amendment-changed`). One newer than its last
    decision is an amendment no judge read: a check or claim that decision left broken is then
    :amended-unjudged rather than :at-end — handed to an amender and never re-read, so not known
    broken — and the figures say :amended-after with that seq.
@@ -8543,7 +8561,7 @@
         confirmed (frequencies (mapcat :confirmed judgements))
         contradicted (frequencies (mapcat #(map :id (:contradicts-read-once %)) judgements))
         last-seq  (some->> decisions (keep :seq) seq (apply max))
-        amended-after (when last-seq (some->> amended (filter #(> (long %) (long last-seq))) seq (apply max)))
+        amended-after (when last-seq (some->> (keys amended) (filter #(> (long %) (long last-seq))) seq (apply max)))
         unjudged  (fn [row] (if (and amended-after (:at-end row))
                               (assoc row :at-end false :amended-unjudged true)
                               row))
@@ -8558,8 +8576,13 @@
         sequences (reading-sequences (sort-by :seq judgements))
         variance  (if texts (reading-variance (sort-by :seq judgements) texts) {})
         overturns (mapcat :overturns judgements)
-        reversed  (frequencies (map :id (filter #(false? (:restated? %)) overturns)))
-        repaired  (frequencies (map :id (filter #(true? (:restated? %)) overturns)))
+        rewrote   (into #{} cat (vals amended))
+        distinct-by-id (fn [rows] (update-vals (group-by :id (distinct (map #(select-keys % [:id :seq]) rows)))
+                                               count))
+        reversals-of (filter #(false? (:restated? %)) overturns)
+        reversed  (distinct-by-id reversals-of)
+        held      (frequencies (map :id reversals-of))
+        repaired  (distinct-by-id (filter #(and (true? (:restated? %)) (rewrote (:id %))) overturns))
         withdrawn (frequencies (mapcat #(map :clause (:contradicts-held-clause %)) judgements))
         cflip-rate (clause-flip-rate (sort-by :seq judgements))
         by-judge  (overturned-by (sort-by :seq judgements) texts)
@@ -8612,7 +8635,8 @@
       (seq spent-end) (assoc :spent (into (sorted-map) spent-end))
       (seq sequences) (assoc :readings sequences)
       (seq variance)  (merge variance)
-      (seq reversed)  (assoc :reversals (into (sorted-map) reversed))
+      (seq reversed)  (assoc :reversals (into (sorted-map) reversed)
+                             :reversal-rounds (into (sorted-map) held))
       (seq repaired)  (assoc :repairs (into (sorted-map) repaired))
       (seq withdrawn) (assoc :contradicted-clauses (into (sorted-map) withdrawn))
       cflip-rate      (assoc :clause-flip-rate cflip-rate)

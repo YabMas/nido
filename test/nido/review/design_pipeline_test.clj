@@ -1864,7 +1864,7 @@
   (let [f (record/run-figures [{:format :design-decision :seq 15 :recommend :amend
                                 :checks [(check :relation-honest :broken)]
                                 :findings [{:check :relation-honest :claim-id "c1" :claim "x"}]}]
-                              nil nil #{17})]
+                              nil nil {17 #{}})]
     (is (= 17 (:amended-after f)))
     (is (= {:at-end false :amended-unjudged true}
            (select-keys (get-in f [:checks :relation-honest]) [:at-end :amended-unjudged])))
@@ -1872,7 +1872,7 @@
            (select-keys (get-in f [:claims "c1"]) [:at-end :amended-unjudged])))
     (is (true? (get-in (record/run-figures [{:format :design-decision :seq 15 :recommend :amend
                                              :checks [(check :relation-honest :broken)]}]
-                                           nil nil #{14})
+                                           nil nil {14 #{}})
                        [:checks :relation-honest :at-end]))
         "an amendment the last decision already read changes nothing")))
 

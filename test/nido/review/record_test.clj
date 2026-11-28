@@ -3168,9 +3168,9 @@
                                    "p#3" {:ruling :false :text "no re-read."}}
                :contradicts-held-clause [{:clause "p#2" :seq 1}])
             (r 3 :clause-readings {"p#2" {:ruling :held :text "two profiles."}})]
-        f  (record/run-figures es)]
+        f  (record/run-figures es nil nil {2 #{"b"}})]
     (is (= {"a" 1} (:reversals f)) "only a confirmation of the same words is the judges disagreeing")
-    (is (= {"b" 1} (:repairs f)) "a confirmation of restated words is a repair confirmed")
+    (is (= {"b" 1} (:repairs f)) "a confirmation of words the run restated is a repair confirmed")
     (is (not-any? #(contains? (% f) "c") [:reversals :repairs])
         "a row from before :restated? was carried says neither, and is counted as neither")
     (is (= {"p#2" 1} (:contradicted-clauses f)))
@@ -3178,6 +3178,31 @@
         "p#2 held then false flips, p#3 false twice does not, and p#2 over new words pairs with nothing")
     (is (nil? (:clause-flip-rate (record/run-figures (mapv #(assoc % :code-identity (str "t" (:seq %))) es))))
         "rulings at different trees are not the same reading repeated")))
+
+(deftest figures-count-each-earlier-finding-overturned-once
+  ;; Watched: :repairs {highlight-from-server-page-ranges 3} for one earlier-run repair confirmed in
+  ;; three rounds (1075e0/1.1); :reversals {membership-from-decisions 5} for one disagreement with
+  ;; an earlier run's judge, read five times (e17226/1.2).
+  (let [r  (fn [n overturns] {:format :design-decision :seq n :design-seq 1 :code-identity "t"
+                              :recommend :amend :overturns overturns})
+        es [(r 1 [{:id "a" :seq 20 :restated? true} {:id "m" :seq 44 :restated? false}])
+            (r 2 [{:id "a" :seq 20 :restated? true} {:id "m" :seq 44 :restated? false}])
+            (r 3 [{:id "a" :seq 20 :restated? true} {:id "m" :seq 44 :restated? false}
+                  {:id "m" :seq 50 :restated? false}])]
+        f  (record/run-figures es nil nil {9 #{"a"}})]
+    (is (= {"a" 1} (:repairs f)) "one earlier finding repaired is one repair, however many rounds confirm it")
+    (is (= {"m" 2} (:reversals f)) "each earlier finding reversed once, by its seq")
+    (is (= {"m" 4} (:reversal-rounds f)) "the rounds the reversals were held in, said apart")))
+
+(deftest a-restatement-the-run-did-not-make-is-not-its-repair
+  ;; Watched: :repairs counted four ids at 4 where the run's only amendment changed
+  ;; section-summaries (cd4fca/1.3) — restatements by earlier runs, confirmed here.
+  (let [es [{:format :design-decision :seq 1 :design-seq 1 :recommend :proceed
+             :overturns [{:id "earlier" :seq 3 :restated? true} {:id "mine" :seq 3 :restated? true}]}]]
+    (is (= {"mine" 1} (:repairs (record/run-figures es nil nil {5 #{"mine"}})))
+        "only an id the run's own amendment changed")
+    (is (nil? (:repairs (record/run-figures es)))
+        "a run not known to have amended anything repaired nothing")))
 
 (deftest a-tool-failure-stands-only-on-a-failed-call-in-the-judges-stream
   ;; Watched: a judge marked digest-is-gnu-listing unchecked for a tool failure with no shasum call
