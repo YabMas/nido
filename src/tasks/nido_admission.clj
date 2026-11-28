@@ -36,6 +36,29 @@
   (doseq [s ["INT" "QUIT"]]
     (sun.misc.Signal/handle (sun.misc.Signal. s) (reify sun.misc.SignalHandler (handle [_ _] nil)))))
 
+(def ^:private end-grace-ms
+  "How long a command asked to stop has before it is killed. Shorter than the ten seconds a caller
+   that stops the wrapper gives it before killing the wrapper (`nido.platform.process/wait-within!`,
+   the coordinator agent's budget), so the wrapper has killed what it ran before it is killed."
+  5000)
+
+(defn- end-tree!
+  "Stop `p` and everything under it, as the wrapper is stopped: SIGTERM to the whole tree, then,
+   past `end-grace-ms`, a kill to whatever lives on — and return only once none does, so the
+   wrapper, whose end ends the lease and any lock it holds, never ends before the command."
+  [^Process p]
+  (when (.isAlive p)
+    (let [tree     (cons (.toHandle p) (iterator-seq (.iterator (.descendants (.toHandle p)))))
+          deadline (+ (System/currentTimeMillis) end-grace-ms)]
+      (doseq [^java.lang.ProcessHandle h tree] (.destroy h))
+      (loop []
+        (when (and (some #(.isAlive ^java.lang.ProcessHandle %) tree)
+                   (< (System/currentTimeMillis) deadline))
+          (Thread/sleep 100)
+          (recur)))
+      (doseq [^java.lang.ProcessHandle h tree :when (.isAlive h)] (.destroyForcibly h))
+      (.waitFor p))))
+
 (defn- run-holding!
   "Run `argv` holding `lease`, with its process covered by it, and answer its exit code."
   [lease argv]
@@ -45,12 +68,7 @@
         _     (.remove env wait-file-env)
         _     (.put env lease-env (:id lease))
         p     (.start pb)
-        ;; Killed while the command runs, the wrapper takes the command with it rather than leave
-        ;; it running unleased.
-        hook  (Thread. ^Runnable (fn [] (when (.isAlive p)
-                                          (doseq [^java.lang.ProcessHandle d (iterator-seq (.iterator (.descendants (.toHandle p))))]
-                                            (.destroy d))
-                                          (.destroy p))))]
+        hook  (Thread. ^Runnable (fn [] (end-tree! p)))]
     (.addShutdownHook (Runtime/getRuntime) hook)
     (let [lease (admission/cover! lease #{(.pid p)})
           code  (.waitFor p)]
