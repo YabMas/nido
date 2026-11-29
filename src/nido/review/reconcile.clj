@@ -242,10 +242,11 @@
 
 (defn- stopped
   "Where the run stopped, as the entry's `:stopped`: the round and phase, when a
-   person stopped it, the fixer it had launched and not settled, and the repairs
-   that round landed that no reviewer read. Off the report as it was left, or
-   off the `:reason` the shutdown hook sealed one with. nil for a run that
-   stopped between rounds with nothing in flight."
+   person stopped it, the process that died when nobody did, the fixer it had
+   launched and not settled, and the repairs that round landed that no reviewer
+   read. Off the report as it was left, or off the `:reason` the shutdown hook
+   sealed one with. nil for a run that stopped between rounds with nothing in
+   flight."
   [pre final]
   (when-let [{:keys [round phase fixing]} (or (report/in-flight pre)
                                               (get-in pre [:reason :interrupted])
@@ -260,6 +261,7 @@
       (cond-> {:round round}
         phase                    (assoc :phase phase)
         stopped-at               (assoc :at stopped-at)
+        (and (not stopped-at) (:host pre)) (assoc :host (:host pre))
         fixing                   (assoc :fixing
                                         (cond-> {:handed (mapv str (:handed fixing))}
                                           (:layer fixing) (assoc :layer (str (:layer fixing)))

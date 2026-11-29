@@ -31,8 +31,12 @@
    `:launch`, when given, is what started the run and with which arguments — `{:caller ...}` plus
    the options it was given, :max-iters among them. Two runs over one record minutes apart read
    the same from everything else here, and which of them was a person, a driver tick or a retry,
-   and whether either was capped, is what tells a duplicate from a re-run somebody wanted."
-  [{:keys [run-id cwd base started-at context machinery launch]}]
+   and whether either was capped, is what tells a duplicate from a re-run somebody wanted.
+
+   `:host`, when given, is the process running the loop — `nido.review.provenance/host`. A run
+   that dies leaves this report saying `running`, and the code that later settles it is another
+   process; this is what lets that one say which process it is pronouncing dead."
+  [{:keys [run-id cwd base started-at context machinery launch host]}]
   (cond->
    {:schema     schema-version
     :run-id     run-id
@@ -47,7 +51,8 @@
     ;; Filled by `finalize` from the terminal ctx; nil while the run is going and
     ;; nil at the end of one whose status is the whole story. See `stopped-on`.
     :reason     nil}
-    launch (assoc :launch launch)))
+    launch (assoc :launch launch)
+    host   (assoc :host host)))
 
 (defn ^{:malli/schema [:=> [:cat :ReviewReport :Path [:maybe :map]] :ReviewReport]}
   with-judged-tree
@@ -1456,8 +1461,12 @@
 
    Restamped, not dropped. The round named every target before it reviewed any
    of them, so the rows are what say what this run set out to read — which is
-   the one thing a run that stopped can still tell anybody."
-  [round status at]
+   the one thing a run that stopped can still tell anybody.
+
+   `host` is the process that was running the round, stamped on it as `:host`
+   when the round is closed because that process died — nil when the report
+   predates the stamp, or when the run closed its own round on being stopped."
+  [round status at host]
   (letfn [(close-row [row]
             (cond-> row
               (not (terminal-row? row)) (assoc :status status)))
@@ -1466,9 +1475,10 @@
               (cond-> (assoc ph :status status :ended-at at)
                 (seq (:layers ph)) (update :layers #(mapv close-row %)))
               ph))]
-    (-> round
-        (assoc :status status :ended-at at)
-        (update :phases #(mapv close-phase %)))))
+    (cond-> (-> round
+                (assoc :status status :ended-at at)
+                (update :phases #(mapv close-phase %)))
+      host (assoc :host host))))
 
 (defn- forced-terminal
   "`report` stamped terminal as `status`, for a run there is no terminal ctx to
@@ -1481,9 +1491,14 @@
    evidence there is.
 
    Applied to a report that already ended it would overwrite a real verdict, so
-   every caller establishes first that the run never wrote one."
+   every caller establishes first that the run never wrote one.
+
+   An `orphaned` run is one whose process died, so the process the report names
+   as its `:host` is the one that stopped, and the reason and the closed round
+   both name it. An `interrupted` one wrote its own stop and names nobody."
   [report status at]
-  (let [flight (in-flight report)]
+  (let [host   (when (= orphaned-status status) (:host report))
+        flight (cond-> (in-flight report) host (assoc :host host))]
     (cond-> (assoc report
                    :status   status
                    :ended-at at
@@ -1494,7 +1509,7 @@
                                (pos? (repairs-unverified report))
                                (assoc :repairs-unverified (repairs-unverified report))))
       flight (update-in [:rounds (dec (count (:rounds report)))]
-                        close-unfinished-round status at))))
+                        close-unfinished-round status at host))))
 
 (defn ^{:malli/schema [:=> [:cat :ReviewReport :string] :ReviewReport]}
   orphaned
@@ -1686,7 +1701,7 @@
       ;; Constructs the report when nothing seeded it — `report` is nil for a
       ;; caller that folds from scratch — but must not discard what did. The
       ;; loop that emits this event knows only what `init` takes from it; the
-      ;; caller's stamps — `:machinery`, `:launch`, and on `:target` the
+      ;; caller's stamps — `:machinery`, `:launch`, `:host`, and on `:target` the
       ;; `:context`, `:subject`, `:code-cwd`, `:tree` a record run puts there
       ;; before its engine starts — survive under init's fields. A key both
       ;; write is the event's.

@@ -2290,6 +2290,16 @@
     (is (str/includes? out "on ws-9") "what it was holding is somewhere a reader can go")
     (is (empty? (t/orphans-refusal-lines o)))))
 
+(deftest a-run-that-died-is-told-with-the-process-that-hosted-it
+  (let [out (str/join "\n" (t/orphans-settled-lines
+                            {:settled [{:run-id "review-1" :report-path "/r"
+                                        :in-flight {:round 3 :phase "fix"}
+                                        :report {:status "orphaned"
+                                                 :host {:pid 412 :parent-pid 400
+                                                        :parent-command "claude"
+                                                        :core {:run "ws-1" :turn "t-2"}}}}]}))]
+    (is (str/includes? out "its process was pid 412 (under claude, pid 400), core run ws-1 turn t-2"))))
+
 (deftest a-run-a-person-stopped-is-not-told-as-a-crash
   (let [out (str/join "\n" (t/orphans-settled-lines
                             {:settled [{:run-id "review-1" :report-path "/r"

@@ -1910,6 +1910,35 @@
     (is (nil? (:reason o))
         "nothing was in flight, so there is no phase to name")))
 
+(deftest an-orphan-names-the-process-that-died
+  ;; The settle runs in another process, often days later; the host stamped at
+  ;; start is the only record of which process stopped answering.
+  (let [host {:pid 412 :parent-pid 400 :parent-command "claude" :core {:run "ws-1"}}
+        r (drive [{:event :run-started :run-id "review-1" :cwd "/w" :base "main"
+                   :at "2026-06-30T14:00:00Z"}
+                  {:event :phase-started :iter 1 :phase :fix :at "2026-06-30T14:02:01Z"}])
+        r (assoc r :host host)
+        o (report/orphaned r "2026-06-30T14:06:00Z")]
+    (is (= {:round 1 :phase "fix" :host host} (get-in o [:reason :orphaned])))
+    (is (= host (get-in o [:rounds 0 :host])) "the round closed for it says whose it was")))
+
+(deftest a-stopped-run-names-no-dead-process
+  ;; A person's stop is the run recording its own end: nothing died.
+  (let [r (-> (drive [{:event :run-started :run-id "review-1" :cwd "/w" :base "main"
+                       :at "2026-06-30T14:00:00Z"}
+                      {:event :phase-started :iter 1 :phase :review :at "2026-06-30T14:00:01Z"}])
+              (assoc :host {:pid 412}))
+        o (report/interrupted r "2026-06-30T14:03:00Z")]
+    (is (nil? (get-in o [:reason :interrupted :host])))
+    (is (nil? (get-in o [:rounds 0 :host])))))
+
+(deftest the-host-a-caller-stamps-survives-run-started
+  (let [seeded (report/init {:run-id "review-1" :cwd "/w" :base "main" :started-at "t0"
+                             :host {:pid 412}})
+        r (report/apply-event seeded {:event :run-started :run-id "review-1" :cwd "/w"
+                                      :base "main" :at "t1"} nil)]
+    (is (= {:pid 412} (:host r)))))
+
 ;; ---- coverage ------------------------------------------------------------
 
 (defn- reviewed-rows

@@ -103,12 +103,14 @@
      :delegates [design/check design/design-of]}))
 
 (Module review-provenance
-  "Which copy of the review loop's own code a run is executing.
+  "Which copy of the review loop's own code a run is executing, and which process is executing it.
 
    The counterpart of the report's target: the target pins the code under review, this pins the
    code that did the reviewing. Without it a finding about the loop cannot be told from an
    artefact of a stale invocation — a run eleven commits behind main reproduced four record
-   defects those commits had already fixed, and nothing in it said so."
+   defects those commits had already fixed, and nothing in it said so. The process is what a run
+   that died is settled by: the settle runs elsewhere, later, and has nothing else naming the
+   process that stopped."
   (Operation loaded-from
     "The source root the review namespaces came from, the commit it stands at, a hash of the
      machinery as loaded, how far that copy lags main and whether a commit holds it at all — and,
@@ -120,7 +122,18 @@
   (Operation warning
     "One line saying why a run's machinery should not be trusted to be main's, or nil. Pure over
      `loaded-from`'s answer, so the loop's first line and the analysis headline say the same thing."
-    {:signature [:=> [:catn [:machinery [:maybe :map]]] [:maybe :string]]}))
+    {:signature [:=> [:catn [:machinery [:maybe :map]]] [:maybe :string]]})
+  (Operation host
+    "The process running the loop — its pid, its parent's pid and command — and what started it:
+     the core turn it runs under, else the session it was invoked from."
+    {:signature [:function
+                 [:=> [:catn] :map]
+                 [:=> [:catn [:session [:maybe :map]]] :map]
+                 [:=> [:catn [:self [:maybe :map]] [:env [:maybe :map]] [:session [:maybe :map]]] :map]]})
+  (Operation host-words
+    "`host`'s answer as the words a settle line names a dead run's process by, or nil for a report
+     that predates the stamp."
+    {:signature [:=> [:catn [:host [:maybe :map]]] [:maybe :string]]}))
 
 (Module review-report
   "The run's own record, built up event by event and written as it goes."

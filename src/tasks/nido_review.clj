@@ -1119,11 +1119,14 @@
                  "interrupted" "was stopped by a person"
                  "orphaned"    "died — no nido code saw it end"
                  "stopped")
-        where  (or in-flight (get-in report [:reason :interrupted]))]
+        where  (or in-flight (get-in report [:reason :interrupted]))
+        died   (when (= "orphaned" status)
+                 (provenance/host-words (:host report)))]
     (str "  " run-id " " how
          (when where
            (str " in round " (:round where)
                 (if-let [ph (:phase where)] (str "'s " ph " phase") ", between phases")))
+         (when died (str " — its process was " died))
          (case (some-> (:ledger recorded) name)
            "appended"   (str "; what it was holding is on " (:ws-id recorded))
            "superseded" "; a later run's record stands in its place"
@@ -1992,6 +1995,12 @@
                       (some->> (lifecycle/session-from-cwd cwd) :project
                                (get (config/read-projects)) :reviewer)))
 
+(defn- host
+  "The process running a loop over `cwd`, as its report's `:host` — see
+   `provenance/host` — naming the session `cwd` is a worktree of, when it is one."
+  [cwd]
+  (provenance/host (try (lifecycle/session-from-cwd cwd) (catch Exception _ nil))))
+
 (defn- diff-cap-warning
   "A line for a diff-loop cap under 3, or nil. Round 1's repairs are read by round 2, and that
    reading is the one most likely to find what round 1 missed; under 3, whatever it finds is
@@ -2086,7 +2095,8 @@
         report-atom (atom (report/init {:run-id run-id :cwd cwd :base base
                                         :started-at (str (clock))
                                         :context context
-                                        :machinery (provenance/loaded-from cwd)}))
+                                        :machinery (provenance/loaded-from cwd)
+                                        :host (host cwd)}))
         _ (some-> (provenance/warning (:machinery @report-atom)) println)
         _ (some-> (diff-cap-warning max-iters) println)
         _ (some-> (missing-line context) println)
@@ -2575,6 +2585,7 @@
         report-atom (atom (report/init {:run-id run-id :cwd cwd :base nil
                                         :started-at (str (clock))
                                         :machinery (provenance/loaded-from cwd)
+                                        :host (host cwd)
                                         :launch (cond-> {:caller (or caller "cli")
                                                          :max-iters max-iters
                                                          :budget budget

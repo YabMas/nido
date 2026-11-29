@@ -2721,7 +2721,8 @@
    be a count nobody made. Every other count is derived from the rounds the
    report folded, the same derivation a finished run's entry makes.
 
-   `:stopped` is where it stopped: the round, the phase, the fixer that was
+   `:stopped` is where it stopped: the round, the phase, the process that died
+   (`nido.review.provenance/host`) when nobody stopped it, the fixer that was
    running with the operation that undoes it, and the repairs that round had
    already landed that no reviewer read."
   (-> (into [] (remove #(and (vector? %) (#{:status :fix-attempts} (first %))))
@@ -2733,6 +2734,16 @@
               [:round int?]
               [:phase {:optional true} string?]
               [:at {:optional true} string?]
+              [:host {:optional true}
+               [:map {:closed true}
+                [:pid int?]
+                [:parent-pid {:optional true} int?]
+                [:parent-command {:optional true} string?]
+                [:core {:optional true} [:map-of keyword? string?]]
+                [:session {:optional true}
+                 [:map {:closed true}
+                  [:project {:optional true} [:maybe string?]]
+                  [:session string?]]]]]
               [:fixing {:optional true}
                [:map {:closed true}
                 [:layer {:optional true} [:maybe string?]]

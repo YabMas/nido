@@ -137,3 +137,21 @@
         (is (false? (:self-review? m)))
         (is (nil? (:own-copy? m))))
       (finally (fs/delete-tree dir) (fs/delete-tree target)))))
+
+(deftest the-host-names-the-process-and-what-started-it
+  (is (= {:pid 412 :parent-pid 400 :parent-command "claude"
+          :core {:run "ws-1" :turn "t-2"}
+          :session {:project "nido" :session "s"}}
+         (provenance/host {:pid 412 :parent-pid 400 :parent-command "claude"}
+                          {"NIDO_CORE_RUN" "ws-1" "NIDO_CORE_TURN" "t-2" "NIDO_CORE_UNIT" ""
+                           "HOME" "/h"}
+                          {:project "nido" :session "s" :worktree "/w" :instance-id "i"}))
+      "only the core's variables, and an empty one is none"))
+
+(deftest a-loop-run-by-hand-is-named-by-its-pid-alone
+  (is (= {:pid 412} (provenance/host {:pid 412 :parent-pid nil} {} nil)))
+  (is (pos? (:pid (provenance/host)))))
+
+(deftest a-report-from-before-the-stamp-names-no-process
+  (is (nil? (provenance/host-words nil)))
+  (is (= "pid 412" (provenance/host-words {:pid 412}))))

@@ -1,6 +1,7 @@
 ;; src/nido/review/provenance.clj
 (ns nido.review.provenance
-  "Which copy of the review loop's own code a run is executing.
+  "Which copy of the review loop's own code a run is executing, and which
+   process is executing it (`host`).
 
    The report pins the revision of the code REVIEWED and said nothing about the
    revision of the code that DID the reviewing, so nothing in a run separated a
@@ -210,3 +211,67 @@
                         "the reviewed branch changes the loop, and this run is executing the code it replaces")))]
     (when (seq parts)
       (str "warning: review machinery at " root " " (str/join "; " parts)))))
+
+(def ^:private core-env
+  "The variables the core sets on every turn it starts, under the key each takes
+   on `host`'s `:core`. `NIDO_CORE_RUN` stands where `NIDO_CORE_WS` does for a
+   Run's stream, so at most one of those two is ever present."
+  {"NIDO_CORE_RUN"  :run
+   "NIDO_CORE_WS"   :ws
+   "NIDO_CORE_TURN" :turn
+   "NIDO_CORE_UNIT" :unit})
+
+(defn- this-process
+  "This process's pid, and its parent's pid and command, as `host` stamps them."
+  []
+  (let [self   (java.lang.ProcessHandle/current)
+        parent (.orElse (.parent self) nil)]
+    {:pid            (.pid self)
+     :parent-pid     (some-> parent .pid)
+     :parent-command (some-> parent .info .command (.orElse nil) fs/file-name str)}))
+
+(defn ^{:malli/schema [:function
+                       [:=> [:cat] :map]
+                       [:=> [:cat [:maybe :map]] :map]
+                       [:=> [:cat [:maybe :map] [:maybe :map] [:maybe :map]] :map]]}
+  host
+  "The process running this loop and what started it: `{:pid :parent-pid
+   :parent-command :core {:run :ws :turn :unit} :session {:project :session}}`,
+   each key absent when there is nothing to say.
+
+   `:loaded-from` says which code ran; this says which process ran it. A report
+   only ever goes on saying `running` because that process died, and a reader
+   settling it — weeks later, from another process — has nothing else naming
+   the one it is pronouncing dead. `:core` is the turn the core started it
+   under; a loop a person or an agent ran by hand has none, and `:session` is
+   then what names it.
+
+   `self` is the process as `this-process` reads it and `env` the environment,
+   both seams for tests;
+   `session` is `nido.session.lifecycle/session-from-cwd`'s answer for where
+   the loop was invoked, which this namespace may not ask for."
+  ([] (host nil))
+  ([session] (host (this-process) (System/getenv) session))
+  ([self env session]
+   (let [core (into {} (keep (fn [[var k]] (when-let [v (not-empty (get env var))] [k v])))
+                    core-env)]
+     (cond-> (into {} (remove (comp nil? val)) self)
+       (seq core)         (assoc :core core)
+       (:session session) (assoc :session (select-keys session [:project :session]))))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :string]]}
+  host-words
+  "`host`'s map as the words a settle line names the dead process by — `pid 412
+   (under claude, pid 400), core Run ws-… turn t-…` — or nil when the report
+   predates the stamp. Pure, so a report read back from JSON reads the same."
+  [{:keys [pid parent-pid parent-command core session]}]
+  (when pid
+    (str "pid " pid
+         (when parent-pid
+           (str " (under " (when parent-command (str parent-command ", ")) "pid " parent-pid ")"))
+         (when (seq core)
+           (str ", core "
+                (str/join " " (keep (fn [k] (when-let [v (get core k)] (str (name k) " " v)))
+                                    [:run :ws :unit :turn]))))
+         (when-let [s (:session session)]
+           (str ", session " (when-let [p (:project session)] (str p "/")) s)))))

@@ -417,6 +417,32 @@
             a park keeps from run to run")
        (is (= "appended" (get-in (read-back "review-dead") [:review-entry :ledger])))))))
 
+(deftest a-dead-run-leaves-the-process-that-hosted-it-on-the-ledger
+  ;; Whoever reads the entry was not there: the pid and what started it are the
+  ;; only way to ask which process went, and the ledger's closed schema has to
+  ;; admit them or the entry is lost.
+  (in-tmp-ws
+   (fn [ws-id]
+     (write-run! (assoc (report-in "review-dead" tree killed-mid-fix)
+                        :host {:pid 412 :parent-pid 400 :parent-command "claude"
+                               :core {:run "ws-1" :turn "t-2"}
+                               :session {:project "nido" :session "s"}})
+                 (* 5 60 1000))
+     (reconcile/settle! {:cwd tree :run-id "review-mine"})
+     (let [entry (ws/latest-entry :brian ws-id :review-settled)]
+       (is (= {:pid 412 :parent-pid 400 :parent-command "claude"
+               :core {:run "ws-1" :turn "t-2"} :session {:project "nido" :session "s"}}
+              (get-in entry [:stopped :host])))))))
+
+(deftest a-stopped-run-names-no-host-on-the-ledger
+  (in-tmp-ws
+   (fn [ws-id]
+     (write-run! (assoc (report-in "review-stopped" tree killed-mid-fix)
+                        :host {:pid 412} :interrupted-at "2026-09-01T10:00:00Z")
+                 (* 5 60 1000))
+     (reconcile/settle! {:cwd tree :run-id "review-mine"})
+     (is (nil? (get-in (ws/latest-entry :brian ws-id :review-settled) [:stopped :host]))))))
+
 (deftest a-person-stopping-a-fix-is-not-labelled-an-accident
   (in-tmp-ws
    (fn [ws-id]
