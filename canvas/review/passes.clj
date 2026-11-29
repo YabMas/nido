@@ -109,8 +109,10 @@
    fix is recognisably the same one."
   (Operation finding-id "A finding's identity, derived from what it is about."
     {:signature [:=> [:catn [:f Finding]] :string]})
+  (Operation repair-files "The files a reviewer or a warden names as where a repair is written."
+    {:signature [:=> [:catn [:xs :any]] [:vector :string]]})
   (Operation normalize-finding "A reviewer's native finding in nido's shape."
-    {:signature [:=> [:catn [:raw :map]] Finding]})
+    {:signature [:=> [:catn [:raw :map]] Finding] :delegates [repair-files]})
   (Operation parse-output "A reviewer's structured output as findings."
     {:signature [:=> [:catn [:json-str :string]] :any] :delegates [normalize-finding]})
   (Operation composition-schema "The findings schema for the whole-stack pass."

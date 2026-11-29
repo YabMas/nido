@@ -20,7 +20,8 @@
           "priority",
           "reach",
           "contradicts",
-          "code_location"
+          "code_location",
+          "repair_files"
         ],
         "properties": {
           "title": {
@@ -80,6 +81,12 @@
               "string",
               "null"
             ]
+          },
+          "repair_files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       }

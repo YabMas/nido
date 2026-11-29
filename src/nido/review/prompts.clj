@@ -1561,6 +1561,8 @@
                (str "- [P" (:priority f) "] " (:title f) "\n"
                     "  id: " (or (:handle f) (:id f)) "\n"
                     "  file: " (:file f) ":" (:line-start f) "-" (:line-end f) "\n"
+                    (when-let [r (seq (:repair-files f))]
+                      (str "  the repair is written in: " (str/join ", " r) "\n"))
                     (when-let [k (:kind f)]
                       (str "  kind: " k
                            (when-let [a (seq (:across f))]
@@ -1661,11 +1663,13 @@
          "\n")))
 
 (defn- cited-block
-  "Each file this round's findings cite, with the layers that touch it — see
+  "Each file this round's findings cite or name as a repair site, with the
+   layers that touch it — see
    `nido.review.stages/cited-files`. Every one, whatever the stack map's cap."
   [cited]
   (when (seq cited)
-    (str "WHERE THE CITED FILES LIVE — every file a finding below cites, with\n"
+    (str "WHERE THE CITED FILES LIVE — every file a finding below cites or names\n"
+         "as where its repair is written, with\n"
          "the layers that touch it, bottom to top. The stack map caps each\n"
          "layer's list; this does not, so own a finding from here and never from\n"
          "a guess past a `+N more`. The LAST layer named is the highest toucher,\n"
@@ -1691,6 +1695,8 @@
                      (str " · across " (str/join " + " (:layers f))))
                    "\n  " (:title f)
                    "\n  " (:file f) ":" (:line-start f) "-" (:line-end f)
+                   (when-let [r (seq (:repair-files f))]
+                     (str "\n  the reviewer says the repair is written in: " (str/join ", " r)))
                    (when-let [c (:contradicts f)]
                      (str "\n  it departs from, in the reviewer's own citation: " c))
                    (when-let [c (:miscited f)]
@@ -2435,7 +2441,10 @@
    "                             created this defect, or null when the branch\n"
    "                             arrived with it>,\n"
    (if layered?
-     "               \"owner_layer\": \"<layer label from the stack below>\",\n"
+     (str "               \"owner_layer\": \"<layer label from the stack below>\",\n"
+          "               \"repair_files\": [\"<absolute path of each file the\n"
+          "                             repair edits, when that is not only the\n"
+          "                             finding's own file>\"],\n")
      "")
    "               \"disposition\": \""
    (clojure.string/join "|" (map (comp name :disposition) disposition-vocabulary))
@@ -2519,9 +2528,14 @@
       "own touches is not its to edit — the layers above are rebased onto its\n"
       "fix, and a conflict there rolls the whole attempt back. So own a repair\n"
       "at the HIGHEST layer touching every file it must edit, even where the\n"
-      "cause sits lower, and say so in `because`. For the finding's own file the\n"
-      "loop moves a lower owner up for you; a repair that needs other files is\n"
-      "yours to place from the file lists in the stack map. That the edit lives\n"
+      "cause sits lower, and say so in `because`. The loop moves a lower owner\n"
+      "up to the highest layer touching where the repair is written: the files\n"
+      "in `repair_files`, or the reviewer's where you give none, or else the\n"
+      "finding's own file. So when the repair edits another file — a test, a\n"
+      "caller — name every file it edits there, the finding's own included when\n"
+      "it is edited too; otherwise the loop places the repair by its symptom.\n"
+      "A reviewer's are placed for you under WHERE THE CITED FILES LIVE; any\n"
+      "other you place from the stack map's file lists. That the edit lives\n"
       "in another layer's file is a reason to move owner_layer, never a ground\n"
       "for `park`. A finding you move UP onto a layer whose own head already\n"
       "holds the remedy is not `fix`: it is a broken intermediate, a `deviation`\n"

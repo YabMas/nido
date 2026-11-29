@@ -475,6 +475,9 @@
                  ;; Whether it names a round BEFORE this one is `attributed-before`.
                  :introduced-by-round (let [n (:introduced_by_round r)]
                                         (when (and (integer? n) (pos? n)) n))
+                 ;; Where the repair is written, when the warden read that it is
+                 ;; not only the finding's file. `within-the-fence` places by it.
+                 :repair-files (not-empty (pass/repair-files (:repair_files r)))
                  :because     (:because r)}]
     ;; The demotion runs FIRST: the field it clears is sometimes `because`
     ;; itself — a decline is not one without a reason — and clearing it after
@@ -957,9 +960,9 @@
               toc)))))
 
 (defn- cited-files
-  "Every distinct file `findings` cite, each with the layers touching it —
-   `{:file :layers}`, in the order first cited. Read by the warden beside the
-   stack map.
+  "Every distinct file `findings` cite or name as a repair site, each with the
+   layers touching it — `{:file :layers}`, in the order first named. Read by the
+   warden beside the stack map.
 
    The map lists each layer's files capped, and the warden owns a finding at
    the highest layer touching its file. A file past the cap is one it cannot
@@ -967,10 +970,13 @@
    calls it, in its own words unable to verify — and the guess reached a
    fixer, then a person's standing list. Uncapped here because these are the
    only files a ruling has to place. A file no layer touches is listed with
-   none, which is itself the answer."
+   none, which is itself the answer. A repair site counts as a cited file: the
+   owner a ruling names is the layer allowed to edit where the repair is
+   written, which is often a test beside the file the finding cites."
   [cwd toc findings]
   (into []
-        (comp (keep :file) (map str) (remove str/blank?) (distinct)
+        (comp (mapcat #(cons (:file %) (:repair-files %)))
+              (remove nil?) (map str) (remove str/blank?) (distinct)
               (map (fn [f] {:file f :layers (touching cwd toc f)})))
         findings))
 
@@ -1004,10 +1010,17 @@
 
 (defn ^{:malli/schema [:=> [:cat :Path :any :any] :any]}
   within-the-fence
-  "`findings` with every `:fix` ruling owned by a layer whose fixer may edit the
-   finding's file: one owned below the highest layer touching that file is moved
-   up to it, and its `:because` says so. Every other ruling, and every finding
-   with no file or on an unlayered branch, is returned as it was.
+  "`findings` with every `:fix` ruling owned by a layer whose fixer may edit
+   where its repair is written: one owned below the highest layer touching those
+   files is moved up to it, and its `:because` says so. Every other ruling, and
+   every finding with no file or on an unlayered branch, is returned as it was.
+
+   Where the repair is written is the finding's `:repair-files` when it names
+   any — the warden's, else the reviewer's — and its `:file` otherwise. Not the
+   two together: a symptom cited in a file a higher layer touches, repaired in
+   a file only a lower one touches, moved up by its symptom went to a fixer that
+   could not make the repair. Of several repair files the highest toucher of
+   any is the one whose fixer may edit them all.
 
    The warden attributes by where a defect was CAUSED, and the fixer is fenced by
    where a repair may be WRITTEN — every file a layer above its own touches is
@@ -1027,8 +1040,13 @@
     findings
     (let [at  (into {} (map-indexed (fn [i {:keys [label]}] [label i])) toc)
           top (dec (count toc))]
-      (mapv (fn [{:keys [owner-layer disposition file] :as f}]
-              (let [highest (when (= :fix disposition) (placed-on cwd toc nil file))]
+      (mapv (fn [{:keys [owner-layer disposition file repair-files] :as f}]
+              (let [sites   (or (seq repair-files) [file])
+                    placed  (when (= :fix disposition)
+                              (keep (fn [site]
+                                      (when-let [l (placed-on cwd toc nil site)] [l site]))
+                                    sites))
+                    [highest site] (when (seq placed) (apply max-key (comp at first) placed))]
                 (if (and highest (> (at highest) (get at owner-layer top)))
                   (assoc f
                          :owner-layer highest
@@ -1037,7 +1055,8 @@
                                    (remove str/blank?
                                            [(:because f)
                                             (str "moved up from " owner-layer " to " highest
-                                                 ", the highest layer touching " file
+                                                 ", the highest layer touching " site
+                                                 (when (seq repair-files) ", where the repair is written")
                                                  ": a fixer below it may not edit that file")])))
                   f)))
             findings))))
@@ -3631,6 +3650,9 @@
    its own id as its handle for the same reason — an unrecognised repeat costs a
    round, an invented one loses a defect.
 
+   A warden's `:repair-files` replaces the reviewer's: it read the stack map
+   the reviewer never saw. Naming none leaves the reviewer's standing.
+
    `:class-of` is the handle of the finding the warden named in `sibling_of`,
    resolved through the same `handles` and as strictly: a link to an id this
    run never issued is no link. It welds nothing — see `with-sweep-memory`,
@@ -3652,7 +3674,8 @@
                                  :because     (or (:because r)
                                                   (when-not r "the warden did not rule on this finding"))})]
               (advisory-ruling
-               (assoc merged :handle (resolve-handle handles merged)))))
+               (cond-> (assoc merged :handle (resolve-handle handles merged))
+                 (:repair-files r) (assoc :repair-files (:repair-files r))))))
           findings)))
 
 (def ^:private promoted-by

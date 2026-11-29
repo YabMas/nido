@@ -107,6 +107,22 @@
                                    :title "Remove the extra accumulation"})}
            (first findings)))))
 
+(deftest a-finding-carries-the-files-its-repair-edits-only-when-it-names-one
+  ;; A repair written in a test beside the cited file left that test unplaced,
+  ;; and the warden owned the finding by guessing past the stack map's cap.
+  (let [out (fn [v]
+              (-> (str "{\"findings\":[{\"title\":\"t\",\"body\":\"b\","
+                       "\"code_location\":{\"absolute_file_path\":\"/w/a.clj\","
+                       "\"line_range\":{\"start\":1,\"end\":1}},"
+                       "\"repair_files\":" v "}],\"overall_correctness\":\"correct\"}")
+                  pass/parse-output :findings first))]
+    (is (= ["/w/a.clj" "/w/a_test.clj"]
+           (:repair-files (out "[\" /w/a.clj \",\"/w/a_test.clj\",\"\",\"/w/a.clj\"]")))
+        "trimmed, blanks and repeats dropped, in the order named")
+    (doseq [v ["[]" "null" "[\"  \"]"]]
+      (is (not (contains? (out v) :repair-files))
+          (str v " names no repair site, so the finding has no such key")))))
+
 (deftest parse-output-drops-the-priority-the-title-repeats
   ;; The reviewer states its priority twice — `[P1]` on the title and the
   ;; `priority` field — and every reader renders the field. A title that keeps

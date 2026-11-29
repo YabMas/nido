@@ -44,9 +44,21 @@
   [title]
   (str/replace (str title) leading-priority-re ""))
 
+(defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
+  repair-files
+  "The paths a `repair_files` answer names, trimmed, blank and repeated ones
+   dropped, in the order given. Shared by a reviewer's finding and a warden's
+   ruling, which answer the same question about the same repair."
+  [xs]
+  (into [] (comp (map #(str/trim (str %))) (remove str/blank?) (distinct))
+        (when (sequential? xs) xs)))
+
 (defn ^{:malli/schema [:=> [:cat :map] :Finding]}
   normalize-finding
   "Codex native finding (keyword keys) -> normalized finding.
+
+   `repair-files` is added only when the reviewer named one: most repairs edit
+   the cited file alone, and the readers test the key.
 
    `kind`, `remedy` and `layers` are added only when the finding carries them,
    which is only ever the composition pass: a layer review is not asked for
@@ -69,6 +81,8 @@
       ;; reason: a reviewer holding no invariant answers "" as readily as null.
       (not (str/blank? (str (:contradicts raw))))
       (assoc :contradicts (str/trim (str (:contradicts raw))))
+      (seq (repair-files (:repair_files raw)))
+      (assoc :repair-files (repair-files (:repair_files raw)))
       (:kind raw)         (assoc :kind (keyword (:kind raw)))
       (:remedy raw)       (assoc :remedy (keyword (:remedy raw)))
       (seq (:layers raw)) (assoc :layers (vec (:layers raw))))))

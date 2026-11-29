@@ -34,7 +34,7 @@
     (is (= :continue (:decision d)))
     (is (= [{:id "aa11" :same-as nil :sibling-of nil :owner-layer "drop-legacy" :disposition :fix
              :authority nil :of nil :duplicate-of nil :sweep false
-             :introduced-by-round nil :because "real"}]
+             :introduced-by-round nil :repair-files nil :because "real"}]
            (:rulings d))
         "sweep defaults false — a ruling that does not claim a class is not one")))
 
@@ -6120,6 +6120,44 @@
     (let [f (ruling {})]
       (is (= [f] (stages/within-the-fence "/w" [] [f]))))))
 
+(deftest a-fix-is-fenced-by-where-its-repair-is-written-not-by-its-symptom
+  ;; review-9c3bdadf round 2: the warden owned a finding cited in render.clj at
+  ;; the layer owning the describer files its repair edits, the fence moved it to
+  ;; the highest toucher of render.clj, and that fixer repaired nothing.
+  (let [toc [{:label "described-anchors" :files ["src/describe.clj" "src/render.clj"]}
+             {:label "highlight-tool"    :files ["src/render.clj"]}]
+        f   {:id "b74a" :file "/w/src/render.clj" :disposition :fix
+             :owner-layer "described-anchors" :because "the repair is in the describer"
+             :repair-files ["/w/src/describe.clj"]}]
+    (is (= [f] (stages/within-the-fence "/w" toc [f]))
+        "the only toucher of the repair file keeps it")
+    (testing "with no repair site named, the cited file is the one placed by"
+      (is (= "highlight-tool"
+             (:owner-layer (first (stages/within-the-fence
+                                   "/w" toc [(dissoc f :repair-files)]))))))
+    (testing "of several repair files, the highest toucher of any, so its fixer may edit them all"
+      (let [[g] (stages/within-the-fence
+                 "/w" toc [(assoc f :repair-files ["/w/src/describe.clj" "/w/src/render.clj"])])]
+        (is (= "highlight-tool" (:owner-layer g)))
+        (is (str/includes? (:because g) "touching /w/src/render.clj, where the repair is written"))))
+    (testing "a repair file no layer touches moves nothing"
+      (is (= [(assoc f :repair-files ["/w/src/new.clj"])]
+             (stages/within-the-fence "/w" toc [(assoc f :repair-files ["/w/src/new.clj"])]))))))
+
+(deftest a-wardens-repair-files-replace-the-reviewers
+  (let [rule (fn [r] (first (stages/apply-rulings
+                             [{:id "aa11" :title "t" :repair-files ["/w/reviewer.clj"]}]
+                             [(merge {:id "aa11" :disposition :fix} r)] {})))]
+    (is (= ["/w/warden.clj"] (:repair-files (rule {:repair-files ["/w/warden.clj"]})))
+        "the warden read the stack map the reviewer never saw")
+    (is (= ["/w/reviewer.clj"] (:repair-files (rule {:repair-files nil})))
+        "a warden naming none leaves the reviewer's standing"))
+  (is (= ["/w/a_test.clj"]
+         (-> (str "```json\n{\"decision\":\"continue\",\"findings\":"
+                  "[{\"id\":\"aa11\",\"disposition\":\"fix\","
+                  "\"repair_files\":[\"/w/a_test.clj\",\"\"]}]}\n```")
+             stages/parse-warden-decision :rulings first :repair-files))))
+
 (deftest the-warden-stage-routes-its-fix-rulings-inside-the-fence
   ;; Through the stage, so a ruling the fix plan reads is the one routed: the
   ;; function existing is not the same as the warden's answer passing through it.
@@ -6577,6 +6615,21 @@
     (is (str/includes? out "- /w/src/elsewhere.clj — no layer of this stack"))
     (is (= "transport" (stages/placed-on "/w" toc nil "/w/src/entitlement.clj"))
         "placement is still the highest toucher, the last layer the block names")))
+
+(deftest the-warden-is-told-the-layers-of-a-findings-repair-site
+  ;; review-a859e3bc round 2: a finding cited file_management.clj and its body
+  ;; named the test its repair edits; only the cited file was placed, and the
+  ;; warden could not confirm no higher layer touched the test.
+  (let [toc   [{:label "image-profile" :files ["src/fm.clj" "test/fm_test.clj"]}
+               {:label "upload" :files ["test/fm_test.clj"]}]
+        cited (#'stages/cited-files "/w" toc [{:file "/w/src/fm.clj"
+                                              :repair-files ["/w/test/fm_test.clj"]}])]
+    (is (= [{:file "/w/src/fm.clj" :layers ["image-profile"]}
+            {:file "/w/test/fm_test.clj" :layers ["image-profile" "upload"]}]
+           cited))
+    (is (str/includes? (prompts/warden-prompt {:findings [] :history [] :design nil
+                                               :toc toc :cited cited})
+                       "- /w/test/fm_test.clj — image-profile, upload"))))
 
 (deftest a-layers-reviewer-is-told-what-is-already-ruled-against-it
   ;; poll-domain's round-3 and round-4 prompts were byte-identical and named
