@@ -1618,10 +1618,10 @@
   "The judge stage's ctx, and whether a judge was launched, at `tree`, from `c`, with `entries`
    (`{kind [entry]}`) on the workstream and `subject` as the record judged. `judge` is what
    `judge-fn` returns when one is launched; `stage` and `judge-fn` name the pipeline."
-  [{:keys [tree entries subject stage judge-fn judge c answer]
+  [{:keys [tree entries subject stage judge-fn judge c answer seen]
     :or   {stage record/judge-stage judge-fn #'record/baseline-review! c (ctx) answer {:seq 99}}}]
   (let [launched (atom 0) appended (atom [])]
-    (with-redefs-fn {judge-fn                    (fn [_] (swap! launched inc) judge)
+    (with-redefs-fn {judge-fn                    (fn [o] (some-> seen (reset! o)) (swap! launched inc) judge)
                      #'record/append!            (fn [_ r] (swap! appended conj r) answer)
                      #'stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                      #'stages/cited-baseline  (fn [_ _] a-baseline)
@@ -1664,6 +1664,22 @@
                            (assoc-in base [:entries :baseline-review]
                                      [(assoc standing-review :read-once ["c1"])]))))
           "nor one resting on a first reading, which is owed another"))))
+
+(deftest round-1-over-a-first-reading-asks-the-judge-that-did-not-give-it
+  ;; Watched: round 1 rejudged codex's read-once :ask with codex, at the same tree, and got the same
+  ;; question reworded; the second reading that could pair it came only in round 2, from claude.
+  (let [seen (atom nil)
+        once (assoc standing-review :read-once ["c1"] :judged-by {:reviewer :codex})
+        base {:tree "tree-a" :subject (assoc a-baseline :seq 1) :seen seen
+              :c (ctx :config {:cwd "/w" :run-id "r1" :reviewer :codex})
+              :entries {:baseline [(assoc a-baseline :seq 1)] :baseline-review [once]}
+              :judge {:format :baseline-review :verdict :sufficient :reason "ok"}}
+        {out :ctx} (judged-over-ledger base)]
+    (is (= "read-once" (get-in out [:rejudged :because])))
+    (is (= :claude (:reviewer @seen)) "the first reading is put to the other judge, the one it pairs with")
+    (judged-over-ledger (assoc base :tree "tree-b"))
+    (is (= :codex (:reviewer @seen))
+        "a judgement read at another tree is owed no second reading, so the run's own reviewer reads")))
 
 (deftest a-design-holding-a-recut-at-this-tree-points-at-it-and-is-not-judged-again
   ;; A second design run started 26 s after one that appended a recut, at the same identity, and
@@ -2196,6 +2212,27 @@
         "so a confirmation of what the amendment left alone settles in round 2, not at the cap")
     (judged-over {:review refuting :seen seen} (ctx :config config :iter 3 :carry (:carry r2)))
     (is (= :codex (:reviewer @seen)) "and the judges keep alternating")))
+
+(deftest a-subject-whose-confirmation-was-refuted-is-read-next-by-its-refuter
+  ;; Watched: claude refuted, in every round it read, text codex had confirmed; alternation gave each
+  ;; amendment's first reading to codex, and the run ended at the cap on one of them.
+  (let [appended (atom [])
+        seen     (atom nil)
+        once     (assoc confirming :seq 2 :run-id "r0" :judged-by {:reviewer :codex})
+        refuting (assoc confirming :verdict :falsified :reason "two summing paths" :confirmed []
+                        :findings [(assoc a-finding :claim-id "invoice-resums")])
+        config   {:cwd "/w" :run-id "r1" :reviewer :claude}
+        r1       (judged-over {:review refuting :reviews [once] :appended appended}
+                              (ctx :config config))
+        _        (is (= ["invoice-resums"] (map :id (:contradicts-read-once (first @appended)))))
+        r2       (judged-over {:review refuting :seen seen} (ctx :config config :iter 2 :carry (:carry r1)))]
+    (is (= :claude (:reviewer @seen)) "the refuter reads the amended subject, not the judge it refuted")
+    (judged-over {:review confirming :seen seen} (ctx :config config :iter 3 :carry (:carry r2)))
+    (is (= :claude (:reviewer @seen)) "and goes on reading it while it still finds against it")
+    (let [r3 (judged-over {:review confirming} (ctx :config config :iter 3 :carry (:carry r2)))]
+      (is (nil? (get-in r3 [:carry :refuted-by])) "until it finds nothing against it")
+      (judged-over {:review confirming :seen seen} (ctx :config config :iter 4 :carry (:carry r3)))
+      (is (= :codex (:reviewer @seen)) "when the other judge reads it again, the reading that pairs"))))
 
 (deftest a-stand-in-answer-hands-the-next-round-to-the-reviewer-it-stood-in-for
   ;; Pairing counts who was asked (`settled/independent?`), so the stand-in's claude reading pairs

@@ -6953,11 +6953,47 @@
    before its amendment is read, and every same-judge confirmation before it would settle nothing.
 
    Keyed on who ANSWERED, not who was asked: when a stand-in answered for the run's reviewer, the
-   reviewer asked next is the one it stood in for, which `independent?` pairs with it."
+   reviewer asked next is the one it stood in for, which `independent?` pairs with it.
+
+   Except while a subject's confirmation was refuted by the other judge (`refuted-by-carry`): its
+   refuter reads every round until it stops finding against the subject. Alternation would hand
+   each amendment of it to the judge that confirmed the refuted text, whose first reading of the
+   new text a cap can then end the run on — its refuter never shown it. Refuters that disagree
+   leave the rounds alternating, as either one taking them all would starve the other."
   [ctx reviewer]
-  (if-let [answered (get-in ctx [:carry :judged-by :reviewer])]
-    (codex/other-reviewer answered)
-    reviewer))
+  (let [refuters (into #{} (map :reviewer) (vals (get-in ctx [:carry :refuted-by])))]
+    (cond
+      (= 1 (count refuters))                       (first refuters)
+      (get-in ctx [:carry :judged-by :reviewer])   (codex/other-reviewer
+                                                    (get-in ctx [:carry :judged-by :reviewer]))
+      :else                                        reviewer)))
+
+(defn- round-judge
+  "Who reads this round (`reading-judge`), where round 1 asks again over `j`, the newest judgement on
+   the ledger, for the reason `again` (`rejudged`). Over a :read-once one it is the reviewer that
+   did not answer `j`: a first reading is owed a second only by another judge (`independent?`), so
+   `j`'s own judge would restate it and settle nothing."
+  [ctx reviewer again j]
+  (reading-judge (cond-> ctx
+                   (and (= "read-once" (:because again)) (:judged-by j))
+                   (assoc-in [:carry :judged-by] (:judged-by j)))
+                 reviewer))
+
+(defn- refuted-by-carry
+  "`ctx` carrying, per subject whose read-once confirmation `record` denied
+   (:contradicts-read-once), who denied it — for `reading-judge`, which sends the subject's next
+   reading to that judge. A subject leaves it once a reading by its refuter finds nothing against
+   it, which is also how one settled since, or amended away, leaves it."
+  [ctx record]
+  (if-let [j (:judged-by record)]
+    (let [found (into #{} (mapcat refuted-ids) (:findings record))
+          kept  (into {} (remove (fn [[id r]] (and (= (:reviewer r) (:reviewer j)) (not (found id)))))
+                      (get-in ctx [:carry :refuted-by]))
+          now   (into kept (map (fn [{:keys [id]}] [id j])) (:contradicts-read-once record))]
+      (if (seq now)
+        (assoc-in ctx [:carry :refuted-by] now)
+        (update ctx :carry dissoc :refuted-by)))
+    ctx))
 
 (defn- judged-by-carry
   "`ctx` carrying who answered `record`, for the next round's `reading-judge` — unless no judge
@@ -7382,8 +7418,9 @@
         stands? #(and (seq (:findings %)) (not (report/review-holds? %)))
         lost    (ledger-lost ctx ledger)
         reused  (standing-judgement ctx ledger :baseline-review :baseline-seq subject reading stands?)
-        again   (rejudged ctx ledger subject reading
-                          (newest-judgement ledger :baseline-review :baseline-seq subject) stands?)
+        newest  (newest-judgement ledger :baseline-review :baseline-seq subject)
+        again   (rejudged ctx ledger subject reading newest stands?)
+        judge   (round-judge ctx reviewer again newest)
         asked   (cond reused #{} subject (owed-rulings subject settled))
         lineage (if (and project subject)
                   (lineage-of project ws-id :baseline-review :baseline-seq subject)
@@ -7391,8 +7428,8 @@
         judged  (when-not (or lost reused)
                   (baseline-review!
                    {:cwd cwd :ledger ledger :code-cwd code-cwd :run-id run-id
-                    :reviewer (reading-judge ctx reviewer)
-                    :executed (executed-readings ctx subject (reading-judge ctx reviewer))
+                    :reviewer judge
+                    :executed (executed-readings ctx subject judge)
                     :baseline subject
                     :settled settled
                     :prior prior
@@ -7435,6 +7472,7 @@
                                  :spent spent-now :spent-awaiting awaiting)
                           (update :carry dissoc :stale :stale-because)
                           (judged-by-carry record)
+                          (refuted-by-carry record)
                           (cond-> ledger (assoc-in [:carry :ledger] ledger)))
                       (when (:seq subject) {:judged-seq (:seq subject)})
                       (when-let [m (:tree-moved judged)] {:tree-moved m})
@@ -9183,14 +9221,15 @@
         stands? (complement report/proceeds?)
         lost    (ledger-lost ctx ledger)
         reused  (standing-judgement ctx ledger :design-decision :design-seq design reading stands?)
-        again   (rejudged ctx ledger design reading
-                          (newest-judgement ledger :design-decision :design-seq design) stands?)
+        newest  (newest-judgement ledger :design-decision :design-seq design)
+        again   (rejudged ctx ledger design reading newest stands?)
+        judge   (round-judge ctx reviewer again newest)
         asked   (cond reused #{} design (decision-asked design settled))
         judged  (when-not (or lost reused)
                   (design-decision!
                    {:cwd cwd :ledger ledger :code-cwd code-cwd :run-id run-id
-                    :reviewer (reading-judge ctx reviewer)
-                    :executed (executed-readings ctx design (reading-judge ctx reviewer))
+                    :reviewer judge
+                    :executed (executed-readings ctx design judge)
                     :design design :settled settled :prior prior :listing listing
                     :stale (stale-questions ctx)
                     :code-identity (:code-identity reading)
@@ -9246,6 +9285,7 @@
                                  :spent spent-now :spent-awaiting awaiting)
                           (update :carry dissoc :stale :stale-because)
                           (judged-by-carry record)
+                          (refuted-by-carry record)
                           (cond-> ledger (assoc-in [:carry :ledger] ledger)))
                       (when (:seq design) {:judged-seq (:seq design)})
                       (when-let [m (:tree-moved judged)] {:tree-moved m})
