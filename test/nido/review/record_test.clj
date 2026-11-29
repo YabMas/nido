@@ -1525,6 +1525,31 @@
         "the amender gets the judge's reason with the id")
     (is (report/validate-event :design-decision r) "and the ledger takes the record it becomes")))
 
+;; Watched: one id ruled breaks and left off :breaks reached the amender as two findings — the
+;; judge's own, citing the id, and nido's ":breaks does not match the per-id rulings" beside it.
+(deftest an-omitted-break-the-judge-already-cited-is-filed-once
+  (let [rulings (assoc (every-id-stands) 0 {:id "one-summing-path" :ruling "breaks" :reason "moves"})
+        judge   {:check :relation-honest :cites ["one-summing-path"] :claim "the summing path moves"}
+        other   {:check :goal-served :cites ["one-summing-path"] :claim "elsewhere"}
+        r       (held (assoc (decided rulings) :findings [other judge]) [])
+        [o j]   (:findings r)]
+    (is (= 2 (count (:findings r))) "no finding of nido's own beside the judge's on the same id")
+    (is (= other o) "a finding under another check is not where the relation mismatch goes")
+    (is (str/starts-with? (:claim j) "the summing path moves — nido: :breaks does not match"))
+    (is (= ["one-summing-path: moves"] (:evidence j)) "the judge's ruling reason travels with it")
+    (is (= :amend (:recommend r)))
+    (is (report/validate-event :design-decision r) "and the ledger takes it"))
+  (testing "an id no judge finding cites still gets a finding of its own"
+    (let [rulings (-> (every-id-stands)
+                      (assoc 0 {:id "one-summing-path" :ruling "breaks" :reason "moves"})
+                      (assoc 2 {:id "canvas.order.strata/totals" :ruling "breaks" :reason "renamed"}))
+          judge   {:check :relation-honest :cites ["one-summing-path"] :claim "moves"}
+          r       (held (assoc (decided rulings) :findings [judge]) [])]
+      (is (= [["one-summing-path"] ["canvas.order.strata/totals"]] (mapv :cites (:findings r))))
+      (is (str/includes? (:claim (last (:findings r))) "absent from :breaks: canvas.order.strata/totals"))
+      (is (not (str/includes? (:claim (last (:findings r))) "one-summing-path"))
+          "the id folded into the judge's finding is not named again"))))
+
 (deftest a-breaks-naming-an-id-ruled-standing-claims-too-much
   (let [r (held (decided (every-id-stands)) ["one-summing-path"])]
     (is (str/includes? (:note (first (:checks r))) "under :breaks, ruled standing: one-summing-path"))

@@ -3192,6 +3192,50 @@
                          (filter #(re-find absent %)))]
       (filterv (fn [id] (some #(re-find (id-pattern id) %) sentences)) breaks))))
 
+(defn- mismatch-why
+  "Why :breaks disagrees with the per-id rulings: the ids ruled breaks that it omits, the ids it lists
+   that were ruled standing, and — when it omits some under a relation that admits no :breaks — that
+   the repair is the move to :revisit."
+  [omitted overclaim declared]
+  (str "ruled per baseline id"
+       (when (seq omitted)
+         (str "; ruled breaks, absent from :breaks: " (str/join ", " omitted)))
+       (when (seq overclaim)
+         (str "; under :breaks, ruled standing: " (str/join ", " overclaim)))
+       (when (and (seq omitted) (#{:extends :within} declared))
+         (str "; :baseline :relation is " declared ", which admits no :breaks — listing"
+              " them means moving the relation to :revisit, a change of the design's"
+              " standing and not only of its list"))))
+
+(defn- fold-mismatch
+  "`findings` with the :breaks-vs-rulings mismatch on `omitted` and `overclaim` filed once per id.
+   An id a relation-honest finding of the judge's already cites (`id-pattern` over its :cites) is
+   added to the first such finding — its claim carries the mismatch, its evidence the judge's reason
+   — because a second finding on the same id is one defect the amender reads as two. The ids no
+   finding cites get one finding of their own."
+  [findings ruled omitted overclaim declared]
+  (let [findings (vec findings)
+        cites?   (fn [f id] (and (= :relation-honest (:check f))
+                                 (some #(re-find (id-pattern id) (str %)) (:cites f))))
+        owner    (fn [id] (first (keep-indexed #(when (cites? %2 id) %1) findings)))
+        by-owner (group-by owner (concat omitted overclaim))
+        reasons  (fn [ids] (seq (keep #(when-let [r (:reason (ruled %))] (str % ": " r)) ids)))
+        mismatch (fn [ids] (mismatch-why (filterv (set ids) omitted) (filterv (set ids) overclaim) declared))
+        folded   (reduce-kv (fn [fs i ids]
+                              (if (nil? i)
+                                fs
+                                (update fs i #(cond-> (update % :claim str
+                                                              " — nido: :breaks does not match the per-id rulings — "
+                                                              (mismatch ids))
+                                                (reasons ids) (update :evidence (fnil into []) (reasons ids))))))
+                            findings by-owner)
+        alone    (get by-owner nil)]
+    (cond-> folded
+      (seq alone) (conj (cond-> {:check :relation-honest
+                                 :cites (vec alone)
+                                 :claim (str ":breaks does not match the per-id rulings — " (mismatch alone))}
+                          (reasons alone) (assoc :evidence (vec (reasons alone))))))))
+
 (defn- relation-held
   "`decision` held to its own per-id rulings on relation-honest, against the design's `:breaks`.
 
@@ -3200,7 +3244,9 @@
    :unruled there — and one list holding both questions cannot say which one an id left open. An id ruled `breaks` that :breaks omits, or named under :breaks and ruled
    `stands`, is relation-honest broken whatever the judge called the check — the ruling and the
    check are its two answers to one question, and the ruling is the one made id by id. A :proceed
-   over such a mismatch becomes :amend, with one finding listing the ids and the judge's reasons.
+   over such a mismatch becomes :amend. The mismatch on an id a relation-honest finding of the
+   judge's already cites is folded into that finding (`fold-mismatch`); the ids none cites get one
+   finding of their own, listing them and the judge's reasons.
 
    Rulings and :breaks agreeing, a relation-honest the judge broke for omitting an id :breaks already
    lists (`relation-misread`) keeps its status — what else it says is the judge's — but its note says
@@ -3225,15 +3271,7 @@
           wrong     (concat omitted overclaim)
           misread   (when (and (empty? wrong) (empty? unruled))
                       (relation-misread decision (filter breaks ids)))
-          why       (str "ruled per baseline id"
-                         (when (seq omitted)
-                           (str "; ruled breaks, absent from :breaks: " (str/join ", " omitted)))
-                         (when (seq overclaim)
-                           (str "; under :breaks, ruled standing: " (str/join ", " overclaim)))
-                         (when (and (seq omitted) (#{:extends :within} declared))
-                           (str "; :baseline :relation is " declared ", which admits no :breaks — listing"
-                                " them means moving the relation to :revisit, a change of the design's"
-                                " standing and not only of its list")))
+          why       (mismatch-why omitted overclaim declared)
           check     {:check :relation-honest :status :broken :note why}
           checks    (if (some #(= :relation-honest (:check %)) (:checks decision))
                       (mapv #(if (= :relation-honest (:check %))
@@ -3253,12 +3291,7 @@
                                                            " a line resting only on their absence is a misreading to dispute")
                                                    %))))
         (seq wrong)   (-> (assoc :checks checks)
-                          (update :findings (fnil conj [])
-                                  (cond-> {:check :relation-honest
-                                           :cites (vec wrong)
-                                           :claim (str ":breaks does not match the per-id rulings — " why)}
-                                    (seq (keep #(:reason (ruled %)) wrong))
-                                    (assoc :evidence (mapv #(str % ": " (:reason (ruled %))) wrong)))))
+                          (update :findings fold-mismatch ruled omitted overclaim declared))
         (and (seq wrong) (= :proceed (:recommend decision))) (assoc :recommend :amend)))))
 
 (def ^:private judge-reading
