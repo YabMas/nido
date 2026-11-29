@@ -3706,6 +3706,35 @@
               {:was (cited judged) :now (cited newest) :seq (:seq newest)})))
         (catch Exception _ nil)))))
 
+(declare quotes-overlap?)
+
+(defn- interface-cited?
+  "Whether `finding` quotes `interface`, an element's :interface text, or cites the field by its
+   label (`interface: …`, as the judge is shown it)."
+  [interface finding]
+  (boolean (some (fn [c] (or (re-find #"(?i)^\s*:?interface\s*:" c)
+                             (quotes? c interface)
+                             (quotes-overlap? c interface)))
+                 (:cites finding))))
+
+(defn- interface-marked
+  "`review`, a :baseline-review, with each finding that refutes an element of `baseline` by
+   quoting its :interface (`interface-cited?`) marked :refutes-interface. An element is judged on
+   its :interface and on its readings, and only a refutation of the first is the enumeration
+   `interface-running` counts: a level reading refuted twice says nothing about which members
+   the element publishes."
+  [review baseline]
+  (let [interfaces (into {} (keep (fn [{:keys [id interface]}]
+                                    (when (and id (seq (str interface))) [id (str interface)])))
+                         (concat (:modules baseline) (get-in baseline [:model :elements])))]
+    (if (or (empty? interfaces) (empty? (:findings review)))
+      review
+      (update review :findings
+              (partial mapv (fn [f]
+                              (if (some #(some-> (interfaces %) (interface-cited? f)) (refuted-ids f))
+                                (assoc f :refutes-interface true)
+                                f)))))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   baseline-review!
   "Verify a baseline against the code. Returns the ledger record, or
@@ -3784,7 +3813,8 @@
                                                                  (moved-since baseline))
                                                  :stance (stages/read-stance project)})
                       result   (judged (judge-round! (assoc round :prompt prompt))
-                                       #(parse-baseline-review % (:seq baseline)))
+                                       #(some-> (parse-baseline-review % (:seq baseline))
+                                                (interface-marked baseline)))
                       result   (cond-> result (:format result) (rule checks asked))
                       after    (settled/code-identity code-cwd)
                       one-tree (when (= before after) before)
@@ -4678,6 +4708,17 @@
                                 (map str (report/derivations-of subject))))
       runs)))
 
+(defn- interface-running
+  "`refuted-running` of the :interface of each element of `subject` stating one: `{id n}`, counting
+   only the findings marked :refutes-interface (`interface-marked`). A finding against the
+   element's readings neither extends nor ends the run, so an element whose level reading is
+   refuted between two refutations of its interface still reads as an enumeration refuted twice,
+   and one refuted only on its readings reads as none."
+  [subject reviews]
+  (select-keys (refuted-running subject (mapv #(update % :findings (partial filterv :refutes-interface))
+                                              reviews))
+               (enumerated-ids nil subject)))
+
 (defn- lineage-of
   "The judgements of `judged` — `:baseline-review`s or `:design-decision`s on `ws-id`, keyed back to
    what they judged by `seq-key` — whose judged record is `subject`'s own lineage: reachable from it
@@ -4981,64 +5022,65 @@
                 (:modules baseline))))
 
 (defn- interface-spent
-  "The elements of `baseline` stating an :interface that `findings` refute and `refuted-running`
-   counts at `withdrawable-after` or more, as a sorted `{id n}` — inventories refuted member by
-   member, which its amender is offered a restatement by category for (`interface-block`), never a
-   removal: an element is no claim, and its removal is measured as what it is."
-  [baseline findings refuted-running]
+  "The elements of `baseline` whose :interface `findings` refute (:refutes-interface) and
+   `interface-running` counts at `withdrawable-after` or more, as a sorted `{id n}` — inventories
+   refuted member by member, which its amender is offered a restatement or a cut for
+   (`interface-block`), never a removal: an element is no claim, and its removal is measured as
+   what it is. A refutation of the element's readings is no evidence about its members, and spends
+   nothing here."
+  [baseline findings interface-running]
   (let [enumerated (enumerated-ids nil baseline)]
     (into (sorted-map)
-          (keep (fn [id] (let [n (get refuted-running id 0)]
+          (keep (fn [id] (let [n (get interface-running id 0)]
                            (when (and (enumerated id) (>= n withdrawable-after)) [id n]))))
-          (distinct (keep :claim-id (remove #(or (:blocks %) (:unsettled %) (:for-person %)) findings))))))
-
-(def ^:private interface-cut-after
-  "How many readings running must refute an :interface before its amender's default is to cut it
-   back rather than restate it. One past `withdrawable-after`: the restatement by category it is
-   offered at that count has then been tried and refuted too, and a third restatement has quantified
-   over members and named callers nobody checked — each of them the next round's finding."
-  (inc withdrawable-after))
+          (distinct (keep :claim-id (filter :refutes-interface
+                                            (remove #(or (:blocks %) (:unsettled %) (:for-person %)) findings)))))))
 
 (defn- interface-block
   "What an amender — of a baseline or a design — is told about the elements in `interfaces`, `{id
    n}`, each an :interface refuted `n` readings running, or nil when there are none. `by-hand` is
    `withdrawal-block`'s: the record under repair was a person's, and its enumeration their scoping.
 
+   Both repairs are offered at the second refutation, and the widest kind is the restatement asked
+   for: a kind of fn is refuted by the first member that is a map or a macro, and two judges
+   sampling one list find different missing members, so an enumeration that has failed twice is
+   not settled by a third.
+
    It names no cause for the run. A refutation of a restated :interface is as often a member it
    mis-stated as one it omitted, and an amender told `each time by a member it did not list` goes
    looking for the next member while the clause it wrote stays false."
   [interfaces by-hand]
   (when (seq interfaces)
-    (let [cut (keep (fn [[id n]] (when (>= n interface-cut-after) id)) interfaces)]
-      (str "\n\nAN INTERFACE NO ENUMERATION HAS SETTLED. "
-           (str/join ", " (for [[id n] interfaces] (str "[" id "] has been refuted " n " readings running")))
-           ".\nDo NOT add the member this round found: the next round finds the next one.\n"
-           "Restate the :interface by category — the kind of var it publishes — ruled as\n"
-           "WHAT AN :interface STATES says, and hold the restatement to these:\n"
-           "  - A category quantifies (`each`, `every`, `all`) only over members you\n"
-           "    checked. One you did not check, leave out of the sentence.\n"
-           "  - It says what members receive, return or are handed only when you read\n"
-           "    every path that produces it — every call site, not the one the finding\n"
-           "    cited. One path read is a fact about that path, stated of that path.\n"
-           "  - Callers are named only from a search you ran and recorded in the element's\n"
-           "    :read-at. With no such search, name none.\n"
-           "  - A finding's :claim is a refutation, not wording to transcribe: it says what\n"
-           "    was false at the sites it cites, and is true of nothing else until you\n"
-           "    read the rest.\n"
-           "Where no category holds the members, ask instead: dispute the numbered line,\n"
-           "naming why."
-           (when (seq cut)
-             (str "\n\nFor " (str/join ", " (map #(str "[" % "]") cut)) ", refuted " interface-cut-after
-                  " or more readings running, a restatement\n"
-                  "has been tried and refuted too. The default now is to CUT IT BACK: keep only\n"
-                  "what a search recorded in :read-at establishes, and drop every member, caller\n"
-                  "and receive/return clause no reading has confirmed. Restate only with a reason\n"
-                  "the cut would lose something a claim of the record rests on."))
-           (when by-hand
-             (str "\n\nThe last enumeration was not this loop's: entry " by-hand " was written by hand.\n"
-                  "Its members were a person's scoping, not an amender's guess. Where the finding\n"
-                  "is about what that scoping left out, a precise restatement of the members the\n"
-                  "person chose, with the scope said, has not been tried and is an honest repair."))))))
+    (str "\n\nAN INTERFACE NO ENUMERATION HAS SETTLED. "
+         (str/join ", " (for [[id n] interfaces] (str "[" id "] has been refuted " n " readings running")))
+         ".\nDo NOT add the member this round found: the next round finds the next one.\n"
+         "Two repairs are left, and you choose between them:\n\n"
+         "  - RESTATE it by the WIDEST kind its members share — `the public vars of ns X\n"
+         "    that callers in scope use` — ruled as WHAT AN :interface STATES says. Name a\n"
+         "    narrower kind (a kind of fn, of map, of handler) only where a claim of the\n"
+         "    record rests on that narrower kind: every member outside it is the next\n"
+         "    finding.\n"
+         "  - CUT IT BACK: keep only what a search recorded in :read-at establishes, and\n"
+         "    drop every member, caller and receive/return clause no reading has\n"
+         "    confirmed. What the element keeps to itself belongs in what it hides, not\n"
+         "    in a longer list of what it publishes.\n\n"
+         "Hold a restatement to these:\n"
+         "  - A category quantifies (`each`, `every`, `all`) only over members you\n"
+         "    checked. One you did not check, leave out of the sentence.\n"
+         "  - It says what members receive, return or are handed only when you read\n"
+         "    every path that produces it — every call site, not the one the finding\n"
+         "    cited. One path read is a fact about that path, stated of that path.\n"
+         "  - Callers are named only from a search you ran and recorded in the element's\n"
+         "    :read-at. With no such search, name none.\n"
+         "  - A finding's :claim is a refutation, not wording to transcribe: it says what\n"
+         "    was false at the sites it cites, and is true of nothing else until you\n"
+         "    read the rest.\n"
+         "Where neither repair holds, ask instead: dispute the numbered line, naming why."
+         (when by-hand
+           (str "\n\nThe last enumeration was not this loop's: entry " by-hand " was written by hand.\n"
+                "Its members were a person's scoping, not an amender's guess. Where the finding\n"
+                "is about what that scoping left out, a precise restatement of the members the\n"
+                "person chose, with the scope said, has not been tried and is an honest repair.")))))
 
 (defn- withdrawal-block
   "What an amender is told about the claims in `spent` (`withdrawable`) and the elements in
@@ -6261,8 +6303,9 @@
    lineage of reviews, this round's included. A refuted claim it counts at `withdrawable-after` or more has already
    been reworded and refuted again, so its amender is told that a restatement is
    off the table and offered removal with a reason (`withdrawable`); an element's
-   :interface counted as often is offered a restatement by category instead
-   (`interface-spent`).
+   :interface that `interface-running` counts as often — refutations of the :interface
+   itself, not of the element's readings — is offered a restatement by its widest kind or a
+   cut instead (`interface-spent`).
 
    A finding carrying :unsettled is neither: no reading could rule on its subject
    (`unsettled-findings`), and the amender is asked to rule on it instead, with removal of
@@ -6271,13 +6314,13 @@
    `refuted-with` is `refutations` over the baseline's lineage, shown for every subject the round
    touches (`refutations-block`)."
   [{:keys [baseline findings out-path stance declared? check-cmd settled refuted-running by-hand
-           refuted-with]}]
+           refuted-with interface-running]}]
   (let [gaps?    (boolean (and (some :blocks findings)
                                 (every? #(or (:blocks %) (:unsettled %)) findings)))
         mixed?   (boolean (and (not gaps?) (some :blocks findings)))
         unruled? (and (seq findings) (every? :unsettled findings))
         spent    (withdrawable baseline findings refuted-running)
-        spent-if (interface-spent baseline findings refuted-running)
+        spent-if (interface-spent baseline findings interface-running)
         offered  (merge (unsettled-claims baseline findings) spent)]
    (str
    (cond
@@ -6406,7 +6449,7 @@
             (when-not (or (:blocks f) (:unsettled f))
               (if-let [n (get spent (:claim-id f))]
                 (str "\n   running: refuted " n " readings in a row — see A CLAIM NO REWORDING HAS SETTLED")
-                (when-let [n (get spent-if (:claim-id f))]
+                (when-let [n (and (:refutes-interface f) (get spent-if (:claim-id f)))]
                   (str "\n   running: refuted " n " readings in a row — see AN INTERFACE NO ENUMERATION HAS SETTLED"))))))
      findings))
    (withdrawal-block spent spent-if by-hand)
@@ -7495,15 +7538,21 @@
         reviews   (when (:format record)
                     (into (if project (vec (ws/entries-of project ws-id :baseline-review)) []) mine))
         running   (when reviews (refuted-running subject (into lineage mine)))
+        ifaces    (when reviews (interface-running subject (into lineage mine)))
         unsettled (if reviews (unsettled-findings record (unchecked-running reviews)) [])
-        spent-now (spent running (every-pred (into (retreat/claim-ids subject) (enumerated-ids nil subject))
-                                             (judged-subjects record)))
+        ;; An element is spent on its :interface's own run: its readings' refutations are no
+        ;; enumeration an amender is offered a restatement for (`interface-spent`).
+        enumerated (enumerated-ids nil subject)
+        spent-now (spent (merge (apply dissoc running enumerated) ifaces)
+                         (every-pred (into (retreat/claim-ids subject) enumerated)
+                                     (judged-subjects record)))
         awaiting  (awaiting-person spent-now (check-statuses record) (:findings record))
         record    (cond-> record
                     (seq spent-now) (assoc :spent spent-now)
                     (seq awaiting)  (assoc :spent-awaiting awaiting))
         ;; An amender's :stale speaks for the one round after it.
         ctx    (merge (-> (assoc ctx :settled settled :refuted-running running
+                                 :interface-running ifaces
                                  :refuted-with (refutations (into lineage mine))
                                  :spent spent-now :spent-awaiting awaiting)
                           (update :carry dissoc :stale :stale-because)
@@ -7636,6 +7685,7 @@
                    :check-cmd check
                    :settled   (:settled ctx)
                    :refuted-running (:refuted-running ctx)
+                   :interface-running (:interface-running ctx)
                    :refuted-with (:refuted-with ctx)
                    :by-hand   (written-by-hand project ws-id prev)
                    :stance    (stages/read-stance project)

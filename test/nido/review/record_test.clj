@@ -1754,7 +1754,7 @@
     (is (str/includes? p "AN INTERFACE NO ENUMERATION HAS SETTLED. [canvas.order/aggregate] has been refuted 3 readings running"))
     (is (str/includes? p "Do NOT add the member this round found")
         "each member added is the next round's finding; the enumeration is what is refuted")
-    (is (str/includes? p "Restate the :interface by category"))
+    (is (str/includes? p "RESTATE it by the WIDEST kind its members share"))
     (is (not (str/includes? p "A CLAIM NO REWORDING HAS SETTLED"))
         "an interface is not weakened like a claim; it is restated as a kind")
     (is (str/includes? (record/design-amend-prompt

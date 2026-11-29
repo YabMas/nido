@@ -2748,11 +2748,11 @@
 (deftest an-interface-refuted-member-by-member-is-offered-a-restatement-by-category
   ;; Watched: a baseline element refuted twice for different missing members, appended to each time;
   ;; the restatement a design amender is offered for exactly this never reached the baseline's.
-  (let [f (assoc a-finding :claim-id "mod-the-order-aggregate")
+  (let [f (assoc a-finding :claim-id "mod-the-order-aggregate" :refutes-interface true)
         p (record/amend-prompt {:baseline a-baseline :findings [f] :out-path "/x"
-                                :refuted-running {"mod-the-order-aggregate" 2}})]
+                                :interface-running {"mod-the-order-aggregate" 2}})]
     (is (str/includes? p "AN INTERFACE NO ENUMERATION HAS SETTLED. [mod-the-order-aggregate] has been refuted 2 readings running"))
-    (is (str/includes? p "Restate the :interface by category"))
+    (is (str/includes? p "RESTATE it by the WIDEST kind its members share"))
     (is (str/includes? p "running: refuted 2 readings in a row — see AN INTERFACE NO ENUMERATION HAS SETTLED")
         "the finding says which block answers it")
     (is (not (str/includes? p "A CLAIM NO REWORDING HAS SETTLED")))
@@ -2760,9 +2760,65 @@
         "an element is no claim: its removal would be reported as a retreat, never a withdrawal"))
   (testing "one refutation is an ordinary round"
     (is (not (str/includes? (record/amend-prompt {:baseline a-baseline :out-path "/x"
-                                                  :findings [(assoc a-finding :claim-id "mod-the-order-aggregate")]
-                                                  :refuted-running {"mod-the-order-aggregate" 1}})
+                                                  :findings [(assoc a-finding :claim-id "mod-the-order-aggregate"
+                                                                    :refutes-interface true)]
+                                                  :interface-running {"mod-the-order-aggregate" 1}})
                             "NO ENUMERATION HAS SETTLED")))))
+
+;; Watched (212a8c): an element's count of 3 was a level reading, an interface, and a level
+;; reading again; the amender was told to cut back an :interface no finding had refuted.
+(def ^:private an-interface-finding
+  {:claim-id "mod-the-order-aggregate" :cites ["interface: an order's total"]
+   :claim "the aggregate also publishes a rounding helper"
+   :evidence ["src/order/aggregate.clj:40"]})
+
+(def ^:private a-reading-finding
+  {:claim-id "mod-the-order-aggregate" :cites ["read as stratified/level = sound — it is the floor"]
+   :claim "the aggregate requires the invoice namespace"
+   :evidence ["src/order/aggregate.clj:3"]})
+
+(deftest a-finding-is-an-interface-refutation-only-when-it-quotes-the-interface
+  (let [marked (:findings (#'record/interface-marked
+                           {:format :baseline-review
+                            :findings [an-interface-finding a-reading-finding
+                                       (assoc a-reading-finding :cites ["an order's total"])
+                                       (assoc a-claim-finding :cites ["an order's total"])]}
+                           a-baseline))]
+    (is (= [true nil true nil] (mapv :refutes-interface marked))
+        "a reading refuted, or a claim citing the same words, is no evidence about the members")))
+
+(deftest an-element-s-interface-run-counts-only-refutations-of-its-interface
+  (let [review   (fn [& fs] {:format :baseline-review :verdict :falsified
+                             :findings (mapv #(if (= % an-interface-finding)
+                                                (assoc % :refutes-interface true) %)
+                                             fs)})
+        reviews  [(review a-reading-finding) (review an-interface-finding) (review a-reading-finding)]
+        id       "mod-the-order-aggregate"]
+    (is (= 3 (get (record/refuted-running a-baseline reviews) id))
+        "the element itself has been refuted three readings running")
+    (is (= 1 (get (#'record/interface-running a-baseline reviews) id))
+        "its :interface once: a reading refuted between does not extend the run, nor end it")
+    (is (= 2 (get (#'record/interface-running a-baseline (conj reviews (review an-interface-finding))) id))))
+  (testing "an element refuted only on its readings is offered nothing for its :interface"
+    (let [p (record/amend-prompt {:baseline a-baseline :findings [a-reading-finding] :out-path "/x"
+                                  :refuted-running {"mod-the-order-aggregate" 3}
+                                  :interface-running {}})]
+      (is (not (str/includes? p "NO ENUMERATION HAS SETTLED")))))
+  (testing "a reading refuted beside a spent :interface is not pointed at the interface's block"
+    (let [p (record/amend-prompt {:baseline a-baseline :out-path "/x"
+                                  :findings [(assoc an-interface-finding :refutes-interface true)
+                                             a-reading-finding]
+                                  :interface-running {"mod-the-order-aggregate" 2}})]
+      (is (= 1 (count (re-seq #"see AN INTERFACE NO ENUMERATION HAS SETTLED" p)))))))
+
+(deftest a-restated-interface-takes-the-widest-kind-its-members-share
+  ;; Watched (212a8c): chat-lifecycle restated as `the plain helper fns of lifecycle_hooks` was
+  ;; refuted by a published map value; `public vars of lifecycle_hooks` held.
+  (let [p (record/amend-prompt {:baseline a-baseline :out-path "/x"
+                                :findings [(assoc an-interface-finding :refutes-interface true)]
+                                :interface-running {"mod-the-order-aggregate" 2}})]
+    (is (str/includes? p "`the public vars of ns X\n    that callers in scope use`"))
+    (is (str/includes? p "only where a claim of the\n    record rests on that narrower kind"))))
 
 (deftest an-interface-is-judged-and-amended-by-one-rule
   ;; Watched: the judge ruled a category restatement member by member over every requirer, tests'
@@ -2789,9 +2845,9 @@
   ;; Watched: restatements quantified `each with a page range` over members nobody checked, named
   ;; composers no search found, and transcribed a judge's `passes it the row` to every delivery
   ;; path — each the next round's refutation.
-  (let [f      (assoc a-finding :claim-id "mod-the-order-aggregate")
+  (let [f      (assoc a-finding :claim-id "mod-the-order-aggregate" :refutes-interface true)
         amend  #(record/amend-prompt (merge {:baseline a-baseline :findings [f] :out-path "/x"} %))
-        p      (amend {:refuted-running {"mod-the-order-aggregate" 2}})]
+        p      (amend {:interface-running {"mod-the-order-aggregate" 2}})]
     (is (str/includes? p "quantifies (`each`, `every`, `all`) only over members you\n    checked"))
     (is (str/includes? p "only when you read\n    every path that produces it")
         "one delivery path read is not every delivery path")
@@ -2800,13 +2856,10 @@
     (is (str/includes? p "A finding's :claim is a refutation, not wording to transcribe"))
     (is (not (str/includes? p "by a member its :interface did not list"))
         "a refutation of a restatement is as often a member mis-stated as one omitted")
-    (is (not (str/includes? p "CUT IT BACK"))
-        "at two readings the restatement has not been tried yet")
-    (is (str/includes? (amend {:refuted-running {"mod-the-order-aggregate" 3}})
-                       "[mod-the-order-aggregate], refuted 3 or more readings running")
-        "once a restatement has also been refuted, cutting back is the default")
+    (is (str/includes? p "CUT IT BACK: keep only what a search recorded in :read-at")
+        "a second refutation of an enumeration is the cut-or-restate trigger, not a third")
     (is (not (str/includes? p "was written by hand")))
-    (is (str/includes? (amend {:refuted-running {"mod-the-order-aggregate" 2} :by-hand 25})
+    (is (str/includes? (amend {:interface-running {"mod-the-order-aggregate" 2} :by-hand 25})
                        "The last enumeration was not this loop's: entry 25 was written by hand")
         "a person's scoping is not an enumeration the loop extended")))
 

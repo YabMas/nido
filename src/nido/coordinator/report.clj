@@ -2959,7 +2959,11 @@
    claim its prose names. Read it as nido's attribution, not the judge's.
 
    :needs, on a baseline refutation, is the repair its judge asked for — what the claim would have
-   to say to be true. It is what tells a narrowing the amender was asked for from one it chose."
+   to say to be true. It is what tells a narrowing the amender was asked for from one it chose.
+
+   :refutes-interface, on a baseline refutation of an element, marks one quoting the element's
+   :interface rather than its readings — nido's reading of the cites, not the judge's word
+   (`nido.review.record/interface-marked`)."
   [:map {:closed true}
    [:claim-id   {:optional true} string?]
    [:claim-paired {:optional true} [:= true]]
@@ -2970,7 +2974,8 @@
    [:evidence   {:optional true} [:vector string?]]
    [:needs      {:optional true} string?]
    [:for-person {:optional true} [:= true]]
-   [:judge-marked {:optional true} [:= false]]])
+   [:judge-marked {:optional true} [:= false]]
+   [:refutes-interface {:optional true} [:= true]]])
 
 (def derivations
   "What a baseline exists to let the decision round work out. A baseline is
