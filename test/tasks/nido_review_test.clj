@@ -2612,7 +2612,10 @@
                                            :code-identity "t" :verdict :sufficient} more))
         no {:claim-id "a" :cites ["x"] :claim "no"}
         entries {:design-decision []
-                 :baseline-review [(r "b1" 1 :confirmed ["a"]) (r "b1" 2 :confirmed ["a"])
+                 :baseline-review [(r "b1" 1 :confirmed ["a"] :judged-by {:reviewer "codex"}
+                                      :checked-at {"a" ["a.clj:1"]})
+                                   (r "b1" 2 :confirmed ["a"] :judged-by {:reviewer "claude"}
+                                      :checked-at {"a" ["a.clj:1"]})
                                    (r "b1" 3 :findings [no] :verdict :falsified)
                                    (r "b2" 4 :confirmed ["a"]) (r "b2" 5 :confirmed ["a"])]}]
     (with-redefs [ws/list-ids     (constantly ["ws-1"])
@@ -2623,6 +2626,9 @@
             "each run's reading sequence, side by side")
         (is (= {"a" [2]} (:refuted-after all)))
         (is (= {"a" 1} (:overturned all)))
+        (is (= {"a" 1} (:overturned-unchanged all)) "the words it overturned were the ones first read")
+        (is (= {"a" 1} (:would-settle-refuted all))
+            "two independent confirmations had paired it before the refutation, summed across runs")
         (is (= {:flips 1 :pairs 3} (:flip-rate all))
             "the rate over every comparable reading of every run, not a mean of rates"))
       (is (= "flip rate 1/2" (#'t/flip-rate [:nido "ws-1"] "b1")) "one run's rate, as its terminal line says it")

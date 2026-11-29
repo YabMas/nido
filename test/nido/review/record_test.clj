@@ -600,6 +600,50 @@
                                                           nil (constantly {"a" [:a-text] "b" [:b-text]}))))
         "an overturned confirmation is the text's, whatever the tree")))
 
+(deftest figures-count-refutations-settling-after-two-would-have-skipped
+  ;; Watched: claims read C,C,C,F by alternating judges were refuted in the last round, and nothing
+  ;; said whether two independent confirmations had already paired them — the evidence settling
+  ;; after two readings has to answer to.
+  (let [codex  {:reviewer "codex"}
+        claude {:reviewer "claude"}
+        r      (fn [n judge & {:as more}]
+                 (merge {:format :baseline-review :seq n :baseline-seq 1 :code-identity "t"
+                         :verdict :sufficient :judged-by judge}
+                        more))
+        found  (fn [id] {:claim-id id :cites ["x"] :claim "no"})
+        at     (fn [& ids] (into {} (map (fn [id] [id ["a.clj:1"]])) ids))
+        texts  (constantly {"a" [:a] "b" [:b] "c" [:c] "d" [:d]})
+        es     [(r 1 codex  :confirmed ["a" "b" "c" "d"] :checked-at (at "a" "b" "d"))
+                (r 2 claude :confirmed ["a" "c"] :owed ["d"] :checked-at (at "a" "c"))
+                (r 3 codex  :confirmed ["b" "d"] :checked-at (at "b" "d"))
+                (r 4 claude :verdict :falsified :checked-at {}
+                   :findings (mapv found ["a" "b" "c" "d"]))]
+        f      (record/run-figures es nil texts)]
+    (is (= {"a" 1} (:would-settle-refuted f))
+        "only a's two checked confirmations by different judges ran unbroken before the refutation:
+         b's were one judge twice, c's first cited nothing it read, d's an owed reading ended")
+    (is (nil? (:would-settle-refuted
+               (record/run-figures (mapv #(assoc % :judged-by codex) es) nil texts)))
+        "one judge confirming twice pairs nothing")
+    (is (nil? (:would-settle-refuted
+               (record/run-figures (mapv #(assoc % :code-identity (str "t" (:seq %))) es) nil texts)))
+        "confirmations at different trees are not at one key")))
+
+(deftest figures-count-overturns-of-text-unchanged-since-the-first-reading
+  ;; Watched: clauses no amendment touched were confirmed twice and refuted late, which a total of
+  ;; overturns cannot tell from a confirmation of an amended claim later refuted.
+  (let [r     (fn [n & {:as more}] (merge {:format :baseline-review :seq n :baseline-seq n
+                                           :code-identity "t" :verdict :sufficient} more))
+        found (fn [id] {:claim-id id :cites ["x"] :claim "no"})
+        es    [(r 1 :confirmed ["a" "b"])
+               (r 2 :confirmed ["a" "b"])
+               (r 3 :findings [(found "a") (found "b")] :verdict :falsified)]
+        texts (fn [j] {"a" [:a] "b" (if (= 1 (:seq j)) [:b] [:b-amended])})
+        f     (record/run-figures es nil texts)]
+    (is (= {"a" 1 "b" 1} (:overturned f)))
+    (is (= {"a" 1} (:overturned-unchanged f))
+        "b's confirmed words were an amendment's, so its overturn is not of text unchanged")))
+
 (deftest a-tool-failure-is-kept-on-the-unchecked-reading
   (is (= [{:id "a" :reason "sandbox denied the eval" :tool-failure true}
           {:id "b" :reason "production data"}]

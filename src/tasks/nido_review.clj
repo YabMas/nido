@@ -2949,7 +2949,9 @@
    per check, the rounds it was filed there. Per check, its held/broken flips at one tree each way.
 
    Per subject, its reading sequence in each run, the runs' joined by ` | `; every refuted-after
-   count, concatenated; its overturned confirmations and same-text splits summed. :flip-rate sums
+   count, concatenated; its overturned confirmations — and of them those of words unchanged since
+   the run first read them — its refutations of a text two independent confirmations had paired,
+   and its same-text splits summed. :flip-rate sums
    both halves across runs, so it is the rate over every comparable reading, not a mean of rates.
    Per subject its reversals, the rounds they held, and repairs of an earlier run's finding, per clause its contradicted
    holdings, summed; :clause-flip-rate is summed as :flip-rate is. Per pair of judges, each measure
@@ -3008,6 +3010,8 @@
      :readings           (reduce #(merge-with (fn [a b] (str a " | " b)) %1 %2) (sorted-map) (keep :readings figures))
      :refuted-after      (reduce #(merge-with into %1 %2) (sorted-map) (keep :refuted-after figures))
      :overturned         (counts :overturned)
+     :overturned-unchanged (counts :overturned-unchanged)
+     :would-settle-refuted (counts :would-settle-refuted)
      :text-splits        (counts :text-splits)
      :flip-rate          (reduce #(merge-with + %1 %2) {:flips 0 :pairs 0} (keep :flip-rate figures))
      :reversals          (counts :reversals)

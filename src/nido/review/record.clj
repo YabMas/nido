@@ -8420,27 +8420,50 @@
                                    at the same tree refuted, or the reverse
      :flip-rate     {:flips n :pairs m}  of every reading with an earlier one of the same text at the
                                    same tree, both sound or refuted, how many disagreed with it
+     :would-settle-refuted {id n}  refutations of text that two consecutive confirmations at the
+                                   same tree, by independent judges and each saying where it read
+                                   it, had already paired: what settling after two readings would
+                                   have skipped, had nothing the subject sits beside moved
+     :overturned-unchanged {id n}  of :overturned, those of the text the run first read the subject
+                                   in: a confirmation of words no amendment touched, overturned
 
    Keyed on the subject's own text rather than on settlement's key, because what is measured is the
    judge reading words it read before: a split there is the judge disagreeing with itself, whatever
-   a sibling's amendment did to settlement in between. Unchecked readings rule on nothing, and are
-   left out."
+   a sibling's amendment did to settlement in between. That is also why :would-settle-refuted is
+   the question settlement's rule has to answer — a key a sibling moved hid the pair from
+   settlement, not from the judge. Unchecked readings rule on nothing, and are left out of every
+   measure but the pairing, which an unchecked or owed reading ends as it ends settlement's."
   [judgements texts]
   (let [sound? #{:confirmed :owed}
         step (fn [acc j]
                (let [subjects (texts j)
-                     tree     (:code-identity j)]
+                     tree     (:code-identity j)
+                     judge    (:judged-by j)
+                     banked   (settled/checked-confirmations j)]
                  (if-not subjects
                    acc
                    (reduce
-                    (fn [{:keys [last-at since confirmed] :as a} [id r]]
+                    (fn [{:keys [last-at since confirmed banked-by paired first-text] :as a} [id r]]
                       (let [text (get subjects id)
                             k    [id text tree]
                             prev (when tree (get last-at k))
-                            flip (and prev (not= (sound? prev) (sound? r)))]
+                            flip (and prev (not= (sound? prev) (sound? r)))
+                            a    (cond-> (update a :first-text #(if (contains? % id) % (assoc % id text)))
+                                   (and tree (= :confirmed r) (banked id))
+                                   (-> (assoc-in [:banked-by k] judge)
+                                       (cond-> (and (contains? banked-by k)
+                                                    (settled/independent? (get banked-by k) judge))
+                                         (update :paired conj k)))
+                                   (and tree (#{:owed :unchecked :refuted} r))
+                                   (-> (update :banked-by dissoc k) (update :paired disj k)))]
                         (if (= :unchecked r)
                           a
                           (cond-> (assoc-in a [:last-at k] r)
+                            (and (= :refuted r) (contains? paired k))
+                            (update-in [:would-settle-refuted id] (fnil inc 0))
+                            (and (= :refuted r) (contains? confirmed [id text])
+                                 (= text (get first-text id text)))
+                            (update-in [:overturned-unchanged id] (fnil inc 0))
                             (and tree prev)                  (update-in [:flip-rate :pairs] inc)
                             flip                             (update-in [:flip-rate :flips] inc)
                             flip                             (update-in [:text-splits id] (fnil inc 0))
@@ -8452,9 +8475,12 @@
                             (and tree (sound? r))            (update-in [:since k] (fnil inc 0))
                             (= :confirmed r)                 (update :confirmed conj [id text])))))
                     acc (readings-of j)))))
-        out  (reduce step {:last-at {} :since {} :confirmed #{} :flip-rate {:flips 0 :pairs 0}}
+        out  (reduce step {:last-at {} :since {} :confirmed #{} :flip-rate {:flips 0 :pairs 0}
+                           :banked-by {} :paired #{} :first-text {}}
                      judgements)]
     (cond-> {}
+      (seq (:would-settle-refuted out))  (assoc :would-settle-refuted (into (sorted-map) (:would-settle-refuted out)))
+      (seq (:overturned-unchanged out))  (assoc :overturned-unchanged (into (sorted-map) (:overturned-unchanged out)))
       (seq (:refuted-after out))         (assoc :refuted-after (into (sorted-map) (:refuted-after out)))
       (seq (:overturned out))            (assoc :overturned (into (sorted-map) (:overturned out)))
       (seq (:text-splits out))           (assoc :text-splits (into (sorted-map) (:text-splits out)))
@@ -8644,6 +8670,8 @@
       :readings           {id \"C,C,F\"}
       :refuted-after      {id [n]}
       :overturned         {id n}
+      :overturned-unchanged {id n}
+      :would-settle-refuted {id n}
       :text-splits        {id n}
       :flip-rate          {:flips n :pairs m}
       :reversals          {id n}
@@ -8724,7 +8752,8 @@
    time does not read as a new defect beside :claims. Present only when non-empty.
 
    :readings is each subject's ruling in every judgement that gave it one, in order
-   (`reading-sequences`). :refuted-after, :overturned, :text-splits and :flip-rate measure how far a
+   (`reading-sequences`). :refuted-after, :overturned, :overturned-unchanged, :would-settle-refuted,
+   :text-splits and :flip-rate measure how far a
    confirmation can be trusted, against the subject's own text (`reading-variance`) — so only given
    `texts`, a fn from a judgement to the subjects of the record it read: the judgements carry the
    seq of what they read, not its words. Each present only when non-empty.
