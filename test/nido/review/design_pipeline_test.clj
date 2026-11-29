@@ -3334,3 +3334,36 @@
       (on-ledger entries #(record/settle-run-asks! [:nido "ws-1"] "r1"
                                                    {:status :asked :record {:asks "a different question?"}}))
       (is (= 1 (count (answers entries))) "a superseded question is withdrawn for the one the run ends on"))))
+
+;; ── A worktree read in place that outgrows its declaration ─────────────────
+
+(deftest an-in-place-design-reading-ends-the-run-once-code-appears-beside-the-declaration
+  ;; The reading is chosen once per run. A run that started on a worktree holding only its
+  ;; declaration kept judging that worktree after code was built into it, so later rounds judged
+  ;; the design against a half-built draft of itself.
+  (let [launched (atom 0)]
+    (with-redefs [record/design-decision! (fn [_] (swap! launched inc) (decision :amend))
+                  record/append!          (fn [_ _] nil)]
+      (testing "code outside the spec dirs ends the round before a judge reads it"
+        (with-redefs [tree/reading (fn [kind _ cwd]
+                                     (is (= [:design "/w"] [kind cwd]))
+                                     {:rev "abc" :overlay ["canvas"] :ahead 3})]
+          (let [out (run record/design-judge-stage
+                         (ctx :config {:cwd "/w" :run-id "r1" :in-place-design true}))]
+            (is (= [:worktree-outgrew :stop] [(:status out) (:control out)]))
+            (is (= {:rev "abc" :overlay ["canvas"] :ahead 3} (:outgrew out))
+                "what a run started now would read is on the round")
+            (is (zero? @launched)))))
+      (testing "a worktree still holding only its declaration is judged"
+        (with-redefs [tree/reading (constantly {:dir "/w"})]
+          (is (nil? (:status (run record/design-judge-stage
+                                  (ctx :config {:cwd "/w" :run-id "r1" :in-place-design true})))))
+          (is (= 1 @launched))))
+      (testing "jj not saying which paths differ is no evidence the worktree moved"
+        (with-redefs [tree/reading (constantly {:rev "abc" :overlay [] :ahead :unknown})]
+          (is (not= :worktree-outgrew
+                    (:status (run record/design-judge-stage
+                                  (ctx :config {:cwd "/w" :run-id "r1" :in-place-design true})))))))
+      (testing "a run reading a produced tree, or one it was given, never re-reads its worktree"
+        (with-redefs [tree/reading (fn [& _] (throw (ex-info "read" {})))]
+          (is (not= :worktree-outgrew (:status (run record/design-judge-stage (ctx))))))))))

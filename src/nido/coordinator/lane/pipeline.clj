@@ -1026,6 +1026,10 @@
    ;; its checks: nothing was appended, and the same round on a tree that holds
    ;; still is the whole of the remedy.
    :code-moved           :retry
+   ;; A design run reading its worktree in place saw code appear there beside the
+   ;; declaration. The same round run again reads the fork point with the spec dirs laid
+   ;; over it, which is the remedy.
+   :worktree-outgrew     :retry
 
    ;; ── an earlier record is at fault, and it is nameable ──
    :premise-unverified   :route-back  ; go verify the baseline this design cites

@@ -192,6 +192,10 @@
    `:ruled-not-dispatched` is the last warden's `fix` rulings no fixer was launched for, with the
    sweep each was ordered with — see `ruled-not-dispatched`.
 
+   `:outgrew` is the fork-point reading a design run that ended `worktree-outgrew` would read
+   if started now — `nido.review.tree/reading`'s `{:rev :overlay :ahead}`, `:ahead` counting the
+   paths outside the spec dirs that differ from the fork point.
+
    `:judge-reason` is a record run's last judgement's own reason — a proceed's included, which no
    status names — so the report says why the run ended where it did without opening the answer
    file of its last round."
@@ -214,6 +218,9 @@
 
        (:unrecorded ctx)
        (assoc :unrecorded (:unrecorded ctx))
+
+       (:outgrew ctx)
+       (assoc :outgrew (:outgrew ctx))
 
        (not (str/blank? (str (get-in ctx [:record :reason]))))
        (assoc :judge-reason (str (get-in ctx [:record :reason])))

@@ -9401,6 +9401,22 @@
                  :asked-by :standing :asked-seq (:seq ask) :standing-ask ask
                  :judged-seq (:design-seq ask) :reused-seq (:seq ask)))))))
 
+(defn- outgrown-reading
+  "`ctx` ended :worktree-outgrew when the run reads its worktree in place (`:in-place-design` —
+   `nido.review.tree/reading`'s `{:dir …}`, chosen when the worktree differed from its fork point
+   only in what it declares) and the worktree now differs from that fork point outside its spec
+   dirs: code has appeared beside the declaration, and a judge reading the worktree would judge the
+   design against a draft of its own build. `:outgrew` is the reading a run started now would
+   take. Nil while the worktree still declares and nothing more, or when jj will not say which
+   paths differ — not knowing is no evidence the tree moved."
+  [ctx ledger]
+  (let [{:keys [cwd in-place-design]} (:config ctx)]
+    (when in-place-design
+      (let [now (tree/reading :design (first ledger) cwd)]
+        (when (number? (:ahead now))
+          (assoc ctx :status :worktree-outgrew :control :stop
+                 :outgrew (select-keys now [:rev :overlay :ahead])))))))
+
 (declare judge-design)
 
 (defn- run-design-judge-stage
@@ -9409,6 +9425,7 @@
         ledger (ledger-of (:config ctx))]
     (or (when-not (ledger-lost ctx ledger)
           (or (stopped-by-person ctx ledger run-id)
+              (outgrown-reading ctx ledger)
               (asked-standing ctx ledger (or code-cwd cwd))))
         (judge-design ctx))))
 

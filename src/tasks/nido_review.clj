@@ -2403,7 +2403,7 @@
    command always did."
   [{:keys [cwd code-cwd survey-cwd kind run-id clock title report-path report-atom
            plain emit pipeline finding-key changed? max-iters dry-run? budget baseline
-           remedies epilogue reviewer judged-tree ledger wall-clock]}]
+           remedies epilogue reviewer judged-tree in-place-design ledger wall-clock]}]
   (let [final  (try
                  (frontend/with-live-frame
                    {:frame-fn #(render/record-frame @report-atom % {:title title})
@@ -2446,7 +2446,8 @@
                           changed?    (assoc :changed? changed?)
                           baseline    (assoc :baseline baseline)
                           survey-cwd  (assoc :survey-cwd survey-cwd)
-                          judged-tree (assoc :judged-tree judged-tree))))))
+                          judged-tree (assoc :judged-tree judged-tree)
+                          in-place-design (assoc :in-place-design true))))))
                  (finally
                    (println (render/record-final @report-atom {:title title}))))
         ;; Best-effort, like the analysis queue: a prompt that could not be written leaves the run's
@@ -2650,6 +2651,8 @@
             (record-loop-body
              {:cwd cwd :code-cwd dir :survey-cwd code-cwd :kind kind :run-id run-id
               :judged-tree judged-tree
+              :in-place-design (and (= "design" kind) (not code-cwd)
+                                    (not (:rev reading)) (not (:unresolved reading)))
               :clock clock :title title :report-path report-path
               :report-atom report-atom :plain plain :emit emit :pipeline pipeline
               :finding-key finding-key :changed? changed? :max-iters max-iters :dry-run? dry-run?
@@ -2722,6 +2725,7 @@
    :unrecorded "the round reached its end, but its decision could not be written to the ledger — no answer, later round or figure can read it; run the round again once this worktree resolves to its workstream"
    :resurvey-carried "the judge called the premise wrong, but no finding quoted a baseline claim by its [id], so the re-survey launched no judge and carried an earlier review — the baseline was not re-checked; re-survey it by hand (`bb nido:review:baseline :seq <that entry>`) naming the claim the findings below say is false, then re-run"
    :premise-unverified "verify the baseline it cites first — `bb nido:review:baseline :seq <that entry>` — then decide against it"
+   :worktree-outgrew "this run read the worktree in place, as a design whose worktree held only its declaration, and code has since appeared there beside it — re-run: a run started now judges the fork point with the worktree's spec dirs laid over it"
    :already-cleared "the design was already let be built, so no round judges it again — write a superseding design to have it decided again"
    :no-record "author the design first"})
 

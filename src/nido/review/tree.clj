@@ -17,7 +17,9 @@
    tree the round's identity is taken over, unbanking confirmations of a revision that never
    moved. A design whose worktree differs from its reading only in what it declares reads the
    worktree in place, because its amender writes the declaration there and the next round must
-   read that edit; otherwise it too reads a produced workspace."
+   read that edit; otherwise it too reads a produced workspace. It reads in place only while that
+   holds: a round that finds code there beside the declaration ends the run, and the run started
+   again reads the produced workspace (`nido.review.record`'s `:worktree-outgrew`)."
   (:require
    [babashka.fs :as fs]
    [babashka.process :as p]
