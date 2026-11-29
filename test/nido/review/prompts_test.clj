@@ -618,7 +618,7 @@ layers, it is not yours"))
                                     :toc a-toc})
         cut-kinds (->> prompts/composition-kinds (filter #(= :cut (:asks %))))]
     (is (str/includes? out "NOT A FIXER'S WORK"))
-    (doseq [k (remove :remedy cut-kinds)]
+    (doseq [k (remove #(or (:remedy %) (= :merged-tree (:costs %))) cut-kinds)]
       (is (str/includes? out (str "- " (:kind k)))
           (str (:kind k) " is listed as something no fixer should get")))
     (doseq [k (filter #(and (:remedy %) (not= :packaging (:costs %)))
@@ -635,6 +635,27 @@ layers, it is not yours"))
           (str (:kind k) " must not be offered as a recut")))
     (is (str/includes? out "ADVISORY")
         "the advisory destination is named")))
+
+(deftest a-cut-kind-whose-defect-lands-is-fixed-where-a-layer-can-place-it
+  ;; orphaned-by-scope is a defect in the merged tree. Listed as no fixer's
+  ;; work, a placeable code defect every layer's scope pushed away was ruled
+  ;; deviation by kind alone and stood unrepaired across rounds.
+  (let [out (prompts/warden-prompt {:findings findings :history [] :design design
+                                    :toc a-toc})
+        [before placeable] (str/split out #"FIX WHERE PLACEABLE" 2)
+        no-fix (subs before (str/index-of before "NOT A FIXER'S WORK"))
+        kinds (->> prompts/composition-kinds
+                   (filter #(and (= :cut (:asks %)) (not (:remedy %))
+                                 (= :merged-tree (:costs %)))))]
+    (is (seq kinds) "the taxonomy still has such a kind")
+    (doseq [k kinds]
+      (is (str/includes? placeable (str "- " (:kind k) "\n"))
+          (str (:kind k) " is offered to a fixer when placeable"))
+      (is (not (str/includes? no-fix (str "- " (:kind k) "\n")))
+          (str (:kind k) " is not listed as no fixer's work")))
+    (is (str/includes? placeable "highest layer that may edit the file"))
+    (is (str/includes? placeable "where a boundary belongs")
+        "a boundary question stays a decision")))
 
 (deftest the-warden-is-told-what-a-recut-actually-performs
   ;; It rules `recut` and the loop decides what happens next. Told only which

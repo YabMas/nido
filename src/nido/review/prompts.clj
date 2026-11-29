@@ -704,13 +704,21 @@
    being able to make a move is not a reason to make one. That leaves one kind
    the loop still recuts.
 
+   Of the cut kinds with no move, `:costs` splits the rest. A `:merged-tree` one
+   is a defect that lands, and when it is code a fixer on the layer owning the
+   file can repair it; ruled no-fix by kind, such a defect stands round after
+   round with nobody to reach. A `:false-premise` one stays no-fix: a minimal
+   edit to one side of a falsified claim makes the cut permanent.
+
    Hardcoding kind names here is what an earlier version did, and it sent
    `claim-falsified` to fixers whose minimal edit on one side of a cut made the
    cut permanent while the round reported success."
   []
   (let [advisory (kinds-costing :packaging)
         recut    (filter #(and (:remedy %) (not= :packaging (:costs %))) composition-kinds)
-        no-fix   (remove :remedy (remove #(= :packaging (:costs %)) (kinds-asking :cut)))]
+        unmoved  (remove :remedy (remove #(= :packaging (:costs %)) (kinds-asking :cut)))
+        placeable (filter #(= :merged-tree (:costs %)) unmoved)
+        no-fix   (remove #(= :merged-tree (:costs %)) unmoved)]
     (str "ADVISORY — kinds whose defect the collapse erases and whose only remedy\n"
          "is rearranging layers. Report them; rule them `declined` with your\n"
          "reason. NEVER `fix`, `recut` or `park` one. The stack is collapsed into\n"
@@ -738,6 +746,15 @@
          "fixer asks for a minimal edit to a question about shape, and what comes\n"
          "back makes the cut harder to see, not gone:\n"
          (->> no-fix (map #(str "- " (:kind %) "\n")) (apply str))
+         "\n"
+         "FIX WHERE PLACEABLE — kinds whose defect is in what lands and that name\n"
+         "no move. When what fell through is code with a defect in it, rule it\n"
+         "`fix` on the highest layer that may edit the file, provided that layer\n"
+         "can place the remedy — the kind is how the defect was found, not a\n"
+         "reason to leave it in the merged tree. Only when what fell through is a\n"
+         "question of where a boundary belongs is it a decision, to `park` or\n"
+         "`deviation` as above:\n"
+         (->> placeable (map #(str "- " (:kind %) "\n")) (apply str))
          "\n")))
 
 (defn- disposition-block
