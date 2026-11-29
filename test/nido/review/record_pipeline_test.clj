@@ -16,6 +16,7 @@
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
    [nido.design.check :as design-check]
+   [nido.review.layers :as layers]
    [nido.review.loop :as rloop]
    [nido.review.record :as record]
    [nido.coordinator.report :as ledger-report]
@@ -1519,6 +1520,69 @@
     (is (= 4 (:claims out)) "the subjects left once c1 was settled")
     (is (str/includes? (:unbanked out) "the tree moved while the judge read it, so the 1 subject(s)")
         "a review appended with no identity settles what it confirmed nowhere, and says why")))
+
+(deftest a-return-with-no-identity-is-not-a-move
+  ;; A copy that went stale mid-read was reported as "the tree moved while the judge read it", when
+  ;; nothing on disk had moved: only the read had failed.
+  (let [confirmed {:format :baseline-review :verdict :sufficient :reason "ok"
+                   :confirmed ["c2"] :checked-at {"c2" ["a.clj:1"]}}
+        unread    (judged-with (assoc confirmed :tree-moved {:code-identity-before "tree-a"
+                                                             :identity-after-unreadable "jj refused"})
+                               (ctx))
+        other-way (judged-with (assoc confirmed :tree-moved
+                                      {:code-identity-before "tree-a" :code-identity-after "disk:b"
+                                       :identity-after-incomparable "the working copy went stale while the judge read it, so the tree was read from its files"})
+                               (ctx))]
+    (is (str/includes? (:unbanked unread) "no identity could be read for this tree as the judge returned (jj refused)"))
+    (is (not (str/includes? (:unbanked unread) "moved")))
+    (is (str/includes? (:unbanked other-way) "went stale while the judge read it"))
+    (is (str/includes? (:unbanked other-way) "the two readings cannot be compared"))))
+
+(deftest what-a-return-read-decides-whether-the-tree-moved
+  (let [moved #'record/tree-moved]
+    (is (nil? (moved "a" "a" nil)))
+    (is (nil? (moved nil "a" nil)) "no launch identity is banking's unreadable case")
+    (is (= {:code-identity-before "a" :identity-after-unreadable "stale"} (moved "a" nil "stale")))
+    (is (:identity-after-incomparable (moved "a" "disk:b" nil))
+        "a jj listing and a stale copy's files hash one tree differently")
+    (is (:identity-after-incomparable (moved "disk:a" "b" nil)))
+    (is (= {:code-identity-before "disk:a" :code-identity-after "disk:b"} (moved "disk:a" "disk:b" nil))
+        "two readings of the files are compared like any two")))
+
+(deftest a-stale-copy-says-which-operation-rewrote-it
+  ;; Five rounds said the copy was stale and never who kept rewriting it; the loop's agents ran no jj.
+  (let [line "the working copy is stale, and healing it would rewrite 3 file(s) under the reviewed tree"
+        out  (with-redefs [record/baseline-review! (fn [_] {:format :baseline-review :verdict :sufficient :reason "ok"
+                                                            :confirmed ["c2"] :checked-at {"c2" ["a.clj:1"]}})
+                           record/append! (fn [_ _] nil)
+                           stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                           ws/latest-entry (fn [_ _ _] a-baseline)
+                           settled/code-identity (fn [_] nil)
+                           tree/heal-stale! (fn [_] {:healed false :line line})
+                           layers/staleness (fn [_] {:since-op "a57bcc3f91fa"
+                                                     :moved-by [{:op "9f1e" :at "2026-10-16T18:00:00Z"
+                                                                 :description "rebase" :args "jj rebase -d main"}]})
+                           settled/ledgers (fn [_ _ _] [(assoc settling-ledger :ws-id "ws-1")])]
+               (run record/judge-stage (ctx)))]
+    (is (= (str line "; moved by operation 9f1e at 2026-10-16T18:00:00Z: jj rebase -d main")
+           (:identity-unreadable out)))))
+
+(deftest a-tree-read-from-a-stale-copy-is-healed-when-it-can-be
+  ;; An identity read from the files settles only against readings of the files; a copy that heals
+  ;; without changing a file is read by jj again, so its rounds compare with every other's.
+  (let [reads (atom ["disk:a" "tree-a"])
+        seen  (atom nil)]
+    (with-redefs [record/baseline-review! (fn [opts] (reset! seen opts)
+                                            {:format :baseline-review :verdict :sufficient
+                                             :reason "ok" :code-identity "tree-a"})
+                  record/append! (fn [_ _] nil)
+                  stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                  ws/latest-entry (fn [_ _ _] a-baseline)
+                  settled/code-identity (fn [_] (let [[r & more] @reads] (reset! reads more) r))
+                  tree/heal-stale! (fn [_] {:healed true :line "healed"})
+                  settled/ledgers (fn [_ _ _] [(assoc settling-ledger :ws-id "ws-1")])]
+      (run record/judge-stage (ctx)))
+    (is (= "tree-a" (:code-identity @seen)))))
 
 (deftest a-round-that-confirmed-nothing-lost-nothing
   ;; A design round whose every claim was owed reported confirmations lost to a moved tree, when it

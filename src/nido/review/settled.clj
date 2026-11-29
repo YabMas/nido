@@ -47,6 +47,7 @@
    [nido.coordinator.report :as report]
    [nido.coordinator.record.workstream :as ws]
    [nido.review.digest :as digest]
+   [nido.session.lifecycle :as lifecycle]
    [nido.platform.jj :as jj]))
 
 (def ^:private content-id
@@ -108,6 +109,63 @@
                     :else {:unreadable (str "git write-tree answered no tree hash: " out)})))))
           (finally (fs/delete-if-exists tmp)))))))
 
+(def ^:private disk-mark
+  "What opens an identity read from a stale jj copy's files (`disk-reading`). Such an identity is a
+   git tree hash, never jj's listing hash of the same tree, so the two cannot be compared: an equal
+   tree read one way at launch and the other at return would read as moved."
+  "disk:")
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] :boolean]}
+  read-from-disk?
+  "Whether `identity` was read from a stale jj copy's files rather than listed by jj."
+  [identity]
+  (boolean (some-> identity (str/starts-with? disk-mark))))
+
+(defn- disk-reading
+  "The files on disk in the stale jj workspace at `cwd`, as `{:identity h}` (`disk-mark`), or
+   `{:unreadable why}`.
+
+   A stale copy refuses every jj command that looks at its files, yet those files are frozen until
+   it is updated, and they are what a judge reads. jj names its workspace root and git store without
+   touching the copy, and git stages the files into a throwaway index whose new objects go to a
+   throwaway object directory, the store itself read only as an alternate: neither the repository's
+   index nor its store is written. `.gitignore`, `.jj` and `tool-caches` are left out, as jj's own
+   listing leaves them."
+  [cwd]
+  (let [ask     #(jj/jj! cwd "--ignore-working-copy" %1 %2)
+        root    (ask "workspace" "root")
+        git-dir (ask "git" "root")]
+    (cond
+      (not (zero? (long (:exit root))))    {:unreadable (refused "jj workspace root" root)}
+      (not (zero? (long (:exit git-dir)))) {:unreadable (refused "jj git root" git-dir)}
+      :else
+      (let [root    (str/trim (str (:out root)))
+            git-dir (str/trim (str (:out git-dir)))
+            tmp     (fs/create-temp-dir {:prefix "nido-disk-identity"})
+            objects (str (fs/path tmp "objects"))
+            env     {"GIT_DIR" git-dir "GIT_WORK_TREE" root
+                     "GIT_INDEX_FILE" (str (fs/path tmp "index"))
+                     "GIT_OBJECT_DIRECTORY" objects
+                     "GIT_ALTERNATE_OBJECT_DIRECTORIES" (str (fs/path git-dir "objects"))}
+            ;; fsmonitor off: a daemon started from this call would outlive it.
+            git     (fn [& args]
+                      (let [{:keys [exit out err]}
+                            (apply p/shell {:dir root :extra-env env :continue true :out :string :err :string}
+                                   "git" "-c" "core.fsmonitor=false" args)]
+                        {:exit exit :out (str/trim (str out)) :err (str/trim (str err))}))]
+        (try
+          (fs/create-dirs objects)
+          (let [add (apply git "add" "-A" "--" "." ":(exclude).jj"
+                           (for [c tool-caches] (str ":(exclude,glob)**/" c "/**")))]
+            (if-not (zero? (long (:exit add)))
+              {:unreadable (refused "git add -A" add)}
+              (let [{:keys [exit out] :as written} (git "write-tree")]
+                (cond
+                  (not (zero? (long exit)))            {:unreadable (refused "git write-tree" written)}
+                  (re-matches #"[0-9a-f]{40,64}" out) {:identity (str disk-mark (digest/sha256-hex (str "git-tree " out)))}
+                  :else {:unreadable (str "git write-tree answered no tree hash: " out)}))))
+          (finally (fs/delete-tree tmp)))))))
+
 (def ^:private listing-entry
   "One line of `jj debug tree`: the path, then what it holds. Greedy on the path, because the entry
    is the part with a known opening and a path may itself contain `: `."
@@ -130,7 +188,8 @@
              (conj (if (< (count held) listings-held) held (subvec held 1)) [identity lines])))))
 
 (defn ^{:malli/schema [:=> [:cat :Path] [:map [:identity {:optional true} :string]
-                                         [:unreadable {:optional true} :string]]]}
+                                         [:unreadable {:optional true} :string]
+                                         [:stale {:optional true} :string]]]}
   tree-reading
   "The identity of the tree at `cwd` as `{:identity h}`, or `{:unreadable why}` — never both, never
    neither. `why` names the step that failed and, for a command, its exit and stderr, because a
@@ -144,6 +203,10 @@
    git would commit from the working copy: tracked and untracked files, ignored ones left out.
    Either way, files under a tool cache (`tool-caches`) are left out, so a linter run that touches
    no code leaves the identity where it was.
+
+   A jj copy jj refuses as stale is identified by its files on disk (`disk-reading`), with jj's
+   refusal under `:stale`: its files cannot change until it is updated, so a round reading it has a
+   tree to settle against, though jj cannot list it.
 
    jj is asked first and git only when jj says `cwd` is in no jj repository. A jj workspace nested
    inside a git checkout is a directory git would silently read as the OUTER repository, so a jj
@@ -168,8 +231,18 @@
                     (hold-listing! h lines)
                     {:identity h})))
         (let [root (jj/jj! cwd "root")]
-          (if (zero? (long (:exit root)))
+          (cond
+            (and (zero? (long (:exit root))) (lifecycle/workspace-stale? listed))
+            (let [d (disk-reading cwd)]
+              (if (:identity d)
+                (assoc d :stale (refused "jj debug tree -r @" listed))
+                {:unreadable (str (refused "jj debug tree -r @" listed)
+                                  ", and the files on disk could not be read either: " (:unreadable d))}))
+
+            (zero? (long (:exit root)))
             {:unreadable (refused "jj debug tree -r @" listed)}
+
+            :else
             (let [g (git-reading cwd)]
               (cond-> g
                 (:unreadable g) (update :unreadable #(str "not a jj repository ("

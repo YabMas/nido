@@ -9,6 +9,7 @@
    [nido.coordinator.record.fork :as fork]
    [nido.coordinator.record.workstream :as ws]
    [nido.review.digest :as digest]
+   [nido.review.layers :as layers]
    [nido.review.settled :as settled]
    [nido.platform.jj :as jj]))
 
@@ -620,17 +621,42 @@
     (jj/jj! home "workspace" "add" "--name" "work" work)
     [(str root) home work]))
 
-(deftest a-stale-workspace-says-what-jj-said
-  ;; Six runs banked nothing under a generic "no identity", and the stale copy behind it was named
-  ;; only on an amend phase. The reading itself has to carry jj's words.
+(defn- loose-objects
+  "Every loose object file in the git store behind the jj repository at `home`."
+  [home]
+  (set (map str (fs/glob (fs/path home ".jj" "repo" "store" "git" "objects") "??/*"))))
+
+(deftest a-stale-workspace-is-identified-by-its-files
+  ;; A copy jj refuses as stale left five rounds without identity, so nothing settled, though the
+  ;; files every judge read were frozen. They can be identified without asking jj to snapshot.
   (let [[root home work] (jj-repo!)]
     (try
       (jj/jj! home "restore" "--from" "root()" "--into" "work@")
-      (let [{:keys [identity unreadable]} (settled/tree-reading work)]
-        (is (nil? identity))
-        (is (str/includes? unreadable "jj debug tree -r @ exited 1") "the step and its exit")
-        (is (str/includes? unreadable "stale") "and jj's own stderr, which names the remedy"))
+      (let [objects (loose-objects home)
+            {:keys [identity stale unreadable]} (settled/tree-reading work)]
+        (is (nil? unreadable))
+        (is (settled/read-from-disk? identity) "an identity marked as read from the files")
+        (is (str/includes? stale "jj debug tree -r @ exited 1") "jj's refusal is still said")
+        (is (str/includes? stale "stale"))
+        (is (= identity (settled/code-identity work)) "the same files read twice are one identity")
+        (is (= objects (loose-objects home)) "reading them writes nothing into the repository's store")
+        (is (true? (layers/stale? work)) "and leaves the copy as stale as it found it")
+        (spit (str (fs/path work "a.clj")) "(ns a) (def x 1)")
+        (is (not= identity (settled/code-identity work)) "an edit to the files moves it"))
       (finally (fs/delete-tree root)))))
+
+(deftest a-stale-workspace-whose-files-cannot-be-read-says-both
+  (with-redefs [jj/jj! (fn [_ & args]
+                         (cond
+                           (= ["debug" "tree" "-r" "@"] args)
+                           {:exit 1 :out "" :err "Error: The working copy is stale (not updated since operation 87994e892b2b).\nHint: Run `jj workspace update-stale` to update it."}
+                           (= ["root"] args) {:exit 0 :out "/w" :err ""}
+                           :else {:exit 1 :out "" :err "no store"}))]
+    (let [{:keys [identity unreadable]} (settled/tree-reading "/w")]
+      (is (nil? identity))
+      (is (str/includes? unreadable "stale") "jj's refusal")
+      (is (str/includes? unreadable "the files on disk could not be read either: jj workspace root exited 1")
+          "and why its files were no answer either"))))
 
 (deftest a-moved-tree-says-which-paths-moved
   ;; A tree that moved under a judge was recorded as two unequal hashes, which cannot tell a person

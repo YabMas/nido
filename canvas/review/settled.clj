@@ -48,9 +48,16 @@
      that failed with its exit and stderr. Moves when any content, path, symlink or executable bit
      in the tree moves; a description edit, or a rebase that leaves the tree as it was, does not
      move it. Read as a judge launches and again as it returns, and the tree is not frozen between
-     the two readings."
+     the two readings. A jj copy refused as stale is identified by its files on disk, with jj's
+     refusal under :stale, and that identity is marked as read from disk: it hashes the same tree
+     differently from jj's listing."
     {:signature [:=> [:catn [:cwd Path]] [:map [:identity {:optional true} :string]
-                                         [:unreadable {:optional true} :string]]]})
+                                         [:unreadable {:optional true} :string]
+                                         [:stale {:optional true} :string]]]})
+  (Operation read-from-disk?
+    "Whether an identity was read from a stale jj copy's files rather than listed by jj — the two
+     are not comparable, so an equal tree read once each way must not read as moved."
+    {:signature [:=> [:catn [:identity [:maybe :string]]] :boolean]})
   (Operation code-identity
     "The tree-reading's identity, or nil when the tree could not be read."
     {:signature [:=> [:catn [:cwd Path]] [:maybe :string]]})

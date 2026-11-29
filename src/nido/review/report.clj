@@ -668,7 +668,10 @@
       ;; copy nobody could heal.
       ;; :code-identity-before/-after and :moved-paths are what a round whose tree moved under its
       ;; judge saw move — the paths absent when either listing could not be compared — so a person
-      ;; editing the live worktree can be told from an agent the loop launched.
+      ;; editing the live worktree can be told from an agent the loop launched. In place of
+      ;; -after, :identity-after-unreadable is why no tree could be read as the judge returned, and
+      ;; beside -after :identity-after-incomparable says the return was read the other way — from a
+      ;; stale copy's files, or from jj — so neither reads as a move.
       ;; :detail and :answer are what an outcome carries in place of a review, and
       ;; the ledger holds neither: :detail says why there is no verdict, :answer is
       ;; a judgment that was made and refused (`:code-moved`, or an :unusable-answer

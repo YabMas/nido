@@ -58,6 +58,7 @@
    [nido.design.check :as design-check]
    [nido.platform.core :as core]
    [nido.review.codex :as codex]
+   [nido.review.layers :as layers]
    [nido.review.loop :as rloop]
    [nido.review.report :as rreport]
    [nido.review.retreat :as retreat]
@@ -3617,6 +3618,14 @@
                                        misplayed (conj (str "declares other players for the roles: "
                                                             (str/join ", " misplayed))))))}))))))
 
+(defn- stale-by
+  "`; moved by operation <op> at <at>: <command>` for the newest operation since `worktree`'s stale
+   copy was last updated (`layers/staleness`), or nil when the copy is not stale or the op log
+   cannot be read."
+  [worktree]
+  (when-let [{:keys [op at args description]} (first (:moved-by (layers/staleness worktree)))]
+    (str "; moved by operation " op (when at (str " at " at)) ": " (or args description))))
+
 (defn- reading-for
   "What a judge about to read `worktree` would read `record` against: the tree's identity, and — in
    a project that declares a design, over a record whose claims name subjects — each declared
@@ -3627,16 +3636,19 @@
    round compares against as its judge returns, instead of pairing an old digest with a tree that
    already holds the new one.
 
-   A tree with no identity is read again once a stale working copy is healed (`tree/heal-stale!`),
-   and otherwise keeps why under `:unreadable` — what `banking` tells the report."
+   A tree with no identity, or one read from a stale copy's files (`settled/read-from-disk?`), is
+   read again once the copy is healed (`tree/heal-stale!`). One with none keeps why under
+   `:unreadable` — what `banking` tells the report — and on a stale copy, which operation since its
+   last update rewrote it (`stale-by`), because nothing the run does names who."
   [project worktree record]
   (let [read    (settled/code-identity worktree)
-        healing (when-not read (tree/heal-stale! worktree))
-        tree    (or read (when (:healed healing) (settled/code-identity worktree)))
+        healing (when (or (nil? read) (settled/read-from-disk? read)) (tree/heal-stale! worktree))
+        tree    (if (:healed healing) (settled/code-identity worktree) read)
         why     (when-not tree
-                  (if (false? (:healed healing))
-                    (:line healing)
-                    (:unreadable (settled/tree-reading worktree))))
+                  (str (if (false? (:healed healing))
+                         (:line healing)
+                         (:unreadable (settled/tree-reading worktree)))
+                       (stale-by worktree)))
         listing (when (and project (seq (mapcat :about (get-in record [:model :claims]))))
                   (design-check/elements project worktree))]
     {:listing listing
@@ -3646,15 +3658,43 @@
 
 (defn- tree-moved
   "What a judge's round saw move, when the tree read as it launched (`before`) is not the one read as
-   it returned: both identities, and the paths whose content differs between them when both
-   listings are still held (`settled/moved-paths`) — so a person editing the live worktree can be
-   told apart from an agent the loop launched. Nil when nothing moved, or no identity was read at
-   launch, which is `banking`'s unreadable case and not a move."
-  [before after]
-  (when (and before (not= before after))
-    (let [paths (settled/moved-paths before after)]
-      (cond-> {:code-identity-before before :code-identity-after after}
-        paths (assoc :moved-paths paths)))))
+   it returned (`after`): both identities, and the paths whose content differs between them when
+   both listings are still held (`settled/moved-paths`) — so a person editing the live worktree can
+   be told apart from an agent the loop launched. Nil when nothing moved, or no identity was read at
+   launch, which is `banking`'s unreadable case and not a move.
+
+   Two returns are not moves either, and say so instead of `:code-identity-after`: none read, as
+   `:identity-after-unreadable` with `after-why`; and one read the other way from `before`, from a
+   stale copy's files or from jj's listing (`settled/read-from-disk?`), as
+   `:identity-after-incomparable` — the copy went stale, or was healed, while the judge read, and
+   the two identities hash one tree differently."
+  ([before after] (tree-moved before after nil))
+  ([before after after-why]
+   (when (and before (not= before after))
+     (cond
+       (nil? after)
+       {:code-identity-before before
+        :identity-after-unreadable (or after-why "no reason was recorded")}
+
+       (not= (settled/read-from-disk? before) (settled/read-from-disk? after))
+       {:code-identity-before before :code-identity-after after
+        :identity-after-incomparable
+        (if (settled/read-from-disk? after)
+          "the working copy went stale while the judge read it, so the tree was read from its files"
+          "the stale working copy was updated while the judge read it, so the tree was read from jj")}
+
+       :else
+       (let [paths (settled/moved-paths before after)]
+         (cond-> {:code-identity-before before :code-identity-after after}
+           paths (assoc :moved-paths paths)))))))
+
+(defn- after-why
+  "Why `after`, the identity read as a judge returned in `code-cwd`, is none — or nil when one was
+   read, or none was read at launch either. Read again, so a reason is recorded only when that read
+   still finds none."
+  [before after code-cwd]
+  (when (and before (nil? after))
+    (:unreadable (settled/tree-reading code-cwd))))
 
 (def ^:private provenance
   "What a baseline carries about where it came from rather than what it says of the area: the
@@ -3858,7 +3898,7 @@
               (if-not (:format result)
                 result
                 (let [kept  (select-keys subject-identities rests-on)
-                      moved (tree-moved before after)]
+                      moved (tree-moved before after (after-why before after code-cwd))]
                   (cond-> (held-to-answer result owed)
                     one-tree                  (assoc :code-identity one-tree)
                     (and one-tree (seq kept)) (assoc :subject-identities kept)
@@ -4229,11 +4269,12 @@
                        :detail  (str "the tree changed while the judge read it, with " (count settled)
                                      " claim(s) outside its checks, so its decision was not appended")
                        :answer  result}
-                (tree-moved before after) (assoc :tree-moved (tree-moved before after)))
+                (tree-moved before after) (assoc :tree-moved (tree-moved before after
+                                                                         (after-why before after code-cwd))))
 
               :else
               (let [kept  (select-keys subject-identities rests-on)
-                    moved (tree-moved before after)
+                    moved (tree-moved before after (after-why before after code-cwd))
                     again (reasked ledger design result (get-in asking [:answers :asked]) run-id)]
                 (cond-> (-> (rule result checks asked breaks)
                             (held-to-answer (clauses-owed design asked))
@@ -6838,8 +6879,9 @@
    and saying it did sends a reader after a loss that never happened. When the tree had no
    identity, :identity-unreadable is why (`reading-for`), and :unbanked says it too — the generic
    sentence alone cannot tell a stale workspace, which a person can heal, from a repository nido
-   cannot read."
-  [asked reading record]
+   cannot read. A round whose return had no identity, or one not comparable with its launch's
+   (`moved`, its `tree-moved`), says that and not that the tree moved, which it may not have."
+  [asked reading record moved]
   (let [lost (count (:confirmed record))
         why  (or (:unreadable reading) "no reason was recorded")]
     (cond-> {:claims (count asked)}
@@ -6850,8 +6892,17 @@
 
       (and (pos? lost) (:code-identity reading) (:format record) (nil? (:code-identity record))
            (nil? (:carried-from record)))
-      (assoc :unbanked (str "the tree moved while the judge read it, so the " lost
-                            " subject(s) this round confirmed cannot settle")))))
+      (assoc :unbanked (str (cond
+                              (:identity-after-unreadable moved)
+                              (str "no identity could be read for this tree as the judge returned ("
+                                   (:identity-after-unreadable moved) ")")
+
+                              (:identity-after-incomparable moved)
+                              (str (:identity-after-incomparable moved)
+                                   ", and the two readings cannot be compared")
+
+                              :else "the tree moved while the judge read it")
+                            ", so the " lost " subject(s) this round confirmed cannot settle")))))
 
 (defn- judge-inputs
   "What a judge stage reads off the ledgers for `subject`, a `kind` of record, at `reading`, before
@@ -7603,7 +7654,7 @@
                                (when-let [h (by-hand ledger :baseline :baseline-seq subject c lineage)]
                                  {:by-hand h})))
                       (when-let [k (seq (knock-on-rows knock-ons asked))] {:knock-ons (vec k)})
-                      (when subject (banking asked reading record)))]
+                      (when subject (banking asked reading record (:tree-moved judged))))]
     (let [answer (if reused (reused-answer reused) (append! ledger record))]
       (with-appended
        (cond
@@ -9417,7 +9468,7 @@
                                (when-let [h (by-hand ledger :design :design-seq design c lineage)]
                                  {:by-hand h})))
                       (when-let [k (seq (knock-on-rows knock-ons asked))] {:knock-ons (vec k)})
-                      (when design (banking asked reading record)))
+                      (when design (banking asked reading record (:tree-moved judged))))
         traj   (trajectory (:history ctx))
         ;; The status a run ends on is a claim that the ledger holds this decision: an :asked
         ;; whose question was never written is a question no grant can answer and no later round
