@@ -86,8 +86,9 @@ One `:design` event per workstream, appended to the ledger:
 ```clojure
 {:format     :design
  :summary    "2–4 sentences: what this change makes true of the system."
- :shape      "The structural claim: which parts exist, where the boundaries
-              fall, what crosses them."
+ :shape      "How the claims and elements fit together — which parts exist,
+              where the boundaries fall, what crosses them — naming each
+              by its [id], never restating what it says."
  :model      {:elements […] :claims […]}  ; what must hold once this lands, as claims —
               ;; each with an id, what it is about and what would falsify it (§4).
               ;; A PHASED record says when each holds: :holds {"claim-id" :always | :on-completion}.
@@ -139,6 +140,13 @@ what survives the session.
   and without the marker the judge reads the plan working as the design failing.
   It is keyed by claim id rather than written on the claim, because a claim is
   the same form in a baseline, which has no phases.
+- **`:shape` names claims and elements by id; it never paraphrases them.**
+  Write `[entity-graph] owns the document; [chunker-reads-the-graph] …`, not
+  the clause the claim states. A clause stated twice is refuted twice whenever
+  it is false, and `:shape` is never offered withdrawal, so a paraphrase drifts
+  from its claim and is repaired round after round. When a finding says the
+  shape disagrees with a claim, put the claim's id where the paraphrase stood.
+  Do not reword the paraphrase. The design amender is held to the same rule.
 - **`:rejected` is what makes a later review round decidable.** Without it,
   round three re-proposes what round zero rejected and nobody can tell whether
   that is new insight or re-litigation. With it, a finding is either *answered*

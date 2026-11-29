@@ -3161,7 +3161,11 @@
             :findings [{:claim-id "rounded-once" :cites ["[rounded-once]"] :claim "twice"}]
             :out-path "/run/a.edn"})]
     (is (str/includes? p "A SUMMARY NAMES WHAT IT SUMMARISES; IT NEVER RESTATES IT")
-        "a design shape citing its claims by id is refuted once, on the claim, instead of twice")))
+        "a design shape citing its claims by id is refuted once, on the claim, instead of twice")
+    ;; Seen live: a shape that disagreed with a claim was reworded instead, and the rewording was
+    ;; refuted rounds later on a case the claim it paraphrased already handled.
+    (is (str/includes? p "repaired by putting\nthat one's id where the paraphrase stood, never by rewording the paraphrase")
+        "a shape-vs-claim disagreement is closed by the reference, not by a new paraphrase")))
 
 (deftest a-run-judges-the-ledger-it-pinned-at-start
   ;; Seen live: round 1 appended its decision, the session restarted, and round 2 re-resolved
