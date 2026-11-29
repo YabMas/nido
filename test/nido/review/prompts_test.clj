@@ -191,6 +191,11 @@
     (is (str/includes? out "CONTRADICTS A NAMED INVARIANT"))
     (is (str/includes? out "Do not escalate because a finding merely feels fundamental"))))
 
+(deftest warden-prompt-counts-the-reference-key-in-a-coarser-keying-class
+  (let [out (prompts/warden-prompt {:findings findings :history [] :design design})]
+    (is (str/includes? out "\"X keyed more coarsely than key K\" has K as a\nmember too"))
+    (is (str/includes? out "whether K covers everything its\nconsumer depends on"))))
+
 (deftest warden-prompt-without-a-design-record-forbids-escalation
   (let [out (prompts/warden-prompt {:findings findings :history [] :design nil})]
     (is (str/includes? out "No design record on this workstream"))
