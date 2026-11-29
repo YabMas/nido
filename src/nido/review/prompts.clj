@@ -190,10 +190,47 @@
 
 (def ^:private typed-line
   "A line of a fixer's account written in one of the forms `answers-block` asks
-   for — an UNREPAIRED answer, a SIBLING, the VERIFIED line — which
-   `nido.review.stages` parses into the fix row. Bullets and backticks around
-   it are tolerated, as the parser tolerates them."
-  #"^[^\S\n]*(?:[-*>•][^\S\n]*)?`?(?:UNREPAIRED|SIBLING|VERIFIED)`?[^\S\n]")
+   for — an UNREPAIRED answer, a SIBLING, a SWEPT, the VERIFIED line. All but
+   SWEPT are parsed by `nido.review.stages` into the fix row; SWEPT is read by
+   no parser, only by the next reader, and is typed so that a sweep that found
+   nothing keeps the places it dismissed. Bullets and backticks around it are
+   tolerated, as the parser tolerates them."
+  #"^[^\S\n]*(?:[-*>•][^\S\n]*)?`?(?:UNREPAIRED|SIBLING|SWEPT|VERIFIED)`?[^\S\n]")
+
+(def ^:private section-lead-re
+  "The words of a section's opening line once its heading, numbering or bold
+   markup is stripped, up to the first colon or closing `**`."
+  #"^\s{0,3}(?:#{1,6}\s+|\d{1,2}[.)]\s+|\*\*)([^:*\n]*)")
+
+(def ^:private code-term-re
+  "A token that reads as code rather than prose: a backticked span, or a word
+   joined to another by `-`, `/` or `.` — `bytes-hash`, `src/a.clj`,
+   `nido.review`."
+  #"`([^`\n]+)`|[A-Za-z][\w?!*]*(?:[-/.][A-Za-z][\w?!*]*)+")
+
+(defn- section-terms
+  "The terms by which a reader could name `section`: the words of its lead (a
+   `**Sweep:**` section is named by \"sweep\") and every code token in it.
+   Lowercased; lead words under four letters are dropped as too common to name
+   anything."
+  [section]
+  (let [lead (some-> (re-find section-lead-re section) second)]
+    (into (set (->> (re-seq #"[A-Za-z]{4,}" (str lead)) (map str/lower-case)))
+          (comp (map #(if (vector? %) (or (second %) (first %)) %))
+                (filter #(>= (count %) 5))
+                (map str/lower-case))
+          (re-seq code-term-re section))))
+
+(defn- cited-by?
+  "Whether any of the `standing` texts names a term of `section`. A lead word
+   is matched as a whole word, a code token as a substring."
+  [standing section]
+  (let [texts (map str/lower-case standing)]
+    (boolean
+     (some (fn [term]
+             (let [re (re-pattern (str "(?<![\\w-])" (java.util.regex.Pattern/quote term) "(?![\\w-])"))]
+               (some #(re-find re %) texts)))
+           (section-terms section)))))
 
 (defn- account-excerpt
   "A fixer's account, cut to what its handed findings buy — from the middle of
@@ -222,18 +259,30 @@
    taken out before the budget is spent and appended whole after it. They are
    the account's conclusions as data, and a conclusion is exactly what a middle
    cut kept landing on — a sweep's named sites, a residual's file path, both
-   elided in six runs running and each time filed by the warden as unplaceable."
-  [account handed]
+   elided in six runs running and each time filed by the warden as unplaceable.
+
+   A section an item of `standing` CITES — see `cited-by?` — is kept whole the
+   same way, taken out before the cut and appended after it. Those are what a
+   reader already said it could not settle; cut again, the warden held a
+   question unverifiable round after round whose answer was in the section it
+   had been shown only the ends of."
+  ([account handed] (account-excerpt account handed nil))
+  ([account handed standing]
   (let [lines  (str/split-lines (str/trim (str account)))
         typed  (into [] (comp (filter #(re-find typed-line %)) (map str/trim)) lines)
         a      (str/trim (str/join "\n" (remove #(re-find typed-line %) lines)))
+        texts  (remove str/blank? (map str standing))
+        cited? (if (seq texts) #(cited-by? texts %) (constantly false))
+        secs   (account-sections a)
+        kept   (filterv cited? secs)
+        a      (if (seq kept) (str/trim (str/join "\n" (remove cited? secs))) a)
         budget (* fixer-account-chars (max 1 handed))
         cut    (if (<= (count a) budget)
                  a
                  (let [secs (merge-adjacent (account-sections a)
                                             (max 1 (quot budget min-section-chars)))]
                    (str/join "\n" (map cut-middle secs (section-budgets (map count secs) budget)))))]
-    (str/join "\n" (remove str/blank? (cons cut typed)))))
+    (str/join "\n" (remove str/blank? (concat [cut] kept typed))))))
 
 (defn- handed-line
   "One finding a fixer was handed. On a landed row, `answer` is what the fixer
@@ -1244,7 +1293,7 @@
               (apply str))
          "\n")))
 
-(def ^:private answers-block
+(defn- answers-block
   "How a fixer reports what it did NOT finish, parsed by
    `nido.review.stages/fixer-answers`, `fixer-siblings` and `fixer-verified`.
 
@@ -1267,9 +1316,17 @@
    Silence means repaired where an edit landed, and disputed where none did —
    so the one answer a fixer may leave unwritten is the one its edit shows.
 
+   SWEPT is the negative result of a sweep: where it looked and what it
+   dismissed. Nothing parses it — the warden reads it, and in prose it sat in
+   the middle the account cut removes, so the next warden filed the sweep's
+   conclusion as unreadable and the verdict had to re-read the code.
+
    VERIFIED is required, and a missing line is read as nothing run: a repair
    nobody executed otherwise reads exactly like a REPL-checked one, and the
-   report separates the two on this line alone."
+   report separates the two on this line alone.
+
+   The SWEPT form is asked of a fixer handed a sweep, and of no other."
+  [sweep?]
   (str "WHAT YOU DID NOT FINISH — answer it, in lines the orchestrator reads.\n"
        "End your final message with one line per finding you did NOT fully\n"
        "repair, by its id, in exactly one of these forms:\n"
@@ -1298,6 +1355,12 @@
        "`UNREPAIRED <id> residual` and name it. A SIBLING in a file you edited\n"
        "that names an invariant a finding above was handed under is read as\n"
        "exactly that residual.\n"
+       (when sweep?
+         (str "For each SWEEP you were handed, one line saying where the audit looked\n"
+              "and what it ruled out — a sweep that found nothing has only this to show\n"
+              "it ran:\n"
+              "  SWEPT <id> — searched <what>; dismissed <file>:<line> because <why>\n"
+              "Name every site you examined and left alone, each with its reason.\n"))
        "These lines are read whole by the next reviewer; prose around them may\n"
        "be cut.\n"
        "Last, exactly one line saying what you ran to check your repair:\n"
@@ -1561,7 +1624,7 @@
         (str/join "\n\n"))
    "\n\n"
    verification-block
-   answers-block))
+   (answers-block (some :sweep findings))))
 
 (defn- bullets [xs] (str/join "\n" (map #(str "- " %) xs)))
 
@@ -2099,7 +2162,7 @@
    own words per finding: counted as repaired they were re-found a round later
    by chance, and the warden, shown them only as a recurrence, parked a reasoned
    refusal as a failed repair."
-  [declines]
+  [declines standing]
   (let [{landed true unchanged false} (group-by (comp boolean :commit) declines)
         rows (fn [verb ds]
                (->> ds
@@ -2121,7 +2184,7 @@
                                    ;; words above are what it rules on.
                                    (if commit
                                      (str "  its account: "
-                                          (account-excerpt account (count findings)) "\n")
+                                          (account-excerpt account (count findings) standing) "\n")
                                      (str "  its argument: " account "\n"))))))
                     (apply str)))]
     (when (seq declines)
@@ -2166,7 +2229,7 @@
    what to rule would be taking it. Headed PUT BACK rather than refused: the
    block beside it says a fixer refused, and one verb for two actors invites
    the warden to conflate them."
-  [refused]
+  [refused standing]
   (when (seq refused)
     (str "A FIXER REPAIRED THESE AND THE REPAIR WAS PUT BACK\n"
          "The edit was written, and rebasing the layers above it onto the edit\n"
@@ -2187,7 +2250,7 @@
                                (apply str))
                           (when-not (str/blank? (str account))
                             (str "  the fixer said of the edit that was put back: "
-                                 (account-excerpt account (count findings))
+                                 (account-excerpt account (count findings) standing)
                                  "\n")))))
               (apply str))
          "\n")))
@@ -2253,7 +2316,7 @@
    unlabelled, inside the `pr-str` of the round history: present in the bytes
    and absent from anything that told the warden they existed or what a fixer is
    ordered to put in them."
-  [accounts]
+  [accounts standing]
   (when (seq accounts)
     (str "WHAT THE FIXERS SAID ABOUT THE REPAIRS THEY LANDED\n"
          "A fixer told to SWEEP is ordered to fix its instance, audit the class,\n"
@@ -2270,7 +2333,7 @@
                           (apply str (map handed-line findings))
                           (when-not (str/blank? (str account))
                             (str "  the fixer says: "
-                                 (account-excerpt account (count findings))
+                                 (account-excerpt account (count findings) standing)
                                  "\n")))))
               (str/join "\n"))
          "\n"
@@ -2331,7 +2394,14 @@
         ;; one looked. An outcome given no block here reaches the warden only as
         ;; a missing commit, which is the misreading every one of them is for.
         {fixer-accounts :landed fixer-declines :declined
-         refused :refused unstarted :unstarted} (group-by :outcome fix-outcomes)]
+         refused :refused unstarted :unstarted} (group-by :outcome fix-outcomes)
+        ;; Every standing item this warden is carrying — the last run's and
+        ;; each earlier round's of this one. A fixer account's section one of
+        ;; them cites is shown whole: see `account-excerpt`.
+        carried (->> (concat inherited-standing
+                             (mapcat #(get-in % [:warden :standing]) history))
+                     (map (fn [{:keys [what why-no-finding]}]
+                            (str what " " why-no-finding))))]
    (str
    "You are the WARDEN of an automated code-review loop over "
    (if layered? "a STACK of layers.\n" "a single unlayered branch.\n")
@@ -2627,10 +2697,10 @@
           "\n"))
    (inherited-block inherited)
    (inherited-standing-block inherited-standing)
-   (fixer-declines-block fixer-declines)
-   (refused-repairs-block refused)
+   (fixer-declines-block fixer-declines carried)
+   (refused-repairs-block refused carried)
    (unstarted-block unstarted)
-   (fixer-accounts-block fixer-accounts)
+   (fixer-accounts-block fixer-accounts carried)
    (seen-block seen inherited)
    "History of prior rounds (findings + what was fixed):\n"
    (pr-str history) "\n\n"

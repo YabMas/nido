@@ -1308,6 +1308,43 @@ layers, it is not yours"))
     (is (str/includes? out "UNREPAIRED h1 residual — document_embeddings_test still unwritten"))
     (is (str/includes? out "VERIFIED nothing — no REPL"))))
 
+(deftest a-clean-sweeps-swept-line-survives-the-cut-of-its-account
+  ;; A sweep that found nothing said so in prose, inside the middle the cut
+  ;; removes; the next warden filed its conclusion as "cannot be read".
+  (let [fix     (prompts/fix-prompt {:findings [{:priority 1 :title "t" :body "b" :id "h1" :sweep true}]})
+        account (str "**Repair:** changed the guard\n"
+                     "**Sweep:** " (apply str (repeat 3000 "x")) "\n"
+                     "SWEPT h1 — searched every POST handler; dismissed src/api.clj:88 because it is scoped\n"
+                     "VERIFIED nothing — no REPL")
+        out     (prompts/prior-fixes-block [{:round 1 :commit "c1" :findings [{:title "t"}]
+                                             :account account}])]
+    (is (str/includes? fix "SWEPT <id> — searched <what>; dismissed <file>:<line> because <why>")
+        "the fixer is asked for the sweep's negative result as a typed line")
+    (is (str/includes? out "chars elided") "the prose is still cut")
+    (is (str/includes? out "SWEPT h1 — searched every POST handler; dismissed src/api.clj:88 because it is scoped"))))
+
+(deftest a-warden-is-shown-whole-the-account-section-a-standing-item-cites
+  ;; A warden held a question unverifiable two rounds running because the prior
+  ;; fixer account it cited was middle-cut; the answer was in the cut.
+  (let [answer  "so `bytes-hash` computes it from its bytes for a hashless row"
+        account (str "**Repair:** " (apply str (repeat 1500 "r")) "\n"
+                     "**Profile:** " (apply str (repeat 800 "p")) " " answer " "
+                     (apply str (repeat 800 "q")) "\n"
+                     "**Notes:** " (apply str (repeat 1500 "n")) "\n")
+        outcome [{:outcome :landed :layer "l" :round 2 :commit "c2"
+                  :findings [{:title "t"}] :account account}]
+        cut     (prompts/warden-prompt {:findings [] :history [] :fix-outcomes outcome})
+        carried (prompts/warden-prompt
+                 {:findings [] :fix-outcomes outcome
+                  :history [{:iter 3 :warden {:standing [{:what "whether bytes-hash reads bytes for a hashless row; the account is elided"}]}}]})
+        lasting (prompts/warden-prompt
+                 {:findings [] :history [] :fix-outcomes outcome
+                  :inherited-standing [{:what "the round-2 profile account cannot be read"}]})]
+    (is (not (str/includes? cut answer)) "uncited, the section is cut as before")
+    (is (str/includes? carried answer) "an earlier round's standing item names `bytes-hash`")
+    (is (str/includes? lasting answer) "the last run's standing item names the Profile section")
+    (is (str/includes? carried "chars elided") "a section nothing cites is still cut")))
+
 (deftest the-warden-rules-on-what-a-landed-fixer-left-open
   ;; A fixer that partly refused a finding in prose and reported it fixed had
   ;; the refused part re-raised a round later, and the warden parked it as a
