@@ -3328,6 +3328,30 @@
     (is (nil? (:unchecked-over-held r)))
     (is (= ["q"] (map :id (:unchecked r))) "the claim is unchecked, as the judge said")))
 
+(deftest a-claim-out-of-the-codes-reach-over-held-clauses-reaches-its-amender-on-the-second-reading
+  ;; baseline-loop-fbd8e50f, -158624a7, -7ac1486f: priority-overloaded held on both of its code
+  ;; clauses and called unchecked out-of-code, round after round. Voided to :unruled, it never read
+  ;; unchecked, so the amender was never handed it; a person dropped the data sentence after the run.
+  (let [owed    {"p" [{:key "p#1" :text "Priority sorts the queue." :field :statement :search? false}
+                      {:key "p#2" :text "The Task Database has no Review rank." :field :statement :search? false}]}
+        reading (fn [reason]
+                  (merge {:format :baseline-review :verdict :sufficient :confirmed [] :findings []}
+                         (#'record/held-to-clauses
+                          {:unchecked [{:id "p" :reason reason}]
+                           :clause-rulings {"p#1" {:ruling :held :evidence ["queue.clj:12"] :search ""}
+                                            "p#2" {:ruling :held :evidence ["schema.clj:40"] :search ""}}}
+                          owed)))
+        once    (reading "the Task Database's properties are data, not code")
+        twice   (reading "a Notion schema is no fact of this tree")]
+    (is (= [] (record/unsettled-findings once (record/unchecked-running [once])))
+        "one reading out of reach is a judge that could not reach it this time")
+    (is (= [{:claim-id "p" :unsettled 2
+             :reasons ["the Task Database's properties are data, not code"
+                       "a Notion schema is no fact of this tree"]}]
+           (map #(select-keys % [:claim-id :unsettled :reasons])
+                (record/unsettled-findings twice (record/unchecked-running [once twice]))))
+        "the second hands it to the amender, which can reword or drop the sentence no tree shows")))
+
 (deftest a-reader-that-cannot-execute-is-marked-when-it-withdraws-an-observation
   ;; Watched: codex observed exit 127 by sourcing ci/lib.sh; claude, whose shell runs only jj and
   ;; grep, later refuted the same clause by reasoning from the record, and only an amender's dispute

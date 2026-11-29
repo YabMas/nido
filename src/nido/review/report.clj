@@ -656,8 +656,9 @@
       ;; skip a reader can check against the ledger, rather than a quiet round that
       ;; looked at less.
       ;; :claims is how many subjects the judge WAS asked about — not :derived, its derivations — :unruled which of them it left
-      ;; without a ruling, :incomplete-clauses per subject the clauses that left it so — the round's
-      ;; out.json is the only other place they can be read —
+      ;; without a ruling, :incomplete-clauses per subject the clauses that left it so, and
+      ;; :unchecked-over-held which it held clause by clause and called unreadable for a tool
+      ;; failure — the round's out.json is the only other place either can be read —
       ;; :relation-unruled which baseline ids it gave no relation ruling, :read-once which it confirmed on a first reading and
       ;; :amendment-read-once whether it was the first reading of a record the run amended — why a
       ;; clean round did not end the run — and :unbanked why what it confirmed cannot settle, when it
@@ -791,6 +792,8 @@
                 (seq (get-in ctx [:record :unruled]))   (assoc :unruled (get-in ctx [:record :unruled]))
                 (seq (get-in ctx [:record :incomplete-clauses]))
                 (assoc :incomplete-clauses (get-in ctx [:record :incomplete-clauses]))
+                (seq (get-in ctx [:record :unchecked-over-held]))
+                (assoc :unchecked-over-held (get-in ctx [:record :unchecked-over-held]))
                 (seq (get-in ctx [:record :relation-unruled]))
                 (assoc :relation-unruled (get-in ctx [:record :relation-unruled]))
                 (seq (get-in ctx [:record :read-once])) (assoc :read-once (get-in ctx [:record :read-once]))

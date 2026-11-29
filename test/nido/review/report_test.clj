@@ -725,6 +725,20 @@
     (is (= ["unbounded-concurrency"] (:unruled ph)))
     (is (= {"unbounded-concurrency" ["unbounded-concurrency#2"]} (:incomplete-clauses ph)))))
 
+(deftest a-judge-phase-names-the-subjects-it-held-and-called-unreadable
+  ;; baseline-loop-0d4c0bf2, -fbd8e50f, -601b6cf1: report.json carried :unruled alone, and the
+  ;; terminal :unruled read as a judge that said nothing; the ledger entry held :unchecked-over-held.
+  (let [r (-> (report/init {:run-id "r" :cwd "/w" :base nil :started-at "t0"})
+              (report/apply-event {:event :phase-started :iter 1 :phase :judge :at "t1"} nil)
+              (report/apply-event {:event :phase-finished :iter 1 :phase :judge :at "t2"
+                                   :ctx {:record {:format :baseline-review :verdict :sufficient
+                                                  :unruled ["grooming"]
+                                                  :unchecked-over-held ["grooming"]}
+                                         :findings []}} nil))
+        ph (first (:phases (first (:rounds r))))]
+    (is (= ["grooming"] (:unruled ph)))
+    (is (= ["grooming"] (:unchecked-over-held ph)))))
+
 (deftest a-design-judge-phase-keeps-what-the-round-decided
   (let [[_ ph] (design-judge-phase
                 {:format :design-decision :recommend :proceed :asks "worth it now?"

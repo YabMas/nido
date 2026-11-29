@@ -2301,6 +2301,22 @@
         "the first reading of an amendment is one reading too")
     (is (= "Baseline review: sufficient" (report/report-title (dissoc once :read-once))))))
 
+(deftest a-judgement-that-left-subjects-unruled-says-so-in-its-title
+  ;; baseline-loop-0d4c0bf2 and baseline-loop-601b6cf1: every round the loop read as unruled was
+  ;; titled 'Baseline review: sufficient', and the run's terminal :unruled read as judges that said
+  ;; nothing — the cause was recoverable only from each round's out.json.
+  (let [review {:format :baseline-review :verdict :sufficient :baseline-seq 3 :reason "ok"
+                :unruled ["p" "q"] :unchecked-over-held ["p"]}
+        md     (report/report->markdown review)]
+    (is (= "Baseline review: sufficient — 2 not ruled on" (report/report-title review)))
+    (is (str/starts-with? md "# Baseline review: sufficient — 2 not ruled on"))
+    (is (str/includes? md "- p — every clause held, yet called unchecked for a tool failure")
+        "the subject held clause by clause is told from one the judge said nothing of")
+    (is (str/ends-with? md "\n- q") "an unruled id the judge said nothing of stays bare")
+    (is (= "Design decision: proceed — 1 not ruled on"
+           (report/report-title {:format :design-decision :recommend :proceed :design-seq 4
+                                 :reason "ok" :checks [] :asks "nothing" :unruled ["p"]})))))
+
 (deftest a-design-decision-proceeding-on-one-reading-is-not-titled-plain-proceed
   ;; Entry 41 on brian's ws-20261003-259a1f recommended :proceed over eight claims read once and an
   ;; amendment's first reading; it was listed 'Design decision: proceed' beside entry 42, the second

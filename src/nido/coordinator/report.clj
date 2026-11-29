@@ -3096,8 +3096,8 @@
    :unruled is every check the judge left without any ruling: not confirmed with evidence, not
    found against, not declared unchecked (nor, on a decision, :owed). Derived by the round, never
    by the judge, and it is what stops the judgement holding — see `review-holds?` and `proceeds?`.
-   :unchecked-over-held is those of them the judge declared unchecked while holding every clause
-   it was listed: two rulings that cannot both stand, so neither is taken.
+   :unchecked-over-held is those of them the judge declared unchecked for a tool failure while
+   holding every clause it was listed: two rulings that cannot both stand, so neither is taken.
    :read-once is every id the judgement was asked to rule on and confirmed (or, on a decision, held
    :owed) that no reading before it by another judge, at the same content and tree, had: a first
    reading. Derived by the round, and it stops the judgement holding too — one clean reading of a record is a sample, and the round
@@ -6050,6 +6050,14 @@
   (when (seq refused-reads)
     (str " — " (count refused-reads) (if (= 1 (count refused-reads)) " read" " reads") " refused")))
 
+(defn- unruled-words
+  "What a judgement's title adds when it left subjects without a ruling: titled by its verdict alone,
+   a round whose subjects went unruled reads as one that held — 'Baseline review: sufficient' was
+   the title of every round of a run that ended :unruled."
+  [{:keys [unruled]}]
+  (when (seq unruled)
+    (str " — " (count unruled) " not ruled on")))
+
 (defn- refused->markdown
   "A judgement's :refused-reads, at the top of its report: each path its judge was refused, so a
    reader weighs every ruling under it knowing what the judge could not open."
@@ -6065,12 +6073,16 @@
    nobody ruled on, the baseline ids no relation ruling covers, and those the judge said it could
    not check. Rendered beside the confirmed list because that list reads as the whole check, and it
    is only the part that held. An id may sit under both of the first two, or under the second and
-   as :confirmed or :owed: each heading names the question it is open on."
-  [{:keys [unruled relation-unruled unchecked]}]
+   as :confirmed or :owed: each heading names the question it is open on. An unruled id the judge
+   held clause by clause and called unreadable (:unchecked-over-held) says so, since a bare id there
+   reads as a judge that said nothing of it."
+  [{:keys [unruled relation-unruled unchecked unchecked-over-held]}]
   (concat
    (when (seq unruled)
      (cons "\n## Not ruled on — neither confirmed nor found against"
-           (for [id unruled] (str "- " id))))
+           (for [id unruled]
+             (str "- " id (when (some #{id} unchecked-over-held)
+                            " — every clause held, yet called unchecked for a tool failure")))))
    (when (seq relation-unruled)
      (cons "\n## Relation not ruled on — whether this design stops what the baseline records"
            (for [id relation-unruled] (str "- " id))))
@@ -6085,7 +6097,7 @@
    (remove nil?
      (concat
       [(str "# Baseline review: " (name verdict) (when (held-once? review) held-once-words)
-            (refused-words review))
+            (unruled-words review) (refused-words review))
        (str "of entry " baseline-seq)
        (when-let [n (:carried-from review)]
          (str "carried from the review at entry " n " — no judge ran"))]
@@ -6137,7 +6149,7 @@
    (remove nil?
      (concat
       [(str "# Design decision: " (name recommend) (when (proceeds-once? decision) held-once-words)
-            (refused-words decision))
+            (unruled-words decision) (refused-words decision))
        (str "of entry " design-seq)]
       (refused->markdown decision)
       ["" reason
@@ -6602,12 +6614,12 @@
     :review-report            (str "Review: " (name (:status report)))
     :baseline-review          (str "Baseline review: " (name (:verdict report))
                                    (when (held-once? report) held-once-words)
-                                   (refused-words report))
+                                   (unruled-words report) (refused-words report))
     :design-decision          (str "Design decision: " (name (:recommend report))
                                    (when (or (proceeds-once? report) (asks-once? report)) held-once-words)
                                    (when-let [n (:reasks report)]
                                      (str " — as asked at entry " n (when (seq (:widens report)) ", widened")))
-                                   (refused-words report))
+                                   (unruled-words report) (refused-words report))
     :design-verdict           (str "Design verdict: " (name (:verdict report)))
     :findings                 (str "Findings round " (:round report)
                                    " (" (count (:items report)) " items)")
