@@ -762,6 +762,11 @@
     (is (str/includes? with-goal "never owed and never holds")
         "owed promises the code will come to agree with the clause; it cannot also agree with a
          goal line the clause denies")
+    (is (str/includes? with-goal "for EACH ';'-separated part of the line")
+        "a compound line named as discharged by one claim id was ticked off whole by a claim
+         serving only one of its parts")
+    (is (not (str/includes? with-goal "key or claim id"))
+        "a claim id alone names no clause, so it cannot say which part of a line it discharges")
     (is (not (str/includes? no-lines "GOAL COVERAGE"))
         "with no Done-when lines there is nothing to cover, and the pass would ask for a mapping
          from nothing")))

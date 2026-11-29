@@ -2016,13 +2016,17 @@
    by claim reads each clause against the code and never against the goal, so a clause saying the
    opposite of a Done-when line word for word was affirmed :owed by two judges — a sound commitment
    the code does not meet yet — and refuted by a third on unchanged text. Owed says the code will
-   come to agree with the clause; it cannot also come to agree with a goal the clause denies."
+   come to agree with the clause; it cannot also come to agree with a goal the clause denies.
+   Coverage is held per ';'-separated part of a line, by clause key: a line named as discharged by
+   a claim id was ticked off whole by a claim serving one of its parts."
   (str "GOAL COVERAGE — before you rule on any claim, hold each Done-when line above\n"
-       "to the record: name the claim clause, by its key or claim id, that discharges\n"
-       "it, and rule whether that clause's TEXT agrees with the line. A clause whose\n"
+       "to the record: for EACH ';'-separated part of the line, name the clause that\n"
+       "discharges it by its clause key — <id>#<n>, as the clause rulings list it; a\n"
+       "claim of one plain clause is <id>#1 — and rule whether that clause's TEXT\n"
+       "agrees with that part. A claim id alone discharges no part. A clause whose\n"
        "text contradicts a Done-when line is false, never owed and never holds,\n"
-       "whatever the code does: report it under goal-served, quoting both. A line no\n"
-       "clause discharges is under-serving, a goal-served finding too.\n"))
+       "whatever the code does: report it under goal-served, quoting both. A part no\n"
+       "clause discharges leaves its line under-serving, a goal-served finding too.\n"))
 
 (defn- fixed-block
   "What the generation's defining elements hide as the design that fixed them states it (`fixed`,
