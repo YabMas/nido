@@ -854,6 +854,11 @@
                            (str " — the warden said: " (:because f)))))
     f))
 
+(defn- duplicate-close?
+  "A close on the ground that the finding restates another."
+  [f]
+  (and (= :closed (:disposition f)) (= "duplicate" (some-> (:authority f) name))))
+
 (defn- fold-rulings
   "Every finding the run raised, folded over all its rounds to one entry each
    carrying the ruling that stuck, ordered by the round that ruling landed in,
@@ -871,6 +876,12 @@
    Per identity, the LATEST ruling is what `:standing` holds: a cut parked in
    round 3 and closed in round 7 is closed, and only its final disposition is
    asked about.
+
+   Within one round a duplicate close is never the latest beside another
+   ruling of its identity. Two reports the warden welded under one handle, one
+   ruled `fix` and the other closed as its duplicate, are one defect being
+   repaired — the close says only that the second report adds nothing, and
+   taken as the last word it would read an open repair as closed.
 
    A `:fix` from an earlier round is `:repaired` only where a repair for it
    actually landed in that round. Then the round after it is the check — if the
@@ -905,14 +916,16 @@
         ;; The last round that READ the branch, which is what a repair has to be
         ;; before to have been checked.
         last-idx  (cond-> (dec (count rounds)) review-aborted? dec)
-        ;; Per identity, every ruling in round order.
-        rulings   (reduce (fn [acc [idx round-findings]]
-                            (reduce (fn [a f]
-                                      (update a (finding-identity f) (fnil conj [])
-                                              (assoc f ::round idx)))
-                                    acc round-findings))
-                          {}
-                          (map-indexed vector rounds))
+        ;; Per identity, every ruling in round order, a round's duplicate
+        ;; closes ahead of its other rulings.
+        rulings   (-> (reduce (fn [acc [idx round-findings]]
+                                (reduce (fn [a f]
+                                          (update a (finding-identity f) (fnil conj [])
+                                                  (assoc f ::round idx)))
+                                        acc round-findings))
+                              {}
+                              (map-indexed vector rounds))
+                      (update-vals #(vec (sort-by (juxt ::round (complement duplicate-close?)) %))))
         repaired? (fn [f] (and (= :fix (:disposition f))
                                (< (::round f) last-idx)
                                (contains? (get repaired (::round f) #{})

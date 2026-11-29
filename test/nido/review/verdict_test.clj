@@ -517,6 +517,27 @@
                :findings []}]
     (is (empty? (verdict/open-across-run final)))))
 
+(deftest a-same-round-duplicate-close-does-not-close-the-fix-it-restates
+  ;; The warden welded two reports under one handle: the fresh one ruled `fix`,
+  ;; the original closed as its duplicate. The repair is still owed.
+  (let [round [{:id "b2c1f0ec" :handle "29135e5d" :title "t" :disposition :fix}
+               {:id "29135e5d" :handle "29135e5d" :title "t" :disposition :closed
+                :authority "duplicate" :duplicate-of "b2c1f0ec"}]
+        final {:status :converged :history [{:iter 1 :findings []}] :findings round}]
+    (is (= [:fix] (mapv :disposition (verdict/open-across-run final))))
+    (is (= [:fix] (mapv :disposition (verdict/open-across-run
+                                      (update final :findings (comp vec reverse)))))
+        "whichever order the round reports them in")
+    (is (= ["b2c1f0ec"]
+           (mapv :id (verdict/settled-by-fixing
+                      {:status  :converged
+                       :history [{:iter 1 :fixes [{:layer "core" :commit "c1"
+                                                   :handed ["29135e5d"]}]
+                                  :findings round}
+                                 {:iter 2 :findings []}]
+                       :findings []})))
+        "and once it lands and the next round is silent, the fix is what it settled")))
+
 (deftest a-fix-is-owed-only-in-the-final-round
   ;; A repair that LANDED in an earlier round was checked by the round after it.
   ;; The last round's was not — there is no round after it to re-report the
