@@ -1258,6 +1258,12 @@
    fixed; one that admitted a leftover had it counted fixed too, and the next
    round's reviewer had to find it again by chance.
 
+   A SIBLING is work the fixer's finding does not own. A regression its own
+   repair made is owned by that finding, and filed as a sibling it reached only
+   the next round's reviewer, who had to find it again; the fix stage reads one
+   in an edited file that names a handed invariant as that finding's residual
+   (`nido.review.stages/own-regressions`).
+
    Silence means repaired where an edit landed, and disputed where none did —
    so the one answer a fixer may leave unwritten is the one its edit shows.
 
@@ -1287,6 +1293,11 @@
        "that is not a finding above — a sibling of the class in a file you may\n"
        "not touch, a failure outside this change:\n"
        "  SIBLING <file>:<line> — what is wrong there, and whose it is\n"
+       "A defect your own repair introduced is never a SIBLING: it is part of\n"
+       "the finding you were handed. Repair it, or answer that finding\n"
+       "`UNREPAIRED <id> residual` and name it. A SIBLING in a file you edited\n"
+       "that names an invariant a finding above was handed under is read as\n"
+       "exactly that residual.\n"
        "These lines are read whole by the next reviewer; prose around them may\n"
        "be cut.\n"
        "Last, exactly one line saying what you ran to check your repair:\n"

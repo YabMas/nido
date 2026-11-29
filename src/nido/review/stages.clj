@@ -5180,6 +5180,59 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
            :evidence (str/trim (str/replace (str rest) #"^[\s:—–-]+" ""))})
         (re-seq sibling-re (str text))))
 
+(defn- handed-invariants
+  "The design invariants finding `f` was handed under, as `citation-text`
+   spells them: the claim its `:contradicts` names, and every claim a quoted
+   span of the warden's `because` cites — see `cites?`."
+  [f inv]
+  (cond-> (into #{}
+                (comp (keep #(cites? inv %)) (map citation-text))
+                (quoted-spans (citation-text (:because f))))
+    (:contradicts f) (conj (citation-text (:contradicts f)))))
+
+(defn ^{:malli/schema [:=> [:cat :any :any :any :any :any] :any]}
+  own-regressions
+  "`answers` with each SIBLING a fixer named of its OWN repair read as the
+   residual of the finding it was handed — `siblings` as `fixer-siblings` gives
+   them, `edited` the files its landed edit touched.
+
+   A sibling is the fixer's own when it sits in a file that edit touched and
+   cites an invariant one of `findings` was handed under: the repair broke the
+   rule it was sent to keep, in a file it was free to edit. Filed as a sibling,
+   that regression reached nobody but the next round's reviewer, who had to find
+   it again; as a residual it keeps the finding it came from open and in front
+   of the next warden, and out of the repairs counted this round.
+
+   Only a finding the fixer left unanswered is read this way. An answer it
+   wrote is its word on that finding and is kept."
+  [answers siblings edited findings design]
+  (let [inv    (design-invariants design)
+        edited (set edited)
+        hid    (fn [f] (or (:handle f) (:id f)))
+        held   (keep (fn [f] (let [is (handed-invariants f inv)]
+                               (when (seq is) [(hid f) is])))
+                     findings)
+        cited  (fn [{:keys [evidence]} is]
+                 (let [ev (citation-text evidence)]
+                   (or (some #(str/includes? ev %) is)
+                       (some #(when-let [c (cites? inv %)] (is (citation-text c)))
+                             (quoted-spans ev)))))]
+    (reduce (fn [answers {:keys [where evidence] :as s}]
+              (let [file (str/replace (str where) #":\d+(?:-\d+)?$" "")
+                    id   (when (contains? edited file)
+                           (some (fn [[id is]]
+                                   (when (and (cited s is)
+                                              (= :repaired (:kind (get answers id))))
+                                     id))
+                                 held))]
+                (if id
+                  (assoc answers id {:kind :residual
+                                     :evidence (str "the repair's own regression, named as a SIBLING at "
+                                                    where ": " evidence)})
+                  answers)))
+            answers
+            siblings)))
+
 (def ^:private verified-re
   #"(?m)^[^\S\n]*(?:[-*>•][^\S\n]*)?`?VERIFIED`?[^\S\n]+`?(ran|nothing)`?\b(.*)$")
 
@@ -6165,7 +6218,11 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                            answers (if result-error?
                                      (zipmap handed (repeat {:kind :residual
                                                              :evidence "the fixer ended on an error"}))
-                                     (fixer-answers result-text handed :repaired))
+                                     (own-regressions
+                                      (fixer-answers result-text handed :repaired)
+                                      (fixer-siblings result-text)
+                                      (pass/changed-files cwd (str cid "-") cid)
+                                      findings (:design ctx)))
                            ans (answered {:cwd cwd :ctx ctx :stack stack :label label
                                           :findings findings :answers answers
                                           :landed? true})

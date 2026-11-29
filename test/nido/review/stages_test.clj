@@ -995,6 +995,66 @@
     (is (= {:ran? false :stated? false} (stages/fixer-verified "I did not run the tests."))
         "a repair with no VERIFIED line is unverified, not unknown")))
 
+(deftest a-sibling-of-the-fixers-own-repair-is-that-findings-residual
+  ;; A fixer filed a contract-unchanged regression its repair made, in a file
+  ;; it had edited, as a SIBLING; nothing held the finding open, and the next
+  ;; round's reviewer had to find the regression again.
+  (let [design   {:model {:elements [{:id "doc/convert" :sort :module}]
+                          :claims   [{:id "contract-unchanged" :about ["doc/convert"]
+                                      :statement "a converter's callers see the contract they saw before"
+                                      :evidence {:by :round}}]}}
+        findings [{:id "aa11" :contradicts "contract-unchanged"}
+                  {:id "bb22" :because "breaks \"a converter's callers see the contract they saw before\""}
+                  {:id "cc33" :because "no invariant here"}]
+        sib      (fn [where evidence] {:where where :evidence evidence})
+        own      (fn [answers siblings]
+                   (stages/own-regressions answers siblings ["src/convert.clj"] findings design))
+        silent   {"aa11" {:kind :repaired} "bb22" {:kind :repaired} "cc33" {:kind :repaired}}]
+    (let [a (own silent [(sib "src/convert.clj:155" "a missing binary now throws — breaks contract-unchanged")])]
+      (is (= :residual (:kind (a "aa11")))
+          "a sibling in an edited file citing the handed claim's id is the repair's own")
+      (is (str/includes? (:evidence (a "aa11")) "src/convert.clj:155"))
+      (is (= :repaired (:kind (a "bb22"))) "one sibling holds one finding open"))
+    (is (= :residual
+           (:kind ((own (dissoc silent "aa11")
+                        [(sib "src/convert.clj:155"
+                              "breaks \"callers see the contract they saw before\"")])
+                   "bb22")))
+        "a quoted clause of the claim the warden's because cited is a citation of it")
+    (is (= silent (own silent [(sib "src/other.clj:9" "breaks contract-unchanged")]))
+        "a sibling in a file the fixer did not edit is somebody else's")
+    (is (= silent (own silent [(sib "src/convert.clj:9" "same class, the auth layer's")]))
+        "a sibling that names no handed invariant is not read as the fixer's")
+    (let [answered (assoc silent "aa11" {:kind :partial :evidence "kept the old signature"})]
+      (is (= {:kind :partial :evidence "kept the old signature"}
+             ((own answered [(sib "src/convert.clj:155" "breaks contract-unchanged")]) "aa11"))
+          "an answer the fixer wrote is its word on that finding"))))
+
+(deftest a-fix-round-keeps-open-the-finding-whose-repair-made-a-sibling
+  (with-redefs [agent/launch! (fn [_] {:num-turns 6 :result-error? false
+                                       :result-text
+                                       (str "Repaired aa11.\n"
+                                            "SIBLING src/convert.clj:155 — a missing binary now throws; breaks contract-unchanged\n"
+                                            "VERIFIED ran — convert-test, green")})
+                stages/working-copy-dirty? (fn [_] true)
+                jj/jj! (fn [dir & args]
+                         (if (some #{"--name-only"} args)
+                           {:exit 0 :out "src/convert.clj\n" :err ""}
+                           (apply (jj-with-conflicts []) dir args)))]
+    (let [design {:model {:elements [{:id "doc/convert" :sort :module}]
+                          :claims   [{:id "contract-unchanged" :about ["doc/convert"]
+                                      :statement "a converter's callers see the contract they saw before"
+                                      :evidence {:by :round}}]}}
+          ctx ((:run stages/fix-stage)
+               {:config {:cwd "/w" :run-id "r1" :base "main"} :iter 2 :design design
+                :findings [{:id "aa11" :title "aa11" :disposition :fix
+                            :contradicts "contract-unchanged"}]})
+          [fix] (:fixes ctx)]
+      (is (= [] (:repaired fix)) "a repair that broke the claim it kept is not counted done")
+      (is (= ["aa11"] (mapv :id (:residual fix))))
+      (is (= :residual (get-in ctx [:carry :fixer-declines nil :findings 0 :answer]))
+          "the next warden is handed it, not left for a reviewer to find again"))))
+
 (deftest a-fixer-that-landed-an-edit-is-credited-only-with-what-it-repaired
   ;; review runs counted `(count findings)` on every landed fix: an admitted
   ;; residual, a refuted finding the fixer hardened anyway and an absent one

@@ -793,6 +793,15 @@
      it may not touch, a failure outside the change — as data. Prose is what an account excerpt
      cuts, and a sibling cut from the middle of a section reached no warden."
     {:signature [:=> [:catn [:text :any]] :any]})
+  (Operation own-regressions
+    "A fixer's answers with each sibling it named of its own repair read as the residual of the
+     finding it was handed: a sibling in a file the landed edit touched that cites an invariant
+     the finding was handed under. Filed as open work for somebody else, the regression reached
+     only the next round's reviewer, who had to find it again; as a residual it keeps that
+     finding open, in front of the next warden, and out of this round's repairs. An answer the
+     fixer wrote is kept."
+    {:signature [:=> [:catn [:answers :any] [:siblings :any] [:edited :any] [:findings :any]
+                         [:design :any]] :any]})
   (Operation fixer-verified
     "What a fixer says it ran to check its own repair, read from its required VERIFIED line;
      a missing line is nothing run. A repair nobody executed otherwise reads exactly like a

@@ -1277,6 +1277,8 @@ layers, it is not yours"))
     (doseq [form ["refuted <file>:<line>" "partial" "residual"]]
       (is (str/includes? out (str "UNREPAIRED <id> " form))))
     (is (str/includes? out "SIBLING <file>:<line>"))
+    (is (str/includes? out "A defect your own repair introduced is never a SIBLING")
+        "a regression the repair made is the handed finding's, not open work for the next reviewer")
     (is (str/includes? out "VERIFIED ran") "what it ran is a required line, not prose")
     (is (str/includes? out "shown FAILING on the code\nbefore your repair")
         "a regression test never seen failing proves nothing about the repair")
