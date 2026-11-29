@@ -701,7 +701,8 @@
       ;; a confirmation settlement was shielding, caught. :splits and :unpaired are where it disagreed
       ;; with the reading before it at the same tree, which is otherwise only the later ruling;
       ;; :unpaired-recommend is where it recommended otherwise than an :ask that reading made, and
-      ;; :paired-ask where it asked too, in other words, so its :asks holds both questions.
+      ;; :paired-ask where it asked too, in other words, so its :asks holds both questions — or, :agreed,
+      ;; only its own, where both asked about the same claims under the same checks.
       ;; :carried-questions is each open question of the standing ask the judge neither kept nor
       ;; settled, carried into :asks anyway; :widens each question it added to that ask.
       ;; :paired-with is each single confirmation on the ledger this round's confirmation completed,

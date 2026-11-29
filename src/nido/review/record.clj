@@ -1971,10 +1971,15 @@
             "is still open, recommend ask.\n"))
      (when (seq asked-of)
        (str "\nCLAIMS A PERSON HAS ALREADY BEEN ASKED ABOUT, AND WHAT THEY GRANTED:\n"
+            ;; One entry per ask, with every claim it was filed under: an ask filed under three
+            ;; claims is one question, and copied out per claim it reads as three.
             (str/join
-             (for [[id earlier] asked-of
-                   {n :seq question :asks granted :granted reply :answered} earlier]
-               (str "  [" id "] entry " n ": " question "\n"
+             (for [[{n :seq question :asks granted :granted reply :answered} ids]
+                   (sort-by (comp :seq key)
+                            (reduce (fn [acc [id earlier]]
+                                      (reduce #(update %1 %2 (fnil conj []) id) acc earlier))
+                                    {} asked-of))]
+               (str "  [" (str/join ", " ids) "] entry " n ": " question "\n"
                     (cond
                       granted
                       (str "      granted at entry " (:seq granted)
@@ -6932,11 +6937,29 @@
   [record ask]
   (vec (sort (distinct (concat (:asks-about record) (:asks-about ask) (:about ask))))))
 
+(defn- person-checks
+  "The checks `record`'s :for-person findings were filed under, sorted, each once."
+  [record]
+  (vec (sort (distinct (keep #(when (:for-person %) (:check %)) (:findings record))))))
+
+(defn- asks-the-same?
+  "Whether `record`, a reading that asks, asks what `ask`, the reading before's (`carried-ask`),
+   asked: the same claims — its :asks-about with the ids its findings filed :for-person, against the
+   ask's :asks-about and :about — under the same checks (`person-checks`). Two judges never word one
+   question alike, so the claims and checks it is about are what say it is one question; a reading
+   that names no claim says nothing either way, and is never the same."
+  [record ask]
+  (let [about (into #{} (concat (:asks-about record)
+                                (keep #(when (:for-person %) (some-> (:claim-id %) str)) (:findings record))))]
+    (boolean (and (seq about)
+                  (= about (into #{} (concat (:asks-about ask) (:about ask))))
+                  (= (person-checks record) (vec (:checks ask)))))))
+
 (defn- carried-ask
   "The :ask an earlier quiet round of this run made of `subject`, the same record, as
-   `{:seq :asks :about :asks-about :questions :widens}` — the entry, its question, the ids it filed
-   :for-person, what it is about (`asked-about`) and its questions by id (`questions-carried`) — or
-   nil. A
+   `{:seq :asks :about :asks-about :checks :questions :widens}` — the entry, its question, the ids it
+   filed :for-person, what it is about (`asked-about`), the checks those were filed under
+   (`person-checks`) and its questions by id (`questions-carried`) — or nil. A
    second reading pairs per claim, so without this its recommendation replaces the ask's with
    nothing to show the person was owed a question."
   [ctx subject]
@@ -7114,10 +7137,13 @@
    carries the ask's question in its own :asks — the claims agreeing does not answer it, and a
    judge never shown the question cannot have. A reading that asks too, in other words, is kept
    with :paired-ask `{:seq :asks}`, and its :asks is its own question followed by the ask's, said
-   to be the reading before's: no two judges word one question alike, so the two cannot be told
-   the same question or two — and one only the reading before raised, dropped, never reaches the
-   person. Where they disagree is left to the person, who reads both. Either way the reading's
-   :questions hold the ask's too (`with-questions-of`). And an id the ask filed
+   to be the reading before's: no two judges word one question alike, so wording cannot tell the
+   same question from two — and one only the reading before raised, dropped, never reaches the
+   person. What can is what each is about: where both ask about the same claims under the same
+   checks (`asks-the-same?`) the :paired-ask is :agreed, and :asks keeps this reading's wording
+   with a line saying the reading before asked it too — the person reads one question once, and the
+   earlier wording stays in the :paired-ask. Either way the reading's :questions hold the ask's too
+   (`with-questions-of`). And an id the ask filed
    :for-person is never :read-once: the person's answer settles it, and no further reading can
    change that the run stops for them."
   [record holds? {:keys [standing single settled knock-ons carried prior asked unread-amendment? held ask accepted]}]
@@ -7182,7 +7208,12 @@
           own-asks  (str/trim (str (:asks record)))
           also-ask  (when (and ask (= :ask (:recommend record))
                                (not (str/blank? (:asks ask))) (not= own-asks (str/trim (:asks ask))))
-                      (cond-> {:asks (:asks ask)} (:seq ask) (assoc :seq (:seq ask))))]
+                      (cond-> {:asks (:asks ask)}
+                        (:seq ask)                    (assoc :seq (:seq ask))
+                        (and (not (str/blank? own-asks)) (asks-the-same? record ask))
+                        (assoc :agreed true)))
+          before-it (str "The reading before this one"
+                         (when (:seq ask) (str " (entry " (:seq ask) ")")))]
       (cond-> record
         (or was-ask also-ask)            (with-questions-of ask)
         (and (or was-ask also-ask) (seq (asked-about record ask)))
@@ -7192,11 +7223,13 @@
                                                         (:asks ask)
                                                         (str own-asks "\n\n" (:asks ask))))
         also-ask                         (assoc :paired-ask also-ask
-                                                :asks (if (str/blank? own-asks)
-                                                        (:asks ask)
-                                                        (str own-asks "\n\n"
-                                                             "The reading before this one"
-                                                             (when (:seq ask) (str " (entry " (:seq ask) ")"))
+                                                :asks (cond
+                                                        (str/blank? own-asks) (:asks ask)
+                                                        (:agreed also-ask)
+                                                        (str own-asks "\n\n" before-it
+                                                             " asked this too, about the same claims.")
+                                                        :else
+                                                        (str own-asks "\n\n" before-it
                                                              " asked as well, in its own words:\n\n"
                                                              (:asks ask))))
         (seq once)                       (assoc :read-once once)
@@ -7353,6 +7386,9 @@
                                                                    (:findings record))
                                                              (:about before)))}
                                  at                        (assoc :seq at)
+                                 (seq (person-checks record))
+                                 (assoc :checks (vec (sort (distinct (concat (person-checks record)
+                                                                             (:checks before))))))
                                  (seq (asked-about record before))
                                  (assoc :asks-about (asked-about record before))
                                  (seq (:questions record)) (assoc :questions (:questions record))

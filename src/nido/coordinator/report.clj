@@ -3490,10 +3490,13 @@
                 ;; The :ask the reading before this one made of the same record, when this one asks
                 ;; too in other words: which entry, and its question — carried in :asks after this
                 ;; one's own, so a question only the reading before raised still reaches the person.
+                ;; :agreed when both asked about the same claims under the same checks: :asks then
+                ;; holds this one's wording once, and the reading before's is only here.
                 [:paired-ask            {:optional true}
                  [:map {:closed true}
-                  [:seq  {:optional true} int?]
-                  [:asks [:re #"\S"]]]]
+                  [:seq    {:optional true} int?]
+                  [:asks   [:re #"\S"]]
+                  [:agreed {:optional true} true?]]]
                 ;; Each question and alternative :asks poses, by an id kept along the chain of asks
                 ;; it re-poses, so the next reading is held to each one (`questions-carried`).
                 [:questions             {:optional true}

@@ -3920,3 +3920,14 @@
            (:by (:answered-since (answered-over (assoc ledger 29 {:format :blocker-answered :seq 29 :blocker-seq 28
                                                                   :summary "only the new slices"}) 24))))
         "words are the person's answer")))
+
+;; Watched (ws-20261018-e02a1f): one five-question ask filed under three claims was copied into the
+;; judge's prompt three times, once per claim.
+(deftest an-ask-filed-under-several-claims-is-shown-the-judge-once
+  (let [ask  {:seq 40 :asks "which form stands?" :answered {:seq 41 :why "the first"}}
+        text (#'record/answered-block 50 nil {:asked-of {"admitted" [ask] "one-address" [ask]
+                                                          "points"   [{:seq 44 :asks "and points?"}]}})]
+    (is (= 1 (count (re-seq #"which form stands\?" text))) "one question, put once")
+    (is (str/includes? text "  [admitted, one-address] entry 40: which form stands?\n      answered at entry 41"))
+    (is (str/includes? text "  [points] entry 44: and points?\n      not answered since"))
+    (is (< (str/index-of text "entry 40") (str/index-of text "entry 44")) "oldest ask first")))
