@@ -2388,6 +2388,43 @@
          "What you cannot place goes in `standing`. A promotion is work; that\n"
          "list is what is open and being handed to nobody.\n\n")))
 
+(defn- set-aside-block
+  "What this round's reviewers saw and judged below the bar for a finding,
+   offered to the warden for promotion against the design — or nil when there
+   is none, or no design to hold it against.
+
+   A reviewer is deliberately not shown the record's rejected alternatives (see
+   `design-yardstick-block`), so code built the way a rejection refused can read
+   to it as having no concrete impact, and it sets the observation aside. The
+   warden holds the rejections and the claims both. Left to the verdict pass,
+   which reads every set-aside after the last round, such an observation reached
+   a reader only once no fixer was left to act on it, and became the verdict's
+   pressure on a design the code had quietly departed from.
+
+   The bound is the design: one that departs from nothing in it stays set aside,
+   so this is not a second, lower bar for findings."
+  [rows design]
+  (when (and design (seq rows))
+    (str "SEEN AND SET ASIDE BY A REVIEWER THIS ROUND — below its bar for a\n"
+         "finding, with why:\n"
+         (->> rows
+              (map (fn [{:keys [layer observation why]}]
+                     (str "- " (or layer "the branch") ": " observation
+                          (when-not (str/blank? (str why)) (str " — set aside: " why)) "\n")))
+              (apply str))
+         "A reviewer is not shown the design's rejected alternatives, so code built\n"
+         "the way a rejection refused can read to it as having no concrete impact.\n"
+         "You hold the design above. Where one of these is the code departing from\n"
+         "a claim, or doing what a rejected alternative refused — the reason the\n"
+         "rejection gives is its impact — PROMOTE it, naming the claim or the\n"
+         "rejection in `because`, so a fixer repairs it while the run still has\n"
+         "rounds. After the last round it reaches only the verdict, and no fixer.\n"
+         "Give the file the observation names; where it names none you cannot\n"
+         "place it, and it goes in `standing`.\n"
+         "One that departs from nothing the design says STAYS set aside: this is\n"
+         "not a second bar for findings. Do not promote what a finding below\n"
+         "already reports.\n\n")))
+
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   warden-prompt
   "Build the warden prompt. The warden is the only thing in the loop with a
@@ -2403,7 +2440,7 @@
    to nobody. It is asked for on every answer, not only on a `stop`, because the
    round that turns out to be the last one is not knowable while it is running."
   [{:keys [findings history design stance toc cited answered seen parked inherited
-           inherited-standing fix-outcomes round]}]
+           inherited-standing fix-outcomes round set-aside]}]
   ;; A branch with no layers is reviewed flat, and there is then no layer label
   ;; for a finding to be attributed to. Asked for one anyway, the warden supplied
   ;; the only stack-shaped thing it had — a file path — on every ruling of the
@@ -2424,7 +2461,10 @@
         carried (->> (concat inherited-standing
                              (mapcat #(get-in % [:warden :standing]) history))
                      (map (fn [{:keys [what why-no-finding]}]
-                            (str what " " why-no-finding))))]
+                            (str what " " why-no-finding))))
+        ;; What a promotion can be read out of: a fixer's account, or a
+        ;; reviewer's set-aside the design can be held against.
+        aside (when design (seq set-aside))]
    (str
    "You are the WARDEN of an automated code-review loop over "
    (if layered? "a STACK of layers.\n" "a single unlayered branch.\n")
@@ -2489,7 +2529,7 @@
    ;; premise is that a fixer read the code and named what its repair did not
    ;; reach; with no accounts in front of it there is no such reader, and a
    ;; warden given the field anyway would be being invited to invent findings.
-   (if (seq fixer-accounts)
+   (if (or (seq fixer-accounts) aside)
      (str ",\n"
           " \"promote\": [{\"title\": \"<the defect, as a finding title>\",\n"
           "              \"file\": \"<absolute path>\", \"line\": <line or null>,\n"
@@ -2498,9 +2538,15 @@
             "              \"owner_layer\": \"<layer label from the stack below>\",\n"
             "")
           "              \"body\": \"<what is wrong there, for the fixer>\",\n"
-          "              \"because\": \"<which account named it, and why it stands>\"}]}\n"
-          "Empty unless an account under WHAT THE FIXERS SAID names a defect no\n"
-          "finding below covers; that section says when to fill it.\n")
+          "              \"because\": \"<which account or set-aside named it, and why it\n"
+          "                          stands>\"}]}\n"
+          "Empty unless "
+          (str/join " or "
+                    (cond-> []
+                      (seq fixer-accounts) (conj "an account under WHAT THE FIXERS SAID")
+                      aside                (conj "a row under SEEN AND SET ASIDE")))
+          " names a defect\n"
+          "no finding below covers; that section says when to fill it.\n")
      "}\n")
    "Every finding below must appear exactly once.\n"
    (when (seq inherited)
@@ -2732,6 +2778,7 @@
    (refused-repairs-block refused carried)
    (unstarted-block unstarted)
    (fixer-accounts-block fixer-accounts carried)
+   (set-aside-block set-aside design)
    (seen-block seen inherited)
    "History of prior rounds (findings + what was fixed):\n"
    (pr-str history) "\n\n"

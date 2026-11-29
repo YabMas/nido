@@ -1263,6 +1263,38 @@ layers, it is not yours"))
         "and this run had no account to promote out of, which is what makes
          the pair's difference visible")))
 
+(deftest the-warden-is-shown-this-rounds-set-asides-and-may-promote-one-against-the-design
+  ;; A reviewer is not shown the record's rejected alternatives, so it set aside
+  ;; code built the way a rejection refused as having no concrete impact. Shown
+  ;; only to the verdict, after the last fixer had run, it became the verdict's
+  ;; pressure on the design instead of a repair.
+  (let [out (prompts/warden-prompt
+             {:findings findings :history [] :design design
+              :set-aside [{:layer "route" :round 1
+                           :observation "the route assembles the goal portion inline"
+                           :why "could not establish impact"}]})]
+    (is (str/includes? out "SEEN AND SET ASIDE BY A REVIEWER THIS ROUND"))
+    (is (str/includes? out "route: the route assembles the goal portion inline — set aside: could not establish impact")
+        "the observation, its layer and the reviewer's reason, as the reviewer wrote them")
+    (is (str/includes? out "doing what a rejected alternative refused")
+        "the warden is told what the reviewer could not check it against")
+    (is (str/includes? out "\"promote\"")
+        "and the field a promotion goes in is offered with no fixer account in the run")
+    (is (str/includes? out "a row under SEEN AND SET ASIDE")
+        "the promote field names the set-aside as what it may be filled from")
+    (is (str/includes? out "STAYS set aside")
+        "a set-aside departing from nothing in the design is not a lower bar for findings")))
+
+(deftest a-set-aside-with-no-design-to-hold-it-against-offers-the-warden-nothing
+  ;; The promotion's ground is a departure from the design; with no record
+  ;; there is nothing to depart from, and the field would be an invitation to
+  ;; fix what a reviewer already judged below the bar.
+  (let [out (prompts/warden-prompt
+             {:findings findings :history []
+              :set-aside [{:layer "route" :round 1 :observation "inline assembly" :why "no impact"}]})]
+    (is (not (str/includes? out "SEEN AND SET ASIDE")))
+    (is (not (str/includes? out "\"promote\"")))))
+
 (deftest a-run-that-has-landed-no-fix-tells-the-warden-nothing-about-accounts
   ;; An empty heading reads as repairs the warden failed to be shown.
   (is (not (str/includes? (prompts/warden-prompt {:findings findings :history []})

@@ -2018,9 +2018,9 @@
         ;; the carry because the rows are re-read off the ledger every round.
         answered (reviewer-answers results (:iter ctx))
         answers  (merge (get-in ctx [:carry :inherited-answers]) answered)
-        ;; What reviewers set aside, onto the carry: the verdict pass is its one
-        ;; reader and runs after the last round, and a round's own fields do
-        ;; not outlive it.
+        ;; What reviewers set aside, onto the carry, tagged with its round: this
+        ;; round's warden reads the round's own, and the verdict pass reads the
+        ;; run's after the last round, and a round's own fields do not outlive it.
         aside    (into [] (mapcat (fn [{:keys [target set-aside]}]
                                     (map #(assoc % :layer (:label target) :round (:iter ctx))
                                          set-aside)))
@@ -3717,7 +3717,8 @@
    branch with no layers has nothing to place against, and is the one place
    every promotion goes.
 
-   The reporter is the FIXER, and the two refusals here are what hold that line.
+   The reporter is the FIXER whose account named it, or the REVIEWER whose
+   set-aside did, and the two refusals here are what hold that line.
    An entry with no `title` or no `file` names no place anything read, and an
    entry whose coordinates are a finding this round already holds is that
    finding — ruling it is what the warden is for, and promoting it as well would
@@ -3760,7 +3761,7 @@
                       (unplaced-item {:title title
                                       :where (str file (when line (str ":" line)))
                                       :layer named}
-                                     "promoted by the warden out of a fixer's account")))
+                                     "promoted by the warden out of a fixer's account or a reviewer's set-aside")))
 
           :else
           (let [placed (when (not= owner named)
@@ -4199,6 +4200,8 @@
                  :inherited inherited
                  :inherited-standing (get-in ctx [:carry :inherited-standing])
                  :fix-outcomes (fix-outcomes (:history ctx) (:carry ctx))
+                 :set-aside (filterv #(= (:iter ctx) (:round %))
+                                     (get-in ctx [:carry :set-aside]))
                  :answered (answered-by-layer ctx)})
         run-dir (str (cstate/run-dir run-id))
         ;; `file` is the prompt's name in the run dir. The warden is handed its prompt as an

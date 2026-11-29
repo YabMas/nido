@@ -498,6 +498,25 @@
         (is (str/includes? p "the shape of the data is the design"))
         (is (str/includes? p "never cite it against a specific finding"))))))
 
+(deftest the-warden-is-shown-the-set-asides-of-its-own-round
+  ;; The carry holds every round's set-asides for the verdict; an earlier
+  ;; round's was already in front of that round's warden, while a fixer ran.
+  (let [captured (atom nil)]
+    (with-redefs [agent/launch! (fn [{:keys [first-message]}]
+                                  (reset! captured first-message)
+                                  {:num-turns 1 :result-error? false
+                                   :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"r\"}\n```"})
+                  stages/discover-design-record
+                  (fn [_] {:shape "two named projections" :invariants ["the route reads a projection"]
+                           :standing {:relation :conforms}})
+                  stages/project+ws-from-cwd (fn [_] nil)]
+      ((:run stages/warden-stage)
+       {:config {:cwd "/w" :run-id "r1"} :iter 2 :findings [{:title "x"}]
+        :carry {:set-aside [{:layer "a" :round 1 :observation "read in round one" :why "w"}
+                            {:layer "a" :round 2 :observation "read in round two" :why "w"}]}})
+      (is (str/includes? @captured "read in round two"))
+      (is (not (str/includes? @captured "read in round one"))))))
+
 (deftest warden-without-a-design-record-is-told-not-to-escalate
   (let [captured (atom nil)]
     (with-redefs [agent/launch! (fn [{:keys [first-message]}]
@@ -2131,7 +2150,7 @@
                  {:config {:cwd "/w" :run-id "r1"} :iter 2 :findings []
                   :toc registry-toc})]
         (is (= ["bb format is red" (str (:title (promotion {})) " (/w/vendor/transport.clj:288)"
-                                        " — promoted by the warden out of a fixer's account")]
+                                        " — promoted by the warden out of a fixer's account or a reviewer's set-aside")]
                (mapv :what (:standing (:warden ctx))))
             "beside what the warden listed, in the slot that reaches the ledger")
         (is (empty? (:findings ctx)))
