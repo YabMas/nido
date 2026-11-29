@@ -2997,7 +2997,8 @@
                                                                :withdrawn [{:id "c1" :because "nothing rests on it"}]})))}
                             (ctx :findings [a-claim-finding] :refuted-running {"c1" 2}))]
     (is (nil? (:status out)) "a withdrawal is a repair; the loop goes on to judge it")
-    (is (= [{:what :claim-withdrawn :detail "claim c1 was removed: nothing rests on it"}]
+    (is (= [{:what :claim-withdrawn :id "c1" :ordered true :finding ["the invoice renderer sums independently"]
+             :detail "claim c1 was removed: nothing rests on it"}]
            (:retreats out))
         "the human reads why the claim went, not three weakenings with no reason")))
 
@@ -3092,7 +3093,8 @@
   (let [[out _] (with-amend {:writes (fn [p] (spit p (pr-str {:record (without-c1 a-baseline)
                                                                :withdrawn [{:id "c1" :because "only deploy history shows it"}]})))}
                             (ctx :findings [an-unsettled-finding]))]
-    (is (= [{:what :claim-withdrawn :detail "claim c1 was removed: only deploy history shows it"}]
+    (is (= [{:what :claim-withdrawn :id "c1" :ordered true :finding ["[c1] has come back unchecked 2 readings running"]
+             :detail "claim c1 was removed: only deploy history shows it"}]
            (:retreats out))
         "moved to :unknowns or dropped, the human reads why it went rather than a claim dropped")))
 

@@ -58,24 +58,41 @@
 
 ;; ── What the round asked for ────────────────────────────────────────────────
 
+(def ^:private repair-stated
+  "A finding's `:claim` that says how to repair what it refutes — a design judge's finding has no
+   `:needs`, so its claim is where it offers the repair (`take the stricter of both modes, or limit
+   #2 to …`). Read off the prose, so it can miss; a miss leaves the narrowing unmeasured against a
+   repair, never called one past it."
+  #"(?i)\b(?:either|instead|rather than|limit|restrict|narrow|qualif|stricter|split)")
+
 (defn- asks
   "What `findings` — the round's judge findings the amendment answers — asked of the record:
    `:at`, each subject id a finding named mapped to the finding's `:claim` texts; `:needs`, each
    id to the repairs its findings asked for; `:cites`, each id to the places its findings pointed
-   at (`:evidence` and `:cites`); and `:checks`, every check a finding was filed under, which a
-   finding is only when that check broke."
+   at (`:evidence` and `:cites`); `:checks`, every check a finding was filed under, which a
+   finding is only when that check broke; and each finding as `answered` reads it — `:found` by
+   the ids it names, `:under` by its check — with its `:claim`, `:needs`, `:repair` (its `:needs`,
+   or else a claim that states one, `repair-stated`), `:ids` and all its `:text`."
   [findings]
   (let [texts (fn [v] (keep #(when-not (str/blank? (str %)) (str %)) (if (sequential? v) v [v])))
         add   (fn [m ids vs] (reduce #(update %1 %2 (fnil (comp vec distinct into) []) vs) m ids))]
     (reduce (fn [a f]
-              (let [ids (into [] (comp (keep #(not-empty (str %))) (distinct))
-                              (cons (:claim-id f) (:claim-ids f)))]
+              (let [ids  (into [] (comp (keep #(not-empty (str %))) (distinct))
+                               (cons (:claim-id f) (:claim-ids f)))
+                    said {:claim  (vec (texts (:claim f)))
+                          :needs  (vec (texts (:needs f)))
+                          :repair (vec (or (seq (texts (:needs f)))
+                                           (filter #(re-find repair-stated %) (texts (:claim f)))))
+                          :text   (str/join " " (mapcat texts [(:claim f) (:needs f) (:evidence f) (:cites f)]))
+                          :ids    ids}]
                 (cond-> (-> a
                             (update :at add ids (texts (:claim f)))
                             (update :needs add ids (texts (:needs f)))
-                            (update :cites add ids (concat (texts (:evidence f)) (texts (:cites f)))))
-                  (:check f) (update :checks conj (:check f)))))
-            {:at {} :needs {} :cites {} :checks #{}}
+                            (update :cites add ids (concat (texts (:evidence f)) (texts (:cites f))))
+                            (update :found add ids [said]))
+                  (:check f) (-> (update :checks conj (:check f))
+                                 (update-in [:under (:check f)] (fnil conj []) said)))))
+            {:at {} :needs {} :cites {} :found {} :under {} :checks #{}}
             findings)))
 
 (def ^:private check-orders
@@ -89,22 +106,56 @@
    :decomposable     #{:phases-dropped}
    :stratified       #{:phases-dropped}})
 
+(def ^:private removal-asked
+  "A repair asking for the commitment to go, which any narrowing carries out."
+  #"(?i)\b(?:withdraw|drop|remov|delet|strike)")
+
+(defn- words
+  [s]
+  (set (re-seq #"[a-z][a-z0-9_-]{3,}" (str/lower-case (str s)))))
+
+(defn- takes-up?
+  "Whether narrowing `r` carries out `repair`: the repair asks for removal, or the new text says a
+   word of it the old text did not. A repair whose every word the old text already said gives no
+   way to tell, and is read as taken up."
+  [{:keys [from to]} repair]
+  (or (boolean (re-find removal-asked repair))
+      (let [fresh (remove (words from) (words repair))]
+        (or (empty? fresh) (boolean (some (words to) fresh))))))
+
+(defn- past-repair
+  "`r` marked `:past-repair` when it is an ordered narrowing that carries out none of the repairs
+   its finding named (`takes-up?`): a qualifier asked for and the commitment dropped outright. Such
+   a narrowing was answered, but not as asked, so it counts with the unasked (`retreat-class`)."
+  [r]
+  (if (and (= :narrowed (:what r)) (:ordered r) (string? (:to r)) (seq (:answering r))
+           (not-any? #(takes-up? r %) (:answering r)))
+    (assoc r :past-repair true)
+    (dissoc r :past-repair)))
+
 (defn- answered
   "`r` marked `:ordered` when the round asked for it — a finding at `id`, or a broken check that
-   judges `field` — with the finding's claim as `:finding` and its stated repair as `:answering`.
+   judges `field` — with the finding's claim as `:finding` and its stated repair as `:answering`:
+   its `:needs`, or on a narrowing every `:repair` (`asks`), which `past-repair` holds it to. Where
+   only a broken check ordered it, the findings filed under that check are the ones it names.
 
    An ordered retreat is still reported, because a narrowing is a narrowing however sanctioned; it
    is left out of the unasked count (`unasked`), which is the one a reader is meant to act on.
    Linking it is what lets a reader tell the honest repair from the silent one without re-deriving
    the run. Asked again under another id, the first finding found stays the one it names."
-  [r {:keys [at needs checks]} id field]
-  (let [found  (some-> id at)
-        broken (filter #(contains? (check-orders %) field) checks)]
-    (cond-> r
-      (or found (seq broken)) (assoc :ordered true)
-      (seq found)             (update :finding #(or % found))
-      (seq broken)            (assoc :checks (vec (sort broken)))
-      (seq (some-> id needs)) (update :answering #(or % (needs id))))))
+  [r {:keys [found checks under]} id field]
+  (let [said   (some-> id found)
+        broken (sort (filter #(contains? (check-orders %) field) checks))
+        claims (not-empty (into [] (comp (mapcat :claim) (distinct))
+                                (or (seq said) (mapcat under broken))))
+        stated (not-empty (into [] (comp (mapcat (if (= :narrowed (:what r)) :repair :needs)) (distinct))
+                                said))]
+    (past-repair
+     (cond-> r
+       (or (seq said) (seq broken)) (assoc :ordered true)
+       claims                       (update :finding #(or % claims))
+       (seq broken)                 (assoc :checks (vec broken))
+       stated                       (update :answering #(or % stated))))))
 
 ;; ── Narrowing in place ──────────────────────────────────────────────────────
 
@@ -187,18 +238,19 @@
                              now))
       after)))
 
-(defn- words
-  [s]
-  (set (re-seq #"[a-z][a-z0-9_-]{3,}" (str/lower-case (str s)))))
+(defn- dropped-clauses
+  "The clauses of `before` that `after` no longer states word for word."
+  [before after]
+  (let [now (str/lower-case (str after))]
+    (remove #(str/includes? now (str/lower-case %)) (clauses before))))
 
 (defn- relocated?
   "Whether every clause of `before` that `after` no longer states is in `parked` — the record's
-   :unknowns or :open, or the claims `after` newly cites — by most of its words. A commitment moved
+   :unknowns or :open, or the claims `after` cites — by most of its words. A commitment moved
    into what the record declares it does not know is declared, not dropped, and one moved into a
    claim cited by id is still made; the amender usually rewords it on the way."
   [before after parked]
-  (let [now  (str/lower-case (str after))
-        gone (remove #(str/includes? now (str/lower-case %)) (clauses before))
+  (let [gone (dropped-clauses before after)
         have (words parked)]
     (boolean
      (and (seq gone)
@@ -265,6 +317,37 @@
   [s id]
   (boolean (re-find (re-pattern (str "(?i)(?<![\\w-])" (java.util.regex.Pattern/quote id) "(?![\\w-])")) (str s))))
 
+(defn- bracketed
+  "The ids `s` names as `[id]`."
+  [s]
+  (map second (re-seq #"\[([^\[\]\s]+)\]" (str s))))
+
+(defn- shape-asks
+  "`asked` cut to what can order a shape that dropped clauses `gone`: a finding at the shape
+   itself, a finding at a claim the shape newly names (`fresh`) — the repair restated as how the
+   shape composes that claim — and any other finding, under a claim or a broken check, only when it
+   touches a dropped clause: names an id the clause names (of `ids`, or as `[id]`), or says half
+   its words. A shape names a dozen claims and nearly every check orders it, so without the touch
+   any finding in the round excused any sentence it lost."
+  [asked gone fresh ids]
+  (let [named-in (fn [c] (set (concat (bracketed c) (filter #(cites? c %) ids))))
+        touches? (fn [{:keys [text] fids :ids}]
+                   (let [have (words text)]
+                     (some (fn [c]
+                             (let [cids (named-in c) w (words c)]
+                               (or (some cids fids)
+                                   (some #(cites? text %) cids)
+                                   (and (seq w) (>= (count (filter have w)) (* 0.5 (count w)))))))
+                           gone)))
+        fresh    (set fresh)
+        cut      (fn [keep-all?] (fn [[k ss]] (when-let [ss (not-empty (if (keep-all? k) ss (filterv touches? ss)))]
+                                                [k ss])))
+        under    (into {} (keep (cut (constantly false))) (:under asked))]
+    (assoc asked
+           :found  (into {} (keep (cut #(or (= "shape" %) (fresh %)))) (:found asked))
+           :under  under
+           :checks (set (keys under)))))
+
 (defn- narrowings
   "One `:narrowed` per field of a subject both records hold, by id, that commits to less (`narrowing`)
    — `subjects` reads `[[label id field text] ...]` off a record, `parked` the text it declares
@@ -272,9 +355,10 @@
    reappear in `parked` is `:relocated`; one the round asked for is `:ordered` (`answered`).
 
    A subject with no id of its own — the record's shape — is reported and asked for under its
-   field's name, `\"shape\"`, the claim-id a judge files a finding against it under. A shape is also
-   asked for by a finding at any claim its new text names as `[id]`: a shape is a composition of
-   its claims, and a repair to one is often carried by restating how the shape composes them.
+   field's name, `\"shape\"`, the claim-id a judge files a finding against it under; what else
+   orders it is `shape-asks`. A shape whose dropped clauses are still stated by the claims it cites
+   is `:relocated`: a shape is a composition of its claims, and a sentence it stops restating is
+   still made where it points.
 
    One whose only losses are clauses and disjuncts that reappear in subjects of `curr` it newly
    cites by id (`… (see one-covering-rule)`) is not reported at all: the record still makes the
@@ -282,18 +366,21 @@
   [subjects prev curr parked asked]
   (let [now   (into {} (map (fn [[label id field text]] [[label id field] text])) (subjects curr))
         texts (reduce (fn [m [_ id _ text]] (cond-> m id (update id str " " text))) {} (subjects curr))
-        moved (fn [id before after]
-                (str/join " " (for [[cid t] texts
-                                    :when (and (not= cid id) (cites? after cid) (not (cites? before cid)))]
-                                t)))]
+        cited (fn [id after pred]
+                (str/join " " (for [[cid t] texts :when (and (not= cid id) (cites? after cid) (pred cid))] t)))]
     (for [[label id field before] (subjects prev)
           :let [after   (get now [label id field])
                 signals (narrowing field before after)
                 by      (or id (name field))
-                named   (when (= :shape field) (map second (re-seq #"\[([^\[\]\s]+)\]" (str after))))]
+                shape?  (= :shape field)
+                named   (when shape? (distinct (bracketed after)))
+                asked   (if shape?
+                          (shape-asks asked (dropped-clauses before after)
+                                      (remove #(cites? before %) named) (keys texts))
+                          asked)]
           :when (and signals
                      (not (and (every? #{:disjunct-lost :clause-lost} signals)
-                               (relocated? before after (moved id before after)))))]
+                               (relocated? before after (cited id after #(not (cites? before %)))))))]
       (cond-> (reduce #(answered %1 asked %2 field)
                       {:what    :narrowed
                        :detail  (str label (when id (str " " id "'s")) " " (name field) " "
@@ -305,7 +392,8 @@
                        :from    before
                        :to      after}
                       (cons by named))
-        (and (= [:clause-lost] signals) (relocated? before after parked))
+        (or (and (= [:clause-lost] signals) (relocated? before after parked))
+            (and shape? (relocated? before after (cited id after any?))))
         (assoc :relocated true)))))
 
 ;; ── Baseline ────────────────────────────────────────────────────────────────
@@ -682,11 +770,16 @@
                     id)
          ev-gone (evidence-lost prev curr judged)
          claims-gone (let [cids (set (keep :id (:load-bearing curr)))]
-                       (sort (remove cids (keep :id (:load-bearing prev)))))]
+                       (sort (remove cids (keep :id (:load-bearing prev)))))
+         ;; A reading that left with a dropped module or claim is that drop's, reported by id.
+         readings-gone (count (concat (mapcat (comp :readings pmods) mods-gone)
+                                      (mapcat :readings (filter (comp (set claims-gone) :id)
+                                                                (:load-bearing prev)))))]
      (vec
       (concat
        (for [[id why] taken]
-         (retreat :claim-withdrawn (str "claim " id " was removed: " why)))
+         (answered (assoc (retreat :claim-withdrawn (str "claim " id " was removed: " why)) :id id)
+                   asked id :claim-withdrawn))
        (keep identity
              [(fewer :load-bearing-fewer "load-bearing" (:load-bearing prev) (:load-bearing curr)
                      (count claims-gone))
@@ -703,14 +796,15 @@
        ;; dropped id is a dropped module whatever else changed, and the count
        ;; reports only a fall the ids do not account for.
        (for [m (sort mods-gone)]
-         (answered (retreat :module-dropped
-                            (str "module " m " is no longer part of the decomposition"))
+         (answered (assoc (retreat :module-dropped
+                                   (str "module " m " is no longer part of the decomposition"))
+                          :id m)
                    asked m :module-dropped))
        (for [c claims-gone]
-         (answered (retreat :claim-dropped (str "claim " c " is no longer made"))
+         (answered (assoc (retreat :claim-dropped (str "claim " c " is no longer made")) :id c)
                    asked c :claim-dropped))
        (keep identity
-             [(fewer :readings-fewer "readings" (readings prev) (readings curr))])
+             [(fewer :readings-fewer "readings" (readings prev) (readings curr) readings-gone)])
        (for [l (sort (remove clenses plenses))]
          (retreat :lens-abandoned
                   (str "nothing is read through " (namespace l) "/" (name l)
@@ -795,7 +889,8 @@
                          (str (count (:phases prev)) " phases → none; the change now claims one landing")))])
        ;; By id, where claims have one; an invariant with no id can only be counted, above.
        (for [c gone]
-         (answered (retreat :claim-dropped (str "claim " c " is no longer made")) asked c :claim-dropped))
+         (answered (assoc (retreat :claim-dropped (str "claim " c " is no longer made")) :id c)
+                   asked c :claim-dropped))
        (for [[hid {:keys [to why ref]}] (sort-by key croutes)
              :let [was (proutes hid)]
              :when (and was (= :fix-here was) (not= :fix-here to))]
@@ -981,13 +1076,15 @@
 (defn ^{:malli/schema [:=> [:cat :map] :keyword]}
   retreat-class
   "Which of four a retreat is: `:relocated`, what it gave up still stands elsewhere in the record;
-   `:requested`, a finding asked for it (`:ordered`); `:declared`, the amender said it narrowed and
-   why (`declared`); or `:unasked`, none of these — a weakening, the one a reader acts on."
+   `:requested`, a finding asked for it (`:ordered`) and it went no further than the repair named
+   (`past-repair`); `:declared`, the amender said it narrowed and why (`declared`); or `:unasked`,
+   none of these — a weakening, the one a reader acts on."
   [r]
-  (cond (:relocated r) :relocated
-        (:declared r)  :declared
-        (:ordered r)   :requested
-        :else          :unasked))
+  (cond (:relocated r)   :relocated
+        (:declared r)    :declared
+        (:past-repair r) :unasked
+        (:ordered r)     :requested
+        :else            :unasked))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe [:sequential :map]]] [:map-of :keyword :int]]}
   classes
@@ -1028,7 +1125,7 @@
          :requested " [asked for]"
          :relocated " [relocated]"
          :declared  " [declared]"
-         nil)))
+         (when (:past-repair r) " [past the repair asked for]"))))
 
 (defn ^{:malli/schema [:=> [:cat :any] :string]}
   summary

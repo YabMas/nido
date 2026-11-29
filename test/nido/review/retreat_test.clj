@@ -81,7 +81,7 @@
   ;; weakenings, which is exactly what sent a person to make the same removal by hand.
   (let [curr (update base-baseline :load-bearing pop)
         rs   (retreat/baseline-retreats base-baseline curr {"c5" "refuted each round; nothing rests on it"})]
-    (is (= [{:what :claim-withdrawn
+    (is (= [{:what :claim-withdrawn :id "c5"
              :detail "claim c5 was removed: refuted each round; nothing rests on it"}]
            rs)
         "one withdrawal carrying its reason, and nothing it took with it reported again")))
@@ -915,3 +915,100 @@
     (is (str/starts-with? before "…") "an elided common prefix is marked, not silently dropped")
     (is (str/includes? before "taken together, at any time")
         "a few words ahead of the change stay, so it reads in place")))
+
+;; ── Every retreat linked to the repair a finding named ───────────────────────
+
+(deftest a-withdrawal-or-a-drop-a-finding-ordered-is-linked-to-it
+  ;; Seen live (a9c4ea): a claim withdrawn with a finding at it, and a module the sweep listed under
+  ;; a finding, read as two unasked weakenings, and the module's reading was counted a third time.
+  (let [withdrawn (retreat/baseline-retreats base-baseline (update base-baseline :load-bearing pop)
+                                             {"c5" "refuted three readings running"}
+                                             [{:claim-id "c5" :claim "c5 has come back unchecked"}])]
+    (is (= [{:what :claim-withdrawn :id "c5" :ordered true :finding ["c5 has come back unchecked"]
+             :detail "claim c5 was removed: refuted three readings running"}]
+           withdrawn)
+        "a withdrawal at a found claim answers that finding"))
+  (let [curr  (-> modular-baseline
+                  (update :modules pop)
+                  (update :load-bearing (fn [lb] (mapv #(dissoc % :readings) lb)))
+                  (assoc-in [:load-bearing 0 :readings] [{:lens :tarpit/state :verdict :essential :because "x"}]))
+        prev  (-> modular-baseline
+                  (update :load-bearing (fn [lb] (mapv #(dissoc % :readings) lb)))
+                  (assoc-in [:load-bearing 0 :readings] [{:lens :tarpit/state :verdict :essential :because "x"}])
+                  (assoc-in [:modules 1 :readings] [{:lens :tarpit/state :verdict :essential :because "y"}]))
+        rs    (retreat/baseline-retreats prev curr)
+        [m]   (filter (comp #{:module-dropped} :what) rs)
+        [a]   (retreat/attributed [m] [{:claim-id "elsewhere" :claim "the read surface is stale"}]
+                                  [{:finding 1 :stale ["mod-aggregate"]}]
+                                  {"mod-aggregate" "finding 1: it no longer reads the surface"})]
+    (is (= "mod-aggregate" (:id m)) "a dropped module carries the id the sweep names it by")
+    (is (not-any? (comp #{:readings-fewer} :what) rs)
+        "the reading that left with the module is that drop, not a second weakening")
+    (is (:ordered a) "the sweep put the module under the finding it answered")
+    (is (= ["the read surface is stale"] (:finding a)))))
+
+(def ^:private privacy-design
+  (assoc-in model-design [:model :claims 0 :statement]
+            "look-up privacy is the page's own: the teacher view hides pupil names; every view that lists a pupil shows the look-up"))
+
+(deftest a-narrowing-past-every-repair-the-judge-named-is-not-counted-as-asked
+  ;; Seen live (6240f2): the judge offered 'the stricter of both modes' or 'limit #2 to views that
+  ;; name students'; the amender dropped #2 outright and it read as one requested narrowing.
+  (let [findings [{:claim-id "one-analysis"
+                   :claim "#2 is false in assistant mode: take the stricter of both modes, or limit #2 to views that name students"}]
+        dropped  (assoc-in privacy-design [:model :claims 0 :statement]
+                           "look-up privacy is the page's own: the teacher view hides pupil names")
+        limited  (assoc-in privacy-design [:model :claims 0 :statement]
+                           "look-up privacy is the page's own: the teacher view hides pupil names; a view that names students shows the look-up")
+        [d]      (narrowed (retreat/design-retreats privacy-design dropped findings))
+        [l]      (narrowed (retreat/design-retreats privacy-design limited findings))]
+    (is (= [(get-in findings [0 :claim])] (:answering d)) "the repair the judge stated is what it answered")
+    (is (:past-repair d) "dropped outright, where both repairs kept a limited #2")
+    (is (= [d] (retreat/unasked [d])))
+    (is (re-find #"\[past the repair asked for\]$" (retreat/line d)))
+    (is (and (:ordered l) (not (:past-repair l))) "a narrowing carrying a named repair is asked for")
+    (is (= [] (retreat/unasked [l])))))
+
+(def ^:private course-design
+  (-> model-design
+      (assoc :shape (str "Courses resolve one at a time [candidates-share-a-course]. "
+                         "A course view reflects every decision on its documents, whichever course's resolve made it. "
+                         "Completeness is read per course [course-view-shows-completeness]."))
+      (update-in [:model :claims] conj
+                 {:id "candidates-share-a-course" :about ["canvas.x/store"] :evidence {:by :round}
+                  :statement "two candidates for one course share it" :falsified-by "a candidate alone"}
+                 {:id "course-view-shows-completeness" :about ["canvas.x/store"] :evidence {:by :round}
+                  :statement "a course view shows every decision on its documents, whichever course's resolve made it"
+                  :falsified-by "a decision a course view omits"})))
+
+(def ^:private course-cut
+  (assoc course-design :shape (str "Courses resolve one at a time [candidates-share-a-course]. "
+                                   "Completeness is read per course [course-view-shows-completeness].")))
+
+(def ^:private unrelated-findings
+  [{:check :relation-honest :cites ["baseline"] :claim "the baseline strips the year from the premise"}
+   {:claim-id "candidates-share-a-course" :claim "candidates and replay have no stated precedence"}])
+
+(deftest a-shape-sentence-a-cited-claim-still-states-is-relocated
+  ;; Seen live (e17226): the dropped sentence survived in a claim the shape already cited, and it
+  ;; was marked ordered by an unrelated relation-honest finding.
+  (let [[r] (narrowed (retreat/design-retreats course-design course-cut unrelated-findings))]
+    (is (:relocated r))
+    (is (= [] (retreat/unasked [r])))))
+
+(deftest a-shape-narrowing-is-ordered-only-by-a-finding-that-touches-what-it-dropped
+  ;; Seen live (e17226, 0e0c00): any broken relation-honest check, or a finding at any claim the
+  ;; shape names, excused the sentence, and the link named a finding about something else.
+  (let [prev (update-in course-design [:model :claims] (comp vec butlast))
+        curr (update-in course-cut [:model :claims] (comp vec butlast))
+        [u]  (narrowed (retreat/design-retreats prev curr unrelated-findings))
+        touching (conj unrelated-findings
+                       {:check :relation-honest :cites ["shape"]
+                        :claim "a course view cannot reflect a decision another course's resolve made"})
+        [o]  (narrowed (retreat/design-retreats prev curr touching))]
+    (is (not (:relocated u)) "no cited claim states the sentence any more")
+    (is (not (:ordered u)) "neither finding concerns the sentence the shape dropped")
+    (is (= [u] (retreat/unasked [u])))
+    (is (:ordered o))
+    (is (= ["a course view cannot reflect a decision another course's resolve made"] (:finding o))
+        "ordered only by the check, so the check's finding is the one it names")))
