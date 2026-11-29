@@ -2814,18 +2814,21 @@
 (defn- routing-attributed
   "`finding` filed under routing-coherent when it cites one of `health` (`health-ids`) and the judge
    filed it under no check or under that one, with any claim-id other than the observation's own
-   dropped.
+   moved to :routed-claim.
 
    A judge citing a route beside the claim whose code the route runs through has found the route
    wrong, not the claim. Left on it, the claim-id counts as that claim refuted — in `rule`, in the
    refutation runs and in the figures — while the same decision confirmed it. A finding under any
-   other check keeps it: the judge said which question the defect answers."
+   other check keeps it: the judge said which question the defect answers. :routed-claim is still
+   the claim the repair touches, which is all `asked-scope` reads it for: the refutation tally reads
+   no key but :claim-id and :claim-ids."
   [health finding]
   (let [cited? (fn [id] (some #(re-find (id-pattern id) %)
                               (cons (str (:claim-id finding)) (:cites finding))))]
     (if (and (contains? #{nil :routing-coherent} (:check finding)) (some cited? health))
       (cond-> (assoc finding :check :routing-coherent)
-        (not (health (:claim-id finding))) (dissoc :claim-id :claim-paired))
+        (and (:claim-id finding) (not (health (:claim-id finding))))
+        (-> (dissoc :claim-id :claim-paired) (assoc :routed-claim (:claim-id finding))))
       finding)))
 
 (defn- cite-paired
@@ -9731,15 +9734,16 @@
    person names. `{:held [id] :repaired [id] :clauses {id #{n}}}`, ids sorted:
 
      :held      asked claims no numbered line hands the amender — left exactly as they stand
-     :repaired  asked claims a numbered line also hands it, for a derivable defect: repaired, but
-                never by answering the question (`asked-moves`)
+     :repaired  asked claims a numbered line also hands it, for a derivable defect — keyed to it,
+                or routed through it (:routed-claim, `routing-attributed`): repaired, but never by
+                answering the question (`asked-moves`)
      :clauses   for a :repaired claim the ask named only by clause key (`clause-ref`), the clauses
                 it named. One named whole, or by id beside a key, has no entry.
 
    Empty on a decision that carries no question."
   [ctx]
   (let [ids      #(cons (:claim-id %) (:claim-ids %))
-        repaired (into #{} (comp (mapcat ids) (map slug)) (:findings ctx))
+        repaired (into #{} (comp (mapcat #(cons (:routed-claim %) (ids %))) (map slug)) (:findings ctx))
         refs     (into [] (comp (map slug) (remove str/blank?) (map clause-ref))
                        (concat (get-in ctx [:record :asks-about])
                                (map str (mapcat ids (:asked-findings ctx)))

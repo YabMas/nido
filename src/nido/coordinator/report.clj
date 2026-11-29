@@ -2958,6 +2958,9 @@
    :claim-paired marks a :claim-id the judge did not give: nido paired the finding with the one
    claim its prose names. Read it as nido's attribution, not the judge's.
 
+   :routed-claim, on a routing-coherent finding, is the claim-id its judge gave beside the route it
+   cites: the claim the repair runs through, which the finding does not refute.
+
    :needs, on a baseline refutation, is the repair its judge asked for — what the claim would have
    to say to be true. It is what tells a narrowing the amender was asked for from one it chose.
 
@@ -2967,6 +2970,7 @@
   [:map {:closed true}
    [:claim-id   {:optional true} string?]
    [:claim-paired {:optional true} [:= true]]
+   [:routed-claim {:optional true} string?]
    [:check      {:optional true} keyword?]
    [:filed-under {:optional true} keyword?]
    [:cites      [:vector {:min 1} string?]]

@@ -2934,7 +2934,9 @@
     (let [[f] (:findings (parse "broken" finding))]
       (is (= :routing-coherent (:check f)) "a route's defect is a routing defect")
       (is (nil? (:claim-id f))
-          "a co-cited claim is not refuted by its route — counted, the figures report it broken at end"))
+          "a co-cited claim is not refuted by its route — counted, the figures report it broken at end")
+      (is (= "attempt-writes-keep-their-commits" (:routed-claim f))
+          "but the claim the route runs through stays named"))
     (let [r   (parse "held" finding)
           [f] (:findings r)]
       (is (and (nil? (:check f)) (nil? (:claim-id f)) (= :routing-coherent (:filed-under f)))
@@ -2943,6 +2945,22 @@
     (let [[f] (:findings (parse "held" (assoc finding :check "goal_served")))]
       (is (= :goal-served (:filed-under f)) "a check the judge named is its answer, not nido's to move")
       (is (= "attempt-writes-keep-their-commits" (:claim-id f))))))
+
+(deftest a-claim-a-routing-finding-runs-through-is-repaired-under-a-standing-ask
+  ;; 6240f2 round 6: the route's finding was the only line on the asked claim, so it read :held,
+  ;; the amender was told to leave it exactly as it stood, and the run ended :asked unrepaired.
+  (let [r   (record/parse-design-decision
+             (decision-json "amend" [["routing_coherent" "broken"] ["goal_served" "held"]]
+                            [{:claim-id "look-up-is-bounded" :check "routing_coherent"
+                              :cites ["Design claim [look-up-is-bounded]" "Health observation [page-unbounded]"]
+                              :claim "the route leaves the look-up unbounded"}])
+             3 strata #{"page-unbounded"})
+        ctx {:findings (:findings r) :record {:asks-about ["look-up-is-bounded" "other-claim"]}}]
+    (is (nil? (:claim-id (first (:findings r)))) "the route's finding refutes no claim")
+    (is (= {:held ["other-claim"] :repaired ["look-up-is-bounded"] :clauses {}}
+           (#'record/asked-scope ctx))
+        "the claim it runs through is the amender's to repair, not frozen by the question")
+    (is (= r (report/validate-event :design-decision r)) "and the ledger takes it")))
 
 (deftest a-second-reading-names-the-single-confirmation-it-pairs-with
   ;; Watched: a run confirmed six ids that an earlier, dead run had confirmed once, stopped
