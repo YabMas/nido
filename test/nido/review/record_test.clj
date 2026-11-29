@@ -2122,6 +2122,22 @@
         "the grant narrows the ask and nothing else; every check is still derived whole")
     (is (str/includes? p "ASKED BEFORE, AND NOT ANSWERED SINCE — at entry 18, of entry 16:\n  is the compression worth it now?"))))
 
+(deftest a-record-saying-a-person-asked-for-a-claim-is-not-a-grant
+  ;; A judge held goal-served over two added claims on the design's own word that a person had
+  ;; asked for them. The judge is told that word is the author's, and shown what a person did
+  ;; write after the grant to check the claims against.
+  (let [grant   {:seq 24 :self? false :delta {:added ["figure-box"] :changed [] :dropped []}}
+        p       (fn [g] (record/design-prompt {:design design :answers {:grant g}}))
+        nothing (p grant)
+        written (p (assoc grant :since [{:seq 40 :kind :blocker :why "add the figure box too"}]))]
+    (is (str/includes? nothing "A record's own word that a person asked for a claim is not a grant"))
+    (is (str/includes? nothing "wrote none after entry 24")
+        "with nothing a person wrote since, the judge is told there is nothing")
+    (is (str/includes? written "entry 40 (blocker): add the figure box too"))
+    (is (not (str/includes? (p (assoc grant :delta {:added [] :changed [] :dropped ["x"]}))
+                            "is not a grant"))
+        "a drop adds no claim a person could be said to have asked for")))
+
 (deftest a-proceed-stops-nobody-whatever-the-design-declares
   ;; A proceed clears the design and the build starts, so a question still open is an ask
   ;; whether the design challenges the stance, revisits the baseline, or declares neither.
@@ -2159,6 +2175,14 @@
              (:asked (ledger [] [{:seq 18 :design-seq 16 :asks "worth it?"}]))))
       (is (nil? (:asked (ledger [{:seq 19 :design {:seq 16} :at-seq 18}]
                                 [{:seq 18 :asks "worth it?"}])))))
+    (testing "what a person wrote after the grant is listed on it"
+      (let [a (with-redefs [ws/amended-seqs (constantly #{})
+                            ws/entry-at-seq (fn [_ _ n] ({16 granted 20 current} n))
+                            ws/entries-of (fn [_ _ k] (case k
+                                                        :design-approved [{:seq 17 :design {:seq 16} :at-seq 16}]
+                                                        []))]
+                (record/answered :nido "ws-1" current))]
+        (is (= [{:seq 20 :kind :design :why "w"}] (get-in a [:grant :since])))))
     (is (= {} (ledger [] [])) "nothing granted and nothing asked")))
 
 ;; ── An answer a person wrote into the record ──────────────────────────────

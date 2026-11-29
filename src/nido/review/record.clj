@@ -1642,7 +1642,9 @@
              `grant-delta` against the granted design. :answered is what the grant answered, as
              [{:seq :asks}] (`grant-answered`). :earlier is every grant further up the chain,
              nearest first, as {:seq :note :carried? :answered}: a newer grant is often narrower,
-             and does not withdraw the scope an older one decided
+             and does not withdraw the scope an older one decided. :since is every reply a person
+             wrote after the grant, as [{:seq :kind :why}] like :answered-since's :by — what an
+             added claim is checked against, rather than the record's word that a person asked
      :asked  {:seq :of :asks :questions}, the newest decision on this workstream — at :seq, of the
              design at :of — when it asked and neither a grant nor a reply has been written since; a
              question put to a person and not yet answered. :questions is its open questions by id
@@ -1785,6 +1787,7 @@
                                (grant-delta granted design)
                                (assoc :delta (grant-delta granted design))
                                (seq (answers granted)) (assoc :answered (answers granted))
+                               (seq (after (:seq granted))) (assoc :since (after (:seq granted)))
                                (seq earlier) (assoc :earlier earlier)))
        (seq since-ask)
        (assoc :answered-since {:seq (:seq replied) :asks (:asks replied) :by since-ask})
@@ -1877,7 +1880,18 @@
                           "relation names it by what it commits to, never by its id, so the person can\n"
                           "tell the change raised it and their grant was complete when given. A change\n"
                           "the grant's note ordered is said to be that only by quoting the words of the\n"
-                          "note that order it; a change the note does not name is posed, not attributed.\n")))
+                          "note that order it; a change the note does not name is posed, not attributed.\n"))
+                   (when (or (seq added) (seq changed))
+                     (str "A record's own word that a person asked for a claim is not a grant: the\n"
+                          "record's author wrote it, not the person. Check an added or changed claim\n"
+                          "against what a person wrote after the grant — the findings under WHAT A\n"
+                          "PERSON HAS ASKED FOR SINCE, when listed, and "
+                          (if-let [since (seq (:since grant))]
+                            (str "these entries:\n"
+                                 (str/join (for [{n :seq kind :kind why :why} since]
+                                             (str "  entry " n " (" (name kind) "): " why "\n"))))
+                            (str "no record or answer: a person\n"
+                                 "wrote none after entry " (:seq grant) ".\n")))))
               ".\n")
             (when-let [answered (seq (:answered grant))]
               (str "The grant answered what was asked before it:\n"
