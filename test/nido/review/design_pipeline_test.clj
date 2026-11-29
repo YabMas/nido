@@ -1624,6 +1624,18 @@
       (is (= {:ws-id "ws-1" :seq 14} (select-keys (get-in @seen [:refuted "c1"]) [:ws-id :seq]))
           "named as the decision that found it, so a judge confirming past it records an overturn")
       (is (= ["src/x.clj:9"] (get-in @seen [:refuted "c1" :finding :evidence])))))
+  (testing "a finding filed under the design's claim refutes the baseline claim its cites quote"
+    ;; acabc5: the finding cited 'Baseline [editor-values-live-in-signals]' with no claim id, and
+    ;; the nested loop was handed nothing to re-read.
+    (let [seen (atom nil)]
+      (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-1"])
+                    ws/latest-entry            (constantly a-design)
+                    stages/cited-baseline   (constantly corrected-baseline)
+                    rloop/run-loop             (fn [cfg] (reset! seen cfg) {:status :no-progress})]
+        (#'record/resurvey! (ctx :config {:cwd "/w" :run-id "design-loop-7"}
+                                 :findings [{:claim-ids ["design-own"] :claim "x"
+                                             :cites ["Baseline [c1] the unlocked read answers nil"]}]))
+        (is (= #{"c1"} (set (keys (:refuted @seen))))))))
   (testing "and nothing when the round named no claim of the baseline"
     (let [seen (atom nil)]
       (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-1"])
@@ -1648,29 +1660,24 @@
         (is (not (str/includes? p "corrected baseline")))
         (is (not (str/includes? p "now holds")))
         (is (str/includes? p "keep :baseline :seq where it is"))))
-    (testing "a carried review is no reading at all"
-      (let [p (prompt-for {:status :sufficient
-                           :record {:format :baseline-review :verdict :sufficient :carried-from 52}})]
-        (is (str/includes? p "re-survey launched NO judge"))
-        (is (str/includes? p "re-surveyed by hand"))
-        (is (not (str/includes? p "now holds")))))))
+))
 
-(deftest a-carried-resurvey-answered-only-by-disputes-ends-the-run-at-once
-  ;; Seen live: the next round read the same design, against the same baseline, at the same tree,
-  ;; and re-found the same finding — a full judge round spent before :no-progress could fire.
-  (let [dispute (fn [p] (spit p (pr-str {:disputes [{:finding 1 :because "the baseline is false here; re-survey it by hand"}]})))
-        round   (fn [out]
-                  (first (with-resurvey {:out out :amends dispute}
-                                        (assoc (ctx :findings [a-finding-against-c1])
-                                               :record (decision :resurvey)))))
-        carried (round {:status :sufficient
-                        :record {:format :baseline-review :verdict :sufficient :carried-from 52}})]
-    (is (= :no-progress (:status carried)))
+(deftest a-resurvey-no-judge-read-ends-the-run-before-the-amender
+  ;; acabc5: the nested loop carried an old review as sufficient, the amender disputed the finding,
+  ;; and the next round withdrew it as "a baseline defect" while the baseline still held the false
+  ;; clause. A premise nobody re-checked is not one a design amendment can stand on.
+  (let [round   (fn [out]
+                  (with-resurvey {:out out}
+                                 (assoc (ctx :findings [a-finding-against-c1])
+                                        :record (decision :resurvey))))
+        [carried prompt] (round {:status :sufficient
+                         :record {:format :baseline-review :verdict :sufficient :carried-from 52}})]
+    (is (= :resurvey-carried (:status carried)))
+    (is (nil? prompt) "no amender was launched")
     (is (= :stop (:control carried)))
-    (is (seq (:unfixable carried)) "naming what it ended holding, as the engine's :no-progress does")
-    (is (= [false] (map :amended? (:history carried))) "the round is still recorded")
-    (testing "a re-survey a judge read goes on to be judged with the dispute in front of it"
-      (is (nil? (:status (round {:status :sufficient
+    (is (= [:carried] (map :resurveyed (:history carried))) "the round is still recorded")
+    (testing "a re-survey a judge read goes on to the amender"
+      (is (some? (second (round {:status :sufficient
                                  :record {:format :baseline-review :verdict :sufficient}})))))))
 
 ;; ── What a run's rounds did ──────────────────────────────────────────────────

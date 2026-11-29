@@ -2234,7 +2234,10 @@
    "not a finding. A finding about one claim names its id in claim-id. A finding\n"
    "that shows a check broken names it in check; one that bears on none\n"
    "of them leaves check empty — a record contradicting itself or a claim it\n"
-   "rests on is a defect under no derivation, and it is repaired like any other.\n\n"
+   "rests on is a defect under no derivation, and it is repaired like any other.\n"
+   "A finding behind a resurvey quotes the BASELINE claim it says is false in\n"
+   "cites, by its bracketed id — `[that-id] …` — or the re-survey is not told\n"
+   "which claim to re-read.\n\n"
    ;; Twice a record and then a judge credited a person with a change nobody had asked for —
    ;; "as the person directed", "the one your note ordered" — and the next round read it as authority.
    "A sentence crediting a PERSON with a decision — \"as the person directed\", \"the\n"
@@ -9014,15 +9017,6 @@
                       "the design, repair the design. Where one says a baseline claim is false, the\n"
                       "re-survey's judge read that claim and upheld it: dispute the numbered line,\n"
                       "citing the re-survey's review.\n\n")
-                 :carried
-                 (str "It said the PREMISE was wrong, and the re-survey launched NO judge: every\n"
-                      "subject of the baseline was settled and no finding named one of its claims,\n"
-                      "so an earlier review was carried forward. The baseline below has NOT been\n"
-                      "re-checked against this round's findings, and does not hold because of them.\n\n"
-                      "Repair the design where a finding is about the design. Where one is about the\n"
-                      "baseline, dispute the numbered line saying which baseline claim it falsifies:\n"
-                      "the baseline has to be re-surveyed by hand, and no amendment of the design can\n"
-                      "make it true.\n\n")
                  (str "It said the PREMISE was wrong — and the baseline has since been\n"
                       "re-surveyed and corrected. The corrected baseline is below.\n\n"
                       "Re-state this design against it. That is not a re-citation: the\n"
@@ -9714,12 +9708,15 @@
   "What the design round in `ctx` found against `cited`'s own claims, as `settled/prior-findings`
    shapes it — `{id {:ws-id :seq :finding :restated? false}}` — for the nested baseline loop's
    `:refuted`. Only ids `cited` carries as subjects: a finding about the design's own claims is not
-   the baseline's to answer. `:seq` is the decision that found it, nil when none was appended."
+   the baseline's to answer. A finding names a baseline claim by its :claim-ids or by quoting it
+   `[id]` in :cites (`settled/names?`) — a premise finding is filed under the design's claim it
+   undermines, and the baseline's claim it says is false is often only in what it cites. `:seq` is
+   the decision that found it, nil when none was appended."
   [ctx ws-id cited]
   (let [subjects (settled/subjects cited)
         n        (or (:appended-seq ctx) (:reused-seq ctx))]
     (into {} (for [f  (:findings ctx)
-                   id (:claim-ids f)
+                   id (distinct (concat (:claim-ids f) (filter #(settled/names? f %) (sort (keys subjects)))))
                    :when (contains? subjects id)]
                [id {:ws-id ws-id :seq n :restated? false
                     :finding {:claim-id id
@@ -9759,8 +9756,13 @@
    The nested loop is handed what this round found against the cited baseline's claims
    (`resurvey-refutations`), which it may not leave settled: a re-survey ordered over a claim must
    put that claim to a judge, whatever its confirmations said before. What came of it travels as
-   `:resurvey-outcome`, because the amender is told different things for a corrected premise, one
-   a judge upheld, and one nobody read.
+   `:resurvey-outcome`, because the amender is told different things for a corrected premise and
+   one a judge upheld.
+
+   One nobody read ends the run :resurvey-carried. A nested loop handed no refutation, over a
+   baseline whose subjects are all settled, carries an earlier review forward with no judge, and
+   the premise the round called wrong was never re-checked: no amendment of the design can make
+   it true, and the next round would read the same design against the same baseline.
 
    The nested loop emits nothing into this run's report: its rounds are not this
    run's rounds, and folding them in would renumber both. What it does write is
@@ -9815,7 +9817,16 @@
               (survey survey-cwd)
               (tree/with-reading! cwd reading nested-id
                                   (str (fs/path (cstate/run-dir nested-id) "tree")) survey))]
-        (if (= :sufficient (:status out))
+        (cond
+          (and (= :sufficient (:status out)) (= :carried (resurvey-outcome out)))
+          (assoc ctx :resurveyed :carried
+                 :history (conj (vec (:history ctx))
+                                {:iter (:iter ctx) :findings (:findings ctx)
+                                 :retreats [] :disputes [] :resurveyed :carried})
+                 :control :stop
+                 :status :resurvey-carried)
+
+          (= :sufficient (:status out))
           ;; No history entry here. The re-survey is only HALF the repair — the
           ;; design still cites the baseline that was wrong — so the round is not
           ;; over, and the amendment that finishes it records them together.
@@ -9827,6 +9838,8 @@
           (assoc ctx :resurveyed (:status out)
                  :resurvey-outcome (resurvey-outcome out)
                  :resurveyed-baseline (or (:under-repair (:carry out)) cited))
+
+          :else
           ;; The nested failure's DETAIL travels with its status. Without it the
           ;; terminal says :resurvey-amend-invalid and stops — the one shape a
           ;; judgment surface must not take, since a reader cannot act on a
@@ -10758,17 +10771,6 @@
               out    (cond
                 (nil? answer)
                 (assoc ctx :control :stop :status :amend-unreadable)
-
-                ;; Nothing moved: the design is unamended, the baseline was carried rather than read,
-                ;; and every finding is objected to. The next judge would read the same design against
-                ;; the same baseline at the same tree and find the same thing, so the run ends here.
-                (and (nil? record) (= :carried (:resurvey-outcome ctx)) (seq (:findings ctx))
-                     (every? (into #{} (map :key) disputes)
-                             (map design-finding-base-key (:findings ctx))))
-                (assoc ctx :disputes disputes :retreats []
-                       :history (conj (vec (:history ctx)) (entry [] false))
-                       :control :stop :status :no-progress
-                       :unfixable (vec (distinct (map design-finding-key (:findings ctx)))))
 
                 (and (nil? record) (or (seq disputes) (seq out-of-reach)))
                 (assoc ctx :disputes disputes :retreats []

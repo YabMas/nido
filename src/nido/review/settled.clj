@@ -548,15 +548,17 @@
     {:ws-id ws-id :judgement j :kind kind :record r :subjects (subjects r)
      :retracted? (contains? retracted cited)}))
 
-(defn- names?
+(defn ^{:malli/schema [:=> [:cat :map :string] :boolean]}
+  names?
   "Whether `finding` is about the subject `id`: filed under it, or quoting it in a :cites line the
    way the judge prompt renders it — `[id] …`. A finding filed under one id whose counterexample
    quotes a sibling has shown the sibling's text in doubt too, and a subject is settled only while
    nothing at its key has."
   [finding id]
-  (or (= id (:claim-id finding))
-      (let [bracketed (str "[" id "]")]
-        (some #(str/includes? (str %) bracketed) (:cites finding)))))
+  (boolean
+   (or (= id (:claim-id finding))
+       (let [bracketed (str "[" id "]")]
+         (some #(str/includes? (str %) bracketed) (:cites finding))))))
 
 (defn- chronological [ms] (sort-by (fn [{j :judgement}] [(str (:at j)) (or (:seq j) 0)]) ms))
 

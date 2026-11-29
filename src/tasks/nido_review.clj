@@ -2709,6 +2709,7 @@
    :underivable "a check has no yardstick to derive against, which is not a defect an amender can repair"
    :nothing-to-amend "the round would not proceed and named nothing an amender could repair — read its reason on the ledger and decide by hand"
    :unrecorded "the round reached its end, but its decision could not be written to the ledger — no answer, later round or figure can read it; run the round again once this worktree resolves to its workstream"
+   :resurvey-carried "the judge called the premise wrong, but no finding quoted a baseline claim by its [id], so the re-survey launched no judge and carried an earlier review — the baseline was not re-checked; re-survey it by hand (`bb nido:review:baseline :seq <that entry>`) naming the claim the findings below say is false, then re-run"
    :premise-unverified "verify the baseline it cites first — `bb nido:review:baseline :seq <that entry>` — then decide against it"
    :already-cleared "the design was already let be built, so no round judges it again — write a superseding design to have it decided again"
    :no-record "author the design first"})

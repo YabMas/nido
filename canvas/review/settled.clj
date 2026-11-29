@@ -78,6 +78,11 @@
      in the shared model its claims and elements, and the whole-record fields named by their field
      names. Pure."
     {:signature [:=> [:catn [:record :map]] :map]})
+  (Operation names?
+    "Whether a finding is about subject `id`: filed under it, or quoting it `[id]` in a cites line.
+     The one reading of which subjects a finding names, shared by settling and by a re-survey's
+     refutations, so a subject a finding unsettles is one a re-survey re-reads. Pure."
+    {:signature [:=> [:catn [:finding :map] [:id :string]] :boolean]})
   (Operation nothing-to-check?
     "Whether a subject carries nothing a judge could check — every part of it an element stating no
      more than its id and sort — and so is never owed a ruling. Pure."
