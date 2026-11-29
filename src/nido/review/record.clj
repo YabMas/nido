@@ -355,16 +355,18 @@
 
 (defn- stale-block
   "What the last amender said of the subjects it named :stale, put to the judge as the question to
-   rule on, or nil with none. `stale` is `{id reason}`, a reason nil where none was given.
+   rule on, or nil with none. `stale` is `{id reason}`, a reason nil where none was given — at a
+   run's first round, the questions the run before it left unread (`inherited-stale`) as well.
 
    The id alone only unsettles the subject, and a judge re-reading it cold confirmed a claim the
    amender had said, with a reason, was false — the suspected defect never ruled on."
   [stale]
   (when (seq stale)
-    (str "\nQUESTIONED BY THE LAST AMENDMENT — the amender that wrote this record says a\n"
-         "finding it accepted, or its repair of one, made these subjects false and it\n"
-         "repaired them or could not; or that it added a clause to one it could not\n"
-         "verify against the code, quoted after `unverified:`. Read these first, and rule\n"
+    (str "\nQUESTIONED BY THE LAST AMENDMENT — an amender of this record says a finding it\n"
+         "accepted, or its repair of one, made these subjects false and it repaired them\n"
+         "or could not; that it added a clause to one it could not verify against the\n"
+         "code, quoted after `unverified:`; or that a finding narrowing another claim to\n"
+         "some paths may reach it, asked after `unaffected?:`. Read these first, and rule\n"
          "on each against exactly that: confirm one only when what you read answers the\n"
          "question, and cite what answers it in that id's evidence.\n\n"
          (str/join "\n" (for [[id because] (sort-by key stale)]
@@ -5786,7 +5788,24 @@
        "the promise the list stood for, or check every member of the surveyed\n"
        "namespaces against the new one first — and audit every other closed list and\n"
        "universal in the same subject while you are there. A universal the code you\n"
-       "just read contradicts is not a correction.\n\n"
+       "just read contradicts is not a correction.\n"
+       "A closed list — `the only X are …`, `X happens only in …` — has a scope: the\n"
+       "namespace it is about, that namespace's test namespace, and every namespace\n"
+       "that requires it. Before you write or extend one, search all three for members,\n"
+       "and cite each search in :read-at. A list closed over the namespace alone has\n"
+       "lost the next round to the member its tests or its requirers held.\n\n"
+       "A RULE AT THE WRONG LEVEL IS WRONG WHEREVER IT IS USED. When a finding names a\n"
+       "placement or stratification conflict — a part depends on a rule that lives\n"
+       "above that part's level — the conflict belongs to the rule, not to the site the\n"
+       "finding cited. Find every use of that rule by a part at or below that level,\n"
+       "and settle where the rule comes from for each one: move it down, or have the\n"
+       "caller compute it and pass it in. If you resolve only the cited site, the next\n"
+       "round finds the next use.\n\n"
+       "A CLAIM AGREES WITH ITSELF. A reading's verdict or :because that you rewrite is\n"
+       "re-read, in the same edit, against the same claim's :statement and\n"
+       ":falsified-by. If the rewritten reading says what the statement denies — that\n"
+       "something stated `only` here is held twice — then the finding refuted the\n"
+       "statement too, and you restate it in this amendment.\n\n"
        "NARROW TO THE FINDING, NOT PAST IT. Repair a refuted clause by narrowing it to\n"
        "what the finding showed. Every clause no finding asked for is new surface the\n"
        "next round has to check, and has been the next round's finding: prefer the\n"
@@ -6312,13 +6331,28 @@
 
    An omitted :interface member is swept by its namespace: completed one named member at a time, a
    list took a refutation round per member, and a sibling element listing the same namespace was
-   declared unaffected by the very finding that showed the omission."
+   declared unaffected by the very finding that showed the omission.
+
+   :unaffected is checked by no one, so a sibling the amender would rather not reread gets the
+   label at no cost. A sibling that restates the refuted reason or cites the same lines was marked
+   :unaffected and refuted later by that finding's own counterexample. So was each sibling of a
+   finding that narrowed a claim to some writers. Those siblings go under :stale as a question
+   instead, which is the one channel a judge reads."
   (str "SWEEP THE RECORD FOR EVERY FINDING YOU ACCEPT. A refuted fact is rarely stated\n"
        "once. For each finding you accept, go through every subject of the record —\n"
        "claim, element (its :hides and :interface), stratum reading, health observation —\n"
        "and the prose beside them (:shape, a relation's :note), and find each whose\n"
        "statement or :about rests on the fact it refuted. Report each under :swept as\n"
        "amended, stale or unaffected.\n"
+       "The sweep covers the fields no id names, too: :bounded-by, :area, :drift and\n"
+       ":unknowns. No judge rules on them, so a refuted proposition left standing in\n"
+       "one survives every round. Restate any sentence there that repeats what the\n"
+       "finding refuted in this same amendment.\n"
+       "A SUBJECT IS AFFECTED UNTIL YOU HAVE SHOWN IT IS NOT. One whose text repeats the\n"
+       "refuted clause's reason, or whose evidence or :read-at cites the lines the\n"
+       "finding cites, counts as affected by default. Read those lines against it.\n"
+       "Then amend it, or list it under :stale. List it :unaffected only when you can\n"
+       "say why the finding's counterexample does not reach it.\n"
        "A subject no finding named that the accepted finding makes FALSE is the one\n"
        "exception to changing only what was refuted: repair it in this amendment, and\n"
        "list it under :stale with :because — which finding it rests on, and what in it\n"
@@ -6331,7 +6365,15 @@
        "in, record that search in :read-at, and re-check against it every claim and\n"
        "element whose :interface enumerates members of that namespace — each listed\n"
        "under :swept only once it has been. Never repair it by adding the one member\n"
-       "the finding named.\n\n"))
+       "the finding named.\n"
+       "A FINDING THAT NARROWS A CLAIM TO SOME WRITERS OR PATHS IS ABOUT WHAT THEY\n"
+       "WRITE, not about the claim. When the finding shows a claim holds on some paths\n"
+       "and not on others, find every claim and element of the record about the same\n"
+       "persisted thing or the same function, and every writer of it. Do not list any\n"
+       "of them :unaffected. Repair one the narrowing makes false. List each of the\n"
+       "others under :stale with :because \"unaffected?: finding <n> narrowed [<id>] to\n"
+       "<paths>; does this hold on <the other paths>?\". The next judge is asked exactly\n"
+       "that.\n\n"))
 
 (def ^:private beside-repair-rule
   "What an amender writes beside the repair, held to the code as the repair is. Each clause answers
@@ -6368,11 +6410,26 @@
        "    it unchanged. Report each under :swept beneath the finding whose repair\n"
        "    changed the element: :amended if restated, :unaffected if affirmed.\n\n"))
 
+(defn- inherited-block
+  "What an amender is told of `inherited` (`inherited-stale`), or nil with none: its sweep must
+   answer each question, never pass it over as unaffected."
+  [inherited]
+  (when (seq inherited)
+    (str "QUESTIONED BY THE LAST RUN'S AMENDER, AND READ BY NO JUDGE OF THAT RUN. An\n"
+         "amender of an earlier run said a repair made these subjects false. Your sweep\n"
+         "reaches each one. List one :unaffected only after you have read it against\n"
+         "exactly that reason. If the reason still makes it false, repair it here and\n"
+         "list it under :stale.\n\n"
+         (str/join "\n" (for [[id because] (sort-by key inherited)]
+                          (str "- [" id "] " (or because "no reason given"))))
+         "\n\n")))
+
 (def ^:private stale-field
   "The answer-file lines for `stale-rule` and `beside-repair-rule`."
   (str "Add :stale [{:id \"id\" :because \"...\"}] for each subject no finding named that a\n"
-       "finding you accepted, or your repair of it, makes false — repaired or not — and\n"
-       "for each holding a clause you added and could not verify; and :swept [{:finding 1\n"
+       "finding you accepted, or your repair of it, makes false — repaired or not — for\n"
+       "each holding a clause you added and could not verify, and for each a narrowing\n"
+       "finding may reach (`unaffected?:`); and :swept [{:finding 1\n"
        ":amended [\"id\"] :stale [\"id\"] :unaffected [\"id\"]}] for each finding you accepted.\n"))
 
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
@@ -6408,7 +6465,7 @@
    `refuted-with` is `refutations` over the baseline's lineage, shown for every subject the round
    touches (`refutations-block`)."
   [{:keys [baseline findings out-path stance declared? check-cmd settled refuted-running by-hand
-           refuted-with interface-running]}]
+           refuted-with interface-running inherited-stale]}]
   (let [gaps?    (boolean (and (some :blocks findings)
                                 (every? #(or (:blocks %) (:unsettled %)) findings)))
         mixed?   (boolean (and (not gaps?) (some :blocks findings)))
@@ -6490,6 +6547,7 @@
           "back unchanged — not restated, not sharpened, not made more precise — unless\n"
           "the sweep below finds a finding you accepted makes it false.\n\n"))
    stale-rule
+   (inherited-block inherited-stale)
    (when (seq (enumerated-ids nil baseline)) (str interface-rule "\n"))
    (replace-rule "baseline")
    (if gaps?
@@ -7400,6 +7458,38 @@
       (try (some-> (json/parse-string (slurp (str path)) true) :status str)
            (catch Exception _ nil)))))
 
+(defn- unread-stale
+  "The questions run `run-id`'s last amender put, as `{id reason}` off its report in the run dir.
+   These are read only when the run ended on that amendment, so no judge of the run read them
+   after. Otherwise, or when the report is gone, `{}`. An amendment may be appended, refused or
+   put back. In each case its :stale says a repair made a subject false, and a run that ends there
+   leaves the statement where no judge reads it."
+  [run-id]
+  (let [path (fs/path (cstate/run-dir (str run-id)) "report.json")]
+    (or (when (fs/exists? path)
+          (try (let [last-phase (last (mapcat #(get % "phases")
+                                              (get (json/parse-string (slurp (str path))) "rounds")))]
+                 (when (= "amend" (get last-phase "phase"))
+                   (into {} (for [id (get last-phase "stale")]
+                              [(str id) (some-> (get-in last-phase ["stale-because" (str id)]) str)]))))
+               (catch Exception _ nil)))
+        {})))
+
+(defn- inherited-stale
+  "What a run's first round puts to its judge from the run before it: `unread-stale` of the newest
+   other run whose `judged` judgement is on `ledger`, keyed on the ids `subject` still holds. `{}`
+   past round 1, on a run repairing what it refuted, or when there is no such run. Without it, a
+   subject one run's amender said was false read as settled to the next run. Its sweep then called
+   it unaffected by the very repair the question was about."
+  [ctx [project ws-id] judged subject]
+  (or (when (and project subject (= 1 (:iter ctx)) (not (get-in ctx [:carry :under-repair])))
+        (let [run-id (str (get-in ctx [:config :run-id]))
+              before (->> (ws/entries-of project ws-id judged)
+                          (keep :run-id) (map str) (remove #{run-id}) last)]
+          (when before
+            (not-empty (select-keys (unread-stale before) (keys (settled/subjects subject)))))))
+      {}))
+
 (defn- continues
   "The earlier runs whose judgements of this subject round 1 of run `run-id` read, as
    `[{:run-id :status}]` sorted by id: the run behind each confirmation standing at the key
@@ -7594,9 +7684,10 @@
         ;; read: never settled, so no round can answer it without a judge, and shown that judge as
         ;; what a confirmation would overturn. Once amended, the record is not the one it refuted.
         refuted (when-not (get-in ctx [:carry :under-repair]) (:refuted (:config ctx)))
+        inherited (inherited-stale ctx ledger :baseline-review subject)
         {:keys [standing single settled knock-ons prior]}
         (-> (judge-inputs project ws-id :baseline subject reading subject run-id
-                          (concat (get-in ctx [:carry :stale]) (keys refuted)))
+                          (concat (get-in ctx [:carry :stale]) (keys refuted) (keys inherited)))
             (update :prior merge refuted))
         stands? #(and (seq (:findings %)) (not (report/review-holds? %)))
         lost    (ledger-lost ctx ledger)
@@ -7616,7 +7707,7 @@
                     :baseline subject
                     :settled settled
                     :prior prior
-                    :stale (stale-questions ctx)
+                    :stale (merge inherited (stale-questions ctx))
                     :running (refuted-running subject lineage)
                     :refuted-with (refutations lineage)
                     :listing listing
@@ -7658,7 +7749,8 @@
         ctx    (merge (-> (assoc ctx :settled settled :refuted-running running
                                  :interface-running ifaces
                                  :refuted-with (refutations (into lineage mine))
-                                 :spent spent-now :spent-awaiting awaiting)
+                                 :spent spent-now :spent-awaiting awaiting
+                                 :inherited-stale inherited)
                           (update :carry dissoc :stale :stale-because)
                           (judged-by-carry record)
                           (refuted-by-carry record)
@@ -7791,6 +7883,7 @@
                    :refuted-running (:refuted-running ctx)
                    :interface-running (:interface-running ctx)
                    :refuted-with (:refuted-with ctx)
+                   :inherited-stale (:inherited-stale ctx)
                    :by-hand   (written-by-hand project ws-id prev)
                    :stance    (stages/read-stance project)
                    :declared? (some? (design-check/design-of project (or code-cwd cwd)))})))
@@ -8998,7 +9091,8 @@
    :recut naming a fixed element's moved secret the amender is told no amendment may move it, not
    that the decomposition is wrong."
   [{:keys [design baseline recommend reason asks asks-about asks-repaired raised findings rulings out-path declared?
-           check-cmd settled refuted-running resurvey-outcome intent refuted-with by-hand restated secrets-moved]}]
+           check-cmd settled refuted-running resurvey-outcome intent refuted-with by-hand restated secrets-moved
+           inherited-stale]}]
   (let [in-area (into #{} (mapcat #(cons (:area %) (:claims %))) restated)
         spent   (design-spent raised refuted-running)]
   (str
@@ -9144,6 +9238,7 @@
    "for what the sweep below finds a finding you accepted makes false.\n\n"
    (str/trimr
     (str stale-rule
+         (inherited-block inherited-stale)
          (when (seq (enumerated-ids design baseline)) (str interface-rule "\n"))
          (replace-rule "design")
          "\n"
@@ -9439,9 +9534,10 @@
         [project ws-id :as ledger] (ledger-of (:config ctx))
         design  (when project (newest-design project ws-id))
         {:keys [listing reading]} (reading-for project (or code-cwd cwd) design)
+        inherited (inherited-stale ctx ledger :design-decision design)
         {:keys [standing single settled knock-ons prior]}
         (judge-inputs project ws-id :design design reading (when design (effective-design ledger design)) run-id
-                      (get-in ctx [:carry :stale]))
+                      (concat (get-in ctx [:carry :stale]) (keys inherited)))
         ;; A decision that would not proceed, standing at this tree: the round points at it rather
         ;; than asking a judge again, and goes on as that decision sends it — to the amender, or to
         ;; the person it asks.
@@ -9458,7 +9554,7 @@
                     :reviewer judge
                     :executed (executed-readings ctx design judge)
                     :design design :settled settled :prior prior :listing listing
-                    :stale (stale-questions ctx)
+                    :stale (merge inherited (stale-questions ctx))
                     :code-identity (:code-identity reading)
                     :subject-identities (:subject-identities reading)
                     :label (round-label :design-decision (:iter ctx))
@@ -9509,7 +9605,8 @@
                  (seq awaiting)  (assoc :spent-awaiting awaiting))
         ctx    (merge (-> (assoc ctx :settled settled :refuted-running running
                                  :refuted-with (refutations (into lineage (when-not reused [record])))
-                                 :spent spent-now :spent-awaiting awaiting)
+                                 :spent spent-now :spent-awaiting awaiting
+                                 :inherited-stale inherited)
                           (update :carry dissoc :stale :stale-because)
                           (judged-by-carry record)
                           (refuted-by-carry record)
@@ -10369,6 +10466,7 @@
       :settled (:settled ctx)
       :refuted-running (:refuted-running ctx)
       :refuted-with (:refuted-with ctx)
+      :inherited-stale (:inherited-stale ctx)
       :intent (discover-intent ledger prev)
       :resurvey-outcome (:resurvey-outcome ctx)
       :by-hand (written-by-hand project ws-id prev)

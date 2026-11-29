@@ -2611,7 +2611,7 @@
 (deftest the-next-judge-reads-an-unverified-clause-first
   (let [p (record/baseline-prompt {:baseline a-baseline
                                    :stale {"c1" "unverified: the poller stays on its own thread"}})]
-    (is (str/includes? p "could not\nverify against the code, quoted after `unverified:`. Read these first")
+    (is (str/includes? p "could not verify against the\ncode, quoted after `unverified:`")
         "the judge is told why the subject is in question, so it checks the added clause and not only the old ones")
     (is (str/includes? p "- [c1] unverified: the poller stays on its own thread"))))
 
@@ -3431,3 +3431,48 @@
     (is (= [{:round 2 :why "stands on a replaced goal"} {:round 4}]
            (record/judgements-unappended report))
         "a judged round with no entry is counted, with the ledger's reason when the round kept it")))
+
+(deftest an-amender-repairs-the-class-a-finding-names-not-its-instance
+  (let [p (record/amend-prompt {:baseline a-baseline :findings [a-finding] :out-path "/x"})]
+    (is (str/includes? p "namespace it is about, that namespace's test namespace, and every namespace\nthat requires it")
+        "a closed list swept over its namespace alone loses a round to the member its tests held")
+    (is (str/includes? p "A RULE AT THE WRONG LEVEL IS WRONG WHEREVER IT IS USED")
+        "a placement conflict moved for the cited site alone is refuted at the next use")
+    (is (str/includes? p "A CLAIM AGREES WITH ITSELF")
+        "a reading rewritten to contradict its own statement is the next round's finding")
+    (is (str/includes? p ":bounded-by, :area, :drift and\n:unknowns")
+        "a refuted proposition left in a field no id names is read by no judge")
+    (is (str/includes? p "A SUBJECT IS AFFECTED UNTIL YOU HAVE SHOWN IT IS NOT")
+        "a sibling restating the refuted reason was swept unaffected and refuted on the same counterexample")
+    (is (str/includes? p ":because \"unaffected?: finding <n> narrowed")
+        "a sibling of a scope-narrowing finding goes to the next judge as a question, not :unaffected")))
+
+(deftest a-run-hands-its-first-judge-what-the-run-before-it-left-unread
+  (let [tmp     (str (fs/create-temp-dir))
+        report! (fn [rounds]
+                  (fs/create-dirs (fs/path tmp "r0"))
+                  (spit (str (fs/path tmp "r0" "report.json")) (json/generate-string {:rounds rounds})))
+        amend   {:phase "amend" :stale ["c1" "gone"]
+                 :stale-because {"c1" "finding 2: the repair hands it a second summing path"}}
+        inherit (fn [ctx]
+                  (with-redefs [cstate/run-dir (fn [id] (str (fs/path tmp id)))
+                                ws/entries-of  (fn [_ _ _] [{:run-id "r0"} {:run-id "r1"}])]
+                    (#'record/inherited-stale ctx [:nido "ws"] :baseline-review a-baseline)))]
+    (try
+      (report! [{:phases [{:phase "judge"} amend]}])
+      (is (= {"c1" "finding 2: the repair hands it a second summing path"} (inherit (ctx)))
+          "an amendment a run ended on is put to the next run's judge, keyed on the ids the record still holds")
+      (is (= {} (inherit (ctx :iter 2))) "past round 1 the run's own carry speaks")
+      (report! [{:phases [{:phase "judge"} amend]} {:phases [{:phase "judge"}]}])
+      (is (= {} (inherit (ctx))) "a question a judge of that run already read is not asked again")
+      (fs/delete-tree (fs/path tmp "r0"))
+      (is (= {} (inherit (ctx))) "a reclaimed run dir carries nothing")
+      (finally (fs/delete-tree tmp)))))
+
+(deftest an-amender-is-told-what-the-run-before-it-questioned
+  (let [p (record/amend-prompt {:baseline a-baseline :findings [a-finding] :out-path "/x"
+                                :inherited-stale {"c1" "finding 2: a second summing path"}})]
+    (is (str/includes? p "QUESTIONED BY THE LAST RUN'S AMENDER"))
+    (is (str/includes? p "- [c1] finding 2: a second summing path")))
+  (is (not (str/includes? (record/amend-prompt {:baseline a-baseline :findings [a-finding] :out-path "/x"})
+                          "QUESTIONED BY THE LAST RUN'S AMENDER"))))
