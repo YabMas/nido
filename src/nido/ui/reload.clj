@@ -296,7 +296,10 @@
   "{:refused ns :why} for the first reason re-evaluating `plan` may not start, or nil. Every
    namespace in it already keeps the shape: `graph` refused the reload on any that does not."
   [prefixes plan text]
-  (or (some #(when-not (contains? @loaded-forms %)
+  (or (when (some #{'nido.ui.reload} plan)
+        {:refused 'nido.ui.reload
+         :why "the reload would re-evaluate itself, replacing the records and the steps it is running on"})
+      (some #(when-not (contains? @loaded-forms %)
                {:refused % :why "what its loaded defonce forms were is not recorded, so which changed cannot be told"})
             plan)
       (let [fresh (first-loads prefixes plan text)] (when (map? fresh) fresh))))
@@ -313,8 +316,9 @@
    {:reloaded [ns …]} once every one was re-evaluated;
    {:refused ns :why \"…\"} when it would not start, before anything was re-evaluated — a name
    outside Surface, the Surface prefixes unreadable, a Surface source the sweep reads that is
-   missing or out of shape (`shape-doubt`), a namespace it would re-evaluate whose loaded defonce
-   forms are not recorded, or a first load outside Surface;
+   missing or out of shape (`shape-doubt`), this namespace itself — whose defonces and functions
+   the reload runs on while it re-evaluates the rest — a namespace it would re-evaluate whose loaded
+   defonce forms are not recorded, or a first load outside Surface;
    {:failed ns :why \"…\" :reloaded [ns …]} at the first that threw — the caller then restarts the
    process, which is always correct."
   [names]

@@ -65,6 +65,17 @@
       (is (= 'clojure.string (:refused r)))
       (is (not (contains? r :reloaded)) "a refusal is not a confirmation"))))
 
+(deftest the-reload-never-re-evaluates-itself
+  (testing "a reload naming nido.ui.reload is refused before anything is re-evaluated: re-evaluating
+            it would replace the records of the loaded defonce forms and the steps the rest of the
+            sweep runs on, so a dependent's unchanged defonce would be unmapped"
+    (reload/remember-loaded!)
+    (let [kept @#'reload/loaded-forms
+          r    (reload/reload! ['nido.ui.reload])]
+      (is (= 'nido.ui.reload (:refused r)))
+      (is (not (contains? r :reloaded)) "a refusal is not a confirmation")
+      (is (identical? kept @#'reload/loaded-forms) "its tracking state is the one it had"))))
+
 (deftest a-namespace-the-dashboard-never-loaded-is-left-out
   (testing "a named namespace the dashboard never loaded is skipped, with nothing restarted for it —
             whatever its shape or its requires, since it is never read"
