@@ -348,8 +348,13 @@
   "A consumer's identity for one event: its project's, so two projects watching one repository or
    page each apply it, and no source-config's, so two configs of one project apply it once. Every
    entry of the applied store — the mark, the refusal counts, the choices, the outbound marks — and
-   every core command key a write under it issues derives from it."
+   every core command key a write under it issues derives from it. `event-id` is the envelope's own
+   identity, its `:id` — what routing keys a trigger's fire by — never a field read inside it."
   [project consumer event-id]
+  ;; An identity-less key would be one key for every event of the consumer: refused, not bound.
+  (when (str/blank? (str event-id))
+    (throw (ex-info (str "no envelope identity to key " (name consumer) " of " project " by")
+                    {:project project :consumer consumer})))
   (str project "|" (name consumer) "|" event-id))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :keyword :string fn?] :any]}
@@ -409,8 +414,8 @@
     ;; :slice-started, the unit it opens, a wake — is keyed from the fire, so a dispatch of it again
     ;; is answered with what the interrupted one committed rather than making a second slice.
     (= :drain (get-in env [:broadcast :type]))
-    (let [{:keys [payload event-id]} (:broadcast env)
-          k (write-key (:project payload) :drain event-id)]
+    (let [payload (get-in env [:broadcast :payload])
+          k       (write-key (:project payload) :drain (:id env))]
       (ws/with-write-key k (applied-store k) #(work/drain-fire! payload)))
 
     :else (do (consume! env)

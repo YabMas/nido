@@ -368,3 +368,28 @@
           (intake/dispatch-claims! {})
           (is (= 1 (slices)) "dispatched again, it completes that slice rather than making another")
           (is (= 1 (count (filter #(= p (:plan %)) (nido.coordinator.record.drain/slices (ws/read-ws :brian d)))))))))))
+
+(deftest two-drain-fires-make-two-slices
+  (with-home
+    (fn [_]
+      ;; Registered here: the registry is process-wide and another namespace's test may reset it.
+      ((requiring-resolve 'nido.coordinator.source.drain/register!))
+      (let [rd   #(requiring-resolve (symbol "nido.coordinator.record.drain" %))
+            d    ((rd "start-drain!") :brian {:established-by {:commit "abcdef1"} :exit "x"})
+            v    ((rd "approve-recipe!") :brian d ((rd "propose-recipe!") :brian d
+                                                   {:reason "r" :recipe {:steps ["s"] :ready-gates ["g"]
+                                                                         :standing-orders []
+                                                                         :counter {:command "c"}}}))
+            c    ((rd "record-census!") :brian d {:recipe v :remaining 3 :groups []})
+            plans (vec (for [site ["a" "b"]] ((rd "plan-slice!") :brian d {:sites [site] :rests-on [] :census c})))]
+        (with-redefs [nido.coordinator.lane.drain/wake-pending? (constantly false)]
+          (doseq [p plans
+                  :let [id (str d "/start/" p)]]
+            (is (= :delivered (sources/emit-broadcast!
+                               {:type :drain :source-config {:type :drain :project :brian} :event-id id
+                                :payload {:adapter :drain :id id :project "brian" :drain d
+                                          :kind "start-slice" :plan p}}))))
+          (intake/dispatch-claims! {})
+          (let [started ((rd "slices") (ws/read-ws :brian d))]
+            (is (= (set plans) (set (map :plan started))) "each plan's fire started its own slice")
+            (is (= 2 (count (set (map :ws-id started)))) "two slices, not one reused")))))))
