@@ -480,3 +480,21 @@
   (testing "a scope that held nothing"
     (let [later (admission/with-admission-scope :light {} #(bound-fn [] (admission/admitted-start :light {} (constantly :ran))))]
       (is (= :ran (later)) "not a signal to a scope that is gone"))))
+
+(deftest work-on-another-thread-never-adopts-the-scope-it-was-started-in
+  ;; A future started inside a live scope runs beside it: the scope may release its lease while
+  ;; that work still starts, and a lock the work takes is not the scope's. It owns its own lease
+  ;; for the start's whole duration, and a lock it takes opens a scope of its own before it.
+  (testing "a start on another thread while the scope still holds its lease"
+    (is (= 2 (admission/with-admission-scope
+              :light {:lease-first? true}
+              #(deref (future (admission/admitted-start :light {} (fn [] (count (:leases (admission/status)))))))))
+        "the future's start holds a lease of its own beside the scope's"))
+  (testing "a lock taken on another thread inside a scope that holds nothing"
+    (let [lk (Object.)]
+      (is (= :ran (admission/with-admission-scope
+                   :light {}
+                   #(deref (future (admission/with-admission-scope
+                                    :light {}
+                                    (fn [] (locking lk (admission/admitted-start :light {} (constantly :ran)))))))))
+          "its own scope takes the lease, not the parent's: no signal reaches a scope on another thread"))))

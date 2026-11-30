@@ -457,22 +457,28 @@
    holds no lease of may not wait: it would wait under the scope's locks. `:free? true` marks the
    leases an `admitted-start` made outside any scope took for itself: they cover their kind, and
    a start of another kind there waits as it would outside, since no scope's locks are held.
-   `:live` is an atom true only while the scope runs: read it through `scope`, never directly."
+   `:owner` is the thread that opened it, and `:live` an atom true only while it runs: read it
+   through `scope`, never directly."
   nil)
 
 (defn- scope
-  "This thread's admission scope while it is still live, else nil. A future conveys `*scope*`
-   with every other binding, and may run on after the scope has ended — its leases released, its
-   locks let go: there it is in no scope, and a start it makes takes a lease of its own."
+  "This thread's admission scope, else nil. A scope is its owner thread's alone: a future, agent
+   send or `bound-fn` conveys `*scope*` with every other binding, but runs beside the scope's
+   thread and may run on after it has ended — its leases released while that work still starts,
+   its locks held by another thread. Work on any other thread is therefore in no scope: a lock it
+   takes opens a scope of its own first (`with-admission-scope`), and a start it makes takes a
+   lease it owns for the start's whole duration. Nor is a scope that has ended — a `bound-fn`
+   called back on its own thread afterwards."
   []
   (let [s *scope*]
-    (when (and s @(:live s)) s)))
+    (when (and s (identical? (:owner s) (Thread/currentThread)) @(:live s)) s)))
 
 (defn- with-scope
-  "Call `f` with `s` as this thread's admission scope, live only while `f` runs."
+  "Call `f` with `s` as this thread's admission scope, owned by this thread and live only while
+   `f` runs."
   [s f]
   (let [live (atom true)]
-    (try (binding [*scope* (assoc s :live live)] (f))
+    (try (binding [*scope* (assoc s :owner (Thread/currentThread) :live live)] (f))
          (finally (reset! live false)))))
 
 (defn- in-scope?

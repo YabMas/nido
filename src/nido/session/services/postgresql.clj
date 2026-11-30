@@ -201,8 +201,9 @@
 (def ^:dynamic *start-leased?*
   "True inside an admitted start: a session start, whose own :session-start lease covers the
    postmasters its services start, or `with-start-admission`. It says where a start was made, not
-   that its lease still holds — a future conveys it past the start's end — so a start made under
-   it is still put through `admission/admitted-start`, which is covered only by a live lease."
+   that its lease still holds — a future conveys it past the start's end and beside it — so a start
+   made under it is still put through `admission/admitted-start`, which is covered only by a
+   lease its own thread's live scope holds."
   false)
 
 (declare detect-running-postmaster)
