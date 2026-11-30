@@ -546,8 +546,10 @@
    session (:rests-unseated) or its work cannot be read or merged (:base-failed), and as
    record-drain refuses a start (no recipe, no census under it, the plan not open) — then the slice
    workstream is made and its unit opened, briefed from the recipe. Every refusal of the plan comes
-   before the slice is made; a unit that fails to open after it is refused :seat-failed. Answers
-   {:slice :session}."
+   before the slice is made; a unit that fails to open after it is refused :seat-failed. A plan
+   that already started its slice — a start cut off or refused :seat-failed after the slice was
+   made, dispatched again — opens that slice's unit, keyed by the slice, rather than another
+   slice. Answers {:slice :session}."
   [core project drain-id plan-seq]
   (when (wake-pending? project drain-id core)
     (refuse! (str drain-id "'s coordinator has not yet heard its newest wake") :wake-pending {:ws-id drain-id}))
@@ -556,7 +558,8 @@
   (let [dw    (ws/read-ws project drain-id)
         bases (rested-on-sessions project dw (first (filter #(= plan-seq (:seq %)) (drain/plans dw))))
         base  (when (seq bases) (rested-base project (str "plan " plan-seq) bases))
-        slice (drain/start-slice! project drain-id plan-seq :nido)]
+        slice (or (some #(when (= plan-seq (:plan %)) (:ws-id %)) (drain/slices dw))
+                  (drain/start-slice! project drain-id plan-seq :nido))]
     {:slice slice
      :session (:session (try (open-slice! core project slice base)
                              (catch Exception e
@@ -564,13 +567,23 @@
                                              (ex-message e))
                                         :seat-failed {:ws-id slice}))))}))
 
+(def ^:private retryable-refusals
+  "The refusals of a slice's start that may clear without the plan changing — so the fire that met
+   one is owed again, not answered."
+  #{:wake-pending :base-uncommitted :rests-unseated :seat-failed})
+
 (defn ^{:malli/schema [:=> [:cat :map :any] :any]}
   handle-fire!
   "Carry out one fire source-drain emitted: start the slice it names, or wake the coordinator with
-   the census failure it reports. A start refused because what it decided from has moved is
-   logged, not thrown: the next poll decides again. One refused because its plan's rested-on work
-   cannot be merged is recorded refused (:start-refused), which source-drain then fires no more,
-   and wakes the coordinator, once per plan, to withdraw or replace it."
+   the census failure it reports. A start refused for what may yet clear — the coordinator's wake
+   still pending, a base uncommitted, a rested-on slice unseated, the slice's unit not opened, a
+   core that answered or committed nothing — is logged and thrown, so the envelope is not retired
+   and is dispatched again on a later pass. One refused because what it decided from has moved
+   (the plan no longer open) is logged, not thrown: that is the answer. One refused because its
+   plan's rested-on work cannot be merged is recorded refused (:start-refused), which source-drain
+   then fires no more, and wakes the coordinator, once per plan, to withdraw or replace it; a
+   recording the drain's records do not refuse, or a wake, that fails is thrown, so the fire is
+   dispatched again."
   [core {:keys [kind drain plan cause detail] :as fire}]
   (let [project (keyword (:project fire))]
     (try
@@ -584,11 +597,16 @@
       (catch clojure.lang.ExceptionInfo e
         (binding [*out* *err*]
           (println (str "nido drain: " kind " on " drain " refused — " (ex-message e))))
+        ;; Owed again, too: a core that answered nothing, or committed nothing.
+        (when (or (retryable-refusals (:reason (ex-data e))) (:core (ex-data e))) (throw e))
         ;; A plan whose rested-on work cannot be merged is recorded refused, so source-drain fires
         ;; it no more, and the coordinator is told once, keyed by the fire, to replace or withdraw it.
         (when (= :base-failed (:reason (ex-data e)))
           (try (drain/refuse-start! project drain plan :base-failed (ex-message e))
-               (catch Exception r
+               ;; The drain's records refusing it (the plan no longer cited) is their answer;
+               ;; anything else failing to record it is owed again.
+               (catch clojure.lang.ExceptionInfo r
+                 (when-not (= :drain (:refused (ex-data r))) (throw r))
                  (binding [*out* *err*]
                    (println (str "nido drain: recording plan " plan "'s refused start failed — " (ex-message r)))))))
         (when (and (= :base-failed (:reason (ex-data e))) (has-coordinator? core project drain))

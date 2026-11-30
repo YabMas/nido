@@ -6,6 +6,7 @@
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.standing :as standing]
+   [nido.core.client :as core-client]
    [nido.core.domain :as d]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.workstream :as workstream]
@@ -707,3 +708,23 @@
     (is (:idle? (reading {:concerns "u2"})) "an ask about another unit holds nothing of this one")
     (is (not (:idle? (reading {:concerns "u1"}))) "an ask about it holds it")
     (is (not (:idle? (reading {:concerns nil}))) "an ask naming no unit holds the whole workstream")))
+
+(deftest under-a-write-key-a-command-the-core-gave-no-answer-is-thrown-uncounted
+  (with-ws
+    (fn [_c ws-id]
+      (let [refused (atom 0)
+            store   {:refusals (constantly 0) :refused! (fn [_] (swap! refused inc))}]
+        (with-redefs [wcore/request!       (let [r wcore/request!]
+                                             (fn [req] (if (= :command (:op req)) {:error :boom} (r req))))
+                      core-client/request! (let [r core-client/request!]
+                                             (fn [req] (if (= :command (:op req)) {:error :boom} (r req))))]
+          (is (thrown? clojure.lang.ExceptionInfo
+                       (workstream/with-write-key "lane/x/ev-1" store
+                         #(wcore/act! :brian ws-id {:command :close-workstream})))
+              "no answer is no outcome to retire on")
+          (is (= 0 @refused) "and is not counted as a refusal: the same key is asked again")
+          (is (thrown? clojure.lang.ExceptionInfo
+                       (workstream/with-write-key "lane/x/ev-1" store
+                         #(workstream/append-entry! :brian ws-id {:kind :stage-set}
+                                                    (pr-str {:format :stage-set :stage :incoming :by :nido})))))
+          (is (= 0 @refused) "nor is an append the core gave no answer"))))))

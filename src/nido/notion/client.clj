@@ -276,22 +276,24 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   normalise-page
-  "Turn a Notion API page object into the spec's event-payload shape.
+  "Turn a Notion API page object into the spec's event-payload shape: the page's own fields, and
+   each property under :properties and promoted beside them — never in place of one of them.
    See spec §Source: :notion-view / Event-payload schema."
   [{:keys [id url created_time last_edited_time properties]}]
   (let [props-kw (into {}
                        (map (fn [[k v]] [(normalise-property-name k) (extract-value v)]))
                        properties)]
-    (merge {:source       :notion-view
+    ;; Promote each property to top-level too (filter.clj's lookup checks top-level first, then
+    ;; :properties) — under the page's own fields, so a property a person named `Properties`,
+    ;; `Page ID` or `Edited Time` never takes the place of the field it collides with.
+    (merge props-kw
+           {:source       :notion-view
             :page-id      id
             :url          url
             :title        (title-of properties)
             :created-time created_time
             :edited-time  last_edited_time
-            :properties   props-kw}
-           ;; Promote each property to top-level too (filter.clj's lookup
-           ;; checks top-level first, then :properties).
-           props-kw)))
+            :properties   props-kw})))
 
 (def rich-text-limit
   "Notion's hard cap on one rich_text `text.content`, in characters. Exceeding it

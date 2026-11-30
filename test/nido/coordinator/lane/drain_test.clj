@@ -545,3 +545,23 @@
           (is (re-find #"too broad" (:text (first ws))))
           (is (re-find (re-pattern (str "#" prop)) (:text (first ws)))))
         (is (re-find #"Rejected proposals: #\d+ — too broad" (lane/coordinator-brief p d)))))))
+
+(deftest a-fire-refused-for-what-may-clear-is-owed-again
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            plan   (in-turn c #(lane/plan! p d {:sites ["src/a.clj"] :rests-on [] :census census}))
+            fire   {:kind "start-slice" :project "brian" :drain d :plan plan :id (str d "/start/" plan)}]
+        (testing "a wake still pending throws, so the envelope is not retired"
+          (is (= :wake-pending (refused #(lane/handle-fire! *core* fire)))))
+        (deliver-wakes! d)
+        (testing "a slice whose unit failed to open throws, and its fire dispatched again opens that slice"
+          (let [open-slice! (:open-slice! *core*)]
+            (binding [*core* (assoc *core* :open-slice! (fn [& _] (throw (ex-info "core down" {}))))]
+              (is (= :seat-failed (refused #(lane/handle-fire! *core* fire)))))
+            (is (= 1 (count (drain/slices (ws/read-ws p d)))))
+            (binding [*core* (assoc *core* :open-slice! open-slice!)]
+              (lane/handle-fire! *core* fire))
+            (is (= 1 (count (drain/slices (ws/read-ws p d)))) "no second slice")
+            (is (= [(:ws-id (first (drain/slices (ws/read-ws p d))))] (mapv first @(:opened *core*))))))))))

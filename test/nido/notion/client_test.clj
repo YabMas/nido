@@ -477,3 +477,15 @@
   (with-redefs [notion/retrieve-block-children (fn [_ _ _] {:status 0 :error :network})
                 notion/append-block-children! (fn [& _] (throw (ex-info "must not write" {})))]
     (is (= :network (:error (notion/append-to-toggle! "pg" "x" [] "tok"))))))
+
+(deftest normalise-page-never-lets-a-property-replace-its-own-fields
+  (let [rt   (fn [s] {:type "rich_text" :rich_text [{:plain_text s}]})
+        page {:id "p" :url "u" :created_time "t0" :last_edited_time "t1"
+              :properties {:Name {:type "title" :title [{:plain_text "T"}]}
+                           :Properties (rt "a string") (keyword "Page ID") (rt "not-the-id")
+                           (keyword "Edited Time") (rt "never")}}
+        ev   (notion/normalise-page page)]
+    (is (map? (:properties ev)) "a property named Properties leaves the nested map in place")
+    (is (= "a string" (get-in ev [:properties :properties])))
+    (is (= "p" (:page-id ev)))
+    (is (= "t1" (:edited-time ev)))))

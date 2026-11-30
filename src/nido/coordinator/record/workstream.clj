@@ -359,7 +359,9 @@
     (forget! project ws-id)
     (when (client/unavailable? o) (client/value! o :events))
     (when-not (contains? o :events)
-      (refused! ck)
+      ;; Only a refusal is an answer to count: an {:error} — a timeout among them — recorded
+      ;; nothing under the key yet, so the same key is asked again.
+      (when (contains? o :refused) (refused! ck))
       (throw (ex-info (str "The core refused " (name (:command command)) " on " ws-id ": "
                            (pr-str (or (:refused o) (:error o))))
                       {:ws-id ws-id :command (:command command) :outcome o})))
@@ -1969,7 +1971,7 @@
     (when (client/unavailable? o) (client/value! o :events))
     (if (contains? o :events)
       (:seq (:row (first (:events o))))
-      (do (refused! ck)
+      (do (when (contains? o :refused) (refused! ck))
           (throw (ex-info (str "The core refused the " (name (:kind row)) " append on " ws-id ": "
                                (pr-str (or (:refused o) (:error o))))
                           {:ws-id ws-id :kind (:kind row) :outcome o}))))))

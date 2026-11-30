@@ -61,6 +61,17 @@
   [project ws-id]
   (:state (request! {:op :state :ws (ws-key project ws-id)})))
 
+(defn ^{:malli/schema [:=> [:cat :map] :map]} committed!
+  "Command outcome `o`, unless the core gave it no answer — an {:error ...}: a command that failed
+   to commit, recording nothing under its key, or one not decided before the connection's timeout
+   — which is thrown, so a dispatch that caused it fails and is not retired, and asks the same key
+   again when it is dispatched again, answered by what the core then recorded under it. A command
+   the core admitted or refused has had its answer."
+  [o]
+  (when (contains? o :error)
+    (throw (ex-info (str "The core committed nothing: " (pr-str (:error o))) {:core :error :outcome o})))
+  o)
+
 (defn ^{:malli/schema [:=> [:cat :any :string :map [:? :map]] :map]} act!
   "Send `command` on workstream `ws-id` for a person. Answers the outcome: {:events [...]} or
    {:refused {...}} (or {:error ...} from the socket). Options: :key, to name the act so a retry
@@ -68,7 +79,8 @@
    with-write-key) the command is keyed from that key, the workstream and the write — its kind and
    the unit or ask it acts on, else the workstream — instead, and a refusal is not an answer: it
    is counted (record-workstream's refused!) and thrown, so the Lane dispatch that caused it fails,
-   is not marked applied, and issues that command afresh when it is dispatched again."
+   is not marked applied, and issues that command afresh when it is dispatched again; an {:error}
+   — no answer recorded under the key — is thrown too (`committed!`), uncounted."
   ([project ws-id command] (act! project ws-id command {}))
   ([project ws-id command {:keys [key]}]
    (let [k  (ws-key project ws-id)
@@ -80,7 +92,9 @@
        (throw (ex-info (str "The core refused " (name (:command command)) " on " ws-id ": "
                             (pr-str (:refused o)))
                        {:ws-id ws-id :command (:command command) :outcome o})))
-     o)))
+     ;; No answer: nothing recorded under the key yet, so the same key, uncounted, is asked
+     ;; again when the dispatch that caused it is.
+     (if (:base ck) (committed! o) o))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} admitted?
   "Whether an outcome `act!` answered was admitted."

@@ -616,3 +616,34 @@
             (is (= 1 (:attempts (the-record))))
             (is (= {:unit (:unit target) :turn turn} (select-keys (:target (the-record)) [:unit :turn]))
                 "dispatched again, it records the turn it admitted, not a unit the core never made")))))))
+
+(deftest a-run-attempt-cut-off-before-its-command-starts-the-run-it-recorded
+  (with-home
+    (fn [c]
+      (let [t (tbp watched-run)]
+        (deliver! "page-1@E1")
+        (intake/dispatch-claims! t)
+        (end-turn! c (:target (the-record)) :failed)
+        (intake/retry-pass! t)
+        (make-due!)
+        (with-redefs [work/start-reaction! (fn [& _] (throw (ex-info "stopped" {})))]
+          (intake/retry-pass! t))
+        (let [planned (get-in (the-record) [:plans [1 0] :target :run-id])]
+          (is (string? planned) "the attempt's run was chosen and recorded before the stop")
+          ;; The trigger's prefix changed while the host was down.
+          (intake/retry-pass! (tbp (assoc watched-run :session-name-prefix "other-")))
+          (is (= 1 (:attempts (the-record))))
+          (is (= planned (:run-id (:target (the-record)))))
+          (is (some? (:run (:state (wcore/request! {:op :state :ws (core-client/run-key :brian planned)}))))
+              "the run started is the one it recorded, not one the current prefix names"))))))
+
+(deftest a-fire-the-core-committed-nothing-for-is-dispatched-again
+  (with-home
+    (fn [_c]
+      (let [t (tbp watched) request! wcore/request!]
+        (deliver! "page-1@E1")
+        (with-redefs [wcore/request! (fn [req] (if (= :command (:op req)) {:error :boom} (request! req)))]
+          (intake/dispatch-claims! t))
+        (is (nil? (the-record)) "nothing was opened, so nothing is armed")
+        (intake/dispatch-claims! t)
+        (is (some? (the-record)) "the envelope was not retired: dispatched again, its unit opened")))))

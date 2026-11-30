@@ -3685,7 +3685,7 @@
            (digest8 (fire-key "run" project tname routed nil))
            (subs (str (random-uuid)) 0 8)))))
 
-(defn ^{:malli/schema [:=> [:cat :map] :map]}
+(defn ^{:malli/schema [:function [:=> [:cat :map] :map] [:=> [:cat :map :string] :map]]}
   start-reaction!
   "Start the run a fire `routed` ({:project :trigger :payload}) of a `:run?` trigger asks for: its
    id the trigger's session-name prefix (else its name) and a suffix — derived from the fire's
@@ -3693,26 +3693,29 @@
    `:start-run` sent to the core keyed by the trigger and the fire's event identity (`fire-key`),
    so an envelope dispatched again is answered rather than run twice. Its turn runs the trigger's
    skill on the rendered payload, offered no ask tool, in a session of the trigger's profile.
-   Answers {:result :opened|:refused :run-id}."
-  [{:keys [project trigger payload] :as routed}]
-  (let [tname (name (:name trigger))
-        id    (run-id-of routed)
-        goal  (str/trim (str (name (:skill trigger)) " " (or (:title payload) (:id payload) "")))]
-    (fs/create-dirs (cstate/run-artifacts-dir id))
-    {:run-id id
-     :result
-     (if (wcore/admitted?
-          (wcore/request!
-           {:op      :command
-            :ws      (core-client/run-key project id)
-            :key     (fire-key "run" project tname routed (or (:id payload) id))
-            :command {:command :start-run
-                      :run     (cond-> {:id id :project (name project) :trigger tname :goal goal
-                                        :payload payload :fired-at (str (java.time.Instant/now))}
-                                 (:session-profile trigger) (assoc :profile (:session-profile trigger)))
-                      :spec    (run-spec trigger payload id)}}))
-       :opened
-       :refused)}))
+   Answers {:result :opened|:refused :run-id}; throws when the core committed nothing
+   (`wcore/committed!`). Given `id`, the run is that one — a retry attempt's recorded target —
+   rather than the one the trigger's current config names."
+  ([routed] (start-reaction! routed (run-id-of routed)))
+  ([{:keys [project trigger payload] :as routed} id]
+   (let [tname (name (:name trigger))
+         goal  (str/trim (str (name (:skill trigger)) " " (or (:title payload) (:id payload) "")))]
+     (fs/create-dirs (cstate/run-artifacts-dir id))
+     {:run-id id
+      :result
+      (if (wcore/admitted?
+           (wcore/committed!
+            (wcore/request!
+             {:op      :command
+              :ws      (core-client/run-key project id)
+              :key     (fire-key "run" project tname routed (or (:id payload) id))
+              :command {:command :start-run
+                        :run     (cond-> {:id id :project (name project) :trigger tname :goal goal
+                                          :payload payload :fired-at (str (java.time.Instant/now))}
+                                   (:session-profile trigger) (assoc :profile (:session-profile trigger)))
+                        :spec    (run-spec trigger payload id)}})))
+        :opened
+        :refused)})))
 
 (defn ^{:malli/schema [:=> [:cat :map] :keyword]}
   start-run!
@@ -3783,12 +3786,12 @@
                                 (or (-> routed :payload :title) (-> routed :payload :id) "")))]
         ;; A later fire on the ref of a workstream the core closed reopens it.
         (when (:closed? (wcore/state project (:id w)))
-          (wcore/act! project (:id w) {:command :reopen-workstream} {:key (str k "/reopen")}))
+          (wcore/committed! (wcore/act! project (:id w) {:command :reopen-workstream} {:key (str k "/reopen")})))
         {:ws-id (:id w)
          :unit  unit
-         :result (if (wcore/admitted? (wcore/act! project (:id w)
-                                                  (fire-unit routed unit goal)
-                                                  {:key k}))
+         :result (if (wcore/admitted? (wcore/committed! (wcore/act! project (:id w)
+                                                                    (fire-unit routed unit goal)
+                                                                    {:key k})))
                    :opened
                    :refused)}))))
 
@@ -3846,7 +3849,8 @@
    {:result :opened|:refused :target}, the target the attempt's outcome is read from. A refusal —
    the unit's session not up, say — is an attempt not made, which the caller counts on its record
    and dispatches again under the key that count extends (:refusals), so the core decides it
-   afresh."
+   afresh. An attempt the core committed nothing for is thrown (`wcore/committed!`), counted as
+   no attempt, and asked again under the same key."
   ([routed target] (attempt! routed target identity))
   ([{:keys [project trigger payload] :as routed} {:keys [kind ws-id unit] :as target} choose]
    (let [tname (name (:name trigger))
@@ -3871,14 +3875,14 @@
      {:target t
       :result
       (case (:branch plan)
-        :run  (:result (start-reaction! routed))
+        :run  (:result (start-reaction! routed (:run-id t)))
         :turn (let [spec (get-in (fire-unit routed (:unit t) "") [:first-turn :spec])]
-                (if (wcore/admitted? (wcore/act! project (:ws-id t) {:command :start-turn :turn (:turn t)
-                                                                     :unit (:unit t) :spec spec}
-                                                 {:key k}))
+                (if (wcore/admitted? (wcore/committed! (wcore/act! project (:ws-id t) {:command :start-turn :turn (:turn t)
+                                                                                       :unit (:unit t) :spec spec}
+                                                                   {:key k})))
                   :opened :refused))
         :unit (let [goal (str/trim (str (name (:skill trigger)) " " (or (:title payload) (:id payload) "")))]
-                (if (wcore/admitted? (wcore/act! project (:ws-id t) (fire-unit routed (:unit t) goal) {:key k}))
+                (if (wcore/admitted? (wcore/committed! (wcore/act! project (:ws-id t) (fire-unit routed (:unit t) goal) {:key k})))
                   :opened :refused)))})))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :map [:set :int]] :boolean]}
@@ -5201,10 +5205,13 @@
    ;; first committed under it, a refusal included, so a key that outlived that state would replay
    ;; a close refused while a unit was open, or a notice refused while the drain was closed, after
    ;; the state moved. A retry over the same state is answered once; the domain keeps a notice once.
+   ;; A notice the core committed nothing for is thrown (`wcore/committed!`), so the fire that
+   ;; posted it is dispatched again.
    :notice!     (fn [project ws-id k text]
-                  (wcore/act! project ws-id {:command :post-notice :notice k :text text}
-                              {:key (str "drain/" (name project) "/" ws-id "/" k "@"
-                                         (hash (wcore/state project ws-id)))}))
+                  (wcore/committed!
+                   (wcore/act! project ws-id {:command :post-notice :notice k :text text}
+                               {:key (str "drain/" (name project) "/" ws-id "/" k "@"
+                                          (hash (wcore/state project ws-id)))})))
    ;; A close retried — by the person, or by a wakes pass finding the ledger closed and the core
    ;; open — over the same state closes it once.
    :close!      (fn [project ws-id]
