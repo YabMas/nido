@@ -6759,6 +6759,38 @@
       (is (str/includes? block "Do NOT report any of these again"))
       (is (str/includes? block "- poll-transport: routes serve polls")))))
 
+(deftest a-deviation-ruled-beneath-a-layer-reaches-its-reviewer
+  ;; review-e20eb7a1: 08ed6d0a, from and owned by source-viewer, was ruled a
+  ;; deviation in round 3; round 4's source-markers reviewer, whose tip holds
+  ;; that code, raised the same claim at source_marker.clj:87.
+  (let [targets [{:label "source-viewer" :patch-hash "p1"}
+                 {:label "source-markers" :patch-hash "p2"}
+                 {:label "source-export" :patch-hash "p3"}]
+        ctx     {:history [{:findings [{:id "08ed6d0a" :title "pages are not rendition pages"
+                                        :from-layer "source-viewer" :owner-layer "source-viewer"
+                                        :disposition :deviation :of "pages are rendition pages"
+                                        :because "the viewer pages by source"}
+                                       {:id "5d1c0a77" :title "export unpaged"
+                                        :from-layer "source-viewer" :owner-layer "source-markers"
+                                        :disposition :deviation :of "pages are rendition pages"
+                                        :because "markers page it"}
+                                       {:id "c3e2b190" :title "a stale cache"
+                                        :from-layer "source-viewer" :owner-layer "source-viewer"
+                                        :disposition :closed :authority "false-positive"}]}]}
+        toc     [{:label "source-viewer"} {:label "source-markers"} {:label "source-export"}]
+        [viewer markers export] (#'stages/with-rulings-against targets ctx {} toc)]
+    (is (= ["08ed6d0a" "5d1c0a77" "c3e2b190"] (mapv :id (:ruled-against viewer)))
+        "the layer it was ruled at still reads it as its own")
+    (is (= ["08ed6d0a"] (mapv :id (:ruled-against markers)))
+        "a kept deviation beneath is in this tip; one this layer remedies is not,
+         and a close is about the lower patch's lines alone")
+    (is (= ["08ed6d0a"] (mapv :id (:ruled-against export)))
+        "nor is one a layer between remedies")
+    (let [block (prompts/ruled-against-block (:ruled-against markers) nil)]
+      (is (str/includes? block "deviation at source-viewer, beneath this layer"))
+      (is (str/includes? block "of the claim: pages are rendition pages"))
+      (is (str/includes? block "do not report its claim again at another")))))
+
 (deftest a-deviation-of-a-layers-name-is-no-claim-and-is-fixed
   ;; ec4fcc9c was ruled a deviation `of` "voice-materials-tools" — a layer, not
   ;; a claim — while a finding of the same shape beside it was sent to a fixer.

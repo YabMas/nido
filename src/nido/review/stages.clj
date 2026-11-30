@@ -1230,7 +1230,31 @@
                 t))
             targets))))
 
-(declare answered-for merge-answered park-blocks?)
+(declare answered-for merge-answered park-blocks? latest-rulings)
+
+(defn- held-from-below
+  "The deviations this run ruled against the layers under `label` that `label`'s
+   tip still holds — `order` is the layer labels bottom→top.
+
+   A deviation is kept code: its claim was overstated and nothing repairs it,
+   so it is in every tip above the layer it was ruled at — unless its owner sits
+   between that layer and this one, which says a layer under this tip remedies
+   it. One the owner above this layer remedies is in this tip too, as it is in
+   the reporting layer's. Carried with the layer it was ruled at and the claim
+   it qualifies, because the reviewer above meets it at another site, and the
+   claim is what tells it the finding is the same."
+  [label order rounds]
+  (let [at   (into {} (map-indexed (fn [i l] [l i])) order)
+        here (at label)]
+    (into []
+          (comp (filter (fn [{:keys [disposition from-layer owner-layer]}]
+                          (let [from  (at from-layer)
+                                owner (get at owner-layer from)]
+                            (and here from (= :deviation disposition) (< from here)
+                                 (not (< from owner (inc here)))))))
+                (map #(-> (select-keys % [:id :title :disposition :authority :of :because])
+                          (assoc :layer (:from-layer %)))))
+          (latest-rulings rounds))))
 
 (defn- with-rulings-against
   "Hand each layer what is already ruled against its own patch, and what the
@@ -1243,11 +1267,14 @@
    broken intermediate, ruled a deviation owned by the top layer, was reported
    six times across two runs from the two layers beneath it.
 
-   Four sources, each the one that reaches its own case. What this run's
+   Five sources, each the one that reaches its own case. What this run's
    wardens settled of the layer, by label — `answered-for`; what earlier runs
    settled of this exact patch, out of the workstream cache; the broken
    intermediates the routing left at this layer's tip — `broken-intermediates`;
-   and every park standing on the layer, a question already put to a person.
+   every park standing on the layer, a question already put to a person; and
+   the deviations ruled against a layer beneath it that its tip still holds —
+   `held-from-below` — which a reviewer reading only its own patch's rulings
+   raised again at another site of the same claim.
 
    `above` is the claims of the layers over this one, because a defect at this
    layer's tip that a later layer claims to close is a broken intermediate and
@@ -1280,7 +1307,8 @@
                                 (into (comp (filter #(= (:label t) (:from-layer %)))
                                             (map #(select-keys % [:id :title :disposition :because])))
                                       routed)
-                                (into parked))]
+                                (into parked)
+                                (into (held-from-below (:label t) (mapv :label toc) rounds)))]
                 (cond-> t
                   (seq against) (assoc :ruled-against (vec against))
                   (seq above)   (assoc :above above)))))

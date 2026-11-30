@@ -536,19 +536,27 @@
      (str
       "ALREADY RULED AGAINST THIS LAYER — settled by the loop, or put to a person.\n"
       (->> ruled
-           (map (fn [{:keys [id title disposition authority because]}]
+           (map (fn [{:keys [id title disposition authority because layer of]}]
                   (str "- " id "  " title
                        (when disposition
                          (str "\n  " (name disposition)
-                              (when authority (str " (" authority ")"))))
+                              (when authority (str " (" authority ")"))
+                              (when layer (str " at " layer ", beneath this layer"))))
                        (when-not (str/blank? (str because))
-                         (str ": " because)))))
+                         (str ": " because))
+                       (when (and layer (not (str/blank? (str of))))
+                         (str "\n  of the claim: " (str/replace (str/trim (str of)) #"\s+" " "))))))
            (str/join "\n"))
       "\n\n"
       "Do NOT report any of these again. A `deviation` says this layer's tip\n"
       "holds the defect and a layer above remedies it; a `park` is a question\n"
       "already put to a person, which a finding cannot answer. Raise one again\n"
-      "only with evidence its ruling did not have, and say what that is.\n\n"))
+      "only with evidence its ruling did not have, and say what that is.\n"
+      (when (some :layer ruled)
+        (str "A deviation ruled beneath this layer is code this layer's tip\n"
+             "contains, kept as it is: do not report its claim again at another\n"
+             "site, here or in the code beneath.\n"))
+      "\n"))
    (when (seq above)
      (str
       "THE LAYERS ABOVE THIS ONE, AND WHAT EACH CLAIMS\n"
