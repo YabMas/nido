@@ -566,3 +566,25 @@
             ((:poll-now! handle))
             (is (= #{"page-status:p1@E3|A" "page-status:p2@E2|B"} (set @seen))
                 "p1's change back is delivered, and p2's failed change again")))))))
+
+(deftest a-failed-status-delivery-of-a-page-never-in-the-view-is-delivered-again
+  ;; [catch-up-or-say-so]: a linked page read from outside the view is diffed against what was last
+  ;; delivered from it — none, while its delivery failed — not against what the failed pass saw.
+  (with-tmp
+    (fn [tmp]
+      (write-views! tmp default-views)
+      (let [seen (atom [])
+            fail (atom true)
+            sc   {:type :notion-view :project :brian :view :open-bugs :poll "5m"}]
+        (with-redefs [client/resolve-data-source-id (stub-resolve-ds)
+                      client/normalise-page          identity
+                      client/retrieve-page           (fn [_ _] {:id "BR-p9" :status "Review" :edited-time "E1"})
+                      client/data-source-query (fn [_ _ _] {:status 200 :results [] :has_more false})]
+          (let [handle (notion-src/start-instance!
+                        sc (fn [e] (swap! seen conj (:event-id e)) (if @fail :failed :delivered))
+                        {:token "t" :manual? true :linked (fn [_] [{:br "BR-p9" :page-id "p9"}])})]
+            ((:poll-now! handle))                   ; p9's status read from outside the view, delivery fails
+            (reset! fail false)
+            (reset! seen [])
+            ((:poll-now! handle))
+            (is (= ["page-status:p9@E1|Review"] @seen) "observed again, and delivered")))))))

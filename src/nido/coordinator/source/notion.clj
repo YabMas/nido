@@ -276,15 +276,18 @@
                              (empty? failed)
                              (assoc next :status-baseline nil
                                     :departed departed :pages (carried (:pages next) lp))
+                             ;; Every map the next pass merges into its baseline holds, for a page
+                             ;; whose delivery failed, only what was last delivered from — the
+                             ;; baseline's facts, or none — never what this pass saw of it.
                              :else
-                             (do (binding [*out* *err*]
-                                   (println "notion source: delivering status changes failed for" (sort failed)))
-                                 (assoc next
-                                        :status-baseline (reduce (fn [m id]
-                                                                   (if-let [b (get baseline id)] (assoc m id b) (dissoc m id)))
-                                                                 (merge (carried (:pages next) lp) departed)
-                                                                 failed)
-                                        :departed departed :pages (carried (:pages next) lp)))))
+                             (let [as-delivered (fn [m] (reduce (fn [m id]
+                                                                  (if-let [b (get baseline id)] (assoc m id b) (dissoc m id)))
+                                                                m failed))]
+                               (binding [*out* *err*]
+                                 (println "notion source: delivering status changes failed for" (sort failed)))
+                               (assoc next
+                                      :status-baseline (as-delivered (merge (carried (:pages next) lp) departed))
+                                      :departed (as-delivered departed) :pages (carried (:pages next) lp)))))
                          next)]
           {:result (:last-poll-result final) :state final}))
       (dissoc opts :linked)))))

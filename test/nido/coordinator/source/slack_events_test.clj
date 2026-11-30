@@ -114,3 +114,17 @@
       (let [c (:connection (sst/read-state (sources/state-key sc)))]
         (is (= :stopped (:state c)))
         (is (= "s" (:last-connected-at c)))))))
+
+(deftest a-restarted-instance-still-says-when-it-last-held-its-connection
+  ;; [catch-up-or-say-so]: a push-only adapter states since when it last held its connection — a
+  ;; restart whose new connection has not opened yet does not erase it.
+  (with-redefs [se/subscribe!   (fn [_ _ _] {:state :open :since "s" :last-connected-at "s"})
+                se/unsubscribe! (fn [_] nil)]
+    ((:stop! (se/start-instance! sc (constantly :delivered) {:token "t" :app-token "x"}))))
+  (with-redefs [se/subscribe!   (fn [_ _ _] {:state :connecting :since "later"})
+                se/unsubscribe! (fn [_] nil)]
+    (let [h (se/start-instance! sc (constantly :delivered) {:token "t" :app-token "x"})
+          c (:connection (sst/read-state (sources/state-key sc)))]
+      (is (= :connecting (:state c)))
+      (is (= "s" (:last-connected-at c)))
+      ((:stop! h)))))

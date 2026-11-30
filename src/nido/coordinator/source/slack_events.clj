@@ -137,9 +137,14 @@
                             :payload       payload}))))))))
 
 (defn- write-health!
-  "Record that this adapter is push-only, and the connection's state and since when."
+  "Record that this adapter is push-only, and the connection's state and since when — and when it
+   last held a connection: a connection that has not opened yet, a new one after a restart among
+   them, keeps the last time recorded rather than reading as never connected."
   [source-config connection]
-  (let [refused? (= :refused (:state connection))]
+  (let [refused?   (= :refused (:state connection))
+        held       (get-in (sst/read-state (sources/state-key source-config)) [:connection :last-connected-at])
+        connection (cond-> connection
+                     (and held (nil? (:last-connected-at connection))) (assoc :last-connected-at held))]
     (sst/write-state! (sources/state-key source-config)
                       (cond-> {:type           :slack-events
                                :source-config  source-config

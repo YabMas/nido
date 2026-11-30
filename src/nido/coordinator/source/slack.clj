@@ -101,15 +101,28 @@
    younger than this may simply have been read before its event arrived."
   60)
 
+(defn- ts-minus [ts s]
+  (ts-at (- (long (* 1000 (bigdec ts))) (* 1000 s))))
+
 (defn- unheard-live?
   "Whether a message posted at `ts` and delivered by catch-up — never heard live, or its live
-   delivery would have taken its identity first — was posted while the connection was open (since
-   `open-since`) and long enough ago that its live event should have arrived: the sign that the
-   Slack app does not send this channel's message events (its bot not subscribed to
-   message.channels / message.groups)."
-  [open-since ts]
-  (boolean (and open-since (ts> ts open-since)
-                (ts> (now-ts-minus live-grace-s) ts))))
+   delivery would have taken its identity first — was posted while the connection was open — since
+   `open-since`, or within one of the `closed` spans [from to] a connection was open over before
+   — and long enough before now, or before that span's close, that its live event should have
+   arrived: the sign that the Slack app does not send this channel's message events (its bot not
+   subscribed to message.channels / message.groups)."
+  [open-since closed ts]
+  (boolean (some (fn [[from to]]
+                   (and from (ts> ts from) (ts> (if to (ts-minus to live-grace-s) (now-ts-minus live-grace-s)) ts)))
+                 (cons [open-since nil] closed))))
+
+(defn- connection-closed
+  "State `s` with the connection no longer open: the span it was open over, if it was, kept in
+   :closed-spans until a catch-up that reaches the present has checked what it caught up against
+   it."
+  [s]
+  (cond-> (dissoc s :open-since-ts)
+    (:open-since-ts s) (update :closed-spans (fnil conj []) [(:open-since-ts s) (now-ts)])))
 
 (defn ^{:malli/schema [:=> [:cat :map :any :any] :map]}
   catch-up!
@@ -133,11 +146,11 @@
                             (filter #(ts> (:ts %) cursor))
                             (sort-by :ts #(compare (bigdec %1) (bigdec %2))))
                 newest (reduce (fn [m {:keys [ts]}] (if (ts> ts m) ts m)) cursor (:messages resp))
-                open   (:open-since-ts (read-state source-config))
+                {open :open-since-ts closed :closed-spans} (read-state source-config)
                 missed (volatile! nil)
                 [at failed?] (reduce (fn [[at _] m]
                                        (let [answer (deliver-message! source-config token deliver m)]
-                                         (when (and (= :delivered answer) (unheard-live? open (:ts m)))
+                                         (when (and (= :delivered answer) (unheard-live? open closed (:ts m)))
                                            (vreset! missed (:ts m)))
                                          (if (= :failed answer)
                                            (reduced [at true])
@@ -145,6 +158,8 @@
                                      [cursor false] msgs)]
             (write-state! source-config
                           #(cond-> (assoc % :last-seen-ts (if failed? at newest)
+                                          ;; Reached the present, every span it read was checked.
+                                          :closed-spans (if failed? (:closed-spans %) nil)
                                           :caught-up? (not failed?)
                                           :last-poll-result (if failed? {:error :deliver-failed} :ok)
                                           :last-polled-at (clock/now-iso))
@@ -180,8 +195,10 @@
    Opts may carry :token, :app-token and :retry-ms."
   [source-config deliver {:keys [token app-token retry-ms]}]
   (sources/adopt-state! source-config)
-  ;; Nothing heard before this run counts: until catch-up reaches the present, it is behind, and
-  ;; the connection a previous run saw — and since when it was open — is not this run's.
+  ;; Until catch-up reaches the present, it is behind, and
+  ;; the connection a previous run saw is not this run's. A span it saw open and close is kept for
+  ;; catch-up to check against; one left open has no known close — the run ended unrecorded — and
+  ;; is dropped rather than read as open until now.
   (behind! source-config)
   (write-state! source-config #(dissoc % :connection :open-since-ts))
   (let [k         (str "slack-channel:" (state-key source-config))
@@ -214,9 +231,10 @@
                              ;; written under the lock, so a catch-up already reading cannot clear it.
                              ;; Since when it is open is what tells a message it never heard live.
                              (locking lock (write-state! source-config
-                                                         #(assoc % :connection c :caught-up? false
-                                                                 :open-since-ts (when (= :open (:state c))
-                                                                                  (or (:open-since-ts %) (now-ts))))))
+                                                         #(if (= :open (:state c))
+                                                            (assoc % :connection c :caught-up? false
+                                                                   :open-since-ts (or (:open-since-ts %) (now-ts)))
+                                                            (assoc (connection-closed %) :connection c :caught-up? false))))
                              (when (= :open (:state c)) (catch-up)))}
                app-token)]
         ;; Joining a connection another Slack instance holds hears no status until it next
@@ -237,7 +255,7 @@
                 (locking lock
                   (write-state! source-config
                                 #(-> %
-                                     (dissoc :open-since-ts)
+                                     connection-closed
                                      (assoc :connection (merge (select-keys (:connection %) [:last-connected-at])
                                                                {:state :stopped :since (clock/now-iso)}))))))})))
 

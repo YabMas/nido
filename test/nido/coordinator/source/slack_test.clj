@@ -215,3 +215,36 @@
             (let [s (sst/read-state (sources/state-key sc))]
               (is (= :stopped (-> s :connection :state)) "a stopped instance does not read as connected")
               (is (nil? (:open-since-ts s))))))))))
+
+(deftest a-reconnect-catch-up-checks-what-it-reads-against-the-connection-before-it
+  ;; [slack-channel-over-socket]: a message posted while an earlier connection was open, and never
+  ;; heard live, is missed live though the catch-up that reads it runs on a newer connection — so
+  ;; the span a closed connection was open over is kept until a catch-up has checked against it.
+  (with-tmp
+    (fn [_]
+      (let [now      (quot (System/currentTimeMillis) 1000)
+            ts       #(format "%d.000000" (- now %))
+            on-stat  (atom nil)
+            history  (atom [])]
+        (sst/write-state! (sources/state-key sc) {:type :slack-channel :last-seen-ts (ts 900) :caught-up? true})
+        (with-redefs [slack-events/subscribe!      (fn [_ {:keys [on-status]} _] (reset! on-stat on-status) {:state :open})
+                      slack-events/unsubscribe!    (fn [_] nil)
+                      client/conversations-history (fn [& _] {:messages @history :has_more false :next_cursor nil})
+                      client/chat-permalink        (fn [_ _ _] "u")]
+          (let [h (slack-src/start-instance! sc (constantly :delivered) {:token "t" :app-token "x"})]
+            (@on-stat {:state :closed})
+            (is (= 1 (count (:closed-spans (sst/read-state (sources/state-key sc)))))
+                "the span the connection was open over is kept")
+            ((:stop! h)))))
+      (testing "the catch-up on the next connection names a message posted within that span"
+        (let [now (quot (System/currentTimeMillis) 1000)
+              ts  #(format "%d.000000" (- now %))]
+          (sst/write-state! (sources/state-key sc) {:last-seen-ts (ts 900) :open-since-ts (ts 10)
+                                                    :closed-spans [[(ts 600) (ts 100)]]
+                                                    :connection {:state :open}})
+          (with-redefs [client/conversations-history (stub-history [(msg (ts 300) "posted on the last connection")])
+                        client/chat-permalink         (fn [_ _ _] "u")]
+            (slack-src/catch-up! sc "t" (constantly :delivered))
+            (let [s (sst/read-state (sources/state-key sc))]
+              (is (= (ts 300) (-> s :live-messages-missing :ts)))
+              (is (nil? (:closed-spans s)) "checked, and dropped once the catch-up reached the present"))))))))
