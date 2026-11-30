@@ -54,10 +54,17 @@
      stored state when the fold changed, start it, and keep the release only if it serves in time.
      Answers {:live rev} or {:restored previous-rev :why}."
     {:signature [:=> [:catn [:opts :map]] :map]})
+  (Operation session-claims
+    "The processes live sessions claim under a nido home, each with the owner its claiming record
+     names: a service pid a session record names as {:kind :service :parts [<instance> <service>]},
+     the postmaster of every cluster under the home — state, shared, templates, test-pg — as
+     {:kind :pg :parts [<home> <directory>]}. What the upgrade adopts each tree for."
+    {:signature [:=> [:catn [:home :string]] [:map-of :int :map]]})
   (Operation session-claimed-pids
     "The processes live sessions claim under a nido home: each service pid a session record names,
      and the postmaster of every cluster under the home."
-    {:signature [:=> [:catn [:home :string]] [:set :int]]})
+    {:signature [:=> [:catn [:home :string]] [:set :int]]
+     :delegates [session-claims]})
   (Operation leftovers
     "Of the pids in the core's cgroup, those its start takes: all but its own JVM and the claimed
      roots, each with its descendants."

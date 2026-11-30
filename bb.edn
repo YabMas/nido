@@ -620,6 +620,11 @@
    :doc "Import every review loop under ~/.nido/runs from before loops had streams into the core, once each (idempotent; the intake host runs it hourly)"
    :task (apply nido-runs/import-loops *command-line-args*)}
 
+  nido:metrology:show
+  {:requires ([tasks.nido-metrology-cmd :as nido-metrology-cmd])
+   :doc "What Metrology has measured: every unit the store holds now with its last values, or one series' last value with p50, p95 and max over a window and the tier it came from. [:unit <u> :metric <m>] [:window 1h]"
+   :task (apply nido-metrology-cmd/show-cmd *command-line-args*)}
+
   nido:runs:show
   {:requires ([tasks.nido-runs :as nido-runs])
    :doc "Show a run: a review loop's summary and report from the core ([:json true] prints the report alone, as JSON), else the core's summary of the run + last 50 lines of agent.log: <run-id>"

@@ -17,6 +17,7 @@
    [clojure.string :as str]
    [nido.boot.attention :as attention]
    [nido.coordinator.daemon.breakers :as breakers]
+   [nido.coordinator.daemon.collector :as collector]
    [nido.coordinator.daemon.halt :as halt]
    [nido.coordinator.daemon.heartbeat :as heartbeat]
    [nido.coordinator.lane.github-issue-intake :as github-issue-intake]
@@ -47,6 +48,7 @@
    [nido.platform.project :as project]
    [nido.review.reconcile :as review-reconcile]
    [nido.review.tree :as review-tree]
+   [nido.session.engine :as engine]
    [nido.session.reclaim :as reclaim]))
 
 (def ^:private defaults
@@ -274,10 +276,48 @@
                                  (titles/write-tab-titles! ps))))
       (off-the-loop :hygiene #(hygiene! now-ms)))))
 
+(defn- pg-service-clusters
+  "Each cluster a :postgresql service `svc` can run on, as {home role}: shared — where it declares
+   :mode :shared — whose clusters are clones of the template, so its `tmpl` role; and state, for
+   every service, since a private mode puts it there and `session:isolate` overrides any session's
+   service to :isolated — the template's role where it is cloned from it, else the service's own
+   :db-user."
+  [svc tmpl]
+  (cond-> {"state" (if (:clone-from-template svc) tmpl (or (:db-user svc) "user"))}
+    (= :shared (:mode svc)) (assoc "shared" tmpl)))
+
+(defn- home-db-users
+  "The role each cluster home's clusters are initialized with, for every cluster one project's
+   session.edn can put there: templates — its template's :db-user; shared and state — its
+   :postgresql services' (`pg-service-clusters`), the first service's where several are declared;
+   test-pg — its :test-pg service's :db-user. A home the project can put no cluster in is absent;
+   an undeclared :db-user is \"user\", the default each home's initdb takes."
+  [sedn]
+  (let [svcs (:services sedn)
+        tmpl (or (get-in sedn [:templates :pg :db-user]) "user")
+        test-pg (first (filter #(= :test-pg (:type %)) svcs))]
+    (cond-> (apply merge-with (fn [a _] a) {}
+                   (for [svc svcs :when (= :postgresql (:type svc))] (pg-service-clusters svc tmpl)))
+      (get-in sedn [:templates :pg]) (assoc "templates" tmpl)
+      test-pg (assoc "test-pg" (or (:db-user test-pg) "user")))))
+
+(defn- cluster-db-users
+  "The :db-user the collector logs in to each cluster home's clusters as, each home resolved from
+   that home's own declarations (`home-db-users`), the projects read in name order; a home no
+   project declares a cluster in gets \"user\", the default every home's initdb takes."
+  []
+  (merge (zipmap ["state" "shared" "templates" "test-pg"] (repeat "user"))
+         (apply merge-with (fn [a _] a)
+                {}
+                (for [p (sort (map name (keys (project/list-projects))))
+                      :let [sedn (try (engine/read-session-edn p) (catch Exception _ nil))]
+                      :when sedn]
+                  (home-db-users sedn)))))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   run!
-  "Run the intake host until the process ends: register the source plugins, then tick every
-   `:poll-ms`."
+  "Run the intake host until the process ends: register the source plugins, start the collector
+   (`nido.coordinator.daemon.collector/start!`) on threads of its own, then tick every `:poll-ms`."
   [& {:keys [poll-ms] :or {poll-ms (:poll-ms defaults)}}]
   (cstate/ensure-dirs!)
   (println "nido intake: starting (poll" poll-ms "ms)")
@@ -286,6 +326,9 @@
                      review-queue-nightly-source/register! start-failures-source/register!
                      drain-source/register!]]
     (register!))
+  ;; Measurement runs beside the loop on threads of its own: nothing in tick! or the halt stops it.
+  (let [stop-collector! (collector/start! {:db-user-by-home (cluster-db-users)})]
+    (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable stop-collector!)))
   (.addShutdownHook (Runtime/getRuntime) (Thread. #(doseq [k (keys @!sources)] (stop-source! k))))
   (reset! !in-background? true)
   (loop []

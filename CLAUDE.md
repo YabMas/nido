@@ -666,6 +666,46 @@ printf '[Slice]\nMemoryLow=8G\n' > ~/.config/systemd/user/app.slice.d/50-nido-me
 systemctl --user daemon-reload
 ```
 
+### Measuring the machine — Metrology
+
+Every scope nido places is named for its owner — `nido-run-<stream>-<turn>-<run>-<nonce>.scope`,
+`nido-agent-<run-id>-…`, `nido-service-<instance>-<service>-…`, `nido-pg-<home>-<id>-…`,
+`nido-fukan-<verb>-<worktree>-…`, every byte outside `[A-Za-z0-9_.:]` written `\xNN` — so
+`nido.platform.process/scope-owner` reads the owner back from the unit name alone (or the cgroup
+path). An owner too long for systemd's 255-character limit gets a `nido_s-…` name that
+`scope-owner` reports `:shortened`, never as another owner; `systemctl --user status <unit>` shows
+the full owner as the scope's Description either way.
+
+The intake host runs the **collector** on threads of its own, beside its loop and outside the halt:
+a `:fast` pass (host and every unit under `nido-jobs.slice`, `nido-sessions.slice` and nido's
+services) every 15 s, `:jvm` every 60 s, `:pg` every 5 min, `:dirs` every hour. It appends to the
+store at `~/.nido/metrology/` — raw points kept 48 h, 1-minute buckets 14 d, 1-hour buckets 400 d,
+plain TSV — and records each unit's appearance and vanishing from the `:fast` passes.
+
+```
+bb nido:metrology:show                                        # every unit held now, its last values
+bb nido:metrology:show :unit host :metric :host/load1          # last, p50, p95, max over 1h, and the tier
+bb nido:metrology:show :unit <scope> :metric :unit/mem-bytes :window 6h
+```
+
+Metrology measures named units and knows nothing of work; joining a unit's series to its run or
+workstream is a reader's job, through `scope-owner`.
+
+**Per-unit I/O needs the io controller delegated.** Without it a unit's I/O is summed from its live
+members' `/proc/<pid>/io` and every such point carries `:partial true` (what exited members did is
+not counted), and `:host/io-controller` reads 0. Delegating it is a one-time root step:
+
+```bash
+sudo mkdir -p /etc/systemd/system/user@.service.d
+printf '[Service]\nDelegate=cpu cpuset io memory pids\n' | \
+  sudo tee /etc/systemd/system/user@.service.d/50-nido-io-delegate.conf
+sudo systemctl daemon-reload
+```
+
+then restart the user manager: log out of every session and back in — or, where lingering keeps
+the manager running, reboot. Every scope is placed with `IOAccounting=yes`, so once `io` is listed
+in `nido.slice`'s `cgroup.controllers` each unit's I/O is read from its own `io.stat`.
+
 Triggers live at `~/.nido/projects/<project>/triggers.edn`; envelopes hit
 `~/.nido/coordinator/queue/`.
 

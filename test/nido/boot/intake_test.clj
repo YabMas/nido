@@ -81,3 +81,15 @@
         (testing "the same fire again starts no second run"
           (#'intake/route-fire! (fire groom {:id "nightly-2026-11-25" :nightly "true"}))
           (is (= 1 (count @(:states c)))))))))
+
+(deftest each-cluster-home-logs-in-as-its-own-declared-role
+  (with-redefs [project/list-projects (fn [] {"a" {} "b" {}})
+                nido.session.engine/read-session-edn
+                (fn [p] (case p
+                          "a" {:services [{:type :test-pg :db-user "tester"}
+                                          {:type :postgresql :mode :isolated :db-user "dev"}]}
+                          "b" {:templates {:pg {:db-user "tmpl"}}
+                               :services [{:type :postgresql :mode :shared :db-user "owner"}]}))]
+    (is (= {"test-pg" "tester" "state" "dev" "templates" "tmpl" "shared" "tmpl"}
+           (#'intake/cluster-db-users))
+        "each home from its own declaration — no first-found user broadcast across homes")))

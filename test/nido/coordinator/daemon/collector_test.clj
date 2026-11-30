@@ -1,0 +1,92 @@
+(ns nido.coordinator.daemon.collector-test
+  "The collector keeps each pass it reads and nothing of one that failed; it runs every kind on a
+   thread of its own, whatever the halt flag says, and a slow pass costs only its own kind's next
+   sample. The intake host starts it."
+  (:require
+   [babashka.fs :as fs]
+   [clojure.test :refer [deftest is testing]]
+   [nido.boot.intake :as intake]
+   [nido.coordinator.daemon.collector :as sut]
+   [nido.coordinator.daemon.halt :as halt]
+   [nido.coordinator.record.state :as cstate]
+   [nido.metrology.sample :as sample]
+   [nido.metrology.store :as store]
+   [nido.platform.core :as core]))
+
+(defmacro ^:private with-tmp [[sym] & body]
+  `(let [~sym (str (fs/create-temp-dir))]
+     (try ~@body (finally (fs/delete-tree ~sym)))))
+
+(defn- await-until [pred ms]
+  (let [end (+ (System/currentTimeMillis) ms)]
+    (loop [] (cond (pred) true (> (System/currentTimeMillis) end) false :else (do (Thread/sleep 20) (recur))))))
+
+(deftest a-pass-is-kept-and-a-failed-one-is-not
+  (with-tmp [root]
+    (let [t (System/currentTimeMillis)
+          appended (atom []) downsampled (atom [])]
+      (with-redefs [store/append! (fn [r p] (swap! appended conj [r p]))
+                    store/downsample! (fn [r now] (swap! downsampled conj [r now]))
+                    sample/sample! (fn [kind opts]
+                                     (is (= {"state" "user"} (:db-user-by-home opts)) "sample! is handed the logins")
+                                     (case kind
+                                       :fast {:kind :fast :at t :covered #{"u"} :points []}
+                                       :jvm {:kind :jvm :at t :covered #{} :points []}
+                                       :pg {:failed :pg :at t :why "psql refused"}))]
+        (let [opts {:root root :db-user-by-home {"state" "user"}}]
+          (sut/collect! :fast t opts)
+          (sut/collect! :jvm t opts)
+          (is (= :pg (:failed (sut/collect! :pg t opts)))))
+        (is (= [[root {:kind :fast :at t :covered #{"u"} :points []}]
+                [root {:kind :jvm :at t :covered #{} :points []}]]
+               @appended)
+            "one append! per pass read; nothing of the failed one")
+        (is (= [[root t]] @downsampled) "a downsample after the :fast pass alone")))))
+
+(deftest every-kind-runs-on-its-own-thread-outside-the-halt
+  (with-tmp [home]
+    (let [calls (atom [])
+          release (promise)]
+      (with-redefs [core/nido-root (constantly home)
+                    sut/collect! (fn [kind _ _]
+                                   (swap! calls conj kind)
+                                   (when (= :jvm kind) @release)   ; a :jvm pass that hangs
+                                   {:kind kind})]
+        (cstate/ensure-dirs!)
+        (halt/halt! {:source :user :note "test"})
+        (is (halt/halted?))
+        (let [stop! (sut/start! {:cadence {:fast 50 :jvm 50 :pg 100000 :dirs 100000}})]
+          (try
+            (is (await-until #(<= 10 (count (filter #{:fast} @calls))) 5000)
+                "with the halt flag set, :fast passes keep coming — and while a :jvm pass hangs")
+            (is (= 1 (count (filter #{:jvm} @calls)))
+                "a pass due while its kind's previous one still runs is skipped, never queued")
+            (is (= 1 (count (filter #{:pg} @calls))) "every kind runs at start")
+            (is (= 1 (count (filter #{:dirs} @calls))))
+            (deliver release true)
+            (is (await-until #(<= 2 (count (filter #{:jvm} @calls))) 5000)
+                "the :jvm kind goes on once its pass returns")
+            (finally (stop!) (halt/resume!))))))))
+
+(deftest a-pass-that-throws-costs-only-itself
+  (let [calls (atom 0)]
+    (with-redefs [sut/collect! (fn [kind _ _] (swap! calls inc) (when (= :fast kind) (throw (ex-info "boom" {}))))]
+      (let [stop! (binding [*err* (java.io.StringWriter.)]
+                    (sut/start! {:cadence {:fast 30 :jvm 100000 :pg 100000 :dirs 100000}}))]
+        (try
+          (is (await-until #(<= 8 @calls) 5000) "the thread survives the throw and goes on")
+          (finally (stop!)))))))
+
+(deftest the-intake-host-starts-the-collector
+  (with-tmp [home]
+    (let [started (promise)]
+      (with-redefs [core/nido-root (constantly home)
+                    sut/start! (fn [opts] (deliver started opts) (fn [] nil))
+                    intake/tick! (fn [] nil)]
+        (let [f (future (binding [*out* (java.io.StringWriter.)] (intake/run! :poll-ms 10)))]
+          (try
+            (let [opts (deref started 10000 nil)]
+              (is (some? opts) "run! starts it")
+              (is (= #{"state" "shared" "templates" "test-pg"} (set (keys (:db-user-by-home opts))))
+                  "handing it the :db-user of every cluster home"))
+            (finally (future-cancel f) (reset! @#'intake/!in-background? false))))))))

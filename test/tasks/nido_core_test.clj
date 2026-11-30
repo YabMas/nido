@@ -51,6 +51,27 @@
       (is (= ["nido-core" "nido-intake" "nido-dashboard"] (mapv first @installed)))
       (is (= "continue" (:oom-policy (second (first @installed))))))))
 
+(deftest an-upgrade-reaches-a-runs-scope-whatever-its-name-form
+  (let [reached? @#'nido-core/upgrade-reached
+        jobs "/user.slice/u/user@1000.service/nido.slice/nido-jobs.slice/"]
+    (is (reached? (str jobs (nido.platform.process/scope-name {:kind :run :parts ["p/ws" "t" "1"]}))))
+    (is (reached? (str jobs (nido.platform.process/scope-name {:kind :run :parts [(apply str (repeat 300 "w")) "t" "1"]})))
+        "a run's scope in the shortened form")
+    (is (reached? (str jobs "nido-run-0123456789abcdef.scope"))
+        "a run's scope named before scopes carried their owner, which a release older than this one placed")
+    (is (not (reached? (str jobs (nido.platform.process/scope-name {:kind :fukan :parts ["check" "/w"]})))))
+    (is (not (reached? (str jobs "nido-fukan-0123456789abcdef0123456789abcdef.scope"))))))
+
+(deftest an-upgrade-moves-a-session-out-of-an-older-releases-unnamed-scope
+  (let [reached? @#'nido-core/upgrade-reached
+        sessions "/user.slice/u/user@1000.service/nido.slice/nido-sessions.slice/"]
+    (is (reached? (str sessions "nido-pg-0123456789abcdef0123456789abcdef.scope"))
+        "a postmaster an older release placed: its name names no cluster, so it is adopted under the one its record names")
+    (is (reached? (str sessions "nido-session-0123456789abcdef0123456789abcdef.scope")))
+    (is (not (reached? (str sessions (nido.platform.process/scope-name {:kind :pg :parts ["shared" "brian"]}))))
+        "a scope already named for its owner stays where it is")
+    (is (not (reached? (str sessions (nido.platform.process/scope-name {:kind :service :parts ["brian--a" "repl"]})))))))
+
 (deftest an-upgrade-first-adopts-a-live-sessions-process-out-of-what-it-reaches
   (let [home (str (java.nio.file.Files/createTempDirectory "upgrade-home" (make-array java.nio.file.attribute.FileAttribute 0)))
         reached (.start (ProcessBuilder. ["sleep" "30"]))

@@ -122,7 +122,8 @@
    owned as the record claiming it names it.
    Answers one {:pid :cgroup :adopted [..] :failed [{:pid :why}]} per service it tried: a process it
    could not move stays where it was — in nido-core.service the start's sweep spares it, since its
-   session still claims it; in a bb unit, that unit's restart ends it, as restarts did before."
+   session still claims it; in a bb unit, that unit's restart ends it, as restarts did before; in
+   an older release's unnamed scope, it stays unattributed until it next starts."
   [ps]
   (vec (for [[pid owner] (sort-by key (release/session-claims (:home ps)))
              :let [cg (proc/cgroup-of pid)]
