@@ -1,0 +1,285 @@
+(ns nido.metrology.sample-test
+  "Every figure the metric catalog names, read by its sampler from a fixture /proc or cgroup tree
+   or a recorded tool output (test/fixtures/metrology), with the value expected stated — no live
+   host. sample! is exercised over the same fixtures with its tools answered from recordings."
+  (:require
+   [babashka.fs :as fs]
+   [clojure.set :as set]
+   [clojure.string :as str]
+   [clojure.test :refer [deftest is testing]]
+   [nido.metrology.sample :as sut]
+   [nido.platform.process :as proc]))
+
+(def ^:private fx "test/fixtures/metrology")
+(def ^:private proc-root (str fx "/proc"))
+(def ^:private cgroup-root (str fx "/cgroup"))
+(defn- recorded [f] (slurp (str fx "/" f)))
+
+(def ^:private run-unit "nido-run-p:ws1-t-1-0123456789abcdef.scope")
+(def ^:private svc-unit "nido-service-brian_a-repl-fedcba9876543210.scope")
+
+(defn- by [points]
+  (into {} (map (fn [p] [[(:unit p) (:metric p)] p])) points))
+
+(defn- v [points unit metric] (:v (get (by points) [unit metric])))
+
+(defn- close? [a b] (and (some? a) (< (Math/abs (- (double a) (double b))) 1e-6)))
+
+(def ^:private host (sut/host-points proc-root cgroup-root (recorded "df.txt") 7))
+(def ^:private units (sut/unit-points (sut/unit-census cgroup-root) proc-root 7))
+(def ^:private jvms (sut/jvm-points proc-root [{:unit "u1" :jstat-out (recorded "jstat-gc-snap.txt")}
+                                               {:unit "u1" :jstat-out (recorded "jstat-gc-snap.txt")}
+                                               {:unit "u2" :jstat-out (recorded "jstat-gc-snap.txt")}
+                                               {:unit "u3" :jstat-out (recorded "jstat-no-hsperfdata.txt")}]
+                                    7))
+(def ^:private pg (sut/pg-points "nido-pg-x.scope" (recorded "psql-test-pg.txt") 7))
+(def ^:private dirs
+  ;; du.txt records one `du -sk` answer per line, each for the path it names.
+  (sut/dir-points (for [l (str/split-lines (recorded "du.txt"))] [(second (str/split l #"\t")) (str l "\n")]) 7))
+
+(deftest host-figures-from-proc-and-cgroup
+  (testing "CPU time from /proc/stat's cpu line, in USER_HZ"
+    (is (close? 12.0 (v host "host" :host/cpu-user-seconds)) "user 1000 + nice 200")
+    (is (close? 4.3 (v host "host" :host/cpu-system-seconds)) "system 300 + irq 60 + softirq 70")
+    (is (close? 5.0 (v host "host" :host/cpu-iowait-seconds)))
+    (is (close? 400.0 (v host "host" :host/cpu-idle-seconds))))
+  (testing "load"
+    (is (close? 1.5 (v host "host" :host/load1)))
+    (is (close? 0.75 (v host "host" :host/load5)))
+    (is (close? 0.25 (v host "host" :host/load15))))
+  (testing "PSI totals"
+    (is (= 111111 (v host "host" :host/psi-cpu-some-us)))
+    (is (= 2222 (v host "host" :host/psi-memory-some-us)))
+    (is (= 1111 (v host "host" :host/psi-memory-full-us)))
+    (is (= 3333 (v host "host" :host/psi-io-some-us)))
+    (is (= 444 (v host "host" :host/psi-io-full-us))))
+  (testing "memory and swap"
+    (is (= (* 16000000 1024) (v host "host" :host/mem-total-bytes)))
+    (is (= (* 6000000 1024) (v host "host" :host/mem-available-bytes)))
+    (is (= (* 500000 1024) (v host "host" :host/swap-used-bytes)))
+    (is (= 77 (v host "host" :host/swap-in-pages)))
+    (is (= 88 (v host "host" :host/swap-out-pages))))
+  (testing "disk I/O per whole block device; loop devices and partitions are not read"
+    (is (= (* 2048 512) (v host "nvme0n1" :disk/read-bytes)))
+    (is (= (* 4096 512) (v host "nvme0n1" :disk/write-bytes)))
+    (is (= 1234 (v host "nvme0n1" :disk/io-ms)))
+    (is (= (* 16 512) (v host "sda" :disk/write-bytes)))
+    (is (not-any? #{"loop0" "nvme0n1p1" "sda1"} (map :unit host))))
+  (testing "free space from the recorded df output"
+    (is (= (* 553334104 1024) (v host "mapper/ubuntu--vg-nido" :disk/free-bytes)))
+    (is (= (* 733644800 1024) (v host "mapper/ubuntu--vg-nido" :disk/size-bytes))))
+  (is (= 14649 (v host "host" :host/open-fds)))
+  (testing "the io controller, from nido.slice's cgroup.controllers"
+    (is (= 0 (v host "host" :host/io-controller)) "cpu memory pids: not delegated")
+    (is (= 1 (v (sut/host-points proc-root (str fx "/cgroup-io") "" 7) "host" :host/io-controller))
+        "cpu io memory pids: delegated")
+    (is (nil? (v (sut/host-points proc-root (str fx "/nowhere") "" 7) "host" :host/io-controller))
+        "no nido.slice, no source: no point, never a zero"))
+  (is (every? #(= 7 (:t %)) host)))
+
+(deftest unit-figures-from-each-units-cgroup
+  (is (= #{run-unit svc-unit "nido-core.service"} (set (map :unit units)))
+      "the scopes under the job and session slices and nido's services — nobody else's")
+  (testing "a run scope with io.stat"
+    (is (= 104857600 (v units run-unit :unit/mem-bytes)))
+    (is (= 209715200 (v units run-unit :unit/mem-peak-bytes)))
+    (is (= 5000000 (v units run-unit :unit/cpu-usec)))
+    (is (= 42 (v units run-unit :unit/pids)))
+    (is (= 10 (v units run-unit :unit/psi-cpu-some-us)))
+    (is (= 20 (v units run-unit :unit/psi-memory-some-us)))
+    (is (= 5 (v units run-unit :unit/psi-memory-full-us)))
+    (is (= 30 (v units run-unit :unit/psi-io-some-us)))
+    (is (= 6 (v units run-unit :unit/psi-io-full-us))))
+  (testing "unit I/O from io.stat: summed over devices, and not partial"
+    (is (= 1300 (v units run-unit :unit/io-read-bytes)))
+    (is (= 2400 (v units run-unit :unit/io-write-bytes)))
+    (is (not-any? :partial (filter #(= run-unit (:unit %)) units))
+        "one source: the /proc of its member 103 is not added"))
+  (testing "unit I/O without io.stat: /proc/<pid>/io over its live members, marked partial"
+    (is (= 5096 (v units svc-unit :unit/io-read-bytes)) "101's 4096 + its child cgroup's 102's 1000")
+    (is (= 8216 (v units svc-unit :unit/io-write-bytes)))
+    (is (true? (:partial (get (by units) [svc-unit :unit/io-read-bytes]))))
+    (is (true? (:partial (get (by units) [svc-unit :unit/io-write-bytes])))))
+  (testing "a figure with no source yields no point"
+    (is (= 1073741824 (v units "nido-core.service" :unit/mem-bytes)))
+    (is (nil? (v units "nido-core.service" :unit/io-read-bytes)) "no io.stat and no members")
+    (is (nil? (v units "nido-core.service" :unit/psi-cpu-some-us)) "no cpu.pressure")))
+
+(deftest jvm-figures-from-recorded-jstat
+  (let [kib (fn [& xs] (* 1024 (reduce + xs)))]
+    (is (close? (kib 0.0 128821.2 524288.0 2148008.8) (v jvms "u2" :jvm/heap-used-bytes)) "S0U + S1U + EU + OU")
+    (is (close? (kib 0.0 131072.0 1064960.0 2490368.0) (v jvms "u2" :jvm/heap-capacity-bytes)) "S0C + S1C + EC + OC")
+    (is (close? (kib 60248.1) (v jvms "u2" :jvm/metaspace-used-bytes)) "MU")
+    (is (close? 0.731 (v jvms "u2" :jvm/gc-seconds)) "GCT")
+    (is (= 7 (v jvms "u2" :jvm/threads)) "java.threads.live")
+    (is (close? 1.462 (v jvms "u1" :jvm/gc-seconds)) "two JVMs in one unit are summed")
+    (is (= 14 (v jvms "u1" :jvm/threads)))
+    (is (not-any? #(= "u3" (:unit %)) jvms) "a JVM without hsperfdata yields no point, never a zero")
+    (is (= 2 (v jvms "host" :jvm/live-count)) "pids 101 and 103 run java; a non-pid entry is not counted")))
+
+(deftest pg-figures-from-a-test-pg-clusters-recorded-output
+  (is (= 7771827 (v pg "nido-pg-x.scope" :pg.db-size-bytes/postgres)))
+  (is (= 23451315 (v pg "nido-pg-x.scope" :pg.db-size-bytes/nido_test_template)))
+  (is (= 28694195 (v pg "nido-pg-x.scope" :pg.db-size-bytes/brian_test_brian_ws_1)))
+  (is (= 6 (v pg "nido-pg-x.scope" :pg/connections)))
+  (is (= 200 (v pg "nido-pg-x.scope" :pg/max-connections)))
+  (is (= [] (sut/pg-points "u" "" 7)) "a cluster that refused the login: no point"))
+
+(deftest dir-figures-from-recorded-du
+  (is (= (* 4096 1024) (v dirs "/home/u/.nido/review" :dir/size-bytes)))
+  (is (= (* 6152 1024) (v dirs "/home/u/.nido/coordinator" :dir/size-bytes)))
+  (is (= 0 (v dirs "/home/u/.nido/bin" :dir/size-bytes))))
+
+(deftest a-name-no-line-can-hold-is-measured-as-itself-or-not-at-all
+  (let [hex (fn [s] (apply str (map #(format "%02x" (bit-and % 0xff)) (.getBytes ^String s "UTF-8"))))
+        odd "a\ndb|postgres"
+        pts (sut/pg-points "u.scope" (str "db|" (hex odd) "|123\n" "db|" (hex "postgres") "|7\n") 7)]
+    (is (= {odd 123 "postgres" 7} (into {} (map (juxt :label :v) pts)))
+        "a newline in a database's name splits no line: postgres's series gains no point of it")
+    (is (= {"données" 5} (into {} (map (juxt :label :v) (sut/pg-points "u.scope" (str "db|" (hex "données") "|5") 7))))
+        "a name's UTF-8 bytes read back as the name"))
+  (let [odd "/home/u/.nido/a\nb"]
+    (is (= [{:unit odd :metric :dir/size-bytes :t 7 :v 4096}]
+           (sut/dir-points [[odd (str "4\t" odd "\n")]] 7))
+        "a directory's size lands under the path asked about, never the truncated line du printed")
+    (is (empty? (sut/dir-points [["/x" "du: cannot read\n"]] 7)) "output with no size yields no point"))
+  (let [df (fn [out] (filter #(#{:disk/free-bytes :disk/size-bytes} (:metric %))
+                             (sut/host-points proc-root cgroup-root out 7)))
+        header "Filesystem 1024-blocks Used Available Capacity Mounted on\n"]
+    (is (= 2 (count (df (str header "/dev/sda1 100 40 60 40% /home/u\n")))))
+    (is (empty? (df (str header "/dev/a\nb 100 40 60 40% /home/u\n")))
+        "a device whose name a newline splits is not read as its tail \"b\"")
+    (is (empty? (df (str header "my fs 100 40 60 40% /m\n")))
+        "a device name with a space is not read as its first word")))
+
+(deftest every-catalogued-metric-states-its-source-and-is-read-here
+  (let [cat (sut/metric-catalog)
+        read (set (for [p (concat host units jvms pg dirs)]
+                    (if (= "pg.db-size-bytes" (namespace (:metric p))) :pg.db-size-bytes/* (:metric p))))]
+    (doseq [[m e] cat]
+      (is (#{:host :unit :jvm :pg :dir} (:layer e)) (str m " has a layer"))
+      (is (#{:counter :gauge} (:kind e)) (str m " is a counter or a gauge"))
+      (is (not (str/blank? (:uom e))) (str m " has a unit of measure"))
+      (is (not (str/blank? (:source e))) (str m " has a source")))
+    (is (= #{} (set/difference (set (keys cat)) read)) "a catalogued figure no fixture test reads")
+    (is (= #{} (set/difference read (set (keys cat)))) "a figure read that the catalog does not name")))
+
+;; ── sample!, over the fixtures, its tools answered from recordings ───────────
+
+(defn- answering
+  "A stand-in for the sampler's tool runner: records each argv and env, answers by tool."
+  [calls answers]
+  (fn [argv & [env _]]
+    (swap! calls conj {:argv argv :env env})
+    (some (fn [[re out]] (when (re-find re (str/join " " argv)) out)) answers)))
+
+(deftest a-fast-pass-covers-every-unit-its-walk-found
+  (let [calls (atom [])]
+    (with-redefs [sut/run (answering calls [[#"^df " (recorded "df.txt")]])]
+      (let [r (sut/sample! :fast {:proc-root proc-root :cgroup-root cgroup-root :home "/home/u/.nido"})]
+        (is (= :fast (:kind r)))
+        (is (int? (:at r)))
+        (is (= #{run-unit svc-unit "nido-core.service"} (:covered r)))
+        (is (= (* 553334104 1024) (v (:points r) "mapper/ubuntu--vg-nido" :disk/free-bytes))
+            "free space from the df it captured")
+        (is (= ["df" "-Pk" "/home/u/.nido"] (:argv (first @calls)))))
+      (let [r (sut/sample! :fast {:proc-root proc-root :cgroup-root (str fx "/nowhere") :home "/h"})]
+        (is (= #{} (:covered r)) "no nido.slice: the empty set, covered"))
+      (with-redefs [fs/list-dir (fn [& _] (throw (java.io.IOException. "Permission denied")))]
+        (let [r (sut/sample! :fast {:proc-root proc-root :cgroup-root cgroup-root :home "/h"})]
+          (is (= :fast (:failed r)) "a walk that does not complete fails the pass")
+          (is (str/includes? (:why r) "Permission denied"))
+          (is (not (contains? r :points))))))))
+
+(deftest a-fast-pass-reads-the-units-its-coverage-names
+  (let [census (sut/unit-census cgroup-root)
+        walks (atom 0)]
+    (with-redefs [sut/run (answering (atom []) [[#"^df " (recorded "df.txt")]])
+                  ;; A scope that starts between two walks of the tree is in the second alone.
+                  sut/unit-census (fn [_] (if (zero? (dec (swap! walks inc))) (dissoc census run-unit) census))]
+      (let [r (sut/sample! :fast {:proc-root proc-root :cgroup-root cgroup-root :home "/h"})
+            measured (set (keep #(when (str/starts-with? (str (namespace (:metric %))) "unit") (:unit %)) (:points r)))]
+        (is (= 1 @walks) "one walk of the tree per pass")
+        (is (= #{svc-unit "nido-core.service"} (:covered r)))
+        (is (set/subset? measured (:covered r)) "no point of a unit the pass does not cover")))))
+
+(deftest a-jvm-pass-reads-each-java-under-its-units-name
+  (let [calls (atom [])]
+    (with-redefs [sut/tool (constantly "jstat")
+                  sut/run (answering calls [[#"jstat -gc 101" (recorded "jstat-gc-snap.txt")]
+                                            [#"jstat -gc 103" (recorded "jstat-no-hsperfdata.txt")]])]
+      (let [r (sut/sample! :jvm {:proc-root proc-root :cgroup-root cgroup-root})]
+        (is (= #{svc-unit} (:covered r)) "103 has no hsperfdata: read, but yields nothing")
+        (is (= 7 (v (:points r) svc-unit :jvm/threads)))
+        (is (= 2 (v (:points r) "host" :jvm/live-count)))))))
+
+(deftest a-jvm-in-a-child-cgroup-is-measured-under-its-containing-unit
+  (let [tmp (fs/create-temp-dir)
+        procs (str tmp "/proc")]
+    (try
+      (fs/create-dirs (str procs "/201"))
+      (spit (str procs "/201/comm") "java\n")
+      (spit (str procs "/201/cgroup")
+            (str "0::/user.slice/user-1000.slice/user@1000.service/nido.slice/nido-sessions.slice/" svc-unit "/child\n"))
+      (with-redefs [sut/tool (constantly "jstat")
+                    sut/run (answering (atom []) [[#"jstat -gc 201" (recorded "jstat-gc-snap.txt")]])]
+        (let [r (sut/sample! :jvm {:proc-root procs :cgroup-root cgroup-root})]
+          (is (= #{svc-unit} (:covered r)) "the scope that holds the child cgroup, never \"child\"")
+          (is (= 7 (v (:points r) svc-unit :jvm/threads)))))
+      (finally (fs/delete-tree tmp)))))
+
+(defn- pg-fixture!
+  "A cgroup root holding one :pg scope per home, named as nido names them, and a nido home whose
+   clusters' postmaster.pid record ports 6001.. — answers [cgroup-root home {home unit}]."
+  [tmp]
+  (let [cg (str tmp "/cgroup") home (str tmp "/home")
+        homes [["state" "brian--a"] ["shared" "brian"] ["templates" "brian"] ["test-pg" "brian"]]]
+    [cg home
+     (into {} (map-indexed
+               (fn [i [h id]]
+                 (let [unit (proc/scope-name {:kind :pg :parts [h id]})
+                       d (fs/path cg "user.slice/user-1000.slice/user@1000.service/nido.slice/nido-sessions.slice" unit)]
+                   (fs/create-dirs d)
+                   (fs/create-dirs (fs/path home h id "pg-data"))
+                   (spit (str (fs/path home h id "pg-data" "postmaster.pid"))
+                         (str "4242\n" home "/" h "/" id "/pg-data\n1796000000\n" (+ 6001 i) "\n/tmp\n127.0.0.1\n"))
+                   [h unit]))
+               homes))]))
+
+(deftest a-pg-pass-logs-in-to-each-cluster-as-its-homes-db-user
+  (let [tmp (str (fs/create-temp-dir)) calls (atom [])]
+    (try
+      (let [[cg home units] (pg-fixture! tmp)
+            users {"state" "u-state" "shared" "u-shared" "templates" "u-templates" "test-pg" "u-test"}]
+        (with-redefs [sut/tool (constantly "psql")
+                      sut/run (answering calls [[#"^psql " (recorded "psql-test-pg.txt")]])]
+          (let [r (sut/sample! :pg {:cgroup-root cg :home home :db-user-by-home users})]
+            (is (= (set (vals units)) (:covered r)) "each of the four homes, test-pg's included")
+            (is (= 6 (v (:points r) (units "test-pg") :pg/connections)))
+            (doseq [[i h] (map-indexed vector ["state" "shared" "templates" "test-pg"])
+                    :let [{:keys [argv env]} (some #(when (some #{(str (+ 6001 i))} (:argv %)) %) @calls)]]
+              (testing h
+                (is (= ["psql" "-h" "127.0.0.1" "-p" (str (+ 6001 i)) "-U" (users h) "-d" "postgres"]
+                       (subvec argv 0 9))
+                    "TCP to 127.0.0.1 at the postmaster.pid port, database postgres, as the home's :db-user")
+                (is (not-any? #{"-W" "--password"} argv))
+                (is (contains? env "PGPASSWORD") "an inherited password is removed")
+                (is (nil? (get env "PGPASSWORD")))))))
+        (reset! calls [])
+        (with-redefs [sut/tool (constantly "psql")
+                      sut/run (answering calls [[#"^psql " ""]])]
+          (let [r (sut/sample! :pg {:cgroup-root cg :home home :db-user-by-home {"shared" "user"}})]
+            (is (= [(units "shared")] (vec (:covered r))) "a home with no :db-user is not logged in to")
+            (is (= 1 (count @calls))))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-dirs-pass-reads-each-directory-under-the-nido-home
+  (let [tmp (str (fs/create-temp-dir)) calls (atom [])]
+    (try
+      (doseq [d ["state" "core"]] (fs/create-dirs (fs/path tmp d)))
+      (with-redefs [sut/run (answering calls [[#"^du -sk" (str "8\t" tmp "/core\n16\t" tmp "/state\n")]])]
+        (let [r (sut/sample! :dirs {:home tmp})]
+          (is (= ["du" "-sk" (str tmp "/core") (str tmp "/state")] (:argv (first @calls))))
+          (is (= (* 16 1024) (v (:points r) (str tmp "/state") :dir/size-bytes)))
+          (is (= #{(str tmp "/core") (str tmp "/state")} (:covered r)))))
+      (finally (fs/delete-tree tmp)))))

@@ -1,0 +1,2 @@
+Filesystem                  1024-blocks      Used Available Capacity Mounted on
+/dev/mapper/ubuntu--vg-nido   733644800 180310696 553334104      25% /home/u/.nido

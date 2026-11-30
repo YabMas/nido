@@ -1,0 +1,3 @@
+4096	/home/u/.nido/review
+6152	/home/u/.nido/coordinator
+0	/home/u/.nido/bin
