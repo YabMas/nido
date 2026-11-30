@@ -6551,13 +6551,12 @@
         ;; over, to know what it left without reading a disk others write to as well.
         files      (when (seq permitted) (canvas-files code-cwd permitted))]
     (fs/create-dirs dir)
-    (fs/delete-if-exists transcript)
     (spit (str (fs/path dir (str label "-prompt.txt"))) first-message)
     (let [launched (agent/launch!
                     (merge {:run-id run-id :cwd code-cwd :budget budget
                             :first-message first-message
                             :err-file (str (fs/path dir (str label ".err.log")))
-                            :out-file transcript}
+                            :out-file transcript :fresh-log? true}
                            (stages/amender-tools {:cwd code-cwd :out-path out-path
                                                   :permitted permitted :check-cmd check-cmd})))]
       {:launch   (amender-launch launched transcript)

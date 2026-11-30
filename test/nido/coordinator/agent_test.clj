@@ -242,13 +242,29 @@
         (is (= :failed (:status r)))
         (is (string? (:why r)))))
     (testing "an answer that cannot be kept"
-      (let [out (str (fs/create-dirs (fs/path tmp "out-dir")))
+      (let [out (str (fs/path tmp "no-such-dir" "out.json"))
             ev  (json/generate-string {:type "result" :subtype "success" :is_error false :result ""
                                        :structured_output {:findings []}})
             r   (agent/launch! (call tmp "r1" :schema "{}" :out-path out
                                      :bin (script tmp (str "echo '" ev "'"))))]
         (is (= :failed (:status r)))
         (is (str/includes? (:why r) "could not keep its answer"))))))
+
+(deftest a-failed-call-leaves-no-earlier-answer-behind
+  (with-home [tmp "r1"]
+    (let [out (str (fs/path tmp "out.json"))]
+      (spit out "{\"findings\": [\"an earlier call's\"]}")
+      (let [r (agent/launch! (call tmp "r1" :schema "{}" :out-path out
+                                   :env {"FAKE_CLAUDE_EXIT_CODE" "7"}))]
+        (is (= :failed (:status r)))
+        (is (not (fs/exists? out)) "the earlier answer is cleared before the call starts")))))
+
+(deftest a-fresh-log-holds-only-this-call
+  (with-home [tmp "r1"]
+    (let [log (str (fs/path tmp "l.log"))]
+      (spit log "an earlier call's line\n")
+      (agent/launch! (call tmp "r1" :out-file log :fresh-log? true))
+      (is (not (str/includes? (slurp log) "an earlier call's line"))))))
 
 (deftest a-call-its-agent-cannot-make-is-failed-without-a-spawn
   (with-home [tmp "r1"]

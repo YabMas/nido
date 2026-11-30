@@ -234,15 +234,19 @@
   "One reviewer launch over `opts`, its stream to `log-path` from fresh: an earlier attempt's log
    is not this one's."
   [reviewer {:keys [cwd schema-path out-path prompt budget-ms]} log-path]
-  (fs/delete-if-exists log-path)
-  (agent/launch! {:agent reviewer :cwd cwd :first-message prompt
-                  :schema (slurp schema-path) :out-path out-path
-                  :tools :read-only :commands reviewer-commands
-                  :readable (read-roots log-path prompt)
-                  :model :strong
-                  ;; In whole seconds, rounded up: launch! cuts it to the deadline again anyway.
-                  :budget (str (max 1 (quot (+ budget-ms 999) 1000)) "s")
-                  :out-file log-path}))
+  (let [schema (try (slurp schema-path) (catch Exception e e))]
+    (if (instance? Exception schema)
+      ;; A launch that could not be made answers as one, like every launch! that could not finish.
+      {:status :failed :exit-code -1 :why (str "could not read the answer schema: " (ex-message schema))}
+      (agent/launch! {:agent reviewer :cwd cwd :first-message prompt
+                      :schema schema :out-path out-path
+                      :tools :read-only :commands reviewer-commands
+                      :readable (read-roots log-path prompt)
+                      :model :strong
+                      ;; In whole seconds, rounded up: launch! cuts it to the deadline again anyway.
+                      :budget (str (max 1 (quot (+ budget-ms 999) 1000)) "s")
+                      :out-file log-path
+                      :fresh-log? true}))))
 
 (defn- ran
   "What `run-reviewer!` answers of one launch's `report`."

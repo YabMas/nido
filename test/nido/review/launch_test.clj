@@ -122,6 +122,20 @@
           (is (contains? (set (:readable @seen)) wt) "the second repo's worktree")
           (is (contains? (set (:readable @seen)) projects) "the workstream's ledger entries"))))))
 
+(deftest a-reviewer-whose-log-cannot-be-reset-is-a-failed-launch-not-a-throw
+  (let [dir  (fs/create-temp-dir)
+        logs (str (fs/create-dirs (fs/path dir "logs")))
+        log  (str (fs/path logs "round-1.log"))]
+    (spit log "an earlier attempt\n")
+    (p/shell "chmod" "555" logs)
+    (try
+      (let [r (launch/run-reviewer! {:reviewer :claude :cwd (str dir) :prompt "p"
+                                     :schema-path (doto (str (fs/path dir "s.json")) (spit "{}"))
+                                     :out-path (str (fs/path dir "out.json")) :log-path log
+                                     :budget "1m"})]
+        (is (= -1 (:exit r)) "answered as a launch that could not be made"))
+      (finally (p/shell "chmod" "755" logs)))))
+
 ;; ── run-reviewer!: stand-in, retries, the clock ────────────────────────────
 
 (def quota {:signal :usage-limit :message "ERROR: You've hit your usage limit. try again at Sep 7th."})

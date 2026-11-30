@@ -249,7 +249,8 @@
      :cwd            working directory
      :first-message  the prompt
      :system-prompt  appended to the system prompt
-     :schema         the answer's JSON schema, as JSON text; :out-path, where the answer is kept
+     :schema         the answer's JSON schema, as JSON text; :out-path, where the answer is kept —
+                     cleared before the call starts, so it holds this call's answer or nothing
      :tools          :full (default), :none, :read-only or :confined — see the adapter; with
                      :readable dirs, :writable dirs, :writable-files, :commands (prefixes) and
                      :exact-commands
@@ -258,6 +259,7 @@
      :budget         REQUIRED. \"30m\" / \"2h\"; absent or unreadable is refused before anything is
                      spawned, cut to what `*deadline-ms*` leaves
      :out-file       the log this call's stream goes to, instead of the run's shared agent.log
+     :fresh-log?     start the log empty rather than appending to what earlier calls wrote
      :err-file       where stderr goes; absent, it is merged into the log
      :env            extra environment, under the adapter's
 
@@ -270,7 +272,7 @@
 
    :num-turns is nil when no final result arrived — killed, or died mid-turn — and 0 when the agent
    did no work: a clean exit with no turns is no completion."
-  [{:keys [agent run-id cwd budget out-file err-file env out-path schema session-id] :as call}]
+  [{:keys [agent run-id cwd budget out-file err-file env out-path schema session-id fresh-log?] :as call}]
   (let [;; BEFORE the spawn, and that ordering is the whole point: refused after it, the agent
         ;; would already be running with no timer to stop it.
         budget-ms (capped-budget-ms (parse-budget-ms budget))
@@ -287,6 +289,10 @@
                     (when run-id (runs/register! run-id))
                     (let [{:keys [argv refused] :as argv-of} ((:call-argv caller) (assoc call :log-path log-path))]
                       (fs/create-dirs (fs/parent (fs/absolutize log-path)))
+                      ;; What a caller reads after the call is this call's or absent, never an
+                      ;; earlier one's left in place by a call that wrote nothing.
+                      (when out-path (fs/delete-if-exists out-path))
+                      (when fresh-log? (fs/delete-if-exists log-path))
                       (if refused
                         {:refused refused}
                         (let [_ (doseq [f (:clears argv-of)] (fs/delete-if-exists f))
