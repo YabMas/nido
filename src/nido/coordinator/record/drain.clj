@@ -193,11 +193,17 @@
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   residue
-  "The drain's residue items, oldest first, each with its newest `:disposition`."
+  "The drain's residue items, oldest first, each with its newest `:disposition` and the `:slice`
+   whose clearance or misfit left it (nil when neither names one)."
   [w]
   (let [dispositions (reduce (fn [m d] (assoc m (:residue d) (:disposition d)))
-                             {} (entries-in w :residue-disposed))]
-    (mapv #(assoc % :disposition (dispositions (:seq %))) (entries-in w :residue))))
+                             {} (entries-in w :residue-disposed))
+        cleared      (into {} (map (juxt :seq :slice)) (entries-in w :slice-cleared))
+        raised       (into {} (map (juxt :seq :slice)) (misfits w))
+        answered     (into {} (map (juxt :seq #(raised (:misfit %)))) (entries-in w :misfit-answered))]
+    (mapv #(assoc % :disposition (dispositions (:seq %))
+                    :slice (or (cleared (:from %)) (answered (:from %))))
+          (entries-in w :residue))))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   exit-observed
