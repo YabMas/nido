@@ -285,7 +285,7 @@
               (is (= :ok result))
               (is (= [7] @reads))
               (is (= ["queue:o/r#7:A1"] (filterv #(re-find #"^queue:" %) (mapv :event-id @out))))
-              (is (nil? (:held-queues state)) "its steps durable, it is let go")
+              (is (= [] (:held-queues state)) "its steps durable, it is let go")
               (testing "and once let go, a PR the reading does not name is not read"
                 (reset! reads [])
                 (src/pass sc state (collecting out :delivered) (constantly []))
@@ -297,6 +297,31 @@
                                                    (collecting (atom []) :delivered) (constantly [7]))]
               (is (= :ok result))
               (is (= [7] (:held-queues state))))))))))
+
+(deftest a-released-held-pr-is-let-go-in-the-state-the-poller-persists
+  ;; The poller merges a pass's :state over the persisted one, so a pass that releases every held
+  ;; PR must say so — an omitted :held-queues would leave the prior holds read forever.
+  (let [reads (atom [])
+        fail? (atom true)]
+    (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r"})
+                  gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
+                  gh/merge-queue-timeline (fn [_ n] (swap! reads conj n)
+                                            {:status :ok :events [{:type :added :id "A1" :at "t1"}]})]
+      (sst/write-state! (sources/state-key sc) {:merged-cursor "2026-11-26T10:00:00Z"})
+      (let [named (atom [7])
+            h     (sources/poller sc #(src/pass sc % (fn [_] (if @fail? :failed :delivered))
+                                                (fn [_ _] @named))
+                                  {:manual? true})]
+        ((:poll-now! h))
+        (is (= [7] (:held-queues (sst/read-state (sources/state-key sc)))))
+        (reset! fail? false) (reset! named [])
+        ((:poll-now! h))
+        (is (empty? (:held-queues (sst/read-state (sources/state-key sc))))
+            "its steps durable, the persisted state holds it no longer")
+        (reset! reads [])
+        ((:poll-now! h))
+        (is (empty? @reads) "a PR let go and no longer named is not read again")
+        ((:stop! h))))))
 
 (deftest a-failed-step-survives-another-repositorys-merge-closing-the-workstream
   ;; One workstream lands PRs in two repositories: o/a#7 and o/b#3, each instance reading the
@@ -334,4 +359,4 @@
           (is (= :ok (:result a2)))
           (is (= ["o/a#7"] @reads) "o/a's instance reads the queue of the PR it held")
           (is (= 2 (count (filter #{"queue:o/a#7:A1"} @out))) "the failed step is delivered again")
-          (is (nil? (:held-queues (:state a2)))))))))
+          (is (= [] (:held-queues (:state a2)))))))))

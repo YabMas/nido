@@ -243,10 +243,9 @@
         {:result (cond err {:error err}
                        (or (:failed? q) (:failed? m) (:failed? a)) {:error :deliver-failed}
                        :else :ok)
-         :state  (cond-> {}
+         :state  (cond-> {:held-queues (vec (sort (:held q)))}
                    (:cursor m)       (assoc :merged-cursor (:cursor m))
                    (:assigned a)     (assoc :assigned (:assigned a))
-                   (seq (:held q))   (assoc :held-queues (vec (sort (:held q))))
                    (not issues?)     (assoc :assigned nil))}))))
 
 (defn ^{:malli/schema [:function [:=> [:cat :map :any] :map] [:=> [:cat :map :any :map] :map]]}
