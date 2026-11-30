@@ -190,3 +190,15 @@
           (is (str/includes? html "Re-run the census now?"))
           (is (str/includes? html "count only a.*"))
           (is (str/includes? html "the census stays high")))))))
+
+(deftest activity-names-a-structured-writer
+  (with-tmp
+    (fn []
+      (let [{:keys [d]} (a-drain)
+            dv   (update (view/drain p d) :entries conj
+                         {:seq 99 :at "2026-11-30T10:00:00Z" :kind :recut :by {:as :person} :summary "recut"}
+                         {:seq 100 :at "2026-11-30T10:01:00Z" :kind :tension
+                          :by {:as :seat :seat "e1" :session "s-1"} :summary "tension"})
+            html (views/drain-fragment dv :activity nil)]
+        (is (str/includes? html "a person"))
+        (is (str/includes? html "seat `e1` (s-1)"))))))

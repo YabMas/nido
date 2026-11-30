@@ -3719,6 +3719,11 @@
 
 ;; ── Activity ───────────────────────────────────────────────────────────────
 
+(defn- by-words
+  "Who wrote a ledger entry: a Writer in report's words, or the name of the role that stamped it."
+  [by]
+  (if (map? by) (report/writer->text by) (some-> by name)))
+
 (defn- activity-tab [{:keys [entries]}]
   [:section.drain-section
    [:h2 "Activity"]
@@ -3726,7 +3731,7 @@
     [:thead [:tr [:th "#"] [:th "when"] [:th "by"] [:th "what"] [:th ""]]]
     [:tbody
      (for [{n :seq :keys [at by kind summary]} entries]
-       [:tr [:td.mono (str n)] [:td (ago at) [:div.meta at]] [:td (some-> by name)]
+       [:tr [:td.mono (str n)] [:td (ago at) [:div.meta at]] [:td (by-words by)]
         [:td (str/replace (name kind) "-" " ")] [:td summary]])]]])
 
 ;; ── the page ───────────────────────────────────────────────────────────────

@@ -170,6 +170,9 @@
      asks are compared by; a blocker written before its parts were separated is asked by its :needs."
     {:signature [:=> [:catn [:blocker [:maybe :map]]] [:vector :string]]
      :delegates [blocker-questions]})
+  (Operation writer->text
+    "Who wrote an entry, a Writer, in words: its seat, the conductor, a session, or a person."
+    {:signature [:=> [:catn [:writer :map]] :string]})
   (Operation blocker-question-text
     "What a blocker asks, for a heading or an index line: its one question, or its first of several
      and how many more."

@@ -5737,7 +5737,10 @@
                   (str "**" title "** — " url)
                   (str "`" (or pr commit) "`" (when merged-at (str " · " merged-at)))])))
 
-(defn- writer->text [{:keys [as seat session]}]
+(defn ^{:malli/schema [:=> [:cat Writer] :string]}
+  writer->text
+  "Who wrote an entry (a Writer), in words: its seat, the conductor, a session, or a person."
+  [{:keys [as seat session]}]
   (case as
     :seat      (str "seat `" seat "` (" session ")")
     :conductor (str "the conductor (" session ")")
