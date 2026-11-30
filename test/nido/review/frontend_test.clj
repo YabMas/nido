@@ -355,6 +355,22 @@
     (is (empty? @painted)
         "and it must not put an absent report through the renderer")))
 
+(deftest a-holder-that-ended-before-its-claim-was-found-gone-answers-how-it-ended
+  ;; Between a read finding no stream and `stop?` the holder can open its stream, end it and let
+  ;; go of its claim: the answer is that ended stream's status, never :detached.
+  (with-redefs [core/nido-root (constantly (str (fs/create-temp-dir)))]
+    (is (= :sufficient
+           (frontend/follow!
+            {:loop-key  (records/loop-key :p "quick")
+             :clock     clock
+             :poll-ms   1
+             :geom-fn   (constantly {:rows 24 :cols 80})
+             :render-fn (constantly "frame")
+             :stop?     (fn []
+                          (let [k (records/open-loop! :p "quick" {:ws "p/ws-1" :kind :diff-review})]
+                            (records/end-loop! k :sufficient "2026-06-30T14:05:00Z"))
+                          true)})))))
+
 (deftest a-loop-stopped-mid-run-leaves-a-report-saying-so
   ;; A run under `with-live-display` unwinds through a `finally` when it throws
   ;; and through nothing at all when the JVM is stopped — which is what SIGINT

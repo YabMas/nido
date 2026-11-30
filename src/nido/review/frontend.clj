@@ -548,7 +548,8 @@
    — so no claim lapsing, no process going, ends the following. `stop?` is asked
    only while the core holds no stream of that key at all: a holder that took its
    claim and died before opening one leaves nothing to follow, and `stop?` says
-   whether it is gone (answering `:detached`). While the core cannot be read the
+   whether it is gone — answering `:detached` only when the stream, read again after it
+   said so, is still absent. While the core cannot be read the
    follower keeps waiting. Asked on a timer, since an open stream has no event
    for its end. Interrupting the follower unwinds through the animator's own
    `finally`, so the screen is restored and the holder never learns it was
@@ -576,12 +577,16 @@
         ;; auto-detects exactly as every other frame here does.
         (contains? opts :plain?) (assoc :plain? (:plain? opts)))
       (fn []
-        (loop []
+        ;; Every answer is read off the stream, :detached included: it is answered only by a read
+        ;; made AFTER `stop?` said the holder is gone, since between a read finding no stream and
+        ;; `stop?` the holder can open its stream, end it and let go of its claim.
+        (loop [gone? false]
           (let [lp (try (records/loop-of loop-key) (catch Exception _ ::unread))]
             (cond
               (and (map? lp) (:closed? lp)) (keyword (name (:status lp)))
-              (and (nil? lp) stop? (stop?)) :detached
-              :else (do (Thread/sleep (long poll-ms)) (recur)))))))))
+              (and (nil? lp) gone?)         :detached
+              (and (nil? lp) stop? (stop?)) (recur true)
+              :else (do (Thread/sleep (long poll-ms)) (recur false)))))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   with-live-display
