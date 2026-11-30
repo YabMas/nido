@@ -66,19 +66,10 @@
 (defn- warn [& parts]
   (binding [*out* *err*] (println (apply str "WARN: queue — " parts))))
 
-(defn- next-seq!
-  "The next admission sequence number, persisted beside the queue: called under the keys lock, so
-   every envelope's number is greater than every one admitted before it."
-  []
-  (let [f (str (fs/path (cstate/coordinator-root) "admission-seq.edn"))
-        n (inc (or (io/read-edn f) 0))]
-    (io/write-edn! f n)
-    n))
-
 (defn- stamp [envelope id]
   (let [now (clock/now-iso)]
     (-> envelope
-        (assoc :received-at now :queue/seq (next-seq!))
+        (assoc :received-at now)
         (cond->
           (not (contains? envelope :id))         (assoc :id id)
           (not (contains? envelope :created-at)) (assoc :created-at now)
@@ -201,8 +192,9 @@
 (defn- read-claims
   "Read each claimed file `fs`, quarantining what does not read — the file is read back as
    admit! wrote it, and no event in it is checked against a schema again; each envelope carries the
-   path of its claim as :queue/claim. Listed in the order they were admitted (:queue/seq), which
-   is a convenience to a reader: no dispatch relies on it."
+   path of its claim as :queue/claim. Listed by when each was received, then its claim, which is
+   a convenience to a reader: the queue keeps no admission position, and no dispatch relies on
+   the order."
   [files]
   (->> (reduce (fn [acc f]
                  (let [[envelope err] (read-envelope-file f)]
@@ -210,7 +202,7 @@
                      (do (quarantine-file! f err) acc)
                      (conj acc (assoc (with-identity f envelope) :queue/claim (str f))))))
                [] files)
-       (sort-by (juxt #(or (:queue/seq %) 0) :queue/claim))
+       (sort-by (juxt #(str (:received-at %)) :queue/claim))
        vec))
 
 (defn- envelope-files [dir]
