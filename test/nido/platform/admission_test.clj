@@ -456,3 +456,13 @@
            (admission/with-admission-scope :light {:lease-first? true :with #{:heavy}} (constantly :done)))))
     (is (= #{:light :heavy} (set @tried)) "every lease's release was attempted")
     (is (empty? (:leases (admission/status))))))
+
+(deftest a-start-that-fails-before-it-waits-holds-nothing
+  ;; Its channel is locked and its lock file named before its record is written: a start whose
+  ;; first record write throws leaves none of them behind.
+  (with-redefs-fn {#'admission/write-record! (fn [_] (throw (ex-info "disk full" {})))}
+    #(is (thrown-with-msg? Exception #"disk full" (admission/admit! :light {}))))
+  (is (empty? @@#'admission/held) "no channel held")
+  ;; gate.lock is the host's one gate, kept by design.
+  (is (= ["gate.lock"] (map (comp str fs/file-name) (fs/list-dir @root)))
+      "no lock file, record or temporary of the start left"))

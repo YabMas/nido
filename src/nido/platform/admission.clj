@@ -194,8 +194,28 @@
   (when-let [e (first (into [] (keep #(try (%) nil (catch Throwable t t))) steps))]
     (throw e)))
 
+(defn- acquiring
+  "Call `(body hold!)`, where every resource admission takes is taken through `hold!`:
+   `(hold! acquire release)` calls `acquire`, keeps `(release value)` and answers the value. If
+   anything in `body` throws — an `acquire` included, and an interrupt — every release kept so far
+   runs, newest first, each whatever the others throw (`end-all!`), and the throw is raised with
+   theirs suppressed on it. On a normal return all of it stays held: its owner releases it."
+  [body]
+  (let [undo (atom ())]
+    (try
+      (body (fn [acquire release]
+              (let [v (acquire)]
+                (swap! undo conj #(release v))
+                v)))
+      (catch Throwable t
+        (try (end-all! @undo) (catch Throwable c (.addSuppressed t c)))
+        (throw t)))))
+
 (defn- forget! [id]
-  (end-all! [#(delete-if-exists! (record-file id)) #(delete-if-exists! (lock-file id))]))
+  ;; The record's half-written copy too: a write that failed leaves it (`write-record!`).
+  (end-all! [#(delete-if-exists! (record-file id))
+             #(delete-if-exists! (file (*root*) (str id ".edn.tmp")))
+             #(delete-if-exists! (lock-file id))]))
 
 (defn- read-records
   "Every live record, oldest first; a dead one is removed on the way. A record's `:nested-in`
@@ -560,45 +580,45 @@
   (if (or cost first?)
     (let [;; Read before the start's lock exists, so a reading that throws leaves nothing held.
           nest (nested-claim (or nested-in (enclosing)))
-          id  (new-id)
-          _   (.mkdirs (io/file (str (*root*))))
-          tmp (file (*root*) (str id ".lock.tmp"))
-          ch  (open-channel tmp)]
-      (.lock ch)
-      ;; Locked before it has its name, so no reader ever sees an unlocked lock file of a start
-      ;; still being made and takes it for a dead one.
-      (move! tmp (lock-file id))
-      (swap! held assoc id {:ch ch :thread (Thread/currentThread)})
-      (let [rec (with-gate*
-                  (fn []
-                    (let [rec (cond-> {:id        id :state :waiting :kind kind
-                                       :holder    (self-pid) :covers #{} :priority priority
-                                       :arrival   (System/currentTimeMillis)
-                                       :nested-in nest}
-                                first? (assoc :first-measurement? true)
-                                cost   (assoc :cost-bytes (:peak-bytes cost)))]
-                      (write-record! rec)
-                      rec)))]
-        (try
-          (loop [told? false]
-            (let [r (with-gate*
-                      (fn []
-                        (let [{:keys [admit? unmeasured why]} (decide rec (read-records) (*read-host*))]
-                          (if admit?
-                            (let [leased (assoc rec :state :leased)]
-                              (write-record! leased)
-                              {:lease (->lease leased) :unmeasured unmeasured})
-                            {:why why}))))]
-              (if-let [lease (:lease r)]
-                (do (warn-unmeasured! kind (:unmeasured r)) lease)
-                (do (when (and on-wait (not told?)) (on-wait (:why r)))
-                    (Thread/sleep (long poll-ms))
-                    (recur true)))))
-          (catch Throwable t
-            ;; A start that gives up waiting stops holding its place in line.
-            (try (end-all! [#(forget! id) #(swap! held dissoc id) #(.close ch)])
-                 (catch Throwable c (.addSuppressed t c)))
-            (throw t)))))
+          id   (new-id)]
+      ;; Everything a start holds is taken inside `acquiring`, from its first file on: a start
+      ;; that gives up — interrupted, or failing anywhere — leaves none of it behind.
+      (acquiring
+       (fn [hold!]
+         (.mkdirs (io/file (str (*root*))))
+         (let [tmp (file (*root*) (str id ".lock.tmp"))
+               ch  (hold! #(open-channel tmp)
+                          (fn [^FileChannel ch] (.close ch) (delete-if-exists! tmp)))]
+           (.lock ch)
+           ;; Locked before it has its name, so no reader ever sees an unlocked lock file of a
+           ;; start still being made and takes it for a dead one. Its record goes with it.
+           (hold! #(move! tmp (lock-file id)) (fn [_] (forget! id)))
+           (hold! #(swap! held assoc id {:ch ch :thread (Thread/currentThread)})
+                  (fn [_] (swap! held dissoc id)))
+           (let [rec (with-gate*
+                       (fn []
+                         (let [rec (cond-> {:id        id :state :waiting :kind kind
+                                            :holder    (self-pid) :covers #{} :priority priority
+                                            :arrival   (System/currentTimeMillis)
+                                            :nested-in nest}
+                                     first? (assoc :first-measurement? true)
+                                     cost   (assoc :cost-bytes (:peak-bytes cost)))]
+                           (write-record! rec)
+                           rec)))]
+             (loop [told? false]
+               (let [r (with-gate*
+                         (fn []
+                           (let [{:keys [admit? unmeasured why]} (decide rec (read-records) (*read-host*))]
+                             (if admit?
+                               (let [leased (assoc rec :state :leased)]
+                                 (write-record! leased)
+                                 {:lease (->lease leased) :unmeasured unmeasured})
+                               {:why why}))))]
+                 (if-let [lease (:lease r)]
+                   (do (warn-unmeasured! kind (:unmeasured r)) lease)
+                   (do (when (and on-wait (not told?)) (on-wait (:why r)))
+                       (Thread/sleep (long poll-ms))
+                       (recur true))))))))))
     {:refused :unmeasured-kind :kind kind})))
 
 (defn ^{:malli/schema [:=> [:cat :Lease [:set :int]] :Lease]}
