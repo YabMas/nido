@@ -53,18 +53,22 @@
     (fs/create-dirs (fs/parent p))
     (io/write-edn! p (assoc (or (io/read-edn p) {}) issue v))))
 
+(defn- instant [t] (try (java.time.Instant/parse t) (catch Exception _ nil)))
+
 (defn- later? [a b]
-  (let [i #(try (java.time.Instant/parse %) (catch Exception _ nil))
-        ia (i a) ib (i b)]
+  (let [ia (instant a) ib (instant b)]
     (boolean (and ia ib (.isAfter ia ib)))))
 
 (defn- admitted?
   "Whether issue event `issue` is applied: the issue holds no applied version, its applied version
    is this very event — a replay — or the issue's update time is later than the one applied from
-   another event."
-  [project {:keys [issue event-id updated-at]}]
+   another event. At an equal update time an unassignment is the later: a departed issue carries
+   the update time its last complete listing reported, which may be its assignment's own."
+  [project {:keys [issue event-id updated-at kind]}]
   (let [v (applied-version project issue)]
-    (or (nil? v) (= event-id (:event-id v)) (later? updated-at (:updated-at v)))))
+    (or (nil? v) (= event-id (:event-id v)) (later? updated-at (:updated-at v))
+        (and (= "issue-unassigned" kind) (not= "issue-unassigned" (:kind v))
+             (= (instant updated-at) (instant (:updated-at v))) (some? (instant updated-at))))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :map] :any]}
   on-assignment!
@@ -85,5 +89,5 @@
       "issue-unassigned" (when-let [w (ws/find-by-ref project :github-issue (issue-id repo number))]
                            (when (unpromoted? project w) (ws/delete! project (:id w))))
       nil)
-    (applied-version! project issue {:event-id event-id :updated-at updated-at}))
+    (applied-version! project issue {:event-id event-id :updated-at updated-at :kind kind}))
   nil)

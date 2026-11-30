@@ -64,8 +64,9 @@
         (is (= 1 (count (notion-src/status-events :brian page {}))) "a page the cursor never saw")
         (is (empty? (notion-src/status-events :brian page page)) "no change since the cursor, nothing")
         (let [[{:keys [payload]}] (notion-src/status-events :brian moved page)]
-          (is (= {:kind "page-status" :ws-id id :status "Review" :edited-time (at 2)}
-                 (select-keys payload [:kind :ws-id :status :edited-time])))
+          (is (= {:kind "page-status" :br "BR-1" :status "Review" :edited-time (at 2)}
+                 (select-keys payload [:kind :ws-id :br :status :edited-time]))
+              "no payload carries nido's own state")
           (is (m/validate notion-src/events payload)))))))
 
 (deftest notion-sync-orders-reports-by-the-pages-edit-time

@@ -105,10 +105,10 @@
             "every issue event is a variant of the source's union, its update time among it")
         (is (= #{2} (set (keys (:assigned s)))))))))
 
-(deftest an-issue-the-view-cannot-find-departs-at-the-time-it-was-observed-leaving
-  ;; Its own update time cannot be observed, and the time it was last listed with is the
-  ;; assignment's own: an unassignment carrying it would be ordered no later than the assignment
-  ;; it removes, and issue intake would drop it.
+(deftest an-issue-the-view-cannot-find-departs-at-its-last-listed-update-time
+  ;; Its own update time cannot be observed; the version it carries is the one its last complete
+  ;; listing reported, a function of the change alone, so two looks at the departure name it
+  ;; alike. Issue intake orders an unassignment after an assignment of the same time.
   (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
                 gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
                 gh/list-assigned-issues (fn [& _] {:status :ok :issues []})
@@ -118,8 +118,8 @@
           s   (:state (src/pass sc {:merged-cursor "c"
                                     :assigned {1 {:number 1 :url "u1" :title "a" :updated-at "2026-11-26T09:00:00Z"}}}
                                 (collecting out :delivered)))]
-      (is (= ["issue-unassigned:o/r#1@2026-11-27T12:00:00Z"] (map :event-id @out)))
-      (is (= "2026-11-27T12:00:00Z" (-> @out first :payload :updated-at)))
+      (is (= ["issue-unassigned:o/r#1@2026-11-26T09:00:00Z"] (map :event-id @out)))
+      (is (= "2026-11-26T09:00:00Z" (-> @out first :payload :updated-at)))
       (is (empty? (:assigned s))))))
 
 (deftest a-failed-assignment-delivery-keeps-the-last-complete-listing

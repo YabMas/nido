@@ -11,7 +11,9 @@
    dispatches each and `retire!`s it only once its dispatch returned, so every envelope claimed and
    not retired (`claimed`) — one whose dispatch threw, or one a stopped host left — is taken back by
    the host's next dispatch pass and dispatched again in whole. A retired keyed envelope is
-   kept under fired-keys, which is what keeps its key taken; an unkeyed one is deleted.
+   kept under fired-keys, which is what keeps its key taken; an unkeyed one is deleted. How often a
+   claimed envelope's dispatch threw, and the last refusal, are kept beside its claim until it
+   retires (`dispatch-threw!`, `refused`), for intake status to list.
 
    A file in the queue that does not read as an envelope, and an event deliver! refused as
    malformed, are moved to the quarantine for a person to read — never dispatched, never lost."
@@ -24,6 +26,14 @@
    [nido.platform.io :as io]))
 
 (defn- claimed-dir [] (str (fs/path (cstate/coordinator-root) "claimed")))
+
+(defn- threw-dir
+  "Where a claimed envelope's thrown dispatches are kept until it retires — one file per claim,
+   named by the claim's file name."
+  []
+  (str (fs/path (cstate/coordinator-root) "threw")))
+
+(defn- threw-file [claim] (fs/path (threw-dir) (str (fs/file-name claim))))
 
 (defn ^{:malli/schema [:=> [:cat] :Path]}
   quarantine-dir
@@ -198,6 +208,40 @@
   []
   (read-claims (envelope-files (claimed-dir))))
 
+(defn ^{:malli/schema [:=> [:cat :map :string] :any]}
+  dispatch-threw!
+  "Record that claimed `envelope`'s dispatch threw, with `refusal` and when, durably beside its
+   claim — counted once per call. Kept until the envelope retires, for intake status to list
+   (`refused`). An envelope with no claim is left alone."
+  [envelope refusal]
+  (when-let [claim (:queue/claim envelope)]
+    (let [f    (threw-file claim)
+          prev (when (fs/exists? f) (first (read-envelope-file f)))]
+      (fs/create-dirs (threw-dir))
+      (io/write-edn! (str f) {:id      (:id envelope)
+                              :claim   claim
+                              :count   (inc (or (:count prev) 0))
+                              :refusal refusal
+                              :at      (clock/now-iso)}))))
+
+(defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
+  refused
+  "Each claimed envelope whose dispatch has thrown: {:envelope :count :refusal :at} — how often,
+   the last refusal and when. Reads the queue's directories alone, so it answers whether or not
+   the intake host runs. A record whose claim has gone is not listed."
+  []
+  (->> (envelope-files (threw-dir))
+       (keep (fn [f]
+               (let [[r _] (read-envelope-file f)]
+                 (when (and r (:claim r) (fs/exists? (:claim r)))
+                   (let [[env _] (read-envelope-file (:claim r))]
+                     (when env
+                       {:envelope (assoc env :queue/claim (:claim r))
+                        :count    (:count r)
+                        :refusal  (:refusal r)
+                        :at       (:at r)}))))))
+       vec))
+
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   retire!
   "Retire a claimed envelope once its dispatch returned: a keyed one is moved to fired-keys under
@@ -205,6 +249,7 @@
    left alone."
   [envelope]
   (when-let [claim (:queue/claim envelope)]
+    (fs/delete-if-exists (threw-file claim))
     (when (fs/exists? claim)
       (if (keyed? claim)
         (let [dest (fs/path (cstate/fired-keys-dir) (str (key-of claim) ".edn"))]

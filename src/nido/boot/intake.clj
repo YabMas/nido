@@ -413,7 +413,8 @@
   "One dispatch pass: claim what the queue holds, then dispatch, whole and each on its own, every
    envelope claimed and not retired — claimed in this pass or earlier, by this host or one before
    it — retiring each only once its dispatch returned. One whose dispatch throws stays claimed,
-   said with a word, and is dispatched again on the next pass; it stops no other. No order of
+   said with a word and counted beside its claim for intake status to list, and is dispatched
+   again on the next pass; it stops no other. No order of
    dispatch is promised: every outcome an envelope produces is keyed by its identity, and a Lane
    consumer that settles an item changing more than once orders its changes itself."
   [triggers-by-project]
@@ -423,7 +424,9 @@
          (queue/retire! env)
          (catch Throwable t
            (warn "dispatch failed, left claimed — " (or (:id env) (:queue/claim env)) " — "
-                 (ex-message t))))))
+                 (ex-message t))
+           (try (queue/dispatch-threw! env (or (ex-message t) (str (class t))))
+                (catch Throwable t2 (warn "thrown dispatch not recorded — " (ex-message t2))))))))
 
 ;; ── sources ──────────────────────────────────────────────────────────────────
 

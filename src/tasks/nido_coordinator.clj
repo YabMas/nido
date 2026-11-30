@@ -8,6 +8,7 @@
   (:require
    [nido.coordinator.daemon.halt :as halt]
    [nido.coordinator.daemon.supervisor :as sup]
+   [nido.coordinator.source.queue :as queue]
    [nido.coordinator.source.state :as sst]
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
@@ -58,6 +59,18 @@
                                project ws-id address)])]
            line))))
 
+(defn- refused-dispatch-lines
+  "The lines intake status prints for each claimed envelope whose dispatch keeps throwing: its
+   identity, how often, the last refusal and when. Nobody is asked about one; this is where a
+   person sees it."
+  [refused]
+  (when (seq refused)
+    (into [(format "Refused dispatches (%d) — tried again every pass until it retires:" (count refused))]
+          (map (fn [{:keys [envelope count refusal at]}]
+                 (format "  %s  ×%d, last %s — %s"
+                         (or (:id envelope) (:queue/claim envelope)) count at refusal)))
+          refused)))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   status [& _args]
   (doseq [k [:core :intake :dashboard]]
@@ -83,6 +96,7 @@
       (doseq [[h s] states]
         (println (format "  %s %s  (%s, %s)" (name (or (:type s) :unknown)) h (source-health s)
                          (or (:last-polled-at s) "never polled"))))))
+  (run! println (refused-dispatch-lines (try (queue/refused) (catch Exception _ nil))))
   (run! println (sweep-hold-lines (try (work/improvement-holds) (catch Exception _ nil)))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}

@@ -237,12 +237,12 @@
                       nido.coordinator.lane.github-issue-intake/on-assignment! (fn [p i] (swap! assigned conj [p (:kind i)]))
                       nido.coordinator.lane.notion-sync/load-config   (fn [_] nil)
                       nido.coordinator.lane.notion-sync/on-page-changed! (fn [p e _ & _] (swap! changed conj [p (:page-id e)]))
-                      nido.coordinator.lane.notion-sync/on-page-status!  (fn [p e & _] (swap! status conj [p (:ws-id e)]))]
+                      nido.coordinator.lane.notion-sync/on-page-status!  (fn [p e & _] (swap! status conj [p (:br e)]))]
           (doseq [[type payload] [[:github {:kind "pr-merged" :pr "o/r#1"}]
                                   [:github {:kind "issue-assigned" :issue "o/r#2"}]
                                   [:github {:kind "issue-unassigned" :issue "o/r#2"}]
                                   [:notion-pages {:kind "page-changed" :page-id "p1"}]
-                                  [:notion-view {:kind "page-status" :lane-only? true :ws-id "ws-1"}]
+                                  [:notion-view {:kind "page-status" :lane-only? true :br "BR-1"}]
                                   [:notion-view {:id "BR-1" :title "a view arrival"}]]]
             (intake/dispatch! {:id (str type (:kind payload))
                                :broadcast {:type type :source-config {:type type :project :brian}
@@ -251,7 +251,7 @@
           (is (= [[:brian "o/r#1"]] @merged) "no trigger is configured, and the merge still reaches the Lane")
           (is (= [[:brian "issue-assigned"] [:brian "issue-unassigned"]] @assigned))
           (is (= [[:brian "p1"]] @changed))
-          (is (= [[:brian "ws-1"]] @status) "a view's page-status reaches the Lane; its arrival does not"))))))
+          (is (= [[:brian "BR-1"]] @status) "a view's page-status reaches the Lane; its arrival does not"))))))
 
 (deftest a-github-instance-is-one-repository-s
   ;; The cursor and the snapshot of issue numbers belong to the repository observed: github.edn

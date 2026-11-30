@@ -271,11 +271,12 @@
   on-page-status!
   "Consume a Notion view's page-status event of `project` — a linked page's report of its status
    and ball holders at an edit, the same sync facts the :notion-pages report of that edit carries:
-   settled as `settle-report!` says, on the workstream it names among the page's. So whichever
-   watcher's report of an edit is recorded first, the edit's sync action is the one both reports
-   call for, and it is applied. `core`, when given, is {:open? :close!}."
-  [project {:keys [ws-id] :as event} cfg & [core]]
-  (settle-report! project event cfg core ws-id))
+   settled as `settle-report!` says, on the page's workstreams and the one carrying its BR, which
+   this consumer resolves itself — no payload carries nido's own state. So whichever watcher's
+   report of an edit is recorded first, the edit's sync action is the one both reports call for,
+   and it is applied. `core`, when given, is {:open? :close!}."
+  [project {:keys [br] :as event} cfg & [core]]
+  (settle-report! project event cfg core (some->> br (ws/find-by-ref-id project) :id)))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :map [:maybe :map] [:? [:maybe :map]]] :any]}
   on-page-changed!

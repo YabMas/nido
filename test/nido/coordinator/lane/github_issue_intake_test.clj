@@ -105,3 +105,17 @@
         (with-redefs [gh/list-assigned-issues (fn [_ _] {:status :ok :issues []})]
           (poll-and-reconcile! :brian cfg))
         (is (some? (ws/read-ws :brian ws-id)) ":ready + has-session ⇒ kept")))))
+
+(deftest an-unassignment-at-its-assignments-update-time-is-the-later
+  ;; [lane-settles-by-version]: a departed issue carries the update time its last complete listing
+  ;; reported — its assignment's own — and at an equal version an unassignment is the later.
+  (with-tmp
+    (fn [_]
+      (let [t  "2026-11-27T10:00:00Z"
+            ev {:repo "o/r" :number 1 :issue "o/r#1" :url "u1" :title "t1" :updated-at t}]
+        (intake/on-assignment! :brian (assoc ev :kind "issue-assigned" :event-id "a@t"))
+        (is (= #{"o/r#1"} (issue-ids :brian)))
+        (intake/on-assignment! :brian (assoc ev :kind "issue-unassigned" :event-id "u@t"))
+        (is (empty? (ws/list-ids :brian)) "the departure at the same time is applied")
+        (intake/on-assignment! :brian (assoc ev :kind "issue-assigned" :event-id "a@t"))
+        (is (empty? (ws/list-ids :brian)) "a replayed assignment of that time changes nothing")))))

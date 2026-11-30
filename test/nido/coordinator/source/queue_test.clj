@@ -144,3 +144,26 @@
         (is (= [1 2 3] (mapv #(-> % :broadcast :n) (queue/drain!))))
         (is (= [1 2 3] (mapv #(-> % :broadcast :n) (queue/claimed))) "and left claimed, the same"))
       (finally (fs/delete-tree tmp)))))
+
+(deftest a-thrown-dispatch-is-counted-beside-its-claim-until-it-retires
+  ;; [refused-dispatch-shown]: intake status lists how often a claimed envelope's dispatch threw,
+  ;; the last refusal and when — read from the queue alone — and a retired one is listed no more.
+  (let [tmp (fs/create-temp-dir)]
+    (try
+      (with-redefs [core/nido-root (constantly (str tmp))]
+        (cstate/ensure-dirs!)
+        (queue/enqueue-keyed! "k-1" {:target {:project :brian :trigger :x} :payload {:id "1"}})
+        (queue/drain!)
+        (let [[env] (queue/claimed)]
+          (is (empty? (queue/refused)) "nothing threw yet")
+          (queue/dispatch-threw! env "unit already retracted")
+          (queue/dispatch-threw! env "unit still retracted")
+          (let [[r & more] (queue/refused)]
+            (is (nil? more))
+            (is (= "k-1" (-> r :envelope :id)))
+            (is (= 2 (:count r)) "counted once per thrown dispatch")
+            (is (= "unit still retracted" (:refusal r)) "the last refusal")
+            (is (string? (:at r))))
+          (queue/retire! env)
+          (is (empty? (queue/refused)) "dropped with the claim")))
+      (finally (fs/delete-tree tmp)))))

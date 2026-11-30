@@ -92,14 +92,15 @@
 (defn- departed
   "Issue `i`, assigned at the last complete listing and absent from this one, as it stands now —
    viewed, so its unassignment carries the update time GitHub stamped on it. An issue the view
-   cannot find (deleted, or moved) is versioned by the time its departure was observed, so its
-   unassignment is ordered after the assignment it removes. Answers the issue or {:error}."
+   cannot find (deleted, or moved) keeps the update time its last complete listing reported — a
+   function of the change alone, so every look at the departure names it alike — and issue intake
+   orders an unassignment after an assignment of the same time. Answers the issue or {:error}."
   [repo i]
   (let [res (gh/view-issue repo (:number i))]
     (cond
       (not (:error res))                       (merge i (select-keys (:issue res) [:url :title :updated-at]))
       (= :auth (:error res))                   res
-      (re-find #"(?i)could not resolve|not found" (str (:detail res))) (assoc i :updated-at (clock/now-iso))
+      (re-find #"(?i)could not resolve|not found" (str (:detail res))) i
       :else                                    res)))
 
 (defn- assignments!

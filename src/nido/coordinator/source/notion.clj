@@ -153,24 +153,24 @@
   status-events
   "The page-status event of every page in `pages` whose status differs from the one this
    instance's own cursor `prior` last saw for it — each {:event-id :payload}, its payload
-   {:kind page-status :lane-only? true :ws-id :page-id :br :status :edited-time :ballholders},
+   {:kind page-status :lane-only? true :page-id :br :status :edited-time :ballholders},
    the page's edit time and the same sync facts a :notion-pages report of that edit carries — a
    :status of nil when the page's status was cleared.
    `pages` and `prior` are page-id → facts, each carrying the :ws-id of the workstream its BR
-   names (`carried`); a page that gained its workstream since the cursor saw it is reported to it
-   too. Compared with the cursor alone, never with a ledger: ordering a report against what a
+   names (`carried`), and only a page some workstream carries is reported; no payload carries
+   that workstream — notion-sync resolves it from the BR. Compared with the cursor alone, never with a ledger: ordering a report against what a
    workstream already recorded is the Lane's notion-sync, which these events reach and no trigger
    does (:lane-only?). This adapter writes no work record. The event id names the page, the edit
-   it was observed at, its status and the workstream it is reported to."
+   it was observed at and its status — the external change alone."
   [_project pages prior]
   (into []
         (keep (fn [[page-id {:keys [status br ws-id edited-time ballholders]}]]
                 (let [seen (get prior page-id)]
-                  ;; A cleared status (nil) is a change too, delivered like any other.
-                  (when (and br ws-id
-                             (or (not= status (:status seen)) (not= ws-id (:ws-id seen))))
-                    {:event-id (str "page-status:" page-id "@" edited-time "|" status "|" ws-id)
-                     :payload  {:kind "page-status" :lane-only? true :ws-id ws-id
+                  ;; A cleared status (nil) is a change too, delivered like any other. A page
+                  ;; that gained its workstream since is reported to it at its next change.
+                  (when (and br ws-id (not= status (:status seen)))
+                    {:event-id (str "page-status:" page-id "@" edited-time "|" status)
+                     :payload  {:kind "page-status" :lane-only? true
                                 :page-id page-id :br br :status status
                                 :edited-time (str edited-time) :ballholders (vec ballholders)}}))))
         pages))
@@ -296,7 +296,7 @@
    [:map [:kind [:= "page-entered"]] [:page-id :string] [:url :string]
     [:title [:maybe :string]] [:created-time :string] [:edited-time :string]
     [:properties [:map-of :keyword :any]] [:priority {:optional true} :any]]
-   [:map [:kind [:= "page-status"]] [:lane-only? [:= true]] [:ws-id :string]
+   [:map [:kind [:= "page-status"]] [:lane-only? [:= true]]
     [:page-id :string] [:br :string] [:status [:maybe :string]] [:edited-time :string]
     [:ballholders ballholders]]])
 

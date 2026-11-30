@@ -201,7 +201,7 @@
 (defn- page-status [eid ws-id status t]
   {:id eid
    :broadcast {:type :notion-view :source-config {:type :notion-view :project :brian :view :v}
-               :payload {:kind "page-status" :lane-only? true :ws-id ws-id :page-id "pg" :br "BR-5"
+               :payload {:kind "page-status" :lane-only? true :page-id "pg" :br "BR-5"
                          :status status :edited-time t :ballholders []}}})
 
 (defmacro ^:private with-sync [& body]
