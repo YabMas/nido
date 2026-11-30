@@ -38,12 +38,13 @@
 
 (def Need
   "One decision a drain owes the person, tagged by :kind, each kind carrying what deciding it
-   needs: an escalation its workstream, question and options; a proposal its seq, reason, lines
+   needs: an escalation its workstream and every question it asks, each with its context,
+   recommendation and full options; a proposal its seq, reason, lines
    added and removed per recipe field, and its diff; a landing its slice, checks, sites, PR (nil
    where the slice's ledger records none) and the residue its clearance leaves; a close the
    census at zero and the uncovered residue."
   [:multi {:dispatch :kind}
-   [:escalation [:map [:kind [:= :escalation]] [:ws-id :string] [:question :any] [:options :any]]]
+   [:escalation [:map [:kind [:= :escalation]] [:ws-id :string] [:questions [:vector :map]]]]
    [:proposal   [:map [:kind [:= :proposal]] [:seq :int] [:reason :any] [:counts :any] [:diff :any]]]
    [:land       [:map [:kind [:= :land]] [:ws-id :string] [:checks :map] [:sites :any]
                  [:pr [:maybe :string]] [:residue :any]]]
@@ -186,14 +187,13 @@
     (vec (remove #(answered (:seq %)) (ws/entries-of project ws-id :blocker)))))
 
 (defn- escalation
-  "An open escalation as the drain shows it: the workstream it is answered on, its seq, its
-   context, what it asks and its options."
+  "An open escalation as the drain shows it: the workstream it is answered on, its seq, and every
+   question it asks (`report/blocker-questions`), each with its context, recommendation and full
+   options."
   [ws-id b]
-  {:ws-id    ws-id
-   :seq      (:seq b)
-   :summary  (:summary b)
-   :question (report/blocker-question-text b)
-   :options  (mapv #(select-keys % [:label :consequence :recommended?]) (:options b))})
+  {:ws-id     ws-id
+   :seq       (:seq b)
+   :questions (report/blocker-questions b)})
 
 (defn- escalations
   "The drain's open escalations (read through record-drain) and those its slices not closed raise
@@ -316,8 +316,8 @@
 
 (defn- needs
   "The decisions drain `w` owes the person: its open escalations, its pending proposals, its
-   slices awaiting their Land that slice-unlandable admits, and its close once its census reads
-   zero."
+   slices awaiting their Land that slice-unlandable admits, and its close once its position is
+   :drain-exhausted — never while a proposal is pending, which places it at :recipe-proposed."
   [project w escs pending slices uncovered]
   (vec (concat
         (for [e escs] (merge {:kind :escalation} e))
@@ -326,7 +326,7 @@
            :counts (diff-counts (:diff p)) :diff (:diff p)})
         (for [s slices :when (and (= :awaiting-land (:column s)) (nil? (:unlandable s)))]
           (land-need s))
-        (when (= :drain-exhausted (drain/drain-standing w))
+        (when (= :drain-exhausted (drain/drain-position w))
           [{:kind :close :census (select-keys (drain/newest-census w) [:seq :remaining :at])
             :residue (mapv #(select-keys % [:seq :site :disposition]) uncovered)}]))))
 

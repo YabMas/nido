@@ -3426,13 +3426,20 @@
      [:div.drain-acts
       (c/button {:emphasis :primary "data-on:click" (post (drain-act-url d tab "land" ws-id))} "Land")]]))
 
-(defn- escalation-card [d {:keys [ws-id question summary options]}]
+(defn- escalation-card [d {:keys [ws-id questions]}]
   [:div.drain-need
    [:h3.drain-section-h "Escalation on " [:a.mono {:href (ws-page-href (:project d) ws-id)} ws-id]]
-   (when (and summary (not= summary question)) [:p.meta summary])
-   [:p question]
-   (when (seq options)
-     [:ul.drain-list (for [o options] [:li (:label o) (when (:consequence o) [:span.meta (str " — " (:consequence o))])])])
+   (for [{:keys [question context recommendation options]} questions]
+     (list
+      (for [c context] [:p.meta c])
+      [:p question]
+      (when recommendation [:p.meta (str "Recommended: " recommendation)])
+      (when (seq options)
+        [:ul.drain-list
+         (for [o options]
+           [:li (:label o) (when (:recommended? o) " (recommended)")
+            (when (:summary o) [:span (str " — " (:summary o))])
+            (when (:consequence o) [:span.meta (str " — " (:consequence o))])])])))
    [:div.drain-acts (c/link-button {:emphasis :primary :href (ws-page-href (:project d) ws-id)} "Answer")]])
 
 (defn- close-card [d tab {:keys [census residue]}]

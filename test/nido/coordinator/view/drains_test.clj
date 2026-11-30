@@ -187,7 +187,28 @@
         (drain/record-census! p d {:recipe v :remaining 0 :groups []})
         (let [r (view/drain p d)]
           (is (= :exhausted (get-in r [:steps :current])))
-          (is (= [:close] (map :kind (:needs r)))))))))
+          (is (= [:close] (map :kind (:needs r)))))
+        (testing "a pending proposal places the drain at :recipe-proposed: no close is owed"
+          (drain/propose-recipe! p d {:reason "amend" :recipe (assoc a-recipe :steps ["s" "t"])})
+          (is (= [:proposal] (map :kind (:needs (view/drain p d))))))))))
+
+(deftest an-escalation-carries-every-question-with-its-options
+  (with-tmp
+    (fn []
+      (let [{:keys [d]} (drain-with [{:group "a.x" :n 1}])]
+        (ws/append-entry! p d {:kind :blocker}
+                          (pr-str {:format :blocker :summary "the counter overcounts" :after "the coordinator replans"
+                                   :questions [{:id "q1" :question "Narrow the counter?"
+                                                :options [{:label "Narrow" :summary "count only a.*"}
+                                                          {:label "Keep" :summary "leave it"
+                                                           :consequence "the census stays high"}]}
+                                               {:id "q2" :question "Re-run the census now?"}]}))
+        (let [e (first (filter #(= :escalation (:kind %)) (:needs (view/drain p d))))]
+          (is (= ["Narrow the counter?" "Re-run the census now?"] (map :question (:questions e))))
+          (is (= [{:label "Narrow" :summary "count only a.*"}
+                  {:label "Keep" :summary "leave it" :consequence "the census stays high"}]
+                 (:options (first (:questions e))))
+              "every option, its summary included"))))))
 
 (deftest recipes-proposals-and-the-ledger
   (with-tmp

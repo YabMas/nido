@@ -170,3 +170,20 @@
         (is (str/includes? page "data-signals__ifmissing"))
         (is (str/includes? page (str "/_fragment/drain/brian/" d "?tab=coverage")) "the poll fetches the tab it is on")
         (is (< (str/index-of page "data-signals__ifmissing") (str/index-of page "id=\"drain-tab\"")))))))
+
+(deftest an-escalation-card-asks-every-question-with-its-options
+  (with-tmp
+    (fn []
+      (let [{:keys [d]} (a-drain)]
+        (ws/append-entry! p d {:kind :blocker}
+                          (pr-str {:format :blocker :summary "the counter overcounts" :after "the coordinator replans"
+                                   :questions [{:id "q1" :question "Narrow the counter?"
+                                                :options [{:label "Narrow" :summary "count only a.*"}
+                                                          {:label "Keep" :summary "leave it"
+                                                           :consequence "the census stays high"}]}
+                                               {:id "q2" :question "Re-run the census now?"}]}))
+        (let [html (frag d :overview)]
+          (is (str/includes? html "Narrow the counter?"))
+          (is (str/includes? html "Re-run the census now?"))
+          (is (str/includes? html "count only a.*"))
+          (is (str/includes? html "the census stays high")))))))
