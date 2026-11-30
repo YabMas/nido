@@ -422,9 +422,10 @@
      its new text names as `[id]`."
     {:signature [:=> [:catn [:prev :map] [:curr :map]
                             [:findings [:? [:maybe [:sequential :map]]]]] :any]})
-  (Operation widened-spent
-    "The spent claims — offered weakening, splitting or withdrawal — that a superseding baseline or
-     design states more broadly instead: none of what was offered, and no retreat."
+  (Operation widened
+    "The named claims that a superseding baseline or design states more broadly, which is no
+     retreat: a spent claim given none of what its amender was offered, or a claim edited between
+     runs that no reading has tested."
     {:signature [:=> [:catn [:kind [:enum :baseline :design]] [:prev :map] [:curr :map]
                             [:ids [:maybe [:sequential :string]]]]
                  [:vector :map]]})
@@ -457,6 +458,11 @@
     {:signature [:=> [:catn [:retreats [:maybe [:sequential :map]]]] [:vector :map]]})
   (Operation tally "The class counts as a headline says them: the unasked as weakenings, then the rest."
     {:signature [:=> [:catn [:counts [:map-of :keyword :int]]] :string]})
+  (Operation edits
+    "What changed in a record between runs as one line, apart from a run's own weakenings: whose
+     edits, since which entry, the narrowings, those of subjects readings had confirmed, and the
+     claims stated more broadly."
+    {:signature [:=> [:catn [:by-hand :map]] :string]})
   (Operation line "One retreat as a line, marked with its class when it is not unasked."
     {:signature [:=> [:catn [:r :map]] :string]})
   (Operation summary "One line per retreat."

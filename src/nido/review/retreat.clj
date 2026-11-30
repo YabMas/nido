@@ -163,7 +163,7 @@
   #"(?i)\b(?:other than|except|excepting|unless|excluding|apart from|aside from|save for|but not|outside|only (?:when|if|where)|does not cover|not covered|not hidden|does not hide|accepted as)\b")
 
 (def ^:private hedge-re
-  #"(?i)\b(?:can|could|may|might|typically|usually|generally|where possible)\b(?!['’]t|\s*not)")
+  #"(?i)\b(?:can|could|may|might|mostly|typically|usually|generally|where possible)\b(?!['’]t|\s*not)")
 
 (def ^:private disjunct-re
   #"(?i)\bor\b")
@@ -995,15 +995,14 @@
 
 (defn ^{:malli/schema [:=> [:cat [:enum :baseline :design] :map :map [:maybe [:sequential :string]]]
                       [:vector :map]]}
-  widened-spent
+  widened
   "The claims of `ids` that `curr` states more broadly than `prev` does, one `{:id :field :signals
    :detail}` per field: `narrowing` read backwards, with `:signals` naming what `curr` gained
    (`widenings`).
 
-   `ids` are the spent claims, the ones its amender was offered weakening, splitting or withdrawal
-   for because a rewording at the same strength had already been refuted twice. A broader claim is
-   none of those three, and nothing else reports it: it is no retreat, and the amender may well
-   call it a weakening. `kind` is :baseline or :design."
+   A broader claim is no retreat, so nothing else reports it. Over the spent claims it is none of the
+   weakening, splitting or withdrawal their amender was offered; over every claim of a record a
+   person edited it is what no reading has tested. `kind` is :baseline or :design."
   [kind prev curr ids]
   (let [subjects (case kind :baseline (comp survey-subjects as-survey) :design design-subjects)
         claims   (fn [r] (into {} (keep (fn [[label id field text]]
@@ -1020,7 +1019,7 @@
        {:id      id
         :field   field
         :signals (mapv first signals)
-        :detail  (str "spent claim " id "'s " (name field) " "
+        :detail  (str "claim " id "'s " (name field) " "
                       (str/join ", " (map second signals))
                       ": " (clip-change before after))}))))
 
@@ -1117,10 +1116,32 @@
          (when (seq others) (str " (" (str/join ", " others) ")")))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
+  edits
+  "What changed between runs as one line, kept apart from a run's own weakenings: whose edits, since
+   which entry and who judged that one, how many narrowings with those asked for or relocated, the
+   subjects given up though readings had confirmed them — a retreat from what a judge could not
+   reach, not a correction — and the claims stated more broadly, which round 1 is the first to test.
+   `by-hand` is `nido.review.record/by-hand`'s, or the same read back from a report's JSON."
+  [{:keys [record-by after run-id retreats widened] n :seq}]
+  (let [ids    (fn [xs] (str/join ", " (distinct (keep #(or (:id %) (:claim-id %)) xs))))
+        k      (count retreats)
+        {:keys [requested relocated]} (classes retreats)
+        others (for [[c label] [[requested "requested"] [relocated "relocated"]] :when (pos? c)]
+                 (str c " " label))
+        held   (filter (comp seq :confirmed) retreats)]
+    (str (if (= "hand" (name record-by)) "Person's" (str "Run " record-by "'s"))
+         " edits since entry " after " (entry " n "; entry " after " "
+         (if run-id (str "judged by " run-id) "judged by no run") "): "
+         k " narrowing" (when (not= 1 k) "s")
+         (when (seq others) (str " (" (str/join ", " others) ")"))
+         (when (seq held) (str " · reach-driven, readings had confirmed: " (ids held)))
+         (when (seq widened) (str " · strengthened, for round 1 to test: " (ids widened))))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :string]}
   line
   "One retreat as a line: what, the detail, and its class when it is not unasked."
   [r]
-  (str (name (:what r)) " — " (when (:by-hand r) "between runs: ") (:detail r)
+  (str (name (:what r)) " — " (:detail r)
        (case (retreat-class r)
          :requested " [asked for]"
          :relocated " [relocated]"

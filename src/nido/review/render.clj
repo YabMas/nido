@@ -559,9 +559,8 @@
   (mapcat :phases (:rounds report)))
 
 (defn- all-retreats
-  "Every phase's retreats, and round 1's measured against a record amended by hand before it."
   [report]
-  (mapcat #(concat (get-in % [:by-hand :retreats]) (:retreats %)) (all-phases report)))
+  (mapcat :retreats (all-phases report)))
 
 (defn- all-disputes
   [report]
@@ -590,6 +589,9 @@
            ;; record, it never got as far as touching it.
            amended?   "    (nothing — the record claims everything it claimed at the start)"
            :else      "    (no amendment ran — nothing here was even attempted)")
+         (when-let [h (some :by-hand (all-phases report))]
+           (str "\n\n  " (retreat/edits h)
+                (str/join (map #(str "\n    ! " (retreat/line %)) (:retreats h)))))
          ;; Only when there were any. Unlike Weakened — which answers a question
          ;; asked of every run — an objection is an event, and a heading saying
          ;; none occurred would be noise on the overwhelming majority of runs.

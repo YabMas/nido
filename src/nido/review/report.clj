@@ -734,8 +734,8 @@
       ;; :continues is every earlier run whose judgements round 1 read — paired with, inherited a
       ;; refutation count from — with the status each ended in, so a run that picked up where an
       ;; interrupted one died says so instead of leaving the join to the ledger's :run-id stamps.
-      ;; :by-hand is round 1's record when none of those runs wrote it, measured against the entry
-      ;; they judged last (`nido.review.record/by-hand`): its retreats are read nowhere else.
+      ;; :by-hand is what round 1's record gave up and widened against the entry it supersedes, when
+      ;; none of those runs wrote it (`nido.review.record/by-hand`) — never this run's retreats.
       ;; :relation-rulings is the per-id relation-honest ruling :breaks was held to, round by round —
       ;; a reversal between rounds is otherwise readable only in the raw decision output — and
       ;; beside it the judge's inconsistencies the round recorded rather than enforced
@@ -900,7 +900,7 @@
       ;; leaves every line it repaired answered.
       ;; :widened-spent is each spent claim — one its amender was offered weakening, splitting or
       ;; withdrawal for — that the amendment states more broadly instead (`nido.review.retreat/
-      ;; widened-spent`): none of the three it was offered, no retreat, and reported nowhere else.
+      ;; widened`): none of the three it was offered, no retreat, and reported nowhere else.
       ;; :launch is how the amender's agent ended — exit code, turns, transcript, and `:failed`
       ;; when it never completed (`nido.review.record/amender-launch`) — and marks the phase failed
       ;; when the round stopped on it: an amender that died and one that declined both leave no

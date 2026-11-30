@@ -514,12 +514,8 @@
                                  (str "Continues: "
                                       (str/join ", " (for [{:keys [run-id status]} runs]
                                                        (str run-id " (" status ")")))
-                                      (when-let [{:keys [record-by after retreats] n :seq} (:by-hand continued)]
-                                        (str " · record-by " (if (= "hand" (name record-by)) ":hand" record-by)
-                                             ": entry " n " was written after entry " after
-                                             ", the last that run judged — "
-                                             (retreat/tally (retreat/classes retreats))))
                                       "\n"))
+                               (some-> (:by-hand continued) retreat/edits (str "\n"))
                                (when-let [paired (seq (:paired continued))]
                                  (str "Paired: "
                                       (str/join ", " (for [[n ids] paired]

@@ -6425,6 +6425,29 @@
        "    it unchanged. Report each under :swept beneath the finding whose repair\n"
        "    changed the element: :amended if restated, :unaffected if affirmed.\n\n"))
 
+(defn- given-up-block
+  "What an amender is told this baseline gave up before it, or nil with nothing: `gone`
+   (`given-up-before`), and `edited`, round 1's `by-hand`, for what it narrowed and still holds. A
+   false premise removed leaves standing whatever was dropped on its account, and no finding names
+   a subject the record no longer holds."
+  [gone edited]
+  (let [narrowed (remove #(contains? gone (or (:id %) (:claim-id %))) (:retreats edited))]
+    (when (or (seq gone) (seq narrowed))
+      (str "WHAT THIS BASELINE GAVE UP BEFORE. Earlier entries said the following and this\n"
+           "one does not. Most of it was given up for good reason: leave it. But where a\n"
+           "repair here removes an :unknowns or :drift entry, or a claim, that was false, and\n"
+           "something below was given up because of it, read the code and restore what\n"
+           "holds, under the id it had, or say under :stale why not. A restoration is part\n"
+           "of that repair, not a change nobody asked for.\n\n"
+           (bullets (concat
+                     ;; An observation's id is a keyword and a claim's a string, which do not compare.
+                     (for [[id {n :seq :keys [next by text]}] (sort-by (comp str key) gone)]
+                       (str "[" id "] last held at entry " n ", dropped by "
+                            (if (= :hand by) "hand" by) " at entry " next
+                            (when-not (str/blank? text) (str ": " (gist text)))))
+                     (map #(str "since entry " (:after edited) ": " (retreat/line %)) narrowed)))
+           "\n\n"))))
+
 (defn- inherited-block
   "What an amender is told of `inherited` (`inherited-stale`), or nil with none: its sweep must
    answer each question, never pass it over as unaffected."
@@ -6478,9 +6501,9 @@
    a claim on offer the same way. A round that found nothing else was judged sufficient,
    which the opening says rather than calling it a refutation. `by-hand` is `withdrawal-block`'s.
    `refuted-with` is `refutations` over the baseline's lineage, shown for every subject the round
-   touches (`refutations-block`)."
+   touches (`refutations-block`). `given-up` and `edited` are `given-up-block`'s."
   [{:keys [baseline findings out-path stance declared? check-cmd settled refuted-running by-hand
-           refuted-with interface-running inherited-stale]}]
+           refuted-with interface-running inherited-stale given-up edited]}]
   (let [gaps?    (boolean (and (some :blocks findings)
                                 (every? #(or (:blocks %) (:unsettled %)) findings)))
         mixed?   (boolean (and (not gaps?) (some :blocks findings)))
@@ -6563,6 +6586,7 @@
           "the sweep below finds a finding you accepted makes it false.\n\n"))
    stale-rule
    (inherited-block inherited-stale)
+   (given-up-block given-up edited)
    (when (seq (enumerated-ids nil baseline)) (str interface-rule "\n"))
    (replace-rule "baseline")
    (if gaps?
@@ -7560,34 +7584,96 @@
            sort
            (mapv (fn [id] {:run-id id :status (or (run-status id) "unknown")}))))))
 
-(defn- by-hand
-  "Who wrote `subject`, the record round 1 judges, when that is not a run it `continued` — the
-   `continues` rows — and the newest of their judgements in `lineage` read an earlier entry:
-   `{:record-by :seq :after :run-id :retreats}`, :record-by the run that amended it or :hand, :after
-   the entry that run judged last. Nil when a continued run judged `subject` or wrote it.
+(defn- answered-ask-findings
+  "The question decision `j` put to a person, as findings at the ids it was about, when a person
+   answered it before the design at `n` — by writing that design themselves (`hand?`) or on the
+   ledger — else nil. What carries out an answer was asked for as much as what repairs a finding.
+   The question goes under :cites, which orders a retreat but never reads as a repair to be held to:
+   a question offering `either …` states no repair."
+  [project ws-id j n hand?]
+  (when (and (seq (:asks-about j))
+             (or hand? (some #(< (long (:seq j)) (long %) (long n)) (person-answers project ws-id))))
+    (for [id (distinct (map (comp first clause-ref) (:asks-about j)))]
+      {:claim-id id
+       :claim    (str "the question at entry " (:seq j) ", which a person answered")
+       :cites    [(str (:asks j))]})))
 
-   A record amended between runs reaches round 1 with nothing measured: no amend phase of either
-   run wrote it, so no retreat check read it, and only its :supersedes says it changed. :retreats
-   measures it against :after as an amend phase would, against that judgement's findings, each
-   marked :by-hand. `kind` is :baseline or :design, `seq-key` how a judgement names its entry."
+(defn- confirmed-at
+  "The seqs of the judgements in `lineage` that confirmed subject `id` as `was` states it — none when
+   any judgement of those words found against it, since what it gave up then answers a refutation."
+  [project ws-id seq-key lineage was id]
+  (let [words   (get (settled/subjects was) id)
+        read-it (filter #(some-> (seq-key %) (->> (ws/entry-at-seq project ws-id))
+                                 settled/subjects (get id) (= words))
+                        lineage)]
+    (when (and words (not-any? (fn [j] (some #(= id (some-> (:claim-id %) str)) (:findings j))) read-it))
+      (not-empty (into [] (comp (filter #(some #{id} (map str (:confirmed %)))) (keep :seq)) read-it)))))
+
+(defn- by-hand
+  "What changed in `subject`, the record round 1 judges, against the entry it supersedes, when no run
+   this one continued (`continued`, the `continues` rows) wrote it:
+   `{:record-by :seq :after :run-id :retreats :widened}` — :record-by the run that amended it or
+   :hand, :after the superseded entry, and :run-id the run whose judgement of that entry is the
+   newest in `lineage` before `subject`, absent when none judged it. Nil when a continued run's
+   amender wrote `subject`, whose amend phase measured it, or it supersedes nothing readable.
+
+   Against that entry and no older one: the chain may pass through amendments of runs this one
+   never read, and each is its own writer's. :retreats is what `subject` gave up, read as an amend
+   phase reads it against that judgement's findings and the question of it a person answered
+   (`answered-ask-findings`), each marked :by-hand, and an unasked one of a subject readings had
+   confirmed with their seqs as :confirmed (`confirmed-at`). :widened is each claim it states more
+   broadly. `kind` is :baseline or :design, `seq-key` how a judgement names its entry."
   [[project ws-id] kind seq-key subject continued lineage]
-  (when (and project ws-id (:seq subject) (seq continued))
-    (let [runs (into #{} (map (comp str :run-id)) continued)
-          newest (->> lineage (filter #(runs (str (:run-id %)))) (sort-by seq-key) last)
-          p      (some-> newest seq-key)]
-      (when (and p (< p (:seq subject)))
-        (let [row (some #(when (= (:seq subject) (:seq %)) %) (:entries (ws/read-ws project ws-id)))
-              by  (some-> (:amended-by row) str)
-              was (ws/entry-at-seq project ws-id p)]
-          (when (and was (not (runs by)))
-            {:record-by (or by :hand)
-             :seq       (:seq subject)
-             :after     p
-             :run-id    (str (:run-id newest))
-             :retreats  (mapv #(assoc % :by-hand true)
-                              (case kind
-                                :baseline (retreat/baseline-retreats was subject nil (:findings newest))
-                                :design   (retreat/design-retreats was subject (:findings newest))))}))))))
+  (let [base (get-in subject [:supersedes :seq])]
+    (when (and project ws-id base (:seq subject))
+      (let [n     (:seq subject)
+            row   (some #(when (= n (:seq %)) %) (:entries (ws/read-ws project ws-id)))
+            by    (some-> (:amended-by row) str)
+            was   (ws/entry-at-seq project ws-id base)
+            j     (->> lineage
+                       (filter #(and (= base (seq-key %)) (:seq %) (< (long (:seq %)) (long n))))
+                       (sort-by :seq)
+                       last)
+            asked (into (vec (:findings j))
+                        (when j (answered-ask-findings project ws-id j n (nil? by))))
+            kept  (fn [r]
+                    (let [id   (or (:id r) (:claim-id r))
+                          seqs (when (and id (= :unasked (retreat/retreat-class r)))
+                                 (confirmed-at project ws-id seq-key lineage was id))]
+                      (cond-> (assoc r :by-hand true) seqs (assoc :confirmed seqs))))]
+        (when (and was (not-any? #(= by (str (:run-id %))) continued))
+          (cond-> {:record-by (or by :hand)
+                   :seq       n
+                   :after     base
+                   :retreats  (mapv kept
+                                    (case kind
+                                      :baseline (retreat/baseline-retreats was subject nil asked)
+                                      :design   (retreat/design-retreats was subject asked)))
+                   :widened   (retreat/widened kind was subject (keys (settled/subjects was)))}
+            (:run-id j) (assoc :run-id (str (:run-id j)))))))))
+
+(defn- given-up-before
+  "The subjects an entry on the :supersedes chain of `baseline` held and `baseline` does not, as
+   `{id {:seq :next :by :text}}`: the newest entry holding it, the one that dropped it, the run that
+   wrote that one or :hand, and what the subject said."
+  [project ws-id baseline]
+  (when (and project (:seq baseline))
+    (let [rows (into {} (map (juxt :seq :amended-by)) (:entries (ws/read-ws project ws-id)))
+          now  (settled/subjects baseline)]
+      (loop [curr baseline, seen #{}, out {}]
+        (let [prev (some->> (get-in curr [:supersedes :seq]) (ws/entry-at-seq project ws-id))]
+          (if (or (nil? prev) (seen (:seq prev)))
+            out
+            (recur prev (conj seen (:seq prev))
+                   (reduce (fn [m [id content]]
+                             (if (or (contains? now id) (contains? m id))
+                               m
+                               (assoc m id {:seq (:seq prev) :next (:seq curr)
+                                            :by (or (get rows (:seq curr)) :hand)
+                                            :text (subject-text content)})))
+                           out
+                           ;; Prose fields, which an amender restating an older shape moves into claims.
+                           (dissoc (settled/subjects prev) "shape" "composition")))))))))
 
 (defn- unread-amendment?
   "Is the record this round reads one this run amended, with no quiet round of the run since the
@@ -7805,11 +7891,17 @@
                       (when-let [m (:tree-moved judged)] {:tree-moved m})
                       (when again {:rejudged again})
                       (when-let [c (seq (continues run-id (:iter ctx) (merge owed standing) running lineage))]
-                        (merge {:continues (vec c)}
-                               (when-let [h (by-hand ledger :baseline :baseline-seq subject c lineage)]
-                                 {:by-hand h})))
+                        {:continues (vec c)})
+                      (when-let [h (when (and (= 1 (:iter ctx)) (not (get-in ctx [:carry :under-repair])))
+                                     (by-hand ledger :baseline :baseline-seq subject
+                                              (continues run-id (:iter ctx) (merge owed standing) running lineage)
+                                              lineage))]
+                        {:by-hand h})
                       (when-let [k (seq (knock-on-rows knock-ons asked))] {:knock-ons (vec k)})
-                      (when subject (banking asked reading record (:tree-moved judged))))]
+                      (when subject (banking asked reading record (:tree-moved judged))))
+        ;; Round 1 alone measures it, and an amender of any round may undo what it was for.
+        ctx    (cond-> ctx
+                 (:by-hand ctx) (assoc-in [:carry :by-hand] (:by-hand ctx)))]
     (let [answer (if reused (reused-answer reused) (append! ledger record))]
       (with-appended
        (cond
@@ -7931,6 +8023,8 @@
                    :refuted-with (:refuted-with ctx)
                    :inherited-stale (:inherited-stale ctx)
                    :by-hand   (written-by-hand project ws-id prev)
+                   :given-up  (given-up-before project ws-id prev)
+                   :edited    (get-in ctx [:carry :by-hand])
                    :stance    (stages/read-stance project)
                    :declared? (some? (design-check/design-of project (or code-cwd cwd)))})))
 
@@ -8059,7 +8153,7 @@
                           stamped  (appended project ws-id (:seq written) record)
                           ctx' (assoc ctx
                                       :retreats retreats
-                                      :widened-spent (retreat/widened-spent
+                                      :widened-spent (retreat/widened
                                                       :baseline prev record
                                                       (keys (withdrawable prev (:findings ctx) (:refuted-running ctx))))
                                       :disputes disputes
@@ -8321,8 +8415,8 @@
    phases so a finished run's headline says it as the run did:
    :paired, per entry whose single confirmations or :owed rulings this run's readings completed, `{seq [id ...]}`
    over every round; :contradicted, each read-once confirmation a round denied, `[{:id :seq}]`;
-   :continues, round 1's `[{:run-id :status}]`; and :by-hand, round 1's record when those runs did
-   not write it (`by-hand`). Each absent when the run did none of it."
+   :continues, round 1's `[{:run-id :status}]`; and :by-hand, what round 1's record changed against
+   the one it supersedes when those runs did not write it (`by-hand`). Each absent when the run did none of it."
   [report]
   (let [judges (for [round (:rounds report)
                      ph    (:phases round)
@@ -9664,9 +9758,12 @@
                       (when-let [m (:tree-moved judged)] {:tree-moved m})
                       (when again {:rejudged again})
                       (when-let [c (seq (continues run-id (:iter ctx) (merge owed standing) running lineage))]
-                        (merge {:continues (vec c)}
-                               (when-let [h (by-hand ledger :design :design-seq design c lineage)]
-                                 {:by-hand h})))
+                        {:continues (vec c)})
+                      (when-let [h (when (and (= 1 (:iter ctx)) (not (get-in ctx [:carry :under-repair])))
+                                     (by-hand ledger :design :design-seq design
+                                              (continues run-id (:iter ctx) (merge owed standing) running lineage)
+                                              lineage))]
+                        {:by-hand h})
                       (when-let [k (seq (knock-on-rows knock-ons asked))] {:knock-ons (vec k)})
                       (when design (banking asked reading record (:tree-moved judged))))
         traj   (trajectory (:history ctx))
@@ -10168,7 +10265,7 @@
 (defn- enumerated-widened
   "The claims `record` widens past what `intent` names: a claim of `prev` naming a member the
    intent names (`name-re`) that now names a member the intent, and `prev`'s text of it, do not —
-   or that `retreat/widened-spent` reads as stated more broadly. Each a move; none when the intent
+   or that `retreat/widened` reads as stated more broadly. Each a move; none when the intent
    names nothing, since then it lists no scope by name to widen."
   [intent prev record]
   (let [named (names-in (pr-str intent))
@@ -10180,7 +10277,7 @@
         wider (into {} (keep (fn [{:keys [id field signals]}]
                                (when-let [s (and (= :statement field) (seq (filter reach signals)))]
                                  [id (vec s)])))
-                    (retreat/widened-spent :design prev record (keys p)))]
+                    (retreat/widened :design prev record (keys p)))]
     (when (seq named)
       (for [[id before] (sort-by key p)
             :let [after (get r id)
@@ -11043,7 +11140,7 @@
                       (-> (assoc ctx
                                  :amended? true
                                  :retreats retreats
-                                 :widened-spent (retreat/widened-spent
+                                 :widened-spent (retreat/widened
                                                  :design prev record
                                                  (keys (design-spent (:findings ctx) (:refuted-running ctx))))
                                  :disputes disputes

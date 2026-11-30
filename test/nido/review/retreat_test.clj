@@ -761,6 +761,13 @@
     (is (= [] (retreat/design-retreats prev curr))
         "the same id still listed is no property the design newly claims holds")))
 
+(deftest losing-mostly-widens-a-claim
+  ;; Seen live (29c064): the hand edit that dropped `mostly` is the sentence round 1 refuted.
+  (let [[prev curr] (for [s ["It lives mostly in its claims rather than its own row."
+                             "Everything else known about an entity is in its claims, not its own row."]]
+                      (assoc-in model-baseline [:model :claims 0 :statement] s))]
+    (is (= [:hedge-lost] (mapcat :signals (retreat/widened :baseline prev curr ["k1"]))))))
+
 (deftest a-spent-claim-stated-more-broadly-is-widened
   ;; Seen live (baseline-loop-1bb66448 round 4): a claim refuted twice was offered weakening,
   ;; splitting or withdrawal; the amender said it weakened it, widened it instead, and round 5
@@ -769,12 +776,12 @@
         after  "The no-text verdict is an ex-info whose :type is ::document-intelligence/no-extractable-text. Extraction raises it only through throw-no-extractable-text!, for a text view it finds blank (a page vector, fresh or cached, whose every page is blank, or a blank cached joined-text derivative)."
         prev   (assoc-in model-baseline [:model :claims 0 :statement] before)
         curr   (assoc-in model-baseline [:model :claims 0 :statement] after)
-        [w :as ws] (retreat/widened-spent :baseline prev curr ["k1"])]
+        [w :as ws] (retreat/widened :baseline prev curr ["k1"])]
     (is (= 1 (count ws)))
     (is (= ["k1" :statement] [(:id w) (:field w)]))
     (is (some #{:disjunct-gained} (:signals w)) "it gained 'or a blank cached joined-text derivative'")
-    (is (= [] (retreat/widened-spent :baseline prev curr ["k2"])) "only a spent claim is held to its offer")
-    (is (= [] (retreat/widened-spent :baseline curr
+    (is (= [] (retreat/widened :baseline prev curr ["k2"])) "only a spent claim is held to its offer")
+    (is (= [] (retreat/widened :baseline curr
                                      (assoc-in curr [:model :claims 0 :statement]
                                                (str/replace after ", or a blank cached joined-text derivative" ""))
                                      ["k1"]))

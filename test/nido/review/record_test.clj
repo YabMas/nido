@@ -17,6 +17,7 @@
    [nido.coordinator.report.model :as model]
    [nido.review.codex :as codex]
    [nido.review.record :as record]
+   [nido.review.retreat :as retreat]
    [nido.review.settled :as settled]
    [nido.review.stages :as stages]))
 
@@ -3173,32 +3174,116 @@
       (is (nil? (#'record/continues "baseline-loop-me" 2 standing {"citation-helpers" 2} lineage))
           "past round 1 the run reads its own amendments, which no earlier run judged"))))
 
-(deftest round-1-names-a-record-written-by-hand-after-the-run-it-continues
-  ;; Seen live (110ff6): the predecessor's last round judged entry 11 and had no amend phase; entry
-  ;; 12 was appended by hand a minute later and dropped a falsifier R1 then re-found, and nothing
-  ;; measured what it gave up.
-  (let [judged  {:format :baseline :seq 11
-                 :load-bearing [{:id "c1" :property "a blank text view is never served as content"
-                                 :falsified-by "serving a blank text view as content, or a null page"}]}
-        by-hand (assoc-in judged [:load-bearing 0 :falsified-by] "a null page")
-        by-hand (assoc by-hand :seq 12)
-        lineage [{:seq 20 :baseline-seq 11 :run-id "baseline-loop-prev" :findings []}]
-        rows    (atom [{:seq 11} {:seq 12}])]
-    (with-redefs [ws/read-ws      (fn [_ _] {:entries @rows})
-                  ws/entry-at-seq (fn [_ _ n] (when (= 11 n) judged))]
-      (let [h (#'record/by-hand [:nido "ws-1"] :baseline :baseline-seq by-hand
-                                [{:run-id "baseline-loop-prev" :status "max-iters"}] lineage)]
-        (is (= :hand (:record-by h)) "no run's amender stamped the entry")
-        (is (= [12 11 "baseline-loop-prev"] ((juxt :seq :after :run-id) h)))
-        (is (seq (:retreats h)) "the dropped falsifier is measured as an amend phase would have")
-        (is (every? :by-hand (:retreats h))))
-      (reset! rows [{:seq 11} {:seq 12 :amended-by "baseline-loop-prev"}])
-      (is (nil? (#'record/by-hand [:nido "ws-1"] :baseline :baseline-seq by-hand
-                                  [{:run-id "baseline-loop-prev"}] lineage))
-          "an entry the continued run's own amender wrote was measured by its amend phase")
-      (is (nil? (#'record/by-hand [:nido "ws-1"] :baseline :baseline-seq (assoc judged :seq 11)
-                                  [{:run-id "baseline-loop-prev"}] lineage))
-          "the record that run last judged is no amendment at all"))))
+(defn- measured-by-hand
+  "`record/by-hand` over a ledger holding `entries`, `rows` its index rows and `answers` the seqs of
+   what a person answered on it."
+  [{:keys [entries rows answers]} kind subject continued lineage]
+  (with-redefs [ws/read-ws            (fn [_ _] {:entries rows})
+                ws/entry-at-seq       (fn [_ _ n] (some #(when (= n (:seq %)) %) entries))
+                record/person-answers (fn [_ _] (vec answers))]
+    (#'record/by-hand [:nido "ws-1"] kind (case kind :baseline :baseline-seq :design :design-seq)
+                      subject continued lineage)))
+
+(defn- a-baseline
+  [n falsified-by & [supersedes]]
+  (cond-> {:format :baseline :seq n
+           :load-bearing [{:id "c1" :property "a blank text view is never served as content"
+                           :falsified-by falsified-by}]}
+    supersedes (assoc :supersedes {:seq supersedes :why "w"})))
+
+(def ^:private both "serving a blank text view as content, or a null page")
+
+(deftest a-record-edited-between-runs-is-measured-against-the-entry-it-supersedes
+  ;; Seen live (c8bb86, 948901): measured against the entry the continued run judged last, the
+  ;; amendments of every run in between read as one hand edit.
+  (let [entries [(a-baseline 12 both) (a-baseline 24 "a null page" 12) (a-baseline 96 "a null page" 24)]
+        lineage [{:seq 13 :baseline-seq 12 :run-id "old"} {:seq 25 :baseline-seq 24 :run-id "between"}]
+        rows    [{:seq 12} {:seq 24 :amended-by "between"} {:seq 96}]
+        ledger  {:entries entries :rows rows}
+        h       (measured-by-hand ledger :baseline (last entries) [{:run-id "old"}] lineage)]
+    (is (= [:hand 96 24 "between"] ((juxt :record-by :seq :after :run-id) h))
+        "whatever run judged the superseded entry, continued or not")
+    (is (= [] (:retreats h)) "what run `between` gave up at 24 is not the hand edit's")
+    (is (= "between" (:record-by (measured-by-hand ledger :baseline (second entries) [{:run-id "old"}] lineage)))
+        "a run's own edits are named as that run's")
+    (is (nil? (measured-by-hand ledger :baseline (second entries) [{:run-id "between"}] lineage))
+        "an entry the continued run's amender wrote was measured by its amend phase")
+    (is (nil? (measured-by-hand ledger :baseline (first entries) [] lineage))
+        "a record superseding nothing changed nothing")))
+
+(deftest a-finding-of-the-superseded-entrys-judgement-orders-a-hand-edit
+  ;; Seen live (332c9e): the run whose finding ordered the edit was not among those continued.
+  (let [entries [(a-baseline 37 both) (a-baseline 39 "a null page" 37)]
+        measure #(measured-by-hand {:entries entries :rows [{:seq 37} {:seq 39}]}
+                                   :baseline (last entries) [] [%])
+        finding {:seq 38 :baseline-seq 37 :run-id "r" :findings [{:claim-id "c1" :claim "a blank view is served"}]}]
+    (is (every? :ordered (:retreats (measure finding))))
+    (is (seq (:retreats (measure finding))))
+    (is (not-any? :ordered (:retreats (measure (assoc finding :seq 40))))
+        "a judgement made after the edit did not order it")))
+
+(deftest a-hand-edit-dropping-what-readings-confirmed-is-marked-with-them
+  ;; Seen live (62c27f): the clause one judge could not reach was dropped after others confirmed it.
+  (let [entries [(a-baseline 5 both) (a-baseline 8 "a null page" 5)]
+        measure #(:retreats (measured-by-hand {:entries entries :rows [{:seq 5} {:seq 8}]}
+                                              :baseline (last entries) [] %))]
+    (is (= [[6]] (map :confirmed (measure [{:seq 6 :baseline-seq 5 :confirmed ["c1"]}
+                                           {:seq 7 :baseline-seq 5 :unchecked [{:id "c1"}]}]))))
+    (is (= [nil] (map :confirmed (measure [{:seq 6 :baseline-seq 5 :confirmed ["c1"]}
+                                           {:seq 7 :baseline-seq 5 :findings [{:claim-id "c1" :claim "false"}]}])))
+        "a clause a reading refuted was corrected")))
+
+(deftest a-person-answering-a-design-ask-orders-the-edit-that-carries-it-out
+  ;; Seen live (fcb9d9): entry 37 carried out the answer to entry 36's question and read as a weakening.
+  (let [design  (fn [n s & [sup]]
+                  (cond-> {:format :design :seq n
+                           :model {:claims [{:id "link" :statement s :falsified-by "x"}]}}
+                    sup (assoc :supersedes {:seq sup :why "Clickable once complete"})))
+        entries [(design 35 "It is removed or rendered as its link.") (design 37 "It is rendered as its link." 35)]
+        ask     {:seq 36 :design-seq 35 :run-id "r" :asks "Either removed while streaming, or a link?"}
+        measure (fn [j ledger]
+                  (:retreats (measured-by-hand (merge {:entries entries :rows [{:seq 35} {:seq 37}]} ledger)
+                                               :design (last entries) [] [j])))
+        about   (assoc ask :asks-about ["link#1"])]
+    (is (= [:requested] (map retreat/retreat-class (measure about {})))
+        "ordered, and the question's `either` is no repair the edit went past")
+    (is (= [:unasked] (map retreat/retreat-class (measure ask {}))) "a question about no id governs none")
+    (is (= [:unasked] (map retreat/retreat-class
+                           (measure about {:rows [{:seq 35} {:seq 37 :amended-by "a-run"}]})))
+        "a run's edit carries out no answer nobody gave")
+    (is (= [:requested] (map retreat/retreat-class
+                             (measure (assoc about :seq 34)
+                                      {:rows [{:seq 35} {:seq 37 :amended-by "a-run"}] :answers [36]}))))))
+
+(deftest a-baseline-amender-is-told-what-earlier-entries-gave-up
+  ;; Seen live (c8bb86): one run dropped a module as absent; a later one proved it present, removed
+  ;; that premise, and nobody restored the module.
+  (let [module  (fn [id] {:id id :module (str id " reads the store") :hides "h"})
+        entries [{:seq 12 :modules [(module "inspector") (module "store")] :shape "s"}
+                 {:seq 19 :modules [(module "store")] :supersedes {:seq 12 :why "w"}}
+                 {:seq 96 :modules [(module "store")] :supersedes {:seq 19 :why "w"}}]
+        gone    (with-redefs [ws/read-ws      (fn [_ _] {:entries [{:seq 12} {:seq 19 :amended-by "run-78"} {:seq 96}]})
+                              ws/entry-at-seq (fn [_ _ n] (some #(when (= n (:seq %)) %) entries))]
+                  (#'record/given-up-before :nido "ws-1" (last entries)))
+        block   (#'record/given-up-block gone {:after 19 :retreats [{:what :narrowed :id "c1" :detail "claim c1 lost a clause"}
+                                                                    {:what :module-dropped :id "inspector" :detail "twice"}]})]
+    (is (= {"inspector" {:seq 12 :next 19 :by "run-78" :text "inspector reads the store"}} gone)
+        "further back than the entry the record supersedes, with who dropped it")
+    (is (str/includes? block "[inspector] last held at entry 12, dropped by run-78 at entry 19: inspector reads the store"))
+    (is (str/includes? block "since entry 19: narrowed — claim c1 lost a clause"))
+    (is (not (str/includes? block "twice")) "a dropped subject is said once")
+    (is (str/includes? (record/amend-prompt {:baseline (last entries) :findings [{:claim-id "store" :claim "x"}]
+                                             :out-path "/o" :given-up gone})
+                       "WHAT THIS BASELINE GAVE UP BEFORE"))
+    (is (str/includes? (#'record/given-up-block (assoc gone :slow-read {:seq 12 :next 19 :by :hand :text "t"})
+                                                {:after 19 :retreats [{:what :narrowed :id "c1" :detail "d"}]})
+                       "[:slow-read] last held at entry 12, dropped by hand at entry 19: t")
+        "an observation's keyword id beside a module's string id")
+    (is (= #{"inspector" :slow-read}
+           (with-redefs [ws/read-ws      (fn [_ _] {:entries []})
+                         ws/entry-at-seq (fn [_ _ n] (when (= 12 n) (assoc (first entries) :health [{:id :slow-read}])))]
+             (set (keys (#'record/given-up-before :nido "ws-1" (second entries)))))))
+    (is (nil? (#'record/given-up-block {} nil)))))
 
 (deftest a-round-names-the-subjects-it-asks-again-only-for-their-context
   ;; Watched: a claim confirmed and then refuted at one tree on the same words read as a bare
