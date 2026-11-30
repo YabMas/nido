@@ -7,8 +7,8 @@
    nothing — a port probe, `tcp-open?` — starts nothing. The first byte starts the runtime's
    on-demand group once, under the runtime's lifecycle lock: the JVM, its nREPL on a filesystem
    socket, then each app on it, by its start form over that socket. What the client sent meanwhile
-   is held, and relayed in order once its target answers — the nREPL as soon as the JVM's socket
-   does, an app port once its app does — and the replies come back unchanged, so the client speaks
+   is held, and relayed in order once its target is ready — an app port once its app answers, the
+   nREPL once every app on the JVM has started — and the replies come back unchanged, so the client speaks
    to the front as it would to the JVM. A client that gives up first sees its call fail; the start
    goes on.
 
@@ -168,8 +168,9 @@
    that a stop which threw left running, nor keep a pid that is gone, nor release a client to a
    JVM that does not answer.
 
-   A running group's readiness is each listener's own target's: the nREPL's is its socket's, ready
-   since it answers; an app's is its own bound port's, ready when that answers. An app whose port does not
+   A running group's readiness is each listener's own target's: an app's is its own bound port's,
+   ready when that answers; the nREPL's is ready once every app on it runs, as at a start
+   (`run-start!`), so no client eval loads code alongside a start form. An app whose port does not
    — stopped by the stop that failed, or never started by the start that did — is started again
    under the runtime's lock, and what its port holds is released only once it answers. Returns
    whether the JVM runs; never throws."
@@ -184,20 +185,25 @@
             down    (into {} (for [[d s] (app-services cfg session)
                                    :when (not (proc/tcp-open? (:bind-port s)))]
                                [(:name d) [d s]]))]
-        (doseq [[k p] ready :when (not (contains? down k))] (deliver p {:ok true}))
+        (doseq [[k p] ready :when (not (contains? down k)) :when (not= :repl k)] (deliver p {:ok true}))
         (swap! front assoc :phase :running :jvm-pid pid :ready ready :last-traffic (now-ms))
-        (doseq [[k [d s]] down]
-          (future
-            (deliver (get ready k)
-                     (try (lifecycle/with-runtime-lock (:instance-id cfg) :on-demand-app-restart
-                            (fn []
-                              (if (eval-svc/start-app! d s (:context session))
-                                {:ok true}
-                                {:error (ex-info (str "The app " (name k) " did not open port "
-                                                      (:bind-port s) " after its start form") {})})))
-                          (catch Throwable e
-                            (core/log-step (str "warning: restarting the app " (name k) ": " (ex-message e)))
-                            {:error e}))))))
+        (let [restarts
+              (doall
+               (for [[k [d s]] down]
+                 (future
+                   (deliver (get ready k)
+                            (try (lifecycle/with-runtime-lock (:instance-id cfg) :on-demand-app-restart
+                                   (fn []
+                                     (if (eval-svc/start-app! d s (:context session))
+                                       {:ok true}
+                                       {:error (ex-info (str "The app " (name k) " did not open port "
+                                                             (:bind-port s) " after its start form") {})})))
+                                 (catch Throwable e
+                                   (core/log-step (str "warning: restarting the app " (name k) ": " (ex-message e)))
+                                   {:error e}))))))]
+          ;; The JVM answers whether or not an app restart succeeds, so the nREPL is ready once
+          ;; they have all ended.
+          (future (run! deref restarts) (deliver (:repl ready) {:ok true}))))
       (swap! front assoc :phase :absent :jvm-pid (when alive? pid)))
     alive?))
 
@@ -245,8 +251,9 @@
       (record-start! front :ready nil at))))
 
 (defn- run-start!
-  "Start the runtime's on-demand group — the JVM, then each app on it — delivering each port's
-   readiness as it comes, and record the start however it ends. A start that fails is settled
+  "Start the runtime's on-demand group — the JVM, then each app on it — delivering each app port's
+   readiness as its app answers and the nREPL's once every app has started, and record the start
+   however it ends. A start that fails is settled
    (`fail-start!`) under the same hold of the runtime's lock it was made under; only telling the
    waiting connections is left until after it."
   [front]
@@ -267,13 +274,18 @@
                                                          :jvm-started (proc/process-started pid))
                                                   (note-jvm! cfg pid))))]
               (assert-port-file! cfg)
-              (ready! front :repl)
               (doseq [[d s] (app-services cfg session)]
                 (when-not (eval-svc/start-app! d (assoc s :fresh-jvm? true) (:context session))
                   (throw (ex-info (str "The app " (name (:name d)) " did not open port " (:bind-port s)
                                        " after its start form")
                                   {:service (:name d) :bind-port (:bind-port s)})))
                 (ready! front (:name d)))
+              ;; The nREPL is released only now. A start form loads the app's code, and a client
+              ;; eval loading it alongside — a `(require … :reload)` — races it: Clojure's loads are
+              ;; not safe on two threads, so one of them finds a namespace half-defined ("No such
+              ;; var") and the start fails. A failed app start rolls the JVM back in any case, so
+              ;; an nREPL released earlier would have been closed under its client.
+              (ready! front :repl)
               (swap! front assoc :phase :running :last-traffic (now-ms)))
             (catch Throwable e
               (reset! handled? true)

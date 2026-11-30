@@ -353,30 +353,55 @@
               (is (= :bypassed (:admission rec)) (str (:outcome rec) " records its admission bypassed")))))
         (finally (cleanup fx))))))
 
-(deftest an-nrepl-triggered-start-is-recorded-ready-when-the-jvm-answers
-  (let [{:keys [cfg log redefs front] :as fx} (fixture {})
-        cfg  (assoc cfg :apps [{:service :app :port 1 :bind-port 2}])
-        _    (swap! front assoc :cfg cfg)
-        jvm-ready (atom nil)]
+(defn- app-fixture
+  "A fixture whose runtime runs one app, `:app`, with `start-app!` standing in for its start form."
+  [start-app!]
+  (let [{:keys [cfg front redefs] :as fx} (fixture {})
+        cfg (assoc cfg :apps [{:service :app :port 1 :bind-port 2}])]
+    (swap! front assoc :cfg cfg)
+    (assoc fx :cfg cfg
+           :redefs (assoc redefs
+                          #'state/read-session (fn [_] {:name "t"
+                                                        :service-defs [{:type :eval :name :app}]
+                                                        :service-states {:app {:bind-port 2}}})
+                          #'eval-svc/start-app! start-app!))))
+
+(defn- start-records [log]
+  (keep #(when (and (vector? %) (= :record (first %))) (second %)) @log))
+
+;; Failure 20261130T113818183-4963cc05: an agent's `(require … :reload)` was let through while the
+;; start form's `(require 'development :reload)` ran, the two loads raced, and the start failed on
+;; "No such var: p/unwrap".
+(deftest an-nrepl-call-is-not-relayed-while-a-start-form-runs
+  (let [app-done (atom nil)
+        {:keys [cfg log redefs front] :as fx}
+        (app-fixture (fn [& _] (Thread/sleep 800) (reset! app-done (System/currentTimeMillis)) true))]
     (try
-      (with-redefs-fn (assoc redefs
-                             #'state/read-session (fn [_] {:name "t"
-                                                           :service-defs [{:type :eval :name :app}]
-                                                           :service-states {:app {:bind-port 2}}})
-                             #'process/start-jvm! (let [f (get redefs #'process/start-jvm!)]
-                                                    (fn [c] (let [pid (f c)] (reset! jvm-ready (System/currentTimeMillis)) pid)))
-                             #'eval-svc/start-app! (fn [& _] (Thread/sleep 800) false))
+      (with-redefs-fn redefs
         (fn []
-          (is (= "x" (call (:nrepl-port cfg) "x" 3000)) "the nREPL call is answered once the JVM is")
+          (is (= "x" (call (:nrepl-port cfg) "x" 3000)) "the nREPL call is answered once the app has started")
+          (let [answered (System/currentTimeMillis)]
+            (is (some? @app-done))
+            (is (<= @app-done answered) "and not while its start form ran"))
+          (await-phase front :running)
+          (let [[rec :as recs] (start-records log)]
+            (is (= 1 (count recs)) (str "one start, one record: " (pr-str recs)))
+            (is (= :ready (:outcome rec)))
+            (is (<= @app-done (.toEpochMilli (java.time.Instant/parse (:ended-at rec))))
+                "and it is ready when the app is, not when the JVM answered"))))
+      (finally (cleanup fx)))))
+
+(deftest an-nrepl-triggered-start-whose-app-fails-fails
+  (let [{:keys [cfg log redefs front] :as fx} (app-fixture (fn [& _] (Thread/sleep 300) false))]
+    (try
+      (with-redefs-fn redefs
+        (fn []
+          (is (nil? (call (:nrepl-port cfg) "x" 3000))
+              "the JVM a failed app start leaves is rolled back, so its nREPL never answers the call")
           (await-phase front :absent)
           (Thread/sleep 100)
-          (let [recs (keep #(when (and (vector? %) (= :record (first %))) (second %)) @log)
-                rec  (first recs)]
-            (is (= 1 (count recs)) (str "one start, one record: " (pr-str recs)))
-            (is (= :ready (:outcome rec)) "the app failing after the JVM answered does not fail the nREPL's start")
-            (is (< (- (.toEpochMilli (java.time.Instant/parse (:ended-at rec))) @jvm-ready) 500)
-                "and it ended when the JVM answered, not when the app gave up"))
-          (is (some #(and (vector? %) (= :failure (first %))) @log) "the app's failure is kept all the same")))
+          (is (= [:failed] (map :outcome (start-records log))))
+          (is (some #(and (vector? %) (= :failure (first %))) @log) "the app's failure is kept")))
       (finally (cleanup fx)))))
 
 (deftest a-client-sending-during-a-start-is-held-only-up-to-the-limit
