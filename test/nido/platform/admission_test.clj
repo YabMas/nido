@@ -443,3 +443,16 @@
     (is (= 2 @runs) "run again under the lease")
     (is (= 1 @started) "and the start it needed made")
     (is (empty? (:leases (admission/status))))))
+
+(deftest a-release-that-throws-leaves-no-other-lease-held
+  (let [real   admission/release!
+        tried  (atom [])]
+    (is (thrown-with-msg?
+         Exception #"release failed"
+         (with-redefs [admission/release! (fn [lease]
+                                            (swap! tried conj (:kind lease))
+                                            (real lease)
+                                            (when (= 1 (count @tried)) (throw (ex-info "release failed" {}))))]
+           (admission/with-admission-scope :light {:lease-first? true :with #{:heavy}} (constantly :done)))))
+    (is (= #{:light :heavy} (set @tried)) "every lease's release was attempted")
+    (is (empty? (:leases (admission/status))))))

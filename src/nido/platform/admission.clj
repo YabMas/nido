@@ -185,9 +185,17 @@
                (catch IllegalStateException _ true)
                (catch Exception _ false))))))
 
+(defn- end-all!
+  "Run every cleanup in `steps`, each a fn of no arguments, whatever any of them throws — eagerly,
+   never as a side effect of a lazy sequence something may stop reading — then raise the first
+   throw. Every cleanup here ends what it holds through this, so one that fails never leaves the
+   others' leases, lock files or channels held."
+  [steps]
+  (when-let [e (first (into [] (keep #(try (%) nil (catch Throwable t t))) steps))]
+    (throw e)))
+
 (defn- forget! [id]
-  (delete-if-exists! (record-file id))
-  (delete-if-exists! (lock-file id)))
+  (end-all! [#(delete-if-exists! (record-file id)) #(delete-if-exists! (lock-file id))]))
 
 (defn- read-records
   "Every live record, oldest first; a dead one is removed on the way. A record's `:nested-in`
@@ -513,8 +521,7 @@
               (:value r))))
         (finally
           ;; Every lease ends, even past one whose release throws; the first such throw is raised.
-          (when-let [e (first (keep #(try (release! %) nil (catch Exception e e)) (vals @leases)))]
-            (throw e)))))))
+          (end-all! (map (fn [lease] #(release! lease)) (vals @leases))))))))
 
 (defn ^{:malli/schema [:=> [:cat :keyword :map fn?] :any]}
   admitted-start
@@ -589,9 +596,8 @@
                     (recur true)))))
           (catch Throwable t
             ;; A start that gives up waiting stops holding its place in line.
-            (forget! id)
-            (swap! held dissoc id)
-            (.close ch)
+            (try (end-all! [#(forget! id) #(swap! held dissoc id) #(.close ch)])
+                 (catch Throwable c (.addSuppressed t c)))
             (throw t)))))
     {:refused :unmeasured-kind :kind kind})))
 
@@ -612,10 +618,11 @@
   "End `lease`. A lease also ends when its holder's process does."
   [lease]
   (let [id (:id lease)]
-    (forget! id)
-    (when-let [{:keys [ch]} (get @held id)]
-      (swap! held dissoc id)
-      (.close ^FileChannel ch))
+    ;; The channel closes even when the record will not go: its lock is what keeps the lease live.
+    (end-all! [#(forget! id)
+               #(when-let [{:keys [ch]} (get @held id)]
+                  (swap! held dissoc id)
+                  (.close ^FileChannel ch))])
     nil))
 
 (defn- bb-binary
