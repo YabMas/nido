@@ -3408,6 +3408,34 @@
                     (is (= 1 (count (blockers entries)))
                         "a question already in the person's hands is not parked twice"))))))
 
+(deftest a-question-re-posed-a-second-round-running-stops-the-run
+  ;; Watched (ws-20261017-935d96): q1-q5 were re-posed unchanged from round 2 to round 6 while the
+  ;; amender repaired a derivable finding each round, growing the mechanism q5 asked was worth it,
+  ;; and the run rode to the cap with its last decision unjudged.
+  (let [reposing (assoc asking-with-a-repair :reasks 40)
+        go       (fn [entries]
+                   (on-ledger entries
+                              #(with-redefs [record/design-decision! (fn [_] reposing)]
+                                 (run record/design-judge-stage (ctx :iter 3)))))
+        asked    {40 (assoc (decision :ask) :seq 40 :run-id "r1")}]
+    (testing "re-posed by the round before as well"
+      (let [out (go (atom (assoc asked 41 (assoc reposing :seq 41 :run-id "r1"))))]
+        (is (= :asked (:status out)) "no third round of repairs around the person's question")
+        (is (some (complement :for-person) (:findings out))
+            "the derivable findings are handed to the person with it")))
+    (testing "re-posed for the first time this run"
+      (is (nil? (:status (go (atom (assoc asked 41 (assoc (decision :amend) :seq 41 :run-id "r1"))))))
+          "the amender still repairs what it can before the question stands"))
+    (testing "re-posed by another run's round"
+      (is (nil? (:status (go (atom (assoc asked 41 (assoc reposing :seq 41 :run-id "r0"))))))))
+    (testing "a person who picked Let it run"
+      (is (nil? (:status (go (atom (assoc asked
+                                          41 (assoc reposing :seq 41 :run-id "r1")
+                                          42 (assoc (#'record/run-asked-blocker reposing 41 "r1" 2) :seq 42)
+                                          43 {:format :blocker-answered :seq 43 :blocker-seq 42
+                                              :summary "Let it run"})))))
+          "is not overruled by the stop"))))
+
 (deftest the-parked-question-is-a-blocker-the-ledger-takes
   (let [b (#'record/run-asked-blocker {:recommend :ask :asks "is this worth building now?"} 45 "r1" 1)]
     (is (= b (report/validate-event :blocker b)))))

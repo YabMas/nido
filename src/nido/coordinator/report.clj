@@ -2967,8 +2967,8 @@
    :for-person, on an :ask's finding, marks one whose only repair is the question in :asks.
    Absent, the finding is a derivable defect, which the round repairs before the person is asked.
    :judge-marked false is the judge's own for_person false on an :ask's finding that the question
-   would otherwise have taken — its claim named for :asks, or a cite quoting the intent. The judge's
-   mark stands and the finding stays derivable; this keeps the disagreement readable.
+   would otherwise have taken by a cite quoting the intent. The judge's mark stands and the finding
+   stays derivable; this keeps the disagreement readable.
 
    :claim-paired marks a :claim-id the judge did not give: nido paired the finding with the one
    claim its prose names. Read it as nido's attribution, not the judge's.

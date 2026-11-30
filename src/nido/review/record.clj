@@ -2418,17 +2418,15 @@
    "             Classify a finding by its REPAIR, never by its claim. One whose\n"
    "             only repair is outside the record is for_person: filing or naming\n"
    "             a follow-up ref, deciding scope, editing the intent. Name every\n"
-   "             claim id your asks decides in asks_about. A claim named there can\n"
-   "             carry a derivable defect as well — a path it misses, a clause the\n"
-   "             code contradicts — and that defect is its own finding with\n"
-   "             for_person false written out: unmarked, a finding on an asked\n"
-   "             claim is filed as the person's, and the amender never sees it.\n"
-   "             One finding with two repairs is two findings.\n"
-   "             Where such a claim's clauses are listed by key, name in asks_about\n"
-   "             the keys (<id>#<n>) your question turns on, not the claim id: its\n"
-   "             repair may then change every other clause and never those. A\n"
-   "             claim named whole may be changed only by an amender that says\n"
-   "             how the change bears on your question.\n"
+   "             claim id your asks governs in asks_about: every claim whose text\n"
+   "             the answer could change, not only the ones it quotes. A finding\n"
+   "             whose repair depends on how an open question is answered is\n"
+   "             for_person under any check, since an amender repairing it picks\n"
+   "             the answer. Every finding on a claim named whole waits for\n"
+   "             the answer. Where such a claim's clauses are listed by key, name\n"
+   "             the keys (<id>#<n>) your question turns on instead: the claim's\n"
+   "             other clauses stay open to repair. One finding with two repairs\n"
+   "             is two findings.\n"
    ;; A terminal ask turned on a claim whose statement scoped it by a query and whose refuted-by
    ;; scoped it by eligibility; the judges split over which reading held, and asked the person.
    "             An ask that turns on which of two readings of a claim holds, where\n"
@@ -3129,26 +3127,27 @@
 
 (defn- person-marked
   "On an :ask, `findings` with every one only a person can repair marked :for-person — beside the
-   judge's own marks, never against them.
+   judge's own marks, never against them but in one case.
 
-   Two cases are marked where the judge gave no mark: a finding on a claim the person's answer
-   decides (`about`, the ids the judge named for :asks), which an amender would settle by deciding
-   the question; and one citing the `intent`'s goal or a done-when (`quotes?`), whose remainder is an
-   edit of a record no amender may write. A judge's explicit for_person false wins over both: one
-   claim can carry a person's question and a derivable defect at once, and the judge tells them
-   apart per finding where an id shared with asks_about cannot — and a goal-served finding cites the
-   goal by construction. Such a finding stays derivable and keeps :judge-marked false only where a
-   case would have marked it, so the disagreement is on the record rather than resolved."
-  [findings about intent]
+   A finding on a claim the judge named whole for :asks (`whole`) waits for the answer whatever the
+   judge marked: the answer decides that claim, and an amender repairing it meanwhile grows what the
+   question asks about. Two cases are marked only where the judge gave no mark: a finding on a claim
+   the judge named by clause key (`about` holds every claim named either way), whose other clauses
+   may carry a derivable defect, and one citing the `intent`'s goal or a done-when (`quotes?`),
+   whose remainder is an edit of a record no amender may write — a goal-served finding cites the
+   goal by construction. There the judge's explicit for_person false wins, and the finding keeps
+   :judge-marked false, so the disagreement is on the record rather than resolved."
+  [findings about whole intent]
   (let [passages (into [] (remove str/blank?) (cons (:goal intent) (:done-when intent)))]
     (mapv (fn [f]
             (let [person? (or (contains? about (:claim-id f))
                               (some (fn [c] (some #(quotes? c %) passages)) (:cites f)))]
               (cond
-                (:for-person f)                f
-                (false? (:judge-marked f))     (cond-> f (not person?) (dissoc :judge-marked))
-                person?                        (assoc f :for-person true)
-                :else                          f)))
+                (:for-person f)                  f
+                (contains? whole (:claim-id f))  (-> f (dissoc :judge-marked) (assoc :for-person true))
+                (false? (:judge-marked f))       (cond-> f (not person?) (dissoc :judge-marked))
+                person?                          (assoc f :for-person true)
+                :else                            f)))
           findings)))
 
 (defn- owed-not-asked
@@ -3322,7 +3321,7 @@
           ;; recommendation every finding is the amender's, whatever the judge marked.
           (and (not= :proceed r) (seq findings))
           (assoc :findings (if (= :ask r)
-                             (person-marked findings about-ids intent)
+                             (person-marked findings about-ids (into #{} (keep #(let [[id n] (clause-ref %)] (when-not n id))) about) intent)
                              (mapv #(dissoc % :for-person :judge-marked) findings)))
           (= :ask r)                             (owed-not-asked about-ids intent)
           (and (= :ask r) (seq about))           (assoc :asks-about (vec (sort about)))
@@ -9907,12 +9906,14 @@
 
 (def ^:private stop-label "Stop the run")
 
+(def ^:private go-on-label "Let it run")
+
 (def ^:private run-asked-options
   [{:label       stop-label
     :summary     "No more amendment until you have answered: the run ends at its next round."
     :consequence (str "No judge or amender is launched for it. The design stays unapproved, the question"
                       " stays open, and answering it in words is what the next run's judge reads.")}
-   {:label       "Let it run"
+   {:label       go-on-label
     :summary     "The run goes on amending what it can repair without you."
     :consequence (str "This question is closed here; if the run ends still asking, it asks you again"
                       " then.")}])
@@ -9974,6 +9975,26 @@
       (let [n (get-in b [:standing-ask :decision-seq])]
         (assoc ctx :record (ws/entry-at-seq project ws-id n) :findings [] :status :asked
                :control :escalate :asked-by :person :asked-seq n :reused-seq n)))))
+
+(defn- reposed-twice?
+  "Whether `decision` re-poses the question chain the decision run `run-id` appended before it also
+   re-posed (:reasks, `reasked`), and no person picked Let it run on a blocker this run parked.
+
+   A re-posed question is one the amender's repairs did not settle, and a third round of them goes on
+   repairing around a question only the person answers — growing, as often as not, the very thing it
+   asks about. Never throws; false when the ledger cannot be read."
+  [[project ws-id] decision run-id]
+  (boolean
+   (when (and project run-id (:reasks decision))
+     (try
+       (let [before (->> (ws/entries-of project ws-id :design-decision)
+                         (filter #(and (= (str run-id) (str (:run-id %))) (not= (:seq %) (:seq decision))))
+                         (sort-by :seq)
+                         last)]
+         (and (= (:reasks decision) (:reasks before))
+              (not-any? #(= go-on-label (some-> (answer-to project ws-id %) picked))
+                        (run-asked-blockers project ws-id run-id))))
+       (catch Exception _ false)))))
 
 (defn ^{:malli/schema [:=> [:cat :any :any :map] :any]}
   settle-run-asks!
@@ -10268,12 +10289,14 @@
         ;; question does not cover — a derivable defect left for the person would be asked over,
         ;; and re-found by the run that resumes after the answer. Nothing derivable left, or a
         ;; derivable finding already objected to twice, and the round stops for the person
-        ;; holding every finding it made. Going on to the amender, the round keeps the person's
-        ;; as :asked-findings — out of :findings, which is what the amender answers and what
-        ;; the loop counts attempts and stalls on, but in the round's history (`trajectory`).
+        ;; holding every finding it made — and so it does when the same question is re-posed a
+        ;; second round running (`reposed-twice?`). Going on to the amender, the round keeps the
+        ;; person's as :asked-findings — out of :findings, which is what the amender answers and
+        ;; what the loop counts attempts and stalls on, but in the round's history (`trajectory`).
         (= :ask (:recommend record))
         (let [derivable (filterv (complement :for-person) findings)]
-          (if (and (seq derivable) (not-any? disputed? derivable))
+          (if (and (seq derivable) (not-any? disputed? derivable)
+                   (not (reposed-twice? ledger record run-id)))
             (let [answer (put! ledger record)]
               ;; The question stands from this round, whatever the amender does next: the person
               ;; is asked now rather than when the run ends.

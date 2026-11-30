@@ -2094,15 +2094,14 @@
         "only an ask has a question for a finding to belong to")))
 
 (deftest a-judges-explicit-no-to-the-person-stands-and-is-kept
-  ;; A goal-served finding cites the goal by construction, and a claim carries a person's question
-  ;; and a derivable defect at once: the overlay handed every such finding to the person, so a
-  ;; defect the judge called derivable — "the record can independently correct the wording" — was
-  ;; asked three rounds running and never amended, and the report read it as the person's.
+  ;; A goal-served finding cites the goal by construction: the overlay handed every such finding to
+  ;; the person, so a defect the judge called derivable — "the record can independently correct the
+  ;; wording" — was asked three rounds running and never amended.
   (let [intent {:goal "block a rejected push before it reaches the remote"}
         ask    (record/parse-design-decision
                 (json/generate-string
                  {:recommend "ask" :reason "the push range omission is derivable" :asks "keep Gemini?"
-                  :asks_about ["rejected-push-is-blocked"]
+                  :asks_about ["model-choice"]
                   :checks [{:check "goal_served" :status "broken" :note "n"}]
                   :findings [{:claim-id "rejected-push-is-blocked" :check "goal_served"
                               :cites ["The goal requires: block a rejected push before it reaches the remote"]
@@ -2110,10 +2109,10 @@
                              {:claim-id "other" :check "" :cites ["src/a.clj:1"]
                               :claim "unrelated" :evidence [] :for_person false}]})
                 4 any-era nil intent)
-        [named plain] (:findings ask)]
-    (is (nil? (:for-person named)) "the judge said derivable, so the amender repairs it")
-    (is (false? (:judge-marked named))
-        "where asks_about or a goal quote would have taken it, the judge's no is kept on the record")
+        [quoting plain] (:findings ask)]
+    (is (nil? (:for-person quoting)) "the judge said derivable, so the amender repairs it")
+    (is (false? (:judge-marked quoting))
+        "where a goal quote would have taken it, the judge's no is kept on the record")
     (is (not (contains? plain :judge-marked)) "a no nothing disagreed with is not recorded")
     (is (= ask (report/validate-event :design-decision ask)) "the ledger takes the kept mark")
     (is (not-any? #(contains? % :judge-marked)
@@ -2125,6 +2124,30 @@
                                             :claim "c" :evidence [] :for_person false}]})
                               4 any-era)))
         "off an ask there is no question to disagree about")))
+
+(deftest a-finding-on-a-claim-the-question-governs-waits-for-the-answer
+  ;; Watched (ws-20261019-02a38d): a judge filed a refutation on an asked claim for_person false,
+  ;; though its repair waited on the scope question, and the round launched an amender instead of
+  ;; asking. Watched (ws-20261017-935d96): derivable repairs on a governed claim grew the mechanism
+  ;; the standing worth-it question asked about.
+  (let [ask (record/parse-design-decision
+             (json/generate-string
+              {:recommend "ask" :reason "r" :asks "which guarantee does the scope keep?"
+               :asks_about ["separation-holds" "split-claim#2"]
+               :checks [{:check "goal_served" :status "broken" :note "n"}]
+               :findings [{:claim-id "separation-holds" :check "" :cites ["src/a.clj:1"]
+                           :claim "the counterexample contradicts it" :evidence [] :for_person false}
+                          {:claim-id "split-claim" :check "" :cites ["src/b.clj:1"]
+                           :claim "clause 1 misses a path" :evidence [] :for_person false}]})
+             4 any-era)
+        [whole keyed] (:findings ask)]
+    (is (true? (:for-person whole)) "a claim named whole is the person's, whatever the judge marked")
+    (is (not (contains? whole :judge-marked)))
+    (is (nil? (:for-person keyed)) "a claim named by clause key keeps its other clauses repairable")
+    (is (= ask (report/validate-event :design-decision ask)))
+    (is (str/includes? (record/design-prompt {:design design})
+                       "A finding\n             whose repair depends on how an open question is answered is\n             for_person")
+        "a repair that waits on the answer is the person's, so the round asks rather than amends")))
 
 (deftest a-persons-finding-no-question-reaches-is-owed
   ;; On an ask about heading priority, a finding that the read code does not yet return the
@@ -2528,9 +2551,7 @@
   ;; with that repair inside the question.
   (let [p (record/design-prompt {:design design})]
     (is (str/includes? p "Classify a finding by its REPAIR, never by its claim")
-        "for_person is a property of what repairs a finding, not of which claim it is about")
-    (is (str/includes? p "its own finding with\n             for_person false written out")
-        "only an explicit false keeps a finding on an asks_about claim off the person's question")))
+        "for_person is a property of what repairs a finding, not of which claim it is about")))
 
 (deftest a-claim-disagreeing-with-its-own-refuted-by-is-the-amenders
   ;; A run ended asked over which of a claim's two readings held — its statement's or its
