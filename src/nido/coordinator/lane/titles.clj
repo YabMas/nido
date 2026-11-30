@@ -8,14 +8,16 @@
    renamed ticket — and an unchanged board costs no model calls."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
    [clojure.string :as str]
+   [nido.coordinator.agent :as agent]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.view.workstreams :as wsv]
    [nido.platform.core :as core]
    [nido.session.state :as session-state]))
 
-(def ^:private timeout-ms 60000)
+(def ^:private budget
+  "How long a title may take before the sweep gives up on it until the next one."
+  "60s")
 
 (def ^:private title-max
   "Longer than this is not a title; the generator ignored its brief."
@@ -36,21 +38,19 @@
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]}
   generate
-  "Ask haiku for a title summarising `basis`. nil when the call fails, times out
-   or replies with something that is not a title — the row then keeps its
-   fallback label, and the next sweep tries again."
+  "Ask the light model tier, with no tools, for a title summarising `basis`, through
+   coordinator-agent's one-shot call. nil when the call fails, times out or replies with something
+   that is not a title — the row then keeps its fallback label, and the next sweep tries again."
   [basis]
-  (try
-    (let [proc (p/process {:env (dissoc (into {} (System/getenv)) "CLAUDECODE")
-                           :in "" :out :string :err :string}
-                          "claude" "-p" (prompt basis)
-                          "--model" "haiku" "--tools" "" "--output-format" "text"
-                          "--setting-sources" "user,project")
-          res  (deref proc timeout-ms ::timeout)]
-      (if (= ::timeout res)
-        (do (p/destroy-tree proc) nil)
-        (when (zero? (:exit res)) (clean (:out res)))))
-    (catch Exception _ nil)))
+  (let [log (str (fs/create-temp-file {:prefix "nido-title-" :suffix ".log"}))]
+    (try
+      (let [{:keys [status result-text]} (agent/launch! {:first-message (prompt basis)
+                                                         :tools :none :model :light
+                                                         :budget budget :out-file log
+                                                         :err-file (str log ".err")})]
+        (when (= :answered status) (clean result-text)))
+      (catch Exception _ nil)
+      (finally (fs/delete-if-exists log) (fs/delete-if-exists (str log ".err"))))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName [:? [:=> [:cat :string] [:maybe :string]]]] :int]}
   refresh-project!

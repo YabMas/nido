@@ -79,8 +79,15 @@
                  (slurp (titles/tab-titles-path))))))
       (finally (fs/delete-tree tmp)))))
 
-(deftest generation-is-a-one-shot-call-that-loads-no-local-settings
-  (let [argv (atom nil)]
-    (with-redefs [babashka.process/process (fn [_opts & args] (reset! argv (vec args)) (doto (promise) (deliver {:exit 0 :out "A title"})))]
+(deftest generation-is-a-one-shot-call-on-the-light-tier-with-no-tools
+  ;; Which flags that is, and that it loads no local settings, is the adapter's: its tests pin it.
+  (let [call (atom nil)]
+    (with-redefs [nido.coordinator.agent/launch! (fn [c] (reset! call c)
+                                                   {:status :answered :result-text "A title\n"})]
       (is (= "A title" (titles/generate "basis"))))
-    (is (= "user,project" (second (drop-while #(not= "--setting-sources" %) @argv))))))
+    (is (= :none (:tools @call)))
+    (is (= :light (:model @call)))
+    (is (nil? (:agent @call)) "no provider named: the default runs it")
+    (is (string? (:budget @call))))
+  (with-redefs [nido.coordinator.agent/launch! (fn [_] {:status :timed-out :result-text "half a"})]
+    (is (nil? (titles/generate "basis")) "a call that did not answer gives no title")))
