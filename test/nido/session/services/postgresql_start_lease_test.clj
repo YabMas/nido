@@ -8,11 +8,15 @@
    [clojure.test :refer [deftest is testing]]
    [nido.platform.admission :as admission]
    [nido.platform.io :as io]
+   [nido.platform.process]
    [nido.session.services.postgresql :as pg]
    [nido.session.shared-pg :as shared]
    [nido.session.state :as state]))
 
 (defn- run-with [admit f]
+  ;; Placing a command probes the host once (a `delay`), through the shell stubbed below: realized
+  ;; here, so no test's events count it.
+  (nido.platform.process/place :session {:unit "probe"})
   (let [events (atom [])
         d      (str (fs/create-temp-dir {:prefix "nido-pg-lease"}))]
     (try
@@ -60,3 +64,19 @@
                          (spit (str d "/PG_VERSION") "16")
                          (shared/ensure-up! "p" nil))))]
     (is (= [[:admit :session-start] [:lock] [:release]] ev))))
+
+(deftest a-cluster-found-stopped-under-the-lock-is-admitted-holding-nothing
+  ;; Probed running before its lock, stopped by the time the lock is held: the start is unwound,
+  ;; admitted holding no lock, and run again — never refused as unadmitted.
+  (let [probes (atom 0)
+        ev     (run-with (constantly {:id "l"})
+                         (fn [d events]
+                           (with-redefs [pg/detect-running-postmaster
+                                         (fn [_] {:status (if (= 1 (swap! probes inc)) :running :stopped)})]
+                             (pg/with-start-admission
+                              d
+                              (fn []
+                                (swap! events conj [:lock])
+                                (try (start! d events)
+                                     (finally (swap! events conj [:unlock]))))))))]
+    (is (= [[:lock] [:unlock] [:admit :session-start] [:lock] [:pg_ctl] [:unlock] [:release]] ev))))

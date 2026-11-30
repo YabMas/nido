@@ -657,14 +657,6 @@
                      (when (and first? (not held)) [":first-measurement" "true"])
                      ["--"] argv))))))
 
-(defn ^{:malli/schema [:=> [:cat :string :keyword] [:maybe :Lease]]}
-  live-lease
-  "The live lease `id` of `kind`, or nil — what a command run under a lease its caller's scope
-   holds (`wrap-command`) adopts instead of waiting for one of its own."
-  [id kind]
-  (some #(when (and (= id (:id %)) (= kind (:kind %)) (= :leased (:state %))) (->lease %))
-        (read-records)))
-
 (defn ^{:malli/schema [:=> [:cat] :GateStatus]}
   status
   "The gate now: measured, carrying both readings, or unmeasured, naming the readings it could not

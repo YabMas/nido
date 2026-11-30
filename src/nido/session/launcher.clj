@@ -697,6 +697,12 @@
          "\n;; either carries a whole answer to a narrower question instead of most of a wide"
          "\n;; one. `" (nido-task "nido:design:check") "` reads the whole declaration either way.\n")))
 
+(def ^:dynamic *render-design?*
+  "Whether a briefing written now renders the project's declared design. False only where the
+   writer may not wait for the fukan reading it takes: a `:wait false` up, whose background boot
+   writes the briefing again, design and all, once its services are up."
+  true)
+
 (defn- render-design-section
   "The project's declared design, verbatim, and what the reader is to do about it.
 
@@ -889,7 +895,18 @@
        (and nrepl-port checkout) (render-checkout-sync checkout)
        (and nrepl-port (other-working-copy? worktree runtime-dir))
        (render-code-loading worktree runtime-dir))
-     (render-design-section project-name worktree design-scope)
+     (if (or *render-design?* (nil? worktree) (nil? (design/design-of project-name worktree)))
+       (render-design-section project-name worktree design-scope)
+       (str "## The design this project declares
+"
+            "
+"
+            "Not rendered yet: the session's background boot writes this briefing again, with the
+"
+            "design, once its services are up. `" (nido-task "nido:design:check") "` reads it meanwhile.
+"
+            "
+"))
      shipping-doctrine-instructions
      "\n"
      comment-doctrine-instructions

@@ -97,7 +97,8 @@
     ;; Run under the lease the caller's admission scope holds: admitted before the caller took its
     ;; locks, so nothing waits here.
     (when-let [id (:held opts)]
-      (let [lease (admission/live-lease (str id) kind)]
+      (let [lease (some #(when (and (= (str id) (:id %)) (= kind (:kind %))) %)
+                        (:leases (admission/status)))]
         (when-not lease
           (err! (str "nido admission: the lease " id " this " (name kind) " was to run under has ended"))
           (System/exit 3))

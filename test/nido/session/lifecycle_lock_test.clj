@@ -225,3 +225,33 @@
         (is (= ["\"l-fukan\""] (->> @argv (drop-while #(not= ":held" %)) rest (take 1)))
             "the reading runs under the verb's fukan lease, waiting for nothing")
         (is (empty? @kept))))))
+
+(deftest a-pass-run-again-reads-where-the-session-is-under-its-lock
+  ;; A pass unwound for a lease waits holding nothing; the session may move meanwhile, so the pass
+  ;; run again reads its runtime under the lock — and still holds the one its first pass stopped.
+  (let [on      (atom "brian--old")
+        drops   (atom [])
+        held    (atom nil)]
+    (with-session {:stop (fn [& _] (clojure.core/reset! on nil))}
+      (fn [_]
+        (with-redefs [engine/resolve-instance-id         (fn [_] @on)
+                      engine/refuse-backing-worktree!    (constantly nil)
+                      nido.session.lifecycle/refuse-not-owned! (constantly nil)
+                      engine/read-profile-for-session    (constantly {:worktree {:strategy :symlink}})
+                      engine/sessions-on                 (constantly [])
+                      engine/read-session-edn            (constantly {:services [{:type :test-pg}]})
+                      nido.session.test-pg/drop-session-db!
+                      (fn [_ {:keys [instance-id]}]
+                        (if (empty? @drops)
+                          (do (swap! drops conj :signal)
+                              (clojure.core/reset! on "brian--new")
+                              (throw (ex-info "lease" {::admission/needs-lease :session-start})))
+                          (do (swap! drops conj instance-id)
+                              (clojure.core/reset! held [(lock/holder "session-brian--new")
+                                                         (lock/holder "session-brian--old")]))))
+                      lifecycle/remove-symlink-worktree! (constantly nil)
+                      admission/admit!                   (fn [kind _] {:id "l" :kind kind})
+                      admission/release!                 (constantly nil)]
+          (lifecycle/destroy! "feat" {:project "brian"}))
+        (is (some #{"brian--new"} @drops) "the pass run again acts on where the session is now")
+        (is (every? some? @held) "holding that runtime's lock, and the one its first pass stopped")))))

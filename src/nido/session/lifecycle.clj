@@ -725,6 +725,15 @@
   [instance-id verb f]
   (with-session-lock instance-id verb f))
 
+(defn- lease-first?
+  "Whether lifecycle verb `verb` takes every lease before it runs: every verb that may start
+   something, since each stops, moves, creates or alters before its start. Not `down` nor
+   `destroy`, whose stop frees memory and must never wait for it, and not an `up` with
+   `:wait false`, which hands everything it would start to a boot of its own and returns."
+  [verb opts]
+  (not (or (#{:down :destroy} verb)
+           (and (= :up verb) (false? (:wait opts))))))
+
 (defn- with-lifecycle-locks
   "Run `(f ctx)` holding every lifecycle lock a verb on the session `name` needs, taken in one
    order by every verb: the session's own lock first, then — `ctx` read under it, so the runtime
@@ -733,31 +742,27 @@
    whatever runtime keys their callers pass, and two verbs moving sessions between the same two
    runtimes in opposite directions take those locks in the same order.
 
-   Every lease the verb needs is taken before the first of those locks, by its admission scope:
-   `:lease-first? true` for a verb that stops or alters something before it starts, so no pass of
-   it is unwound past that; the first pass's `ctx` is what a pass run again is handed."
-  ([name opts verb f] (with-lifecycle-locks name opts verb {} f))
-  ([name opts verb {:keys [lease-first?]} f]
-  (let [{:keys [project-name wt-path instance-id on]} (with-context name opts)
+   Every lease the verb needs is taken before the first of those locks, by its admission scope.
+   A verb that starts stops, moves, creates or alters before its start, so it takes them before
+   it runs at all (`lease-first?`) and is never unwound past what it did. Whatever a pass acts on
+   — `ctx`, and the locks it takes from it — is read under the session's lock by that pass. What
+   only an earlier pass can say, because that pass ended it, `ctx` carries as `:first`: the
+   context the first pass read; and a pass run again takes, besides its own, the runtime locks
+   every earlier pass took, so what it acts on from `:first` is held too."
+  [name opts verb f]
+  (let [{:keys [project-name wt-path]} (with-context name opts)
         ;; Its leases are all taken before its locks: a briefing's design render runs a fukan
         ;; reading, which may never wait under them (`admission/wrap-command`).
         scope {:with         (if (design/design-of project-name wt-path) #{:fukan} #{})
-               ;; A start verb stops, moves or creates before it starts: admitted first, it
-               ;; never unwinds past what it did. Only a session up where it would come up
-               ;; again — an `up` that may start nothing — reads first whether it needs one.
-               :lease-first? (if (= :up verb)
-                               ;; A `:wait false` up starts nothing here — its boot is admitted in
-                               ;; its own process — so it never waits for memory to return.
-                               (and (not= on instance-id) (not (false? (:wait opts))))
-                               (boolean lease-first?))}
-        ;; Read under the session's lock by the first pass, and kept: a pass the scope unwinds
-        ;; to take a lease may have stopped the session, and its replay acts on the session as
-        ;; the first pass found it — the runtime it was on, under the locks it took.
-        seen  (atom nil)]
+               :lease-first? (lease-first? verb opts)}
+        first-ctx (atom nil)
+        taken     (atom #{})]
     (with-session-lock
      (str "member-" (state/session-key project-name name)) verb scope
      (fn []
-       (let [{:keys [instance-id on wt-path] :as ctx} (or @seen (clojure.core/reset! seen (with-context name opts)))]
+       (let [{:keys [instance-id on wt-path] :as ctx} (with-context name opts)
+             ctx  (assoc ctx :first (or @first-ctx (clojure.core/reset! first-ctx ctx)))
+             rts  (swap! taken into (remove nil? [on instance-id]))]
          ((reduce (fn [inner rt] #(with-session-lock rt verb inner))
                   (fn []
                     ;; Before the verb's first stop: a start refused after it would leave the
@@ -765,7 +770,7 @@
                     (when-not (#{:down :destroy} verb)
                       (engine/refuse-start-in-backing-worktree! name wt-path instance-id))
                     (f ctx))
-                  (reverse (sort (distinct (remove nil? [on instance-id]))))))))))))
+                  (reverse (sort rts)))))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :map]}
   session-coords
@@ -921,12 +926,15 @@
 
       :else
       (do
-        (launcher/write-artifacts! {:session {:name         name
-                                              :project-dir  (str wt-path)
-                                              :project-name project-name
-                                              :instance-id  instance-id}}
-                                   (engine/load-session-edn project-name)
-                                   (:run-dir opts))
+        ;; Without the design: its fukan reading may wait for memory, and this half returns at
+        ;; once. The boot writes the briefing again, design and all, once its services are up.
+        (binding [launcher/*render-design?* false]
+         (launcher/write-artifacts! {:session {:name         name
+                                               :project-dir  (str wt-path)
+                                               :project-name project-name
+                                               :instance-id  instance-id}}
+                                    (engine/load-session-edn project-name)
+                                    (:run-dir opts)))
         (let [pid (spawn-boot! name ctx (assoc opts :runtime-key runtime-key))
               log (boot-log instance-id project-name name)]
           (state/upsert-registry! (str wt-path) {:project-dir  (str wt-path)
@@ -1050,9 +1058,8 @@
   (let [{:keys [wt-path project-name]} (with-context name opts)
         ;; Read under the lock once: a pass run again after its stop would find the home gone.
         carried (atom nil)]
-    ;; Admitted before its stop, so no pass is unwound after it.
     (with-lifecycle-locks
-     name opts :restart {:lease-first? true}
+     name opts :restart
      (fn [{:keys [runtime-key] :as ctx}]
        (let [opts (or @carried (clojure.core/reset! carried (carried-across-stop opts project-name name)))]
          (keeping-failure :restart name opts ctx true
@@ -1079,9 +1086,8 @@
    the lock, so a session joining meanwhile is waited for, not missed. The verbs `f` runs on the
    same session keep the hold."
   [verb name opts f]
-  ;; Every such verb stops or alters the runtime before it starts it: admitted first.
   (with-lifecycle-locks
-   name opts verb {:lease-first? true}
+   name opts verb
    (fn [{:keys [instance-id on] :as ctx}]
      (doseq [rt (distinct (remove nil? [instance-id on]))
              :let [others (remove #{name} (engine/sessions-on rt))]
@@ -1104,8 +1110,7 @@
    Refuses for sessions on the shared cluster — a per-session reset there
    would reset the DB for every session. Use `bb nido:shared:pg:reset`."
   [name opts]
-  (let [{:keys [wt-path project-name instance-id]} (with-context name opts)
-        opts        (carried-across-stop opts project-name name)]
+  (let [{:keys [wt-path project-name instance-id]} (with-context name opts)]
     (when (= :shared (effective-pg-mode project-name instance-id))
       (throw (ex-info (str "This session uses the shared cluster — a per-session "
                            "reset would reset the shared DB for every session. Use "
@@ -1117,6 +1122,8 @@
     (with-runtime-to-itself
      :reset name opts
      (fn [{:keys [instance-id runtime-key] :as ctx}]
+      ;; Read under the locks, admitted: what the stop below removes.
+      (let [opts (carried-across-stop opts project-name name)]
       (keeping-failure
        :reset name opts ctx true
        (fn []
@@ -1130,7 +1137,7 @@
               (when (fs/exists? pg-data)
                 (core/log-step (str "Dropping PGDATA at " pg-data))
                 (fs/delete-tree pg-data))))
-          nil)))))))
+          nil))))))))
 
 (defn- restore-pg-mode-override!
   "Put runtime `instance-id`'s pg-mode override back to `prior`, what `state/read-pg-mode-override`
@@ -1146,14 +1153,15 @@
    per-session :isolated override, then stop+start so it re-provisions its own
    PGDATA from the template. Other sessions are unaffected. Reverse with `share!`."
   [name opts]
-  (let [{:keys [wt-path project-name]} (with-context name opts)
-        opts        (carried-across-stop opts project-name name)]
+  (let [{:keys [wt-path project-name]} (with-context name opts)]
     (when-not (fs/exists? wt-path)
       (throw (ex-info "Worktree does not exist" {:path wt-path :name name})))
     (with-runtime-to-itself
      :isolate name opts
      (fn [{:keys [instance-id runtime-key] :as ctx}]
-       (let [prior (state/read-pg-mode-override instance-id)]
+       ;; Read under the locks, admitted: what the stop below removes.
+       (let [opts  (carried-across-stop opts project-name name)
+             prior (state/read-pg-mode-override instance-id)]
          (state/write-pg-mode-override! instance-id :isolated)
          (keeping-failure
           :isolate name opts ctx true
@@ -1172,14 +1180,15 @@
    drop its private PGDATA, then stop+start so it re-provisions against the
    shared cluster. Safe to call on an already-shared session."
   [name opts]
-  (let [{:keys [wt-path project-name]} (with-context name opts)
-        opts        (carried-across-stop opts project-name name)]
+  (let [{:keys [wt-path project-name]} (with-context name opts)]
     (when-not (fs/exists? wt-path)
       (throw (ex-info "Worktree does not exist" {:path wt-path :name name})))
     (with-runtime-to-itself
      :share name opts
      (fn [{:keys [instance-id runtime-key] :as ctx}]
-       (let [prior (state/read-pg-mode-override instance-id)]
+       ;; Read under the locks, admitted: what the stop below removes.
+       (let [opts  (carried-across-stop opts project-name name)
+             prior (state/read-pg-mode-override instance-id)]
          (state/clear-pg-mode-override! instance-id)
          (keeping-failure
           :share name opts ctx true
@@ -1244,7 +1253,9 @@
       ;; Before anything is stopped, detached or removed: a directory that is not this session's
       ;; own worktree — a source checkout above all — is never the destroy's to touch.
       (refuse-not-owned! :destroy ctx)
-      (let [instance-id (or on (:instance-id ctx))
+      ;; A pass run again — for the lease a test database's drop asked for — finds the session
+      ;; already off the runtime its first pass stopped it on: that runtime is still the one.
+      (let [instance-id (or on (:on (:first ctx)) (:instance-id ctx))
             profile     (engine/read-profile-for-session project-name name)]
          (try
            (when (fs/exists? wt-path)

@@ -115,3 +115,13 @@
       (swap! registry assoc wt {:instance-id "brian--feat" :app-port 4000})
       (is (thrown? Exception (lifecycle/up! "feat" {:project "brian"})))
       (is (contains? @registry wt) "only a placeholder is the failed start's to remove"))))
+
+(deftest wait-false-renders-no-design-before-it-returns
+  ;; The design render runs a fukan reading, which may wait for memory: the boot renders it.
+  (with-session {}
+    (fn [_ {:keys [spawned]}]
+      (let [rendered (atom nil)]
+        (with-redefs [launcher/write-artifacts! (fn [& _] (reset! rendered launcher/*render-design?*))]
+          (lifecycle/up! "feat" {:project "brian" :wait false}))
+        (is (= ["feat"] @spawned))
+        (is (false? @rendered))))))

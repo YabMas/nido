@@ -430,10 +430,3 @@
          (finally (reset! locked false)))))
     (is (= 3 @runs) "run again once per lease it found it needed")
     (is (some #{":held"} @argv))))
-
-(deftest a-held-command-adopts-its-callers-lease
-  (let [lease (admission/admit! :heavy {})]
-    (is (= (:id lease) (:id (admission/live-lease (:id lease) :heavy))))
-    (is (nil? (admission/live-lease (:id lease) :light)) "only of its own kind")
-    (admission/release! lease)
-    (is (nil? (admission/live-lease (:id lease) :heavy)) "never one that has ended")))
