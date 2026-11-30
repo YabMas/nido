@@ -255,7 +255,7 @@
 
   nido:admission:run
   {:requires ([tasks.nido-admission :as nido-admission])
-   :doc "Run a command once the memory admission gate admits a start of its kind, holding its lease for the command's life: :kind <kind> [:priority n] [:nested-in <lease>] -- <argv...>. What nido.platform.admission/wrap-command prefixes a launch with. Exits 3 without running it when the kind has no measured cost."
+   :doc "Run a command once the memory admission gate admits a start of its kind, holding its lease for the command's life: :kind <kind> [:priority n] [:nested-in <lease>] [:first-measurement true] -- <argv...>. What nido.platform.admission/wrap-command prefixes a launch with. Exits 3 without running it when the kind has no measured cost, unless it is the cost bench's first measurement of the kind (:first-measurement true)."
    :task (apply nido-admission/run *command-line-args*)}
 
   nido:admission:demo

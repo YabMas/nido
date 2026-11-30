@@ -998,8 +998,8 @@
                                 {:on-wait #(core/log-step (str "Waiting for memory to start "
                                                                session-name "'s services: " %))})]
     (when (:refused lease)
-      (throw (ex-info (str "Memory admission refused " session-name "'s start: :session-start has no "
-                           "measured cost — measure it with bb nido:bench:costs :kinds [:session-start]")
+      (throw (ex-info (str "Memory admission refused " session-name "'s start. "
+                           (admission/refusal-message :session-start))
                       lease)))
     (try (f) (finally (admission/release! lease)))))
 

@@ -2754,8 +2754,10 @@
         (when (seq (:leases gate))
           [:table
            [:tr [:th "kind"] [:th "reserved"] [:th "pid"] [:th "nested in"]]
-           (for [{:keys [kind cost-bytes holder nested-in]} (:leases gate)]
-             [:tr [:td (name kind)] [:td (process/human-bytes cost-bytes)] [:td holder]
+           (for [{:keys [kind cost-bytes first-measurement? holder nested-in]} (:leases gate)]
+             [:tr [:td (name kind)]
+              [:td (if first-measurement? "nothing — its first measurement" (process/human-bytes cost-bytes))]
+              [:td holder]
               [:td.mono (or nested-in "—")]])])
         (when (seq (:waiters gate))
           (list

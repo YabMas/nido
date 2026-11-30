@@ -24,7 +24,14 @@
    Waiters are admitted strictly in order: every nested start before every start that is not
    nested, then by the caller's `:priority` within each of those two classes, then by arrival. A
    caller's priority therefore orders starts of its own class and can never lift a start that is
-   not nested above one that is."
+   not nested above one that is.
+
+   A kind the cost table lacks has no default. An ordinary start of it is refused, and the refusal
+   names the bench that measures it (`refusal-message`). The cost bench's own sample of it
+   (`with-first-measurement`, or `wrap-command`'s `:first-measurement?`) is admitted as the kind's
+   first measurement, only on an idle gate — no live lease, nobody ahead, pressure at or below the
+   threshold, MemAvailable covering the headroom — and its lease carries no cost, so it reserves
+   nothing; while it holds, only starts nested in it are admitted."
   (:require
    [clojure.edn :as edn]
    [clojure.java.io :as io]
@@ -191,8 +198,12 @@
          (sort-by (juxt :arrival :id))
          vec)))
 
-(defn- ->lease [{:keys [id kind cost-bytes holder covers nested-in]}]
-  {:id id :kind kind :cost-bytes cost-bytes :holder holder :covers (set covers) :nested-in nested-in})
+(defn- ->lease
+  "A record as a Lease: a costed one carrying its cost, or a first measurement carrying none."
+  [{:keys [id kind cost-bytes first-measurement? holder covers nested-in]}]
+  (cond-> {:id id :kind kind :first-measurement? (boolean first-measurement?)
+           :holder holder :covers (set covers) :nested-in nested-in}
+    (not first-measurement?) (assoc :cost-bytes cost-bytes)))
 
 (defn- ->waiter [{:keys [kind priority arrival holder nested-in]}]
   {:kind kind :priority priority :arrival arrival :holder holder :nested-in nested-in})
@@ -236,7 +247,8 @@
 (defn- outstanding
   "`{lease-id bytes}`: what each live lease still owes — its cost, less the resident memory of
    the processes it is the innermost cover of, less the costs of every start (waiting or
-   holding) nested in it; never below zero."
+   holding) nested in it; never below zero. A first measurement carries no cost and owes nothing,
+   and a start nested in it draws nothing off it."
   [records processes]
   (let [leases  (filter #(= :leased (:state %)) records)
         cov     (coverage leases processes)
@@ -244,12 +256,24 @@
                           (if-let [l (cov pid)] (update m l (fnil + 0) (or rss-bytes 0)) m))
                         {} processes)
         nested  (reduce (fn [m {:keys [nested-in cost-bytes]}]
-                          (if nested-in (update m nested-in (fnil + 0) cost-bytes) m))
+                          (if (and nested-in cost-bytes) (update m nested-in (fnil + 0) cost-bytes) m))
                         {} records)]
     (into {}
-          (map (fn [{:keys [id cost-bytes]}]
-                 [id (max 0 (- cost-bytes (get rss id 0) (get nested id 0)))]))
+          (map (fn [{:keys [id cost-bytes first-measurement?]}]
+                 [id (if first-measurement?
+                       0
+                       (max 0 (- cost-bytes (get rss id 0) (get nested id 0))))]))
           leases)))
+
+(defn- inside?
+  "Whether `rec` is nested, directly or through other nested starts, in the lease `id`."
+  [by-id rec id]
+  (loop [p (:nested-in rec) seen #{}]
+    (cond
+      (nil? p)       false
+      (= p id)       true
+      (seen p)       false
+      :else          (recur (:nested-in (by-id p)) (conj seen p)))))
 
 (defn- precedence
   "A waiter's place in line, smallest first: nested before not nested, whatever either's
@@ -265,8 +289,11 @@
                         (filter #(= :waiting (:state %)))
                         (sort-by precedence)
                         first)
+        by-id      (into {} (map (juxt :id identity)) records)
+        leases     (filter #(= :leased (:state %)) records)
+        measuring  (first (filter #(and (:first-measurement? %) (not (inside? by-id rec (:id %)))) leases))
         owed       (reduce + 0 (vals (outstanding records (or processes []))))
-        need       (+ (:cost-bytes rec) (headroom))
+        need       (+ (or (:cost-bytes rec) 0) (headroom))
         free       (some-> available-bytes (- owed))
         unmeasured (cond-> #{}
                      (nil? available-bytes) (conj :memory)
@@ -274,6 +301,14 @@
     (cond
       (and ahead (not= (:id ahead) (:id rec)))
       {:admit? false :why (str "behind " (name (:kind ahead)) " (pid " (:holder ahead) ")")}
+
+      measuring
+      {:admit? false :why (str "the first measurement of " (name (:kind measuring))
+                               " (pid " (:holder measuring) ") holds the gate")}
+
+      (and (:first-measurement? rec) (seq leases))
+      {:admit? false :why (str "a first measurement waits for an idle gate; "
+                               (count leases) " lease(s) live")}
 
       (and pressure (> pressure pressure-threshold))
       {:admit? false :why (format "memory pressure %.2f above %.2f" pressure pressure-threshold)}
@@ -351,18 +386,43 @@
                     " — admitting " (name kind) " without "
                     (if (= 2 (count unmeasured)) "those conditions" "that condition"))))))
 
+(def ^:private ^:dynamic *measuring*
+  "The kinds whose starts made in this thread are the cost bench's samples of them."
+  #{})
+
+(defn ^{:malli/schema [:=> [:cat :keyword fn?] :any]}
+  with-first-measurement
+  "Call `f` with every start of `kind` it makes in this thread taken as the cost bench's sample of
+   that kind: admitted as any start while the kind has a measured cost, and as its first
+   measurement while it has none."
+  [kind f]
+  (binding [*measuring* (conj *measuring* kind)]
+    (f)))
+
+(defn ^{:malli/schema [:=> [:cat :keyword] :string]}
+  refusal-message
+  "What a refused start of `kind`, which has no measured cost, tells a person: the bench verb
+   that measures it."
+  [kind]
+  (str "nido admission: refused " (name kind) " — it has no measured cost in the admission cost "
+       "table; measure it with bb nido:bench:costs :kinds [" (pr-str kind) "]"))
+
 (defn ^{:malli/schema [:=> [:cat :keyword [:map [:priority {:optional true} :int]]]
                        [:or :Lease [:map [:refused [:enum :unmeasured-kind]] [:kind :keyword]]]]}
   admit!
   "Wait until a start of `kind` is admitted, then return its lease; a kind with no measured cost
-   is refused at once, as `{:refused :unmeasured-kind :kind kind}`.
+   is refused at once, as `{:refused :unmeasured-kind :kind kind}` — unless the start is the cost
+   bench's sample of it (`with-first-measurement`, or `:first-measurement? true`), which waits for
+   an idle gate and is admitted as the kind's first measurement, a lease with no cost.
 
    `:priority` (default 0) orders this start among waiters of its own class only: a start made
    inside a leased process is nested in that lease and waits ahead of every start that is not,
    whatever priority either was given. `:on-wait`, called once with the reason a start is first
    held, lets a caller say what it is waiting for rather than appear to hang."
-  [kind {:keys [priority on-wait nested-in] :or {priority 0}}]
-  (if-let [{:keys [peak-bytes]} (get (*read-cost-table*) kind)]
+  [kind {:keys [priority on-wait nested-in first-measurement?] :or {priority 0}}]
+  (let [cost  (get (*read-cost-table*) kind)
+        first? (and (nil? cost) (or first-measurement? (contains? *measuring* kind)))]
+  (if (or cost first?)
     (let [;; Read before the start's lock exists, so a reading that throws leaves nothing held.
           nest (nested-claim (or nested-in (enclosing)))
           id  (new-id)
@@ -376,10 +436,12 @@
       (swap! held assoc id {:ch ch :thread (Thread/currentThread)})
       (let [rec (with-gate*
                   (fn []
-                    (let [rec {:id        id :state :waiting :kind kind :cost-bytes peak-bytes
-                               :holder    (self-pid) :covers #{} :priority priority
-                               :arrival   (System/currentTimeMillis)
-                               :nested-in nest}]
+                    (let [rec (cond-> {:id        id :state :waiting :kind kind
+                                       :holder    (self-pid) :covers #{} :priority priority
+                                       :arrival   (System/currentTimeMillis)
+                                       :nested-in nest}
+                                first? (assoc :first-measurement? true)
+                                cost   (assoc :cost-bytes (:peak-bytes cost)))]
                       (write-record! rec)
                       rec)))]
         (try
@@ -403,7 +465,7 @@
             (swap! held dissoc id)
             (.close ch)
             (throw t)))))
-    {:refused :unmeasured-kind :kind kind}))
+    {:refused :unmeasured-kind :kind kind})))
 
 (defn ^{:malli/schema [:=> [:cat :Lease [:set :int]] :Lease]}
   cover!
@@ -444,7 +506,9 @@
 
 (defn ^{:malli/schema [:function
                        [:=> [:cat :keyword [:vector :string]] [:vector :string]]
-                       [:=> [:cat :keyword [:vector :string] [:map [:nest? {:optional true} :boolean]]]
+                       [:=> [:cat :keyword [:vector :string]
+                             [:map [:nest? {:optional true} :boolean]
+                              [:first-measurement? {:optional true} :boolean]]]
                         [:vector :string]]]}
   wrap-command
   "The argv that runs `argv` once a start of `kind` is admitted, holding its lease for the
@@ -452,17 +516,21 @@
    process. A start made from inside a lease this thread holds, or that this process was started
    under, is nested in it — unless `:nest? false`, for an argv that is run somewhere else, as a
    command typed into a person's terminal is, and so is inside no lease of this one's. A refused
-   kind exits non-zero without running `argv`.
+   kind exits non-zero without running `argv`. With `:first-measurement? true` — the default
+   inside `with-first-measurement` of `kind` — the start is the cost bench's sample of `kind`, as
+   `with-first-measurement` says.
 
    While the command waits, the file `NIDO_ADMISSION_WAIT_FILE` names in the environment, when it
    names one, exists; the command does not inherit the variable."
   ([kind argv] (wrap-command kind argv {}))
-  ([kind argv {:keys [nest?] :or {nest? true}}]
+  ([kind argv {:keys [nest? first-measurement?] :or {nest? true}}]
    (let [nested (when nest? (enclosing))
+         first? (if (some? first-measurement?) first-measurement? (contains? *measuring* kind))
          dir    (nido-dir)]
      (into [(bb-binary) "--classpath" (str dir "/src:" dir "/resources") "-m" "tasks.nido-admission"
             "run" ":kind" (pr-str kind)]
            (concat (when nested [":nested-in" (pr-str nested)])
+                   (when first? [":first-measurement" "true"])
                    ["--"] argv)))))
 
 (defn ^{:malli/schema [:=> [:cat] :GateStatus]}

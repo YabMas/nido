@@ -520,16 +520,20 @@
 
 (defn- cost-benches
   "Each admitted kind's bench: a description, and a thunk that runs one sample and answers its
-   peak. `nido-dir` is the checkout measured over — nido's own canvas is the largest model a
+   peak. Every sample starts its job under a lease of the job's kind, as nido starts it; the thunk
+   is run inside `admission/with-first-measurement`, so a kind with no cost yet is admitted as its
+   first measurement. `nido-dir` is the checkout measured over — nido's own canvas is the largest model a
    fukan reading here takes, and its tree what an agent run works in."
   [nido-dir {:keys [session-project session-name]}]
   {:fukan
    {:bench (str "fukan check over nido's canvas (" nido-dir ")")
     :run   (fn []
              (let [{:keys [cmd src spec-dirs]} (design/design-of "nido" nido-dir)]
-               ;; check exits 1 when the code does not stand the declaration up — a reading all the same
-               (run-sampled! (concat cmd ["check" "--src" src "--spec-dirs" (str/join "," spec-dirs)])
-                             nido-dir :ok-exits #{0 1})))}
+               ;; A fukan reading like any nido starts, so it waits for memory under its lease; check
+               ;; exits 1 when the code does not stand the declaration up — a reading all the same.
+               (run-sampled! (admission/wrap-command
+                              :fukan (vec (concat cmd ["check" "--src" src "--spec-dirs" (str/join "," spec-dirs)])))
+                             nido-dir :ok-exits #{0 1} :wrapped? true)))}
 
    :agent-run
    {:bench (str "claude -p over nido's checkout, reading two files with its tools")
@@ -591,7 +595,7 @@
                                                            (throw (ex-info (str "no bench for kind " k) {:kind k})))
                                    _     (println (str "measuring " (name k) " — " bench))
                                    runs  (vec (for [i (range samples)]
-                                                (let [r (run)]
+                                                (let [r (admission/with-first-measurement k run)]
                                                   (println (format "  sample %d: peak %.2f GiB in %.1fs" (inc i)
                                                                    (/ (double (:peak-bytes r)) 1073741824)
                                                                    (/ (:ms r) 1000.0)))

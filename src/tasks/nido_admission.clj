@@ -1,7 +1,7 @@
 (ns tasks.nido-admission
   "Bb task entry points for the memory admission gate.
 
-     bb nido:admission:run :kind :fukan [:nested-in <lease-id>] [:priority n] -- <argv…>
+     bb nido:admission:run :kind :fukan [:nested-in <lease-id>] [:priority n] [:first-measurement true] -- <argv…>
      bb nido:admission:status
 
    `wrap-command` runs `run` as `bb --classpath <nido>/src:<nido>/resources -m tasks.nido-admission
@@ -11,7 +11,7 @@
    `run` is what `nido.platform.admission/wrap-command` prefixes a launch with: it waits for a
    lease of `:kind`, runs the command holding it, covers the command's process with it, and exits
    with the command's exit code — or 3, without running anything, when the kind has no measured
-   cost. While it waits, the file `NIDO_ADMISSION_WAIT_FILE` names (when the environment names
+   cost and the start is not the cost bench's first measurement of it (`:first-measurement true`). While it waits, the file `NIDO_ADMISSION_WAIT_FILE` names (when the environment names
    one) exists; it is gone once the command is admitted, and the command does not inherit the
    variable, so a start nested in it cannot mark its caller waiting."
   (:require
@@ -92,11 +92,11 @@
                   (admission/admit! kind (cond-> {:on-wait #(err! (str "nido admission: waiting to start "
                                                                        (name kind) " — " %))}
                                            (:priority opts)  (assoc :priority (long (:priority opts)))
+                                           (= "true" (str (:first-measurement opts))) (assoc :first-measurement? true)
                                            (:nested-in opts) (assoc :nested-in (str (:nested-in opts)))))
                   (finally (when wait-file (fs/delete-if-exists wait-file))))]
       (if (:refused lease)
-        (do (err! (str "nido admission: refused " (name kind) " — no measured cost for it in the "
-                       "cost table; measure it with bb nido:bench:costs"))
+        (do (err! (admission/refusal-message kind))
             (System/exit 3))
         (System/exit (run-holding! lease argv))))))
 
@@ -112,8 +112,10 @@
                   " · available " (or (gib available-bytes) "?")
                   " · pressure " (if pressure (format "%.2f" pressure) "?")))
     (println (str "leases: " (count leases)))
-    (doseq [{:keys [id kind cost-bytes holder covers nested-in]} leases]
-      (println (str "  " id "  " (name kind) "  " (gib cost-bytes) "  pid " holder
+    (doseq [{:keys [id kind cost-bytes first-measurement? holder covers nested-in]} leases]
+      (println (str "  " id "  " (name kind) "  "
+                    (if first-measurement? "first measurement, reserves nothing" (gib cost-bytes))
+                    "  pid " holder
                     (when (seq covers) (str "  covers " (str/join "," (sort covers))))
                     (when nested-in (str "  in " nested-in)))))
     (println (str "waiters: " (count waiters)))
