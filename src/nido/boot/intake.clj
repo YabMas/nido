@@ -51,6 +51,7 @@
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
    [nido.github.config :as gh-config]
+   [nido.notion.client :as notion]
    [nido.notion.views :as views]
    [nido.platform.desk :as desk]
    [nido.platform.io :as io]
@@ -303,6 +304,18 @@
               (retry/refused! record attempt)))))
       (catch Throwable t
         (warn "retry attempt of " (:trigger record) " / " (:identity record) " — " (ex-message t))))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :map]]}
+  linked-pages
+  "The linked-pages reading the intake host hands the Notion adapters: for each open workstream of
+   `project` carrying a Notion ref (`notion-sync/open-notion-workstreams`, open as its ledger
+   says), the BR its ref names and the page id, nil when the ref names only the BR."
+  [project]
+  (vec (distinct
+        (for [w (notion-sync/open-notion-workstreams project)
+              r (:external-refs w)
+              :when (and (= :notion (:adapter r)) (:id r))]
+          {:br (:id r) :page-id (or (:page-id r) (notion/extract-page-id (:url r)))}))))
 
 (def ^:private core-settlement
   "How the Lane consumers read and settle a workstream: in the core."
@@ -678,8 +691,11 @@
   (github-source/register! {:landings (fn [project repo]
                                         (github-merge/landing-prs project repo
                                                                   (fn [p ws-id] (work/core-landing? p ws-id))))})
-  (doseq [register! [nsource/register! notion-pages-source/register!
-                     slack-source/register! slack-events-source/register!
+  ;; Likewise the Notion adapters read which pages are linked — nido's own records — from a
+  ;; reading handed in, not from the ledger.
+  (nsource/register! {:linked linked-pages})
+  (notion-pages-source/register! {:linked linked-pages})
+  (doseq [register! [slack-source/register! slack-events-source/register!
                      improvement-source/register! sweep-source/register!
                      review-queue-nightly-source/register! start-failures-source/register!
                      drain-source/register!]]

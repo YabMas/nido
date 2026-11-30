@@ -118,13 +118,14 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName [:? [:maybe :map]]] [:sequential :Workstream]]}
   open-notion-workstreams
-  "Open workstreams carrying a :notion page-id: open as `core`'s :open? says when given, else as
-   the ledger's closure does."
+  "Open workstreams carrying a :notion ref — a page-id, or only the BR it names: open as `core`'s
+   :open? says when given, else as the ledger's closure does. The intake host composes from it the
+   linked-pages reading it hands the Notion adapters."
   ([project] (open-notion-workstreams project nil))
   ([project core]
    (->> (ws/project-records project {:open? true})
-        (filter #(and (if core ((:open? core) project (:id %)) (nil? (ws/closure %)))
-                      (notion-page-id %))))))
+        (filter #(and (some (fn [r] (= :notion (:adapter r))) (:external-refs %))
+                      (if core ((:open? core) project (:id %)) (nil? (ws/closure %))))))))
 
 (defn- current-stage
   "The stage newest chosen for `w`, whatever has been recorded since — what an advance moves it

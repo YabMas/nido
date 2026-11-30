@@ -12,7 +12,6 @@
   (:require
    [clojure.string :as str]
    [nido.coordinator.record.clock :as clock]
-   [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.source.notion-cache :as notion-cache]
    [nido.coordinator.source.registry :as sources]
    [nido.coordinator.source.state :as sst]
@@ -120,109 +119,93 @@
                  :last-poll-result :ok)))
       (assoc base :last-poll-result {:error error :status status}))))
 
-(defn- read-all
-  "Every workstream of `project` that reads, in id order, read in one request."
-  [project]
-  (ws/project-records project))
-
-(defn- by-ref
-  "Each external-ref id the workstreams `wss` carry → the first of them, in `wss`'s order, that
-   carries it: `ws/find-by-ref-id`'s answer for every id at once. A poll asks it of every page
-   that has left its view, and a scan of every ledger per page held the coordinator's loop for
-   most of each poll."
-  [wss]
-  (reduce (fn [m w]
-            (reduce #(if (contains? %1 (:id %2)) %1 (assoc %1 (:id %2) w))
-                    m (:external-refs w)))
-          {}
-          wss))
+(defn- linked-by-br
+  "Each BR the linked-pages reading `linked` names → the page id it names with it, or nil when its
+   ref names only the BR. The reading is the intake host's: this adapter reads neither the core nor
+   the ledger for which pages are linked."
+  [linked]
+  (into {} (map (juxt :br :page-id)) linked))
 
 (defn- carried
-  "`pages` with each page's :ws-id set to the workstream of `wss` carrying its BR — unless it is
-   :stale? or no workstream carries it, when it holds none."
-  [pages wss]
-  (let [carrying (by-ref wss)]
+  "`pages` with each page marked :linked? when the linked-pages reading names its BR — unless it is
+   :stale?, when it is not."
+  [pages linked]
+  (let [brs (linked-by-br linked)]
     (into {}
           (map (fn [[page-id {:keys [br stale?] :as facts}]]
-                 [page-id (if-let [w (and br (not stale?) (carrying br))]
-                            (assoc facts :ws-id (:id w))
-                            (dissoc facts :ws-id))]))
+                 [page-id (if (and br (not stale?) (contains? brs br))
+                            (assoc facts :linked? true)
+                            (dissoc facts :linked? :ws-id))]))
           pages)))
+
+(defn- ball-ids [{:keys [ball-ids ballholders]}]
+  (set (or ball-ids (map :id ballholders))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :any :map] [:vector :map]]}
   status-events
-  "The page-status event of every page in `pages` whose status differs from the one this
-   instance's own cursor `prior` last saw for it — each {:event-id :payload}, its payload
+  "The page-status event of every page in `pages` whose status or ball holders differ from what
+   this instance's own cursor `prior` last saw for it — each {:event-id :payload}, its payload
    {:kind page-status :lane-only? true :page-id :br :status :edited-time :ballholders},
    the page's edit time and the same sync facts a :notion-pages report of that edit carries — a
    :status of nil when the page's status was cleared.
-   `pages` and `prior` are page-id → facts, each carrying the :ws-id of the workstream its BR
-   names (`carried`), and only a page some workstream carries is reported; no payload carries
-   that workstream — notion-sync resolves it from the BR. Compared with the cursor alone, never with a ledger: ordering a report against what a
+   `pages` and `prior` are page-id → facts, a page the linked-pages reading names marked :linked?
+   (`carried`), and only such a page is reported; no payload carries its workstream — notion-sync
+   resolves it from the BR. Compared with the cursor alone, never with a ledger: ordering a report against what a
    workstream already recorded is the Lane's notion-sync, which these events reach and no trigger
    does (:lane-only?). This adapter writes no work record. The event id names the page, the edit
-   it was observed at and its status — the external change alone."
+   it was observed at and its status — the external change alone, since an edit Notion stamps
+   anew whatever it changed."
   [_project pages prior]
   (into []
-        (keep (fn [[page-id {:keys [status br ws-id edited-time ballholders]}]]
+        (keep (fn [[page-id {:keys [status br linked? edited-time ballholders] :as facts}]]
                 (let [seen (get prior page-id)]
                   ;; A cleared status (nil) is a change too, delivered like any other. A page
-                  ;; that gained its workstream since is reported to it at its next change.
-                  (when (and br ws-id (not= status (:status seen)))
+                  ;; the reading names only since is reported at its next change.
+                  (when (and br linked?
+                             (or (not= status (:status seen))
+                                 (and seen (not= (ball-ids facts) (ball-ids seen)))))
                     {:event-id (str "page-status:" page-id "@" edited-time "|" status)
                      :payload  {:kind "page-status" :lane-only? true
                                 :page-id page-id :br br :status status
                                 :edited-time (str edited-time) :ballholders (vec ballholders)}}))))
         pages))
 
-(defn- ref-page-id
-  "The page a Notion ref names: its :page-id, else the one its :url names."
-  [r]
-  (or (:page-id r) (notion/extract-page-id (:url r))))
-
-(defn- unrecorded-pages
-  "The pages an open workstream's Notion ref names that neither `prior-pages` nor `pages` holds,
-   while that workstream records no Notion status — a page that left the view before its
-   workstream existed, which no poll would otherwise ask about again. Once recorded it is
-   tracked as any departed page is. `wss` is the project's workstreams (`read-all`)."
-  [prior-pages pages wss]
+(defn- unseen-pages
+  "The pages the linked-pages reading `linked` names, by page id, that neither `prior-pages` nor
+   `pages` holds — a page that was never in the view, or left it before it was linked, which no
+   poll would otherwise ask about. Once read it is tracked as any departed page is."
+  [prior-pages pages linked]
   (into {}
-        (for [w     wss
-              :when (and (nil? (ws/closure w))
-                         (not-any? #(= :notion-status (:kind %)) (:entries w)))
-              r     (:external-refs w)
-              :let  [page-id (and (= :notion (:adapter r)) (:id r) (ref-page-id r))]
-              :when (and page-id (not (contains? pages page-id)) (not (contains? prior-pages page-id)))]
-          [page-id {:br (:id r)}])))
+        (for [{:keys [br page-id]} linked
+              :when (and br page-id (not (contains? pages page-id)) (not (contains? prior-pages page-id)))]
+          [page-id {:br br}])))
 
 (defn- departed-pages
-  "The pages `prior-pages` held that `pages` does not — and the `unrecorded-pages` an open
-   workstream names — each with the status Notion holds for it now while an open workstream
-   carries its BR: fetched, since a view filtering on Status drops the very page whose status a
-   person just changed. The poll keeps the answer as :departed and asks again every poll, so a
-   page that stays outside its view still has each edit recorded, until the page returns to the
-   view. A page no open workstream carries — its workstream closed, or not yet created — is kept
-   as last seen and not asked about, so the BR it maps to is still known when a workstream
+  "The pages `prior-pages` held that `pages` does not — and the `unseen-pages` the reading names —
+   each with the status and ball holders Notion holds for it now while the linked-pages reading
+   `linked` names its BR: fetched, since a view filtering on Status drops the very page whose
+   status a person just changed. The poll keeps the answer as :departed and asks again every poll,
+   so a page that stays outside its view still has each edit recorded, until the page returns to
+   the view. A page the reading does not name — its workstream closed, or not yet created — is
+   kept as last seen and not asked about, so the BR it maps to is still known when a workstream
    reopens or first claims it; it is marked :stale?, and a status nobody observed is never
    recorded — views that last saw such a page at different statuses would otherwise record
    each other's, alternately, on every poll. A page Notion no longer has (404) is left out; any other failure
-   to fetch throws, so the poll keeps its baseline and asks again. `wss` is the project's
-   workstreams as the poll read them once (`read-all`)."
-  [prior-pages pages token wss]
-  (into {}
-        (keep (let [carrying (by-ref wss)]
-               (fn [[page-id {:keys [br] :as prior}]]
-                (when (and br (not (contains? pages page-id)))
-                  (let [w (carrying br)]
-                    (if (or (nil? w) (ws/closure w))
-                      [page-id (assoc (select-keys prior [:status :br]) :stale? true)]
+   to fetch throws, so the poll keeps its baseline and asks again."
+  [prior-pages pages token linked]
+  (let [brs (linked-by-br linked)]
+    (into {}
+          (keep (fn [[page-id {:keys [br] :as prior}]]
+                  (when (and br (not (contains? pages page-id)))
+                    (if-not (contains? brs br)
+                      [page-id (assoc (select-keys prior [:status :br :ball-ids :ballholders]) :stale? true)]
                       (let [p (notion/retrieve-page page-id token)]
                         (cond
                           (not (:error p))    [page-id (assoc (notion-cache/page-facts (notion/normalise-page p)) :br br)]
                           (= 404 (:status p)) nil
                           :else (throw (ex-info (str "fetching departed page " page-id " failed")
-                                                {:page-id page-id :error (:error p)}))))))))))
-        (merge (unrecorded-pages prior-pages pages wss) prior-pages)))
+                                                {:page-id page-id :error (:error p)}))))))))
+          (merge (unseen-pages prior-pages pages linked) prior-pages))))
 
 (defn- page-event-id
   "A page's arrival in a view, identified by the page and the edit it was observed at: the same
@@ -236,9 +219,11 @@
   "Start one source-instance on `deliver`: a poller of its own (`sources/poller`) runs one pass at
    a time and answers {:stop! :poll-now!}.
 
-   `opts` are the poller's, and :token bypasses the keychain read (tests)."
+   `opts` are the poller's; :linked is the linked-pages reading the intake host hands in,
+   `(fn [project])` answering [{:br :page-id}] — the pages whose status and ball holders the pass
+   reports, none without it — and :token bypasses the keychain read (tests)."
   ([source-config deliver] (start-instance! source-config deliver {}))
-  ([source-config deliver {:keys [token] :as opts}]
+  ([source-config deliver {:keys [token linked] :as opts}]
    (let [token (or token (notion/keychain-token))
          emit  (fn [payload]
                  (deliver {:type          :notion-view
@@ -258,22 +243,22 @@
               next     (poll-once! source-config token emit)
               final    (if (= :ok (:last-poll-result next))
                          (let [project  (:project source-config)
-                               ;; Which workstream carries each page decides what is delivered, so
-                               ;; a lookup that fails fails the status pass: the baseline is kept,
-                               ;; never advanced past changes nothing was delivered for.
-                               [wss departed]
-                               (try (let [wss (read-all project)
-                                          d   (carried (departed-pages baseline (:pages next) token wss) wss)]
+                               ;; Which pages are linked decides what is delivered, so a reading
+                               ;; that fails fails the status pass: the baseline is kept, never
+                               ;; advanced past changes nothing was delivered for.
+                               [lp departed]
+                               (try (let [lp (vec (when linked (linked project)))
+                                          d  (carried (departed-pages baseline (:pages next) token lp) lp)]
                                      (when (some #{:failed}
                                                  (doall
                                                   (for [{:keys [event-id payload]}
                                                         (status-events project
-                                                                       (merge (carried (:pages next) wss) d)
+                                                                       (merge (carried (:pages next) lp) d)
                                                                        baseline)]
                                                     (deliver {:type :notion-view :source-config source-config
                                                               :event-id event-id :payload payload}))))
                                        (throw (ex-info "a page-status delivery failed" {})))
-                                     [wss d])
+                                     [lp d])
                                    (catch Exception e
                                      (binding [*out* *err*]
                                        (println "notion source: delivering status changes failed —"
@@ -283,17 +268,17 @@
                              ;; nil, not dissoc: the poller merges a pass's state over the prior
                              ;; one, so a removed key would keep the failed pass's baseline
                              (assoc next :status-baseline nil
-                                    :departed departed :pages (carried (:pages next) wss))
+                                    :departed departed :pages (carried (:pages next) lp))
                              (assoc next :status-baseline baseline :departed (:departed prior-state))))
                          next)]
           {:result (:last-poll-result final) :state final}))
-      opts))))
+      (dissoc opts :linked)))))
 
 (def ^:private ballholders [:vector [:map [:id :string] [:name {:optional true} [:maybe :string]]]])
 
 (def events
   "What this source delivers, tagged by :kind. A page entering the view carries the normalised
-   page, its own fields first; a linked page whose status changed carries the page's edit time and
+   page, its own fields first; a linked page whose status or ball holders changed carries the page's edit time and
    the same sync facts a :notion-pages report of that edit carries — its status (nil once
    cleared) and its ball holders — and is for the Lane alone (:lane-only?)."
   [:or
@@ -304,17 +289,22 @@
     [:page-id :string] [:br :string] [:status [:maybe :string]] [:edited-time :string]
     [:ballholders ballholders]]])
 
-(defn ^{:malli/schema [:=> [:cat] :any]}
-  register! []
-  (sources/register-source!
-   {:type   :notion-view
-    :schema [:map
-             [:type    [:= :notion-view]]
-             [:project keyword?]
-             [:view    keyword?]
-             [:poll    {:optional true} string?]
-             [:reconcile? {:optional true} boolean?]
-             [:additional-filter {:optional true} [:map-of keyword? any?]]
-             [:priority-from     {:optional true} [:map [:property string?]]]]
-    :events events
-    :start! (fn [source-config deliver] (start-instance! source-config deliver {}))}))
+(defn ^{:malli/schema [:function [:=> [:cat] :any] [:=> [:cat [:map [:linked {:optional true} :any]]] :any]]}
+  register!
+  "Register this plugin with the source registry. `:linked`, `(fn [project])` answering the
+   linked pages [{:br :page-id}], is the reading the intake host hands in — this adapter reaches
+   neither the core nor the ledger for it; without it no page's status is reported."
+  ([] (register! {}))
+  ([{:keys [linked]}]
+   (sources/register-source!
+    {:type   :notion-view
+     :schema [:map
+              [:type    [:= :notion-view]]
+              [:project keyword?]
+              [:view    keyword?]
+              [:poll    {:optional true} string?]
+              [:reconcile? {:optional true} boolean?]
+              [:additional-filter {:optional true} [:map-of keyword? any?]]
+              [:priority-from     {:optional true} [:map [:property string?]]]]
+     :events events
+     :start! (fn [source-config deliver] (start-instance! source-config deliver {:linked linked}))})))

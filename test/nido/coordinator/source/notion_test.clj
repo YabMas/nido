@@ -186,9 +186,9 @@
             sc      {:type :notion-view :project :brian :view :open-bugs :poll "5m"}
             state   #(sst/read-state (sources/state-key sc))]
         (with-redefs [client/resolve-data-source-id (stub-resolve-ds)
-                      client/data-source-query (fn [_ _ _] {:status 200 :results @qr :has_more false})
-                      notion-src/read-all      (fn [_] (if @lookup? [] (throw (ex-info "core unavailable" {}))))]
-          (let [handle (notion-src/start-instance! sc (constantly :delivered) {:token "t" :manual? true})]
+                      client/data-source-query (fn [_ _ _] {:status 200 :results @qr :has_more false})]
+          (let [linked (fn [_] (if @lookup? [] (throw (ex-info "core unavailable" {}))))
+                handle (notion-src/start-instance! sc (constantly :delivered) {:token "t" :manual? true :linked linked})]
             ((:poll-now! handle))                   ; seed
             (reset! qr [(stub-page "p0") (stub-page "p1")])
             (reset! lookup? false)
@@ -495,9 +495,19 @@
 
 (deftest a-cleared-status-is-a-page-status-event
   (let [evs (notion-src/status-events :brian
-                                      {"p1" {:status nil :br "BR-1" :ws-id "ws-1" :edited-time "2026-11-27T10:03:00Z"
+                                      {"p1" {:status nil :br "BR-1" :linked? true :edited-time "2026-11-27T10:03:00Z"
                                              :ballholders []}}
-                                      {"p1" {:status "Done" :br "BR-1" :ws-id "ws-1"}})]
+                                      {"p1" {:status "Done" :br "BR-1" :linked? true}})]
     (is (= 1 (count evs)) "clearing a linked page's status is a change the view reports")
     (is (nil? (-> evs first :payload :status)))
     (is (m/validate notion-src/events (-> evs first :payload)) "a variant of the source's union")))
+
+(deftest a-ball-holder-change-is-a-page-status-event
+  (let [seen {"p1" {:status "Review" :br "BR-1" :linked? true :edited-time "E1"
+                    :ball-ids #{"a"} :ballholders [{:id "a"}]}}
+        now  {"p1" {:status "Review" :br "BR-1" :linked? true :edited-time "E2"
+                    :ball-ids #{"b"} :ballholders [{:id "b"}]}}]
+    (is (= [[{:id "b"}]] (mapv (comp :ballholders :payload) (notion-src/status-events :brian now seen)))
+        "the ball passing on a linked page is reported, its status unchanged")
+    (is (empty? (notion-src/status-events :brian (assoc-in now ["p1" :linked?] false) seen))
+        "a page the linked-pages reading does not name is not")))

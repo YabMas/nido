@@ -52,8 +52,13 @@
      is dispatched and no retry attempt is made; the host calls into no adapter
      to make it observe anything ([contract-is-push])."
     {:signature [:=> [:catn] :any]})
+  (Operation linked-pages
+    "The linked-pages reading the intake host hands the Notion adapters at registration: the BR
+     and page id of each Notion ref an open workstream of the project carries, composed from
+     notion-sync's open-notion-workstreams — so neither adapter reads nido's own records."
+    {:signature [:=> [:catn [:project ProjectName]] [:vector :map]]})
   (Operation run!
     "Run the intake host until the process ends: register the source plugins — the :github adapter
-     given its landings reading — warn of a cluster home whose projects declare different
-     :db-users, start the collector, then tick."
+     given its landings reading and the Notion adapters their linked-pages reading — warn of a
+     cluster home whose projects declare different :db-users, start the collector, then tick."
     {:signature [:=> [:catn [:opts [:* :any]]] :any]}))

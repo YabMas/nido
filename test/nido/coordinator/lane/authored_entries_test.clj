@@ -5,6 +5,7 @@
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
    [malli.core :as m]
+   [nido.boot.intake :as intake]
    [nido.platform.core :as core]
    [nido.coordinator.lane.findings :as findings]
    [nido.coordinator.lane.notion-sync :as ns-sync]
@@ -59,8 +60,8 @@
     (fn []
       (let [id    (:id (ws/create! :brian {:stage :in-progress
                                            :external-refs [{:adapter :notion :id "BR-1" :page-id "p1"}]}))
-            page  {"p1" {:status "In progress" :br "BR-1" :ws-id id :edited-time (at 1)}}
-            moved {"p1" {:status "Review" :br "BR-1" :ws-id id :edited-time (at 2)}}]
+            page  {"p1" {:status "In progress" :br "BR-1" :linked? true :edited-time (at 1)}}
+            moved {"p1" {:status "Review" :br "BR-1" :linked? true :edited-time (at 2)}}]
         (is (= 1 (count (notion-src/status-events :brian page {}))) "a page the cursor never saw")
         (is (empty? (notion-src/status-events :brian page page)) "no change since the cursor, nothing")
         (let [[{:keys [payload]}] (notion-src/status-events :brian moved page)]
@@ -97,7 +98,7 @@
                          "p2" {:status "In progress" :br "BR-2" :edited-time (at 1)}})
             fetch (atom (fetched "Review" 2))
             poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
-                                                      lane-deliver {:token "t" :manual? true}))]
+                                                      lane-deliver {:token "t" :manual? true :linked intake/linked-pages}))]
         (with-redefs [notion-src/poll-once!  (fn [_ _ _] {:last-poll-result :ok :pages @pages})
                       notion-client/retrieve-page (fn [_ _] @fetch)]
           (poll!)
@@ -139,7 +140,7 @@
             view  (fn [v status]
                     (let [pages (atom {"p1" {:status status :br "BR-1"}})
                           poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view v}
-                                                                    lane-deliver {:token "t" :manual? true}))]
+                                                                    lane-deliver {:token "t" :manual? true :linked intake/linked-pages}))]
                       [pages poll!]))
             [pa a!] (view :a "In progress")
             [pb b!] (view :b "Review")]
@@ -167,7 +168,7 @@
             reads (atom 0)
             read-ws ws/read-ws
             poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
-                                                      lane-deliver {:token "t" :manual? true}))]
+                                                      lane-deliver {:token "t" :manual? true :linked intake/linked-pages}))]
         (with-redefs [notion-src/poll-once!       (fn [_ _ _] {:last-poll-result :ok :pages @pages})
                       notion-client/retrieve-page (fn [_ _] (fetched "Review" 2))]
           (poll!)
@@ -186,7 +187,7 @@
     (fn []
       (let [pages (atom {"p1" {:status "In progress" :br "BR-1" :edited-time (at 1)}})
             poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
-                                                      lane-deliver {:token "t" :manual? true}))]
+                                                      lane-deliver {:token "t" :manual? true :linked intake/linked-pages}))]
         (with-redefs [notion-src/poll-once!       (fn [_ _ _] {:last-poll-result :ok :pages @pages})
                       notion-client/retrieve-page (fn [_ _] (fetched "Review" 2))]
           (poll!)
@@ -209,7 +210,7 @@
             pages (atom {"p1" {:status "In progress" :br "BR-1" :edited-time (at 1)}})
             fail? (atom false)
             poll! (:poll-now! (notion-src/start-instance! {:type :notion-view :project :brian :view :v}
-                                                      lane-deliver {:token "t" :manual? true}))
+                                                      lane-deliver {:token "t" :manual? true :linked intake/linked-pages}))
             append ws/append-entry!]
         (with-redefs [notion-src/poll-once! (fn [_ _ _] {:last-poll-result :ok :pages @pages})
                       ws/append-entry!      (fn [& args]

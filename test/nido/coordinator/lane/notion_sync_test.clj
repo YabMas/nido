@@ -3,6 +3,7 @@
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is are testing]]
    [nido.platform.core :as core]
+   [nido.boot.intake :as intake]
    [nido.coordinator.lane.notion-sync :as ns-sync]
    [nido.coordinator.source.notion-pages :as np]
    [nido.coordinator.record.workstream :as ws]
@@ -20,7 +21,8 @@
              (ns-sync/on-page-changed! project (assoc payload :event-id event-id
                                                       :edited-time (or (:edited-time payload) "2026-11-27T10:00:00Z"))
                                        cfg)
-             :delivered)))
+             :delivered)
+           intake/linked-pages))
 
 (defn- action
   "Convenience: run sync-action with the defaults and a given status/ballholders/stage."
