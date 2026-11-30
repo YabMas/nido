@@ -381,6 +381,36 @@
                                   launch)]
       [(run record/amend-stage c) @appended])))
 
+(deftest an-amender-repairs-the-baseline-its-judge-read
+  ;; A baseline of another tree appended while the judge ran is the newest when the amend stage
+  ;; starts: the amender must still be handed the one judged, in the tree produced for it.
+  (let [judged  (assoc a-baseline :seq 5 :surveyed-at "aaa1111" :area "the judged area")
+        other   (assoc a-baseline :seq 7 :surveyed-at "bbb2222" :area "another tree's area")
+        prompts (atom [])]
+    (with-redefs [ws/entry-at-seq (fn [_ _ n] ({5 judged 7 other} n))]
+      (let [[out appended]
+            (with-amend {:prev other :prompts prompts
+                         :writes (fn [p] (spit p (pr-str (-> judged (dissoc :seq :surveyed-at)
+                                                             (assoc :composition "restated")))))}
+                        (ctx :judged-seq 5 :findings [a-finding]
+                             :config {:cwd "/w" :run-id "r1" :read-at {:rev "aaa1111"}}))]
+        (is (not= :tree-switched (:status out)))
+        (is (str/includes? (first @prompts) "the judged area"))
+        (is (not (str/includes? (first @prompts) "another tree's area")))
+        (is (str/includes? (str appended) ":supersedes {:seq 5")
+            "the amendment corrects the judged baseline")))))
+
+(deftest an-amender-is-not-launched-over-a-baseline-of-another-tree
+  (let [other   (assoc a-baseline :seq 7 :surveyed-at "bbb2222")
+        prompts (atom [])]
+    (with-redefs [ws/entry-at-seq (fn [_ _ n] ({7 other} n))]
+      (let [[out appended] (with-amend {:prev other :prompts prompts}
+                                       (ctx :judged-seq 7 :findings [a-finding]
+                                            :config {:cwd "/w" :run-id "r1" :read-at {:rev "aaa1111"}}))]
+        (is (= :tree-switched (:status out)))
+        (is (empty? @prompts))
+        (is (nil? appended))))))
+
 (deftest an-amendment-names-the-subjects-it-moved
   ;; What the next judge re-reads is what the amendment moved, and until now that took diffing the
   ;; answer file against the entry it repaired.

@@ -8213,7 +8213,7 @@
                              (keys (settled/subjects subject)))))))
 
 (defn- run-judge-stage
-  [ctx]
+  [ctx subject]
   (let [{:keys [cwd code-cwd run-id reviewer]} (:config ctx)
         ;; The record this run is repairing: the one it was pointed at, then
         ;; each amendment it makes itself. Never re-read as "the latest",
@@ -8226,7 +8226,7 @@
         ;; keyed on the id alone — and this run's own earlier reviews are on the
         ;; ledger too, at a tree that does not move within a run.
         [project ws-id :as ledger] (ledger-of (:config ctx))
-        subject (or target (when project (ws/latest-entry project ws-id :baseline)))
+        subject (or target subject)
         {:keys [listing reading]} (reading-for project (or code-cwd cwd) subject)
         ;; A re-survey's trigger (`resurvey-refutations`), while the record it refuted is the one
         ;; read: never settled, so no round can answer it without a judge, and shown that judge as
@@ -8411,8 +8411,12 @@
    :run
    (with-veto baseline-finding-base-key
      (fn [ctx]
-       (or (switched-reading ctx :baseline (or (:under-repair (:carry ctx)) (:baseline (:config ctx))))
-           (run-judge-stage ctx))))})
+       ;; Resolved once, so the record checked against the run's tree is the record judged.
+       (let [subject (or (:under-repair (:carry ctx)) (:baseline (:config ctx))
+                         (when-let [[project ws-id] (ledger-of (:config ctx))]
+                           (ws/latest-entry project ws-id :baseline)))]
+         (or (switched-reading ctx :baseline subject)
+             (run-judge-stage ctx subject)))))})
 
 (defn- under-repair
   "The baseline a round's amendment repairs: the one this run last amended, else the one it was
@@ -8422,6 +8426,15 @@
       (:baseline (:config ctx))
       (when-let [[project ws-id] (ledger-of (:config ctx))]
         (ws/latest-entry project ws-id :baseline))))
+
+(defn- judged-entry
+  "The entry this round's judge read (`:judged-seq`), read whole, or nil when no judge named one.
+   What an amend stage repairs: re-reading the newest instead would hand the amender a record
+   appended while the judge ran, which may describe another tree than the one the run produced."
+  [ctx]
+  (when-let [n (:judged-seq ctx)]
+    (when-let [[project ws-id] (ledger-of (:config ctx))]
+      (ws/entry-at-seq project ws-id n))))
 
 (defn- written-by-hand
   "The :seq of `prev`, a record on `ws-id` under repair, when a person wrote it superseding another —
@@ -8459,8 +8472,11 @@
   (let [{:keys [run-id dry-run?]} (:config ctx)]
     (if dry-run?
       (assoc ctx :control :stop :status :dry-run)
+      ;; The tree was produced for one revision before round 1: an amender over a record naming
+      ;; another would repair it reading the wrong tree.
+      (or (switched-reading ctx :baseline (or (judged-entry ctx) (under-repair ctx)))
       (let [[project ws-id] (ledger-of (:config ctx))
-            prev      (under-repair ctx)
+            prev      (or (judged-entry ctx) (under-repair ctx))
             dir       (cstate/run-dir run-id)
             out-path  (str (fs/path dir (str "amend-round-" (:iter ctx) ".edn")))
             check-cmd (when (and project ws-id) #(amend-check-cmd project ws-id :baseline %))]
@@ -8600,7 +8616,7 @@
                                               (assoc :under-repair stamped :growth (:growth ctx'))
                                               (update :as-authored (fn [x] (or x prev)))))
                           (cond-> (not (baseline-round-worth-running? record))
-                            (assoc :control :stop :status :retreated))))))))))))))
+                            (assoc :control :stop :status :retreated)))))))))))))))
 
 (def amend-stage
   "Correct the baseline, then measure what the correction cost.
@@ -10189,23 +10205,24 @@
 (defn- run-design-judge-stage
   [ctx]
   (let [{:keys [cwd code-cwd run-id]} (:config ctx)
-        ledger (ledger-of (:config ctx))]
+        ledger (ledger-of (:config ctx))
+        ;; Resolved once, so the design checked against the run's tree is the design judged.
+        design (when-let [[project ws-id] ledger] (newest-design project ws-id))]
     (or (when-not (ledger-lost ctx ledger)
           (or (stopped-by-person ctx ledger run-id)
               (outgrown-reading ctx ledger)
-              (switched-reading ctx :design nil)
+              (switched-reading ctx :design design)
               (asked-standing ctx ledger (or code-cwd cwd))))
-        (judge-design ctx))))
+        (judge-design ctx design))))
 
 (defn- judge-design
-  [ctx]
+  [ctx design]
   (let [{:keys [cwd code-cwd run-id reviewer]} (:config ctx)
         ;; What the judge is not asked to check, read at the tree it is about to read, from
         ;; every ledger the design's unit reaches — never this run's history. A role's players
         ;; are the effective model's, as the round resolves them: a role kept from the baseline
         ;; is not restated, and its players are still what a claim about it rests on.
         [project ws-id :as ledger] (ledger-of (:config ctx))
-        design  (when project (newest-design project ws-id))
         {:keys [listing reading]} (reading-for project (or code-cwd cwd) design)
         inherited (inherited-stale ctx ledger :design-decision design)
         {:keys [standing single owed settled knock-ons prior]}
@@ -10628,7 +10645,7 @@
         ;; narrow follow-up written beside the broad baseline it came out of — and
         ;; repairing the newest instead would leave the cited one untouched
         ;; however many rounds it ran.
-        design (newest-design project ws-id)
+        design (or (judged-entry ctx) (newest-design project ws-id))
         cited (stages/cited-baseline [project ws-id] design)
         refuted (not-empty (resurvey-refutations ctx ws-id cited design))
         ;; Not the design round's tree: that one carries the design's declaration,
@@ -11365,15 +11382,20 @@
   "The round's end when carrying a committed amendment's declaration back to `home`'s worktree
    threw: the amendment stands at `appended-seq`, and every path of `left` the worktree does not
    yet hold as `code-cwd` does is named and kept under `kept-dir`, so the produced tree's removal
-   does not take the only copy with it."
+   does not take the only copy with it. A path `code-cwd` cannot be read at is owed all the same,
+   and named as not kept: what it should hold is lost with the produced tree. Never throws."
   [{:keys [worktree]} code-cwd left kept-dir appended-seq e]
-  (let [owed (into (sorted-map)
-                   (keep (fn [path]
-                           (let [now (holds code-cwd path)]
-                             (when (not= now (try (holds worktree path) (catch Exception _ ::unreadable)))
-                               [path now]))))
-                   (keys left))
-        kept (try (keep-canvas! kept-dir owed) (catch Exception _ nil))]
+  (let [read  #(try (holds %1 %2) (catch Exception _ ::unreadable))
+        owed  (into (sorted-map)
+                    (keep (fn [path]
+                            (let [now (read code-cwd path)]
+                              (when (or (= ::unreadable now) (not= now (read worktree path)))
+                                [path now]))))
+                    (keys left))
+        lost  (vec (keep (fn [[path now]] (when (= ::unreadable now) path)) owed))
+        kept  (try (keep-canvas! kept-dir (into {} (remove (comp #{::unreadable} val)) owed))
+                   (catch Exception _ nil))
+        unkept (if kept lost (vec (keys owed)))]
     {:status            :declaration-uncarried
      :appended-seq      appended-seq
      :declaration-owed  (vec (keys owed))
@@ -11381,7 +11403,9 @@
                              " declaration back to " worktree " failed: " (ex-message e)
                              (when (seq owed)
                                (str " — " (str/join ", " (keys owed)) " still owed there"
-                                    (if kept (str "; kept at " kept) "; and could not be kept"))))}))
+                                    (when kept (str "; kept at " kept))
+                                    (when (seq unkept)
+                                      (str "; " (str/join ", " unkept) " could not be kept")))))}))
 
 ;; ── What an amend stage asks, on the ledger ─────────────────────────────────
 ;;
@@ -11523,7 +11547,7 @@
         ;; Set only when the run reads a produced tree: where its kept declaration is carried back.
         home     (:declaration-home (:config ctx))
         [project ws-id] (ledger-of (:config ctx))
-        prev     (newest-design project ws-id)
+        prev     (or (judged-entry ctx) (newest-design project ws-id))
         ctx      (let [held (ledger-asked project ws-id prev)]
                    (cond-> ctx (seq held) (assoc :ledger-asked held)))
         dir      (cstate/run-dir run-id)
@@ -11866,6 +11890,12 @@
       dry-run?
       (assoc ctx :control :stop :status :dry-run)
 
+      ;; The design the judge read, against the revision the run's tree was produced for: an
+      ;; amender over a design citing a baseline of another tree would edit and carry back its
+      ;; declaration reading the wrong one.
+      (switched-reading ctx :design (or (judged-entry ctx) (newest-design project ws-id)))
+      (switched-reading ctx :design (or (judged-entry ctx) (newest-design project ws-id)))
+
       (= :resurvey recommend)
       (let [ctx' (resurvey! ctx)]
         (if (:status ctx')
@@ -11875,7 +11905,7 @@
       :else
       (amend-design! ctx recommend
                      (stages/cited-baseline
-                      ledger (newest-design project ws-id))))))
+                      ledger (or (judged-entry ctx) (newest-design project ws-id)))))))
 
 (def design-amend-stage
   "Repair whatever the recommendation named — the record, the cut, or the
@@ -12008,11 +12038,11 @@
             message  (if design?
                        (let [[project ws-id :as ledger] (ledger-of (:config final))]
                          (design-amend-message
-                          final (newest-design project ws-id) (:recommend record)
-                          (stages/cited-baseline ledger (newest-design project ws-id))
+                          final (or (judged-entry final) (newest-design project ws-id)) (:recommend record)
+                          (stages/cited-baseline ledger (or (judged-entry final) (newest-design project ws-id)))
                           out-path
                           (some? (design-check/design-of project (or (get-in final [:config :code-cwd]) cwd)))))
-                       (baseline-amend-message final (under-repair final) out-path))]
+                       (baseline-amend-message final (or (judged-entry final) (under-repair final)) out-path))]
         (fs/create-dirs dir)
         (spit path message)
         path))))

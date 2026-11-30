@@ -4347,6 +4347,21 @@
     (is (= ["canvas/review/core.clj"] (:declaration-owed out)))
     (is (= (renamed canvas-module) kept-core) "the owed declaration outlives the produced tree")))
 
+(deftest an-owed-declaration-the-produced-tree-will-not-yield-is-still-named
+  (let [code (str (fs/create-temp-dir)) home (str (fs/create-temp-dir)) kept (str (fs/create-temp-dir))
+        f    (fs/file code "canvas/core.clj")]
+    (try
+      (fs/create-dirs (fs/parent f))
+      (spit f "(ns canvas.core)")
+      (.setReadable f false)
+      (let [out (#'record/declaration-uncarried-stop {:worktree home} code {"canvas/core.clj" {}}
+                                                      (str (fs/path kept "k")) 9 (ex-info "disk full" {}))]
+        (is (= :declaration-uncarried (:status out)))
+        (is (= 9 (:appended-seq out)))
+        (is (= ["canvas/core.clj"] (:declaration-owed out)))
+        (is (str/includes? (:amend-error out) "canvas/core.clj could not be kept")))
+      (finally (.setReadable f true) (fs/delete-tree code) (fs/delete-tree home) (fs/delete-tree kept)))))
+
 (deftest a-duplicate-operation-is-refused-and-put-back
   ;; The amender breaks the canvas and, re-asked, never repairs it: no amendment is appended, the
   ;; canvas is the one that loaded, and the amender was told which form broke it each time.

@@ -912,6 +912,20 @@
        @appended
        @decided])))
 
+(deftest an-amender-repairs-the-design-its-judge-read
+  ;; A design appended while the judge ran is the newest when the amend stage starts: the amender
+  ;; must still be handed the one judged.
+  (let [judged  (assoc a-design :seq 3 :summary "the judged design")
+        other   (assoc a-design :seq 4 :summary "a design appended mid-judge")
+        prompts (atom [])]
+    (with-redefs [ws/entry-at-seq (fn [_ _ n] ({3 judged 4 other} n))]
+      (with-amend {:prev other :prompts prompts
+                   :writes (fn [p] (spit p (pr-str {:record (dissoc (assoc judged :effort :M) :seq)})))}
+                  (ctx :judged-seq 3 :findings [(check :relation-honest :broken)]
+                       :record (decision :amend)))
+      (is (str/includes? (first @prompts) "the judged design"))
+      (is (not (str/includes? (first @prompts) "a design appended mid-judge"))))))
+
 (deftest the-canvas-edit-a-declared-design-requires-is-part-of-the-amendment
   ;; The element-id rule makes a moved element's id valid only once the canvas
   ;; lists it, so a faithful amendment in a modelled project edits canvas/ — and
