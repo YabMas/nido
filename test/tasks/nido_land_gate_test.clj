@@ -361,6 +361,11 @@
         "only the names cross")
     (is (= 77 (:pid (ask pid {:status 500 :body "{:failed app.ui.page :why \"boom\" :reloaded []}"}))))
     (is (:unconfirmed (ask pid {:status 500 :body "{:failed app.ui.page :why \"boom\" :reloaded []}"})))
+    (let [refused (ask pid {:status 409 :body "{:refused app.ui.page :why \"out of shape\"}"})]
+      (is (= 77 (:pid refused)) "a refusal is unconfirmed")
+      (is (re-find #"refused the reload at app.ui.page: out of shape" (:unconfirmed refused))))
+    (is (:unconfirmed (ask pid {:status 200 :body "{:refused app.ui.page :why \"x\" :reloaded []}"}))
+        "a refusal is never read as a confirmation, whatever else it carries")
     (is (= 77 (:pid (ask pid (ex-info "timed out" {})))) "a request never answered is unconfirmed")
     (is (= 77 (:pid (ask pid {:status 200 :body "not edn {"}))))
     (is (= {:unconfirmed "the dashboard did not answer with its pid, so no reload was asked"}

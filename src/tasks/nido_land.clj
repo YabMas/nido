@@ -888,10 +888,14 @@
                    (catch Exception e {:error (or (ex-message e) (str (class e)))}))
             v (try (edn/read-string (str (:body r))) (catch Exception _ nil))]
         (cond
-          (and (= 200 (:status r)) (map? v) (vector? (:reloaded v)) (not (:failed v)))
+          (and (= 200 (:status r)) (map? v) (vector? (:reloaded v))
+               (not (contains? v :failed)) (not (contains? v :refused)))
           {:confirmed (:reloaded v)}
 
           (:error r) {:unconfirmed (str "the reload request did not complete: " (:error r)) :pid pid}
+          (and (map? v) (contains? v :refused))
+          {:unconfirmed (str "the dashboard refused the reload"
+                             (when-let [n (:refused v)] (str " at " n)) ": " (:why v)) :pid pid}
           (and (map? v) (contains? v :failed))
           {:unconfirmed (str "reloading " (:failed v) " failed: " (:why v)) :pid pid}
           :else {:unconfirmed (str "the dashboard answered " (:status r) ", not a reload") :pid pid})))))
