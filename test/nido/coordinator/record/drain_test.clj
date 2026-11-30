@@ -253,6 +253,22 @@
           (is (refused? #(drain/dispose-residue! p d (:seq item) {:to :follow-up :plan b}))
               "a closing plan made after it and started covers it, as the closure reads it"))))))
 
+(deftest residue-whose-covering-slice-was-given-up-on-is-disposed-again
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [census]} (with-recipe-and-census d)
+            a (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census census})
+            s (drain/start-slice! p d a :nido)]
+        (drain/clear-slice! p d s [{:site "a2" :disposition {:to :closing}}])
+        (let [item (first (drain/residue (ws/read-ws p d)))
+              r    (drain/plan-slice! p d {:sites ["a2"] :rests-on [] :census census})
+              b    (drain/plan-slice! p d {:sites ["a2"] :rests-on [] :census census})
+              rs   (drain/start-slice! p d r :nido)]
+          (ws/append-entry! p rs {:kind :closed} (pr-str {:format :closed :outcome :dismissed :note "given up"}))
+          (is (not (refused? #(drain/dispose-residue! p d (:seq item) {:to :follow-up :plan b})))
+              "a slice closed without landing covers nothing, so the item is open to a new disposition"))))))
+
 ;; ── positions, proposals, rejection, the exempt list ───────────────────────
 
 (deftest positions-are-read-in-record-drain

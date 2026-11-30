@@ -3550,12 +3550,19 @@
       " "
       (c/button {"data-on:click" (str "$" k " = false")} "Cancel")]]))
 
-(defn- land-control [d tab {:keys [ws-id column unlandable cleared?]}]
+(defn- land-control
+  "What the board offers on slice `s` for its landing: nothing once it is landed, closed or
+   landing; the reason slice-unlandable refuses it; else Land — primary when cleared, the override
+   menu otherwise — with the checks land! makes beside it."
+  [d tab {:keys [ws-id column unlandable cleared? checks version]}]
   (cond
     (#{:landed :closed :landing} column) nil
     unlandable                           [:span.meta (:message unlandable)]
-    cleared?                             (c/button {:emphasis :primary "data-on:click" (post (drain-act-url d tab "land" ws-id))} "Land")
-    :else                                (override-menu d tab ws-id)))
+    :else
+    (list (checks-block checks version)
+          (if cleared?
+            (c/button {:emphasis :primary "data-on:click" (post (drain-act-url d tab "land" ws-id))} "Land")
+            (override-menu d tab ws-id)))))
 
 (defn- slices-board [d tab]
   (let [by (group-by :column (:slices d))

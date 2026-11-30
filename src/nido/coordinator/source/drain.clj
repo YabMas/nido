@@ -170,13 +170,34 @@
            (drain/slices w)))
 
 (defn- rests-satisfied?
-  "Whether every plan `plan` rests on stands as its :start asks: started, for :on-top; started and
-   landed, for :after-landing."
+  "Whether every plan `plan` rests on stands as its :start asks: started and not closed without
+   landing, for :on-top; started and landed, for :after-landing."
   [project by-seq plan]
   (every? (fn [r]
             (when-let [slice (:slice (by-seq r))]
-              (or (= :on-top (:start plan)) (landed? project slice))))
+              (or (landed? project slice)
+                  (and (= :on-top (:start plan))
+                       (nil? (some-> (ws/read-ws project slice) ws/closure))))))
           (:rests-on plan)))
+
+(defn- drain-states
+  "Every drain source instance's last persisted poll, as `start-instance!` wrote it."
+  []
+  (into [] (keep #(when (str/starts-with? % "drain-")
+                    (let [st (sst/read-state %)] (when (= :drain (:type st)) st))))
+        (sst/list-state-hashes)))
+
+(defn- configured-cap
+  "The :max-in-flight of the drain source that polls drain `ws-id` of `project`, as its newest
+   persisted poll carries its config; `default-cap` where it names none, or no source has polled
+   the drain yet."
+  [project ws-id]
+  (or (->> (drain-states)
+           (filter #(and (= (name project) (some-> % :source-config :project name))
+                         (some (fn [r] (= ws-id (:drain r))) (:drains %))))
+           (sort-by :last-polled-at)
+           last :source-config :max-in-flight)
+      default-cap))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :any :any] :any]}
   next-start
@@ -186,11 +207,11 @@
    lane-drain has not refused (`drain/refused-plans` — a replacing plan is a new one), while fewer
    than `cap` of the drain's slices are in flight and the drain could start one at all
    (`drain/startable`). What the source starts, and what the drains surfaces say it would start.
-   `cap` nil is the source's default."
+   `cap` nil is the cap of the source that polls the drain (`configured-cap`)."
   [project w cap]
   (let [by-seq  (into {} (map (juxt :seq identity)) (drain/plans w))
         refused (drain/refused-plans w)]
-    (when (< (count (in-flight project w)) (or cap default-cap))
+    (when (< (count (in-flight project w)) (or cap (configured-cap project (:id w))))
       (first (filter #(and (nil? (drain/startable w (:seq %)))
                            (not (refused (:seq %)))
                            (rests-satisfied? project by-seq %))
@@ -249,13 +270,6 @@
    project and poll would otherwise share the drain source's state file."
   [source-config]
   (str "drain-" (sources/config-hash source-config)))
-
-(defn- drain-states
-  "Every drain source instance's last persisted poll, as `start-instance!` wrote it."
-  []
-  (into [] (keep #(when (str/starts-with? % "drain-")
-                    (let [st (sst/read-state %)] (when (= :drain (:type st)) st))))
-        (sst/list-state-hashes)))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
   last-poll

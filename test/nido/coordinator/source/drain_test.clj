@@ -238,3 +238,31 @@
             plan (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c})]
         (is (= plan (:seq (sd/next-start p (ws/read-ws p d) nil))))
         (is (nil? (sd/next-start p (ws/read-ws p d) 0)) "none within a cap of zero")))))
+
+(deftest next-start-without-a-cap-takes-the-polling-sources-own
+  (with-tmp
+    (fn [_]
+      (let [d (with-recipe)
+            {c :census} (sd/take-census! p d (counting 2))
+            a (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c})
+            b (drain/plan-slice! p d {:sites ["b"] :rests-on [] :census c})
+            cfg {:type :drain :project p :poll "2m" :max-in-flight 1}]
+        (drain/start-slice! p d a :nido)
+        (is (= b (:seq (sd/next-start p (ws/read-ws p d) nil))) "no source has polled: the default cap")
+        (sst/write-state! (#'sd/instance-key cfg)
+                          {:type :drain :source-config cfg :last-polled-at "2099-01-01T00:00:00Z"
+                           :drains [{:drain d :census {:unchanged c}}]})
+        (is (nil? (sd/next-start p (ws/read-ws p d) nil))
+            "the source polling the drain caps it at one, and one slice is in flight")))))
+
+(deftest an-on-top-plan-resting-on-a-slice-given-up-on-never-starts
+  (with-tmp
+    (fn [_]
+      (let [d (with-recipe)
+            {c :census} (sd/take-census! p d (counting 2))
+            a (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c})
+            b (drain/plan-slice! p d {:sites ["b"] :rests-on [a] :start :on-top :census c})
+            s (drain/start-slice! p d a :nido)]
+        (is (= b (:seq (sd/next-start p (ws/read-ws p d) 5))) "a started: b may start on top of it")
+        (ws/append-entry! p s {:kind :closed} (pr-str {:format :closed :outcome :dismissed :note "given up"}))
+        (is (nil? (sd/next-start p (ws/read-ws p d) 5)) "a closed without landing: b never starts")))))

@@ -561,9 +561,13 @@
             (plans w))))
 
 (defn- plan-covering
-  "The started plan covering a residue item (`covering-plans`), or nil."
-  [w item]
-  (first (filter #(= :started (:state %)) (covering-plans w item))))
+  "The started plan covering a residue item (`covering-plans`) whose slice is not closed without
+   landing, or nil — a slice given up on covers no site."
+  [project w item]
+  (first (filter #(and (= :started (:state %))
+                       (let [sw (ws/read-ws project (:slice %))]
+                         (not (and sw (ws/closure sw) (not (ws/stands-landed? project (:slice %)))))))
+                 (covering-plans w item))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :any] :any]}
   dispose-residue!
@@ -574,7 +578,7 @@
                (let [item (first (filter #(= residue-seq (:seq %)) (residue w)))]
                  (when-not item
                    (refuse! (str residue-seq " is no residue item of " ws-id) {:ws-id ws-id}))
-                 (when (plan-covering w item)
+                 (when (plan-covering project w item)
                    (refuse! (str "Residue " residue-seq " is covered by a started plan already") {:ws-id ws-id}))
                  (when (= :follow-up (:to disposition))
                    (must-follow-up! w (:plan disposition) (:site item) (residue-source w (:from item))))

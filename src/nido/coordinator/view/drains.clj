@@ -18,7 +18,7 @@
    :since-start :rose?), :poll (the source's last read), :next-start (the plan the source would
    start now, or nil), :marks (landings and recipe changes, by time), :plans, :slices (each :ws-id
    :plan :sites :rests-on :position :column :landing? :landed-at :pr :review :version :unlandable
-   :cleared? :residue :misfits :doing), :sites (each :site :area :n :status :by, and :why where its
+   :cleared? :residue :misfits :doing :checks), :sites (each :site :area :n :status :by, and :why where its
    status is :exempt), :tally (sites per status, and :total), :misfits (every one, open or
    answered), :residue (each with its slice and whether it is open), :escalations, :needs (the
    decisions owed the person, each a Need), :next (:owner :why :slices), :entries (the drain's
@@ -288,16 +288,23 @@
 
 ;; ── decisions and the next move ─────────────────────────────────────────────
 
-(defn- land-need
-  "Slice `s`'s Land card: the three checks land! makes and the recipe's ready gates under the
-   review's one verdict, its sites, PR and the residue its clearance leaves."
+(defn- slice-checks
+  "The three checks land! makes on slice `s` — every rested-on plan landed, its newest review
+   under its recipe version, the coordinator's clearance — and the recipe's ready `gates`, which
+   that review judges together. What the page shows beside every Land it offers on `s`."
   [s gates]
+  {:rests-landed? (nil? (:unlandable s))
+   :review        (:review s)
+   :cleared?      (:cleared? s)
+   :gates         (vec gates)})
+
+(defn- land-need
+  "Slice `s`'s Land card: its checks (`slice-checks`), its sites, PR and the residue its clearance
+   leaves."
+  [s]
   {:kind    :land
    :ws-id   (:ws-id s)
-   :checks  {:rests-landed? (nil? (:unlandable s))
-             :review        (:review s)
-             :cleared?      (:cleared? s)
-             :gates         (vec gates)}
+   :checks  (:checks s)
    :sites   (:sites s)
    :pr      (:pr s)
    :residue (vec (:residue s))})
@@ -318,7 +325,7 @@
           {:kind :proposal :seq (:seq p) :reason (:reason p) :at (:at p)
            :counts (diff-counts (:diff p)) :diff (:diff p)})
         (for [s slices :when (and (= :awaiting-land (:column s)) (nil? (:unlandable s)))]
-          (land-need s (gates-of project w (:version s))))
+          (land-need s))
         (when (= :drain-exhausted (drain/drain-standing w))
           [{:kind :close :census (select-keys (drain/newest-census w) [:seq :remaining :at])
             :residue (mapv #(select-keys % [:seq :site :disposition]) uncovered)}]))))
@@ -408,7 +415,9 @@
             recipe    (:recipe (drain/recipe w))
             plans     (drain/plans w)
             by-seq    (into {} (map (juxt :seq identity)) plans)
-            slices    (mapv #(slice-of project w by-seq observed %) (drain/slices w))
+            slices    (mapv #(let [s (slice-of project w by-seq observed %)]
+                                   (assoc s :checks (slice-checks s (gates-of project w (:version s)))))
+                                (drain/slices w))
             census    (drain/newest-census w)
             all       (drain/censuses w)
             current   (filterv #(= version (:recipe %)) all)
