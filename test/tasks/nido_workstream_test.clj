@@ -81,7 +81,7 @@
                          :model {:elements [{:id "m" :sort :module :hides "h" :interface "i"}]
                                  :claims [{:id "c1" :about ["m"] :statement "p"
                                            :falsified-by "f" :evidence {:by :round}}]}
-                         :read ["src/a.clj"]})
+                         :read ["src/a.clj"] :surveyed-at "abc1234"})
         (let [out (with-out-str
                     (add "intent" {:format :intent :goal "g2" :done-when ["d"]
                                    :supersedes {:seq 1 :why "moved"}}))]

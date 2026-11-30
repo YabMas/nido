@@ -2193,6 +2193,8 @@
    :amend-unreadable "the amender's answer would not parse as EDN"
    :amend-invalid "the ledger refused the amended record, and refused the amender's repairs of it too"
    :canvas-unverified "the declaration's listing timed out over the amender's canvas edit, or gave no answer twice — the edit was put back and nothing was appended; its canvas as it left it is kept in the run dir, the case to list again against fukan"
+   :declaration-moved "the declaration this run amended in its own tree changed in the worktree since the run laid it over, so carrying the amendment's canvas edit back would overwrite someone else's — nothing was appended and the amender's edit was put back; settle the worktree's canvas/ and re-run"
+   :declaration-uncarried "the amendment was appended, but carrying its canvas edit back to the worktree failed — the paths still owed there are named above, with where the run dir keeps them; copy them into the worktree's canvas/ before the next run, which otherwise reads a declaration without the amendment's edit"
    :amend-touched-code "the amender wrote to the paths named above; whatever it wrote is still there, and its answer was not appended — if the answer is right, append it with the command above rather than re-typing it"
    :dry-run    "nothing was amended"
    :no-workstream "run this from a nido session — its worktree or its session home"
@@ -2402,7 +2404,7 @@
    command always did."
   [{:keys [cwd code-cwd survey-cwd kind run-id clock title report-path report-atom
            plain emit pipeline finding-key changed? max-iters dry-run? budget baseline
-           remedies epilogue reviewer judged-tree in-place-design ledger wall-clock]}]
+           remedies epilogue reviewer judged-tree read-at in-place-design declaration-home ledger wall-clock]}]
   (let [final  (try
                  (frontend/with-live-frame
                    {:frame-fn #(render/record-frame @report-atom % {:title title})
@@ -2446,7 +2448,9 @@
                           baseline    (assoc :baseline baseline)
                           survey-cwd  (assoc :survey-cwd survey-cwd)
                           judged-tree (assoc :judged-tree judged-tree)
-                          in-place-design (assoc :in-place-design true))))))
+                          read-at     (assoc :read-at read-at)
+                          in-place-design (assoc :in-place-design true)
+                          declaration-home (assoc :declaration-home declaration-home))))))
                  (finally
                    (println (render/record-final @report-atom {:title title}))))
         ;; Best-effort, like the analysis queue: a prompt that could not be written leaves the run's
@@ -2552,8 +2556,10 @@
    the baseline failed to mention, and an amender asked to repair that folds the
    change INTO the baseline it was supposed to be judged against. So with no
    `:code-cwd` the tree is `nido.review.tree`'s reading for the round's kind —
-   the fork point with main for a baseline, that fork point under the worktree's
-   declaration for a design — produced for the run and removed after it. A
+   the revision the baseline was surveyed at for a baseline, that revision under
+   the worktree's declaration for a design, main's fork point where the record
+   names none — produced for the run and removed after it, and refused when it
+   cannot be produced. A
    `:code-cwd` the caller names is read as given, the design round's re-survey
    included; a default re-survey asks for its own baseline reading.
 
@@ -2601,14 +2607,19 @@
                       (record/subject-at-start ledger (keyword kind) baseline))
         plain  (frontend/plain?)
         emit   (frontend/emit-fn report-atom report-path clock plain)
+        surveyed (when-not code-cwd (record/surveyed-revision ledger (keyword kind) baseline))
         reading (if code-cwd
                   {:dir code-cwd}
-                  (tree/reading (keyword kind) (first ledger) cwd))]
+                  (tree/reading (keyword kind) (first ledger) cwd surveyed))]
     (some-> (provenance/warning (:machinery @report-atom)) println)
     (some-> (cap-warning max-iters) println)
     (when (= "design" kind) (some-> (unanswered-ask-line ledger) println))
     (some-> (off-position-line cwd (record-loop-kinds kind)) println)
     (some-> (tree/line reading) println)
+    ;; No judge, no claim, no tree: what the record describes cannot be produced, and judging any
+    ;; other tree is the mismatch the reading exists to rule out.
+    (when-let [why (:refused reading)]
+      (throw (ex-info (str "refused: " why) {:refused why :kind kind})))
     ;; Under the claim from here, exactly as the diff loop is: two record rounds
     ;; amending one workstream's ledger at once would each judge a record the
     ;; other is rewriting.
@@ -2650,8 +2661,15 @@
             (record-loop-body
              {:cwd cwd :code-cwd dir :survey-cwd code-cwd :kind kind :run-id run-id
               :judged-tree judged-tree
+              ;; The revision the tree was chosen for, once: a judge whose record names another
+              ;; stops rather than judging it here (`record/switched-reading`).
+              :read-at (when-not code-cwd {:rev surveyed})
               :in-place-design (and (= "design" kind) (not code-cwd)
-                                    (not (:rev reading)) (not (:unresolved reading)))
+                                    (not (:rev reading)))
+              ;; A design reading a produced tree: what its kept amendments edit in the
+              ;; declaration there is carried back to the worktree, or the next run reads none of it.
+              :declaration-home (when (and (= "design" kind) (not code-cwd) (:rev reading))
+                                  (record/declaration-home cwd dir (:overlay reading)))
               :clock clock :title title :report-path report-path
               :report-atom report-atom :plain plain :emit emit :pipeline pipeline
               :finding-key finding-key :changed? changed? :max-iters max-iters :dry-run? dry-run?
@@ -2723,6 +2741,7 @@
    :unrecorded "the round reached its end, but its decision could not be written to the ledger — no answer, later round or figure can read it; run the round again once this worktree resolves to its workstream"
    :resurvey-carried "the judge called the survey wrong, but no finding named by its [id] a baseline claim or element a judge can rule on, so the re-survey launched no judge and carried an earlier review — the baseline was not re-checked; re-survey it by hand (`bb nido:review:baseline :seq <that entry>`) naming the claim or element the findings below say is wrong, then re-run"
    :premise-unconfirmed "the decision proceeds and its clearance is written, but a premise the design rests on was not confirmed — run bb nido:review:design again: its round checks what is left, and the landing waits on it"
+   :tree-switched "the record this round would judge names another surveyed revision than the one this run's tree was produced for — another baseline or design was appended mid-run — so it was not judged against the wrong tree; re-run, and the run reads the revision it names"
    :worktree-outgrew "this run read the worktree in place, as a design whose worktree held only its declaration, and code has since appeared there beside it — re-run: a run started now judges the fork point with the worktree's spec dirs laid over it"
    :already-cleared "the design was already let be built, with every premise it rests on confirmed, so no round judges it again — write a superseding design to have it decided again"
    :no-record "author the design first"})

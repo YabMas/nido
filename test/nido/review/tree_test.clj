@@ -5,6 +5,8 @@
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.state :as cstate]
+   [nido.coordinator.record.workstream :as ws]
+   [nido.session.lifecycle :as lifecycle]
    [nido.design.check :as design]
    [nido.platform.core :as core]
    [nido.review.layers :as layers]
@@ -44,7 +46,7 @@
   (let [{:keys [root work]} (repo!)]
     (try
       (with-spec-dirs
-        (is (= {:dir work} (tree/reading :design :nido work)))
+        (is (= {:dir work :unrecorded true} (tree/reading :design :nido work nil)))
         (is (nil? (tree/line {:dir work})) "nothing to say about the tree it would read anyway"))
       (finally (fs/delete-tree root)))))
 
@@ -55,9 +57,9 @@
   (let [{:keys [root work base]} (repo!)
         dir (str (fs/path root "produced"))]
     (try
-      (let [reading (tree/reading :baseline :nido work)
+      (let [reading (tree/reading :baseline :nido work nil)
             at-start (settled/code-identity work)]
-        (is (= {:rev base :overlay [] :ahead 0} reading)
+        (is (= {:rev base :overlay [] :ahead 0 :unrecorded true} reading)
             "a worktree matching the fork point now can stop matching it while the round reads")
         (tree/with-reading!
           work reading "round-1" dir
@@ -76,10 +78,10 @@
       (spit (str (fs/path work "src" "a.clj")) "the change\n")
       (spit (str (fs/path work "canvas" "d.clj")) "the design's declaration\n")
       (with-spec-dirs
-        (is (= {:rev base :overlay [] :ahead 2} (tree/reading :baseline :nido work)))
+        (is (= {:rev base :overlay [] :ahead 2 :unrecorded true} (tree/reading :baseline :nido work nil)))
         (testing "a design reads the base under the worktree's declaration"
-          (is (= {:rev base :overlay ["canvas"] :ahead 1} (tree/reading :design :nido work)))))
-      (let [line (tree/line (tree/reading :baseline nil work))]
+          (is (= {:rev base :overlay ["canvas"] :ahead 1 :unrecorded true} (tree/reading :design :nido work nil)))))
+      (let [line (tree/line (tree/reading :baseline nil work nil))]
         (is (str/includes? line (subs base 0 12)) "the round names the commit it judges")
         (is (str/includes? line ":code-cwd") "and how to judge another"))
       (finally (fs/delete-tree root)))))
@@ -90,19 +92,108 @@
     (try
       (spit (str (fs/path work "canvas" "d.clj")) "the design's declaration\n")
       (with-spec-dirs
-        (is (= {:dir work} (tree/reading :design :nido work)))
-        (is (= {:rev base :overlay [] :ahead 1} (tree/reading :baseline :nido work))
+        (is (= {:dir work :unrecorded true} (tree/reading :design :nido work nil)))
+        (is (= {:rev base :overlay [] :ahead 1 :unrecorded true} (tree/reading :baseline :nido work nil))
             "while a baseline still must not read the declaration"))
       (finally (fs/delete-tree root)))))
 
-(deftest a-tree-with-no-fork-point-is-read-as-it-stands-and-says-so
+(deftest a-tree-with-no-fork-point-is-refused-not-read-as-it-stands
+  ;; A plain directory — a plain git checkout among them — has no fork point jj can read and no
+  ;; revision jj can produce, so no tree stands in for the one the record describes.
   (let [dir (str (fs/create-temp-dir {:prefix "nido-tree-plain"}))]
     (try
-      (let [r (tree/reading :baseline nil dir)]
-        (is (= dir (:dir r)))
-        (is (string? (:unresolved r)))
-        (is (str/starts-with? (tree/line r) "note:")))
+      (let [r (tree/reading :baseline nil dir nil)]
+        (is (nil? (:dir r)) "the directory as it stands is not read in its place")
+        (is (string? (:refused r)))
+        (is (str/includes? (:refused r) ":code-cwd") "the refusal names the way to judge a directory")
+        (is (str/starts-with? (tree/line r) "refused:"))
+        (let [called (atom false)]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"refused"
+                                (tree/with-reading! dir r "round-x" (str (fs/path dir "t"))
+                                                    (fn [_] (reset! called true)))))
+          (is (false? @called) "no round runs over a refused reading")))
       (finally (fs/delete-tree dir)))))
+
+;; ── The revision a record names ─────────────────────────────────────────────
+
+(defmacro ^:private in-session
+  "`body` with `work` resolving as the worktree of session \"s\" of nido, a unit of `ws-id`."
+  [work ws-id & body]
+  `(with-redefs [lifecycle/worktree-from-cwd (fn [c#] (when (str/starts-with? (str c#) ~work) ~work))
+                 lifecycle/session-from-cwd (fn [c#] (when (= c# ~work) {:project "nido" :session "s"}))
+                 ws/of-session (fn [_# _#] ~ws-id)]
+     ~@body))
+
+(deftest a-baseline-appended-from-its-session-names-the-revision-it-surveys
+  (let [{:keys [root work]} (repo!)]
+    (try
+      (spit (str (fs/path work "src" "a.clj")) "the build\n")
+      (in-session work "ws-1"
+        (let [stamped (read-string (tree/stamp-survey :nido "ws-1" work (pr-str {:format :baseline :area "a"})))]
+          (is (= (tree/surveyed-at work) (:surveyed-at stamped)) "the working copy's commit, edits included"))
+        (is (= {:format :baseline :surveyed-at "abc1234"}
+               (read-string (tree/stamp-survey :nido "ws-1" work (pr-str {:format :baseline :surveyed-at "abc1234"}))))
+            "a revision its author wrote is kept")
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"worktree of no session of ws-2"
+                              (tree/stamp-survey :nido "ws-2" work (pr-str {:format :baseline})))
+            "a worktree of another workstream's session names nothing for this one")
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"in no session's worktree"
+                              (tree/stamp-survey :nido "ws-1" root (pr-str {:format :baseline})))
+            "nor does a directory outside every session"))
+      (finally (fs/delete-tree root)))))
+
+
+(deftest a-baseline-surveyed-at-its-build-is-read-at-its-build-not-main
+  ;; brian's case: a survey written of the workstream's own build, judged against main.
+  (let [{:keys [root work base]} (repo!)
+        dir (str (fs/path root "produced"))]
+    (try
+      (spit (str (fs/path work "src" "a.clj")) "the build\n")
+      (let [build (tree/surveyed-at work)
+            r     (tree/reading :baseline :nido work build)]
+        (is (not= base build) "the build is past main")
+        (is (= build (:rev r)) "the round reads the revision the survey names, not the fork point")
+        (is (nil? (:unrecorded r)))
+        (is (str/includes? (tree/line r) "surveyed at"))
+        (tree/with-reading! work r "round-b" dir
+                            (fn [d] (is (= "the build\n" (slurp (str (fs/path d "src" "a.clj"))))
+                                        "the judge's tree holds the build"))))
+      (finally (fs/delete-tree root)))))
+
+(deftest a-design-reads-its-baselines-revision-under-the-worktrees-declaration
+  (let [{:keys [root work base]} (repo!)]
+    (try
+      (spit (str (fs/path work "src" "a.clj")) "the build\n")
+      (let [build (tree/surveyed-at work)]
+        (jj/jj! work "new")
+        (spit (str (fs/path work "canvas" "d.clj")) "the design's declaration\n")
+        (with-spec-dirs
+          (is (= {:dir work} (tree/reading :design :nido work build))
+              "only the declaration differs from the surveyed build, so the worktree is read in place")
+          (spit (str (fs/path work "src" "a.clj")) "more code\n")
+          (is (= {:rev build :overlay ["canvas"] :ahead 1} (tree/reading :design :nido work build))
+              "code past the build is not what the design is judged against")
+          (is (not= base build))))
+      (finally (fs/delete-tree root)))))
+
+(deftest a-record-naming-a-revision-jj-cannot-produce-is-refused
+  (let [{:keys [root work]} (repo!)]
+    (try
+      (let [r (tree/reading :baseline :nido work "0123456789abcdef0123456789abcdef01234567")]
+        (is (string? (:refused r)))
+        (is (nil? (:rev r)) "no fork point stands in for it")
+        (is (str/includes? (:refused r) "0123456789abcdef"))
+        (is (str/includes? (:refused r) ":code-cwd")))
+      (finally (fs/delete-tree root)))))
+
+(deftest an-unrecorded-baseline-is-judged-at-the-fork-point-with-a-warning
+  (let [{:keys [root work]} (repo!)]
+    (try
+      (spit (str (fs/path work "src" "a.clj")) "the change\n")
+      (let [line (tree/line (tree/reading :baseline :nido work nil))]
+        (is (str/includes? line "warning"))
+        (is (str/includes? line "names no surveyed revision")))
+      (finally (fs/delete-tree root)))))
 
 (deftest a-produced-tree-holds-the-base-under-the-overlay-and-is-removed
   (let [{:keys [root home work base]} (repo!)

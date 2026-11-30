@@ -6521,7 +6521,7 @@
     :else
     (assoc ctx :control :stop :status :amend-noop)))
 
-(declare canvas-files)
+(declare canvas-files tree-switch-refusal switched-reading)
 
 (defn- launch-amender!
   "Launch an amender on `first-message` over the round's code tree, and say what it did: `:trespass`
@@ -6694,7 +6694,9 @@
     (:amend-error written) (assoc :amend-error (:amend-error written))
     (:unappended written)  (assoc :amend-unappended (:unappended written))
     (:amend-tree written)  (assoc :amend-tree (:amend-tree written))
-    (:canvas-check written) (assoc :canvas-check (:canvas-check written))))
+    (:canvas-check written) (assoc :canvas-check (:canvas-check written))
+    (:appended-seq written) (assoc :amend-appended-seq (:appended-seq written)
+                                   :declaration-owed (:declaration-owed written))))
 
 (def ^:private stale-rule
   "What an amender does with every subject a finding it accepted bears on beyond the one it names.
@@ -7320,14 +7322,18 @@
       (let [record (cite-corrected kind prev record
                                    {:iter iter :run-id run-id
                                     :resolve #(ws/entry-at-seq project ws-id %)})]
-        (try
-          (let [n (ws/append-entry! project ws-id {:kind kind :amended-by (str run-id)}
-                                      (pr-str (ws/unstamp record)))]
+        ;; Only the append itself is a refusal: what follows it reads a record already written.
+        (let [n (try (ws/append-entry! project ws-id {:kind kind :amended-by (str run-id)}
+                                       ;; Derived from the record it supersedes, so it names that
+                                       ;; record's survey through :supersedes, never a copy.
+                                       (pr-str (dissoc (ws/unstamp record) :surveyed-at)))
+                     (catch Exception e {::refused (ledger-refusal e)}))]
+          (if (::refused n)
+            {:err (::refused n)}
             {:record   (appended project ws-id n record)
              :retreats (if (= :design kind)
                          (retreat/design-retreats prev record)
-                         (retreat/baseline-retreats prev record))})
-          (catch Exception e {:err (ledger-refusal e)}))))))
+                         (retreat/baseline-retreats prev record))}))))))
 
 (defn- stamp-run
   "`record` naming the run that appended it, the revision its judge read (`:judged-tree`,
@@ -8403,7 +8409,10 @@
    (`unsettled-findings`): that one is the amender's to rule on, whatever the verdict."
   {:name :judge
    :run
-   (with-veto baseline-finding-base-key run-judge-stage)})
+   (with-veto baseline-finding-base-key
+     (fn [ctx]
+       (or (switched-reading ctx :baseline (or (:under-repair (:carry ctx)) (:baseline (:config ctx))))
+           (run-judge-stage ctx))))})
 
 (defn- under-repair
   "The baseline a round's amendment repairs: the one this run last amended, else the one it was
@@ -8537,13 +8546,14 @@
                                     :check-cmd check-cmd
                                     :append (fn [record]
                                               (let [record (cite record)]
-                                                (if-let [why (search-refusal
-                                                              prev record (mapcat refuted-ids (:findings ctx)))]
+                                                (if-let [why (or (search-refusal
+                                                                  prev record (mapcat refuted-ids (:findings ctx)))
+                                                                 (tree-switch-refusal project ws-id :baseline prev record))]
                                                   {:record record :err why}
                                                   (try {:record record
                                                         :seq (ws/append-entry!
                                                                project ws-id {:kind :baseline :amended-by (str run-id)}
-                                                               (pr-str (ws/unstamp record)))}
+                                                               (pr-str (dissoc (ws/unstamp record) :surveyed-at)))}
                                                        (catch Exception e
                                                          {:record record :err (ledger-refusal e)})))))})
                       record  (:record written)]
@@ -8875,6 +8885,61 @@
         (= (long n) (long seq-n))           true
         (>= (long n) (long (or (:seq e) 0))) false
         :else                               (recur (ws/entry-at-seq project ws-id n))))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :map]] [:maybe :string]]}
+  baseline-revision
+  "The revision `baseline` describes: the :surveyed-at it carries or, carrying none, the one the
+   baseline its :supersedes cites names, followed down the chain — a baseline derived from another
+   (an amender's, a fork's) carries none of its own and names its source's. nil when nothing in the
+   chain names one: a survey written before baselines were stamped."
+  [project ws-id baseline]
+  (loop [b baseline seen #{}]
+    (when b
+      (or (:surveyed-at b)
+          (let [n (get-in b [:supersedes :seq])]
+            (when (and n (not (seen n)))
+              (let [e (ws/entry-at-seq project ws-id n)]
+                (when (= :baseline (:format e))
+                  (recur e (conj seen n))))))))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe [:tuple :keyword :string]] [:enum :baseline :design] [:maybe :map]]
+                       [:maybe :string]]}
+  surveyed-revision
+  "The revision a `kind` round over `ledger` judges its record at (`nido.review.tree/reading`):
+   for a baseline round the baseline's (`named`, else the newest), for a design round the
+   baseline the newest design cites. nil when the ledger is unresolved, holds no such record, or
+   the record names none (`baseline-revision`)."
+  [[project ws-id] kind named]
+  (when project
+    (let [subject  (or named (if (= :design kind)
+                               (newest-design project ws-id)
+                               (ws/latest-entry project ws-id :baseline)))
+          baseline (if (= :design kind) (stages/cited-baseline [project ws-id] subject) subject)]
+      (baseline-revision project ws-id baseline))))
+
+(defn- tree-switch-refusal
+  "Why `record`, a `kind` amendment of `prev`, may not be appended mid-run: the revision it would
+   be judged at (`baseline-revision` of the baseline it names, as appended without :surveyed-at, or
+   for a design of the baseline it cites) is not the one `prev`'s is — the tree this run chose
+   once, before its first round, and which every later judge and amender reads. nil when they
+   agree."
+  [project ws-id kind prev record]
+  (when project
+    (let [at     (fn [r] (baseline-revision project ws-id
+                                            (if (= :design kind)
+                                              (stages/cited-baseline [project ws-id] r)
+                                              r)))
+          before (at prev)
+          after  (at (cond-> record (= :baseline kind) (dissoc :surveyed-at)))]
+      (when (not= before after)
+        (str "your amendment would be judged at " (or after "main's fork point (no surveyed revision)")
+             " but this run reads " (or before "main's fork point (no surveyed revision)")
+             (if (= :design kind)
+               (str ": its :baseline cites " (pr-str (:baseline record))
+                    " — cite the baseline the record you correct cites")
+               (str ": its :supersedes cites " (pr-str (select-keys (:supersedes record) [:seq]))
+                    " — cite entry " (:seq prev) ", the record you correct"))
+             ", or start a new run over the other record")))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe [:tuple :keyword :string]] [:enum :baseline :design]
                             [:maybe :map]]
@@ -10101,12 +10166,25 @@
   [ctx ledger]
   (let [{:keys [cwd in-place-design]} (:config ctx)]
     (when in-place-design
-      (let [now (tree/reading :design (first ledger) cwd)]
+      (let [now (tree/reading :design (first ledger) cwd (surveyed-revision ledger :design nil))]
         (when (number? (:ahead now))
           (assoc ctx :status :worktree-outgrew :control :stop
                  :outgrew (select-keys now [:rev :overlay :ahead])))))))
 
 (declare judge-design)
+
+(defn- switched-reading
+  "`ctx` ended :tree-switched when the run chose its tree once for a revision (`:read-at`, absent
+   when it was handed a tree) and the `kind` record its judge would read now — `named`, else the
+   newest — names another (`surveyed-revision`): a record appended mid-run, by someone other than
+   this run's amender, whose survey is of another tree. `:switched` says both. Nil otherwise."
+  [ctx kind named]
+  (when-let [{:keys [rev]} (:read-at (:config ctx))]
+    (let [ledger (ledger-of (:config ctx))
+          now    (surveyed-revision ledger kind named)]
+      (when (and ledger (not= rev now))
+        (assoc ctx :status :tree-switched :control :stop
+               :switched {:read rev :names now})))))
 
 (defn- run-design-judge-stage
   [ctx]
@@ -10115,6 +10193,7 @@
     (or (when-not (ledger-lost ctx ledger)
           (or (stopped-by-person ctx ledger run-id)
               (outgrown-reading ctx ledger)
+              (switched-reading ctx :design nil)
               (asked-standing ctx ledger (or code-cwd cwd))))
         (judge-design ctx))))
 
@@ -10555,7 +10634,9 @@
         ;; Not the design round's tree: that one carries the design's declaration,
         ;; which a baseline describing the area before the change must not be
         ;; judged against. A tree the caller named is read as given.
-        reading (if survey-cwd {:dir survey-cwd} (tree/reading :baseline project cwd))
+        reading (if survey-cwd
+                  {:dir survey-cwd}
+                  (tree/reading :baseline project cwd (baseline-revision project ws-id cited)))
         survey (fn [dir]
                  (rloop/run-loop {:cwd cwd
                                   :ledger (when project [project ws-id])
@@ -11130,6 +11211,15 @@
               :when (fs/regular-file? f)]
           [(str (fs/relativize cwd f)) (slurp (str f))])))
 
+(defn ^{:malli/schema [:=> [:cat :Path :Path [:sequential :string]] :map]}
+  declaration-home
+  "Where a design run reading a produced tree `dir` carries back the declaration its kept
+   amendments edit: the session `worktree`, with `:laid` — what each path under `dirs` held as the
+   run laid the worktree's declaration over `dir`, and from then on as the run last wrote it
+   there. A path the worktree no longer holds as `:laid` says was changed by someone else."
+  [worktree dir dirs]
+  {:worktree (str worktree) :dirs (vec dirs) :laid (atom (canvas-files dir dirs))})
+
 (defn- holds
   "What `path` (relative to `cwd`) holds now, or nil when it is absent."
   [cwd path]
@@ -11138,6 +11228,32 @@
 (defn- spec-path?
   [dirs path]
   (some #(or (= path %) (str/starts-with? path (str % "/"))) dirs))
+
+(defn- moved-declaration
+  "The paths of `left` (the amender's writes) the declaration `home` no longer holds as the run
+   laid it over or last wrote it, sorted — or nil when every one still holds that."
+  [{:keys [worktree laid]} left]
+  (not-empty (vec (sort (filter #(not= (get @laid %) (holds worktree %)) (keys left))))))
+
+(defn- declaration-moved-stop
+  "The round's end when carrying the amendment back would overwrite `paths` someone else changed
+   in the worktree: nothing appended, and the amender's writes put back in the run's tree."
+  [worktree paths]
+  {:status       :declaration-moved
+   :amend-error  (str "the worktree's declaration changed since this run laid it over its tree ("
+                      (str/join ", " paths) " in " worktree ") — the amendment was not appended and"
+                      " its canvas edit was put back, so nobody's edit is overwritten")})
+
+(defn- carry-declaration!
+  "Write every path of `left` as `code-cwd` holds it into `home`'s worktree — deleting one
+   `code-cwd` no longer holds — and record it as the run's last write there."
+  [{:keys [worktree laid]} code-cwd left]
+  (doseq [path (keys left)
+          :let [now (holds code-cwd path) f (fs/path worktree path)]]
+    (if (some? now)
+      (do (fs/create-dirs (fs/parent f)) (spit (str f) now))
+      (fs/delete-if-exists f))
+    (swap! laid #(if (some? now) (assoc % path now) (dissoc % path)))))
 
 (def ^:private canvas-unverified-causes
   "The listing failures that say nothing about the canvas: the reading did not finish, or finished
@@ -11244,6 +11360,28 @@
       (cond-> {:put-back (vec (sort (map first mine)))}
         kept         (assoc :kept kept)
         (seq theirs) (assoc :changed-since (vec (sort (map first theirs))))))))
+
+(defn- declaration-uncarried-stop
+  "The round's end when carrying a committed amendment's declaration back to `home`'s worktree
+   threw: the amendment stands at `appended-seq`, and every path of `left` the worktree does not
+   yet hold as `code-cwd` does is named and kept under `kept-dir`, so the produced tree's removal
+   does not take the only copy with it."
+  [{:keys [worktree]} code-cwd left kept-dir appended-seq e]
+  (let [owed (into (sorted-map)
+                   (keep (fn [path]
+                           (let [now (holds code-cwd path)]
+                             (when (not= now (try (holds worktree path) (catch Exception _ ::unreadable)))
+                               [path now]))))
+                   (keys left))
+        kept (try (keep-canvas! kept-dir owed) (catch Exception _ nil))]
+    {:status            :declaration-uncarried
+     :appended-seq      appended-seq
+     :declaration-owed  (vec (keys owed))
+     :amend-error       (str "the amendment was appended (entry " appended-seq ") but carrying its"
+                             " declaration back to " worktree " failed: " (ex-message e)
+                             (when (seq owed)
+                               (str " — " (str/join ", " (keys owed)) " still owed there"
+                                    (if kept (str "; kept at " kept) "; and could not be kept"))))}))
 
 ;; ── What an amend stage asks, on the ledger ─────────────────────────────────
 ;;
@@ -11382,6 +11520,8 @@
   [ctx recommend baseline]
   (let [{:keys [cwd run-id]} (:config ctx)
         code-cwd (or (:code-cwd (:config ctx)) cwd)
+        ;; Set only when the run reads a produced tree: where its kept declaration is carried back.
+        home     (:declaration-home (:config ctx))
         [project ws-id] (ledger-of (:config ctx))
         prev     (newest-design project ws-id)
         ctx      (let [held (ledger-asked project ws-id prev)]
@@ -11602,14 +11742,33 @@
                                                   @drift
                                                   {:record record :err @drift}
 
+                                                  (tree-switch-refusal project ws-id :design prev record)
+                                                  {:record record :err (tree-switch-refusal project ws-id :design prev record)}
+
+                                                  ;; A produced tree's declaration lives on only in
+                                                  ;; the worktree it is carried back to, and never over
+                                                  ;; an edit made there since the run laid it over.
+                                                  (and home (moved-declaration home @left))
+                                                  {:halt (declaration-moved-stop (:worktree home)
+                                                                                 (moved-declaration home @left))}
+
                                                   :else
-                                                  (let [record (cite record)]
-                                                    (try (let [n (ws/append-entry! project ws-id {:kind :design :amended-by (str run-id)}
-                                                                                   (pr-str (ws/unstamp record)))]
-                                                           (reset! appended? true)
-                                                           {:record record :seq n})
-                                                         (catch Exception e
-                                                           {:record record :err (ledger-refusal e)}))))))})
+                                                  (let [record (cite record)
+                                                        n      (try (ws/append-entry! project ws-id {:kind :design :amended-by (str run-id)}
+                                                                                      (pr-str (ws/unstamp record)))
+                                                                    (catch Exception e {::refused (ledger-refusal e)}))]
+                                                    (if (::refused n)
+                                                      {:record record :err (::refused n)}
+                                                      ;; Committed from here: a carry-back that throws
+                                                      ;; is no refusal to re-ask over — the amendment
+                                                      ;; stands, and the round stops naming the paths
+                                                      ;; it still owes the worktree.
+                                                      (do (reset! appended? true)
+                                                          (try (when home (carry-declaration! home code-cwd @left))
+                                                               {:record record :seq n}
+                                                               (catch Exception e
+                                                                 {:halt (declaration-uncarried-stop
+                                                                         home code-cwd @left kept-dir n e)}))))))))})
                       record  (:record written)]
                   (cond
                     (:status written)

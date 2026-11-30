@@ -23,6 +23,7 @@
    [nido.review.verdict :as verdict]
    [nido.session.lifecycle :as lifecycle]
    [nido.platform.jj :as jj]
+   [nido.review.tree :as tree]
    [tasks.nido-review :as t]))
 
 (defn- with-tmp-nido-root
@@ -63,7 +64,14 @@
   [f]
   (with-redefs [t/no-yardstick (constantly nil)] (f)))
 
-(use-fixtures :each with-tmp-nido-root with-a-design-record)
+(defn- with-a-readable-tree
+  "Read each record round's worktree as it stands. These tests drive the real record loop from paths
+   that are no jj repository, where `nido.review.tree/reading` refuses — rightly: which tree a round
+   reads is `nido.review.tree-test`'s business, not these."
+  [f]
+  (with-redefs [tree/reading (fn [_ _ cwd _] {:dir cwd})] (f)))
+
+(use-fixtures :each with-tmp-nido-root with-a-design-record with-a-readable-tree)
 
 (defn- queued-envelopes
   "Envelopes sitting in the (temp) queue dir."

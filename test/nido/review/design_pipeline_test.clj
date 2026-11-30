@@ -1314,6 +1314,9 @@
                                     (if (= :baseline kind) corrected-baseline a-design))
                   stages/cited-baseline (fn [_ _] {:format :baseline :seq 8})
                   stages/working-copy-state (fn [_] {:identity "t" :entries {}})
+                  ;; The re-survey reads its worktree as a baseline round would; which tree that is
+                  ;; is the tree tests' business, and "/w" is no repository to read one from.
+                  tree/reading (fn [_ _ cwd _] {:dir cwd})
                   ws/append-entry! (fn [_ _ _ payload] (reset! appended payload) "/e")
                   agent/launch! (fn [{:keys [first-message]}]
                                   (reset! prompt first-message)
@@ -1362,7 +1365,7 @@
   (let [nested (atom []) asked (atom [])]
     (with-redefs [rloop/run-loop (fn [cfg] (swap! nested conj (:code-cwd cfg))
                                    {:status :sufficient :carry {:under-repair corrected-baseline}})
-                  tree/reading   (fn [kind _ _] (swap! asked conj kind) {:rev "abc" :overlay []})
+                  tree/reading   (fn [kind _ _ _] (swap! asked conj kind) {:rev "abc" :overlay []})
                   tree/with-reading! (fn [_ _ _ _ f] (f "/base-tree"))
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                   ws/latest-entry (fn [_ _ kind] (if (= :baseline kind) corrected-baseline a-design))
@@ -1407,7 +1410,8 @@
 (deftest the-nested-loop-does-not-emit-into-this-run
   ;; Its rounds are not this run's rounds; folding them in would renumber both.
   (let [seen (atom nil)]
-    (with-redefs [rloop/run-loop (fn [cfg] (reset! seen cfg) {:status :sufficient})
+    (with-redefs [tree/reading (fn [_ _ cwd _] {:dir cwd})
+                  rloop/run-loop (fn [cfg] (reset! seen cfg) {:status :sufficient})
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                   ws/latest-entry (fn [_ _ _] a-design)
                   stages/cited-baseline (fn [_ _] {:format :baseline :seq 8})
@@ -1426,7 +1430,8 @@
   ;; A design round cannot proceed on a baseline the baseline loop could not make
   ;; true; re-judging against it would build a decision on the failed premise.
   (doseq [s [:retreated :no-progress :amend-noop]]
-    (with-redefs [rloop/run-loop (fn [_] {:status s})
+    (with-redefs [tree/reading (fn [_ _ cwd _] {:dir cwd})
+                  rloop/run-loop (fn [_] {:status s})
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                   ws/latest-entry (fn [_ _ _] a-design)
                   stages/cited-baseline (fn [_ _] {:format :baseline :seq 8})]
@@ -1443,7 +1448,8 @@
   ;; engine's stall detector is what ends a run that has stopped getting
   ;; anywhere.
   (let [nested (atom 0)]
-    (with-redefs [rloop/run-loop (fn [_] (swap! nested inc) {:status :sufficient})
+    (with-redefs [tree/reading (fn [_ _ cwd _] {:dir cwd})
+                  rloop/run-loop (fn [_] (swap! nested inc) {:status :sufficient})
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                   ws/latest-entry (fn [_ _ _] a-design)
                   stages/cited-baseline (fn [_ _] nil)
@@ -1539,7 +1545,8 @@
 (deftest a-failed-resurvey-carries-its-reason-out-of-the-nested-loop
   ;; Seen live: the terminal said :resurvey-amend-invalid and stopped. A reader
   ;; cannot act on a refusal whose reason stayed inside a loop they never saw.
-  (with-redefs [rloop/run-loop (fn [_] {:status :amend-invalid
+  (with-redefs [tree/reading (fn [_ _ cwd _] {:dir cwd})
+                rloop/run-loop (fn [_] {:status :amend-invalid
                                         :amend-error "{:at [\"disallowed key\"]}"})
                 stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                 ws/latest-entry (fn [_ _ _] a-design)
@@ -1655,6 +1662,7 @@
     (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-1"])
                   ws/latest-entry            (constantly a-design)
                   stages/cited-baseline   (constantly {:format :baseline})
+                  tree/reading (fn [_ _ cwd _] {:dir cwd})
                   rloop/run-loop             (fn [cfg] (reset! seen cfg) {:status :no-progress})]
       (#'record/resurvey! (ctx :config {:cwd "/w" :run-id "design-loop-7"}))
       (is (= "design-loop-7" (:within-run @seen)))
@@ -1684,6 +1692,7 @@
     (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-1"])
                   ws/latest-entry            (constantly a-design-resting-on-c1)
                   stages/cited-baseline   (constantly corrected-baseline)
+                  tree/reading (fn [_ _ cwd _] {:dir cwd})
                   rloop/run-loop             (fn [cfg] (reset! seen cfg) {:status :no-progress})]
       (#'record/resurvey! (ctx :config {:cwd "/w" :run-id "design-loop-7"}
                                :appended-seq 14 :record a-decision-refuting-c1
@@ -1700,6 +1709,7 @@
       (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-1"])
                     ws/latest-entry            (constantly a-design)
                     stages/cited-baseline   (constantly corrected-baseline)
+                    tree/reading (fn [_ _ cwd _] {:dir cwd})
                     rloop/run-loop             (fn [cfg] (reset! seen cfg) {:status :no-progress})]
         (#'record/resurvey! (ctx :config {:cwd "/w" :run-id "design-loop-7"}
                                  :appended-seq 14 :record a-decision-refuting-c1
@@ -1714,6 +1724,7 @@
       (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-1"])
                     ws/latest-entry            (constantly a-design-resting-on-c1)
                     stages/cited-baseline   (constantly corrected-baseline)
+                    tree/reading (fn [_ _ cwd _] {:dir cwd})
                     rloop/run-loop             (fn [cfg] (reset! seen cfg) {:status :no-progress})]
         (#'record/resurvey! (ctx :config {:cwd "/w" :run-id "design-loop-7"}
                                  :appended-seq 14
@@ -1734,6 +1745,7 @@
                    (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-1"])
                                  ws/latest-entry            (constantly a-design)
                                  stages/cited-baseline      (constantly survey)
+                                 tree/reading (fn [_ _ cwd _] {:dir cwd})
                                  rloop/run-loop (fn [cfg] (reset! seen cfg) {:status :no-progress})]
                      (#'record/resurvey!
                       (ctx :config {:cwd "/w" :run-id "design-loop-7"} :appended-seq 14
@@ -1752,6 +1764,7 @@
       (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-1"])
                     ws/latest-entry            (constantly a-design)
                     stages/cited-baseline   (constantly corrected-baseline)
+                    tree/reading (fn [_ _ cwd _] {:dir cwd})
                     rloop/run-loop             (fn [cfg] (reset! seen cfg) {:status :no-progress})]
         (#'record/resurvey! (ctx :config {:cwd "/w" :run-id "design-loop-7"} :findings []))
         (is (nil? (:refuted @seen)))))))
@@ -3532,7 +3545,7 @@
     (with-redefs [record/design-decision! (fn [_] (swap! launched inc) (decision :amend))
                   record/append!          (fn [_ _] nil)]
       (testing "code outside the spec dirs ends the round before a judge reads it"
-        (with-redefs [tree/reading (fn [kind _ cwd]
+        (with-redefs [tree/reading (fn [kind _ cwd _]
                                      (is (= [:design "/w"] [kind cwd]))
                                      {:rev "abc" :overlay ["canvas"] :ahead 3})]
           (let [out (run record/design-judge-stage

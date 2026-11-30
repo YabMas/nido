@@ -11,6 +11,7 @@
    [nido.coordinator.record.activity :as activity]
    [nido.platform.core :as core]
    [nido.review.frontend :as frontend]
+   [nido.review.record :as record]
    [nido.review.stages :as stages]
    [nido.review.tree :as tree]
    [tasks.nido-review :as review]))
@@ -285,7 +286,7 @@
             identical work, so they publish one target and the second joins"
     (let [captured (atom [])]
       (with-redefs [review/claiming (fn [opts _f] (swap! captured conj (:target opts)) :stopped)
-                    tree/reading    (fn [_ _ wt] {:dir wt})]
+                    tree/reading    (fn [_ _ wt _] {:dir wt})]
         (#'review/record-loop-cmd*
          {:kind "baseline" :pipeline [] :finding-key identity}
          {:cwd "/wt" :code-cwd nil})
@@ -298,7 +299,7 @@
             each run produces it in"
     (let [captured (atom nil)]
       (with-redefs [review/claiming (fn [opts _f] (reset! captured (:target opts)) :stopped)
-                    tree/reading    (fn [_ _ _] {:rev "abc" :overlay [] :ahead 3})]
+                    tree/reading    (fn [_ _ _ _] {:rev "abc" :overlay [] :ahead 3})]
         (with-out-str
           (#'review/record-loop-cmd*
            {:kind "baseline" :pipeline [] :finding-key identity}
@@ -311,7 +312,7 @@
   ;; through untouched — re-survey included, which is why it travels separately.
   (let [asked (atom []) handed (atom [])]
     (with-redefs [review/claiming    (fn [_ f] (f))
-                  tree/reading       (fn [kind _ _] (swap! asked conj kind) {:rev "abc" :overlay []})
+                  tree/reading       (fn [kind _ _ _] (swap! asked conj kind) {:rev "abc" :overlay []})
                   tree/with-reading! (fn [_ reading _ _ f] (f (or (:dir reading) "/produced")))
                   review/record-loop-body (fn [opts] (swap! handed conj (select-keys opts [:code-cwd :survey-cwd])) :ok)]
       (with-out-str
@@ -324,6 +325,26 @@
             {:code-cwd "/produced" :survey-cwd nil}
             {:code-cwd "/named" :survey-cwd "/named"}]
            @handed))))
+
+(deftest a-round-whose-record-names-a-revision-jj-cannot-produce-launches-nothing
+  ;; The record's revision is what the round reads, so one jj cannot produce is a refusal: no
+  ;; claim, no tree, no judge — and never the fork point in its place.
+  (let [read-at (atom nil) claimed (atom false) body (atom false)]
+    (with-redefs [record/surveyed-revision (fn [_ kind _] (when (= :baseline kind) "0123456789abcdef"))
+                  tree/reading (fn [kind p wt rev]
+                                 (reset! read-at rev)
+                                 {:refused (str "the record's surveyed revision " rev " cannot be read"
+                                                " — pass :code-cwd to judge a named directory")})
+                  review/claiming (fn [_ f] (reset! claimed true) (f))
+                  review/record-loop-body (fn [_] (reset! body true) :ok)]
+      (let [out (with-out-str
+                  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"refused: the record's surveyed revision"
+                                        (#'review/record-loop-cmd* {:kind "baseline" :pipeline [] :finding-key identity}
+                                                                   {:cwd "/wt"}))))]
+        (is (str/includes? out ":code-cwd") "the round says how to judge a named directory instead"))
+      (is (= "0123456789abcdef" @read-at) "the reading was asked for the record's own revision")
+      (is (false? @claimed) "no claim is taken")
+      (is (false? @body) "and no round runs"))))
 
 ;; ── A verb that runs a stage the ledger did not choose ──────────────────────
 

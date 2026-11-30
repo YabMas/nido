@@ -19,6 +19,7 @@
    [nido.review.merge :as unit-merge]
    [nido.platform.task-args :as task-args]
    [nido.review.stages :as stages]
+   [nido.review.tree :as tree]
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
    [nido.coordinator.lane.landing :as landing]
@@ -116,12 +117,16 @@
 
    An :intent that amends a goal something was already built on is followed by
    what the amendment still owes, so its author reads the whole chain at the
-   append that started it rather than one refusal at a time."
+   append that started it rather than one refusal at a time.
+
+   A :baseline is stamped with the revision it surveys (`nido.review.tree/stamp-survey`), and
+   refused when none can be read."
   [{:keys [project kind content file] :as opts}]
   (let [p     (keyword project)
         ws-id (resolve-ws-id opts)
         k     (keyword (or kind "note"))
-        body  (if file (slurp (str file)) (or content ""))
+        body  (cond->> (if file (slurp (str file)) (or content ""))
+                (= :baseline k) (tree/stamp-survey p ws-id (System/getProperty "user.dir")))
         _     (check-walk-screenshots! k body)
         n     (ws/append-entry! p ws-id {:kind k} body)]
     (when (= :intent (keyword kind))

@@ -4170,10 +4170,17 @@
    when given, is called with the worktree and the launch after the amender's writes and before
    its launch returns: an edit someone else makes while the amender runs.
 
+   `produced?` runs the stage as a run reading a produced tree does: `wt` is that tree, and a second
+   directory holding the same canvas is the session worktree it was laid over from
+   (`record/declaration-home`). `home-edit`, when given, is called with that worktree before the
+   stage runs: an edit made there after the run laid the canvas over its tree.
+
    Answers {:out ctx :appended [payload] :prompts [..] :canvas <core.clj after> :wt :run-dir},
-   with :thrown in place of :out when the stage throws."
-  [{:keys [amend elements append-throws? on-append person]}]
+   plus :home-canvas (the session worktree's core.clj after) when produced?, with :thrown in place
+   of :out when the stage throws."
+  [{:keys [amend elements append-throws? on-append person produced? home-edit]}]
   (let [wt       (str (fs/create-temp-dir))
+        home-wt  (when produced? (str (fs/create-temp-dir)))
         root     (str (fs/create-temp-dir))
         core-clj (str (fs/path wt "canvas/review/core.clj"))
         appended (atom [])
@@ -4186,6 +4193,9 @@
                               :cmd fake-fukan :load-cmd fake-loader}))]
     (fs/create-dirs (fs/parent core-clj))
     (spit core-clj canvas-module)
+    (when home-wt
+      (fs/create-dirs (fs/path home-wt "canvas/review"))
+      (spit (str (fs/path home-wt "canvas/review/core.clj")) canvas-module))
     (try
       (with-redefs [nido.platform.core/nido-root (constantly root)
                     stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
@@ -4217,21 +4227,125 @@
                         (spit (second (re-find #"Write EDN to:\n\n  (\S+)" first-message))
                               (pr-str {:record record})))
                       {:num-turns 2 :exit-code 0})]
-        (let [out (try ((:run record/design-amend-stage)
-                        {:config {:cwd wt :run-id "r1"} :iter 1 :control :continue
+        (let [config (if home-wt
+                       (let [h (record/declaration-home home-wt wt ["canvas"])]
+                         (when home-edit (home-edit home-wt))
+                         {:cwd home-wt :code-cwd wt :run-id "r1" :declaration-home h})
+                       {:cwd wt :run-id "r1"})
+              out (try ((:run record/design-amend-stage)
+                        {:config config :iter 1 :control :continue
                          :findings [{:check :relation-honest :status :broken :note "n"}]
                          :record decision})
                        (catch Exception e {::thrown e}))]
           (cond-> {:appended @appended :prompts @prompts :canvas (slurp core-clj)
+                   :home-canvas (when home-wt (slurp (str (fs/path home-wt "canvas/review/core.clj"))))
                    :wt wt :run-dir (str (cstate/run-dir "r1"))
                    :kept-core (let [f (fs/path (cstate/run-dir "r1") "design-amend-round-1-canvas"
                                                "canvas/review/core.clj")]
                                 (when (fs/exists? f) (slurp (str f))))}
             (::thrown out)       (assoc :thrown (::thrown out))
             (not (::thrown out)) (assoc :out out))))
-      (finally (fs/delete-tree wt) (fs/delete-tree root)))))
+      (finally (fs/delete-tree wt) (fs/delete-tree root) (some-> home-wt fs/delete-tree)))))
 
 (def ^:private amended (assoc design :effort :L))
+
+;; ── The revision a baseline names ──────────────────────────────────────────
+
+(deftest a-derived-baseline-names-its-sources-revision
+  (let [entries {2 {:seq 2 :format :baseline :surveyed-at "aaa1111"}
+                 5 {:seq 5 :format :baseline :supersedes {:seq 2}}
+                 7 {:seq 7 :format :baseline :supersedes {:seq 5}}
+                 9 {:seq 9 :format :baseline}
+                 11 {:seq 11 :format :design :baseline {:seq 7}}}]
+    (with-redefs [ws/entry-at-seq (fn [_ _ n] (entries n))
+                  ws/latest-entry (fn [_ _ k] (if (= :design k) (entries 11) (entries 7)))
+                  stages/cited-baseline (fn [_ d] (entries (get-in d [:baseline :seq])))]
+      (is (= "aaa1111" (record/baseline-revision :nido "ws-1" (entries 7)))
+          "an amender's baseline carries none and names the survey it supersedes")
+      (is (nil? (record/baseline-revision :nido "ws-1" (entries 9))) "a survey from before stamps names none")
+      (is (= "aaa1111" (record/surveyed-revision [:nido "ws-1"] :baseline nil)))
+      (is (= "aaa1111" (record/surveyed-revision [:nido "ws-1"] :design nil))
+          "a design round reads the revision its cited baseline names")
+      (is (nil? (record/surveyed-revision [:nido "ws-1"] :baseline (entries 9)))))))
+
+(deftest an-amendment-may-not-switch-the-surveyed-tree
+  (let [entries {2 {:seq 2 :format :baseline :surveyed-at "aaa1111"}
+                 3 {:seq 3 :format :baseline :surveyed-at "bbb2222"}
+                 5 {:seq 5 :format :baseline :supersedes {:seq 2}}
+                 11 {:seq 11 :format :design :baseline {:seq 5}}}
+        refusal #'record/tree-switch-refusal]
+    (with-redefs [ws/entry-at-seq (fn [_ _ n] (entries n))
+                  stages/cited-baseline (fn [_ d] (entries (get-in d [:baseline :seq])))]
+      (is (nil? (refusal :nido "ws-1" :baseline (entries 5) {:supersedes {:seq 5}})))
+      (is (nil? (refusal :nido "ws-1" :baseline (entries 5) {:supersedes {:seq 5} :surveyed-at "bbb2222"}))
+          "a :surveyed-at the amender wrote is not appended, so it switches nothing")
+      (is (str/includes? (str (refusal :nido "ws-1" :baseline (entries 5) {:supersedes {:seq 3}})) "bbb2222")
+          "a deliberate citation of a baseline surveyed elsewhere is refused")
+      (is (nil? (refusal :nido "ws-1" :design (entries 11) {:baseline {:seq 2}})))
+      (is (some? (refusal :nido "ws-1" :design (entries 11) {:baseline {:seq 3}}))
+          "a design re-cited onto a baseline of another tree is refused"))))
+
+(deftest a-record-appended-mid-run-over-another-tree-is-not-judged
+  (let [entries {2 {:seq 2 :format :baseline :surveyed-at "aaa1111"}
+                 3 {:seq 3 :format :baseline :surveyed-at "bbb2222"}}
+        newest  (atom 2)
+        switched #'record/switched-reading]
+    (with-redefs [ws/entry-at-seq (fn [_ _ n] (entries n))
+                  ws/latest-entry (fn [_ _ _] (entries @newest))]
+      (let [ctx {:config {:ledger [:nido "ws-1"] :read-at {:rev "aaa1111"}}}]
+        (is (nil? (switched ctx :baseline nil)))
+        (reset! newest 3)
+        (is (= :tree-switched (:status (switched ctx :baseline nil))))
+        (is (nil? (switched ctx :baseline (entries 2))) "the record the run repairs still reads its tree")
+        (is (nil? (switched (update ctx :config dissoc :read-at) :baseline nil))
+            "a run handed its tree reads it as given")))))
+
+;; ── A produced tree's declaration, carried back ────────────────────────────
+;;
+;; ws-20261126-486e0f: a design run reading a produced tree kept its amender's canvas edit in that
+;; tree alone, which was deleted with the run, so every next run's first judge filed the same
+;; "canvas still declares X" findings against the worktree's older canvas.
+
+(deftest a-kept-canvas-edit-in-a-produced-tree-reaches-the-worktree
+  (let [{:keys [out appended canvas home-canvas]}
+        (canvas-round {:produced? true
+                       :amend (fn [wt _ _]
+                                (spit (str (fs/path wt "canvas/review/core.clj")) (renamed canvas-module))
+                                amended)})]
+    (is (nil? (:status out)))
+    (is (= 1 (count appended)))
+    (is (= (renamed canvas-module) canvas))
+    (is (= (renamed canvas-module) home-canvas)
+        "the worktree holds the amendment's declaration, so the next run's overlay carries it")))
+
+(deftest a-worktree-canvas-edited-since-the-run-laid-it-is-not-overwritten
+  (let [mine "(ns canvas.review.core)\n;; a person's edit\n"
+        {:keys [out appended canvas home-canvas]}
+        (canvas-round {:produced? true
+                       :home-edit (fn [home] (spit (str (fs/path home "canvas/review/core.clj")) mine))
+                       :amend (fn [wt _ _]
+                                (spit (str (fs/path wt "canvas/review/core.clj")) (renamed canvas-module))
+                                amended)})]
+    (is (empty? appended) "no amendment whose declaration could not be carried back")
+    (is (= :declaration-moved (:status out)))
+    (is (str/includes? (:amend-error out) "canvas/review/core.clj"))
+    (is (= mine home-canvas) "the person's edit stands")
+    (is (= canvas-module canvas) "and the amender's is put back in the run's tree")))
+
+(deftest a-carry-back-that-throws-keeps-the-appended-amendment
+  ;; The amendment is committed before its declaration is written to the worktree: a write that
+  ;; throws there is no refusal to re-ask over, and the declaration it owed is kept for recovery.
+  (let [{:keys [out appended prompts kept-core]}
+        (canvas-round {:produced? true
+                       :home-edit (fn [home] (.setWritable (fs/file home "canvas/review/core.clj") false))
+                       :amend (fn [wt _ _]
+                                (spit (str (fs/path wt "canvas/review/core.clj")) (renamed canvas-module))
+                                amended)})]
+    (is (= 1 (count appended)) "appended once, never again over a re-ask")
+    (is (= 1 (count prompts)) "the amender is not re-asked")
+    (is (= :declaration-uncarried (:status out)))
+    (is (= ["canvas/review/core.clj"] (:declaration-owed out)))
+    (is (= (renamed canvas-module) kept-core) "the owed declaration outlives the produced tree")))
 
 (deftest a-duplicate-operation-is-refused-and-put-back
   ;; The amender breaks the canvas and, re-asked, never repairs it: no amendment is appended, the

@@ -128,6 +128,21 @@
     "Append a round's record to the ledger the run resolved when it started — never one re-resolved
      from a directory mid-run."
     {:signature [:=> [:catn [:ledger [:maybe [:tuple :keyword :string]]] [:record :map]] :any]})
+  (Operation baseline-revision
+    "The revision a baseline describes: the :surveyed-at it carries or, carrying none, the one its
+     :supersedes chain names; nil when nothing in the chain names one."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:baseline [:maybe :map]]]
+                 [:maybe :string]]})
+  (Operation surveyed-revision
+    "The revision a round of a kind judges its record at: a baseline's, or the baseline a design
+     cites."
+    {:signature [:=> [:catn [:ledger [:maybe [:tuple :keyword :string]]] [:kind [:enum :baseline :design]]
+                            [:named [:maybe :map]]]
+                 [:maybe :string]]})
+  (Operation declaration-home
+    "Where a design run reading a produced tree carries back the declaration its kept amendments
+     edit: the session worktree, and what the run laid over its tree there."
+    {:signature [:=> [:catn [:worktree Path] [:dir Path] [:dirs [:sequential :string]]] :map]})
   (Operation clear!
     "Write the clearance a proceeding decision already on the ledger implies, and nothing else —
      no round re-runs."

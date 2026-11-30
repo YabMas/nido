@@ -1207,7 +1207,11 @@
    [:read             [:vector {:min 1} string?]]
    [:unknowns         {:optional true} [:vector string?]]
    [:supersedes       {:optional true} Supersedes]
-   [:fork             {:optional true} ForkRelation]])
+   [:fork             {:optional true} ForkRelation]
+   ;; The commit the survey describes, stamped by the verb that appends it — the tree its rounds
+   ;; read (`nido.review.tree/reading`). A baseline derived from another (a fork's, an amender's)
+   ;; carries none and names its :supersedes chain's.
+   [:surveyed-at      {:optional true} [:re #"^[0-9a-f]{7,64}$"]]])
 
 (def ^:private baseline-model-checks
   [[:fn {:error/message "health observation ids must be unique within a baseline"}

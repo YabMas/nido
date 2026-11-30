@@ -2,30 +2,36 @@
 (ns nido.review.tree
   "Which tree a record round reads when its caller names none, and producing it.
 
-   A record is ABOUT a revision, and the session worktree is not one. A baseline describes the
-   area before the change, so a worktree carrying the change is the one tree it must not be
-   judged against: the judge reports the change's new modules as omissions and the amender
-   writes them into the survey. A design adds its declaration to that same base and no code, so
-   it is judged against the base with the worktree's spec dirs laid over it — the base alone
-   would not declare its subjects, and the worktree would show code the design has not yet been
-   decided on.
+   A record is ABOUT a revision, and the session worktree is not one. A baseline names the commit
+   it was surveyed at (`:surveyed-at`, stamped as it is appended — `surveyed-at` reads it), so its
+   round reads that commit: the area before the change for a first survey, the workstream's own
+   build for a survey written after it. A design adds its declaration to the tree its cited
+   baseline describes and no code, so it is read at that commit with the worktree's spec dirs laid
+   over it — the bare commit would not declare its subjects, and the worktree would show code the
+   design has not yet been decided on. A record naming no commit (written before records named
+   one, or derived at a fork) is read at the fork point of the worktree's @ with main, the same
+   commit a diff review measures the branch from, and the round warns that it is. A commit jj
+   cannot produce — the record's, or a fork point it cannot read — is refused: no other tree stands
+   in for it.
 
-   The base is the fork point of the worktree's @ with main, the same commit a diff review
-   measures the branch from. A baseline reads it from a jj workspace added at the fork point for
-   the length of the round and removed after it, even when the worktree holds that very tree: the
-   worktree is live, and a session writing its fix there while the round reads would move the
-   tree the round's identity is taken over, unbanking confirmations of a revision that never
-   moved. A design whose worktree differs from its reading only in what it declares reads the
-   worktree in place, because its amender writes the declaration there and the next round must
-   read that edit; otherwise it too reads a produced workspace. It reads in place only while that
-   holds: a round that finds code there beside the declaration ends the run, and the run started
-   again reads the produced workspace (`nido.review.record`'s `:worktree-outgrew`)."
+   A baseline reads its commit from a jj workspace added for the length of the round and removed
+   after it, even when the worktree holds that very tree: the worktree is live, and a session
+   writing its fix there while the round reads would move the tree the round's identity is taken
+   over, unbanking confirmations of a revision that never moved. A design whose worktree differs
+   from its reading only in what it declares reads the worktree in place, because its amender
+   writes the declaration there and the next round must read that edit; otherwise it too reads a
+   produced workspace, and the declaration its kept amendments edit there is carried back to the
+   worktree (`nido.review.record`). It reads in place only while that holds: a round that finds
+   code there beside the declaration ends the run, and the run started again reads the produced
+   workspace (`nido.review.record`'s `:worktree-outgrew`)."
   (:require
    [babashka.fs :as fs]
    [babashka.process :as p]
    [clojure.string :as str]
+   [clojure.edn :as edn]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.state :as cstate]
+   [nido.coordinator.record.workstream :as ws]
    [nido.design.check :as design]
    [nido.review.frontend :as frontend]
    [nido.review.layers :as layers]
@@ -51,61 +57,98 @@
   [dirs path]
   (some #(str/starts-with? path (str % "/")) dirs))
 
-(defn ^{:malli/schema [:=> [:cat [:enum :baseline :design] [:maybe :ProjectName] :Path] :map]}
+(defn- unknown-rev
+  "Why jj in `worktree` cannot name commit `rev`, or nil when it can."
+  [worktree rev]
+  (let [{:keys [exit err]} (try (jj/jj! worktree "log" "-r" rev "--no-graph" "-T" "commit_id")
+                                (catch Exception e {:exit 1 :err (ex-message e)}))]
+    (when-not (zero? (long exit))
+      (let [err (str/trim (str err))]
+        (if (str/blank? err) "jj will not name it" err)))))
+
+(def ^:private refusal-remedy
+  " — jj cannot produce the tree this record describes; pass :code-cwd to judge a named directory")
+
+(defn ^{:malli/schema [:=> [:cat [:enum :baseline :design] [:maybe :ProjectName] :Path [:maybe :string]] :map]}
   reading
-  "Where a `kind` round in `worktree` reads when it is given no tree:
+  "Where a `kind` round in `worktree` reads when it is given no tree. `surveyed-at` is the revision
+   the round's record describes — a baseline's, or a design's cited baseline's — or nil when it
+   names none, and then the fork point of the worktree's @ with main stands in for it:
 
      {:dir <worktree>}                            a design whose worktree is already that tree
-     {:dir <worktree> :unresolved <why>}           no fork point could be found; the worktree is
-                                                   all there is, and the round says so
-     {:rev <commit> :overlay [dir …] :ahead n}     the fork point, with those of the worktree's
+     {:rev <commit> :overlay [dir …] :ahead n}     that revision, with those of the worktree's
                                                    spec dirs laid over it; n paths of the
                                                    worktree differ from what the round reads, or
-                                                   :unknown when jj would not diff them — a known
-                                                   fork point is read even then, and a baseline's
-                                                   at n = 0 too
+                                                   :unknown when jj would not diff them — a
+                                                   baseline's is produced even at n = 0
+     {:refused <why>}                              the record's revision jj cannot name, or —
+                                                   naming none — no fork point jj can read (a
+                                                   plain git checkout among them); no tree is
+                                                   read in its place
 
-   `:overlay` is empty for a baseline, and the project's configured spec dirs for a design —
-   whether or not the worktree's still hold a declaration, since emptying them is a change the
-   design round must read — and empty with no project to ask. Reads jj and writes nothing, and
-   never throws: a worktree with no fork point jj can find is read as it stands."
-  [kind project worktree]
-  (let [rev (try (pass/merge-base worktree base) (catch Exception e e))]
+   Either of the first two carries `:unrecorded true` when the record named no revision, so the
+   round can warn that the fork point is standing in for one. `:overlay` is empty for a baseline,
+   and the project's configured spec dirs for a design — whether or not the worktree's still hold
+   a declaration, since emptying them is a change the design round must read — and empty with no
+   project to ask. Reads jj, writes nothing, never throws."
+  [kind project worktree surveyed-at]
+  (let [rev (if surveyed-at
+              (if-let [why (unknown-rev worktree surveyed-at)]
+                (ex-info (str "the record's surveyed revision " surveyed-at " cannot be read (" why ")") {})
+                surveyed-at)
+              (try (pass/merge-base worktree base)
+                   (catch Exception e
+                     (ex-info (str "the record names no surveyed revision, and its fork point with "
+                                   base " could not be read (" (ex-message e) ")")
+                              {}))))]
     (if (instance? Exception rev)
-      {:dir worktree :unresolved (ex-message rev)}
+      {:refused (str (ex-message rev) refusal-remedy)}
       (let [overlay (if (and (= :design kind) project)
                       (design/spec-dirs project)
                       [])
             ahead   (some->> (changed-paths worktree rev) (remove #(inside? overlay %)) count)]
-        (cond
-          ;; The fork point is known, so a diff jj refuses cannot pick another tree: read the
-          ;; fork point, as a worktree that differs from it would be.
-          (nil? ahead)                         {:rev rev :overlay overlay :ahead :unknown}
-          (and (zero? ahead) (= :design kind)) {:dir worktree}
-          :else                                {:rev rev :overlay overlay :ahead ahead})))))
+        (cond-> (cond
+                  ;; The revision is known, so a diff jj refuses cannot pick another tree: read
+                  ;; the revision, as a worktree that differs from it would be.
+                  (nil? ahead)                         {:rev rev :overlay overlay :ahead :unknown}
+                  (and (zero? ahead) (= :design kind)) {:dir worktree}
+                  :else                                {:rev rev :overlay overlay :ahead ahead})
+          (nil? surveyed-at) (assoc :unrecorded true))))))
+
+(def ^:private unrecorded-warning
+  (str "⚠ warning: the record names no surveyed revision, so it is judged at " base
+       "'s fork point — re-survey it if it describes another tree"))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :string]]}
   line
   "What a round reading `plan` says about its tree before it launches anything, or nil when it
-   reads the worktree as it is."
-  [{:keys [rev overlay ahead unresolved]}]
+   reads the worktree as it is and its record names its revision."
+  [{:keys [rev overlay ahead refused unrecorded]}]
   (cond
-    unresolved
-    (str "note: judging the worktree as it stands — its fork point with " base
-         " could not be read (" unresolved ")")
+    refused
+    (str "refused: " refused)
 
     rev
-    (str "judging " (subs rev 0 (min 12 (count rev))) ", this worktree's fork point with " base
+    (str (when unrecorded (str unrecorded-warning "\n"))
+         "judging " (subs rev 0 (min 12 (count rev)))
+         (if unrecorded
+           (str ", this worktree's fork point with " base)
+           ", the revision the record was surveyed at")
          (when (seq overlay) (str ", with the worktree's " (str/join ", " overlay) "/"))
          " — " (if (= :unknown ahead)
                  "jj would not say which paths here differ from it"
                  (str ahead " path(s) here differ from it"))
-         ". Name :code-cwd to judge another tree.")))
+         ". Name :code-cwd to judge another tree.")
 
-(defn- working-copy-rev
-  "The commit `dir`'s working copy is at — jj's @, which holds its uncommitted edits, or git's HEAD
-   in a plain git checkout — or nil. git is asked only when jj says `dir` is in no jj repository: a
-   jj workspace nested in a git checkout is one git would read as the outer repository."
+    unrecorded
+    unrecorded-warning))
+
+(defn ^{:malli/schema [:=> [:cat :Path] [:maybe :string]]}
+  surveyed-at
+  "The revision a survey written in `dir` describes: the commit its working copy is at — jj's @,
+   which holds its uncommitted edits, or git's HEAD in a plain git checkout — or nil. git is asked
+   only when jj says `dir` is in no jj repository: a jj workspace nested in a git checkout is one
+   git would read as the outer repository."
   [dir]
   (try
     (let [{:keys [exit out]} (jj/jj! dir "log" "-r" "@" "--no-graph" "-T" "commit_id")]
@@ -117,10 +160,39 @@
             (when (zero? (long exit)) (not-empty (str/trim out)))))))
     (catch Throwable _ nil)))
 
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :Path :string] :string]}
+  stamp-survey
+  "`body`, the EDN of a :baseline a verb run at `cwd` appends to `project`'s `ws-id`, naming the
+   revision it describes: as written when it already carries :surveyed-at, else with
+   `surveyed-at` of the worktree `cwd` stands in (or whose session home it is), when that worktree
+   is a session of a unit of `ws-id`. Throws, appending nothing, when neither names one: a survey
+   whose revision nobody recorded is judged at main's fork point, which describes a build's survey
+   falsely. A body that does not read as EDN is handed back for the ledger to refuse."
+  [project ws-id cwd body]
+  (let [record (try (edn/read-string body) (catch Exception _ nil))]
+    (if (or (not (map? record)) (:surveyed-at record))
+      body
+      (let [worktree (lifecycle/worktree-from-cwd cwd)
+            session  (some-> worktree lifecycle/session-from-cwd)
+            ours?    (and session
+                          (= (name project) (name (:project session)))
+                          (= ws-id (ws/of-session (keyword project) (:session session))))
+            rev      (when ours? (surveyed-at worktree))]
+        (if rev
+          (pr-str (assoc record :surveyed-at rev))
+          (throw (ex-info (str "a baseline names the revision it surveys, and none could be read: "
+                               (cond
+                                 (not worktree) (str cwd " is in no session's worktree")
+                                 (not ours?)    (str worktree " is the worktree of no session of " ws-id)
+                                 :else          (str "jj and git name no commit at " worktree))
+                               " — append it from the session worktree it surveys, or write"
+                               " :surveyed-at <commit> into the record")
+                          {:refused :surveyed-at :cwd cwd :worktree worktree})))))))
+
 (defn ^{:malli/schema [:=> [:cat :map :Path] :map]}
   stamp
   "Which revision a round reading `plan` in `dir` judges, as `nido.coordinator.report/JudgedTree`
-   records it: the fork point with its overlay and how far the worktree is ahead of it, or — when
+   records it: the revision with its overlay and how far the worktree is ahead of it, or — when
    the round reads a tree as it stands — the commit `dir`'s working copy is at, with why no fork
    point could be read when that is why. Reads jj, or git, and never throws; a revision nothing
    would name is left out rather than guessed."
@@ -129,7 +201,7 @@
     (cond-> {:rev rev}
       (seq overlay) (assoc :overlay (vec overlay))
       (some? ahead) (assoc :ahead ahead))
-    (let [at (working-copy-rev dir)]
+    (let [at (surveyed-at dir)]
       (cond-> {}
         at         (assoc :rev at)
         unresolved (assoc :unresolved unresolved)))))
@@ -284,10 +356,17 @@
    a round's tree sits in a run directory nothing has written yet. Throws when the
    workspace cannot be added, before `f` is called: a round has no tree to fall back to that
    would not be the wrong one. Throws, too, when the workspace cannot be removed, rather than
-   answer as though it were gone; when `f` threw as well, that failure rides on f's throw."
-  [worktree {:keys [rev overlay] :as plan} ws-name dir f]
-  (if-not rev
+   answer as though it were gone; when `f` threw as well, that failure rides on f's throw. A
+   plan that `reading` refused throws before `f` is called, naming why: no other tree stands in."
+  [worktree {:keys [rev overlay refused] :as plan} ws-name dir f]
+  (cond
+    refused
+    (throw (ex-info (str "refused: " refused) {:refused refused}))
+
+    (not rev)
     (f (:dir plan))
+
+    :else
     (let [_ (fs/create-dirs (fs/parent (fs/absolutize dir)))
           {:keys [exit err]} (jj/jj! worktree "workspace" "add" "--name" ws-name
                                      "--revision" rev (str dir))]

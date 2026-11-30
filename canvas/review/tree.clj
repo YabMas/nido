@@ -3,19 +3,22 @@
    and producing it."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [canvas.coordinator.record.state :refer [Path]]
+            [canvas.coordinator.record.state :refer [Path WorkstreamId]]
             [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Module review-tree
-  "The tree a record is judged against, chosen by what the record is ABOUT rather than by what
-   the session worktree happens to hold.
+  "The tree a record is judged against, chosen by the revision the record says it describes
+   rather than by what the session worktree happens to hold.
 
-   A baseline describes the area before the change, so it is read at the fork point of the
-   worktree's @ with main — the commit a diff review measures the branch from. A design adds its
-   declaration to that base and no code, so it is read at the fork point with the worktree's spec
-   dirs laid over it: the bare base would not declare its subjects, and the worktree would show
-   code nobody has decided on yet.
+   A baseline names the revision it was surveyed against (`:surveyed-at`), so a baseline round
+   reads that revision — the area before the change for a first survey, the workstream's own
+   build for a survey written after it. A design adds its declaration to the tree its cited
+   baseline describes and no code, so it is read at that revision with the worktree's spec dirs
+   laid over it. A record that names no revision (written before records named one, or derived
+   at a fork) is read at the fork point of the worktree's @ with main, and the round says so. A
+   named revision that cannot be produced, or a fork point that cannot be read for a record
+   naming none, is a refusal, never a fallback to another tree.
 
    Where the worktree already is that tree it is read in place and nothing is produced. Otherwise
    the tree is a jj workspace added for the length of the round and removed after it, so the
@@ -25,7 +28,7 @@
     "Where a round of a kind reads when it is given no tree: the worktree, or a revision with the
      directories of the worktree to lay over it. Reads jj and writes nothing."
     {:signature [:=> [:catn [:kind [:enum :baseline :design]] [:project [:maybe ProjectName]]
-                            [:worktree Path]] :map]})
+                            [:worktree Path] [:surveyed-at [:maybe :string]]] :map]})
   (Operation line
     "What a round says about its tree before it launches anything, or nil when it reads the
      worktree as it is."
@@ -52,4 +55,15 @@
      before it is deleted."
     {:signature [:=> [:catn [:runs-dir Path]]
                  [:map [:reaped [:sequential :string]]
-                       [:failed [:sequential [:tuple :string :string]]]]]}))
+                       [:failed [:sequential [:tuple :string :string]]]]]})
+  (Operation surveyed-at
+    "The revision a survey written in a directory describes: the commit its working copy is at,
+     uncommitted edits included (jj's @, or git's HEAD in a plain git checkout), or nil when
+     neither will say."
+    {:signature [:=> [:catn [:dir Path]] [:maybe :string]]})
+  (Operation stamp-survey
+    "A baseline's EDN naming the revision it surveys: as written when it names one, else the
+     working-copy commit of the session worktree it was appended from, when that worktree is a
+     session of the workstream; throws when neither names one."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:cwd Path] [:body :string]]
+                 :string]}))

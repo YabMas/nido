@@ -9,14 +9,6 @@
             [canvas.review.tree :refer [review-tree with-reading!]]
             [canvas.tasks.nido-review :refer [baseline-cmd* claiming design-cmd*]]))
 
-(Claim baseline-read-at-the-fork-point
-  "Given no :code-cwd, every judge and amender a baseline round launches reads a tree whose content is the fork point of the worktree's @ with main. The round reads the worktree in place when @ does not differ from that commit, and when no fork point can be resolved, which it says."
-  {:about [review-tree baseline-cmd*] :evidence "round"})
-
-(Claim design-read-at-the-base-with-its-declaration
-  "Given no :code-cwd, every judge and amender a design round launches reads the fork point's tree with the worktree's spec dirs in place of the fork point's. The round reads the worktree in place when @ differs from the fork point only inside those dirs."
-  {:about [review-tree design-cmd*] :evidence "round"})
-
 (Claim resurvey-read-as-a-baseline
   "A design round's re-survey reads the tree a baseline round given no :code-cwd would read, and the design round's own :code-cwd when it was given one."
   {:about [review-record review-tree] :evidence "round"})

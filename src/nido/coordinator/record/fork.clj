@@ -57,7 +57,7 @@
         health (into [] (remove #(contains? fixed (:id %))) (:health baseline))
         laid   (model/effective (:model baseline) (:model design) (report/broken-ids design))]
     (cond-> (-> (ws/unstamp baseline)
-                (dissoc :supersedes :health :intent :fork)
+                (dissoc :supersedes :health :intent :fork :surveyed-at)
                 (assoc :model laid :strata (model/strata-of laid)))
       (seq health) (assoc :health health))))
 

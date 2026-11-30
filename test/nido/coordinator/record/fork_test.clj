@@ -30,7 +30,8 @@
                      :falsified-by "a total rounded twice" :evidence {:by :round}}]}
    :health [{:id "h-fixed" :axis :design :observation "totals are stored twice" :evidence ["src/a.clj:1"]}
             {:id "h-kept" :axis :implementation :observation "a slow query" :evidence ["src/a.clj:9"]}]
-   :read ["src/a.clj"]})
+   :read ["src/a.clj"]
+   :surveyed-at "abc1234def"})
 
 (defn- a-design [baseline-seq]
   {:format :design :strata [] :summary "s" :shape "sh" :effort :S
@@ -108,7 +109,10 @@
             (is (= {:seq 2} (:fork derived)))
             (is (= {:seq 1} (:intent derived))))
           (testing "what the parent design committed to fixing is not the child's to inherit"
-            (is (= ["h-kept"] (mapv :id (:health derived))))))))))
+            (is (= ["h-kept"] (mapv :id (:health derived)))))
+          (testing "it names no surveyed revision: no commit holds a design laid over a survey"
+            (is (= "abc1234def" (:surveyed-at pb)))
+            (is (not (contains? derived :surveyed-at)))))))))
 
 (deftest a-design-that-does-not-stand-is-not-forked
   (with-tmp

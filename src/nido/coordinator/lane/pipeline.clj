@@ -1024,6 +1024,8 @@
    ;; declaration. The same round run again reads the fork point with the spec dirs laid
    ;; over it, which is the remedy.
    :worktree-outgrew     :retry
+   ;; A record naming another surveyed revision appeared mid-run: a run started now reads its tree.
+   :tree-switched        :retry
 
    ;; ── an earlier record is at fault, and it is nameable ──
    ;; No round reports it now — a survey no baseline round reviewed no longer stops a design
@@ -1095,6 +1097,12 @@
    ;; The listing over the amender's canvas edit did not finish, or did not answer when asked twice.
    ;; Not :retry: what makes fukan slow is fukan's to fix, and the edit was already put back.
    :canvas-unverified    :escalate
+   ;; The worktree's declaration moved under a run that amended it in a produced tree: whose edit
+   ;; stands is a person's call, and the amender's was put back.
+   :declaration-moved    :escalate
+   ;; The amendment stands but its canvas edit did not reach the worktree: only a person can
+   ;; finish the write a filesystem refused.
+   :declaration-uncarried :escalate
    :amend-unreadable     :escalate
    ;; Split from the single :fix-noop, which meant three different things. No
    ;; finding reached a fixable layer; and fixers ran and every one left the tree
