@@ -15,12 +15,13 @@
 
 (Kind Need
   "One decision a drain owes the person, tagged by :kind, each kind carrying what deciding it
-   needs: an escalation its workstream, question and options; a proposal its seq, reason, lines
+   needs: an escalation its workstream and every question it asks, each with its context,
+   recommendation and full options; a proposal its seq, reason, lines
    added and removed per recipe field, and its diff; a landing its slice, checks, sites, PR (nil
    where the slice's ledger records none) and the residue its clearance leaves; a close the
    census at zero and the uncovered residue."
   [:multi {:dispatch :kind}
-   [:escalation [:map [:kind [:= :escalation]] [:ws-id WorkstreamId] [:question :any] [:options :any]]]
+   [:escalation [:map [:kind [:= :escalation]] [:ws-id WorkstreamId] [:questions [:vector :map]]]]
    [:proposal   [:map [:kind [:= :proposal]] [:seq :int] [:reason :any] [:counts :any] [:diff :any]]]
    [:land       [:map [:kind [:= :land]] [:ws-id WorkstreamId] [:checks :map] [:sites :any]
                  [:pr [:maybe :string]] [:residue :any]]]
