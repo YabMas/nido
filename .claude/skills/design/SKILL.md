@@ -1069,9 +1069,10 @@ bb nido:workstream:blocker:answer :project <p> :ws-id <id> \
 
 — and the next round reads the answer before it judges again. Answering never
 lets the design proceed by itself. When the answer changes the design or its
-goal, write the amendment instead, with the person's answer in their words, and
-the entry whose ask it settles, as its `:supersedes :why`. What the answer
-changes decides which record it amends:
+goal, write the amendment instead. Its `:supersedes :why` states the question as
+the person was shown it, what they accepted by answering, and their answer in
+their words; `:supersedes :answers [{:seq <n>}]` names the entry of each ask it
+answers. What the answer changes decides which record it amends:
 
 - **What the work is for, or when it is done** — a `:done-when` relaxed, an
   exception made to one, the goal narrowed — supersedes the **intent**. Adopted
@@ -1084,9 +1085,11 @@ changes decides which record it amends:
   across a changed premise.
 - **How the design meets an unchanged intent** — supersedes the **design**.
 
-A round reads a design or intent you write after its ask as the reply (ANSWERED
-SINCE) and stops posing the question; the same written by the loop's amender
-answers nothing.
+A round pairs a record you write with the asks its `:answers` names, and stops
+posing those. Without `:answers`, a design closes an ask only when it changed
+something the ask is about, so a record you write to repair a finding leaves the
+person's question open — give it no `:answers`. The same written by the loop's
+amender answers nothing.
 
 When you amend after the person already accepted a cost or a `:revisit` in chat,
 carry it in the amendment as `:supersedes {:seq <n> :why "…" :granted "…"}`, in

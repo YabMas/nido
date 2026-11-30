@@ -113,8 +113,8 @@
     "What a person has already answered about a design, for its judge's ask: the nearest grant an
      older ledger holds up its supersedes chain against the same intent and baseline, with what
      changed since and the questions it answered; the replies they gave since — a reply written
-     into the record, or their answer to a blocker parked after a decision on the chain — and the
-     ask each answered; what they asked for in findings; and a question put to a person that
+     into the record, or their answer to a blocker parked after a decision on the chain — each with
+     the question it names as answered; what they asked for in findings; and a question put to a person that
      nothing has answered. A record the loop's amender wrote answers nothing; a decision the
      judging run appended on a first reading asks nobody."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:design :map]

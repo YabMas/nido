@@ -573,7 +573,11 @@
    ;; baseline — in their words. Read on a design a person wrote, as a :design-approved's :note
    ;; is: it narrows what a design round asks, and is evidence for no check. Ignored on a record
    ;; the loop's amender wrote, which may not grant anything.
-   [:granted {:optional true} string?]])
+   [:granted {:optional true} string?]
+   ;; The entries whose question a person answered, when this record carries their answer: the
+   ;; asking decision, or any entry of the chain that asks it. A round pairs the answer with these
+   ;; alone. Ignored on a record the loop's amender wrote, which answers nothing.
+   [:answers {:optional true} [:vector {:min 1} [:map {:closed true} [:seq int?]]]]])
 
 (def Intent
   "What the task is FOR, and what would make it done. Authored BEFORE the design
@@ -3493,10 +3497,9 @@
                 ;; was asked again, and this decision is the second answer when that one was usable.
                 [:self-contradicted     {:optional true} [:vector string?]]
                 ;; On an :ask, the entry whose question this one poses again: the standing unanswered
-                ;; ask — any :ask of the same run, or one put over the same claims at the same text,
-                ;; or in the same words. The first
-                ;; entry of the chain, so every re-ask of one question names the same seq and the
-                ;; ledger reads one open question rather than a count of rounds.
+                ;; ask it shares a question's id with. The first entry of the chain, so every re-ask
+                ;; of one question names the same seq and the ledger reads one open question rather
+                ;; than a count of rounds.
                 [:reasks                {:optional true} int?]
                 ;; On an :ask, the claim ids the judge named its question to be about (asks_about).
                 ;; An amender of the design leaves them as they stand: rewording one answers the
@@ -3523,12 +3526,17 @@
                   [:agreed {:optional true} true?]]]
                 ;; Each question and alternative :asks poses, by an id kept along the chain of asks
                 ;; it re-poses, so the next reading is held to each one (`questions-carried`).
+                ;; :repeats names the question of an earlier ask, by its entry and id, that a person
+                ;; has already granted or answered and this one asks again.
                 [:questions             {:optional true}
-                 [:vector [:map {:closed true} [:id [:re #"^q\d+$"]] [:text [:re #"\S"]]]]]
-                ;; Each open question of the standing ask this reading did not keep, with the change
-                ;; to the record it named as settling it.
+                 [:vector [:map {:closed true} [:id [:re #"^q\d+$"]] [:text [:re #"\S"]]
+                           [:repeats {:optional true}
+                            [:map {:closed true} [:seq int?] [:id [:re #"^q\d+$"]]]]]]]
+                ;; Each open question of the standing ask this reading did not keep, with what it
+                ;; named as settling it: a change to the record, or a person's entry, :answer.
                 [:settled-questions     {:optional true}
-                 [:vector [:map {:closed true} [:id [:re #"^q\d+$"]] [:by [:re #"\S"]]]]]
+                 [:vector [:map {:closed true} [:id [:re #"^q\d+$"]] [:by [:re #"\S"]]
+                           [:answer {:optional true} int?]]]]
                 ;; Each open question of the standing ask the reading neither kept nor settled: kept
                 ;; on :questions in the standing ask's words, and appended to :asks.
                 [:carried-questions     {:optional true} [:vector [:re #"^q\d+$"]]]
@@ -6183,7 +6191,11 @@
       (when-let [added (seq (filter (comp (set (:widens decision)) :id) (:questions decision)))]
         (cons (str "\n## Added to the question already standing"
                    (when-let [n (:reasks decision)] (str " since entry " n)))
-              (for [{:keys [text]} added] (str "- " text))))))))
+              (for [{:keys [text]} added] (str "- " text))))
+      (when-let [again (seq (filter :repeats (:questions decision)))]
+        (cons "\n## Asked again after you answered it"
+              (for [{:keys [text repeats]} again]
+                (str "- " text " — " (:id repeats) " of entry " (:seq repeats)))))))))
 
 (defn- design-verdict->markdown
   [{:keys [verdict round reason invariants-held invariants-broken invariants-unmet

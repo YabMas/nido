@@ -2153,6 +2153,9 @@
     (is (str/includes? nothing "wrote none after entry 24")
         "with nothing a person wrote since, the judge is told there is nothing")
     (is (str/includes? written "entry 40 (blocker): add the figure box too"))
+    ;; Watched (ws-20261018-761fa7): a judge asked about a cap the person had kept in their reply at
+    ;; entry 134, and weighed only the grant at 125.
+    (is (str/includes? written "names that entry and says why\nit does not cover the question.\n"))
     (is (not (str/includes? (p (assoc grant :delta {:added [] :changed [] :dropped ["x"]}))
                             "is not a grant"))
         "a drop adds no claim a person could be said to have asked for")))
@@ -2190,7 +2193,7 @@
                         :clauses {"b" {:granted ["two"] :now ["TWO"] :whole "two"}}}}
                (:grant a)))))
     (testing "a question put to a person stays open until a grant is written after it"
-      (is (= {:seq 18 :of 16 :asks "worth it?"}
+      (is (= {:seq 18 :of 16 :asks "worth it?" :moved? true}
              (:asked (ledger [] [{:seq 18 :design-seq 16 :asks "worth it?"}]))))
       (is (nil? (:asked (ledger [{:seq 19 :design {:seq 16} :at-seq 18}]
                                 [{:seq 18 :asks "worth it?"}])))))
@@ -2228,15 +2231,54 @@
   (let [a (answered-over asked-ledger 27)
         p (record/design-prompt {:design (get asked-ledger 27) :answers a})]
     (is (nil? (:asked a)) "a question answered in the record is no longer open")
-    (is (= {:seq 26 :asks "Does the source gate cover only slices this workstream adds?"
-            :by [{:seq 27 :kind :design :why "the person narrowed the source gate to slices this workstream adds"}]}
-           (:answered-since a)))
+    (is (= [{:seq 27 :kind :design :why "the person narrowed the source gate to slices this workstream adds"}]
+           (:answered-since a))
+        "a reply citing no ask is shown on its own words, never under the ask before it")
     (is (str/includes? p "ANSWERED SINCE"))
     (is (str/includes? p "entry 27 (design): the person narrowed the source gate")
         "the judge reads the answer itself, not only that one exists")
     (is (str/includes? p "amend, not ask")
         "a record left inconsistent with the answer is the amender's to repair, not the person's to re-answer")
     (is (not (str/includes? p "ASKED BEFORE")))))
+
+(deftest a-reply-is-paired-with-the-ask-it-cites
+  ;; Watched (ws-20261017-cd4fca): entry 84 answered a finding of 82, and was shown as the answer to
+  ;; the unrelated question of entry 67, the newest ask before it.
+  (let [ledger {60 (assoc design :seq 60)
+                67 {:format :design-decision :seq 67 :design-seq 60 :recommend :ask :asks "Reuse summaries?"}
+                70 {:format :design-decision :seq 70 :design-seq 60 :recommend :ask :asks "Hide short leaves?"}
+                72 {:format :design-decision :seq 72 :design-seq 60 :recommend :ask :asks "Hide them still?"
+                    :reasks 70}
+                84 (assoc design :seq 84 :supersedes {:seq 60 :why "i agree, hide them" :answers [{:seq 70}]})}
+        a      (answered-over ledger 84)
+        p      (record/design-prompt {:design (get ledger 84) :answers a})]
+    (is (= [{:seq 70 :asks "Hide short leaves?"}] (:to (peek (:answered-since a)))))
+    (is (nil? (:asked a)) "naming any entry of a chain answers the question the chain asks")
+    (is (str/includes? p "  asked at entry 70: Hide short leaves?\n  entry 84 (design): i agree, hide them"))
+    (is (= 72 (get-in (answered-over (assoc-in ledger [84 :supersedes :answers] [{:seq 67}]) 84)
+                      [:asked :seq]))
+        "an answer to another ask leaves this one open")
+    (is (nil? (:to (peek (:answered-since
+                          (answered-over (assoc-in ledger [84 :supersedes :answers] [{:seq 60}]) 84)))))
+        "an entry that asked nothing pairs the reply with no question")))
+
+(deftest a-record-written-for-a-repair-leaves-the-question-open
+  ;; Watched (ws-20261018-5d4084): two designs a session wrote to repair other claims, both saying
+  ;; "q1 is the person's", each closed the ask, and the next one opened a chain of its own.
+  (let [model  (fn [roster key] {:claims [{:id "roster" :statement roster :about ["m"]}
+                                          {:id "key" :statement key :about ["m"]}]})
+        ledger {158 (assoc design :seq 158 :model (model "the 80 newest" "k"))
+                159 {:format :design-decision :seq 159 :design-seq 158 :recommend :ask :asks "Cap at 80?"
+                     :asks-about ["roster#1"] :questions [{:id "q1" :text "Cap at 80?"}]}
+                161 (assoc design :seq 161 :model (model "the 80 newest" "K")
+                           :supersedes {:seq 158 :why "restates key; q1 is the person's"})}]
+    (is (= 159 (get-in (answered-over ledger 161) [:asked :seq])))
+    (is (nil? (:moved? (:asked (answered-over ledger 161))))
+        "a later record saying the same there has moved nothing the question is about")
+    (is (nil? (:asked (answered-over (assoc-in ledger [161 :model] (model "every entity" "k")) 161)))
+        "a design that changes what was asked about answers it")
+    (is (nil? (:asked (answered-over (assoc-in ledger [161 :supersedes :answers] [{:seq 159}]) 161)))
+        "so does one that says it does, whatever it changed")))
 
 (deftest a-grant-copied-past-a-question-grants-nothing-new
   ;; Watched (ws-20261016-e76725): a design written after an :asked run carried the earlier grant
@@ -2318,7 +2360,7 @@
         a      (answered-over ledger 97 :amended #{97})]
     (is (nil? (:asked a)))
     (is (= [{:seq 96 :kind :intent :why "States the user's answer on shared content"}]
-           (:by (:answered-since a))))))
+           (:answered-since a)))))
 
 (deftest a-persons-answer-to-a-blocker-answers-the-ask
   ;; The question a round stops on reaches the person as a blocker parked over the decision; their
@@ -2331,9 +2373,40 @@
         a       (answered-over ledger 24)
         p       (record/design-prompt {:design (get ledger 24) :answers a})]
     (is (nil? (:asked a)) "a question answered at its blocker is no longer open")
-    (is (= {:seq 26 :asks "Does the source gate cover only slices this workstream adds?"
-            :by [{:seq 29 :kind :blocker :why "only the slices this workstream adds"}]}
+    (is (= [{:seq 29 :kind :blocker :why "only the slices this workstream adds"}]
            (:answered-since a)))
+    (testing "shown under the question its blocker put"
+      (let [to #(:to (peek (:answered-since (answered-over (assoc ledger 28 %) 24))))]
+        (is (= [{:seq 28 :asks "Which slices?"}]
+               (to {:format :blocker :seq 28 :summary "s" :needs "Which slices?"})))
+        (is (= [{:seq 26 :asks "Does the source gate cover only slices this workstream adds?"}]
+               (to {:format :blocker :seq 28 :standing-ask {:run-id "r" :decision-seq 26}}))
+            "a run's blocker names the ask it parks")))
+    (testing "an answer to a review's parked findings"
+      ;; Watched (ws-20261017-c016c3): the answer that dropped scope was shown as answering an
+      ;; unrelated ask, and the judge asked for the scope again.
+      (let [b (answered-over (assoc ledger 28 {:format :blocker :seq 28 :needs "Is the design wrong?"
+                                               :parks ["f1"]}) 24)]
+        (is (= 26 (get-in b [:asked :seq])) "answers no design ask")
+        (is (= [{:seq 28 :asks "Is the design wrong?"}] (:to (peek (:answered-since b))))
+            "and still reaches the judge")
+        (is (str/includes? (record/design-prompt {:design (get ledger 24) :answers b})
+                           "Scope a blocker answer drops"))))
+    (testing "with no ask before it"
+      (is (= [29] (map :seq (:answered-since
+                             (answered-over (assoc ledger 26 {:format :design-decision :seq 26 :design-seq 24
+                                                              :recommend :proceed}) 24))))
+          "a person's answer is their word whether or not a round had asked"))
+    (testing "given one question at a time"
+      (let [b (answered-over (assoc ledger
+                                    28 {:format :blocker :seq 28 :summary "s"
+                                        :questions [{:id "q1" :question "Which slices?"}
+                                                    {:id "q2" :question "When?"}]}
+                                    29 (-> answer (dissoc :summary)
+                                           (assoc :answers [{:question-id "q1" :summary "the new ones"}
+                                                            {:question-id "q2"}])))
+                             24)]
+        (is (= "Which slices? → the new ones" (:why (peek (:answered-since b)))))))
     (is (str/includes? p "entry 29 (blocker): only the slices this workstream adds")
         "the judge reads the answer in the person's words")
     (testing "an answer that is no person's reply"
@@ -2437,8 +2510,9 @@
   (let [a (answered-over (assoc asked-ledger 27 (assoc design :seq 27 :supersedes {:seq 24 :why "w"}))
                          27 :amended #{27})
         p (record/design-prompt {:design (assoc design :seq 27) :answers a})]
-    (is (= {:seq 26 :of 24 :asks "Does the source gate cover only slices this workstream adds?"}
-           (:asked a)))
+    (is (= {:seq 26 :of 24 :asks "Does the source gate cover only slices this workstream adds?" :moved? true}
+           (:asked a))
+        "an ask that names no claim is moved by any later record")
     (is (str/includes? p "at entry 26, of entry 24")
         "the ask is labelled with the record it was asked of, so the judge can tell it is not this one")
     (is (str/includes? p "this round judges entry 27, not entry 24"))
@@ -2564,10 +2638,9 @@
                       28 {:format :design-decision :seq 28 :design-seq 27 :recommend :proceed
                           :asks "No further decision remains."})
         a      (answered-over ledger 27)]
-    (is (= 26 (get-in a [:answered-since :seq])) "the reply answers the ask before it")
-    (is (= [27] (map :seq (get-in a [:answered-since :by]))))
+    (is (= [27] (map :seq (:answered-since a))))
     (is (str/includes? (record/design-prompt {:design (get ledger 27) :answers a})
-                       "names the entry above and the words of the answer it\ncontradicts"))))
+                       "names the entry above and the words of the\nanswer it contradicts"))))
 
 (deftest a-runs-own-first-reading-is-no-standing-ask
   ;; Round 2 was told "ASKED BEFORE, AND NO GRANT WRITTEN SINCE — at entry 34" of the ask its own
@@ -2591,49 +2664,29 @@
                    [:asked :questions]))
         "the standing ask's open questions reach the next reading")))
 
-(deftest a-reask-of-the-standing-question-names-its-first-entry
-  ;; Three rounds posed one retention question about one unchanged claim, and the ledger and the
-  ;; gate counted three open questions.
-  (let [claims   {:claims [{:id "seed" :statement "s" :about ["m"]}]}
-        ledger   {26 (assoc design :seq 26 :model claims)
-                  27 {:format :design-decision :seq 27 :design-seq 26 :recommend :ask :asks "Keep both?"
-                      :findings [{:claim-id "seed" :for-person true}]}
+(deftest a-reask-is-known-by-its-questions-id
+  ;; Watched: one retention question asked in three rounds of one run, in new words and under other
+  ;; claims each time (one round under none), read as three; and entry 102 (ws-20261017-027588)
+  ;; asked entry 100's question under another claim from another run, and named no entry.
+  (let [q        [{:id "q1" :text "Keep both?"}]
+        ledger   {27 {:format :design-decision :seq 27 :design-seq 26 :recommend :ask :asks "Keep both?" :questions q}
                   29 {:format :design-decision :seq 29 :design-seq 26 :recommend :ask :asks "Keep both, now?"
-                      :reasks 27 :findings [{:claim-id "seed" :for-person true}]}
-                  28 (assoc design :seq 28 :model claims)}
-        reasked  (fn [asked decision]
+                      :reasks 27 :questions q}
+                  30 {:format :design-decision :seq 30 :design-seq 26 :recommend :proceed :asks "Keep?" :questions q}}
+        reasked  (fn [n decision]
                    (with-redefs [ws/entry-at-seq (fn [_ _ n] (get ledger n))]
-                     (#'record/reasked [:nido "ws-1"] (get ledger 28) decision asked "r2")))
-        decision {:recommend :ask :asks "Do you want both kept?" :findings [{:claim-id "seed" :for-person true}]}]
-    (is (= 27 (reasked {:seq 27} decision)) "same claims at the same text are the same question")
-    (is (= 27 (reasked {:seq 29} decision)) "a re-ask of a re-ask names the first")
-    (is (= 27 (reasked {:seq 27} {:recommend :ask :asks "Keep both?"})) "same words are the same question")
-    (is (nil? (reasked {:seq 27} (assoc decision :findings [{:claim-id "other" :for-person true}]))))
-    (is (nil? (reasked {:seq 27} (assoc decision :recommend :amend))))
+                     (#'record/reasked [:nido "ws-1"] decision {:seq n :questions q})))
+        decision {:recommend :ask :asks "Do you want both kept?" :questions [{:id "q1" :text "Both kept?"}]
+                  :findings [{:claim-id "other" :for-person true}]}]
+    (is (= 27 (reasked 27 decision)) "whatever its words, its claims or its run")
+    (is (= 27 (reasked 29 decision)) "a re-ask of a re-ask names the first")
+    (is (nil? (reasked 27 (assoc decision :questions [{:id "q2" :text "Keep both?"}])))
+        "an ask that keeps none of the standing questions is a new one")
+    (is (nil? (reasked 27 (assoc decision :recommend :amend))))
+    (is (nil? (reasked 30 decision))
+        "a proceed's asks stopped nobody, so an :ask after it is a question put for the first time")
     (is (= "Design decision: ask — as asked at entry 27"
            (report/report-title {:format :design-decision :recommend :ask :reasks 27})))))
-
-(deftest an-ask-over-the-standing-ask-of-its-own-run-is-a-reask
-  ;; Watched: one retention question asked in three rounds of one run, each in new words and filed
-  ;; under a different set of claims (one round under none), and none of the three named the first —
-  ;; the gate counted three open questions where a person owed one answer.
-  (let [ledger   {26 (assoc design :seq 26 :model {:claims [{:id "seed" :statement "s" :about ["m"]}]})
-                  27 {:format :design-decision :seq 27 :design-seq 26 :recommend :ask :run-id "r1"
-                      :asks "Entry 25 granted summaries kept per content — still?"
-                      :findings [{:claim-id "seed" :for-person true}]}
-                  28 {:format :design-decision :seq 28 :design-seq 26 :recommend :proceed :run-id "r1"
-                      :asks "Anything else?"}}
-        reasked  (fn [asked decision run-id]
-                   (with-redefs [ws/entry-at-seq (fn [_ _ n] (get ledger n))]
-                     (#'record/reasked [:nido "ws-1"] (get ledger 26) decision asked run-id)))
-        decision {:recommend :ask :asks "You approved keeping summaries; is reuse across contents wanted?"
-                  :findings []}]
-    (is (= 27 (reasked {:seq 27} decision "r1"))
-        "no amendment answers a person, so within the run the standing ask is the question asked again")
-    (is (nil? (reasked {:seq 27} decision "r3"))
-        "another run's ask is one question only on the evidence of its words or its claims")
-    (is (nil? (reasked {:seq 28} decision "r1"))
-        "a proceed's asks stopped nobody, so an :ask after it is a question put for the first time")))
 
 (deftest an-asks-questions-are-read-apart-by-id
   (let [answer (fn [m] (json/generate-string (merge {:recommend "ask" :reason "r" :asks "Run alone, or share?"
@@ -2649,6 +2702,10 @@
            (:settled-questions (parse {:settled_questions [{:id "q1" :by "claim x now says y"}
                                                            {:id "q3" :by ""}]})))
         "a settlement that names no change settles nothing")
+    (is (= [{:id "q1" :by "hide them" :answer 84} {:id "q2" :by "claim x says y"}]
+           (:settled-questions (parse {:settled_questions [{:id "q1" :by "hide them" :entry 84}
+                                                           {:id "q2" :by "claim x says y" :entry 0}]})))
+        "a settlement by a person's entry names it, and 0 names none")
     (is (not (contains? (parse {:recommend "proceed" :asks "" :questions [{:id "" :text "x"}]}) :questions))
         "a decision that poses no question has no questions")))
 
@@ -2657,12 +2714,29 @@
                  :questions [{:id "q1" :text "May nido miss a takeover when the hook fails?"}
                              {:id "q2" :text "Is crash-time notification wanted?"}]}
         ask     (fn [m] (merge {:recommend :ask :asks "Is crash-time notification wanted?"} m))]
-    (testing "on the record the standing ask was put over"
+    (testing "by an entry of the person's"
+      ;; Watched (ws-20261017-cd4fca): a first pair split between an ask and a grant already given,
+      ;; and every later reading was told to keep the question unless the record changed.
+      (let [by   (fn [n answers]
+                   (#'record/questions-carried
+                    (ask {:questions [{:id "q2" :text "Is crash-time notification wanted?"}]
+                          :settled-questions [{:id "q1" :by "\"hide them\"" :answer n}]})
+                    asked answers))
+            said {:answered-since [{:seq 84 :kind :design :why "hide them"}]}]
+        (is (= [{:id "q1" :by "\"hide them\"" :answer 84}] (:settled-questions (by 84 said))))
+        (is (nil? (:carried-questions (by 84 said))))
+        (is (= ["q1"] (:carried-questions (by 85 said)))
+            "an entry the judge was not shown as a person's settles nothing")
+        (is (= 84 (-> (by 84 said) (assoc :format :design-decision :design-seq 5 :reason "r"
+                                          :checks [{:check :goal-served :status :broken :note "n"}])
+                      (->> (report/validate-event :design-decision)) :settled-questions first :answer))
+            "the ledger takes the citation")))
+    (testing "when nothing the standing ask is about has changed"
       ;; Watched (a392f7, R11 -> R13 at one seq): four questions became two, no amendment between.
       (let [d (#'record/questions-carried
                (ask {:questions [{:id "q2" :text "Is crash-time notification wanted?"}]
                      :settled-questions [{:id "q1" :by "the hook clause now says so"}]})
-               asked 30)]
+               asked nil)]
         (is (= ["q2" "q1"] (mapv :id (:questions d)))
             "nothing has changed that could settle a question, so a dropped one still reaches the person")
         (is (= ["q1"] (:carried-questions d)))
@@ -2677,9 +2751,10 @@
       (let [settled (#'record/questions-carried
                      (ask {:questions [{:id "q2" :text "Do you want a notice when it crashes?"}]
                            :settled-questions [{:id "q1" :by "takeover now holds at conduct's first decision"}]})
-                     asked 33)
+                     (assoc asked :moved? true) nil)
             dropped (#'record/questions-carried
-                     (ask {:questions [{:id "q2" :text "Do you want a notice when it crashes?"}]}) asked 33)]
+                     (ask {:questions [{:id "q2" :text "Do you want a notice when it crashes?"}]})
+                     (assoc asked :moved? true) nil)]
         (is (= [{:id "q1" :by "takeover now holds at conduct's first decision"}] (:settled-questions settled))
             "a change to the record since the ask can settle a question, and the record says which")
         (is (= [{:id "q2" :text "Do you want a notice when it crashes?"}] (:questions settled))
@@ -2691,12 +2766,16 @@
 (deftest the-next-reading-is-shown-each-open-question-by-id
   (let [asked  {:seq 18 :of 16 :asks "a / b"
                 :questions [{:id "q1" :text "Run alone?"} {:id "q2" :text "Or share?"}]}
-        prompt #(record/design-prompt {:design (assoc design :seq %) :answers {:asked asked}})]
+        prompt (fn [n & [moved?]]
+                 (record/design-prompt {:design (assoc design :seq n)
+                                        :answers {:asked (cond-> asked moved? (assoc :moved? true))}}))
+        still  "Nothing it is about has changed since it was asked"]
     (is (str/includes? (prompt 16) "STILL OPEN — its questions, each by id:\n  q1: Run alone?\n  q2: Or share?\n")
         "a reader not shown the open questions apart can drop one without noticing")
-    (is (str/includes? (prompt 16) "This record has not changed since it was asked")
-        "on the same record no settlement can stand, and the reader is told so before it tries")
-    (is (not (str/includes? (prompt 20) "This record has not changed since it was asked")))
+    (is (str/includes? (prompt 16) still)
+        "no change can settle one, and the reader is told so before it tries")
+    (is (str/includes? (prompt 20) still) "nor on a later record saying the same there")
+    (is (not (str/includes? (prompt 20 true) still)))
     (is (not (str/includes? (record/design-prompt {:design design :answers {:asked (dissoc asked :questions)}})
                             "STILL OPEN"))
         "an ask appended before questions had ids has none to show")))
@@ -2710,7 +2789,7 @@
         d     (#'record/questions-carried
                {:recommend :ask :asks "Do you accept a limit of two reclaims?"
                 :questions [{:id "q2" :text "Do you accept a limit of two reclaims?"}]}
-               asked 14)]
+               asked nil)]
     (is (= ["q2" "q1"] (mapv :id (:questions d))))
     (is (str/includes? (:asks d) "Should a last-life job run alone on its JVM?")
         "an alternative a person was offered stays offered until a change to the record rules it out")))
@@ -2727,7 +2806,7 @@
                     :questions [{:id "q1" :text "Tests outside the fixtures?"}
                                 {:id "" :text "FU-509 JDBC?"}
                                 {:id "" :text "Statechart jobs on the pool captured at mount?"}]}
-                   asked 13)
+                   asked nil)
                   (assoc :reasks 14))]
     (is (= ["q1" "q2" "q3"] (mapv :id (:questions d)))
         "a question worded as an open one is that one, and a new one takes the next id")
@@ -2742,13 +2821,35 @@
            (report/report-title (dissoc d :widens))))))
 
 (deftest a-first-ask-numbers-its-questions
-  (let [d (#'record/questions-carried {:recommend :ask :asks "Keep it?"} nil 5)]
+  (let [d (#'record/questions-carried {:recommend :ask :asks "Keep it?"} nil nil)]
     (is (= [{:id "q1" :text "Keep it?"}] (:questions d))
         "an asks the judge did not split is one question, so the next reading still has it to keep")
     (is (nil? (:widens d)))
     (is (nil? (:widens (#'record/questions-carried {:recommend :ask :asks "Keep it?"}
-                                                 {:seq 3 :of 2 :asks "older ask, no ids"} 5)))
+                                                 {:seq 3 :of 2 :asks "older ask, no ids"} nil)))
         "an ask appended before questions had ids has nothing to widen from")))
+
+(deftest a-question-already-answered-is-named-when-it-is-asked-again
+  ;; Watched (ws-20261018-e02a1f): "is this worth doing now?" was answered at entry 50, and entry 57
+  ;; put it to the person again as a new question.
+  (let [answers {:asked-of {"nav" [{:seq 40 :asks "Worth it?" :questions [{:id "q5" :text "Worth doing now?"}]
+                                    :answered {:seq 50 :why "agreed"}}
+                                   {:seq 51 :asks "Covered?" :questions [{:id "q1" :text "Covered?"}]}]}}
+        p       (record/design-prompt {:design design :answers answers})
+        d       (-> (#'record/questions-carried
+                     {:format :design-decision :recommend :ask :design-seq 5 :reason "r"
+                      :checks [{:check :goal-served :status :broken :note "n"}]
+                      :asks "Is it worth executing?"
+                      :questions [{:id "40.q5" :text "Is it worth executing?"} {:id "51.q1" :text "Covered?"}]}
+                     nil answers))]
+    (is (str/includes? p "      40.q5: Worth doing now?\n"))
+    (is (str/includes? p "takes its id there\n(<entry>.q<n>)"))
+    (is (= [{:id "q1" :text "Is it worth executing?" :repeats {:seq 40 :id "q5"}} {:id "q2" :text "Covered?"}]
+           (:questions d))
+        "only an answered question can be repeated; an open one is asked")
+    (is (= d (report/validate-event :design-decision d)))
+    (is (str/includes? (report/report->markdown d)
+                       "## Asked again after you answered it\n- Is it worth executing? — q5 of entry 40"))))
 
 (deftest paired-readings-keep-each-others-questions
   (let [with #'record/with-questions-of
@@ -4215,9 +4316,10 @@
                                                        :summary "Let it run"}) 24)
                       [:asked :seq]))
         "the question stays open")
-    (is (= [{:seq 29 :kind :blocker :why "only the new slices"}]
-           (:by (:answered-since (answered-over (assoc ledger 29 {:format :blocker-answered :seq 29 :blocker-seq 28
-                                                                  :summary "only the new slices"}) 24))))
+    (is (= [{:seq 29 :kind :blocker :why "only the new slices"
+             :to [{:seq 26 :asks "Does the source gate cover only slices this workstream adds?"}]}]
+           (:answered-since (answered-over (assoc ledger 29 {:format :blocker-answered :seq 29 :blocker-seq 28
+                                                             :summary "only the new slices"}) 24)))
         "words are the person's answer")))
 
 ;; Watched (ws-20261018-e02a1f): one five-question ask filed under three claims was copied into the
