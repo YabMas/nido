@@ -31,8 +31,7 @@
               (let [f (io/file rdir "out")]
                 (when (.exists f)
                   (let [x (try (edn/read-string (last (str/split-lines (slurp f)))) (catch Exception _ nil))]
-                    (when (map? x) x)))))
-   :attach  (fn [tdir] ["true" tdir])})
+                    (when (map? x) x)))))})
 
 (defn- await-until [f ms]
   (let [end (+ (System/currentTimeMillis) ms)]
@@ -70,6 +69,14 @@
     (is (= {:events [{:event :turn-ended :turn "t" :outcome :completed :detail {:summary "done"}}]}
            (store/command-outcome s "outcome/ws/t/1"))
         "the outcome is a command keyed by its run")))
+
+(deftest a-spec-that-names-no-executor-runs-on-the-runners-default
+  (with-core [{:keys [s cmd!]} {:default-executor :fake}]
+    (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
+    (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+                :spec {:instructions "echo '{:outcome :completed :detail {:summary \"default\"}}'"}})
+    (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
+    (is (= {:summary "default"} (:detail (turn-of s "ws" "t"))))))
 
 (deftest an-asked-turn-ends-and-resumes-with-its-resolution
   (with-core [{:keys [s cmd! root]} {}]

@@ -1047,3 +1047,13 @@
                     {:command :start-turn :turn "k" :unit nil :spec spec :hears []}])]
       (is (= :conductor-turn-active (refusal s {:command :wake-conductor :by :person}))
           "a conductor turn already runs"))))
+
+(deftest a-turn-spec-may-leave-its-executor-to-the-runner
+  (let [s (steps d/empty-state [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}])]
+    (is (nil? (refusal s {:command :start-turn :turn "t" :unit "u" :spec {:instructions "go"}}))
+        "no executor named: the runner's default runs it")
+    (is (= :turn-needs-instructions (refusal s {:command :start-turn :turn "t" :unit "u" :spec {:executor :fake}}))
+        "but never a turn with nothing to do")
+    (is (= :turn-needs-instructions (refusal s {:command :start-turn :turn "t" :unit "u"
+                                                :spec {:executor "fake" :instructions "go"}}))
+        "an executor that is named is named as a keyword")))

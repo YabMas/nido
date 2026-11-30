@@ -268,7 +268,7 @@
   (with-ws
     (fn [c ws-id]
       (work/activate! :brian ws-id {:brief "do the thing"})
-      (is (= {:spec {:executor :claude :instructions "do the thing"}}
+      (is (= {:spec {:instructions "do the thing"}}
              (get-in (core-state c ws-id) [:units ws-id :first-turn]))))))
 
 (deftest a-goal-start-opens-a-unit-named-for-its-session-with-the-brief-first

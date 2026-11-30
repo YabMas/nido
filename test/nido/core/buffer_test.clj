@@ -437,3 +437,17 @@
       (let [t (b/brief "ws" woken (vals (:inbox woken)))]
         (is (re-find #"the person woke this workstream" t))
         (is (not (re-find #"- :woken" t)))))))
+
+(deftest a-conductor-turn-names-an-executor-only-when-one-was-configured
+  (let [s (state-after [{:command :post-chat :message "m1" :text "hi"}])]
+    (is (not (contains? ((b/conductor-spec-fn {:socket "/s" :bb-bin "bb" :ws-dir (constantly "/ws")})
+                         "ws" "c1" s (vals (:inbox s)))
+                        :executor))
+        "none configured: the runner's default runs it")
+    (is (= :other (:executor ((b/conductor-spec-fn {:executor :other :socket "/s" :bb-bin "bb" :ws-dir (constantly "/ws")})
+                              "ws" "c1" s (vals (:inbox s))))))))
+
+(deftest start-unit-turn-writes-the-executor-only-when-the-conductor-names-one
+  (let [cmd (:command (get @#'b/tools "start_unit_turn"))]
+    (is (not (contains? (:spec (cmd {:unit "u" :instructions "go"})) :executor)))
+    (is (= :codex (get-in (cmd {:unit "u" :instructions "go" :executor "codex"}) [:spec :executor])))))

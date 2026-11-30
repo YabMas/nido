@@ -220,17 +220,18 @@
      :nido-dir   the nido checkout whose bb.edn holds the session verb, and whose skills every
                  turn is given; the conductor tools run from this release, not from it
      :bb-bin     bb's path
-     :executors  {kw executor}; default {:claude (nido.executor.claude/executor {})}
-     :probes     {what argv} the gate runs; default the claude CLI and the session verb
+     :executors  {kw executor}; default every executor `nido.executor.registry` installs
+     :probes     {what argv} the gate runs; default each installed provider's check and the
+                 session verb
      :wake-cap   see nido.core.buffer/start
    Exits 3 without binding the socket when the gate refuses."
   [{:keys [home rev nido-dir bb-bin executors probes wake-cap] :as opts}]
   (let [ps (paths (or home (nido-home)))
         req #(requiring-resolve %)
         s ((req 'nido.core.store/open) (:db ps))
-        probes (or probes {:claude ["claude" "--version"]
-                           :session-verb [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn")
-                                          "nido:session:provision" ":check" "true"]})
+        probes (or probes (assoc ((req 'nido.executor.registry/probes))
+                                 :session-verb [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn")
+                                                "nido:session:provision" ":check" "true"]))
         refused (gate s {:probes probes})]
     (when (seq refused)
       (log "gate refused:" (pr-str refused))
@@ -247,10 +248,12 @@
           submit #((req 'nido.core.writer/submit!) w %)
           ;; The nido checkout's skills reach every turn: a unit's turn runs in its bare worktree.
           ;; The images a relay names are read from the core's image store at launch.
-          executors (or executors {:claude ((req 'nido.executor.claude/executor)
-                                            {:add-dirs (when nido-dir [nido-dir])
-                                             :image #((req 'nido.core.images/fetch) (:images ps) %)})})
-          runner ((req 'nido.core.turn/start) {:root (:turns ps) :executors executors :submit submit})
+          executors (or executors ((req 'nido.executor.registry/executors)
+                                   {:add-dirs (when nido-dir [nido-dir])
+                                    :image #((req 'nido.core.images/fetch) (:images ps) %)}))
+          runner ((req 'nido.core.turn/start)
+                  {:root (:turns ps) :executors executors :submit submit
+                   :default-executor ((req 'nido.executor.registry/default-executor))})
           buffer ((req 'nido.core.buffer/start)
                   {:submit submit :wake-cap (or wake-cap 4)
                    :spec-fn ((req 'nido.core.buffer/conductor-spec-fn)

@@ -3545,9 +3545,10 @@
   [{:keys [project trigger payload]} unit goal]
   {:command    :open-unit :unit unit :project (name project) :goal goal
    :trigger    (name (:name trigger))
-   :first-turn {:spec {:executor     (or (:agent trigger) :claude)
-                       :instructions (str "/" (name (:skill trigger)) " "
-                                          (triggers/render-payload (:payload trigger) payload))}}})
+   ;; The trigger's agent when it names one; otherwise the core's default executor runs it.
+   :first-turn {:spec (cond-> {:instructions (str "/" (name (:skill trigger)) " "
+                                                  (triggers/render-payload (:payload trigger) payload))}
+                        (:agent trigger) (assoc :executor (:agent trigger)))}})
 
 ;; ── arrivals: a fire, a pen, a pickup ─────────────────────────────────────────
 
@@ -3607,11 +3608,11 @@
            :run     (cond-> {:id id :project (name project) :trigger tname :goal goal
                              :payload payload :fired-at (str (java.time.Instant/now))}
                       (:session-profile trigger) (assoc :profile (:session-profile trigger)))
-           :spec    {:executor     (or (:agent trigger) :claude)
-                     :ask?         false
-                     :instructions (str "/" (name (:skill trigger)) " "
-                                        (triggers/render-payload (:payload trigger) payload)
-                                        "\n\n" (run-briefing id))}}}))
+           :spec    (cond-> {:ask?         false
+                             :instructions (str "/" (name (:skill trigger)) " "
+                                                (triggers/render-payload (:payload trigger) payload)
+                                                "\n\n" (run-briefing id))}
+                      (:agent trigger) (assoc :executor (:agent trigger)))}}))
       :opened
       :refused)))
 
@@ -4077,7 +4078,7 @@
         o        (when-not already?
                    (wcore/act! p ws-id (cond-> {:command :open-unit :unit unit :project (name p)
                                                 :goal (intent-goal p ws-id)}
-                                         brief (assoc :first-turn {:spec {:executor :claude :instructions brief}}))))]
+                                         brief (assoc :first-turn {:spec {:instructions brief}}))))]
     (when (and o (not (wcore/admitted? o)))
       (throw (ex-info (str "the core refused — " (or (some-> (get-in o [:refused :reason]) name) (:error o)))
                       {:ws-id ws-id :outcome o})))
@@ -4881,7 +4882,7 @@
                   (let [r (wcore/act! project slice-id
                                       {:command :open-unit :unit unit :project (name project)
                                        :goal (str "slice " slice-id)
-                                       :first-turn {:spec {:executor :claude :instructions brief}}}
+                                       :first-turn {:spec {:instructions brief}}}
                                       {:key (str "slice/" (name project) "/" slice-id "/" unit)})]
                     (when-not (wcore/admitted? r)
                       (throw (ex-info (str "the core refused the slice's unit: " (pr-str (or (:refused r) (:error r))))

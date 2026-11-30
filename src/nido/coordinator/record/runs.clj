@@ -51,7 +51,8 @@
    [:event-payload     [:map-of keyword? any?]]
    [:skill             keyword?]
    [:first-message     string?]
-   [:agent             keyword?]
+   ;; Only when the trigger names one: the agent is otherwise the core's default executor's.
+   [:agent             {:optional true} keyword?]
    [:session-name      string?]
    [:workstream-id     {:optional true} [:maybe string?]]
    ;; The part of the project's DECLARED design that governs this Run's area, as a fukan
@@ -353,7 +354,7 @@
         ;; and never travels with the code that builds the payload.
         message (str "/" (name (:skill trigger)) " "
                      (triggers/render-payload (:payload trigger) payload))
-        run     {:id              run-id
+        run     (cond-> {:id              run-id
                  :project         project
                  :trigger         (:name trigger)
                  ;; Preserve all source config keys (e.g. :database, :view for :notion-view)
@@ -362,7 +363,6 @@
                  :event-payload   payload
                  :skill           (:skill trigger)
                  :first-message   message
-                 :agent           (or (:agent trigger) :claude)
                  :session-name    session-name
                  :workstream-id   workstream-id
                  ;; nil until this workstream has been baselined — the baseline round is what
@@ -378,7 +378,8 @@
                  :state           :queued
                  :state-history   [{:at (clock/now-iso) :state :queued}]
                  :artifacts       []
-                 :error           nil}]
+                 :error           nil}
+                  (:agent trigger) (assoc :agent (:agent trigger)))]
     (warn-payload-problems! trigger payload run-id)
     (fs/create-dirs (cstate/run-dir run-id))
     (fs/create-dirs (cstate/run-artifacts-dir run-id))

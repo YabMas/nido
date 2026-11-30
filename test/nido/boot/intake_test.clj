@@ -39,7 +39,7 @@
             [u & more] (vals (:units st))]
         (is (nil? more))
         (is (= "triage" (:trigger u)))
-        (is (= {:spec {:executor :claude :instructions "/fix BR-9 Crash"}} (:first-turn u)))
+        (is (= {:spec {:instructions "/fix BR-9 Crash"}} (:first-turn u)))
         (is (= {:status :none} (:session u)) "the core provisions its session before the first turn")
         (testing "a re-emit while the unit is open opens nothing"
           (is (= :running (work/open-fire! (fire (assoc triage :skill :fix) {:id "BR-9" :title "Crash"}))))

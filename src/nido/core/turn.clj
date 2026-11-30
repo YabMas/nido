@@ -7,8 +7,6 @@
                 :resolved-call}, and a run past the first resumes the turn with :resolution
      :outcome   (fn [run-dir] -> outcome or nil)
                 the one outcome a finished run's output carries, or nil when it carries none
-     :attach    (fn [turn-dir] -> argv)
-                what a person runs to enter the turn's session
      :settled?  optional (fn [run-dir] -> bool)
                 whether the run's output is at rest at a final answer, with nothing it waits for
    An outcome is {:outcome :completed|:asked|:failed|:cancelled ...}; an asked one carries
@@ -477,8 +475,10 @@
       (.setDaemon true)
       (.start))))
 
-(defn- executor-of [{:keys [executors]} t]
-  (get executors (get-in t [:spec :executor])))
+(defn- executor-of
+  "The executor turn `t` runs on: the one its spec names, else the runner's default."
+  [{:keys [executors default-executor]} t]
+  (get executors (or (get-in t [:spec :executor]) default-executor)))
 
 (defn- launch!
   "Start run `run` of turn `t` of stream `ws`, a run's stream when `run-stream?`. The run's
@@ -566,6 +566,7 @@
   "Start a runner. Options:
      :root                 directory the turns' runs live under
      :executors            {executor-kw executor}
+     :default-executor     the executor-kw a turn whose spec names none runs on
      :submit               (fn [envelope]) a command to the writer (`nido.core.writer/submit!`)
      :default-deadline-ms  a run's deadline when its spec names none (default 2 hours)
      :refusals             (fn [] -> int or nil) forks the host has refused so far
@@ -584,11 +585,11 @@
                            be reached yet (default 200 ms)
    Feed it committed changes with `changed!`; take back what a previous daemon left with
    `take-back!`."
-  [{:keys [root executors submit default-deadline-ms refusals settle-ms check-ms kill-grace-ms kill-retry-ms]
+  [{:keys [root executors default-executor submit default-deadline-ms refusals settle-ms check-ms kill-grace-ms kill-retry-ms]
     :as opts
     :or {default-deadline-ms (* 2 60 60 1000) refusals cgroup-pid-refusals
          settle-ms (* 2 60 1000) check-ms 15000 kill-grace-ms 30000 kill-retry-ms 200}}]
-  (let [runner {:root root :executors executors :submit submit
+  (let [runner {:root root :executors executors :default-executor default-executor :submit submit
                 :default-deadline-ms default-deadline-ms
                 :refusals refusals
                 :scope (if (contains? opts :scope)
@@ -682,12 +683,6 @@
              :let [pid (run-pid rd)]
              :when (and pid (not (try (lock-free? rd) (catch Exception _ true))))]
          pid)))
-
-(defn ^{:malli/schema [:=> [:cat :map :string :map] [:maybe [:sequential :string]]]} attach-argv
-  "What a person runs to enter turn `turn` of `ws`'s session, or nil when its executor has none."
-  [{:keys [root executors]} ws {turn :id :as t}]
-  (when-let [attach (:attach (get executors (get-in t [:spec :executor])))]
-    (attach (turn-dir root ws turn))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :nil]} stop!
   "Stop converging. Runs keep running; the daemon that starts next takes them back."

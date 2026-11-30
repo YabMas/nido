@@ -70,7 +70,7 @@
                         ; :ended-under-merge? marks a unit turn that ended other than completed
                         ; while the workstream held the :merge grant and its unit had not merged —
                         ; a failed landing, which no later state can recompute (`under-merge`).
-                        ; :spec {:executor kw :instructions str ...} is what the executor runs;
+                        ; :spec {:executor kw? :instructions str ...} is what the executor runs;
                         ; :run counts the turn's runs, 1 at start and one more per resumption, so
                         ; an outcome names the run it is for and a stale one is refused.
    :operator-asks {}    ; ask-id  -> {:id :binds #{turn-id} :concerns unit-id|nil :status :content}
@@ -739,6 +739,12 @@
 (defmethod decide :default [_ command]
   (refuse :unknown-command :command (:command command)))
 
+(defn- spec-admitted?
+  "Whether `spec` may be run: it carries instructions, and names its executor as a keyword or
+   names none, leaving it to the runner's default. An executor is an opaque keyword here."
+  [{:keys [executor instructions]}]
+  (and (string? instructions) (or (nil? executor) (keyword? executor))))
+
 (defmethod decide :open-unit [state {:keys [unit project goal session-cwd trigger first-turn]}]
   (cond
     ;; A unit's session is the core's to provision: its cwd is set only by an :up outcome. One
@@ -747,9 +753,8 @@
     (:closed? state)                       (refuse :workstream-closed)
     (contains? (:units state) unit)        (refuse :unit-exists :unit unit)
     (or (nil? project) (nil? goal))        (refuse :unit-needs-project-and-goal)
-    (and first-turn (not (and (keyword? (get-in first-turn [:spec :executor]))
-                              (string? (get-in first-turn [:spec :instructions])))))
-    (refuse :turn-needs-executor-and-instructions)
+    (and first-turn (not (spec-admitted? (:spec first-turn))))
+    (refuse :turn-needs-instructions)
     :else (accept (cond-> {:event :unit-opened :unit unit :project project :goal goal}
                     trigger     (assoc :trigger trigger)
                     first-turn  (assoc :first-turn first-turn)))))
@@ -760,8 +765,8 @@
       (not= empty-state state)                (refuse :stream-not-empty)
       (not (and (string? id) (string? project) (string? goal)))
       (refuse :run-needs-id-project-and-goal)
-      (not (and (keyword? (:executor spec)) (string? (:instructions spec))))
-      (refuse :turn-needs-executor-and-instructions)
+      (not (spec-admitted? spec))
+      (refuse :turn-needs-instructions)
       :else (accept {:event :run-started
                      :run (select-keys run [:id :project :trigger :goal :profile :payload :fired-at])
                      :spec spec}))))
@@ -860,8 +865,8 @@
   (cond
     (:closed? state)                       (refuse :workstream-closed)
     (contains? (:turns state) turn)        (refuse :turn-exists :turn turn)
-    (not (and (keyword? (:executor spec)) (string? (:instructions spec))))
-    (refuse :turn-needs-executor-and-instructions)
+    (not (spec-admitted? spec))
+    (refuse :turn-needs-instructions)
     (nil? unit)
     (cond
       (some #(= :running (:status %)) (active-turns state nil)) (refuse :conductor-turn-running)

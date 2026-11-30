@@ -280,12 +280,6 @@
         :else
         {:outcome :completed :detail {:summary (str result)}}))))
 
-(defn- attach
-  "What a person runs, in the turn's working directory, to enter its session."
-  [{:keys [claude-bin] :or {claude-bin "claude"}} turn-dir]
-  (let [f (session-file turn-dir)]
-    (when (.exists f) [claude-bin "--resume" (str/trim (slurp f))])))
-
 (defn ^{:malli/schema [:=> [:cat :map] :map]} executor
   "The Claude Code executor, for `nido.core.turn`. Options: :claude-bin, :bb-bin, :src (the source
    root the hook and ask tool run from; default, the one this namespace loaded from), :add-dirs
@@ -295,8 +289,7 @@
   [opts]
   {:launch   (partial launch opts)
    :outcome  outcome
-   :settled? settled?
-   :attach   (partial attach opts)})
+   :settled? settled?})
 
 ;; ── the hook ─────────────────────────────────────────────────────────────────
 

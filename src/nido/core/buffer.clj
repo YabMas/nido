@@ -429,8 +429,10 @@
                             :command (fn [{:keys [unit instructions executor]}]
                                        {:command :start-turn :unit unit
                                         :turn (str unit "-" (subs (str (random-uuid)) 0 8))
-                                        :spec {:executor (keyword (or (not-empty executor) "claude"))
-                                               :instructions instructions}})}
+                                        ;; No executor unless the conductor named one: the
+                                        ;; runner's default runs the rest.
+                                        :spec (cond-> {:instructions instructions}
+                                                (not-empty executor) (assoc :executor (keyword executor)))})}
    "retry_session"         {:description "Bring a unit's failed session up again, once its cause is fixed."
                             :properties {:unit {:type "string"}} :required ["unit"]
                             :command (fn [{:keys [unit]}] {:command :retry-provision :unit unit})}
@@ -583,7 +585,8 @@
       (catch Exception _ nil))))
 
 (defn ^{:malli/schema [:=> [:cat :map] fn?]} conductor-spec-fn
-  "The spec of a conductor turn as the daemon runs it: `executor` with the brief, in the
+  "The spec of a conductor turn as the daemon runs it: the brief, on `executor` when one is named
+   and otherwise on the runner's default, in the
    workstream's own directory (`(ws-dir ws)`), with the conductor tools speaking to `socket`, and
    the digests of the images the chat messages it hears carry as `:images`, each once in order,
    which the executor puts in its prompt. `owed`, (fn [ws]) -> `bb nido:owed`'s answer or nil, is
@@ -591,17 +594,17 @@
    the drain's coordinator brief or nil, is asked only for a drain (`drain?`), whose turn is told
    `drain-brief` in place of `brief`; when it gives none the spec is nil, and the wake is withheld.
    `nido-dir` is the checkout send_back runs nido's send-back verb in (`mcp-server`)."
-  [{:keys [executor model socket src bb-bin ws-dir owed nido-dir] read-brief :drain-brief :or {executor :claude}}]
+  [{:keys [executor model socket src bb-bin ws-dir owed nido-dir] read-brief :drain-brief}]
   (fn [ws turn state items]
     (let [images (vec (distinct (mapcat :images (filter #(= :chat (:kind %)) items))))
           owed   (when (and owed (owed-wanted? state)) (owed ws))
           coord  (when (and read-brief (drain? state)) (read-brief ws))]
       (when (or (not (drain? state)) (seq coord))
-        (cond-> {:executor executor
-                 :instructions (if (drain? state) (drain-brief coord state items owed) (brief ws state items owed))
+        (cond-> {:instructions (if (drain? state) (drain-brief coord state items owed) (brief ws state items owed))
                  :cwd (ws-dir ws)
                  :mcp-servers {"nido-conductor" (mcp-server {:bb-bin bb-bin :src src :socket socket :ws ws :turn turn
                                                              :nido-dir nido-dir})}}
+          executor (assoc :executor executor)
           (seq images) (assoc :images images)
           model (assoc :model model))))))
 
