@@ -2397,6 +2397,53 @@
          sort
          vec)))
 
+(defonce ^:private project-cache
+  ;; {[root project] {:stamps {key stamp} :states {key state} :contents {key {seq content}}}}: what
+  ;; this process last read of each project, each state beside the stamp it was read under. A
+  ;; long-lived reader (the intake host, the dashboard) polls whole projects in loops; re-reading
+  ;; every state, closed ones included, cost the core a second and 15MB a call.
+  (atom {}))
+
+(def ^:private refetch-whole-at
+  "More stale workstreams than this and one bulk request beats one request each."
+  100)
+
+(defn- newest-closure-contents
+  "{seq content} of state `st`'s newest closure entry of workstream key `k`, or nil."
+  [k st]
+  (when-let [row (last (filter #(some #{(:kind %)} closure-kinds) (:ledger st)))]
+    (not-empty (client/value! (client/entry-contents k [(:seq row)]) :entries))))
+
+(defn- cached-project
+  "{:states {key state} :contents {key {seq content}}} for every workstream of `project`: one
+   stamps request, then only the states whose stamp moved since this process last read them. A
+   state read after its stamp is at least as new; one newer than its stamp is read again next time."
+  [root project]
+  (let [stamps (client/value! (client/stamps project) :stamps)
+        cached (get @project-cache [root project])
+        stale  (into [] (remove #(and (contains? (:states cached) %)
+                                      (= (get stamps %) (get-in cached [:stamps %]))))
+                     (keys stamps))
+        fresh  (cond
+                 (empty? stale) nil
+                 (> (count stale) refetch-whole-at)
+                 (let [reply (client/project-states project {:newest-of closure-kinds})]
+                   {:states (client/value! reply :states) :contents (:contents reply)})
+                 :else
+                 (let [sts (into {} (for [k stale] [k (client/value! (client/state k) :state)]))]
+                   {:states   sts
+                    :contents (into {} (keep (fn [[k st]] (some->> (newest-closure-contents k st) (vector k))))
+                                    sts)}))
+        live   (set (keys stamps))
+        entry  {:stamps   (merge (select-keys (:stamps cached) (keys (:states cached)))
+                                 (select-keys stamps (keys (:states fresh))))
+                :states   (select-keys (merge (:states cached) (:states fresh)) live)
+                :contents (select-keys (merge (apply dissoc (:contents cached) (keys (:states fresh)))
+                                              (:contents fresh))
+                                       live)}]
+    (swap! project-cache assoc [root project] entry)
+    (select-keys entry [:states :contents])))
+
 (defn- read-project
   "Every workstream of `project` the core holds, read in one request (`client/project-states`)
    with the content of each one's newest closure entry: [[ws-id state] …] in id order, the
@@ -2404,17 +2451,19 @@
    (`entry/prime!`), so neither `read-ws` nor `closure` asks the core again for them. `opts` may
    ask for the open ones only (`:open? true`, closed and discarded as the core's summary says)."
   [project opts]
-  (let [reply  (client/project-states project (assoc (select-keys opts [:open?]) :newest-of closure-kinds))
-        sts    (client/value! reply :states)
-        prefix (client/ws-key project "")
-        now    (System/currentTimeMillis)
-        root   (str (core/nido-root))
-        pairs  (into [] (keep (fn [[k st]] (when (record-of k st) [(subs k (count prefix)) st])))
-                     (sort-by key sts))]
+  (let [root    (str (core/nido-root))
+        {:keys [states contents]} (cached-project root project)
+        sts     (cond->> states
+                  (:open? opts) (into {} (remove (fn [[_ st]] (or (:closed? st) (:discarded? st))))))
+        prefix  (client/ws-key project "")
+        now     (System/currentTimeMillis)
+        pairs   (into [] (keep (fn [[k st]] (when (record-of k st) [(subs k (count prefix)) st])))
+                      (sort-by key sts))]
     (swap! swept into (for [[k st] sts] [[root k] {:state st :at now}]))
-    (doseq [[k contents] (:contents reply)
+    (doseq [[k c] contents
+            :when (contains? sts k)
             :let [id (subs k (count prefix))]]
-      (entry/prime! {:project project :id id} contents))
+      (entry/prime! {:project project :id id} c))
     pairs))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName [:? :map]] [:vector :Workstream]]}

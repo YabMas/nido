@@ -62,7 +62,7 @@
    next sweep."
   ([project] (refresh-project! project generate))
   ([project gen]
-   (->> (ws/project-records project)
+   (->> (ws/project-records project {:open? true})
         (remove ws/closure)
         (keep (fn [w]
                 (let [basis (wsv/title-basis w (ws/sessions project (:id w)))]
@@ -98,7 +98,7 @@
                                  :when session-name]
                              [[project-name session-name] dir]))]
     (into []
-          (for [w     (ws/project-records project)
+          (for [w     (ws/project-records project {:open? true})
                 :when (not (ws/closure w))
                 :let  [sessions (ws/sessions project (:id w))
                        title    (str/replace (wsv/label w sessions) #"[\t\r\n]+" " ")]

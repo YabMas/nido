@@ -48,7 +48,10 @@
      :nido-home (System/getenv "NIDO_HOME")
      :description "nido core" :kill-mode "process"
      :oom-policy "continue" :oom-score-adjust 100 :memory-low "8G"
-     :argv [clj "-J--enable-native-access=ALL-UNNAMED" "-M" "-m" "nido.core.release" "run" dir]}))
+     ;; Capped heap, and idle G1 hands committed memory back: uncapped, the default (¼ of RAM)
+     ;; let bursts of large replies keep 8G committed with 2G live.
+     :argv [clj "-J--enable-native-access=ALL-UNNAMED" "-J-Xmx4g" "-J-XX:G1PeriodicGCInterval=60000"
+            "-M" "-m" "nido.core.release" "run" dir]}))
 
 (defn ^{:malli/schema [:=> [:cat :keyword :string] :map]} bb-service-spec
   "The supervised service of bb process `k` — :intake, the intake host, or :dashboard — run from the

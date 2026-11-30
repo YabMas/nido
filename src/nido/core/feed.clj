@@ -95,6 +95,7 @@
     {:state       #(store/state reader %)
      :states      #(store/states reader %)
      :summaries   #(store/summaries reader %)
+     :stamps      #(store/stamps reader %)
      :asking      #(store/asking reader %)
      :project-states #(store/project-states reader %1 %2)
      :entries     #(store/entry-contents reader %1 %2)

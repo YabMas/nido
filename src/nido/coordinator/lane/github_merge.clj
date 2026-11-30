@@ -321,7 +321,7 @@
    `landing?` is that reading, `(fn [project ws-id])`; nothing is read without it. Writes nothing outside the ledger."
   [project repo landing?]
   (when landing?
-    (doseq [w (ws/project-records project)
+    (doseq [w (ws/project-records project {:open? true})
             :when (and (not (ws/closure w))
                        (try (landing? project (:id w)) (catch Throwable _ false)))]
       (record-queue-steps! project repo w))))

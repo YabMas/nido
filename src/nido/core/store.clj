@@ -324,6 +324,16 @@
         (jdbc/execute! (:conn store) ["SELECT ws, data FROM summaries WHERE project = ? ORDER BY ws" project]
                        {:builder-fn rs/as-unqualified-lower-maps})))
 
+(defn ^{:malli/schema [:=> [:cat :map :string] [:map-of :string :int]]} stamps
+  "The position of the last event applied to every workstream of `project`, by key — it moves
+   whenever the state does, so a reader that keeps states can re-read only those that moved."
+  [store project]
+  (into {}
+        (map (fn [{:keys [ws pos]}] [ws pos]))
+        (jdbc/execute! (:conn store) ["SELECT w.ws, w.pos FROM summaries s JOIN workstreams w ON w.ws = s.ws
+                                       WHERE s.project = ?" project]
+                       {:builder-fn rs/as-unqualified-lower-maps})))
+
 (defn ^{:malli/schema [:=> [:cat :map :string] [:map-of :string :map]]} asking
   "The committed state of every workstream of `project` a person owes a move now — an open ask on
    a workstream that is not closed — by key. Reads only those, through the summaries' index."

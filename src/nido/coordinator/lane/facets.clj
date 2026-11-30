@@ -54,7 +54,7 @@
    count refreshed. Reads the keychain token once."
   [project]
   (let [token (notion/keychain-token)]
-    (->> (ws/project-records project)
+    (->> (ws/project-records project {:open? true})
          (filter #(and (nil? (ws/closure %)) (wsv/notion-ref %)))
          (map #(refresh-ws! project (:id %) token))
          (filter some?)

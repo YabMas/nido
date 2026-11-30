@@ -53,6 +53,10 @@
       :summaries   {:summaries (into {} (for [[k st] (:states (c))
                                                   :when (str/starts-with? k (str (:project req) "/"))]
                                               [k (d/summary st)]))}
+      ;; A state's hash stands in for the store's event position: it moves whenever the state does.
+      :stamps      {:stamps (into {} (for [[k st] (:states (c))
+                                           :when (str/starts-with? k (str (:project req) "/"))]
+                                       [k (hash st)]))}
       :asking      {:asking (into {} (for [[k st] (:states (c))
                                             :when (and (str/starts-with? k (str (:project req) "/"))
                                                        (:asking? (d/summary st)))]

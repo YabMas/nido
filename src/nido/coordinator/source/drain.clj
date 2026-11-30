@@ -166,7 +166,7 @@
   "The ids of `project`'s drains that are not closed."
   [project]
   (into [] (comp (filter #(and (drain/drain? %) (nil? (ws/closure %)))) (map :id))
-        (ws/project-records project)))
+        (ws/project-records project {:open? true})))
 
 (defn- fire-for
   "What one poll fires for drain `ws-id` given its census result `taken`: the census failure, when
