@@ -58,10 +58,13 @@
    successor and shares none of its namespaces. Its reach starts at the floor and grows one
    realised edge at a time, as everywhere in this file.
 
-   Its executor adapters (`nido.executor.*`) are in it too, under a prefix of their own so that
-   \"names no provider\" is checkable by prefix: a `nido.core.` namespace requiring one is
-   visible as exactly that. They are not a band apart, because nothing outside the core may
-   reach them and they reach nothing the core does not."
+   Its provider adapters (`nido.executor.*`) are in it too, under a prefix of their own so that
+   \"names no provider\" is checkable by prefix: a namespace outside `nido.executor.` that
+   requires an adapter is visible as exactly that. Only `nido.executor.registry` is reached from
+   outside the prefix — by the core's composition root and by `nido.coordinator.agent`, the seam
+   for an agent call that is not a Turn — and it names every provider so nothing else has to.
+   They are not a band apart, because their hooks reach the core's ask rules and the core's
+   composition root reaches them: apart, the two would be a cycle."
   {:prefix ["nido.core." "nido.executor."]
    :may-depend [Platform]})
 
@@ -121,7 +124,9 @@
    goes from eleven namespaces to one, and pid, halt, breakers, launchctl and the scheduler stop
    being things a judgment loop is permitted to touch."
   {:prefix ["nido.coordinator.agent"]
-   :may-depend [Platform Record]})
+   ;; Core, for nido.executor.registry alone: the provider behind a call is the adapter's secret,
+   ;; and the adapters are in Core.
+   :may-depend [Platform Record Core]})
 
 (Band Source
   "Where work arrives from: the source plugin registry, the Notion/Slack pollers, the manual

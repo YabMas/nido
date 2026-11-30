@@ -5,15 +5,15 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.review.core :refer [review-loop]]
-            [canvas.review.passes :refer [review-codex review-pass review-stages]]
+            [canvas.review.passes :refer [review-launch review-pass review-stages]]
             [canvas.strata :refer [review-language review-programs]]))
 
 (Claim launch-apart-from-pass
-  "review-codex holds only launching a reviewer — which reviewer judges, running codex or claude, claude standing in on codex's quota, and why none could be run. The diff pass — one range's prompt and answer schema, its findings normalized and identified, and the range helpers the diff review aims with — lives in review-pass, which launches its reviewer only through run-reviewer! and takes why none could be run from run-reviewer!'s answer."
-  {:about [review-codex review-pass] :evidence "round"})
+  "review-launch holds only launching a reviewer — which agent judges, running it through coordinator-agent's one-shot call, its stand-in on the refusals the registry names, and why none could be run. The diff pass — one range's prompt and answer schema, its findings normalized and identified, and the range helpers the diff review aims with — lives in review-pass, which launches its reviewer only through run-reviewer! and takes why none could be run from run-reviewer!'s answer."
+  {:about [review-launch review-pass] :evidence "round"})
 
 (Claim review-machinery-levels
-  "nido's review machinery is declared as two strata — review-language, which is review-loop, review-codex and review-claude; and review-programs, every review module but those, review-report, review-provenance, review-render, review-frontend and review-digest — with review-programs resting on review-language, and design:check refuses a call between them that no edge declares, a module in both, and a cycle."
+  "nido's review machinery is declared as two strata — review-language, which is review-loop and review-launch; and review-programs, every review module but those, review-report, review-provenance, review-render, review-frontend and review-digest — with review-programs resting on review-language, and design:check refuses a call between them that no edge declares, a module in both, and a cycle."
   {:about [review-language review-programs] :evidence "law"})
 
 (Claim engine-names-no-program

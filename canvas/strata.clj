@@ -17,7 +17,7 @@
             [canvas.review.core :refer [review-analysis review-cache review-conformance review-loop
                                         review-prompts review-reconcile review-retreat]]
             [canvas.review.merge :refer [review-merge]]
-            [canvas.review.passes :refer [review-claude review-codex review-layers review-pass
+            [canvas.review.passes :refer [review-launch review-layers review-pass
                                           review-stages review-verdict]]
             [canvas.review.record :refer [review-record]]
             [canvas.review.settled :refer [review-settled]]
@@ -30,7 +30,6 @@
             [canvas.core.client :refer [core-client]]
             [canvas.core.local :refer [core-local]]
             [canvas.core.turn :refer [core-turn]]
-            [canvas.core.executor-claude :refer [executor-claude]]
             [canvas.core.ask-tool :refer [core-ask-tool]]
             [canvas.core.reconcile :refer [core-reconcile]]
             [canvas.ui.surface :refer [ui-stylesheet ui-components-state ui-components-row
@@ -103,13 +102,13 @@
 (Stratum review-language
   "What every review program is written in: rounds of a pipeline run to a terminal status, its
    findings told apart across rounds by the identity the program's caller passes, and a read-only
-   reviewer launched over a prompt and an answer schema — codex, or claude standing in when codex
-   is out of quota — with why none could be run.
+   reviewer launched over a prompt and an answer schema — the agent chosen for it, or the one that
+   stands in for it — with why none could be run.
 
    Two primitives side by side, neither written in the other, and one level because the programs
    are written in both: a record round runs its rounds on the engine and judges through the
    launch, and the diff review is run by the engine and judges through the launch."
-  {:provided-by [review-loop review-codex review-claude]})
+  {:provided-by [review-loop review-launch]})
 
 (Stratum review-programs
   "The review programs a task or the daemon runs: the diff review over a stack, the baseline and
@@ -170,6 +169,9 @@
 ;;
 ;; core-buffer belongs to none: the conductor is an application program written in
 ;; core-outside's turns and core-commit's commands, and nothing is written in what it does.
+;; The provider adapters (executor-claude, executor-codex) and executor-registry belong to none
+;; either: each adapter implements the ports core-turn and coordinator-agent define, the registry
+;; only wires them, and nothing is written in what they do.
 
 (Stratum core-rules
   "What a workstream, its units, their turns and asks may be, and how each changes: a command
@@ -196,6 +198,6 @@
   "The world nido does not own, as the core sees it: a Turn run, resumed, cancelled or taken back
    with one outcome, the ask an agent raises, the external effects a commit recorded attempted
    under their key, and observations that carry their age and expire."
-  {:provided-by [core-turn executor-claude core-ask-tool core-reconcile]
+  {:provided-by [core-turn core-ask-tool core-reconcile]
    :rests-on    [core-commit core-rules]})
 

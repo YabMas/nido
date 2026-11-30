@@ -1,0 +1,27 @@
+(ns canvas.core.executor-codex
+  "Self-spec: `nido.executor.codex`, codex's provider adapter. Its claims are in
+   canvas.claims.provider-adapters."
+  (:require [fukan.common.vocab.code.module :refer [Module]]
+            [fukan.common.vocab.code.operation :refer [Operation]]
+            [fukan.common.typing.malli]))
+
+(Module executor-codex
+  "The codex adapter, for coordinator-agent's one-shot call only: codex runs no Turn. A call given
+   as nido's data — prompt, answer schema, a read-only tools profile, the dirs it may read —
+   becomes one `codex exec` command line in its read-only sandbox, and the log it streams is read
+   back as the call's report: its answer, why it could not run (quota, rate limit, credential,
+   capacity, in the vendor's words), whether a command it ran failed, and its token usage. A run
+   whose stream degenerates — a whitespace run or a line past any answer's size — is stopped by
+   the adapter's own watch on its output, and reported so.
+
+   HIDES everything codex-specific: its flags and sandbox, its output-schema and last-message
+   files, its log format and the signatures of its vendor's refusals."
+  (Operation call-argv
+    "What runs one one-shot call: its command line, stdin and the files it needs."
+    {:signature [:=> [:catn [:call :map]] :map]})
+  (Operation read-call
+    "A finished or running call's log as the call's provider-neutral report."
+    {:signature [:=> [:catn [:log-path :string]] :map]})
+  (Operation degenerate
+    "Why a line of a running call's stream shows it degenerate, or nil."
+    {:signature [:=> [:catn [:line :string]] [:maybe :keyword]]}))

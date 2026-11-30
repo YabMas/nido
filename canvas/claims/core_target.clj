@@ -48,7 +48,7 @@
   {:about [core-buffer core-domain] :evidence "round"})
 
 (Claim turn-knows-no-provider
-  "core-turn and everything above it name no provider. An executor adapter alone maps the Turn's operations — run from instructions and context to one outcome of completed, asked, failed or cancelled; cancel a running turn; resume an asked turn with a resolution; take back a turn by its recorded handle; hand a unit's session to a person and take it back — onto a provider's mechanism, and a provider's hooks and output reach nido only through its adapter, parsed at the executor port."
+  "core-turn and everything above it name no provider. An executor adapter alone maps the Turn's operations — run from instructions and context to one outcome of completed, asked, failed or cancelled; cancel a running turn; resume an asked turn with a resolution; take back a turn by its recorded handle — onto a provider's mechanism, and a provider's hooks and output reach nido only through its adapter, parsed at the executor port."
   {:about [core-turn executor-claude] :evidence "round"})
 
 (Claim observations-expire

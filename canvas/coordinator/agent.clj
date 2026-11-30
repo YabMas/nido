@@ -5,7 +5,19 @@
             [fukan.common.typing.malli]))
 
 (Module coordinator-agent
-  "Spawn an agent for a run and wait for it, under a budget.
+  "Spawn an agent for a run and wait for it, under a budget — the one seam for an agent call that
+   is not a Turn.
+
+   HIDES which provider runs a call. A call is nido's data — prompt, answer schema, tools profile,
+   readable and writable dirs, model tier, resume handle — and the agent it names (the registry's
+   default when it names none); the adapter executor-registry gives for that agent maps it onto a
+   command line, and its report — answer, resume handle, why it could not run, the tool calls it
+   made and the reads it was refused — is read back by the same adapter. Nothing past this module
+   knows a provider's flags or output format.
+
+   It is also how the Review band reaches the registry's policy over agents, which it may not
+   reach in Core itself: `agents`, `default-agent`, `stand-in` and `executes?` pass the registry's
+   answers on unchanged, over opaque agent keywords.
 
    A CAPABILITY, not part of the daemon — two lanes, three Review namespaces and the composition
    root reach it, and nothing in the daemon does. The budget is the reason this is one function
@@ -24,7 +36,23 @@
     "Run an agent headlessly to completion, killed at its budget. Blocks.
 
      Nothing the agent starts may outlive its turn — nobody is left to come back to a headless
-     run — so it is offered no background tasks and no self-scheduling, and claude's own idle
+     run — so it is offered no background tasks and no self-scheduling, and the provider's own idle
      ceiling on pending work is lifted: the budget is the one clock."
     {:signature [:=> [:catn [:opts :map]] :map]
-     :delegates [parse-budget-ms capped-budget-ms]}))
+     :delegates [parse-budget-ms capped-budget-ms]})
+  (Operation read-log
+    "A call's log read again, by the adapter of the agent that wrote it, as its report."
+    {:signature [:=> [:catn [:agent :keyword] [:log-path :string]] :map]})
+  (Operation agents
+    "Every agent a one-shot call may name — the registry's answer."
+    {:signature [:=> [:catn] [:set :keyword]]})
+  (Operation default-agent
+    "The agent a review is judged by when nothing names one — the registry's answer."
+    {:signature [:=> [:catn] :keyword]})
+  (Operation stand-in
+    "The agent that judges in an agent's place and the refusals it stands in on, or nil — the
+     registry's answer."
+    {:signature [:=> [:catn [:agent :keyword]] [:maybe :map]]})
+  (Operation executes?
+    "Whether an agent runs commands of its own choosing — the registry's answer."
+    {:signature [:=> [:catn [:agent :any]] :boolean]}))

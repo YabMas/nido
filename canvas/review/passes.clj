@@ -8,13 +8,20 @@
             [canvas.review.core :refer [Finding]]
             [fukan.common.typing.malli]))
 
-(Module review-claude
-  "Claude as a read-only reviewer, behind the contract codex's runner keeps: a prompt and a
-   schema in, the structured answer in a file, the stream in a log.
+(Module review-launch
+  "Launching a reviewer: which agent judges — the run's own choice, else its project's, else the
+   registry's default, which with the stand-in and executes? it takes through coordinator-agent,
+   the Review band's one route to the registry — running it read-only over a prompt and an answer schema through
+   coordinator-agent's one-shot call, the registry's stand-in in its place when its refusal is one
+   the registry names, and, when none could be run, why, in the vendor's words.
 
-   Read-only comes from the CLI — restricted mode, a shell allowlist of the two jj reads and grep
-   beside what the CLI itself runs as read-only, and everything else denied — never from the
-   prompt, and never from the user's settings, which it ignores."
+   Everything that judges is launched through `run-reviewer!`, and nothing past it knows which
+   agent ran except by the `:judged-by` it answers with. It names no provider: an agent is an
+   opaque keyword, and every reading of a reviewer's output comes from the call's report.
+
+   Read-only is the call's tools profile, enforced by the adapter's CLI, never asked for in the
+   prompt; what a reviewer may read beyond its cwd is nido's policy, and is passed as the call's
+   readable dirs."
   (Operation home-dir
     "The home directory, which no cited repository may be at or above."
     {:signature [:=> [:catn] :string]})
@@ -24,81 +31,43 @@
     {:signature [:=> [:catn [:text [:maybe :string]]] [:vector :string]]
      :delegates [home-dir]})
   (Operation read-roots
-    "The directories a claude reviewer may read beyond its cwd: every registered project's
-     checkout, session worktrees directory and git worktrees; the repository of every path the
-     prompt names; nido's ledgers and runs, the run's own directory among them — only those that
-     exist."
+    "The directories a reviewer may read beyond its cwd: every registered project's checkout,
+     session worktrees directory and git worktrees; the repository of every path the prompt names;
+     nido's ledgers and runs, the run's own directory among them — only those that exist."
     {:signature [:=> [:catn [:log-path [:maybe :string]] [:prompt [:? [:maybe :string]]]] [:vector :string]]
      :delegates [cited-repos]})
-  (Operation claude-argv "The argument vector for one claude review."
-    {:signature [:=> [:catn [:opts :map]] :any]})
-  (Operation run-claude! "Run claude as a reviewer and keep its answer."
-    {:signature [:=> [:catn [:opts :map]] :map] :delegates [claude-argv read-roots]})
-  (Operation failed-call?
-    "Whether a claude review's stream shows a tool call that was refused or errored — false when
-     the log cannot be read."
-    {:signature [:=> [:catn [:log-path [:maybe :string]]] :boolean]})
-  (Operation refused-reads
-    "The paths a claude review's stream shows a file tool was denied — each a read nido did not
-     grant, so what the judge needed there went unread however it ruled. A refused shell command
-     is not one: the shell is narrowed on purpose."
-    {:signature [:=> [:catn [:log-path [:maybe :string]]] [:vector :string]]}))
-
-(Module review-codex
-  "Launching a reviewer: codex unless a run or its project names claude, and claude in codex's
-   place when codex has run out of quota — and, when none could be run, why, in the vendor's words.
-
-   Everything that judges is launched through `run-reviewer!` with a prompt and an answer schema,
-   and nothing past it knows which reviewer ran except by the `:judged-by` it answers with."
-  (Operation codex-argv "The argument vector for one codex run."
-    {:signature [:=> [:catn [:opts :map]] :any]})
-  (Operation run-codex! "Run codex and read its output."
-    {:signature [:=> [:catn [:opts :map]] :map] :delegates [codex-argv]})
-  (Operation unavailability
-    "Why no reviewer ran, out of the log the reviewer streamed — or nothing, when the log does not say
-     the reviewer was unavailable.
-
-     The distinction the review path exists to draw at all: a review that BROKE is evidence
-     about the branch and a reviewer that could not be RUN is evidence about a quota, a rate
-     limit, a credential or a model at capacity, and only one of them is answered by opening the diff. Carries the
-     line verbatim, because the remedy and the reset hour are in the vendor's words and nowhere
-     else."
-    {:signature [:=> [:catn [:tail [:maybe :string]]] [:maybe :map]]})
   (Operation last-line
     "The last non-blank line of a reviewer's log — what a failure nothing classifies is reported
      by, since the reviewer's own last words are usually its error."
     {:signature [:=> [:catn [:log-path [:maybe :string]]] [:maybe :string]]})
   (Operation other-reviewer
-    "The reviewer that is not the one given — who reads a record the second time, so two agreeing
-     readings are two judges agreeing."
+    "An installed agent that is not the one given — who reads a record the second time, so two
+     agreeing readings are two judges agreeing."
     {:signature [:=> [:catn [:reviewer :keyword]] :keyword]})
-  (Operation executes?
-    "Whether a reviewer can run commands of its choosing, as against only read the tree. A clause
-     about what a host does is observed by one kind of reader and inferred by the other."
-    {:signature [:=> [:catn [:reviewer :any]] :boolean]})
   (Operation tool-failed?
     "Whether the log a reviewer streamed shows a call of its denied or errored — the only ground a
      judge's tool-failure cause stands on, since a refusal it predicted and never met is none."
-    {:signature [:=> [:catn [:reviewer :any] [:log-path [:maybe :string]]] :boolean]
-     :delegates [failed-call?]})
+    {:signature [:=> [:catn [:reviewer :any] [:log-path [:maybe :string]]] :boolean]})
   (Operation refused-paths
-    "The paths the log a reviewer streamed shows it was refused reading — none for codex, whose
-     read-only sandbox reads the whole disk."
-    {:signature [:=> [:catn [:reviewer :any] [:log-path [:maybe :string]]] [:vector :string]]
-     :delegates [refused-reads]})
+    "The paths the log a reviewer streamed shows it was refused reading."
+    {:signature [:=> [:catn [:reviewer :any] [:log-path [:maybe :string]]] [:vector :string]]})
   (Operation log-of
     "Where the reading a judgement names streamed: the round's log, or a stand-in's beside it."
     {:signature [:=> [:catn [:log-path :string] [:judged-by :map]] :string]})
+  (Operation executes?
+    "Whether an agent runs commands of its own choosing — how a record round knows whether its
+     next reader can observe what an earlier judge did. coordinator-agent's answer, passed on."
+    {:signature [:=> [:catn [:agent :any]] :boolean]})
   (Operation reviewer-for
-    "The reviewer a run is judged by: its own choice, else its project's, else codex. A name that
-     is no reviewer is refused, never read as the default."
+    "The agent a run is judged by: its own choice, else its project's, else the registry's
+     default. A name that is no installed agent is refused, never read as the default."
     {:signature [:=> [:catn [:override :any] [:configured :any]] :keyword]})
   (Operation run-reviewer!
     "Run the chosen reviewer, again after a short wait while its vendor says it is at capacity,
-     and when codex could not be run for want of quota, claude in its place on the same prompt —
+     and its stand-in in its place on the same prompt when its refusal is one the stand-in covers —
      saying which one judged, and, when the last run could not be run at all, why."
     {:signature [:=> [:catn [:opts :map]] :map]
-     :delegates [run-codex! run-claude! unavailability]}))
+     :delegates [read-roots]}))
 
 (Module review-pass
   "The diff review pass: one revision range reviewed against the design, and what the reviewer

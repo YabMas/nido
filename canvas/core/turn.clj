@@ -17,8 +17,8 @@
    and returns exactly one outcome — completed, asked (a pending call carrying nido's ask),
    failed or cancelled — cancels a running turn, resumes an asked turn with a
    resolution, takes back a turn by the handle recorded when it started (a turn
-   outlives the daemon that started it), and hands a unit's session to a person
-   and takes it back. The port is where an executor's output is parsed: output
+   outlives the daemon that started it). A spec that names no executor runs on the
+   default the runner was started with. The port is where an executor's output is parsed: output
    that is not one of the four outcomes is the outcome failed."
   (Operation parse-outcome
     "An executor's report as one of the four outcomes; anything else is failed."
@@ -42,9 +42,6 @@
   (Operation take-back!
     "Take back the turns a workstream records running, as a starting daemon does; starts nothing."
     {:signature [:=> [:catn [:runner :map] [:ws :string] [:state :map]] :nil]})
-  (Operation attach-argv
-    "What a person runs to enter a turn's session."
-    {:signature [:=> [:catn [:runner :map] [:ws :string] [:turn :map]] [:maybe [:sequential :string]]]})
   (Operation classify-exhaustion
     "A finished run's outcome as resource-exhausted when it failed and the host refused it a
      process or thread — its stderr says so, or forks were refused it while it ran, at its own

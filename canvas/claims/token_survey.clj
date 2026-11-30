@@ -1,19 +1,14 @@
 (ns canvas.claims.token-survey
   "The claims the token-survey design commits nido to: a read-only investigation that counts
    every model response the launchers' stores already record once, attributes it to a workstream
-   and a lifecycle role by keys those stores carry, and reports it in tokens, leaving the
-   launchers as the baseline describes them.
+   and a lifecycle role by keys those stores carry, and reports it in tokens.
 
    Each Claim's name is the claim's id, its docstring the statement, and its :about the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.agent :refer [coordinator-agent launch!]]
             [canvas.core.executor-claude :refer [executor-claude]]
-            [canvas.review.passes :refer [review-claude review-codex]]))
-
-(Claim survey-changes-nothing
-  "The investigation leaves the launchers as the baseline describes them. Its only artifacts are files under docs/investigations/ in this worktree and one ledger entry, and no revision carrying them reaches main."
-  {:about [executor-claude coordinator-agent review-claude review-codex] :evidence "round"})
+            [canvas.core.executor-codex :refer [executor-codex]]))
 
 (Claim each-response-counted-once
   "Every model response the stores record individually counts exactly once in every total. Its dedupe key is the response's message id, which launch!'s stream log and the transcript Claude saves for the same session share. Where both hold a response, the copy in the run directory is kept, because its path carries the run's attribution. An aggregate observation (codex-from-rollouts) is not a response and is keyed by the path of the log it was read from, so each one is counted once."
@@ -24,16 +19,16 @@
   {:about [executor-claude] :evidence "round"})
 
 (Claim review-rounds-attributed-by-run
-  "A review-loop response is attributed by the run directory its log sits in. The run kind comes from the directory name (baseline-loop, design-loop, review). The role comes from the log's file name: baseline-review-round, decision and judge logs are judge; amend and fixer logs are amend or fix. A -reask-N file, or any launch after the first in one log, is a retry of that role, recorded with its attempt number. The run's workstream is the one whose ledger holds an entry stamped with the run's id. When no entry carries it, the fallback is the workstream whose unit was provisioned at the target's cwd within the run's started-at window. A run matching neither is unattributed."
-  {:about [review-claude launch!] :evidence "round"})
+  "A review-loop response is attributed by the run directory its log sits in. The run kind comes from the directory name (baseline-loop, design-loop, review). The role comes from the log's file name — baseline-review-round, decision and judge logs are judge; amend and fixer logs are amend or fix — except in a review run's agent.log, which holds several launches, each given the role its run's prompt files name in the order they were written. A -reask-N file, or any launch after the first in one log, is a retry of that role, recorded with its attempt number, or with its attempt unknown where codex launches of one log share a rollout with nothing separating them. The run's workstream is the one whose ledger holds an entry stamped with the run's id. When no entry carries it, the fallback is the workstream whose unit was provisioned at the target's cwd within the run's started-at window. A run matching neither is unattributed."
+  {:about [executor-claude launch!] :evidence "round"})
 
 (Claim codex-from-rollouts
   "A codex reviewer's per-call counts come from the rollout under ~/.codex/sessions that its log header's session id names. When no rollout survives, the log's rounded 'tokens used' total is kept as one aggregate row, labelled as an estimate, with every token category it does not carry recorded as unknown. Aggregate rows count in the overall, per-role and per-workstream totals, in a column of their own, and in no per-category figure. The report states the share of tokens that came only from such rows. A log with neither a rollout nor a readable total is kept as a parse-failure row, which the report counts among its caveats."
-  {:about [review-codex] :evidence "round"})
+  {:about [executor-codex] :evidence "round"})
 
 (Claim unattributed-is-a-number
   "The report states, as numbers, the share of tokens that no attribution rule claimed, both overall and per source store."
-  {:about [executor-claude coordinator-agent review-claude review-codex] :evidence "round"})
+  {:about [executor-claude executor-codex coordinator-agent] :evidence "round"})
 
 (Claim figures-reproducible
   "Every table in the report is printed by a script beside it from the stores. Re-running the scripts over the same stores reproduces the tables exactly."

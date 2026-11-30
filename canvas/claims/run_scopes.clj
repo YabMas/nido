@@ -12,7 +12,7 @@
             [canvas.core.executor-claude :as executor-claude]
             [canvas.core.turn :as turn]
             [canvas.platform.process :as process]
-            [canvas.review.passes :as passes]
+            [canvas.coordinator.agent :as agent]
             [canvas.session.provisioning :as provisioning]
             [canvas.session.service :as service]
             [canvas.session.support :as support]))
@@ -51,7 +51,7 @@
 
 (Claim judges-share-their-callers-scope
   "Review judges are not runs the core starts and get no cgroup placement of their own: they start as children of the process running the review loop, so they are in whatever cgroup that process is in. When the loop runs in a seat and the runner has a scope, that is the seat's scope, and the judges count against its cap of 8000. Without a scope, a seat and its judges are in the core's cgroup with no cap of their own."
-  {:about [passes/review-claude] :evidence "round"})
+  {:about [agent/launch!] :evidence "round"})
 
 (Claim project-shells-run-without-a-callers-startup-file
   "A project command (nido:run), a :process service and a :shell setup step run as `bash -lc` with the calling process's environment minus BASH_ENV and ENV, plus the variables the call site sets for that command. A BASH_ENV or ENV in one of these shells is therefore one those variables set, never one inherited from the caller."

@@ -8,7 +8,7 @@
 (Module executor-claude
   "The Claude Code executor: a turn is one `claude -p` run, detached from the
    daemon, with nido's ask tool, a PreToolUse hook that defers the ask, and `--resume`
-   to deliver a resolution and, interactively, to hand the session to a person. A
+   to deliver a resolution. A
    turn whose run ended without an outcome is taken back as the outcome failed,
    never resumed. A first run whose spec names images is prompted on stdin, as one stream-json
    user message: the instructions, then one image block per image, read from the image store.
@@ -19,8 +19,14 @@
    A spec's :read-only? is honoured by a hook that denies a file edit into the working copy, and
    admits one under the spec's :writable dirs — opaque paths it never interprets.
 
+   It is also Claude's side of coordinator-agent's one-shot call: a call given as nido's data —
+   prompt, answer schema, tools profile, readable and writable dirs, model tier, resume handle —
+   becomes one `claude --print` command line that loads none of a session's local settings, and
+   the stream it leaves is read back as the call's report: its answer, its resume handle, why it
+   could not run, the tool calls it made and the reads it was refused.
+
    HIDES everything Claude-specific: flags, the permission policy passed on every run, the stream format, session
-   ids, and the hook protocol: its hooks report to it and to no other
+   ids, model names, and the hook protocol: its hooks report to it and to no other
    module."
   (Operation executor
     "The Claude Code executor, for the turn port."
@@ -37,6 +43,12 @@
      question breaks the form, the reason the instructions core-domain's ask-problems gives; defer
      the rest."
     {:signature [:=> [:catn [:run-dir :string] [:event :map]] :map]})
+  (Operation call-argv
+    "What runs one one-shot call: its command line, stdin and the files it needs."
+    {:signature [:=> [:catn [:call :map]] :map]})
+  (Operation read-call
+    "A finished or running call's log as the call's provider-neutral report."
+    {:signature [:=> [:catn [:log-path :string]] :map]})
   (Operation supervise
     "Run a Claude command line with its output passed through, ending it and everything it started
      at its first deferred call; answers the exit code."
