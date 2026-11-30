@@ -58,6 +58,51 @@
       (is (some? (the-ws)) "penned for the person")
       (is (empty? @(:states c)) "the core is told nothing until the person promotes it"))))
 
+(deftest a-once-per-ref-fire-cut-off-after-its-workstream-is-completed-on-replay
+  ;; [fire-key-from-event]: the workstream this fire made is its own birth, not an earlier
+  ;; reaction the once-per-ref guard reads as settled — dispatched again, it opens its unit.
+  (with-home
+    (fn [c]
+      (let [routed (assoc (fire (assoc triage :skill :fix) {:id "BR-9" :title "Crash" :once-per-ref? true})
+                          :event-id "C1|1.0")
+            act!   nido.coordinator.work.core/act!]
+        (with-redefs [nido.coordinator.work.core/act! (fn [& _] (throw (ex-info "cut off" {})))]
+          (is (thrown? Exception (work/open-fire! routed))))
+        (is (some? (the-ws)) "its workstream was made before the cut")
+        (with-redefs [nido.coordinator.work.core/act! act!]
+          (is (= :opened (work/open-fire! routed)) "the interrupted fire is completed, not :settled"))
+        (is (= 1 (count (:units (get @(:states c) (str "brian/" (:id (the-ws))))))))
+        (testing "another fire on the ref is still settled by it"
+          (is (= :settled (work/open-fire! (assoc routed :event-id "C1|2.0")))))))))
+
+(deftest a-fire-cut-off-before-its-birth-is-activated-is-completed-on-replay
+  (with-home
+    (fn [c]
+      (let [routed (assoc (fire (assoc triage :skill :fix) {:id "BR-9" :title "Crash"}) :event-id "e1")
+            append ws/append-entry!]
+        (with-redefs [ws/append-entry! (fn [p id e body]
+                                         (if (= :activated (:kind e)) (throw (ex-info "cut off" {})) (append p id e body)))]
+          (is (thrown? Exception (work/open-fire! routed))))
+        (is (empty? (:entries (the-ws))) "made, and cut off before its :activated")
+        (is (= :opened (work/open-fire! routed)))
+        (is (= 1 (count (ws/entries-of :brian (:id (the-ws)) :activated))) "born activated, as it chose")
+        (is (= 1 (count (:units (get @(:states c) (str "brian/" (:id (the-ws))))))))))))
+
+(deftest a-pen-cut-off-after-its-workstream-is-completed-on-replay
+  (with-home
+    (fn [_]
+      (let [routed (assoc (fire (assoc triage :intake :queue :skill :fix) {:id "BR-9" :title "Crash"})
+                          :event-id "e1")
+            append ws/append-entry!]
+        (with-redefs [ws/append-entry! (fn [p id e body]
+                                         (if (= :stage-set (:kind e)) (throw (ex-info "cut off" {})) (append p id e body)))]
+          (is (thrown? Exception (work/enqueue-inbox! routed))))
+        (work/enqueue-inbox! routed)
+        (is (= [:incoming] (map :stage (ws/entries-of :brian (:id (the-ws)) :stage-set)))
+            "the replay pens it")
+        (work/enqueue-inbox! routed)
+        (is (= 1 (count (ws/entries-of :brian (:id (the-ws)) :stage-set))) "and pens it once")))))
+
 (deftest a-fire-of-a-run-trigger-starts-a-run-and-no-workstream
   (with-home
     (fn [c]

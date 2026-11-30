@@ -98,12 +98,35 @@
       (let [out (atom [])
             s   (:state (src/pass sc {:merged-cursor "c" :assigned {1 {:number 1 :url "u1" :title "a" :updated-at "T1"}}}
                                   (collecting out :delivered)))]
-        (is (= [2] @asked) "the listing asked for whole")
+        (is (and (seq @asked) (every? #{2} @asked)) "every listing asked for whole")
         (is (= #{"issue-assigned:o/r#2@T2" "issue-unassigned:o/r#1@T9"} (set (map :event-id @out))))
         (is (= "T9" (:updated-at (:payload (first (filter #(= "issue-unassigned" (-> % :payload :kind)) @out))))))
         (is (every? #(m/validate src/events (assoc (:payload %) :project "brian")) @out)
             "every issue event is a variant of the source's union, its update time among it")
         (is (= #{2} (set (keys (:assigned s)))))))))
+
+(deftest an-issue-assigned-again-while-its-departure-is-read-is-not-unassigned
+  ;; It left the listing, then was assigned again before the view read it: the view's update time
+  ;; is the reassignment's, not the unassignment's. Delivered, that unassignment would carry the
+  ;; reassignment's version and outrank the real assignment at an equal version for good. Nothing
+  ;; is delivered from that pass, nothing advances, and the next pass sees it assigned all along.
+  (let [listings (atom [{:status :ok :issues []}
+                        {:status :ok :issues [{:number 1 :url "u1" :title "a" :updated-at "T9"}]}])
+        prior    {:merged-cursor "c" :assigned {1 {:number 1 :url "u1" :title "a" :updated-at "T1"}}}]
+    (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
+                  gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
+                  gh/list-assigned-issues (fn [& _] (let [l (first @listings)]
+                                                      (when (next @listings) (swap! listings rest))
+                                                      l))
+                  gh/view-issue           (fn [_ n] {:status :ok :issue {:number n :url "u1" :title "a" :state "OPEN"
+                                                                         :assignees ["me"] :updated-at "T9"}})]
+      (let [out (atom [])
+            {:keys [result state]} (src/pass sc prior (collecting out :delivered))]
+        (is (empty? @out) "no unassignment at the reassignment's version")
+        (is (:error result))
+        (is (nil? (:assigned state)) "the last complete listing is kept")
+        (src/pass sc prior (collecting out :delivered))
+        (is (empty? @out) "assigned all along: nothing changed")))))
 
 (deftest an-issue-the-view-cannot-find-departs-at-its-last-listed-update-time
   ;; Its own update time cannot be observed; the version it carries is the one its last complete

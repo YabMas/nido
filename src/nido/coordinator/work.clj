@@ -3146,8 +3146,16 @@
   [project w {:keys [key ticket]}]
   (let [tid  (slack/ticket-id (:slack-id (slack-thread w)) key)
         ref  {:adapter :slack-message :id tid :title (:title ticket) :url (:source-url ticket)}
-        tw   (or (cws/find-by-ref project :slack-message tid)
-                 (cws/create! project {:external-refs [ref] :activated? true}))]
+        found (cws/find-by-ref project :slack-message tid)
+        ;; The ticket-scoped id is minted here alone, so an empty ledger is this fan-out's own
+        ;; birth, cut off before its :activated: completed, as every other missing step is.
+        tw   (cond
+               (nil? found) (cws/create! project {:external-refs [ref] :activated? true})
+               (empty? (:entries found))
+               (do (cws/append-entry! project (:id found) {:kind :activated}
+                                      (pr-str {:format :activated :by :nido}))
+                   found)
+               :else found)]
     (when-not (tickets/read-meta project tid)
       (tickets/open! project tid {:url (:source-url ticket) :title (:title ticket)
                                   :opened-by :slack-thread}))
@@ -3594,21 +3602,38 @@
   [project k]
   (some #(when (= k (:fired-by %)) %) (cws/project-records project)))
 
+(defn- born-of?
+  "Whether workstream `w` was made by the arrival keyed `k` — its own birth, which that arrival
+   dispatched again completes, never a prior reaction that a first-fire guard reads as done."
+  [w k]
+  (boolean (and k (= k (:fired-by w)))))
+
+(defn- born!
+  "`w` with its birth complete: a workstream the arrival keyed `k` made activated (`born-of?`),
+   cut off before its :activated, gets it now. Any other workstream is answered as it is."
+  [project w k]
+  (if (and w (born-of? w k) (empty? (:entries w)))
+    (do (cws/append-entry! project (:id w) {:kind :activated} (pr-str {:format :activated :by :nido}))
+        (cws/read-ws project (:id w)))
+    w))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :map [:? [:maybe :map]]] :Workstream]}
   ensure-workstream!
   "The workstream an arrival's `payload` is for: the one its ref already names, or a new one
    stamped with the payload's facets, born running nido's recipe. A payload naming no ref is
    found by `:fired-by`, the key of the arrival making it, when one is given — so that arrival
-   made again finds its own workstream — and stamped with it when made. Not atomic: arrivals are
+   made again finds its own workstream. Every one it makes is stamped with that key, so the
+   arrival dispatched again tells its own birth from an earlier reaction's (`born-of?`). Not atomic: arrivals are
    dispatched one at a time."
   ([project payload] (ensure-workstream! project payload nil))
   ([project payload {:keys [fired-by]}]
    (let [facets (facets/select-facets (views/facet-properties project) payload)
          base   {:facets facets :activated? true}]
      (if-let [ref (external-ref payload)]
-       (or (cws/find-by-ref project (:adapter ref) (:id ref))
-           (cws/create! project (assoc base :external-refs [ref])))
-       (or (when fired-by (fired-workstream project fired-by))
+       (or (born! project (cws/find-by-ref project (:adapter ref) (:id ref)) fired-by)
+           (cws/create! project (cond-> (assoc base :external-refs [ref])
+                                  fired-by (assoc :fired-by fired-by))))
+       (or (when fired-by (born! project (fired-workstream project fired-by) fired-by))
            (cws/create! project (cond-> (assoc base :external-refs [])
                                   fired-by (assoc :fired-by fired-by))))))))
 
@@ -3738,12 +3763,15 @@
         ;; which is its own outcome repeating, not another reaction underway, and writes
         ;; nothing: no reopen, no second unit.
         prior   (own-reaction routed)
-        home    (or pre mine)]
+        home    (born! project (or pre mine) fk)
+        ;; A workstream this fire made, cut off before its unit opened, is its own birth to
+        ;; complete — not the earlier reaction the first-fire guards below read a workstream as.
+        before  (when-not (born-of? pre fk) pre)]
     (cond
       prior (assoc prior :result :opened)
-      (and pre (true? (:once-per-ref? (:payload routed)))) {:result :settled :ws-id (:id pre)}
-      (and pre (some #(and (= :open (:status %)) (= tname (:trigger %))) (units (:id pre))))
-      {:result :running :ws-id (:id pre)}
+      (and before (true? (:once-per-ref? (:payload routed)))) {:result :settled :ws-id (:id before)}
+      (and before (some #(and (= :open (:status %)) (= tname (:trigger %))) (units (:id before))))
+      {:result :running :ws-id (:id before)}
       :else
       (let [w    (or home (ensure-workstream! project (:payload routed) {:fired-by fk}))
             k    (if (:event-id routed)
@@ -3879,9 +3907,15 @@
         fk  (when event-id (fire-key "pen" project (name (:name trigger)) routed nil))
         pen! #(cws/append-entry! project % {:kind :stage-set}
                                  (pr-str {:format :stage-set :stage :incoming :by :nido}))]
-    (if-let [existing (or (when fk (fired-workstream project fk))
-                          (when ref (cws/find-by-ref project (:adapter ref) (:id ref))))]
-      (if (empty? (:entries existing))
+    (if-let [existing (born! project
+                             (or (when fk (fired-workstream project fk))
+                                 (when ref (cws/find-by-ref project (:adapter ref) (:id ref))))
+                             fk)]
+      ;; Penned is what the pen wrote, not any entry: this pen's own birth — its :activated
+      ;; written, the dispatch cut off before the pen — is completed on its replay.
+      (if (or (empty? (:entries existing))
+              (and (born-of? existing fk)
+                   (not-any? #(= :incoming (:stage %)) (cws/entries-of project (:id existing) :stage-set))))
         (do (pen! (:id existing)) (cws/read-ws project (:id existing)))
         existing)
       (let [w (cws/create! project {:activated?    true

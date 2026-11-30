@@ -108,7 +108,9 @@
    assigned, diffing a complete listing — every open issue assigned to `assignee`, read page by
    page until it ends — against `prior` ({number issue}), the last complete listing it delivered
    from (nil before the first). Answers {:assigned <this listing, once every delivery from it did
-   not fail; else prior> :failed?}, so nothing advances past a failed delivery."
+   not fail; else prior> :failed?}, so nothing advances past a failed delivery — or {:error} when
+   a departed issue is assigned again on a second listing, read after the departures were viewed:
+   its view saw the reassignment, not the unassignment, so nothing is delivered from that pass."
   [repo assignee prior deliver]
   (let [res (gh/list-assigned-issues repo assignee)]
     (if (:error res)
@@ -124,7 +126,21 @@
                               acc
                               (let [d (departed repo i)]
                                 (if (:error d) (reduced d) (conj acc d)))))
-                          [] prior)]
+                          [] prior)
+            ;; A departure's version is read by the view after the listing: an issue assigned
+            ;; again in between is viewed at that reassignment's time, which is not this
+            ;; unassignment's. Listed again and found assigned, the observation is not one
+            ;; change: deliver nothing, advance nothing, and diff again on the next pass.
+            gone  (if (or (map? gone) (empty? gone))
+                    gone
+                    (let [again (gh/list-assigned-issues repo assignee)]
+                      (cond
+                        (:error again) again
+                        (some (set (keys (issue-on (:issues again)))) (map :number gone))
+                        {:error :assignment-moved
+                         :detail (str "issues assigned again while their departure was read: "
+                                      (filterv (set (keys (issue-on (:issues again)))) (map :number gone)))}
+                        :else gone)))]
         (if (map? gone)
           gone
           (let [answers (doall
