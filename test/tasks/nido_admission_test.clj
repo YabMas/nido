@@ -33,3 +33,30 @@
         (is (wait-until #(not (.isAlive p)) 15000))
         (is (not (alive? child)) "and kills it once its grace has passed"))
       (finally (.destroyForcibly p) (fs/delete-tree dir)))))
+
+(deftest a-stopped-wrapper-holds-its-lease-while-a-descendant-lives
+  ;; The command exits on SIGTERM, but a descendant that ignores it is still resident through the
+  ;; grace: the lease must stay live until the wrapper has ended the tree, not end when the command
+  ;; does.
+  (let [dir  (fs/create-temp-dir {:prefix "nido-admission-descendant"})
+        pidf (str (fs/path dir "pid"))
+        pb   (doto (ProcessBuilder. ^java.util.List
+                                    (admission/wrap-command
+                                     :agent-run ["sh" "-c" (str "(trap '' TERM; exec sh -c 'echo $$ > " pidf
+                                                                "; exec sleep 60') & wait")]))
+               (.redirectErrorStream true)
+               (.redirectOutput (java.io.File. (str (fs/path dir "out")))))
+        _    (.put (.environment pb) "NIDO_ADMISSION_HEADROOM_BYTES" "0")
+        p    (.start pb)
+        held? #(some (fn [l] (= (.pid p) (:holder l))) (:leases (admission/status)))]
+    (try
+      (is (wait-until #(and (fs/exists? pidf) (seq (slurp pidf))) 30000) "the command ran")
+      (is (held?) "the wrapper holds a lease")
+      (let [child (parse-long (clojure.string/trim (slurp pidf)))]
+        (.destroy p)
+        (Thread/sleep 1500)
+        (is (alive? child) "the descendant ignores SIGTERM and lives through the grace")
+        (is (held?) "so the lease that covers it is still live")
+        (is (wait-until #(not (.isAlive p)) 15000))
+        (is (not (alive? child))))
+      (finally (.destroyForcibly p) (fs/delete-tree dir)))))

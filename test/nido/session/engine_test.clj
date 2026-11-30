@@ -107,10 +107,18 @@
 
 (defn- start-session-on-live-session!
   "Drive `start-session!` down its idempotent branch, collecting the
-   `start-app!` calls it makes. Returns the collected argument vectors."
-  [existing]
-  (let [calls (atom [])]
-    (with-redefs [engine/resolve-project-name (constantly "p")
+   `start-app!` calls it makes. Returns the collected argument vectors, each with
+   the meta `:lease`, the kind of lease held while it ran. `opts`' `:app-open?`
+   is what the app's port answers (default: nothing listens); `:admits`, an atom,
+   collects every kind admitted."
+  [existing & [{:keys [app-open? admits] :or {admits (atom [])}}]]
+  (let [calls (atom [])
+        held  (atom nil)]
+    (with-redefs [admission/admit!            (fn [kind & _] (swap! admits conj kind) (reset! held kind)
+                                                {:id "l" :kind kind})
+                  admission/release!          (fn [_] (reset! held nil))
+                  proc/tcp-open?              (constantly (boolean app-open?))
+                  engine/resolve-project-name (constantly "p")
                   engine/resolve-instance-id  (constantly "p--s")
                   engine/load-session-edn     (constantly {:services []})
                   state/read-session          (constantly existing)
@@ -120,9 +128,21 @@
                   state/update-registry-entry! (fn [& _] nil)
                   proc/process-alive?         (constantly true)
                   launcher/write-artifacts!   (fn [& _] nil)
-                  eval-svc/start-app!         (fn [& args] (swap! calls conj (vec args)) true)]
+                  eval-svc/start-app!         (fn [& args] (swap! calls conj (with-meta (vec args) {:lease @held})) true)]
       (engine/start-session! "/tmp/wt" {:runtime-key "s" :session-name "s"}))
     @calls))
+
+(deftest idempotent-up-restarts-a-dead-app-under-a-session-start-lease
+  ;; Starting the app again is a start of the session's services, admitted like a cold one.
+  (let [admits (atom [])
+        calls  (start-session-on-live-session! live-jvm-dead-app {:admits admits})]
+    (is (= [:session-start] @admits))
+    (is (= [:session-start] (map (comp :lease meta) calls)) "the app starts holding the lease")))
+
+(deftest idempotent-up-of-a-healthy-runtime-takes-no-lease
+  (let [admits (atom [])]
+    (start-session-on-live-session! live-jvm-dead-app {:app-open? true :admits admits})
+    (is (empty? @admits) "a runtime whose app listens starts nothing, so waits for nothing")))
 
 (deftest idempotent-up-restarts-an-app-that-died-inside-a-live-jvm
   ;; The regression: `session-alive?` answers a question about processes, and

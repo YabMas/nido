@@ -842,6 +842,18 @@
                        (or (not (:on-demand? saved-state)) (eval-svc/jvm-answers? saved-state)))]
     (eval-svc/start-app! svc-def saved-state (:context existing))))
 
+(defn- app-down?
+  "Would `reconcile-app!` start an app of `existing` — has it an :eval service it started whose
+   app is not listening?"
+  [existing]
+  (some (fn [svc-def]
+          (when-let [saved (and (= :eval (:type svc-def))
+                                (get (:service-states existing) (:name svc-def)))]
+            ;; An on-demand JVM that does not run is the front's to start, as in `reconcile-app!`.
+            (and (or (not (:on-demand? saved)) (eval-svc/jvm-answers? saved))
+                 (not (proc/tcp-open? (:app-port saved))))))
+        (:service-defs existing)))
+
 (defn ^{:malli/schema [:=> [:cat :Path [:maybe :InstanceId]] [:sequential :string]]}
   sessions-backed-by
   "The sessions, other than the one in `project-dir`, on a runtime other than `except` that runs
@@ -1072,7 +1084,11 @@
         (let [runtime (state/update-session! (:instance-id runtime) #(join (or % existing)))]
           (rebrief! project-dir session-name (:runtime-key opts) runtime session-edn
                     (select-keys opts [:run-dir :profile]))
-          (reconcile-app! runtime))
+          ;; Starting an app that stopped is a start of the session's services, so it waits for a
+          ;; lease; a runtime whose apps all listen starts nothing and takes none.
+          (if (app-down? runtime)
+            (with-session-lease session-name #(reconcile-app! runtime))
+            (reconcile-app! runtime)))
         nil))))
 
 (defn ^{:malli/schema [:=> [:cat :Path :map] :any]}

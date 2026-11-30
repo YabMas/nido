@@ -72,7 +72,11 @@
     (.addShutdownHook (Runtime/getRuntime) hook)
     (let [lease (admission/cover! lease #{(.pid p)})
           code  (.waitFor p)]
-      (admission/release! lease)
+      ;; A shutdown under way (the hook already runs, so it cannot be removed) is still stopping
+      ;; what the command left: the lease ends with the wrapper, once `end-tree!` has.
+      (when (try (.removeShutdownHook (Runtime/getRuntime) hook)
+                 (catch IllegalStateException _ false))
+        (admission/release! lease))
       code)))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
