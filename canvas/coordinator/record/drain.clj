@@ -78,7 +78,7 @@
     "The drain's current recipe — its newest :recipe entry, stamped with :seq — or nil."
     {:signature [:=> [:catn [:w :any]] :any]})
   (Operation record-census!
-    "nido's census reading under the recipe it cites, which must be the current one. Answers its seq."
+    "nido's census reading under the recipe it cites, which must be the current one, carrying the reading's exempt list exactly when the reading has one. Answers its seq."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:arg2 :any]] :any]})
   (Operation refuse-start!
     "lane-drain's :start-refused of a plan whose rested-on work cannot be read or merged, once per plan. Answers its seq, or nil when it was refused already."
@@ -124,4 +124,25 @@
     {:signature [:=> [:catn [:run :any] [:result :any]] :keyword]})
   (Operation withdraw-plan!
     "The coordinator withdrawing an open plan. Answers the entry's seq."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:plan-seq :any] [:why :any]] :any]}))
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:plan-seq :any] [:why :any]] :any]})
+  (Operation drain-position
+    "Where drain `w` stands on the drain recipe — :recipe-proposed while a proposal is pending, otherwise its drain-standing — read off its records alone. The one reading of it: lane-pipeline places a drain by it and view-drains shows it."
+    {:signature [:=> [:catn [:w :any]] :keyword]})
+  (Operation drain-standing
+    "Where drain `w` stands beneath its pending proposals — :drain-chartered with no recipe version, else :awaiting-census with no census under it, :drain-exhausted at zero, :draining above — read off its records alone. The one reading of it: drain-position answers it whenever no proposal is pending, and view-drains marks the drain's phase step by it."
+    {:signature [:=> [:catn [:w :any]] :keyword]})
+  (Operation slice-position
+    "Where slice `w` stands on the slice recipe — :slice-cleared, :slice-reviewed, :slice-implemented, :implementing or :slice-started — read off its records and its drain's alone. The one reading of it: lane-pipeline places a slice by it and view-drains shows it."
+    {:signature [:=> [:catn [:project ProjectName] [:w :any]] :keyword]})
+  (Operation recipes
+    "Every :recipe entry, oldest first — each version of the drain's recipe, with the proposal it approved."
+    {:signature [:=> [:catn [:w :any]] :any]})
+  (Operation proposals
+    "Every recipe proposal, oldest first, each marked with how it stands: :approved (a :recipe cites it), :rejected (a :recipe-rejected cites it, with its reason), :pending, or :passed-over (older than the current recipe and neither)."
+    {:signature [:=> [:catn [:w :any]] :any]})
+  (Operation misfits
+    "Every misfit, oldest first, each with the answer that answered it, or none."
+    {:signature [:=> [:catn [:w :any]] :any]})
+  (Operation reject-proposal!
+    "The person's rejection of a pending proposal, with their reason: a :recipe-rejected citing it. Refuses a proposal that is not pending. Answers the seq."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:proposal-seq :any] [:reason :any]] :any]}))

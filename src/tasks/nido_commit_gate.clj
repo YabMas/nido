@@ -30,8 +30,8 @@
 (def ^:private person-kinds
   "The ledger kinds only a person's act writes."
   #{:intent :triage-accepted :phase-gate :blocker-answered :grant :merged :closed
-    ;; a drain's: approving a recipe, and observing its exit
-    :recipe :exit-observed})
+    ;; a drain's: approving or rejecting a recipe, and observing its exit
+    :recipe :recipe-rejected :exit-observed})
 
 (def ^:private person-tasks
   "The nido tasks that do a person's act on any path they can take — whatever their arguments,
@@ -43,7 +43,7 @@
     "nido:workstream:stage:advance" "nido:ticket:dismiss" "nido:recovery:restore"
     "nido:findings:resolve" "nido:improvement:reserve" "nido:status:backfill"
     "nido:improvement:discharge" "nido:workstream:fork"
-    "nido:drain:start" "nido:drain:approve" "nido:drain:land" "nido:drain:close"
+    "nido:drain:start" "nido:drain:approve" "nido:drain:reject" "nido:drain:land" "nido:drain:close"
     ;; a landing of the workstream — a unit's turn's only under a :merge grant (`granted?`)
     "nido:workstream:pr:land"
     ;; the other landing verbs: never granted under any grant

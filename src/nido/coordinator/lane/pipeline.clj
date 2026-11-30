@@ -1250,17 +1250,6 @@
 
 ;; ── The arc, at stage granularity ───────────────────────────────────────────
 
-(defn- drain-position
-  "Where drain `w` is on the drain recipe."
-  [w]
-  (let [census (drain/newest-census w)]
-    (cond
-      (seq (drain/pending-proposals w)) :recipe-proposed
-      (nil? (drain/version w))          :drain-chartered
-      (nil? census)                     :awaiting-census
-      (zero? (:remaining census))       :drain-exhausted
-      :else                             :draining)))
-
 (defn ^{:malli/schema [:=> [:cat :ProjectName :any] :any]}
   reviewed-under-version?
   "Whether slice `w`'s newest review judged against the recipe version it runs under passed —
@@ -1268,26 +1257,14 @@
   [_project w]
   (ws/slice-review-passed? w))
 
-(defn- slice-position
-  "Where slice `w` is on the slice recipe. A slice owes no intent, baseline or design: its plan on
-   the drain and its recipe version are its yardstick."
-  [project w ks layers?]
-  (let [drain-w (some->> (drain/drain-of w) (ws/read-ws project))]
-    (cond
-      (and drain-w (drain/cleared? drain-w (:id w))) :slice-cleared
-      (reviewed-under-version? project w)             :slice-reviewed
-      (contains? ks :implementation-completed)        :slice-implemented
-      layers?                                         :implementing
-      :else                                           :slice-started)))
-
 (defn- class-position
   "The position a drain or a slice is at on its own recipe, or nil for every other workstream,
-   which the standard arc places."
-  [project w ks]
+   which the standard arc places — read by record-drain's `drain-position` and `slice-position`,
+   the one reading of each, never derived here."
+  [project w]
   (cond
-    (drain/drain? w) (drain-position w)
-    (drain/slice? w) (slice-position project w ks
-                                     (some #(= :layer-completed (:kind %)) (:entries w)))))
+    (drain/drain? w) (drain/drain-position w)
+    (drain/slice? w) (drain/slice-position project w)))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
   of
@@ -1344,7 +1321,7 @@
           ;; landing declaration.
           qa     (standing/qa* project ws-id w design (qa-declared? project))
           trail  (trail-records w design re)
-          facts  {:class-position (class-position project whole ks)
+          facts  {:class-position (class-position project whole)
                   ;; The drain records its own positions read: the proposal pending approval and
                   ;; the newest census under the current recipe.
                   :drain-records  (when (drain/drain? whole)

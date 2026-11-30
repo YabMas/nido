@@ -4625,6 +4625,15 @@
    [:recipe DrainRecipeBody]
    [:by     [:= :coordinator]]])
 
+(def RecipeRejected
+  "The person declining a pending recipe proposal, with their reason. The proposal is no longer
+   pending; the drain keeps the recipe it had."
+  [:map {:closed true}
+   [:format   [:= :recipe-rejected]]
+   [:proposal pos-int?]
+   [:reason   [:string {:min 1}]]
+   [:by       [:= :person]]])
+
 (def Recipe
   "The drain's recipe from here on: the person's approval of the proposal it cites, carrying that
    proposal's recipe. Its seq is the recipe version."
@@ -4635,12 +4644,18 @@
    [:by       [:= :person]]])
 
 (def Census
-  "One reading of the drain's counter, taken by nido under the recipe it cites."
+  "One reading of the drain's counter, taken by nido under the recipe it cites — and, only where
+   the counter reported them, the sites it exempts, each with why. A reading without :exempt (every
+   one taken before counters could report it among them) has said nothing about exemptions, which
+   no reader takes for zero; an empty :exempt reports that none are exempt."
   [:map {:closed true}
    [:format    [:= :census]]
    [:recipe    pos-int?]
    [:remaining nat-int?]
    [:groups    [:vector any?]]
+   [:exempt    {:optional true} [:vector [:map {:closed true}
+                                          [:site [:string {:min 1}]]
+                                          [:why  [:string {:min 1}]]]]]
    [:by        [:= :nido]]])
 
 (def SlicePlanned
@@ -4753,7 +4768,7 @@
 (def drain-kinds
   "Every kind a drain's records are written in. The ledger's generic appends refuse each: they are
    appended only through `nido.coordinator.record.drain`."
-  #{:drain :slice :recipe-proposed :recipe :census :slice-planned :slice-withdrawn :slice-started
+  #{:drain :slice :recipe-proposed :recipe-rejected :recipe :census :slice-planned :slice-withdrawn :slice-started
     :slice-rebased :misfit :misfit-answered :slice-cleared :residue :residue-disposed
     :exit-observed :start-refused})
 
@@ -4842,6 +4857,7 @@
    :drain                    DrainBirth
    :slice                    SliceBirth
    :recipe-proposed          RecipeProposed
+   :recipe-rejected          RecipeRejected
    :recipe                   Recipe
    :census                   Census
    :slice-planned            SlicePlanned
@@ -6752,6 +6768,7 @@
      :drain                    (str "Drain chartered: " (first-line (:exit report)))
      :slice                    (str "Slice of " (:drain report) " (recipe " (:recipe report) ")")
      :recipe-proposed          (str "Recipe proposed: " (first-line (:reason report)))
+     :recipe-rejected          (str "Proposal " (:proposal report) " rejected: " (first-line (:reason report)))
      :recipe                   (str "Recipe approved (proposal " (:proposal report) ")")
      :census                   (str "Census: " (:remaining report) " remaining")
      :slice-planned            (str "Slice planned: " (str/join ", " (take 3 (:sites report)))

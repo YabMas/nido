@@ -252,3 +252,92 @@
           (drain/start-slice! p d r :nido)
           (is (refused? #(drain/dispose-residue! p d (:seq item) {:to :follow-up :plan b}))
               "a closing plan made after it and started covers it, as the closure reads it"))))))
+
+;; ── positions, proposals, rejection, the exempt list ───────────────────────
+
+(deftest positions-are-read-in-record-drain
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            at #(drain/drain-position (ws/read-ws p d))
+            standing #(drain/drain-standing (ws/read-ws p d))]
+        (is (= :drain-chartered (at) (standing)))
+        (let [prop (drain/propose-recipe! p d {:reason "first cut" :recipe a-recipe})]
+          (is (= :recipe-proposed (at)) "a pending proposal outranks the standing")
+          (is (= :drain-chartered (standing)) "the standing reads beneath the proposal")
+          (let [v (drain/approve-recipe! p d prop)]
+            (is (= :awaiting-census (at) (standing)))
+            (drain/record-census! p d {:recipe v :remaining 3 :groups []})
+            (is (= :draining (at) (standing)))
+            (drain/record-census! p d {:recipe v :remaining 0 :groups []})
+            (is (= :drain-exhausted (at) (standing)))))))))
+
+(deftest a-slice-position-follows-its-records
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [census]} (with-recipe-and-census d)
+            s   (drain/start-slice! p d (drain/plan-slice! p d {:sites ["quiz"] :rests-on [] :census census}) :nido)
+            pos #(drain/slice-position p (ws/read-ws p s))]
+        (is (= :slice-started (pos)))
+        (ws/append-entry! p s {:kind :implementation-completed}
+                          (pr-str {:format :implementation-completed :summary "done" :artifacts []}))
+        (is (= :slice-implemented (pos)) "implemented, never read as started")
+        (drain/clear-slice! p d s [])
+        (is (= :slice-cleared (pos)))))))
+
+(deftest a-proposal-is-rejected-with-a-reason
+  (with-tmp
+    (fn [_]
+      (let [d    (chartered)
+            {:keys [version]} (with-recipe-and-census d)
+            prop (drain/propose-recipe! p d {:reason "widen" :recipe a-recipe})]
+        (is (= [prop] (map :seq (drain/pending-proposals (ws/read-ws p d)))))
+        (is (refused? #(drain/reject-proposal! p d version "no")) "a :recipe is no proposal")
+        (drain/reject-proposal! p d prop "too broad")
+        (let [w  (ws/read-ws p d)
+              by (into {} (map (juxt :seq identity)) (drain/proposals w))]
+          (is (empty? (drain/pending-proposals w)) "no longer pending")
+          (is (= :rejected (:standing (by prop))))
+          (is (= "too broad" (:rejection (by prop))))
+          (is (= :approved (:standing (first (drain/proposals w)))))
+          (is (= :drain-chartered (drain/drain-standing (ws/read-ws p (chartered))))))
+        (is (refused? #(drain/reject-proposal! p d prop "again")) "a proposal not pending is refused")
+        (is (refused? #(drain/approve-recipe! p d prop)) "a rejected proposal is approved no more")))))
+
+(deftest an-older-proposal-is-passed-over
+  (with-tmp
+    (fn [_]
+      (let [d  (chartered)
+            p1 (drain/propose-recipe! p d {:reason "one" :recipe a-recipe})
+            p2 (drain/propose-recipe! p d {:reason "two" :recipe a-recipe})]
+        (drain/approve-recipe! p d p2)
+        (is (= {p1 :passed-over p2 :approved}
+               (into {} (map (juxt :seq :standing)) (drain/proposals (ws/read-ws p d)))))))))
+
+(deftest a-census-keeps-its-exempt-list-exactly-when-it-has-one
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [version census]} (with-recipe-and-census d)
+            with  (drain/record-census! p d {:recipe version :remaining 2 :groups []
+                                             :exempt [{:site "a.b" :why "generated"}]})
+            empty (drain/record-census! p d {:recipe version :remaining 1 :groups [] :exempt []})
+            by    (into {} (map (juxt :seq identity)) (drain/censuses (ws/read-ws p d)))]
+        (is (not (contains? (by census) :exempt)) "a reading without a list reads back without one")
+        (is (= [{:site "a.b" :why "generated"}] (:exempt (by with))))
+        (is (= [] (:exempt (by empty))) "an empty list reports none exempt")
+        (is (thrown? clojure.lang.ExceptionInfo
+                     (drain/record-census! p d {:recipe version :remaining 1 :groups []
+                                                :exempt [{:site "x"}]}))
+            "an exempt entry without its why is refused")))))
+
+(deftest misfits-and-recipes-are-read-whole
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [version proposal]} (with-recipe-and-census d)
+            w (ws/read-ws p d)]
+        (is (= [version] (map :seq (drain/recipes w))))
+        (is (= proposal (:proposal (first (drain/recipes w)))))
+        (is (= [] (drain/misfits w)))))))

@@ -68,7 +68,9 @@
    button, the link drawn as a button, the selectable choice card, the sunken text input,
    textarea and select at one size, the labelled field, the form section with its heading, the
    meter that shows a fraction (the fleet bar's fill), the sparkline that draws a series (a
-   drain's census trend), and the hidden and file inputs.
+   drain's census trend), the tabs that link a page's views, the stat that shows one key figure,
+   the steps that show a sequence and where it stands, the chart that draws readings over time with marks (a drain's
+   burndown), and the hidden and file inputs.
 
    Its interface is one public function per kind, returning that control's hiccup over the
    caller's own attributes (data-bind, data-on:*, placeholder, label, title) and a closed set of
@@ -101,6 +103,23 @@
   (Operation sparkline
     "A series of non-negative numbers as a line, oldest at the left: its points computed into the
      SVG's own geometry, no style attribute, and the readings in its accessible name."
+    {:signature [:=> [:catn [:attrs :map]] :any]})
+  (Operation tabs
+    "A row of tabs, each a link to its view; the current one marked as the page's current, so a
+     tab is kept by the URL and never by state a poll could reset."
+    {:signature [:=> [:catn [:attrs :map] [:items [:sequential :any]]] :any]})
+  (Operation stat
+    "One key figure: its number, its label beneath, and an optional change beside it, marked as a
+     rise or a fall in the hue the caller says is good or bad."
+    {:signature [:=> [:catn [:attrs :map]] :any]})
+  (Operation steps
+    "A sequence of steps in a row, each done, current or ahead, the current one named to assistive
+     technology as the current step."
+    {:signature [:=> [:catn [:attrs :map] [:items [:sequential :any]]] :any]})
+  (Operation chart
+    "A series of readings over time as a line, with labelled marks at given times — a landing, a
+     change of recipe — and breaks where the series restarts: its points computed into the SVG's
+     own geometry, no style attribute, and the readings and marks in its accessible name."
     {:signature [:=> [:catn [:attrs :map]] :any]})
   (Operation hidden-input "A value the page's script writes and a signal reads."
     {:signature [:=> [:catn [:attrs :map]] :any]})
@@ -187,9 +206,23 @@
      coordinator has it, ok once closed."
     {:signature [:=> [:catn [:phase :keyword]] :any]})
   (Operation slice-state-tag
-    "A drain slice's state as a chip: the person's hue once it is cleared for them to land, the
-     working hue while it is built or landing, ok once landed."
+    "A drain slice's board column as a chip: the person's hue while it awaits their Land, the
+     working hue while it is built, reviewed, cleared or landing, ok once landed, and muted as
+     closed once it was closed without landing."
     {:signature [:=> [:catn [:state :keyword]] :any]})
+  (Operation drain-phase-steps
+    "A drain's phase as the header's five steps — Chartered, Recipe approved, Draining, Exhausted,
+     Closed — each worded and marked done, current or ahead, as the items the steps control draws."
+    {:signature [:=> [:catn [:current :keyword]] :any]})
+  (Operation site-state-tag
+    "A drain site's status — untouched, planned, in a slice, landed, residue, exempt — as a chip in
+     its own hue, the same one Coverage colours the site in; exempt (the counter's scope rule) and
+     residue (the coordinator's call on an in-scope site) never share a word or a hue."
+    {:signature [:=> [:catn [:status :keyword]] :any]})
+  (Operation owner-tag
+    "Who owes a drain's next move — the person, the coordinator, a slice, nido — as a chip in that
+     party's hue."
+    {:signature [:=> [:catn [:owner :keyword]] :any]})
   (Operation status-heading "The status section's heading: the position label, which nothing replaces
     — what runs, a merge's words included, is the state mark's beside it — and that the person is
     needed, in the category's words, while the workstream's activity needs them."
@@ -424,18 +457,28 @@
   (Operation not-found-page "The 404."
     {:signature [:=> [:catn] :any] :delegates [shell]})
   (Operation drains-fragment
-    "The drains list — each open drain leading with its phase and the one act it owes the person,
-     then its escalations, its recipe proposals each diffed against the current recipe, its census
-     and trend, its slices with their misfits, its open plans and its residue — and what an act
-     was refused for; every act it renders posts under the scope the page was requested from.
-     Nothing in it is folded, since the poll re-renders it whole."
+    "The drains index, patched by the poll: one row per open drain — its exit criterion, its
+     progress as a meter of drained out of its start, its census as a sparkline, its slices in
+     flight and how many decisions it owes the person — each linking to the drain's own page, and
+     a project whose drains could not be read, with why."
     {:signature [:=> [:catn [:drains [:vector :map]] [:notice [:? [:maybe :string]]]
                  [:scope [:? [:maybe :string]]]] :string]})
   (Operation drains-page
-    "Every open drain, with the person's acts on it: approve a recipe, land a slice, close the
-     drain — and, below the drains and folded while any is open, the start of a drain."
+    "The drains index, and below it, folded while any drain is open, the start of a drain."
     {:signature [:=> [:catn [:ctx :map] [:drains [:vector :map]]] :any]
-     :delegates [shell drains-fragment]}))
+     :delegates [shell drains-fragment]})
+  (Operation drain-fragment
+    "One tab of one drain's page, patched by the poll: Overview (needs you, progress, the slices
+     board, misfits and residue), Coverage (sites by area), Recipe (the recipe as a document, its
+     versions and proposals) or Activity (its ledger in time order) — and what an act was refused
+     for. Every act it renders posts for this drain and tab, and is answered with this fragment."
+    {:signature [:=> [:catn [:drain :map] [:tab :keyword] [:notice [:? [:maybe :string]]]] :string]})
+  (Operation drain-page
+    "One drain's page: its header — the exit criterion, what established it, when it was
+     chartered, its recipe version, its phase steps and its next move — the tabs, and the tab the
+     URL names, with the page signals its folds, filter and typed text are held in."
+    {:signature [:=> [:catn [:ctx :map] [:drain [:maybe :map]] [:tab :keyword]] :any]
+     :delegates [shell drain-fragment]}))
 
 (Module ui-server
   "The dashboard's HTTP surface.

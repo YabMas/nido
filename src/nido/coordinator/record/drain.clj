@@ -14,6 +14,7 @@
   (:require
    [clojure.string :as str]
    [nido.coordinator.report :as report]
+   [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.status-file :as status-file]
    [nido.coordinator.record.workstream :as ws]))
 
@@ -77,18 +78,38 @@
   [w]
   (:seq (recipe w)))
 
-(defn- proposals
-  "Every recipe proposal, oldest first, each marked `:approved?` when a :recipe cites it."
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  recipes
+  "Every :recipe entry, oldest first — each version of the drain's recipe, with the proposal it
+   approved."
   [w]
-  (let [approved (into #{} (map :proposal) (entries-in w :recipe))]
-    (mapv #(assoc % :approved? (contains? approved (:seq %))) (entries-in w :recipe-proposed))))
+  (entries-in w :recipe))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  proposals
+  "Every recipe proposal, oldest first, each marked with how it stands in `:standing`: :approved (a
+   :recipe cites it), :rejected (a :recipe-rejected cites it — its `:rejection` the person's
+   reason), :pending (newer than the current recipe and neither), or :passed-over (older than the
+   current recipe and neither). `:approved?` says whether a :recipe cites it."
+  [w]
+  (let [approved (into #{} (map :proposal) (entries-in w :recipe))
+        rejected (into {} (map (juxt :proposal :reason)) (entries-in w :recipe-rejected))
+        v        (or (version w) 0)]
+    (mapv (fn [p]
+            (let [n (:seq p)]
+              (cond
+                (contains? approved n) (assoc p :approved? true :standing :approved)
+                (contains? rejected n) (assoc p :approved? false :standing :rejected :rejection (rejected n))
+                (> n v)                (assoc p :approved? false :standing :pending)
+                :else                  (assoc p :approved? false :standing :passed-over))))
+          (entries-in w :recipe-proposed))))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   pending-proposals
-  "The proposals no approval has taken — newer than the current recipe, none approved since."
+  "The proposals no approval or rejection has taken — newer than the current recipe, none approved
+   since."
   [w]
-  (let [v (or (version w) 0)]
-    (filterv #(and (not (:approved? %)) (> (:seq %) v)) (proposals w))))
+  (filterv #(= :pending (:standing %)) (proposals w)))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   censuses
@@ -146,8 +167,9 @@
   [w]
   (mapv (fn [s] {:ws-id (:ws-id s) :plan (:plan s) :started-at (:at s)}) (starts w)))
 
-(defn- misfits
-  "Every misfit on the drain, oldest first, each with the `:answer` that answered it, or none."
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  misfits
+  "Every misfit, oldest first, each with the `:answer` that answered it, or none."
   [w]
   (let [answers (into {} (map (juxt :misfit :answer)) (entries-in w :misfit-answered))]
     (mapv #(cond-> % (answers (:seq %)) (assoc :answer (answers (:seq %)))) (entries-in w :misfit))))
@@ -195,6 +217,47 @@
   [w]
   (let [answered (into #{} (map :blocker-seq) (entries-in w :blocker-answered))]
     (filterv #(not (answered (:seq %))) (entries-in w :blocker))))
+
+(defn ^{:malli/schema [:=> [:cat :any] :keyword]}
+  drain-standing
+  "Where drain `w` stands beneath its pending proposals — :drain-chartered with no recipe version,
+   else :awaiting-census with no census under it, :drain-exhausted at zero, :draining above — read
+   off its records alone. The one reading of it: drain-position answers it whenever no proposal is
+   pending, and view-drains marks the drain's phase step by it."
+  [w]
+  (let [census (newest-census w)]
+    (cond
+      (nil? (version w))          :drain-chartered
+      (nil? census)               :awaiting-census
+      (zero? (:remaining census)) :drain-exhausted
+      :else                       :draining)))
+
+(defn ^{:malli/schema [:=> [:cat :any] :keyword]}
+  drain-position
+  "Where drain `w` stands on the drain recipe — :recipe-proposed while a proposal is pending,
+   otherwise its drain-standing — read off its records alone. The one reading of it: lane-pipeline
+   places a drain by it and view-drains shows it."
+  [w]
+  (if (seq (pending-proposals w)) :recipe-proposed (drain-standing w)))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :any] :keyword]}
+  slice-position
+  "Where slice `w` stands on the slice recipe — :slice-cleared once its drain cleared it, else
+   :slice-reviewed once its newest review under the recipe version it runs under passed
+   (`ws/slice-review-passed?`), else :slice-implemented once its current generation records its
+   implementation completed, else :implementing once it records a layer, else :slice-started —
+   read off its records and its drain's alone. A slice owes no intent, baseline or design: its
+   plan on the drain and its recipe version are its yardstick. The one reading of it:
+   lane-pipeline places a slice by it and view-drains shows it."
+  [project w]
+  (let [drain-w (some->> (drain-of w) (ws/read-ws project))
+        span    (generation/current-span (:entries w))]
+    (cond
+      (and drain-w (cleared? drain-w (:id w)))                   :slice-cleared
+      (ws/slice-review-passed? w)                                 :slice-reviewed
+      (some #(= :implementation-completed (:kind %)) span)        :slice-implemented
+      (some #(= :layer-completed (:kind %)) (:entries w))         :implementing
+      :else                                                       :slice-started)))
 
 ;; ── appending ───────────────────────────────────────────────────────────────
 
@@ -261,17 +324,33 @@
                             {:ws-id ws-id :proposal proposal-seq}))
                  (append! {:format :recipe :proposal proposal-seq :recipe (:recipe p) :by :person})))))
 
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :any] :any]}
+  reject-proposal!
+  "The person's rejection of a pending proposal, with their reason: a :recipe-rejected citing it.
+   Refuses a proposal that is not pending. Answers the seq."
+  [project ws-id proposal-seq reason]
+  (in-drain! project ws-id
+             (fn [{:keys [w append!]}]
+               (must-cite! w proposal-seq :recipe-proposed "Proposal")
+               (when-not (some #(= proposal-seq (:seq %)) (pending-proposals w))
+                 (refuse! (str "Proposal " proposal-seq " is not pending — approved, rejected or older than the current recipe")
+                          {:ws-id ws-id :proposal proposal-seq}))
+               (append! {:format :recipe-rejected :proposal proposal-seq
+                         :reason (str reason) :by :person}))))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
   record-census!
-  "nido's census reading under the recipe it cites, which must be the current one. Answers its seq."
-  [project ws-id {:keys [recipe remaining groups]}]
+  "nido's census reading under the recipe it cites, which must be the current one, carrying the
+   reading's exempt list exactly when the reading has one. Answers its seq."
+  [project ws-id {:keys [recipe remaining groups exempt] :as reading}]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
                (when-not (and recipe (= recipe (version w)))
                  (refuse! (str "A census cites the current recipe (" (version w) "), not " recipe)
                           {:ws-id ws-id :recipe recipe}))
-               (append! {:format :census :recipe recipe :remaining remaining
-                         :groups (vec groups) :by :nido}))))
+               (append! (cond-> {:format :census :recipe recipe :remaining remaining
+                                 :groups (vec groups) :by :nido}
+                          (contains? reading :exempt) (assoc :exempt (vec exempt)))))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
   plan-slice!

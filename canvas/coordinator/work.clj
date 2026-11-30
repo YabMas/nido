@@ -486,14 +486,20 @@
     {:signature [:=> [:catn [:project ProjectName] [:run-key :string] [:claim :map]] :map]
      :delegates [lifecycle/advance-remote!]})
   (Operation drains
-    "Every open drain, as the drains page shows it, across every project or the one a scope names."
+    "Every open drain, as the drains index shows it, across every project or the one a scope names — with what runs on each and its slices; a project whose drains cannot be read is listed with why, never as none."
     {:signature [:=> [:catn [:scope [:maybe :string]]] [:vector :map]]})
+  (Operation drain
+    "One drain as its page shows it: view-drains' value with what runs on the drain and on each of its slices, composed from view-activity's reading of each row as the board composes it; nil when it is no drain."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :map]]})
+  (Operation drain-census!
+    "The person's take of a drain's census now: source-drain's take-census! started off the request, at most one at a time per drain in this process. Answers whether it started, or that one is already running."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :map]})
   (Operation start-drain!
     "The person's start of a drain from the drains page — the exit criterion and the workstream or
      landed commit that established the pattern — through lane-drain's start, answering the new
      drain or what its records refused."
     {:signature [:=> [:catn [:project :string] [:opts :map]] :map]})
   (Operation drain-act!
-    "Carry out one of the person's acts on a drain from the drains page — approve a recipe
-     proposal, land a slice, close the drain — answering what it did or what its records refused."
+    "Carry out one of the person's acts on a drain from the drains page — approve or reject a
+     recipe proposal, land a slice, close the drain — answering what it did or what its records refused."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:act :keyword] [:arg [:maybe :string]]] :map]}))
