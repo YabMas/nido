@@ -263,42 +263,75 @@
              (:result (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"}
                                 (collecting (atom []) :failed) (constantly [7]))))))))
 
-(deftest a-merge-waits-while-its-prs-queue-steps-are-not-durable
+(deftest a-held-prs-queue-is-read-until-its-steps-are-durable
   (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r"})
-                gh/list-merged-prs      (fn [& _] {:status :ok :prs [(pr 7 "2026-11-26T11:00:00Z")]})
-                gh/merge-queue-timeline (fn [_ _] {:status :ok :events [{:type :added :id "A1" :at "t1"}]})]
-    (let [out   (atom [])
-          prior {:merged-cursor "2026-11-26T10:00:00Z"}
-          {:keys [result state]} (src/pass sc prior
-                                           (fn [e] (swap! out conj e)
-                                             (if (= "queue:o/r#7:A1" (:event-id e)) :failed :delivered))
-                                           (constantly [7]))]
-      (is (= {:error :deliver-failed} result))
-      (is (= ["queue:o/r#7:A1"] (mapv :event-id @out))
-          "the merge, which would drop the PR from the landings reading, is not delivered")
-      (is (= "2026-11-26T10:00:00Z" (:merged-cursor state)) "the next pass lists the merge again")
-      (testing "the next pass, its step durable, delivers the step and then the merge"
-        (reset! out [])
-        (let [{:keys [result state]} (src/pass sc state (collecting out :delivered) (constantly [7]))]
-          (is (= :ok result))
-          (is (= ["queue:o/r#7:A1" "o/r#7"] (mapv :event-id @out)))
-          (is (= "2026-11-26T11:00:00Z" (:merged-cursor state))))))
-    (testing "a step failed for one PR holds every merge, another PR's included: it may close the same workstream"
-      (with-redefs [gh/list-merged-prs (fn [& _] {:status :ok :prs [(pr 8 "2026-11-26T11:00:00Z")]})]
-        (let [out (atom [])
-              {:keys [result state]} (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"}
+                gh/list-merged-prs      (fn [& _] {:status :ok :prs [(pr 7 "2026-11-26T11:00:00Z")]})]
+    (let [reads (atom [])
+          out   (atom [])
+          tl    (fn [_ n] (swap! reads conj n) {:status :ok :events [{:type :added :id "A1" :at "t1"}]})]
+      (with-redefs [gh/merge-queue-timeline tl]
+        (let [{:keys [result state]} (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"}
                                                (fn [e] (swap! out conj e)
                                                  (if (= "queue:o/r#7:A1" (:event-id e)) :failed :delivered))
                                                (constantly [7]))]
           (is (= {:error :deliver-failed} result))
-          (is (= ["queue:o/r#7:A1"] (mapv :event-id @out)))
-          (is (= "2026-11-26T10:00:00Z" (:merged-cursor state))))))
-    (testing "an unread timeline holds the merges too, the pass only warning"
-      (with-redefs [gh/merge-queue-timeline (fn [_ _] {:error :gh :detail "boom"})]
-        (binding [*err* (java.io.StringWriter.)]
-          (let [out (atom [])
-                {:keys [result state]} (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"}
-                                                 (collecting out :delivered) (constantly [7]))]
-            (is (= :ok result))
-            (is (empty? @out))
-            (is (= "2026-11-26T10:00:00Z" (:merged-cursor state)))))))))
+          (is (= ["queue:o/r#7:A1" "o/r#7"] (mapv :event-id @out))
+              "the merge is delivered: the held PR is read again whatever the reading names")
+          (is (= [7] (:held-queues state)))
+          (is (= "2026-11-26T11:00:00Z" (:merged-cursor state)))
+          (testing "the reading no longer names it — its workstream closed — and its queue is still read"
+            (reset! out []) (reset! reads [])
+            (let [{:keys [result state]} (src/pass sc state (collecting out :delivered) (constantly []))]
+              (is (= :ok result))
+              (is (= [7] @reads))
+              (is (= ["queue:o/r#7:A1"] (filterv #(re-find #"^queue:" %) (mapv :event-id @out))))
+              (is (nil? (:held-queues state)) "its steps durable, it is let go")
+              (testing "and once let go, a PR the reading does not name is not read"
+                (reset! reads [])
+                (src/pass sc state (collecting out :delivered) (constantly []))
+                (is (empty? @reads)))))))
+      (testing "an unread timeline holds its PR too, the pass only warning"
+        (with-redefs [gh/merge-queue-timeline (fn [_ _] {:error :gh :detail "boom"})]
+          (binding [*err* (java.io.StringWriter.)]
+            (let [{:keys [result state]} (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"}
+                                                   (collecting (atom []) :delivered) (constantly [7]))]
+              (is (= :ok result))
+              (is (= [7] (:held-queues state))))))))))
+
+(deftest a-failed-step-survives-another-repositorys-merge-closing-the-workstream
+  ;; One workstream lands PRs in two repositories: o/a#7 and o/b#3, each instance reading the
+  ;; landings reading for its own repository. A step of o/a#7 fails to deliver; then o/b's
+  ;; instance delivers o/b#3's merge, which closes the workstream, so the reading names neither PR.
+  (let [open     (atom true)
+        landings (fn [_ repo] (when @open ({"o/a" [7] "o/b" [3]} repo)))
+        sc-a     (assoc sc :repo "o/a")
+        sc-b     (assoc sc :repo "o/b")
+        reads    (atom [])
+        out      (atom [])
+        fail?    (atom true)
+        deliver  (fn [e]
+                   (swap! out conj (:event-id e))
+                   (cond
+                     (and @fail? (= "queue:o/a#7:A1" (:event-id e))) :failed
+                     (= "o/b#3" (:event-id e)) (do (reset! open false) :delivered)
+                     :else :delivered))]
+    (with-redefs [gh-config/load-config   (fn [_] {:repo "o/a"})
+                  gh/list-merged-prs      (fn [repo & _]
+                                            {:status :ok
+                                             :prs (if (= "o/b" repo) [(pr 3 "2026-11-26T11:00:00Z")] [])})
+                  gh/merge-queue-timeline (fn [repo n]
+                                            (swap! reads conj (str repo "#" n))
+                                            {:status :ok :events (if (= "o/a" repo)
+                                                                   [{:type :removed :id "A1" :at "t1" :reason "CI failed"}]
+                                                                   [])})]
+      (let [prior {:merged-cursor "2026-11-26T10:00:00Z"}
+            a1    (src/pass sc-a prior deliver landings)
+            _b    (src/pass sc-b prior deliver landings)]
+        (is (= {:error :deliver-failed} (:result a1)))
+        (is (false? @open) "o/b's merge closed the workstream: the reading names no PR")
+        (reset! fail? false) (reset! reads [])
+        (let [a2 (src/pass sc-a (:state a1) deliver landings)]
+          (is (= :ok (:result a2)))
+          (is (= ["o/a#7"] @reads) "o/a's instance reads the queue of the PR it held")
+          (is (= 2 (count (filter #{"queue:o/a#7:A1"} @out))) "the failed step is delivered again")
+          (is (nil? (:held-queues (:state a2)))))))))

@@ -25,14 +25,19 @@
 
    A LANDING PR'S MERGE QUEUE is read whole, every pass, for each pull request the landings reading
    boot hands in names — the PR a workstream the core reports as landing submitted — one event per
-   add to or removal from its queue, identified by GitHub's id for that queue event. The adapter
-   reaches neither the core nor the ledger for it: without the reading it reads no queue.
+   add to or removal from its queue, identified by GitHub's id for that queue event. A PR whose
+   timeline went unread, or one of whose steps deliver! answered :failed for, is held in the
+   instance's state and its queue read on every pass, named by the reading or not, until a pass
+   reads it with no step failing: the reading can stop naming it before then — a merge in another
+   repository closing its workstream — and a step observed and not made durable is observed again.
+   The adapter reaches neither the core nor the ledger for it: a PR the reading never named is never
+   read.
 
    An event's id is a function of the change: a merge is its pull request; an assignment is the
    issue at the instant GitHub last updated it; an unassignment is the issue at the instant its
-   view says GitHub last updated it; a queue step is GitHub's id for it. The cursor advances only past what deliver! did not answer :failed for — and
-   not past any merge while a PR's queue steps this pass did not make durable; the listing kept
-   advances issue by issue, each only once its own delivery did not fail."
+   view says GitHub last updated it; a queue step is GitHub's id for it. The cursor advances only
+   past what deliver! did not answer :failed for; the listing kept advances issue by issue, each
+   only once its own delivery did not fail; a held PR is let go only once its steps are durable."
   (:require
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.source.registry :as sources]
@@ -91,15 +96,9 @@
   "Deliver every pull request merged at or after `cursor`, oldest first; answer {:cursor
    :failed? :error}. With no cursor it seeds at the present — the listing only says the
    repository answers — so no merge from before the seed is delivered, on this pass or the next:
-   a cursor at the newest historical merge would be met again by the inclusive bound.
-
-   While `held` names any pull request — one whose merge-queue steps this pass did not make
-   durable — no merge is delivered and the cursor stays: a merge, of
-   that PR or of another its workstream claims, would close the workstream and drop the PR from
-   the landings reading, and no later pass would read those steps again."
-  [repo cursor deliver held]
+   a cursor at the newest historical merge would be met again by the inclusive bound."
+  [repo cursor deliver]
   (cond
-    (seq held) {:cursor cursor}
     (nil? cursor)
     (let [res (gh/list-merged-prs repo 1)]
       (if (:error res)
@@ -193,12 +192,12 @@
 (defn- queue-steps!
   "Deliver one event per add to and removal from the merge queue of each pull request `landings`
    names for this pass — `(landings project repo)`, the PRs whose landing the core reports as
-   underway — read whole by its timeline, before the merges are listed, so a removal read beside
-   the merge it was is read while the grant that names its PR stands. A timeline that cannot be
-   read is warned about and read again on the next pass. Answers {:failed? :held}, :held the PR
-   numbers whose timeline went unread or one of whose steps deliver! answered :failed for: the
-   merges wait for a pass that makes their steps durable."
-  [project repo landings deliver]
+   underway — and of each PR `held` names, read whole by its timeline, before the merges are
+   listed, so a removal read beside the merge it was is read while the grant that names its PR
+   stands. A timeline that cannot be read is warned about. Answers {:failed? :held}, :held the PR
+   numbers whose timeline went unread or one of whose steps deliver! answered :failed for — the
+   PRs the next pass reads again whether or not the reading still names them."
+  [project repo landings held deliver]
   (reduce
    (fn [acc n]
      (let [res (gh/merge-queue-timeline repo n)]
@@ -216,7 +215,7 @@
            (-> acc (assoc :failed? true) (update :held conj n))
            acc))))
    {:held #{}}
-   (when landings (landings project repo))))
+   (distinct (concat (when landings (landings project repo)) (sort held)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map :any [:? :any]] :map]}
   pass
@@ -225,7 +224,8 @@
    cursor and its snapshot of issue numbers belong to that repository alone: github.edn naming
    another is another instance, with a state of its own. A project whose github.edn has gone is a
    pass that does nothing. `landings` is the reading `queue-steps!` asks which PRs to read the
-   merge queue of; without it no queue is read."
+   merge queue of; the prior state's :held-queues are read as well, and the PRs this pass leaves
+   held are the state's :held-queues."
   [source-config prior deliver & [landings]]
   (let [{:keys [issues] :as cfg} (gh-config/load-config (:project source-config))
         repo (when cfg (:repo source-config))
@@ -234,8 +234,8 @@
                          :payload (assoc payload :project (name (:project source-config)))}))]
     (if-not repo
       {:result :ok :state {}}
-      (let [q      (queue-steps! (:project source-config) repo landings emit)
-            m      (merges! repo (:merged-cursor prior) emit (:held q))
+      (let [q      (queue-steps! (:project source-config) repo landings (:held-queues prior) emit)
+            m      (merges! repo (:merged-cursor prior) emit)
             issues? (and issues (not (false? (:enabled issues))))
             a      (when (and issues? (not (:error m)))
                      (assignments! repo (or (:assignee issues) "@me") (:assigned prior) emit))
@@ -246,6 +246,7 @@
          :state  (cond-> {}
                    (:cursor m)       (assoc :merged-cursor (:cursor m))
                    (:assigned a)     (assoc :assigned (:assigned a))
+                   (seq (:held q))   (assoc :held-queues (vec (sort (:held q))))
                    (not issues?)     (assoc :assigned nil))}))))
 
 (defn ^{:malli/schema [:function [:=> [:cat :map :any] :map] [:=> [:cat :map :any :map] :map]]}
