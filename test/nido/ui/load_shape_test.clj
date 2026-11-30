@@ -45,7 +45,9 @@
              ["a qualified definer" "" "(clojure.core/def a 1)\n"]
              ["a nested defonce" "" "(defn f [] (defonce a 1))\n"]
              ["a defonce named in quoted data" "" "(def example '(defonce a 1))\n"]
-             ["a definition named like a definer" "" "(defn defn [] nil)\n"]]]
+             ["a definition named like a definer" "" "(defn defn [] nil)\n"]
+             ["a declare naming defmulti" "" "(declare defmulti)\n"]
+             ["a require alias named defonce" " (:require [clojure.set :as defonce])" ""]]]
       (testing label
         (let [text (if (= label "another namespace's name")
                      "(ns nido.ui.other)\n(def a 1)\n"

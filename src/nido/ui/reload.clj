@@ -87,8 +87,12 @@
   [n f]
   (let [[_ nm & more] f
         clauses (drop-while #(or (string? %) (map? %)) more)]
-    (if (not= n nm)
+    (cond
+      (not= n nm)
       (str "it declares namespace " nm ", which is not " n)
+      (mentions-once? f)
+      "its ns form names defonce or defmulti"
+      :else
       (some (fn [c]
               (cond
                 (not (seq? c)) (str "its ns form holds " (pr-str c) ", which is not a clause")
@@ -107,7 +111,7 @@
       (str "it holds a top-level " (if (seq? f) (str "(" (pr-str (first f)) " …)") (pr-str f))
            ", where only " (str/join ", " (sort definers)) " forms are allowed")
       (= "declare" h)
-      (when-let [s (first (remove #(and (symbol? %) (not (definers (name %)))) (rest f)))]
+      (when-let [s (first (remove #(and (symbol? %) (not (definers (name %))) (not (once-name? %))) (rest f)))]
         (str "its declare names " (pr-str s) ", which is not a symbol free of the definer names"))
       (not (symbol? (second f)))
       (str "its " h " names " (pr-str (second f)) ", which is not a symbol")
