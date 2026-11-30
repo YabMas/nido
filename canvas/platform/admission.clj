@@ -117,6 +117,20 @@
                        [:opts [:map [:nest? {:optional true} :boolean]
                                [:first-measurement? {:optional true} :boolean]]]]
                   [:vector :string]]]})
+  (Operation with-admission-scope
+    "Run a verb that takes locks and may start something under them so that no start in it waits
+     for memory holding those locks: run first holding no lease, a start that needs one unwinds
+     the verb, the scope waits for a lease of `kind` holding nothing, and runs the verb again
+     under it. Transparent inside a scope already open; a verb that starts nothing takes no lease."
+    {:signature [:=> [:catn [:kind :keyword] [:opts :map] [:f fn?]] :any]})
+  (Operation admitted-start
+    "Run a start of `kind` admitted: covered by the lease of the scope it is made in, else under a
+     lease of its own waited for here — and inside a scope holding no lease, not waited for at all."
+    {:signature [:=> [:catn [:kind :keyword] [:opts :map] [:f fn?]] :any]})
+  (Operation needs-lease?
+    "Whether an exception is a scope's signal that a start inside it needs a lease — which a catch
+     between the scope and the start must rethrow."
+    {:signature [:=> [:catn [:e :any]] :boolean]})
   (Operation status
     "The gate now: measured, or naming the readings it could not take."
     {:signature [:=> [:catn] GateStatus]}))

@@ -972,6 +972,8 @@
             (core/log-step (str "warning: rendering " session-name "'s config files: " (ex-message e)))))
      (try (launcher/write-artifacts! ctx session-edn run-dir)
           (catch Exception e
+            ;; The briefing's design render asks the verb's scope for a lease; it runs us again.
+            (when (admission/needs-lease? e) (throw e))
             (core/log-step (str "warning: refresh launcher artifacts: " (ex-message e))))))))
 
 (defn- still-on
@@ -1003,18 +1005,15 @@
      :refuses? (if restart? (shared-defs? defs) (shared-runtime? existing))}))
 
 (defn- with-session-lease
-  "Run `f`, the start of a session's services, under a lease of the :session-start kind, held
-   for the start and released however it ends. Waits while the host's memory cannot take it."
+  "Run `f`, the start of a session's services, admitted as a :session-start
+   (`admission/admitted-start`): under the lease of the lifecycle verb's scope, taken before its
+   locks, or else a lease of its own, held for the start and released however it ends."
   [session-name f]
-  (let [lease (admission/admit! :session-start
-                                {:on-wait #(core/log-step (str "Waiting for memory to start "
-                                                               session-name "'s services: " %))})]
-    (when (:refused lease)
-      (throw (ex-info (str "Memory admission refused " session-name "'s start. "
-                           (admission/refusal-message :session-start))
-                      lease)))
-    ;; This lease is the start's: a postmaster its services start takes none of its own.
-    (try (binding [pg/*start-leased?* true] (f)) (finally (admission/release! lease)))))
+  (admission/admitted-start
+   :session-start
+   {:on-wait #(core/log-step (str "Waiting for memory to start " session-name "'s services: " %))}
+   ;; This lease is the start's: a postmaster its services start takes none of its own.
+   #(binding [pg/*start-leased?* true] (f))))
 
 (defn- join!
   "Put the session `session-name` in `project-dir` on the live runtime `existing`. When the
@@ -1069,10 +1068,11 @@
                             (if (seq missing)
                               (str ", which asks for " (str/join ", " (map (comp name :name) missing)))
                               ", onto a checkout of its own")))
-        (stop-services! existing (:instance-id existing))
+        ;; Admitted before the stop: a restart that could not start would leave the runtime down.
         (with-session-lease session-name
-          #(start-services! project-dir (:project-name existing) (:instance-id existing) session-edn
-                            opts others (:project-dir existing) prepared))
+          #(do (stop-services! existing (:instance-id existing))
+               (start-services! project-dir (:project-name existing) (:instance-id existing) session-edn
+                                opts others (:project-dir existing) prepared)))
         nil))
       (let [join    #(assoc % :members (assoc (state/members %) (str project-dir) session-name))
             runtime (join existing)]
@@ -1085,8 +1085,10 @@
         (let [runtime (state/update-session! (:instance-id runtime) #(join (or % existing)))]
           (rebrief! project-dir session-name (:runtime-key opts) runtime session-edn
                     (select-keys opts [:run-dir :profile]))
-          ;; Starting an app that stopped is a start of the session's services, so it waits for a
-          ;; lease; a runtime whose apps all listen starts nothing and takes none.
+          ;; Starting an app that stopped is a start of the session's services, so it is admitted;
+          ;; a runtime whose apps all listen starts nothing and takes no lease. `start-app!` takes
+          ;; its admission at the start it decides on, so an app that stops after this probe is
+          ;; still started only admitted.
           (if (app-down? runtime)
             (with-session-lease session-name #(reconcile-app! runtime))
             (reconcile-app! runtime)))

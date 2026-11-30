@@ -30,6 +30,7 @@
    [babashka.fs :as fs]
    [babashka.process :refer [shell]]
    [clojure.string :as str]
+   [nido.platform.admission :as admission]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [nido.platform.desk :as desk]
@@ -623,7 +624,9 @@
   (try
     (start)
     (catch Exception e
-      (if (:session-failure/id (ex-data e))
+      (if (or (:session-failure/id (ex-data e))
+              ;; Not a failure: the verb's scope takes the lease it asks for and runs it again.
+              (admission/needs-lease? e))
         (throw e)
         (let [kept (failure/record! {:verb              verb
                                      :session           name
@@ -663,6 +666,8 @@
   [id]
   (str "session-" (state/file-safe id)))
 
+(declare with-session-lock*)
+
 (defn- with-session-lock
   "Run `f` holding the session's lifecycle lock, waiting while another verb
    holds it. Throws when the wait runs out. The throw is a refusal, so it is
@@ -681,6 +686,17 @@
    of the owning pid as the holder, so it cannot serialize threads on its own.
    It is taken only at the outermost hold, because the file lock's release is
    not counted: a nested verb (restart! -> down!) would drop it early."
+  [instance-id verb f]
+  ;; Opened before the first lock: a start under these locks never waits for memory holding
+  ;; them — it unwinds them, the scope waits for its lease holding nothing, and runs the verb
+  ;; again under it (`admission/with-admission-scope`).
+  (admission/with-admission-scope
+   :session-start
+   {:on-wait #(core/log-step (str "Waiting for memory before " (name verb) " of " instance-id ": " %))}
+   #(with-session-lock* instance-id verb f)))
+
+(defn- with-session-lock*
+  "`with-session-lock` inside its admission scope: the two lock layers."
   [instance-id verb f]
   (let [l (local-lock instance-id)]
     (when-not (.tryLock l session-wait-ms java.util.concurrent.TimeUnit/MILLISECONDS)
@@ -1164,6 +1180,8 @@
                                 (assoc (select-keys svc [:db-user :max-connections :settings :locale :db-stem])
                                        :instance-id db-key)))
     (catch Exception e
+      ;; The verb's scope takes the lease the drop's start asks for, and runs the verb again.
+      (when (admission/needs-lease? e) (throw e))
       (core/log-step (str "warning: dropping test database: " (ex-message e))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}

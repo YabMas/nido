@@ -17,6 +17,7 @@
    [bencode.core :as bencode]
    [babashka.process :refer [shell]]
    [clojure.string :as str]
+   [nido.platform.admission :as admission]
    [nido.platform.core :as core]
    [nido.platform.process :as proc]
    [nido.session.context :as ctx]
@@ -422,7 +423,8 @@
   "Eval the service's :start-form over nREPL and wait for the port the app binds to open.
    Idempotent: if the app is already listening, returns immediately without re-evaling — unless
    `saved-state` says its JVM was just started (`:fresh-jvm?`), when a listener there is another
-   process's and the start throws. The form
+   process's and the start throws. A start it decides on is admitted
+   (`admission/admitted-start`) before the form is evaluated. The form
    is substituted with `app.port` and `app.bind-port` — and the same two under the service's own
    name — all naming the port the app binds."
   [service-def saved-state session-ctx]
@@ -449,6 +451,12 @@
       (do (core/log-step (str "App already listening on " host ":" app-port)) true)
 
       :else
+      ;; The start decided on here is admitted here, whatever probe a caller made before: under
+      ;; the session start's lease when there is one, never unleased.
+      (admission/admitted-start
+       :session-start
+       {:on-wait #(core/log-step (str "Waiting for memory to start the app on " host ":" app-port ": " %))}
+       (fn []
       (let [instance-id (or (:instance-id saved-state)
                             (get-in session-ctx [:session :instance-id]))
             ;; Under `app.` and under the service's own name alike, a start form names the port
@@ -477,7 +485,7 @@
             (println "warning: app port did not open before timeout, still starting"))
           (when ready?
             (core/log-step (str "App is reachable at http://" host ":" app-port)))
-          ready?)))))
+          ready?)))))))
 
 (defn ^{:malli/schema [:=> [:cat :map :any] :any]}
   stop-app!

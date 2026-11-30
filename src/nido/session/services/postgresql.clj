@@ -217,15 +217,10 @@
   [data-dir f]
   (if (or *start-leased?* (= :running (:status (detect-running-postmaster data-dir))))
     (f)
-    (let [lease (admission/admit! :session-start
-                                  {:on-wait #(core/log-step (str "Waiting for memory to start "
-                                                                 "PostgreSQL (data-dir=" data-dir "): " %))})]
-      (when (:refused lease)
-        (throw (ex-info (str "Memory admission refused starting PostgreSQL (data-dir=" data-dir "). "
-                             (admission/refusal-message :session-start))
-                        lease)))
-      (try (binding [*start-leased?* true] (f))
-           (finally (admission/release! lease))))))
+    (admission/admitted-start
+     :session-start
+     {:on-wait #(core/log-step (str "Waiting for memory to start PostgreSQL (data-dir=" data-dir "): " %))}
+     #(binding [*start-leased?* true] (f)))))
 
 (defn- start-postmaster!
   "Run pg_ctl start, waiting until the postmaster accepts connections."

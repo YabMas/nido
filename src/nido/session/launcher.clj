@@ -15,6 +15,7 @@
    [clojure.java.io :as jio]
    [clojure.string :as str]
    [nido.design.check :as design]
+   [nido.platform.admission :as admission]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [nido.platform.io :as io]
@@ -736,7 +737,11 @@
         (try (if worktree
                (design/describe project-name worktree design-scope)
                {:status :unmodelled})
-             (catch Throwable t {:status :undecidable :error (ex-message t)}))]
+             (catch Throwable t
+               ;; The render's fukan process needs the lease of the verb it runs in: its scope
+               ;; takes it and runs the verb again, so this is not a render that failed.
+               (when (admission/needs-lease? t) (throw t))
+               {:status :undecidable :error (ex-message t)}))]
     (case status
       :unmodelled nil
       :described

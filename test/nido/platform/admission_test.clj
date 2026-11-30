@@ -374,3 +374,29 @@
       (swap! reading assoc :available-bytes (* 64 GiB))
       (is (settles? nested 2000))
       (doseq [f [plain nested]] (if (realized? f) (admission/release! @f) (future-cancel f))))))
+
+(deftest a-scope-waits-for-memory-holding-none-of-its-locks
+  ;; A verb's locks are taken inside its scope; a start under them needs a lease the host cannot
+  ;; give yet. The wait is the scope's, with the verb unwound — not the start's, under its locks.
+  (swap! reading assoc :available-bytes 0)
+  (let [locked (atom false) runs (atom 0) started (atom [])
+        verb   (future
+                 (admission/with-admission-scope
+                  :light {}
+                  (fn []
+                    (swap! runs inc)
+                    (reset! locked true)
+                    (try (admission/admitted-start :light {} #(swap! started conj :light))
+                         (finally (reset! locked false))))))]
+    (is (wait-until #(= 1 (count (:waiters (admission/status))))) "the scope waits for its lease")
+    (is (not @locked) "holding no lock of the verb's")
+    (is (empty? @started) "and nothing started unleased")
+    (swap! reading assoc :available-bytes (* 64 GiB))
+    (is (settles? verb 2000))
+    (is (= 2 @runs) "the verb runs again, under the lease")
+    (is (= [:light] @started))
+    (is (empty? (:leases (admission/status))) "released once the verb ends")))
+
+(deftest a-scope-that-starts-nothing-takes-no-lease
+  (swap! reading assoc :available-bytes 0)
+  (is (= :done (admission/with-admission-scope :light {} (constantly :done)))))

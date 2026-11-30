@@ -7,6 +7,7 @@
    [babashka.fs :as fs]
    [babashka.process :as p]
    [clojure.test :refer [deftest is testing]]
+   [nido.platform.admission :as admission]
    [nido.platform.lock :as lock]
    [nido.session.engine :as engine]
    [nido.session.failure :as failure]
@@ -166,3 +167,19 @@
       (is (= (count ids) (count (set (map lock-file ids))))
           "no two ids share a lock file, an id shaped like another's escape included"))
     (is (= "session-brian--feat" (lock-name "brian--feat")) "a plain id is its own name")))
+
+(deftest a-start-waits-for-memory-holding-no-lifecycle-lock
+  ;; A verb waiting for memory under the session's lock would hold back the `down` that frees it.
+  (let [admits (atom []) starts (atom 0)
+        start  (fn [& _]
+                 (admission/admitted-start :session-start {} #(swap! starts inc)))]
+    (with-session {:start start}
+      (fn [kept]
+        (with-redefs [admission/admit!   (fn [kind _]
+                                           (swap! admits conj [kind (lock/holder lock-name)])
+                                           {:id "l" :kind kind})
+                      admission/release! (constantly nil)]
+          (lifecycle/up! "feat" {:project "brian"}))
+        (is (= [[:session-start nil]] @admits) "admitted once, with no lifecycle lock held")
+        (is (= 1 @starts) "the start ran, under that lease")
+        (is (empty? @kept) "asking for the lease is not a failed start")))))
