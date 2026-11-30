@@ -465,14 +465,14 @@
         (assoc value :next (next-move value))))))
 
 (defn ^{:malli/schema [:function [:=> [:cat :ProjectName :WorkstreamId] :any]
-                       [:=> [:cat :ProjectName :WorkstreamId :any] :any]]}
+                       [:=> [:cat :ProjectName :WorkstreamId :Observed] :any]]}
   drain
   "Drain `drain-id` of `project` as its page shows it, with `observed` — what runs on the drain
    and on each of its slices, keyed by ws-id — as the work plane read it; nil when it is no drain."
   ([project drain-id] (drain project drain-id {}))
   ([project drain-id observed] (drain* project drain-id (or observed {}))))
 
-(defn ^{:malli/schema [:function [:=> [:cat :ProjectName] :any] [:=> [:cat :ProjectName :any] :any]]}
+(defn ^{:malli/schema [:function [:=> [:cat :ProjectName] :any] [:=> [:cat :ProjectName :Observed] :any]]}
   drains
   "Every open drain of `project`, as `drain` reads it, with `observed`."
   ([project] (drains project {}))

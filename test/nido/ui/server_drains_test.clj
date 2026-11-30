@@ -11,18 +11,28 @@
   (server/handle-request {:request-method :post :uri uri :query-string qs
                           :body (java.io.ByteArrayInputStream. (.getBytes (str body) "UTF-8"))}))
 
-(deftest a-drain-act-answers-under-the-scope-it-was-asked-from
-  (let [scopes (atom [])]
-    (with-redefs [work/drain-act!    (fn [& _] {:refused "nope"})
-                  work/start-drain!  (fn [& _] {:refused "nope"})
-                  work/drains        (fn [scope] (swap! scopes conj scope) [])]
-      (doseq [uri ["/drains/brian/d1/approve/3" "/drains/brian/d1/land/s1" "/drains/brian/d1/close"
-                   "/drains/start"]]
-        (reset! scopes [])
+(deftest a-drain-act-answers-the-tab-it-was-posted-from
+  (let [acts (atom [])]
+    (with-redefs [work/drain-act!    (fn [_ _ act arg] (swap! acts conj [act arg]) {:refused "nope"})
+                  work/drain-census! (fn [& _] (swap! acts conj [:census]) {:started true})
+                  work/drain         (fn [_ _] nil)]
+      (doseq [uri ["/drains/brian/d1/approve/3" "/drains/brian/d1/land/s1" "/drains/brian/d1/close"]]
         (testing uri
-          (let [resp (post uri "scope=brian" "{}")]
-            (is (= ["brian"] @scopes) "the list is read under the request's scope")
-            (is (str/includes? (str (:body resp)) "nope"))))))))
+          (let [resp (post uri "tab=coverage" "{}")]
+            (is (str/includes? (str (:body resp)) "drain-tab")))))
+      (post "/drains/brian/d1/reject/3" "tab=recipe" "{\"drReason_3\":\"too broad\"}")
+      (is (= [:reject "3 too broad"] (last @acts)) "the reason rides the signal body")
+      (post "/drains/brian/d1/census" "tab=overview" "{}")
+      (is (= [:census] (last @acts))))))
+
+(deftest a-drain-page-holds-its-tab-in-the-url
+  (with-redefs [work/drain (fn [_ _] {:project "brian" :ws-id "d1" :charter {:exit "e"} :steps {:current :draining}
+                                      :next {:owner :nido :why "w"} :sites [] :slices [] :proposals []
+                                      :tally {:total 0} :needs [] :recipes [] :entries []})]
+    (let [body (str (:body (server/handle-request {:request-method :get :uri "/structure/drains/brian/d1"
+                                                   :query-string "scope=brian&tab=coverage"})))]
+      (is (str/includes? body "/_fragment/drain/brian/d1?tab=coverage"))
+      (is (str/includes? body "Coverage")))))
 
 (deftest the-page-starts-a-drain-through-lane-drains-start
   (let [called (atom nil)]
@@ -55,9 +65,8 @@
       (is (re-find #"<details class=\"drain-start\" open" body) "with no drain open, the start is unfolded"))))
 
 (deftest the-start-sits-below-the-drains-folded-while-one-is-open
-  (with-redefs [work/drains (fn [_] [{:project "brian" :ws-id "d1" :phase :draining :charter {:exit "e"}
-                                      :slices [] :proposals [] :escalations [] :plans [] :misfits []
-                                      :residue [] :trend [] :by-state {}}])]
+  (with-redefs [work/drains (fn [_] [{:project "brian" :ws-id "d1" :charter {:exit "e"} :version 2
+                                      :slices [] :readings [] :needs [] :progress nil}])]
     (let [body (str (:body (server/handle-request {:request-method :get :uri "/structure/drains" :query-string "scope=brian"})))
           drains-at (str/index-of body "id=\"drains\"")
           start-at  (str/index-of body "class=\"drain-start\"")]

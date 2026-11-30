@@ -3167,60 +3167,45 @@
   (shell {:title "404"} [:h1 "Not found"]))
 
 ;; ---------------------------------------------------------------------------
-;; Drains — each open drain as an operating surface (nido.coordinator.view.drains)
+;; Drains — an index of drains, and a page per drain (nido.coordinator.view.drains)
 ;;
-;; A card per open drain. It leads with the drain's phase and the one act it owes the person, then
-;; says everything the drain's value carries: its escalations, each pending recipe proposal as the
-;; recipe it would install diffed against the current one, its census and trend, its slices with
-;; their misfits and Land, its open plans and its residue. Nothing in #drains is folded — the poll
-;; re-renders it every five seconds and morphs it in, so a fold the person opened would be shut
-;; under them. Everything here is computed from the value on each render and stored nowhere.
-
-(defn- drain-base [{:keys [project ws-id]}] (str "/drains/" project "/" ws-id))
+;; The index is one row per open drain, each linking to the drain's own page. A drain's page opens
+;; with its header — what the drain is for, its phase steps and who owes its next move — then its
+;; tabs, each named by the URL (?tab=), so the five-second poll re-renders the tab it is on and
+;; never another. Every fold, filter, selection, confirm and typed reason inside the polled
+;; fragment lives in a page signal seeded on the chrome outside it, only when missing, so the
+;; poll's morph never shuts or erases what the person has open. Everything here is read from the
+;; one drain value and stored nowhere.
 
 (defn- drains-scope-query
-  "The query that keeps a drains-page request under the scope the page was rendered for — the poll,
-   every act and the start, so a response never renders another scope's drains."
+  "The query that keeps a drains-index request under the scope the page was rendered for — the
+   poll and the start, so a response never renders another scope's drains."
   [scope]
   (if (and scope (not= "all" scope)) (str "?scope=" scope) ""))
 
-(defn- drain-button
-  ([label url scope] (drain-button label url scope :default))
-  ([label url scope emphasis]
-   (c/button {:emphasis emphasis "data-on:click" (str "@post('" url (drains-scope-query scope) "')")}
-             label)))
+(def ^:private drain-tabs
+  "A drain page's tabs, in order, each with its words."
+  [[:overview "Overview"] [:coverage "Coverage"] [:recipe "Recipe"] [:activity "Activity"]])
 
-(defn- escalation-href
-  "Where escalation `e` of drain `d` is answered: the page of the workstream that raised it."
-  [{:keys [project ws-id]} e]
-  (ws-page-href project (or (:slice e) ws-id)))
+(defn- drain-href [{:keys [project ws-id]} tab]
+  (str "/structure/drains/" project "/" ws-id (when tab (str "?tab=" (name tab)))))
 
-(defn- lead-act
-  "The one act drain `d` owes the person, highest first: Answer its first open escalation (in the
-   order the value lists them — the drain's own, then each slice's), Approve its oldest pending
-   proposal, Land its oldest-started cleared slice, Close it once its census reads zero. Nil when
-   it owes the person none. Answers {:act :label ...} with what the act needs."
-  [{:keys [phase escalations proposals slices]}]
-  (let [cleared (first (sort-by :started-at (filter #(= :cleared (:state %)) slices)))]
-    (cond
-      (seq escalations)    {:act :answer :escalation (first escalations)}
-      (seq proposals)      {:act :approve :proposal (first (sort-by :seq proposals))}
-      cleared              {:act :land :slice cleared}
-      (= :exhausted phase) {:act :close})))
+(defn- drain-act-url
+  "Where an act on drain `d` posts from tab `tab`: answered with that tab's fragment."
+  [{:keys [project ws-id]} tab act & [arg]]
+  (str "/drains/" project "/" ws-id "/" act (when arg (str "/" arg)) "?tab=" (name tab)))
 
-(defn- lead-button
-  "The card's one primary button, for `lead` as `lead-act` reads it."
-  [d scope {:keys [act escalation proposal slice]}]
-  (case act
-    :answer  (c/link-button {:emphasis :primary :href (escalation-href d escalation)} "Answer")
-    :approve (drain-button (str "Approve proposal #" (:seq proposal))
-                           (str (drain-base d) "/approve/" (:seq proposal)) scope :primary)
-    :land    (drain-button (str "Land " (:ws-id slice))
-                           (str (drain-base d) "/land/" (:ws-id slice)) scope :primary)
-    :close   (drain-button "Close the drain" (str (drain-base d) "/close") scope :primary)))
+(defn- sig
+  "A page signal's name for `parts`: letters, digits and underscores only."
+  [& parts]
+  (str/replace (str/join "_" (map str parts)) #"[^A-Za-z0-9_]" "_"))
 
-(defn- drain-section [heading & content]
-  (into [:section.drain-section [:h3.drain-section-h heading]] content))
+(defn- js-str
+  "`s` as a single-quoted JavaScript string literal, for a data-* expression."
+  [s]
+  (str "'" (str/replace (str s) #"['\\\\]" "") "'"))
+
+(defn- post [url] (str "@post('" url "')"))
 
 (defn- established-by [{:keys [project]} {:keys [ws-id commit]}]
   (cond
@@ -3228,216 +3213,52 @@
     commit (list "commit " [:span.mono commit])
     :else  "nothing recorded"))
 
-;; ── a recipe, line by line, against the current one ────────────────────────
+(defn- exempt-words
+  "The exempt figure: the count, or the words saying the reading reported none — never zero."
+  [x]
+  (if (= :not-reported x) "exemptions not reported" (str x)))
 
-(def ^:private recipe-field-order
-  "The fields of a recipe in the order a person reads them; any other field follows, by name."
-  [:steps :ready-gates :standing-orders :plan-template :counter])
+;; ── the index ──────────────────────────────────────────────────────────────
 
-(def ^:private recipe-field-label
-  {:steps "steps" :ready-gates "ready gates" :standing-orders "standing orders"
-   :plan-template "plan template" :counter "census counter"})
-
-(defn- field-lines
-  "A recipe field's value as the physical lines it is read in: each list item, each text and each
-   map entry's `key: value` split at its own newlines, so a multiline step or command diffs line
-   by line rather than as one line."
-  [v]
-  (let [physical #(vec (mapcat str/split-lines %))]
-    (cond
-      (nil? v)        []
-      (sequential? v) (physical (map str v))
-      (map? v)        (physical (map (fn [[k x]] (str (name k) ": " x)) (sort-by key v)))
-      (string? v)     (str/split-lines v)
-      :else           [(pr-str v)])))
-
-(defn- line-diff
-  "The ordered line diff of `old` to `new`, as [mark line] pairs in reading order, mark :same,
-   :add or :del — the longest common subsequence held, every other line added or removed, so a
-   reorder reads as a removal and an addition rather than as no change."
-  [old new]
-  (let [a (vec old) b (vec new) n (count a) m (count b)
-        lcs (reduce (fn [t [i j]]
-                      (assoc-in t [i j] (if (= (a i) (b j))
-                                          (inc (get-in t [(inc i) (inc j)] 0))
-                                          (max (get-in t [(inc i) j] 0) (get-in t [i (inc j)] 0)))))
-                    {}
-                    (for [i (range (dec n) -1 -1) j (range (dec m) -1 -1)] [i j]))
-        at  #(get-in lcs [%1 %2] 0)]
-    (loop [i 0 j 0 out []]
-      (cond
-        (and (< i n) (< j m) (= (a i) (b j))) (recur (inc i) (inc j) (conj out [:same (a i)]))
-        (and (< j m) (or (= i n) (>= (at i (inc j)) (at (inc i) j)))) (recur i (inc j) (conj out [:add (b j)]))
-        (< i n) (recur (inc i) j (conj out [:del (a i)]))
-        :else out))))
-
-(defn- recipe-diff
-  "Every field of `proposed`, and any `current` holds that it drops, each as its ordered line
-   diff against the same field of `current` — every line added when there is no current recipe."
-  [current proposed]
-  (let [ks (distinct (concat (filter #(or (contains? proposed %) (contains? current %)) recipe-field-order)
-                             (sort (remove (set recipe-field-order) (concat (keys proposed) (keys current))))))]
-    (for [k ks]
-      [k (line-diff (field-lines (get current k)) (field-lines (get proposed k)))])))
-
-(def ^:private diff-mark
-  {:add ["rd-add" "+" "added"] :del ["rd-del" "−" "removed"] :same ["rd-same" " " "unchanged"]})
-
-(defn- recipe-diff-block [current proposed]
-  [:div.recipe-diff
-   (for [[k lines] (recipe-diff current proposed)]
-     [:div.rd-field
-      [:div.rd-field-h (get recipe-field-label k (name k))]
-      (if (empty? lines)
-        [:p.meta "empty in both"]
-        [:ol.rd-lines
-         (for [[mark line] lines
-               :let [[cls sign words] (diff-mark mark)]]
-           [:li {:class cls :title words} [:span.rd-sign sign] line])])])])
-
-;; ── the card's parts ───────────────────────────────────────────────────────
-
-(defn- escalations-section [d escalations]
-  (when (seq escalations)
-    (drain-section
-     "Escalations"
-     [:ul.drain-list
-      (for [e escalations]
-        [:li
-         (when (:slice e) [:span.mono (str (:slice e) ": ")])
-         (or (:summary e) (:question e))
-         (when (and (:summary e) (:question e) (not= (:summary e) (:question e)))
-           [:div.meta (:question e)])
-         [:div.drain-acts (c/link-button {:href (escalation-href d e)} "Answer")]])])))
-
-(defn- proposal-section [d scope current p]
-  (drain-section
-   (str "Recipe proposal #" (:seq p))
-   [:p (:reason p)]
-   [:p.meta (str "proposed " (ago (:at p)) " · " (:at p)
-                 (if current " · diffed against the current recipe" " · the drain has no recipe yet"))]
-   (recipe-diff-block current (:recipe p))
-   [:div.drain-acts (drain-button "Approve" (str (drain-base d) "/approve/" (:seq p)) scope)]))
-
-(defn- group-line [g]
-  (if (map? g)
-    (str/join " · " (for [[k v] g] (str (name k) " " (if (sequential? v) (str/join ", " v) v))))
-    (str g)))
-
-(defn- census-section [d scope lead {:keys [census trend phase]}]
-  (drain-section
-   "Census"
-   (if census
-     (list
-      [:p (str (:remaining census) " remaining")
-       [:span.meta (str " · taken " (ago (:at census)) " · " (:at census))]]
-      (when (> (count trend) 1)
-        [:div.drain-trend (c/sparkline {:values trend :label "census readings under the current recipe"})])
-      (if (seq (:groups census))
-        [:ul.drain-list (for [g (:groups census)] [:li (group-line g)])]
-        [:p.meta "no groups"]))
-     [:p.meta "no census under the current recipe yet"])
-   ;; Close keeps its own act here when a higher one leads the card.
-   (when (and (= :exhausted phase) (not= :close (:act lead)))
-     [:div.drain-acts (drain-button "Close the drain" (str (drain-base d) "/close") scope)])))
-
-(defn- slice-rows [d scope misfits-by-slice {:keys [ws-id state sites]}]
-  (let [mine (get misfits-by-slice ws-id)]
-    (cons
-     [:tr
-      [:td.mono [:a {:href (ws-page-href (:project d) ws-id)} ws-id]]
-      [:td (state/slice-state-tag state)]
-      [:td (str/join ", " sites)]
-      [:td (when (#{:started :cleared} state)
-             (drain-button (if (= :cleared state) "Land" "Land (override)")
-                           (str (drain-base d) "/land/" ws-id) scope))]]
-     (when (seq mine)
-       [[:tr.drain-misfits
-         [:td]
-         [:td {:colspan "3"}
-          [:div.meta (str (count mine) " open misfit" (when (> (count mine) 1) "s"))]
-          [:ul.drain-list (for [m mine] [:li [:span.mono (:site m)] " — " (:note m)])]]]]))))
-
-(defn- slices-section [d scope {:keys [slices misfits by-state]}]
-  (let [by-slice (group-by :slice misfits)
-        listed   (set (map :ws-id slices))
-        orphans  (remove #(listed (:slice %)) misfits)]
-    (drain-section
-     "Slices"
-     (if (seq slices)
-       (list
-        [:p.meta (interpose ", " (for [[st n] (sort-by key by-state)] (list (str n " ") (state/slice-state-tag st))))]
-        [:table
-         [:thead [:tr [:th "slice"] [:th "state"] [:th "sites"] [:th ""]]]
-         [:tbody (mapcat #(slice-rows d scope by-slice %) slices)]])
-       [:p.meta "no slice started yet"])
-     (when (seq orphans)
-       [:ul.drain-list (for [m orphans]
-                         [:li [:span.mono (str (:slice m) ": ")] [:span.mono (:site m)] " — " (:note m)])]))))
-
-(def ^:private plan-start-words
-  {:on-top "starts on top of their unlanded work" :after-landing "starts after they land"})
-
-(defn- plans-section [plans]
-  (when (seq plans)
-    (drain-section
-     "Open plans"
-     [:ul.drain-list
-      (for [{n :seq :keys [sites rests-on start state]} plans]
-        [:li [:span.mono (str "#" n)] " " (str/join ", " sites)
-         [:div.meta (str (if (seq rests-on)
-                           (str "rests on " (str/join ", " (map #(str "#" %) rests-on)) " · "
-                                (get plan-start-words start (some-> start name)))
-                           "rests on nothing")
-                         " · " (some-> state name))]])])))
-
-(defn- disposition-words [{:keys [to plan]}]
-  (case to
-    :follow-up (str "to a follow-up slice, plan #" plan)
-    :closing   "to the closing residue slice"
-    (if to (name to) "no disposition yet")))
-
-(defn- residue-section [residue]
-  (when (seq residue)
-    (drain-section
-     "Residue"
-     [:ul.drain-list
-      (for [{:keys [site disposition]} residue]
-        [:li [:span.mono site] " — " (if disposition (disposition-words disposition) "no disposition yet")])])))
-
-(defn- drain-card [scope {:keys [ws-id project charter phase version recipe proposals plans residue
-                                 escalations] :as d}]
-  (let [lead (lead-act d)]
-    [:div.drain-card {:id (str "drain-" ws-id)}
-     [:div.ops-head
-      [:strong (:exit charter)]
-      [:span.meta (str project " · " ws-id)]]
-     [:div.drain-lead
-      (state/drain-phase-tag phase)
-      (when lead (lead-button d scope lead))]
-     [:p.meta
-      "recipe " (if version (str "v" version) "none")
-      " · established by " (established-by d (:established-by charter))
-      (when (:at charter) (str " · chartered " (ago (:at charter)) " · " (:at charter)))]
-     (escalations-section d escalations)
-     (for [p (sort-by :seq proposals)] (proposal-section d scope recipe p))
-     (census-section d scope lead d)
-     (slices-section d scope d)
-     (plans-section plans)
-     (residue-section residue)]))
+(defn- index-row [{:keys [charter progress readings version slices needs] :as d}]
+  (let [current (filterv #(= version (:recipe %)) readings)
+        flying  (count (remove #(#{:landed :closed} (:column %)) slices))]
+    [:tr.drain-row
+     [:td [:a {:href (drain-href d nil)} (:exit charter)]
+      [:div.meta (str (:project d) " · " (:ws-id d))]]
+     [:td (if progress
+            (list (c/meter {:value (if (pos? (:start progress)) (/ (:drained progress) (:start progress)) 1)
+                            :aria-label "drained of the start"})
+                  [:div.meta (str (:drained progress) " of " (:start progress) " drained · "
+                                  (:remaining progress) " remaining")])
+            [:span.meta "no census under its recipe"])]
+     [:td (c/sparkline {:values (mapv :remaining current) :label "census under the current recipe"})]
+     [:td (str flying) [:div.meta "in flight"]]
+     [:td (exempt-words (or (:exempt progress) :not-reported)) [:div.meta "exempt"]]
+     [:td (when (seq needs) (list (state/owner-tag :person) " " (str (count needs))))
+      (when (:rose? progress)
+        [:div.meta.meta-failed (str "rose " (:since-previous progress) " since the last reading")])]]))
 
 (defn ^{:malli/schema [:=> [:cat [:vector :map] [:? [:maybe :string]] [:? [:maybe :string]]] :string]}
   drains-fragment
-  "The drains list, patched by the poll — and, after an act, with what the act was refused for.
-   `scope` is the scope the page was requested under; every act it renders posts under it."
-  [drains & [notice scope]]
-  (str
-   (h/html
-    [:div {:id "drains"}
-     (when notice [:p.meta.meta-failed notice])
-     (if (empty? drains)
-       [:p.ops-empty "No drain is open. Start one below once a pattern is established."]
-       (for [d drains] (drain-card scope d)))])))
+  "The drains index, patched by the poll: one row per open drain — its exit criterion, its
+   progress as a meter of drained out of its start, its census as a sparkline, its slices in
+   flight, its exempt figure and how many decisions it owes the person — each linking to the
+   drain's own page; a project whose drains could not be read, with why; and what an act was
+   refused for. `scope` is the scope the index was requested under."
+  [drains & [notice _scope]]
+  (let [{bad true ok false} (group-by #(contains? % :unreadable) drains)]
+    (str
+     (h/html
+      [:div {:id "drains"}
+       (when notice [:p.meta.meta-failed notice])
+       (for [{:keys [project unreadable]} bad]
+         [:p.meta.meta-failed (str project "'s drains could not be read: " unreadable)])
+       (if (empty? ok)
+         [:p.ops-empty "No drain is open. Start one below once a pattern is established."]
+         [:table.drain-index
+          [:thead [:tr [:th "drain"] [:th "progress"] [:th "census"] [:th "slices"] [:th "exempt"] [:th "needs you"]]]
+          [:tbody (map index-row ok)]])]))))
 
 (defn- drain-start-form
   "The person's start of a drain: the project (fixed by the scope when it names one), the exit
@@ -3471,16 +3292,479 @@
 
 (defn ^{:malli/schema [:=> [:cat :map [:vector :map]] :any]}
   drains-page
-  "The Structure slice's drains view: every open drain of the focused project, each leading with
-   its phase and the one act it owes the person, then its escalations, recipe proposals, census,
-   slices, plans and residue — with the start of a drain below them, folded while any is open."
+  "The Structure slice's drains index: every open drain of the focused project, one row each
+   linking to its page — with the start of a drain below them, folded while any is open."
   [ctx drains]
   (shell
    (assoc ctx :active :structure :title "Drains")
    (structure-tabs (:scope ctx) :drains)
    [:div.ops-col {:data-on-interval__duration.5s (when-visible (str "@get('/_fragment/drains"
-                                                       (drains-scope-query (:scope ctx))
-                                                       "')"))}
+                                                                     (drains-scope-query (:scope ctx))
+                                                                     "')"))}
     [:h1 "Drains"]
     (h/raw (drains-fragment drains nil (:scope ctx)))
-    (drain-start-form ctx (empty? drains))]))
+    (drain-start-form ctx (empty? (remove :unreadable drains)))]))
+
+;; ── a recipe diff ───────────────────────────────────────────────────────────
+
+(def ^:private recipe-field-label
+  {:steps "steps" :ready-gates "ready gates" :standing-orders "standing orders"
+   :plan-template "plan template" :counter "census counter"})
+
+(def ^:private diff-mark
+  {:add ["rd-add" "+" "added"] :del ["rd-del" "−" "removed"] :same ["rd-same" " " "unchanged"]})
+
+(defn- diff-block
+  "A recipe diff as view-drains reads it — [field lines] — line by line, each line marked."
+  [diff]
+  [:div.recipe-diff
+   (for [[k lines] diff]
+     [:div.rd-field
+      [:div.rd-field-h (get recipe-field-label k (name k))]
+      (if (empty? lines)
+        [:p.meta "empty in both"]
+        [:ol.rd-lines
+         (for [[mark line] lines
+               :let [[cls sign words] (diff-mark mark)]]
+           [:li {:class cls :title words} [:span.rd-sign sign] line])])])])
+
+(defn- diff-counts-line [counts]
+  (str/join " · " (for [[k {:keys [add del]}] counts :when (pos? (+ add del))]
+                    (str (get recipe-field-label k (name k)) " +" add " −" del))))
+
+;; ── the header ─────────────────────────────────────────────────────────────
+
+(defn- slice-doing
+  "What runs on a slice or the drain, from what the work plane handed the view."
+  [o]
+  (when o
+    (list (state/state-mark (select-keys o [:live :stuck]) (:doing o))
+          (when-let [w (wsv/doing-label (:doing o))] (list " " [:span.meta w])))))
+
+(defn- drain-header [{:keys [charter version steps next] :as d} tab]
+  [:header.drain-head
+   [:h1 (:exit charter)]
+   [:p.meta
+    (str (:project d) " · " (:ws-id d)) " · established by " (established-by d (:established-by charter))
+    (when (:at charter) (str " · chartered " (ago (:at charter))))
+    " · " (if version
+            [:a {:href (drain-href d :recipe)} (str "recipe v" version)]
+            "no recipe yet")]
+   (c/steps {:class "drain-steps"} (state/drain-phase-steps (:current steps)))
+   [:p.drain-next "Next move: " (state/owner-tag (:owner next)) " " (:why next)
+    (for [s (:slices next)]
+      (list " · " [:a.mono {:href (ws-page-href (:project d) (:ws-id s))} (:ws-id s)] " "
+            (state/slice-state-tag (:column s)) " " (slice-doing (:doing s))))]
+   (c/tabs {:class "drain-tabs"}
+           (for [[k words] drain-tabs] {:label words :href (drain-href d k) :current? (= k tab)}))])
+
+;; ── Overview: needs you ────────────────────────────────────────────────────
+
+(defn- reject-controls
+  "Reject with a reason: the reason is typed into a signal held outside the polled fragment."
+  [d tab n]
+  (let [s (sig "drReason" n)]
+    [:div.drain-reject
+     (c/textarea {"data-bind" s :rows "2" :placeholder "why you reject it"})
+     (c/button {"data-on:click" (post (drain-act-url d tab "reject" n))
+                "data-attr:disabled" (str "!$" s " || !$" s ".trim()")}
+               "Reject with this reason")]))
+
+(defn- proposal-card [d tab {n :seq :keys [reason at counts diff]}]
+  (let [open (sig "drDiff" n)]
+    [:div.drain-need
+     [:h3.drain-section-h (str "Recipe proposal #" n)]
+     [:p reason]
+     [:p.meta (str "proposed " (ago at)) (when (seq counts) (str " · " (diff-counts-line counts)))]
+     (c/quiet-button {"data-on:click" (str "$" open " = !$" open) "data-attr:aria-pressed" (str "$" open)}
+                     "Full diff")
+     [:div {"data-show" (str "$" open)} (diff-block diff)]
+     [:div.drain-acts
+      (c/button {:emphasis :primary "data-on:click" (post (drain-act-url d tab "approve" n))} "Approve")]
+     (reject-controls d tab n)]))
+
+(defn- review-words [{:keys [status findings-remaining remaining-parked passed?]}]
+  (if status
+    (str (name status) (if passed? " — passed" " — not passed") " · "
+         findings-remaining " finding" (when (not= 1 findings-remaining) "s") " remaining · "
+         remaining-parked " parked")
+    "no review under its recipe version yet"))
+
+(defn- checks-block
+  "The three checks land! makes, and the ready gates as one list under the review's one verdict —
+   no pass or fail shown per gate."
+  [{:keys [rests-landed? review cleared? gates]} version]
+  [:div.drain-checks
+   [:ul.drain-list
+    [:li (str "every plan it rests on landed: " (if rests-landed? "yes" "no"))]
+    [:li (str "its newest review under recipe v" version ": " (review-words review))]
+    [:li (str "the coordinator's clearance: " (if cleared? "given" "not given"))]]
+   (when (seq gates)
+     (list [:div.meta (str "Ready gates, judged together by that review — "
+                           (if (:passed? review) "passed" "not passed") ":")]
+           [:ul.drain-list (for [g gates] [:li g])]))])
+
+(defn- pr-line [pr]
+  (if pr [:a {:href pr} pr] [:span.meta "no PR recorded"]))
+
+(defn- disposition-words [{:keys [to plan]}]
+  (case to
+    :follow-up (str "to a follow-up slice, plan #" plan)
+    :closing   "to the closing residue slice"
+    (if to (name to) "no disposition yet")))
+
+(defn- land-card [d tab {:keys [ws-id checks sites pr residue]}]
+  (let [s (first (filter #(= ws-id (:ws-id %)) (:slices d)))]
+    [:div.drain-need
+     [:h3.drain-section-h "Land " [:a.mono {:href (ws-page-href (:project d) ws-id)} ws-id]]
+     (checks-block checks (:version s))
+     [:p "Sites: " (str/join ", " sites)]
+     [:p "PR: " (pr-line pr)]
+     (when (seq residue)
+       [:div [:div.meta "The residue its clearance leaves:"]
+        [:ul.drain-list (for [r residue] [:li [:span.mono (:site r)] " — " (disposition-words (:disposition r))])]])
+     [:div.drain-acts
+      (c/button {:emphasis :primary "data-on:click" (post (drain-act-url d tab "land" ws-id))} "Land")]]))
+
+(defn- escalation-card [d {:keys [ws-id question summary options]}]
+  [:div.drain-need
+   [:h3.drain-section-h "Escalation on " [:a.mono {:href (ws-page-href (:project d) ws-id)} ws-id]]
+   (when (and summary (not= summary question)) [:p.meta summary])
+   [:p question]
+   (when (seq options)
+     [:ul.drain-list (for [o options] [:li (:label o) (when (:consequence o) [:span.meta (str " — " (:consequence o))])])])
+   [:div.drain-acts (c/link-button {:emphasis :primary :href (ws-page-href (:project d) ws-id)} "Answer")]])
+
+(defn- close-card [d tab {:keys [census residue]}]
+  [:div.drain-need
+   [:h3.drain-section-h "Close the drain"]
+   [:p (str "The census reads " (:remaining census) " (reading #" (:seq census) ", " (ago (:at census)) ").")]
+   (if (seq residue)
+     [:div [:div.meta "Residue no landed slice covers yet — the close is refused until it is:"]
+      [:ul.drain-list (for [r residue] [:li [:span.mono (:site r)] " — " (disposition-words (:disposition r))])]]
+     [:p.meta "Every residue item is covered by a landed slice."])
+   [:div.drain-acts
+    (c/button {:emphasis :primary "data-on:click" (post (drain-act-url d tab "close"))} "Close the drain")]])
+
+(defn- needs-section [d tab]
+  (let [needs (:needs d)]
+    (if (seq needs)
+      [:section.drain-section
+       [:h2 "Needs you"]
+       (for [n needs]
+         (case (:kind n)
+           :escalation (escalation-card d n)
+           :proposal   (proposal-card d tab n)
+           :land       (land-card d tab n)
+           :close      (close-card d tab n)))]
+      [:section.drain-section
+       [:p.meta "Nothing waits on you. " (state/owner-tag (get-in d [:next :owner])) " " (get-in d [:next :why])]])))
+
+;; ── Overview: progress ─────────────────────────────────────────────────────
+
+(defn- epoch [iso] (try (.toEpochMilli (java.time.Instant/parse iso)) (catch Exception _ nil)))
+
+(defn- burndown [{:keys [readings marks]}]
+  (let [rs     (filter #(epoch (:at %)) readings)
+        series (for [xs (partition-by :recipe rs)]
+                 {:label (str "recipe v" (:recipe (first xs)))
+                  :points (mapv (fn [r] [(epoch (:at r)) (:remaining r)]) xs)})
+        lo     (some-> (first rs) :at epoch)
+        hi     (some-> (last rs) :at epoch)
+        inside (filter #(when-let [t (epoch (:at %))] (and lo (<= lo t hi))) marks)]
+    (c/chart {:class "drain-burndown"
+              :label "census readings, remaining per recipe version, with exempt sites"
+              :series (vec series)
+              :marks (mapv (fn [m] {:x (epoch (:at m))
+                                    :label (if (= :landing (:kind m))
+                                             (str (:ws-id m) " landed")
+                                             (str "recipe v" (:seq m) " approved"))})
+                           inside)
+              :second {:label "exempt sites"
+                       :points (mapv (fn [r] [(epoch (:at r)) (:exempt r)]) rs)}})))
+
+(defn- poll-words [{:keys [at outcome]}]
+  (when at
+    (str "last checked " (ago at) " — "
+         (cond (:census outcome)    "a new reading"
+               (:unchanged outcome) "unchanged"
+               (:failed outcome)    (str "failed (" (name (:failed outcome)) ")"
+                                         (when-let [x (:detail outcome)] (str ": " x)))
+               :else                "no outcome"))))
+
+(defn- take-words [{:keys [running? started-at outcome at]}]
+  (cond
+    running? (str "taking the census now — started " (ago started-at))
+    outcome  (str "your take " (ago at) ": "
+                  (cond (:census outcome)    (str "a new reading, #" (:census outcome))
+                        (:unchanged outcome) "unchanged"
+                        :else                (str "failed (" (some-> (:failed outcome) name) ")"
+                                                  (when-let [x (:detail outcome)] (str ": " x)))))))
+
+(defn- progress-section [{:keys [progress start census poll take] :as d} tab]
+  [:section.drain-section
+   [:h2 "Progress"]
+   (if-not progress
+     [:p.meta "No census under the current recipe yet."]
+     (list
+      [:div.drain-stats
+       (c/stat {:value (:remaining progress) :label "remaining"
+                :changes [{:delta (:since-previous progress) :label "since the last reading"}
+                          {:delta (:since-start progress) :label "since the start"}]})
+       (c/stat {:value (:drained progress) :label "drained" :good :up})
+       (c/stat {:value (:in-flight progress) :label "in flight"})
+       (c/stat {:value (:untouched progress) :label "untouched"})
+       (c/stat {:value (exempt-words (:exempt progress)) :label "exempt"})]
+      (when (:rose? progress)
+        [:p.meta.meta-failed (str "The count rose " (:since-previous progress)
+                                  " since the reading before, under the same recipe.")])
+      [:p.meta (str "Measured from reading #" (:seq start) ", " (:remaining start) " remaining, taken "
+                    (ago (:at start)) ". Reads " (:remaining census) " since " (ago (:at census)) ".")]))
+   [:p.meta (or (poll-words poll) "the source has not polled this drain yet")]
+   [:div.drain-acts
+    (c/button {"data-on:click" (post (drain-act-url d tab "census"))
+               "data-attr:disabled" (str (boolean (:running? take)))}
+              "Take census now")
+    (when take [:span.meta (str " " (take-words take))])]
+   (when (seq (:readings d)) (burndown d))])
+
+;; ── Overview: the slices board ─────────────────────────────────────────────
+
+(def ^:private board-columns
+  [:building :in-review :ready-to-clear :awaiting-land :landing :landed :closed])
+
+(defn- override-menu
+  "Land on a slice not cleared that slice-unlandable admits: an override inside a menu, behind a
+   confirm naming the coordinator's clearance as the check not passed."
+  [d tab ws-id]
+  (let [m (sig "drMenu" ws-id) k (sig "drConfirm" ws-id)]
+    [:div.drain-override
+     (c/quiet-button {"data-on:click" (str "$" m " = !$" m) "data-attr:aria-pressed" (str "$" m)} "More ▾")
+     [:div {"data-show" (str "$" m " && !$" k)}
+      (c/quiet-button {"data-on:click" (str "$" k " = true")} "Land without the coordinator's clearance…")]
+     [:div.drain-confirm {"data-show" (str "$" k)}
+      [:p (str "The coordinator's clearance has not passed for " ws-id ". Land it anyway, as your override?")]
+      (c/button {:emphasis :danger "data-on:click" (str "$" k " = false; $" m " = false; "
+                                                        (post (drain-act-url d tab "land" ws-id)))}
+                "Land anyway")
+      " "
+      (c/button {"data-on:click" (str "$" k " = false")} "Cancel")]]))
+
+(defn- land-control [d tab {:keys [ws-id column unlandable cleared?]}]
+  (cond
+    (#{:landed :closed :landing} column) nil
+    unlandable                           [:span.meta (:message unlandable)]
+    cleared?                             (c/button {:emphasis :primary "data-on:click" (post (drain-act-url d tab "land" ws-id))} "Land")
+    :else                                (override-menu d tab ws-id)))
+
+(defn- slices-board [d tab]
+  (let [by (group-by :column (:slices d))
+        planned (filter #(= :open (:state %)) (:plans d))]
+    [:section.drain-section
+     [:h2 "Slices"]
+     (if (and (empty? (:slices d)) (empty? planned))
+       [:p.meta "No slice planned or started yet."]
+       [:table.drain-board
+        [:thead [:tr [:th "slice"] [:th "column"] [:th "sites"] [:th "doing"] [:th "PR"] [:th ""]]]
+        [:tbody
+         (for [p planned]
+           [:tr [:td.mono (str "plan #" (:seq p))] [:td [:span.meta "planned"]]
+            [:td (str/join ", " (:sites p))]
+            [:td (when (= (:seq p) (get-in d [:next-start :seq])) [:span.meta "nido starts it next"])]
+            [:td] [:td]])
+         (for [col board-columns, s (get by col)]
+           [:tr
+            [:td.mono [:a {:href (ws-page-href (:project d) (:ws-id s))} (:ws-id s)]
+             [:div.meta (str "plan #" (:plan s) (when (pos? (:misfits s)) (str " · " (:misfits s) " open misfit"
+                                                                              (when (< 1 (:misfits s)) "s"))))]]
+            [:td (state/slice-state-tag (:column s))]
+            [:td (str/join ", " (:sites s))]
+            [:td (slice-doing (:doing s))]
+            [:td (when-not (#{:closed} (:column s)) (pr-line (:pr s)))]
+            [:td (land-control d tab s)]])]])]))
+
+(defn- misfits-and-residue [{:keys [misfits residue]}]
+  (when (or (seq misfits) (seq residue))
+    [:section.drain-section
+     [:h2 "Misfits and residue"]
+     [:table.drain-mr
+      [:thead [:tr [:th "site"] [:th "slice"] [:th "what"] [:th "note"] [:th "answer or disposition"] [:th "open"]]]
+      [:tbody
+       (for [m misfits]
+         [:tr [:td.mono (:site m)] [:td.mono (:slice m)] [:td "misfit"] [:td (:note m)]
+          [:td (if-let [a (:answer m)] (str (name (:as a)) (when-let [x (or (:site a) (:asks a) (:proposal a))] (str " — " x)))
+                       "not yet answered")]
+          [:td (if (:answer m) "no" "yes")]])
+       (for [r residue]
+         [:tr [:td.mono (:site r)] [:td.mono (or (:slice r) "")] [:td "residue"] [:td ""]
+          [:td (disposition-words (:disposition r))]
+          [:td (if (:open? r) "yes" "no — a landed slice covers it")]])]]]))
+
+(defn- overview-tab [d tab]
+  (list (needs-section d tab) (progress-section d tab) (slices-board d tab) (misfits-and-residue d)))
+
+;; ── Coverage ───────────────────────────────────────────────────────────────
+
+(def ^:private site-statuses [:untouched :planned :in-slice :landed :residue :exempt])
+
+(defn- site-visible
+  "The expression a site of `status` named `site` is shown under: the status filter and the text."
+  [status site]
+  (str "($drFilter === '' || $drFilter === '" (name status) "') && "
+       "($drText === '' || " (js-str (str/lower-case site)) ".includes($drText.toLowerCase()))"))
+
+(defn- site-detail [d {:keys [site status why by n]}]
+  [:div.drain-site-detail {"data-show" (str "$drSel === " (js-str site))}
+   [:h3.drain-section-h site " " (state/site-state-tag status)]
+   [:p.meta (str n " counted in the newest reading")]
+   (when why [:p (str "Exempt: " why)])
+   (when (seq (:plans by)) [:p "Plans naming it: " (str/join ", " (map #(str "#" %) (:plans by)))])
+   (when (seq (:slices by))
+     [:p "Slices planning it: " (interpose ", " (for [s (:slices by)] [:a.mono {:href (ws-page-href (:project d) s)} s]))])
+   (when (seq (:residue by)) [:p "Residue items: " (str/join ", " (map #(str "#" %) (:residue by)))])])
+
+(defn- coverage-tab [d]
+  (let [{:keys [tally sites]} d
+        areas (sort-by key (group-by :area sites))]
+    [:section.drain-section
+     [:h2 "Coverage"]
+     [:p.drain-tally
+      (for [st site-statuses]
+        (list (state/site-state-tag st) " "
+              (if (and (= :exempt st) (= :not-reported (:exempt tally)))
+                "exemptions not reported"
+                (str (get tally st 0)))
+              "  "))
+      [:span.meta (str " · " (:total tally) " sites")]]
+     [:div.drain-filters
+      (c/labelled "Status" (c/select {"data-bind" "drFilter"}
+                                     (cons ["" "every status"] (for [st site-statuses] [(name st) (name st)]))))
+      (c/labelled "Site" (c/text-input {"data-bind" "drText" :placeholder "filter by name"}))]
+     (if (empty? sites)
+       [:p.meta "No site known yet: no reading, plan or residue names one."]
+       [:div.drain-areas
+        (for [[a xs] areas
+              :let [f (sig "drArea" a) counts (frequencies (map :status xs))]]
+          [:div.drain-area
+           (c/quiet-button {"data-on:click" (str "$" f " = !$" f) "data-attr:aria-pressed" (str "$" f)}
+                           [:span.mono a] " "
+                           (for [st site-statuses :when (counts st)]
+                             (list (state/site-state-tag st) " " (str (counts st)) " ")))
+           [:ul.drain-sites {"data-show" (str "$" f)}
+            (for [{:keys [site status n] :as x} (sort-by :site xs)]
+              [:li {"data-show" (site-visible status site)}
+               (c/quiet-button {"data-on:click" (str "$drSel = " (js-str site))} [:span.mono site])
+               " " (state/site-state-tag status) " " [:span.meta (str n)]
+               (when (= :exempt status) [:span.meta (str " — " (:why x))])])]])])
+     (for [s sites] (site-detail d s))]))
+
+;; ── Recipe ─────────────────────────────────────────────────────────────────
+
+(defn- recipe-document [{:keys [recipe version]}]
+  (if-not recipe
+    [:p.meta "No recipe is approved yet."]
+    [:div.drain-recipe
+     [:h3.drain-section-h (str "Recipe v" version)]
+     [:div.meta "Steps"]
+     [:ol (for [s (:steps recipe)] [:li s])]
+     [:div.meta "Ready gates"]
+     [:ul.drain-gates (for [g (:ready-gates recipe)] [:li (str "☐ " g)])]
+     [:div.meta "Standing orders"]
+     (if (seq (:standing-orders recipe))
+       [:ul.drain-list (for [o (:standing-orders recipe)] [:li o])]
+       [:p.meta "none"])
+     (c/quiet-button {"data-on:click" "$drCounter = !$drCounter" "data-attr:aria-pressed" "$drCounter"}
+                     "Census counter")
+     [:pre.drain-counter {"data-show" "$drCounter"} (get-in recipe [:counter :command])]]))
+
+(defn- recipe-tab [d tab]
+  (let [{pending :pending rejected :rejected over :passed-over} (group-by :standing (:proposals d))]
+    [:section.drain-section
+     [:h2 "Recipe"]
+     (recipe-document d)
+     (when (seq pending)
+       (list [:h3 "Pending"]
+             (for [n (filter #(= :proposal (:kind %)) (:needs d))] (proposal-card d tab n))))
+     [:h3 "Versions"]
+     (if (empty? (:recipes d))
+       [:p.meta "none yet"]
+       (for [r (reverse (:recipes d))]
+         [:div.drain-version
+          [:p [:strong (str "v" (:seq r))] (str " — approved " (ago (:at r)) " from proposal #" (:proposal r))]
+          [:p (:reason r)]
+          (diff-block (:diff r))]))
+     (when (seq rejected)
+       (list [:h3 "Rejected"]
+             (for [p rejected]
+               [:p (str "#" (:seq p) " — " (:reason p)) [:div.meta (str "rejected: " (:rejection p))]])))
+     (when (seq over)
+       (list [:h3 "Passed over"]
+             (for [p over] [:p.meta (str "#" (:seq p) " — " (:reason p))])))]))
+
+;; ── Activity ───────────────────────────────────────────────────────────────
+
+(defn- activity-tab [{:keys [entries]}]
+  [:section.drain-section
+   [:h2 "Activity"]
+   [:table.drain-activity
+    [:thead [:tr [:th "#"] [:th "when"] [:th "by"] [:th "what"] [:th ""]]]
+    [:tbody
+     (for [{n :seq :keys [at by kind summary]} entries]
+       [:tr [:td.mono (str n)] [:td (ago at) [:div.meta at]] [:td (some-> by name)]
+        [:td (str/replace (name kind) "-" " ")] [:td summary]])]]])
+
+;; ── the page ───────────────────────────────────────────────────────────────
+
+(defn- tab-of [tab] (if (some #(= tab (first %)) drain-tabs) tab :overview))
+
+(defn ^{:malli/schema [:=> [:cat :map :keyword [:? [:maybe :string]]] :string]}
+  drain-fragment
+  "One tab of one drain's page, patched by the poll: its header (on every tab), then Overview
+   (needs you, progress, the slices board, misfits and residue), Coverage (sites by area), Recipe
+   (the recipe as a document, its versions and proposals) or Activity (its ledger in time order)
+   — and what an act was refused for. Every act it renders posts for this drain and tab, and is
+   answered with this fragment."
+  [drain tab & [notice]]
+  (let [tab (tab-of tab)]
+    (str
+     (h/html
+      [:div {:id "drain-tab"}
+       (drain-header drain tab)
+       (when notice [:p.meta.meta-failed notice])
+       (case tab
+         :overview (overview-tab drain tab)
+         :coverage (coverage-tab drain)
+         :recipe   (recipe-tab drain tab)
+         :activity (activity-tab drain))]))))
+
+(defn- drain-signals
+  "The page signals the fragment's folds, filter, selection, confirms and typed reasons live in,
+   declared on the chrome outside the polled fragment and seeded only when missing."
+  [d]
+  (str "{"
+       (str/join ", "
+                 (concat ["drFilter: ''" "drText: ''" "drSel: ''" "drCounter: false"]
+                         (for [a (distinct (map :area (:sites d)))] (str (sig "drArea" a) ": false"))
+                         (for [p (:proposals d) :when (= :pending (:standing p))]
+                           (str (sig "drDiff" (:seq p)) ": false, " (sig "drReason" (:seq p)) ": ''"))
+                         (for [s (:slices d)]
+                           (str (sig "drMenu" (:ws-id s)) ": false, " (sig "drConfirm" (:ws-id s)) ": false"))))
+       "}"))
+
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :map] :keyword] :any]}
+  drain-page
+  "One drain's page: its header — the exit criterion, what established it, when it was
+   chartered, its recipe version, its phase steps and its next move — the tabs, and the tab the
+   URL names, with the page signals its folds, filter and typed text are held in."
+  [ctx drain tab]
+  (let [tab (tab-of tab)]
+    (shell
+     (assoc ctx :active :structure :title (if drain (get-in drain [:charter :exit]) "Drain"))
+     (structure-tabs (:scope ctx) :drains)
+     (if-not drain
+       [:p.meta "No drain here: it is no drain, or it could not be read."]
+       [:div.drain-page {:data-signals__ifmissing (drain-signals drain)
+                         :data-on-interval__duration.5s
+                         (when-visible (str "@get('/_fragment/drain/" (:project drain) "/" (:ws-id drain)
+                                            "?tab=" (name tab) "')"))}
+        (h/raw (drain-fragment drain tab nil))]))))

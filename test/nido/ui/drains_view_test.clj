@@ -1,140 +1,161 @@
 (ns nido.ui.drains-view-test
-  "The drains page as an operating surface, over literal drain values: each card leads with its
-   phase and the one act it owes the person, stands escalations and proposals as sections of
-   their own, shows each proposal as the recipe it would install diffed line by line against the
-   current one, and renders every reading the value carries — with nothing folded inside #drains."
+  "The drains index and a drain's page, rendered from view-drains' value: a row per open drain
+   linking to its page, a header on every tab, Needs you only while a decision is owed, Land
+   beside its checks and primary only on a cleared slice, exemption said as its own status and
+   never as zero, and every fold, filter and typed reason held in a signal outside the fragment."
   (:require
+   [babashka.fs :as fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
-   [nido.ui.views :as views]))
+   [nido.coordinator.record.drain :as drain]
+   [nido.coordinator.record.workstream :as ws]
+   [nido.coordinator.source.drain :as source-drain]
+   [nido.coordinator.view.drains :as view]
+   [nido.platform.core :as core]
+   [nido.review.stages :as stages]
+   [nido.ui.views :as views]
+   [tasks.nido-review :as review]))
 
-(def ^:private current
-  {:steps ["read the site" "rewrite the call" "run the tests"] :ready-gates ["bb test"]
-   :standing-orders [] :counter {:command "bb count"}})
+(defn- with-tmp [f]
+  (let [tmp (fs/create-temp-dir)]
+    (try (with-redefs [core/nido-root (constantly (str tmp))
+                       source-drain/last-poll (constantly {:at "2026-11-30T10:00:00Z" :outcome {:unchanged 3}})]
+           (f))
+         (finally (fs/delete-tree tmp)))))
 
-(def ^:private proposed
-  {:steps ["rewrite the call" "read the site" "run the tests"] :ready-gates ["bb test" "review"]
-   :standing-orders ["never touch main"] :plan-template "sites:\nwhy:" :counter {:command "bb count"}})
+(def ^:private p :brian)
 
-(defn- a-drain [& {:as over}]
-  (merge {:project "brian" :ws-id "d1" :phase :draining :version 3 :recipe current
-          :charter {:exit "wrap-conn deleted" :established-by {:ws-id "ws-origin"} :at "2026-11-20T10:00:00Z"}
-          :proposals [] :census {:seq 9 :remaining 4 :groups [{:dir "src/a" :count 3} "src/b"] :at "2026-11-26T10:00:00Z"}
-          :trend [7 5 4]
-          :plans [{:seq 11 :sites ["src/p.clj"] :rests-on [8] :start :after-landing :state :open}]
-          :slices [{:ws-id "s-old" :plan 5 :started-at "2026-11-21T00:00:00Z" :state :cleared :sites ["src/x.clj"] :misfits 1}
-                   {:ws-id "s-new" :plan 6 :started-at "2026-11-22T00:00:00Z" :state :cleared :sites ["src/y.clj"] :misfits 0}
-                   {:ws-id "s-run" :plan 7 :started-at "2026-11-23T00:00:00Z" :state :started :sites ["src/z.clj"] :misfits 0}]
-          :by-state {:cleared 2 :started 1}
-          :misfits [{:seq 12 :slice "s-old" :site "src/x.clj:40" :note "macro call site"}]
-          :residue [{:seq 13 :site "src/r.clj" :disposition {:to :follow-up :plan 11}}
-                    {:seq 14 :site "src/q.clj" :disposition nil}]
-          :escalations []}
-         over))
+(def ^:private a-recipe
+  {:steps ["move it"] :ready-gates ["bb test green" "review converged"] :standing-orders ["keep it small"]
+   :counter {:command "bb countdown"}})
 
-(defn- html [d] (views/drains-fragment [d] nil "brian"))
+(defn- passed! [s]
+  (with-redefs [stages/project+ws-from-cwd (fn [_] [p s])]
+    (review/append-review-entry! "/wt" {:status :converged :findings []
+                                        :design (stages/discover-design-record "/wt")}
+                                 {:summary {:rounds 1 :fix-attempts 0} :target {:base "main" :base-rev "abc"}}
+                                 "/runs/r/report.json")))
 
-(defn- primaries [h] (re-seq #"class=\"btn btn-primary\"[^>]*>([^<]*)<" h))
+(defn- a-drain [& [exempt]]
+  (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "wrap-conn deleted"})
+        v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "first cut" :recipe a-recipe}))
+        c (drain/record-census! p d (cond-> {:recipe v :remaining 3 :groups [{:group "brian.a.x" :n 2} {:group "brian.b.y" :n 1}]}
+                                      exempt (assoc :exempt exempt)))]
+    {:d d :v v :c c}))
 
-(defn- lead-of [h]
-  (second (re-find #"class=\"drain-lead\">(.*?)</div>" h)))
+(defn- frag [d tab] (views/drain-fragment (view/drain p d) tab nil))
 
-(deftest one-due-act-leads-each-drain
-  (testing "Answer outranks everything, and names the first escalation in the value's order"
-    (let [h (html (a-drain :escalations [{:seq 2 :question "which?"} {:seq 3 :question "later" :slice "s-old"}]
-                           :proposals [{:seq 20 :reason "r" :at "2026-11-26T00:00:00Z" :recipe proposed}]
-                           :phase :recipe-proposed))]
-      (is (= ["Answer"] (map second (primaries h))))
-      (is (str/includes? (lead-of h) "/workstreams/brian/d1") "the drain's own escalation, first in order")))
-  (testing "Approve the oldest pending proposal"
-    (let [h (html (a-drain :phase :recipe-proposed
-                           :proposals [{:seq 21 :reason "b" :at "x" :recipe proposed}
-                                       {:seq 20 :reason "a" :at "x" :recipe proposed}]))]
-      (is (= ["Approve proposal #20"] (map second (primaries h))))
-      (is (str/includes? (lead-of h) "/drains/brian/d1/approve/20?scope=brian"))))
-  (testing "Land the oldest-started cleared slice"
-    (let [h (html (a-drain))]
-      (is (= ["Land s-old"] (map second (primaries h))))))
-  (testing "Close once the census reads zero"
-    (let [h (html (a-drain :phase :exhausted :slices [] :by-state {} :misfits []))]
-      (is (= ["Close the drain"] (map second (primaries h))))))
-  (testing "a drain that owes the person nothing shows its phase tag and no primary act"
-    (let [h (html (a-drain :slices [] :by-state {} :misfits []))]
-      (is (empty? (primaries h)))
-      (is (str/includes? (lead-of h) "chip tag-working")))))
+(deftest the-index-lists-each-open-drain-linking-to-its-page
+  (with-tmp
+    (fn []
+      (let [{:keys [d]} (a-drain)
+            html (views/drains-fragment [(view/drain p d) {:project "nido" :unreadable "ledger gone"}])]
+        (is (str/includes? html (str "/structure/drains/brian/" d)))
+        (is (str/includes? html "wrap-conn deleted"))
+        (is (str/includes? html "exemptions not reported") "no exempt list: never zero")
+        (is (str/includes? html "nido&apos;s drains could not be read: ledger gone"))
+        (is (str/includes? html "<meter"))))))
 
-(deftest escalations-stand-as-their-own-section
-  (let [h (html (a-drain :escalations [{:seq 2 :question "which way?"}
-                                       {:seq 3 :summary "reseat failed" :question "retry?" :slice "s-old"}]))]
-    (is (str/includes? h ">Escalations</h3>"))
-    (is (str/includes? h "which way?"))
-    (is (str/includes? h "reseat failed"))
-    (is (str/includes? h "/workstreams/brian/s-old") "a slice's escalation is answered on the slice")))
+(deftest the-header-is-on-every-tab-and-each-tab-is-a-link
+  (with-tmp
+    (fn []
+      (let [{:keys [d]} (a-drain)]
+        (doseq [tab [:overview :coverage :recipe :activity]]
+          (testing tab
+            (let [html (frag d tab)]
+              (is (str/includes? html "<h1>wrap-conn deleted</h1>"))
+              (is (str/includes? html "aria-current=\"step\"") "the phase steps")
+              (is (str/includes? html "Next move:"))
+              (is (re-find (re-pattern (str "aria-current=\"page\"[^>]*\\?tab=" (name tab) "\"")) html)
+                  "the current tab is the URL's")
+              (is (not (re-find #"<details|<dialog" html)) "no fold whose state lives in the DOM"))))))))
 
-(deftest proposal-shown-as-its-recipe-diffed
-  (let [h (html (a-drain :phase :recipe-proposed
-                         :proposals [{:seq 20 :reason "cover macros" :at "2026-11-26T09:00:00Z" :recipe proposed}]))]
-    (is (str/includes? h ">Recipe proposal #20</h3>"))
-    (is (str/includes? h "cover macros"))
-    (is (str/includes? h "2026-11-26T09:00:00Z") "its timestamp")
-    (doseq [field ["steps" "ready gates" "standing orders" "plan template" "census counter"]]
-      (is (str/includes? h (str "<div class=\"rd-field-h\">" field "</div>")) field))
-    (testing "a reorder of steps is not shown as no change"
-      (is (or (str/includes? h "rd-add\" title=\"added\"><span class=\"rd-sign\">+</span>read the site")
-              (str/includes? h "rd-add\" title=\"added\"><span class=\"rd-sign\">+</span>rewrite the call")))
-      (is (re-find #"rd-del[^>]*><span class=\"rd-sign\">−</span>(read the site|rewrite the call)" h)))
-    (is (str/includes? h "rd-same\" title=\"unchanged\"><span class=\"rd-sign\"> </span>bb test")
-        "a line both hold in the same place is unchanged")
-    (is (str/includes? h "rd-add\" title=\"added\"><span class=\"rd-sign\">+</span>review"))
-    (is (str/includes? h "rd-same\" title=\"unchanged\"><span class=\"rd-sign\"> </span>command: bb count")))
-  (testing "with no current recipe, every line is added"
-    (let [h (html (a-drain :phase :recipe-proposed :version nil :recipe nil
-                           :proposals [{:seq 2 :reason "first cut" :at "x" :recipe proposed}]))]
-      (is (not (str/includes? h "rd-same")))
-      (is (not (str/includes? h "rd-del")))
-      (is (str/includes? h "+</span>never touch main")))))
+(deftest needs-you-only-while-a-decision-is-owed-and-land-beside-its-checks
+  (with-tmp
+    (fn []
+      (let [{:keys [d c]} (a-drain)]
+        (is (not (str/includes? (frag d :overview) "Needs you")) "nothing owed: no section")
+        (is (str/includes? (frag d :overview) "Nothing waits on you"))
+        (let [s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["brian.a.x"] :rests-on [] :census c}) :nido)]
+          (testing "an uncleared slice slice-unlandable refuses shows why, and no Land"
+            (let [html (frag d :overview)]
+              (is (str/includes? html "has not passed its newest review"))
+              (is (not (str/includes? html (str "/land/" s))))))
+          (passed! s)
+          (testing "uncleared and admitted: Land only as an override behind a confirm"
+            (let [html (frag d :overview)]
+              (is (str/includes? html "Land without the coordinator&apos;s clearance")
+                  "inside a menu")
+              (is (str/includes? html "Land anyway"))
+              (is (not (re-find #"btn btn-primary[^>]*/land/" html)) "never primary")))
+          (drain/clear-slice! p d s [])
+          (let [html (frag d :overview)]
+            (is (str/includes? html "Needs you"))
+            (is (re-find (re-pattern (str "btn btn-primary[^>]*/land/" s)) html) "primary on a cleared slice")
+            (is (str/includes? html "no PR recorded"))
+            (is (str/includes? html "Ready gates, judged together by that review — passed"))
+            (is (str/includes? html "bb test green"))
+            (is (str/includes? html "the coordinator&apos;s clearance: given"))))))))
 
-(deftest a-multiline-recipe-entry-diffs-line-by-line
-  (let [cur  {:steps ["edit the site\n  then rerun" "bb test"] :counter {:command "bb count\n  --all"}}
-        prop {:steps ["edit the site\n  then review" "bb test"] :counter {:command "bb count\n  --fast"}}
-        h    (html (a-drain :phase :recipe-proposed :recipe cur
-                            :proposals [{:seq 4 :reason "r" :at "x" :recipe prop}]))]
-    (is (str/includes? h "rd-same\" title=\"unchanged\"><span class=\"rd-sign\"> </span>edit the site<")
-        "the unchanged first line of a multiline step stays unchanged")
-    (is (str/includes? h "rd-del\" title=\"removed\"><span class=\"rd-sign\">−</span>  then rerun<"))
-    (is (str/includes? h "rd-add\" title=\"added\"><span class=\"rd-sign\">+</span>  then review<"))
-    (is (str/includes? h "rd-same\" title=\"unchanged\"><span class=\"rd-sign\"> </span>command: bb count<"))
-    (is (str/includes? h "rd-add\" title=\"added\"><span class=\"rd-sign\">+</span>  --fast<"))))
+(deftest a-proposal-card-carries-its-reason-counts-diff-and-reject
+  (with-tmp
+    (fn []
+      (let [{:keys [d]} (a-drain)
+            n (drain/propose-recipe! p d {:reason "add a gate" :recipe (update a-recipe :ready-gates conj "lint")})
+            html (frag d :overview)]
+        (is (str/includes? html "add a gate"))
+        (is (str/includes? html "ready gates +1 −0"))
+        (is (str/includes? html (str "/approve/" n)))
+        (is (str/includes? html (str "/reject/" n)))
+        (is (str/includes? html (str "data-bind=\"drReason_" n "\"")) "the reason lives in a signal")
+        (is (str/includes? html (str "data-show=\"$drDiff_" n "\"")) "the full diff behind a control")))))
 
-(deftest every-carried-reading-rendered
-  (let [h (html (a-drain))]
-    (testing "plans" (is (str/includes? h "#11")) (is (str/includes? h "src/p.clj"))
-      (is (str/includes? h "rests on #8")) (is (str/includes? h "starts after they land")))
-    (testing "misfits under their slice" (is (str/includes? h "src/x.clj:40")) (is (str/includes? h "macro call site"))
-      (is (< (str/index-of h "s-old") (str/index-of h "macro call site") (str/index-of h "s-new"))))
-    (testing "residue with its disposition, or none"
-      (is (str/includes? h "to a follow-up slice, plan #11"))
-      (is (str/includes? h "src/q.clj</span> — no disposition yet")))
-    (testing "the census and its groups" (is (str/includes? h "4 remaining"))
-      (is (str/includes? h "dir src/a · count 3")) (is (str/includes? h "src/b")))
-    (testing "the charter's provenance" (is (str/includes? h "ws-origin")) (is (str/includes? h "2026-11-20T10:00:00Z")))
-    (testing "slices as state tags with their sites"
-      (is (str/includes? h "chip tag-you")) (is (str/includes? h "src/z.clj")))))
+(deftest progress-freshness-and-the-burndown
+  (with-tmp
+    (fn []
+      (let [{:keys [d v]} (a-drain)]
+        (drain/record-census! p d {:recipe v :remaining 4 :groups [{:group "brian.a.x" :n 3} {:group "brian.b.y" :n 1}]
+                                   :exempt [{:site "brian.gen.z" :why "generated"}]})
+        (let [html (frag d :overview)]
+          (is (str/includes? html "The count rose 1"))
+          (is (str/includes? html "Measured from reading #"))
+          (is (str/includes? html "last checked"))
+          (is (str/includes? html "Take census now"))
+          (is (str/includes? html "class=\"chart drain-burndown\""))
+          (is (str/includes? html "exempt sites not reported, 1") "the first reading's gap, then its count"))))))
 
-(deftest slice-state-totals-said-by-the-state-chip
-  (let [h (html (a-drain))]
-    (is (str/includes? h "2 <span class=\"chip tag-you\" title=\"cleared by the coordinator — yours to land\">cleared</span>"))
-    (is (str/includes? h "1 <span class=\"chip tag-working\" title=\"the slice&apos;s session is building it\">started</span>"))
-    (is (not (str/includes? h "2 cleared")))))
+(deftest coverage-shows-exemption-as-its-own-status-with-its-why
+  (with-tmp
+    (fn []
+      (let [{:keys [d]} (a-drain [{:site "brian.gen.z" :why "generated code"}])
+            html (frag d :coverage)]
+        (is (str/includes? html "generated code"))
+        (is (str/includes? html "tag-exempt"))
+        (is (str/includes? html "data-bind=\"drFilter\""))
+        (is (str/includes? html "brian.a")) "grouped by area")
+      (let [{:keys [d]} (a-drain)]
+        (is (str/includes? (frag d :coverage) "exemptions not reported"))))))
 
-(deftest trend-drawn-as-a-sparkline
-  (let [h (html (a-drain))]
-    (is (str/includes? h "<svg aria-label=\"census readings under the current recipe: 7, 5, 4\""))
-    (is (not (str/includes? h " → ")) "no arrow-joined trend")
-    (is (not (str/includes? h "style=")))))
+(deftest recipe-and-activity
+  (with-tmp
+    (fn []
+      (let [{:keys [d]} (a-drain)
+            n (drain/propose-recipe! p d {:reason "nah" :recipe a-recipe})]
+        (drain/reject-proposal! p d n "not this")
+        (let [html (frag d :recipe)]
+          (is (str/includes? html "Recipe v"))
+          (is (str/includes? html "☐ bb test green"))
+          (is (str/includes? html "first cut"))
+          (is (str/includes? html "rejected: not this")))
+        (let [html (frag d :activity)
+              kinds (map second (re-seq #"<td>(drain|recipe proposed|recipe|census|recipe rejected)</td>" html))]
+          (is (= ["drain" "recipe proposed" "recipe" "census" "recipe proposed" "recipe rejected"] kinds)))))))
 
-(deftest nothing-folded-in-the-polled-fragment
-  (is (not (str/includes? (html (a-drain :phase :recipe-proposed
-                                         :escalations [{:seq 2 :question "q"}]
-                                         :proposals [{:seq 20 :reason "r" :at "x" :recipe proposed}]))
-                          "<details"))))
+(deftest the-page-seeds-its-signals-outside-the-polled-fragment
+  (with-tmp
+    (fn []
+      (let [{:keys [d]} (a-drain)
+            page (str (views/drain-page {:scope "brian"} (view/drain p d) :coverage))]
+        (is (str/includes? page "data-signals__ifmissing"))
+        (is (str/includes? page (str "/_fragment/drain/brian/" d "?tab=coverage")) "the poll fetches the tab it is on")
+        (is (< (str/index-of page "data-signals__ifmissing") (str/index-of page "id=\"drain-tab\"")))))))

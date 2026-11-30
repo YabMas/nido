@@ -29,6 +29,18 @@
 ;; ---------------------------------------------------------------------------
 ;; Response helpers
 
+(defn- drain-tab
+  "The drain-page tab a request names in ?tab=, overview when it names none."
+  [req]
+  (keyword (or (second (re-find #"(?:^|&)tab=([a-z]+)" (str (:query-string req)))) "overview")))
+
+(defn- drain-fragment-html
+  "Drain `ws-id` of `project`'s tab `tab` as its poll and its acts answer it, naming `notice`."
+  [project ws-id tab notice]
+  (if-let [d (work/drain project ws-id)]
+    (views/drain-fragment d tab notice)
+    (str "<div id=\"drain-tab\"><p class=\"meta\">No drain here: it is no drain, or it could not be read.</p></div>")))
+
 (defn- html-response [status body]
   {:status status
    :headers {"Content-Type" "text/html; charset=utf-8"}
@@ -890,15 +902,22 @@
         (work/with-request-read
          #(sse-response (sse-fragment (views/drains-fragment (work/drains scope) refused scope)))))
 
-      ;; POST /drains/:project/:ws-id/:act[/:arg] — the person's acts on a drain: approve a
-      ;; recipe proposal, land a slice, close the drain. Answers the refreshed list under the
-      ;; scope the page was requested from, naming a refusal when the records did not support it.
+      ;; POST /drains/:project/:ws-id/:act[/:arg]?tab= — the person's acts on a drain from its
+      ;; page: approve or reject (its reason riding the signal body) a recipe proposal, land a
+      ;; slice, close the drain, take its census now. Answers the tab it was posted from, naming a
+      ;; refusal when the records did not support it.
       (and (#{4 5} (count segs)) (= "drains" (first segs)))
       (let [[_ project ws-id act arg] segs
-            scope (:scope (view-state/parse req))
-            {:keys [refused]} (work/drain-act! project ws-id (keyword act) arg)]
+            tab   (drain-tab req)
+            b     (when (= "reject" act) (parse-json-body body))
+            {:keys [refused]}
+            (case act
+              "census" (do (work/drain-census! (keyword project) ws-id) {})
+              "reject" (work/drain-act! project ws-id :reject
+                                        (str arg " " (get b (keyword (str "drReason_" arg)))))
+              (work/drain-act! project ws-id (keyword act) arg))]
         (work/with-request-read
-         #(sse-response (sse-fragment (views/drains-fragment (work/drains scope) refused scope)))))
+         #(sse-response (sse-fragment (drain-fragment-html project ws-id tab refused)))))
 
       ;; POST /ops/... — ambient ops levers (halt/resume, breaker clear, fire).
       ;; Every lever responds with the refreshed ops fragment + rail status.
@@ -969,6 +988,11 @@
     {:path "/operations/review-queue" :title "Review queue"}
     {:path "/structure" :title "Structure"}
     {:path "/structure/drains" :title "Drains"}
+    {:path "/structure/drains/:project/:ws-id" :title "A drain's page"
+     :instance (fn [{:keys [project]}]
+                 (some->> (first (remove :unreadable (work/drains (name project))))
+                          :ws-id (str "/structure/drains/" (name project) "/")))
+     :found-by "the project's first open drain (work/drains)"}
     {:path "/presentation" :title "Presentation"}
     {:path "/domain" :title "Domain"}
     {:path "/functionality" :title "Functionality"}
@@ -1146,6 +1170,20 @@
           (if (and (= 3 (count segments)) (not (str/ends-with? uri "/")))
             {:status 302 :headers {"Location" (str uri "/" (some->> (:query-string req) (str "?")))}}
             (structure/forward project (str/join "/" (drop 3 segments)) (:query-string req))))
+
+        ;; GET /structure/drains/:project/:ws-id?tab= — one drain's page, on the tab the URL names
+        (and (= 4 (count segments)) (= ["structure" "drains"] (subvec segments 0 2)))
+        (let [vs      (view-state req)
+              project (nth segments 2)]
+          (page-response (:scope vs)
+                         (views/drain-page (rail-ctx req :structure (:scope vs) (needs-screen vs))
+                                           (work/drain project (nth segments 3))
+                                           (drain-tab req))))
+
+        ;; GET /_fragment/drain/:project/:ws-id?tab= — SSE refresh of that tab (patches #drain-tab)
+        (and (= 4 (count segments)) (= ["_fragment" "drain"] (subvec segments 0 2)))
+        (sse-response (sse-fragment (drain-fragment-html (nth segments 2) (nth segments 3)
+                                                         (drain-tab req) nil)))
 
         ;; GET /_fragment/workstream/:project/:ws-id — SSE pane refresh (patches #ws-pane)
         (and (= 4 (count segments)) (= "_fragment" (first segments)) (= "workstream" (nth segments 1)))

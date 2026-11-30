@@ -478,6 +478,25 @@
         .drain-acts { margin:var(--space-6) 0 0; }
         .drain-trend { margin:var(--space-4) 0; }
         .drain-misfits td { padding-top:0; }
+        .drain-index td { vertical-align:top; }
+        .drain-index td:nth-child(2) { min-width:180px; }
+        .drain-head { margin:0 0 var(--space-14); display:flex; flex-direction:column; gap:var(--space-8); }
+        .drain-head h1 { margin:0; }
+        .drain-next { margin:0; }
+        .drain-need { border:1px solid var(--border); border-radius:var(--radius-6); padding:var(--space-10) var(--space-12);
+                      margin:var(--space-8) 0; max-width:var(--measure); }
+        .drain-stats { display:flex; flex-wrap:wrap; gap:var(--space-18); margin:var(--space-6) 0; }
+        .drain-burndown { margin:var(--space-10) 0; }
+        .drain-reject { display:flex; flex-direction:column; gap:var(--space-4); margin:var(--space-8) 0 0; max-width:var(--measure); }
+        .drain-confirm { border:1px solid var(--failed-border); border-radius:var(--radius-4); padding:var(--space-6) var(--space-8);
+                         margin:var(--space-4) 0; }
+        .drain-board td, .drain-mr td, .drain-activity td { vertical-align:top; }
+        .drain-filters { display:flex; gap:var(--space-12); margin:var(--space-8) 0; max-width:var(--measure); }
+        .drain-area { margin:var(--space-4) 0; }
+        .drain-sites { list-style:none; margin:var(--space-2) 0 var(--space-8) var(--space-16); padding:0; }
+        .drain-site-detail { border-left:2px solid var(--border); padding-left:var(--space-10); margin:var(--space-10) 0; }
+        .drain-gates { list-style:none; padding-left:0; }
+        .drain-counter { white-space:pre-wrap; font-size:var(--fs-xs); }
         .chip.tag-you { background:var(--needs-bg); color:var(--needs); }
         .chip.tag-working { background:var(--working-bg); color:var(--working); }
         .chip.tag-ok { background:var(--ok-bg); color:var(--ok); }
