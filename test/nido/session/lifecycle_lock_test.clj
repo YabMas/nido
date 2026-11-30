@@ -183,3 +183,45 @@
         (is (= [[:session-start nil]] @admits) "admitted once, with no lifecycle lock held")
         (is (= 1 @starts) "the start ran, under that lease")
         (is (empty? @kept) "asking for the lease is not a failed start")))))
+
+(deftest a-restart-is-admitted-before-it-stops-anything
+  ;; A pass unwound after its stop would be run again on a session the stop had taken off its
+  ;; runtime: its runtime key and its Run link gone.
+  (let [events  (atom [])
+        started (atom nil)]
+    (with-session {:stop  (fn [& _] (swap! events conj :stop))
+                   :start (fn [_ opts]
+                            (admission/admitted-start :session-start {}
+                                                      #(do (swap! events conj :start)
+                                                           (reset! started opts)))
+                            nil)}
+      (fn [kept]
+        (with-redefs [admission/admit!   (fn [kind _] (swap! events conj [:admit kind]) {:id "l" :kind kind})
+                      admission/release! (constantly nil)
+                      nido.session.run-link/run-dir (fn [_] (when-not (some #{:stop} @events) "/runs/r1"))]
+          (lifecycle/restart! "feat" {:project "brian" :runtime-key "ws-1"}))
+        (is (= [[:admit :session-start] :stop :start] @events) "admitted once, before the stop")
+        (is (= "ws-1" (:runtime-key @started)))
+        (is (= "/runs/r1" (:run-dir @started)) "the Run link the stop removes is kept")
+        (is (empty? @kept))))))
+
+(deftest a-verb-takes-its-fukan-lease-before-its-locks
+  ;; A briefing's design render under the verb's locks runs a fukan reading: its lease is taken
+  ;; with the verb's own, holding no lock, and the reading runs under it rather than waiting.
+  (let [admits (atom []) argv (atom nil)
+        start  (fn [& _]
+                 (admission/admitted-start
+                  :session-start {}
+                  #(reset! argv (admission/wrap-command :fukan ["fukan" "describe"]))))]
+    (with-session {:start start}
+      (fn [kept]
+        (with-redefs [nido.design.check/design-of (constantly {:cmd ["fukan"]})
+                      admission/admit!   (fn [kind _]
+                                           (swap! admits conj [kind (lock/holder lock-name)])
+                                           {:id (str "l-" (name kind)) :kind kind})
+                      admission/release! (constantly nil)]
+          (lifecycle/up! "feat" {:project "brian"}))
+        (is (= [[:session-start nil] [:fukan nil]] @admits) "both admitted, no lifecycle lock held")
+        (is (= ["\"l-fukan\""] (->> @argv (drop-while #(not= ":held" %)) rest (take 1)))
+            "the reading runs under the verb's fukan lease, waiting for nothing")
+        (is (empty? @kept))))))

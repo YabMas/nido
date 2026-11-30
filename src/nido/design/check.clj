@@ -283,7 +283,8 @@
    authors two instances of one name — where fukan's names whichever namespace required it first."
   [design worktree ns-name]
   (when-let [argv (load-cmd design)]
-    (let [proc (process/process (concat argv [(str "(require '" ns-name ")")])
+    ;; A fukan process like any reading: started only once a :fukan lease admits it.
+    (let [proc (process/process (admission/wrap-command :fukan (conj (vec argv) (str "(require '" ns-name ")")))
                                 {:dir (str worktree) :out :string :err :string})
           done (deref proc load-trace-timeout-ms ::timeout)]
       (when (= ::timeout done) (process/destroy-tree proc))

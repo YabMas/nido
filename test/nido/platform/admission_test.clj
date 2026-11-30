@@ -400,3 +400,40 @@
 (deftest a-scope-that-starts-nothing-takes-no-lease
   (swap! reading assoc :available-bytes 0)
   (is (= :done (admission/with-admission-scope :light {} (constantly :done)))))
+
+(deftest a-scope-takes-every-lease-it-needs-before-its-first-run
+  ;; A lease-first scope runs its verb once, every lease taken before it; a command of a kind the
+  ;; scope holds runs under that lease instead of waiting for one under the verb's locks.
+  (let [runs (atom 0) argv (atom nil)]
+    (admission/with-admission-scope
+     :light {:lease-first? true :with #{:heavy}}
+     (fn []
+       (swap! runs inc)
+       (is (= 2 (count (:leases (admission/status)))) "both leases held before the verb runs")
+       (admission/admitted-start :light {} (constantly nil))
+       (reset! argv (admission/wrap-command :heavy ["true"]))))
+    (is (= 1 @runs))
+    (is (some #{":held"} @argv))
+    (is (not (some #{":nested-in"} @argv)))
+    (is (empty? (:leases (admission/status))) "released once the verb ends")))
+
+(deftest a-scope-takes-a-kind-it-was-not-told-of-holding-nothing
+  (let [runs (atom 0) locked (atom false) argv (atom nil)]
+    (admission/with-admission-scope
+     :light {}
+     (fn []
+       (swap! runs inc)
+       (reset! locked true)
+       (try
+         (admission/admitted-start :light {} (constantly nil))
+         (reset! argv (admission/wrap-command :heavy ["true"]))
+         (finally (reset! locked false)))))
+    (is (= 3 @runs) "run again once per lease it found it needed")
+    (is (some #{":held"} @argv))))
+
+(deftest a-held-command-adopts-its-callers-lease
+  (let [lease (admission/admit! :heavy {})]
+    (is (= (:id lease) (:id (admission/live-lease (:id lease) :heavy))))
+    (is (nil? (admission/live-lease (:id lease) :light)) "only of its own kind")
+    (admission/release! lease)
+    (is (nil? (admission/live-lease (:id lease) :heavy)) "never one that has ended")))

@@ -30,6 +30,7 @@
    [babashka.fs :as fs]
    [babashka.process :refer [shell]]
    [clojure.string :as str]
+   [nido.design.check :as design]
    [nido.platform.admission :as admission]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
@@ -686,14 +687,16 @@
    of the owning pid as the holder, so it cannot serialize threads on its own.
    It is taken only at the outermost hold, because the file lock's release is
    not counted: a nested verb (restart! -> down!) would drop it early."
-  [instance-id verb f]
-  ;; Opened before the first lock: a start under these locks never waits for memory holding
-  ;; them — it unwinds them, the scope waits for its lease holding nothing, and runs the verb
-  ;; again under it (`admission/with-admission-scope`).
-  (admission/with-admission-scope
-   :session-start
-   {:on-wait #(core/log-step (str "Waiting for memory before " (name verb) " of " instance-id ": " %))}
-   #(with-session-lock* instance-id verb f)))
+  ([instance-id verb f] (with-session-lock instance-id verb {} f))
+  ([instance-id verb scope f]
+   ;; Opened before the first lock: a start under these locks never waits for memory holding
+   ;; them — it unwinds them, the scope waits for its lease holding nothing, and runs the verb
+   ;; again under it (`admission/with-admission-scope`). `scope` says what else the scope takes
+   ;; before its locks: `:with` kinds, and `:lease-first?` for a verb that may not be run twice.
+   (admission/with-admission-scope
+    :session-start
+    (assoc scope :on-wait #(core/log-step (str "Waiting for memory before " (name verb) " of " instance-id ": " %)))
+    #(with-session-lock* instance-id verb f))))
 
 (defn- with-session-lock*
   "`with-session-lock` inside its admission scope: the two lock layers."
@@ -728,13 +731,33 @@
    the session is on is not chosen by a verb that has not waited — the locks of the runtime it is
    on and the one it comes up on, sorted by id. One session's verbs therefore run one at a time
    whatever runtime keys their callers pass, and two verbs moving sessions between the same two
-   runtimes in opposite directions take those locks in the same order."
-  [name opts verb f]
-  (let [[project-name _] (resolve-project opts)]
+   runtimes in opposite directions take those locks in the same order.
+
+   Every lease the verb needs is taken before the first of those locks, by its admission scope:
+   `:lease-first? true` for a verb that stops or alters something before it starts, so no pass of
+   it is unwound past that; the first pass's `ctx` is what a pass run again is handed."
+  ([name opts verb f] (with-lifecycle-locks name opts verb {} f))
+  ([name opts verb {:keys [lease-first?]} f]
+  (let [{:keys [project-name wt-path instance-id on]} (with-context name opts)
+        ;; Its leases are all taken before its locks: a briefing's design render runs a fukan
+        ;; reading, which may never wait under them (`admission/wrap-command`).
+        scope {:with         (if (design/design-of project-name wt-path) #{:fukan} #{})
+               ;; A start verb stops, moves or creates before it starts: admitted first, it
+               ;; never unwinds past what it did. Only a session up where it would come up
+               ;; again — an `up` that may start nothing — reads first whether it needs one.
+               :lease-first? (if (= :up verb)
+                               ;; A `:wait false` up starts nothing here — its boot is admitted in
+                               ;; its own process — so it never waits for memory to return.
+                               (and (not= on instance-id) (not (false? (:wait opts))))
+                               (boolean lease-first?))}
+        ;; Read under the session's lock by the first pass, and kept: a pass the scope unwinds
+        ;; to take a lease may have stopped the session, and its replay acts on the session as
+        ;; the first pass found it — the runtime it was on, under the locks it took.
+        seen  (atom nil)]
     (with-session-lock
-     (str "member-" (state/session-key project-name name)) verb
+     (str "member-" (state/session-key project-name name)) verb scope
      (fn []
-       (let [{:keys [instance-id on wt-path] :as ctx} (with-context name opts)]
+       (let [{:keys [instance-id on wt-path] :as ctx} (or @seen (clojure.core/reset! seen (with-context name opts)))]
          ((reduce (fn [inner rt] #(with-session-lock rt verb inner))
                   (fn []
                     ;; Before the verb's first stop: a start refused after it would leave the
@@ -742,7 +765,7 @@
                     (when-not (#{:down :destroy} verb)
                       (engine/refuse-start-in-backing-worktree! name wt-path instance-id))
                     (f ctx))
-                  (reverse (sort (distinct (remove nil? [on instance-id])))))))))))
+                  (reverse (sort (distinct (remove nil? [on instance-id]))))))))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :map]}
   session-coords
@@ -936,13 +959,17 @@
   [name opts]
   (let [{:keys [project-name project-dir branch base]} (with-context name opts)
         _       (refuse-unnameable! name branch)
-        profile (effective-profile project-name opts)]
+        profile (effective-profile project-name opts)
+        ;; Whether the worktree existed, as the first pass found it: a pass the scope runs again
+        ;; finds the worktree the first one made, and is still the start that made it.
+        found   (atom nil)]
     (with-lifecycle-locks
      name opts :up
      (fn [{:keys [wt-path runtime-key] :as ctx}]
        ;; Read under the lock: a verb we waited for may have just created it.
-       (let [existed?  (fs/exists? wt-path)
-             poisoned? (and existed? (jj-worktree-poisoned? wt-path))]
+       (let [exists?   (fs/exists? wt-path)
+             poisoned? (and exists? (jj-worktree-poisoned? wt-path))
+             existed?  (:existed? (or @found (clojure.core/reset! found {:existed? exists?})))]
          ;; A refusal, so before the start that keeps a failure: recreating removes the worktree.
          (when poisoned?
            (refuse-not-owned! :recreate ctx)
@@ -957,7 +984,7 @@
                 (remove-jj-workspace! project-dir wt-path branch branch false) ; forget + rm dir; KEEP the bookmark (it's correctly placed)
                 (create-jj-workspace! project-dir wt-path branch base))
 
-              existed?
+              exists?
               (core/log-step (str "Worktree already exists at " wt-path " — starting session."))
 
               (= :symlink (-> profile :worktree :strategy))
@@ -1020,11 +1047,14 @@
    Used by the dashboard's restart button. Not exposed as a bb task —
    `bb nido:session:down` followed by `:up` covers the CLI case."
   [name opts]
-  (let [{:keys [wt-path project-name]} (with-context name opts)]
+  (let [{:keys [wt-path project-name]} (with-context name opts)
+        ;; Read under the lock once: a pass run again after its stop would find the home gone.
+        carried (atom nil)]
+    ;; Admitted before its stop, so no pass is unwound after it.
     (with-lifecycle-locks
-     name opts :restart
+     name opts :restart {:lease-first? true}
      (fn [{:keys [runtime-key] :as ctx}]
-       (let [opts (carried-across-stop opts project-name name)]
+       (let [opts (or @carried (clojure.core/reset! carried (carried-across-stop opts project-name name)))]
          (keeping-failure :restart name opts ctx true
                           #(engine/restart-session! wt-path (assoc opts :session-name name
                                                                   :runtime-key runtime-key)
@@ -1049,8 +1079,9 @@
    the lock, so a session joining meanwhile is waited for, not missed. The verbs `f` runs on the
    same session keep the hold."
   [verb name opts f]
+  ;; Every such verb stops or alters the runtime before it starts it: admitted first.
   (with-lifecycle-locks
-   name opts verb
+   name opts verb {:lease-first? true}
    (fn [{:keys [instance-id on] :as ctx}]
      (doseq [rt (distinct (remove nil? [instance-id on]))
              :let [others (remove #{name} (engine/sessions-on rt))]

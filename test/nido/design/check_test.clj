@@ -6,6 +6,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.design.check :as design]
+   [nido.platform.admission :as admission]
    [nido.platform.process]
    [nido.platform.project :as project]))
 
@@ -389,3 +390,11 @@
       (with-redefs [project/get-project (constantly {:design {:cmd ["sh" "-c" "kill -9 $$"]}})]
         (is (= :undecidable (:status (design/check "p" wt))) "as the cap's kill reads"))
       (finally (fs/delete-tree wt)))))
+
+(deftest the-load-error-diagnostic-runs-under-a-fukan-lease
+  ;; It is a process on fukan's classpath design-check starts: admitted like any fukan reading.
+  (let [wrapped (atom nil)]
+    (with-redefs [admission/wrap-command (fn [kind argv] (reset! wrapped [kind argv])
+                                           ["sh" "-c" "echo boom >&2; exit 1"])]
+      (is (= "boom" (#'design/load-error {:load-cmd ["clojure" "-e"]} (str (fs/temp-dir)) "canvas.x"))))
+    (is (= [:fukan ["clojure" "-e" "(require 'canvas.x)"]] @wrapped))))

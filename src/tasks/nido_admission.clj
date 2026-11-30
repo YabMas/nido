@@ -1,7 +1,7 @@
 (ns tasks.nido-admission
   "Bb task entry points for the memory admission gate.
 
-     bb nido:admission:run :kind :fukan [:nested-in <lease-id>] [:priority n] [:first-measurement true] -- <argv…>
+     bb nido:admission:run :kind :fukan [:nested-in <lease-id> | :held <lease-id>] [:priority n] [:first-measurement true] -- <argv…>
      bb nido:admission:status
 
    `wrap-command` runs `run` as `bb --classpath <nido>/src:<nido>/resources -m tasks.nido-admission
@@ -60,8 +60,10 @@
       (.waitFor p))))
 
 (defn- run-holding!
-  "Run `argv` holding `lease`, with its process covered by it, and answer its exit code."
-  [lease argv]
+  "Run `argv` holding `lease`, with its process covered by it, and answer its exit code. A lease
+   the wrapper `owns?` ends with the command; one adopted from its caller's scope is the scope's
+   to end."
+  [lease argv owns?]
   (hold-terminal-signals!)
   (let [pb    (doto (ProcessBuilder. ^java.util.List (vec argv)) (.inheritIO))
         env   (.environment pb)
@@ -74,8 +76,9 @@
           code  (.waitFor p)]
       ;; A shutdown under way (the hook already runs, so it cannot be removed) is still stopping
       ;; what the command left: the lease ends with the wrapper, once `end-tree!` has.
-      (when (try (.removeShutdownHook (Runtime/getRuntime) hook)
-                 (catch IllegalStateException _ false))
+      (when (and (try (.removeShutdownHook (Runtime/getRuntime) hook)
+                      (catch IllegalStateException _ false))
+                 owns?)
         (admission/release! lease))
       code)))
 
@@ -91,6 +94,14 @@
     (when (empty? argv)
       (err! "nido:admission:run: nothing to run — usage: :kind <kind> -- <argv…>")
       (System/exit 2))
+    ;; Run under the lease the caller's admission scope holds: admitted before the caller took its
+    ;; locks, so nothing waits here.
+    (when-let [id (:held opts)]
+      (let [lease (admission/live-lease (str id) kind)]
+        (when-not lease
+          (err! (str "nido admission: the lease " id " this " (name kind) " was to run under has ended"))
+          (System/exit 3))
+        (System/exit (run-holding! lease argv false))))
     (when wait-file (fs/create-dirs (fs/parent wait-file)) (spit wait-file (str (System/currentTimeMillis))))
     (let [lease (try
                   (admission/admit! kind (cond-> {:on-wait #(err! (str "nido admission: waiting to start "
@@ -102,7 +113,7 @@
       (if (:refused lease)
         (do (err! (admission/refusal-message kind))
             (System/exit 3))
-        (System/exit (run-holding! lease argv))))))
+        (System/exit (run-holding! lease argv true))))))
 
 (defn- gib [b] (when b (format "%.1f GiB" (/ (double b) 1073741824))))
 
