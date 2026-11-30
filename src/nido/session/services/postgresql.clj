@@ -200,7 +200,9 @@
 
 (def ^:dynamic *start-leased?*
   "True inside an admitted start: a session start, whose own :session-start lease covers the
-   postmasters its services start, or `with-start-admission`."
+   postmasters its services start, or `with-start-admission`. It says where a start was made, not
+   that its lease still holds — a future conveys it past the start's end — so a start made under
+   it is still put through `admission/admitted-start`, which is covered only by a live lease."
   false)
 
 (declare detect-running-postmaster)
@@ -222,7 +224,8 @@
    itself."
   [data-dir f]
   (if *start-leased?*
-    (f)
+    ;; Covered by the start's lease while it holds; past it, a lease of its own, before `f` locks.
+    (admission/admitted-start :session-start {} f)
     (admission/with-admission-scope
      :session-start
      {:on-wait #(core/log-step (str "Waiting for memory to start PostgreSQL (data-dir=" data-dir "): " %))}
@@ -301,12 +304,10 @@
    ;; here so every caller (session, shared cluster, template) is protected.
    (fs/create-dirs socket-dir)
    (cond
-     *start-leased?*
-     (start-postmaster! bin-dir data-dir pg-port log-path socket-dir server-settings)
-
-     ;; Found stopped under the lock of a caller that found it running before: the scope
-     ;; unwinds that lock, waits for the lease and runs the caller again.
-     *start-scope?*
+     ;; Covered by the lease of the start it is made in while that lease holds. Found stopped
+     ;; under the lock of a caller that found it running before, the scope unwinds that lock,
+     ;; waits for the lease and runs the caller again.
+     (or *start-leased?* *start-scope?*)
      (admission/admitted-start :session-start {}
                                #(binding [*start-leased?* true]
                                   (start-postmaster! bin-dir data-dir pg-port log-path socket-dir server-settings)))

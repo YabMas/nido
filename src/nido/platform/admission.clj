@@ -456,13 +456,29 @@
    scope holds, each covering the starts of its kind made in it. A start in a scope of a kind it
    holds no lease of may not wait: it would wait under the scope's locks. `:free? true` marks the
    leases an `admitted-start` made outside any scope took for itself: they cover their kind, and
-   a start of another kind there waits as it would outside, since no scope's locks are held."
+   a start of another kind there waits as it would outside, since no scope's locks are held.
+   `:live` is an atom true only while the scope runs: read it through `scope`, never directly."
   nil)
 
-(defn- in-scope?
-  "Whether this thread is inside a `with-admission-scope`, where no start may wait."
+(defn- scope
+  "This thread's admission scope while it is still live, else nil. A future conveys `*scope*`
+   with every other binding, and may run on after the scope has ended — its leases released, its
+   locks let go: there it is in no scope, and a start it makes takes a lease of its own."
   []
-  (and (some? *scope*) (not (:free? *scope*))))
+  (let [s *scope*]
+    (when (and s @(:live s)) s)))
+
+(defn- with-scope
+  "Call `f` with `s` as this thread's admission scope, live only while `f` runs."
+  [s f]
+  (let [live (atom true)]
+    (try (binding [*scope* (assoc s :live live)] (f))
+         (finally (reset! live false)))))
+
+(defn- in-scope?
+  "Whether this thread is inside a live `with-admission-scope`, where no start may wait."
+  []
+  (let [s (scope)] (and (some? s) (not (:free? s)))))
 
 (defn- needs-lease!
   "Signal the scope this start is made in that it needs a lease of `kind`. The scope is told
@@ -470,7 +486,7 @@
    them cannot swallow — a pass that ends without the throw reaching the scope is run again under
    the lease all the same."
   [kind]
-  (some-> (:asked *scope*) (swap! #(or % kind)))
+  (some-> (:asked (scope)) (swap! #(or % kind)))
   (throw (ex-info (str "nido admission: a start of " (name kind) " needs its scope's lease")
                   {::needs-lease kind})))
 
@@ -509,7 +525,7 @@
   (if (in-scope?)
     (f)
     (let [;; Inside an admitted start of its own: what it holds covers its kind here too.
-          outer  (:leases *scope*)
+          outer  (:leases (scope))
           leases (atom {})
           held?  #(or (contains? outer %) (contains? @leases %))
           take!  (fn [k]
@@ -525,11 +541,10 @@
         (when lease-first? (own!))
         (loop []
           (let [asked (atom nil)
-                r     (binding [*scope* {:leases (merge outer @leases) :asked asked}]
-                        (try {:value (f)}
-                             (catch Throwable e
-                               (let [k (or (needed-kind e) @asked)]
-                                 (if (and k (not (held? k))) {:retry k} (throw e))))))
+                r     (try {:value (with-scope {:leases (merge outer @leases) :asked asked} f)}
+                           (catch Throwable e
+                             (let [k (or (needed-kind e) @asked)]
+                               (if (and k (not (held? k))) {:retry k} (throw e)))))
                 ;; A signal a handler in `f` swallowed still asked: the pass ran without a start
                 ;; it needed, so it is run again under the lease.
                 r     (if-let [k (and (not (:retry r)) @asked)]
@@ -551,13 +566,13 @@
    throws."
   [kind opts f]
   (cond
-    (get-in *scope* [:leases kind]) (f)
+    (get-in (scope) [:leases kind]) (f)
     (in-scope?)                     (needs-lease! kind)
     :else
     (let [lease (admit! kind opts)]
       (when (:refused lease)
         (throw (ex-info (refusal-message kind) lease)))
-      (try (binding [*scope* (-> (or *scope* {:free? true}) (assoc-in [:leases kind] lease))] (f))
+      (try (with-scope (-> (or (scope) {:free? true}) (assoc-in [:leases kind] lease)) f)
            (finally (release! lease))))))
 
 (defn ^{:malli/schema [:=> [:cat :keyword [:map [:priority {:optional true} :int]]]
@@ -681,7 +696,7 @@
   ([kind argv] (wrap-command kind argv {}))
   ([kind argv {:keys [nest? first-measurement?] :or {nest? true}}]
    (let [first? (if (some? first-measurement?) first-measurement? (contains? *measuring* kind))
-         held   (when nest? (get-in *scope* [:leases kind]))
+         held   (when nest? (get-in (scope) [:leases kind]))
          dir    (nido-dir)]
      ;; The command waits in its own process, but its caller waits for it: inside a scope, that
      ;; wait would be under the scope's locks — so the scope takes the lease, and the command

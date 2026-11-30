@@ -466,3 +466,17 @@
   ;; gate.lock is the host's one gate, kept by design.
   (is (= ["gate.lock"] (map (comp str fs/file-name) (fs/list-dir @root)))
       "no lock file, record or temporary of the start left"))
+
+(deftest work-that-outlives-its-scope-is-admitted-on-its-own
+  ;; A future conveys the scope's binding and may run after the scope has ended — its leases
+  ;; released, its locks let go. A start there takes a lease of its own: it neither signals the
+  ;; dead scope nor runs under a lease already released.
+  (testing "a scope that held the kind"
+    (let [later (admission/with-admission-scope
+                 :light {:lease-first? true}
+                 #(bound-fn [] (admission/admitted-start :light {} (fn [] (count (:leases (admission/status)))))))]
+      (is (empty? (:leases (admission/status))) "the scope's lease is released")
+      (is (= 1 (later)) "the late start runs under a lease of its own")))
+  (testing "a scope that held nothing"
+    (let [later (admission/with-admission-scope :light {} #(bound-fn [] (admission/admitted-start :light {} (constantly :ran))))]
+      (is (= :ran (later)) "not a signal to a scope that is gone"))))

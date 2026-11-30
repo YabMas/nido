@@ -8,16 +8,18 @@
    [nido.session.services.eval :as eval-svc]))
 
 (deftest an-app-that-stopped-after-the-probe-is-not-started-unleased
-  (let [evals (atom 0)]
-    (with-redefs-fn {#'proc/tcp-open?         (fn [port] (= port 7001)) ; nREPL up, the app down
-                     #'eval-svc/eval-on-repl! (fn [& _] (swap! evals inc))}
+  (let [events (atom [])]
+    ;; nREPL up, the app down — until a start form has been evaluated.
+    (with-redefs-fn {#'proc/tcp-open?         (fn [port] (or (= port 7001) (boolean (some #{:eval} @events))))
+                     #'eval-svc/eval-on-repl! (fn [& _] (swap! events conj :eval))
+                     #'admission/admit!       (fn [kind _] (swap! events conj :admit) {:id "l" :kind kind})
+                     #'admission/release!     (constantly nil)}
       (fn []
-      ;; A lifecycle verb's scope, holding no lease yet: the branch that skipped admission.
-      (let [e (try (with-bindings {#'admission/*scope* :nido.platform.admission/unleased}
-                     (eval-svc/start-app! {:start-form "(start)"}
-                                          {:app-port 7002 :nrepl-port 7001 :host "h"}
-                                          {:session {:instance-id "i" :project-name "p"}}))
-                   nil
-                   (catch Exception e e))]
-        (is (admission/needs-lease? e) "it asks its scope for the lease")
-        (is (zero? @evals) "and evaluates no start form"))))))
+        ;; A lifecycle verb's scope, holding no lease yet: the branch that skipped admission.
+        (admission/with-admission-scope
+         :session-start {}
+         #(eval-svc/start-app! {:start-form "(start)"}
+                               {:app-port 7002 :nrepl-port 7001 :host "h"}
+                               {:session {:instance-id "i" :project-name "p"}}))))
+    (is (= :admit (first @events)) "it asks its scope for the lease before any start form")
+    (is (some #{:eval} @events) "and evaluates the start form only under it")))

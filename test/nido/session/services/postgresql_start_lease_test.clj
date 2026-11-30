@@ -48,9 +48,25 @@
 
 (deftest a-postmaster-a-session-start-runs-is-under-that-start-s-lease
   (testing "the session start's lease covers it: no second lease"
-    (is (= [[:pg_ctl]]
-           (binding [pg/*start-leased?* true]
-             (run-with (constantly {:id "l"}) (fn [d e] (pg/with-start-admission d #(start! d e)))))))))
+    (is (= [[:admit :session-start] [:pg_ctl] [:release]]
+           (run-with (constantly {:id "l"})
+                     (fn [d e]
+                       (admission/admitted-start
+                        :session-start {}
+                        #(binding [pg/*start-leased?* true]
+                           (pg/with-start-admission d (fn [] (start! d e)))))))))))
+
+(deftest a-postmaster-started-after-its-session-start-ended-takes-a-lease-of-its-own
+  ;; A future conveys the start's bindings past its end: there its lease is released, and a
+  ;; postmaster started there is admitted on its own, never as if that lease still held.
+  (is (= [[:admit :session-start] [:release] [:admit :session-start] [:pg_ctl] [:release]]
+         (run-with (constantly {:id "l"})
+                   (fn [d e]
+                     (let [later (admission/admitted-start
+                                  :session-start {}
+                                  #(binding [pg/*start-leased?* true]
+                                     (bound-fn [] (start! d e))))]
+                       (later)))))))
 
 (deftest the-shared-cluster-is-admitted-before-its-lock-is-taken
   ;; A session start holds its lease, then takes this lock: a standalone start that waited for
