@@ -394,9 +394,9 @@
    rolling a pattern out across it."
   [scope current]
   (let [q (str "?scope=" (java.net.URLEncoder/encode (str scope) "UTF-8"))]
-    [:nav.structure-tabs
-     [:a {:href (str "/structure" q) :class (when (= :design current) "active")} "Declared design"]
-     [:a {:href (str "/structure/drains" q) :class (when (= :drains current) "active")} "Drains"]]))
+    (c/tabs {:class "structure-tabs" :aria-label "Structure views"}
+            [{:label "Declared design" :href (str "/structure" q) :current? (= :design current)}
+             {:label "Drains" :href (str "/structure/drains" q) :current? (= :drains current)}])))
 
 (defn ^{:malli/schema [:=> [:cat :map :map :string] :any]}
   structure-page

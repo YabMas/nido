@@ -371,10 +371,8 @@
      .content.bleed { padding:0; overflow:hidden; display:grid; }
      .structure-frame, .presentation-frame { width:100%; height:100%; border:0; display:block; }
      .structure-wrap { display:grid; grid-template-rows:auto 1fr; height:100%; min-height:0; }
-     .structure-tabs { display:flex; gap:var(--space-18); padding:var(--space-10) var(--space-20); border-bottom:1px solid var(--border); }
-     .content:not(.bleed) > .structure-tabs { padding:0 0 var(--space-10); margin:0 0 var(--space-18); }
-     .structure-tabs a { color:var(--text-muted); text-decoration:none; padding-bottom:var(--space-4); }
-     .structure-tabs a.active { color:var(--text-strong); border-bottom:2px solid var(--text-strong); }
+     .structure-tabs { margin:var(--space-10) var(--space-20) 0; }
+     .content:not(.bleed) > .structure-tabs { margin:0 0 var(--space-18); }
      /* With the chat's side panel, a third column under the top bar: room for its toggle when
         closed, the panel when open — below 1000px it covers the page instead. */
      body:has(> .chat-side) { grid-template-columns:var(--side-w, var(--side-closed-w)) 1fr 58px; grid-template-areas:'top top top' 'side main chat';
@@ -484,6 +482,9 @@
         .chip.tag-working { background:var(--working-bg); color:var(--working); }
         .chip.tag-ok { background:var(--ok-bg); color:var(--ok); }
         .chip.tag-muted { background:var(--neutral-bg); color:var(--neutral); }
+        .chip.tag-plan { background:var(--recommended-bg); color:var(--recommended); }
+        .chip.tag-warn { background:var(--warning-bg); color:var(--warning); }
+        .chip.tag-exempt { background:var(--accent-bg); color:var(--accent-strong); border:1px dashed var(--accent-border); }
         .recipe-diff { margin:var(--space-6) 0; }
         .rd-field { margin:var(--space-6) 0; }
         .rd-field-h { color:var(--text-muted); font-size:var(--fs-xs); }

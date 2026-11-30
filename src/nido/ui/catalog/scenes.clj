@@ -151,10 +151,29 @@
                                    :closed :unknown]
                              state/drain-phase-tag)}]}
    {:name "slice-state-tag"
-    :note "Where one slice of a drain stands. Cleared is the person's to land, so it alone is in
-           the person's hue; landed is done."
-    :scenes [{:title "every state"
-              :render #(rail name [:started :cleared :landing :landed] state/slice-state-tag)}]}
+    :note "Which board column one slice of a drain sits in. Awaiting Land is the person's, so it
+           alone is in the person's hue; landed is done; closed — given up on — is muted."
+    :scenes [{:title "every column"
+              :render #(rail name [:building :in-review :ready-to-clear :awaiting-land :landing
+                                   :landed :closed]
+                             state/slice-state-tag)}]}
+   {:name "drain-phase-steps"
+    :note "A drain's phase as the five steps its page's header shows, each done, current or ahead —
+           the items the steps control draws."
+    :scenes [{:title "draining, and closed"
+              :render #(list (c/steps {} (state/drain-phase-steps :draining))
+                             (c/steps {} (state/drain-phase-steps :closed)))}]}
+   {:name "site-state-tag"
+    :note "A drain site's status, in the hue Coverage colours it. Exempt — the counter's scope rule
+           — and residue — the coordinator's call on an in-scope site — never share a word or a
+           hue."
+    :scenes [{:title "every status"
+              :render #(rail name [:untouched :planned :in-slice :landed :residue :exempt]
+                             state/site-state-tag)}]}
+   {:name "owner-tag"
+    :note "Who owes a drain's next move. Only the person's is lit."
+    :scenes [{:title "every owner"
+              :render #(rail name [:person :coordinator :slice :nido] state/owner-tag)}]}
    {:name "needs-mark"
     :note "The next move is a person's, in no kind in particular: the dot an aggregate — a
            project's drop-down entry — carries, and the mark of a category nothing names."
@@ -378,6 +397,42 @@
     :scenes [{:title "falling, flat, and one reading"
               :render #(rail first [["falling" [12 9 9 5 2]] ["flat" [4 4 4]] ["one" [3]]]
                              (fn [[l vs]] (c/sparkline {:values vs :label l})))}]}
+   {:name "tabs"
+    :note "A row of tabs, each a link to its view, the current one marked as the page's current.
+           A tab is kept by the URL, so a poll never resets it."
+    :scenes [{:title "Overview current"
+              :render #(c/tabs {} [{:label "Overview" :href "#" :current? true}
+                                   {:label "Coverage" :href "#"} {:label "Recipe" :href "#"}
+                                   {:label "Activity" :href "#"}])}]}
+   {:name "stat"
+    :note "One key figure with its label beneath and its signed changes beside it, each in the hue
+           its direction deserves; a figure that cannot be given says so in words."
+    :scenes [{:title "falling, rising, flat, not reported"
+              :note "Remaining falls as progress; a rise is flagged in the warning hue."
+              :render #(into [:div.scene-rail]
+                             [(c/stat {:value 41 :label "remaining"
+                                       :changes [{:delta -3 :label "since last"} {:delta -12 :label "since start"}]})
+                              (c/stat {:value 44 :label "remaining" :changes [{:delta 3 :label "since last"}]})
+                              (c/stat {:value 12 :label "drained" :good :up :changes [{:delta 0 :label "since last"}]})
+                              (c/stat {:value "exemptions not reported" :label "exempt"})])}]}
+   {:name "steps"
+    :note "A sequence in a row, each step done, current or ahead; the current one is the page's
+           current step to assistive technology."
+    :scenes [{:title "the second of four"
+              :render #(c/steps {} [{:label "Drafted" :state :done} {:label "Reviewed" :state :current}
+                                    {:label "Landed" :state :ahead} {:label "Closed" :state :ahead}])}]}
+   {:name "chart"
+    :note "Readings over time: a line per segment, broken where the series restarts, marks at the
+           events between, and an optional second series on its own scale whose missing readings
+           are gaps marked not reported — never points at zero."
+    :scenes [{:title "a burndown across a recipe change, with exemptions"
+              :render #(c/chart {:label "census"
+                                 :series [{:label "recipe v3" :points [[0 30] [1 28] [2 25]]}
+                                          {:label "recipe v9" :points [[3 27] [4 22] [5 18]]}]
+                                 :marks [{:x 2.5 :label "recipe v9 approved"} {:x 4 :label "ws-a landed"}]
+                                 :second {:label "exempt" :points [[0 nil] [1 nil] [2 nil] [3 6] [4 6] [5 7]]}})}
+             {:title "one reading"
+              :render #(c/chart {:label "census" :series [{:label "v1" :points [[0 4]]}]})}]}
    {:name "hidden-input"
     :note "A value the page's script writes and a signal reads. It renders nothing visible."
     :scenes [{:title "hidden"

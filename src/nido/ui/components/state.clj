@@ -144,14 +144,41 @@
    :closed          ["closed"           :ok      "the drain is closed"]})
 
 (def ^:private slice-state-word
-  "Each slice state -> its words, the party that owes the next move, and what hovering it reads."
-  {:started ["started" :working "the slice's session is building it"]
-   :cleared ["cleared" :you     "cleared by the coordinator — yours to land"]
-   :landing ["landing" :working "a landing is granted and under way"]
-   :landed  ["landed"  :ok      "landed"]})
+  "Each slice board column -> its words, the party that owes the next move, and what hovering it
+   reads."
+  {:building       ["building"       :working "the slice's session is building it"]
+   :in-review      ["in review"      :working "implemented; its review under the recipe runs"]
+   :ready-to-clear ["ready to clear" :working "its review passed; the coordinator clears it"]
+   :awaiting-land  ["awaiting Land"  :you     "cleared by the coordinator — yours to land"]
+   :landing        ["landing"        :working "a landing is granted and under way"]
+   :landed         ["landed"         :ok      "landed"]
+   :closed         ["closed"         :muted   "closed without landing — given up on"]})
+
+(def ^:private site-state-word
+  "Each drain site status -> its words, its hue and what hovering it reads. Exempt (the counter's
+   scope rule) and residue (the coordinator's call on an in-scope site) never share either."
+  {:untouched ["untouched"  :muted   "no plan or slice names it yet"]
+   :planned   ["planned"    :plan    "an open plan names it"]
+   :in-slice  ["in a slice" :working "a slice in flight works on it"]
+   :landed    ["landed"     :ok      "a landed slice planned it"]
+   :residue   ["residue"    :warn    "the coordinator left it as residue: in scope, not yet covered by a landed slice"]
+   :exempt    ["exempt"     :exempt  "the counter's scope rule takes it out of scope"]})
+
+(def ^:private owner-word
+  "Who owes a drain's next move -> its words and hue."
+  {:person      ["you"         :you]
+   :coordinator ["coordinator" :working]
+   :slice       ["slice"       :working]
+   :nido        ["nido"        :muted]})
+
+(def ^:private drain-step-word
+  "A drain's phase steps, in order, each with its words."
+  [[:chartered "Chartered"] [:recipe-approved "Recipe approved"] [:draining "Draining"]
+   [:exhausted "Exhausted"] [:closed "Closed"]])
 
 (def ^:private owed-tag-class
-  {:you "tag-you" :working "tag-working" :ok "tag-ok"})
+  {:you "tag-you" :working "tag-working" :ok "tag-ok" :muted "tag-muted"
+   :plan "tag-plan" :warn "tag-warn" :exempt "tag-exempt"})
 
 (defn- state-tag
   "One of `table`'s states as a chip in the hue of the party that owes its next move; a state the
@@ -171,10 +198,38 @@
 
 (defn ^{:malli/schema [:=> [:cat :keyword] :any]}
   slice-state-tag
-  "A drain slice's state as a chip: in the person's hue once it is cleared for them to land, the
-   working hue while it is built or landing, ok once landed."
-  [state]
-  (state-tag slice-state-word state))
+  "A drain slice's board column as a chip: the person's hue while it awaits their Land, the
+   working hue while it is built, reviewed, cleared or landing, ok once landed, and muted as
+   closed once it was closed without landing."
+  [column]
+  (state-tag slice-state-word column))
+
+(defn ^{:malli/schema [:=> [:cat :keyword] :any]}
+  drain-phase-steps
+  "A drain's phase as the header's five steps — Chartered, Recipe approved, Draining, Exhausted,
+   Closed — each worded and marked done, current or ahead, as the items the steps control draws."
+  [current]
+  (let [i (or (first (keep-indexed (fn [i [k _]] (when (= k current) i)) drain-step-word)) -1)]
+    (vec (map-indexed (fn [j [_ words]]
+                        {:label words
+                         :state (cond (< j i) :done (= j i) :current :else :ahead)})
+                      drain-step-word))))
+
+(defn ^{:malli/schema [:=> [:cat :keyword] :any]}
+  site-state-tag
+  "A drain site's status — untouched, planned, in a slice, landed, residue, exempt — as a chip in
+   its own hue, the same one Coverage colours the site in; exempt (the counter's scope rule) and
+   residue (the coordinator's call on an in-scope site) never share a word or a hue."
+  [status]
+  (state-tag site-state-word status))
+
+(defn ^{:malli/schema [:=> [:cat :keyword] :any]}
+  owner-tag
+  "Who owes a drain's next move — the person, the coordinator, a slice, nido — as a chip in that
+   party's hue."
+  [owner]
+  (let [[words hue] (get owner-word owner [(name owner) :muted])]
+    [:span {:class (str "chip " (owed-tag-class hue))} words]))
 
 ;; ---------------------------------------------------------------------------
 ;; Whether anything is happening in it

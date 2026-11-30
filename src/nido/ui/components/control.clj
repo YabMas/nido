@@ -6,7 +6,9 @@
    that styles it. The kinds are the button (default, primary, danger), the quiet button and its
    icon-only form, the link drawn as a button, the selectable choice card, the sunken text input,
    textarea and select at one size, the labelled field, the form section with its heading, the
-   meter that shows a fraction, the sparkline that draws a series, and the hidden and file inputs.
+   meter that shows a fraction, the sparkline that draws a series, the tabs that link a page's
+   views, the stat that shows one key figure, the steps that show a sequence and where it stands,
+   the chart that draws readings over time with marks, and the hidden and file inputs.
 
    This is the only namespace that writes a button, input, textarea, select or meter element in
    the dashboard's markup; pages and blocks call these functions and own only the layout of the
@@ -193,6 +195,115 @@
                        :points (str/join " " (map (fn [[x y]] (str (fmt x) "," (fmt y))) pts))}])
          [:circle {:class "sparkline-end" :cx (fmt lx) :cy (fmt ly) :r "2"}]]))))
 
+(defn ^{:malli/schema [:=> [:cat :map [:sequential :any]] :any]}
+  tabs
+  "A row of tabs, each a link to its view; the current one marked as the page's current, so a tab
+   is kept by the URL and never by state a poll could reset. Each of `items` is {:label :href
+   :current?}."
+  [attrs items]
+  (into [:nav (merge {:aria-label "views"} (with-class attrs "tabs"))]
+        (for [{:keys [label href current?]} items]
+          [:a (cond-> {:class (str "tab" (when current? " tab-current")) :href href}
+                current? (assoc :aria-current "page"))
+           label])))
+
+(defn- signed
+  "`n` as a signed figure: +3, −2, ±0."
+  [n]
+  (cond (pos? n) (str "+" n) (neg? n) (str "−" (- n)) :else "±0"))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  stat
+  "One key figure: its `:value`, its `:label` beneath, and optional `:changes` beside it — each
+   {:delta n :label s}, a rise or a fall marked in the hue `:good` says is good (:down, the
+   default, when a falling figure is progress; :up when a rising one is). A `:value` that is a
+   string is shown as it is: a figure that cannot be given says so in words."
+  [{:keys [value label changes good] :as attrs}]
+  (let [good (or good :down)]
+    [:div (with-class (dissoc attrs :value :label :changes :good) "stat")
+     [:span.stat-v (str value)]
+     [:span.stat-l label]
+     (for [{:keys [delta label]} changes :when (some? delta)]
+       [:span {:class (str "stat-d "
+                           (cond (zero? delta) "stat-flat"
+                                 (= (pos? delta) (= :up good)) "stat-good"
+                                 :else "stat-bad"))}
+        (signed delta) (when label (str " " label))])]))
+
+(def ^:private step-glyph {:done "✓" :current "●" :ahead "○"})
+
+(defn ^{:malli/schema [:=> [:cat :map [:sequential :any]] :any]}
+  steps
+  "A sequence of steps in a row, each done, current or ahead, the current one named to assistive
+   technology as the current step. Each of `items` is {:label :state :title?}, :state one of
+   :done, :current, :ahead."
+  [attrs items]
+  (into [:ol (with-class attrs "steps")]
+        (for [{:keys [label state title]} items]
+          [:li (cond-> {:class (str "step step-" (name state))}
+                 (= :current state) (assoc :aria-current "step")
+                 title (assoc :title title))
+           [:span.step-g (step-glyph state)] label])))
+
+(def ^:private chart-w 480)
+(def ^:private chart-h 140)
+(def ^:private chart-pad 8)
+
+(defn- fmt1 [x] (String/format java.util.Locale/ROOT "%.1f" (object-array [(double x)])))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  chart
+  "A series of readings over time as a line, with labelled marks at given times — a landing, a
+   change of recipe — and breaks where the series restarts: its points computed into the SVG's own
+   geometry, no style attribute, and the readings and marks in its accessible name.
+
+   `:series` is the main reading, one line per segment — [{:label s :points [[x y] …]} …], x a
+   time as a number, each segment drawn apart so a restart breaks the line; `:marks` are
+   [{:x x :label s}], each a vertical rule titled by its label; `:second` is an optional series
+   {:label s :points [[x y-or-nil] …]} drawn on its own scale across every segment, a nil y a gap
+   marked as not reported at the foot, never a point at zero; `:label` names the figure."
+  [{:keys [series marks label] s2 :second :as attrs}]
+  (let [pts   (mapcat :points series)
+        xs    (concat (map first pts) (map :x marks) (map first (:points s2)))]
+    (when (seq pts)
+      (let [x0 (apply min xs) x1 (apply max xs)
+            ymax (max 1 (apply max (map second pts)))
+            y2s  (keep second (:points s2))
+            y2max (max 1 (if (seq y2s) (apply max y2s) 1))
+            inner-w (- chart-w (* 2 chart-pad)) inner-h (- chart-h (* 2 chart-pad))
+            sx #(if (= x0 x1) (/ chart-w 2.0) (+ chart-pad (* inner-w (/ (double (- % x0)) (- x1 x0)))))
+            sy (fn [y top] (+ chart-pad (* inner-h (- 1.0 (/ (double y) top)))))
+            line (fn [cls ps top]
+                   (if (= 1 (count ps))
+                     (let [[x y] (first ps)] [:circle {:class (str cls "-pt") :cx (fmt1 (sx x)) :cy (fmt1 (sy y top)) :r "2.5"}])
+                     [:polyline {:class cls :fill "none"
+                                 :points (str/join " " (map (fn [[x y]] (str (fmt1 (sx x)) "," (fmt1 (sy y top)))) ps))}]))
+            runs (fn [ps] (remove #(nil? (second (first %))) (partition-by #(nil? (second %)) ps)))
+            aname (str (when-not (str/blank? (str label)) (str label ": "))
+                      (str/join "; " (for [{l :label ps :points} series]
+                                       (str l " " (str/join ", " (map second ps)))))
+                      (when (seq marks) (str "; marks: " (str/join ", " (map :label marks))))
+                      (when s2
+                        (str "; " (:label s2) " "
+                             (str/join ", " (map #(if (nil? (second %)) "not reported" (second %)) (:points s2))))))]
+        [:svg (merge (with-class (dissoc attrs :series :marks :second :label) "chart")
+                     {:viewBox (str "0 0 " chart-w " " chart-h) :role "img" :aria-label aname})
+         [:line {:class "chart-axis" :x1 (str chart-pad) :x2 (str (- chart-w chart-pad))
+                 :y1 (str (- chart-h chart-pad)) :y2 (str (- chart-h chart-pad))}]
+         (for [{:keys [x] l :label} marks]
+           [:line {:class "chart-mark" :x1 (fmt1 (sx x)) :x2 (fmt1 (sx x))
+                   :y1 (str chart-pad) :y2 (str (- chart-h chart-pad))}
+            [:title l]])
+         (for [{ps :points l :label} series :when (seq ps)]
+           [:g [:title l] (line "chart-line" ps ymax)])
+         (when s2
+           (list
+            (for [r (runs (:points s2))] (line "chart-line2" r y2max))
+            (for [[x y] (:points s2) :when (nil? y)]
+              [:rect {:class "chart-gap" :x (fmt1 (- (sx x) 3)) :y (str (- chart-h chart-pad 6))
+                      :width "6" :height "6"}
+               [:title (str (:label s2) " not reported")]])))]))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   hidden-input
   "A value the page's script writes and a bound signal reads: never shown."
@@ -261,4 +372,27 @@
         .sparkline { display:inline-block; vertical-align:middle; overflow:visible; }
         .sparkline-line { stroke:var(--working); stroke-width:1.5; stroke-linejoin:round; stroke-linecap:round; }
         .sparkline-end { fill:var(--working); }
+        .tabs { display:flex; gap:var(--space-18); border-bottom:1px solid var(--border); }
+        .tab { color:var(--text-muted); text-decoration:none; padding:0 0 var(--space-4); }
+        .tab:hover { color:var(--text-strong); text-decoration:none; }
+        .tab-current { color:var(--text-strong); border-bottom:2px solid var(--text-strong); }
+        .stat { display:inline-flex; flex-direction:column; gap:var(--space-2); min-width:84px; }
+        .stat-v { font-size:var(--fs-lg); color:var(--text-strong); line-height:1.2; }
+        .stat-l { font-size:var(--fs-xs); color:var(--text-muted); }
+        .stat-d { font-size:var(--fs-xs); }
+        .stat-good { color:var(--ok); } .stat-bad { color:var(--warning); } .stat-flat { color:var(--text-muted); }
+        .steps { display:flex; flex-wrap:wrap; gap:var(--space-4) var(--space-14); list-style:none; margin:0; padding:0;
+                 font-size:var(--fs-xs); }
+        .step { display:inline-flex; gap:var(--space-4); align-items:center; color:var(--text-muted); }
+        .step-done { color:var(--ok); }
+        .step-current { color:var(--accent-strong); font-weight:600; }
+        .step-g { font-size:var(--fs-xs); }
+        .chart { display:block; width:100%; max-width:var(--measure); height:auto; overflow:visible; }
+        .chart-axis { stroke:var(--border); stroke-width:1; }
+        .chart-mark { stroke:var(--text-faint); stroke-width:1; stroke-dasharray:3 3; }
+        .chart-line { stroke:var(--working); stroke-width:1.75; stroke-linejoin:round; stroke-linecap:round; }
+        .chart-line-pt { fill:var(--working); }
+        .chart-line2 { stroke:var(--accent-strong); stroke-width:1.25; stroke-dasharray:4 2; }
+        .chart-line2-pt { fill:var(--accent-strong); }
+        .chart-gap { fill:none; stroke:var(--text-faint); stroke-width:1; }
 ")
