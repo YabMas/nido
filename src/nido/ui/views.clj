@@ -3370,7 +3370,7 @@
                 "data-attr:disabled" (str "!$" s " || !$" s ".trim()")}
                "Reject with this reason")]))
 
-(defn- proposal-card [d tab {n :seq :keys [reason at counts diff]}]
+(defn- drain-proposal-card [d tab {n :seq :keys [reason at counts diff]}]
   (let [open (sig "drDiff" n)]
     [:div.drain-need
      [:h3.drain-section-h (str "Recipe proposal #" n)]
@@ -3446,7 +3446,7 @@
    [:div.drain-acts
     (c/button {:emphasis :primary "data-on:click" (post (drain-act-url d tab "close"))} "Close the drain")]])
 
-(defn- needs-section [d tab]
+(defn- drain-needs-section [d tab]
   (let [needs (:needs d)]
     (if (seq needs)
       [:section.drain-section
@@ -3454,7 +3454,7 @@
        (for [n needs]
          (case (:kind n)
            :escalation (escalation-card d n)
-           :proposal   (proposal-card d tab n)
+           :proposal   (drain-proposal-card d tab n)
            :land       (land-card d tab n)
            :close      (close-card d tab n)))]
       [:section.drain-section
@@ -3601,7 +3601,7 @@
           [:td (if (:open? r) "yes" "no — a landed slice covers it")]])]]]))
 
 (defn- overview-tab [d tab]
-  (list (needs-section d tab) (progress-section d tab) (slices-board d tab) (misfits-and-residue d)))
+  (list (drain-needs-section d tab) (progress-section d tab) (slices-board d tab) (misfits-and-residue d)))
 
 ;; ── Coverage ───────────────────────────────────────────────────────────────
 
@@ -3684,7 +3684,7 @@
      (recipe-document d)
      (when (seq pending)
        (list [:h3 "Pending"]
-             (for [n (filter #(= :proposal (:kind %)) (:needs d))] (proposal-card d tab n))))
+             (for [n (filter #(= :proposal (:kind %)) (:needs d))] (drain-proposal-card d tab n))))
      [:h3 "Versions"]
      (if (empty? (:recipes d))
        [:p.meta "none yet"]

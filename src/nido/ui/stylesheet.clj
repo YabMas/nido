@@ -479,7 +479,7 @@
         .drain-trend { margin:var(--space-4) 0; }
         .drain-misfits td { padding-top:0; }
         .drain-index td { vertical-align:top; }
-        .drain-index td:nth-child(2) { min-width:180px; }
+        .drain-index td:nth-child(2) { min-width:22ch; }
         .drain-head { margin:0 0 var(--space-14); display:flex; flex-direction:column; gap:var(--space-8); }
         .drain-head h1 { margin:0; }
         .drain-next { margin:0; }
@@ -496,7 +496,9 @@
         .drain-sites { list-style:none; margin:var(--space-2) 0 var(--space-8) var(--space-16); padding:0; }
         .drain-site-detail { border-left:2px solid var(--border); padding-left:var(--space-10); margin:var(--space-10) 0; }
         .drain-gates { list-style:none; padding-left:0; }
-        .drain-counter { white-space:pre-wrap; font-size:var(--fs-xs); }
+        .drain-counter { overflow-wrap:anywhere; font-size:var(--fs-xs); }
+        .drain-tabs { margin-top:var(--space-6); }
+        .drain-steps { margin:var(--space-4) 0; }
         .chip.tag-you { background:var(--needs-bg); color:var(--needs); }
         .chip.tag-working { background:var(--working-bg); color:var(--working); }
         .chip.tag-ok { background:var(--ok-bg); color:var(--ok); }

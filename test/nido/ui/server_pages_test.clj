@@ -33,8 +33,14 @@
           (let [uri (if instance (instance {:project "nido"}) path)]
             (testing path
               (when instance
-                (is (string? found-by) "a parameterised page says how its instance is found")
-                (is (= (str "/workstreams/nido/" (:id w)) uri)))
-              (let [resp (server/handle-request {:request-method :get :uri uri})]
-                (is (= 200 (:status resp)) (str uri " renders"))
-                (is (str/includes? (str (get-in resp [:headers "Content-Type"])) "text/html"))))))))))
+                (is (string? found-by) "a parameterised page says how its instance is found"))
+              (case path
+                "/workstreams/:project/:ws-id" (is (= (str "/workstreams/nido/" (:id w)) uri))
+                ;; A fresh home holds no drain, so the drain page has no instance to render;
+                ;; nido.ui.server-drains-test renders one.
+                "/structure/drains/:project/:ws-id" (is (nil? uri))
+                nil)
+              (when uri
+                (let [resp (server/handle-request {:request-method :get :uri uri})]
+                  (is (= 200 (:status resp)) (str uri " renders"))
+                  (is (str/includes? (str (get-in resp [:headers "Content-Type"])) "text/html")))))))))))

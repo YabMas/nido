@@ -22,7 +22,7 @@
   "Every route whose page carries the side chat — each route, so the Operations pages, which share
    one surface, are listed one by one. The catalog is not here: it carries its own chat."
   ["/" "/workstreams" "/workstreams?sel=nido:ws-1" "/workstreams/nido/ws-1"
-   "/domain" "/functionality" "/structure" "/structure/drains" "/presentation"
+   "/domain" "/functionality" "/structure" "/structure/drains" "/structure/drains/nido/ws-1" "/presentation"
    "/operations" "/operations/improvements" "/operations/recovery" "/operations/review-queue" "/operations/host"
    "/development"])
 
@@ -40,7 +40,7 @@
   ;; one, and the catalog's drops the panel. A count that moves means a page was added or removed:
   ;; list its route in chat-pages above, then move this number.
   (let [src (slurp (io/file "src/nido/ui/server.clj"))]
-    (is (= 14 (count (re-seq #"\(rail-ctx req" src))))))
+    (is (= 15 (count (re-seq #"\(rail-ctx req" src))))))
 
 (deftest a-selected-workstream-is-named-with-its-gate-and-open-entry
   (with-redefs [work/workstream
