@@ -287,6 +287,13 @@
         (is (= "2026-06-30T14:00:00Z" (str (:started-at r)))
             "the event's :at survives the round trip through its record")))))
 
+(defn- ending-after
+  "End loop stream `k` with `status` once `ms` have passed, from another thread — the holder
+   finishing while a follower watches. `follow!` stops on its stream's end and on nothing else
+   while the stream is open, so a test that follows an opened stream ends it this way."
+  [k status ms]
+  (future (Thread/sleep (long ms)) (records/end-loop! k status "2026-06-30T14:05:00Z")))
+
 (deftest follow-paints-the-holders-frame-and-stops-when-the-holder-goes
   (with-redefs [core/nido-root (constantly (str (fs/create-temp-dir)))]
   (let [k       (records/open-loop! :p "held" {:ws "p/ws-1" :kind :diff-review})
@@ -295,20 +302,23 @@
                                           {:event :run-started :run-id "held" :cwd "/w" :base "main"
                                            :at "2026-06-30T14:00:00Z"})])
         painted (atom [])
-        polls   (atom 0)
+        ended   (atom nil)
+        _       (ending-after k :converged 150)
         out     (with-out-str
                   (reset! painted [])
-                  (frontend/follow!
-                   {:loop-key    k
-                    :clock       clock
-                    :poll-ms     1
-                    :plain?      false
-                    :geom-fn     (constantly {:rows 24 :cols 80})
-                    :render-fn   (fn [r _now]
-                                   (swap! painted conj (:run-id r))
-                                   "the holder is judging")
-                    :stop?       #(do (Thread/sleep 30)
-                                      (>= (swap! polls inc) 4))}))]
+                  (reset! ended
+                          (frontend/follow!
+                           {:loop-key    k
+                            :clock       clock
+                            :poll-ms     1
+                            :plain?      false
+                            :geom-fn     (constantly {:rows 24 :cols 80})
+                            :render-fn   (fn [r _now]
+                                           (swap! painted conj (:run-id r))
+                                           "the holder is judging")
+                            ;; Never asked while the stream is open: the holder going is its end.
+                            :stop?       (constantly true)})))]
+    (is (= :converged @ended) "it followed until the holder's stream ended, and answers how")
     (is (some #{"held"} @painted)
         "the frame it painted was built from the HOLDER's stream, not a report of its own")
     (is (str/includes? out "the holder is judging")
@@ -319,10 +329,12 @@
     (let [k      (records/open-loop! :p "held" {:ws "p/ws-1" :kind :diff-review})
           _      (records/append-loop! k [{:kind :report-opened :report {:run-id "held"}}])
           before (records/loop-records k)]
-      (frontend/follow! {:loop-key k :clock clock :poll-ms 1
-                         :geom-fn   (constantly {:rows 24 :cols 80})
-                         :render-fn (constantly "frame")
-                         :stop?     (constantly true)})
+      (ending-after k :converged 50)
+      (is (= :converged (frontend/follow! {:loop-key k :clock clock :poll-ms 1
+                                           :geom-fn   (constantly {:rows 24 :cols 80})
+                                           :render-fn (constantly "frame")
+                                           :stop?     (constantly true)}))
+          "followed to the stream's end")
       (is (= before (records/loop-records k))
           "the holder's stream is untouched — a follower appends nothing to it"))))
 

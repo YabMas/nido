@@ -149,6 +149,12 @@
                    (when (and r (unsettled? r) (some? (get-in r [:target :base])))
                      {:run-id     run-id
                       :loop-key   k
+                      ;; The workstream the loop recorded when it opened its stream, as
+                      ;; [project ws-id]: what it is settled on, whatever its session or its
+                      ;; workstream's state is now.
+                      :ws         (when-let [[_ p w] (re-find #"^([^/]+)/(.+)$"
+                                                              (str (get-in sm [:loop :ws])))]
+                                        [(keyword p) w])
                       :run-dir    (str dir)
                       :report     r
                       :in-flight  (report/in-flight r)
@@ -181,15 +187,26 @@
    the tree. See `nido.review.analysis`'s namespace docstring for why the
    analysis is told names and nothing else.
 
+   `ws`, when given, is the workstream the runs recorded on their streams, as
+   [project ws-id], and names who they reviewed for whatever the session or the
+   workstream's state is now: a closed workstream, or a removed session, is
+   still the one they judged. Without it the cwd's live session says, which is
+   a claimant's own. The session is a name only and may be gone.
+
    Every orphan here shares the cwd by construction, so this is asked once for
    the scan rather than once per run."
-  [cwd]
-  (try
-    (when-let [{:keys [project session]} (lifecycle/session-from-cwd cwd)]
-      {:reviewed-project project
-       :reviewed-session session
-       :reviewed-ws-id   (ws/of-session (keyword project) session)})
-    (catch Throwable _ nil)))
+  ([cwd] (reviewed-names cwd nil))
+  ([cwd [project ws-id]]
+   (let [live (try (lifecycle/session-from-cwd cwd) (catch Throwable _ nil))]
+     (if project
+       (cond-> {:reviewed-project (name project) :reviewed-ws-id ws-id}
+         (:session live) (assoc :reviewed-session (:session live)))
+       (try
+         (when-let [{:keys [project session]} live]
+           {:reviewed-project project
+            :reviewed-session session
+            :reviewed-ws-id   (ws/of-session (keyword project) session)})
+         (catch Throwable _ nil))))))
 
 (defn- analysis-run
   "What a settled run can tell the analysis about itself: what its report
@@ -533,16 +550,22 @@
    has excluded nobody, so every other report saying `running` may belong to a
    process that is very much alive.
 
+   `ws`, the [project ws-id] the caller holds the claim of, settles only the
+   orphans that recorded it on their streams, and names them as that
+   workstream's however it resolves from `cwd` now (`reviewed-names`).
+
    `now` is an injection seam for the clock; `analyse?` is `settle-one!`'s, and
    `settle?` leaves alone, unsettled and unreported, any orphan it refuses."
-  [{:keys [cwd run-id now analyse? settle?]
+  [{:keys [cwd ws run-id now analyse? settle?]
     :or   {now #(System/currentTimeMillis) analyse? (constantly true) settle? (constantly true)}}]
-  (let [reviewed (reviewed-names cwd)
+  (let [reviewed (reviewed-names cwd ws)
         t        (now)
         writing? (fn [o] (boolean (when-let [ms (:last-write o)]
                                     (and (fixing? o)
                                          (< (- t (long ms)) writer-quiet-ms)))))
-        found    (if (:reviewed-ws-id reviewed) (filterv settle? (orphans cwd run-id)) [])
+        found    (if (:reviewed-ws-id reviewed)
+                   (filterv #(and (settle? %) (or (nil? ws) (= ws (:ws %)))) (orphans cwd run-id))
+                   [])
         {holding true settling false} (group-by writing? found)
         settled  (mapv #(settle-one! % reviewed (boolean (analyse? %))) settling)]
     {:settled  settled
@@ -580,10 +603,10 @@
    somebody next reviews that branch, which may be never.
 
    Per tree, under that workstream's claim, taken exactly as a claimant takes it:
-   holding it is what proves every `running` report on the tree dead. A tree
-   whose claim is held is left to its holder, which settles on its way in. A tree
-   that resolves to no workstream is left alone — no claim can prove its runs
-   dead, and a review outside a session is not the coordinator's to close.
+   holding it is what proves every `running` report on the tree dead. The
+   workstream is the one each run recorded on its stream, so a run whose
+   session is gone or whose workstream has closed is settled all the same. A
+   tree whose claim is held is left to its holder, which settles on its way in.
 
    An orphan whose agents are still writing is left for the next sweep, as
    `settle!` leaves it for the next claimant, and so is one stopped mid-repair
@@ -595,21 +618,27 @@
   [{:keys [now] :or {now #(System/currentTimeMillis)}}]
   (let [t (now)]
     (into []
-          (keep (fn [cwd]
-                  (when-let [[project ws-id] (stages/project+ws-from-cwd cwd)]
+          (keep (fn [[[project ws-id :as ws] cwd]]
+                  (when (and project ws-id cwd)
                     (let [res (activity/with-claim
                                project ws-id
                                {:kind :diff-review :target {:settling true}
                                 :run-id (str "settle-" (random-uuid))}
-                               #(settle! {:cwd cwd :run-id nil :now (constantly t)
-                                          :settle?  (fn [o] (or (not (fixing? o))
-                                                                (<= fix-grace-ms (- t (long (observed-ms o))))))
-                                          :analyse? (fn [o] (< (- t (long (observed-ms o))) analyse-within-ms))}))]
+                               ;; Under that workstream's claim, so whatever the settling resolves
+                               ;; from the tree (`stages/prior-open`) is that workstream's too.
+                               #(binding [stages/*claimed-ws* ws]
+                                  (settle! {:cwd cwd :ws ws :run-id nil :now (constantly t)
+                                            :settle?  (fn [o] (or (not (fixing? o))
+                                                                  (<= fix-grace-ms (- t (long (observed-ms o))))))
+                                            :analyse? (fn [o] (< (- t (long (observed-ms o))) analyse-within-ms))})))]
                       (when-not (activity/refused? res)
                         (when (or (seq (:settled res)) (seq (:writing res)))
                           (assoc res :cwd cwd)))))))
-          (distinct (keep #(get-in % [:report :target :cwd])
-                          (try (unsettled-reviews nil) (catch Exception _ [])))))))
+          ;; Each tree under the workstream its runs recorded, which is the claim that proves them
+          ;; dead — never re-resolved from the tree, whose session may be gone and whose
+          ;; workstream may have closed since.
+          (distinct (map (juxt :ws #(get-in % [:report :target :cwd]))
+                         (try (unsettled-reviews nil) (catch Exception _ [])))))))
 
 (defn ^{:malli/schema [:=> [:cat] [:vector :string]]}
   end-dead-loops!

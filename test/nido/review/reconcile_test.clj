@@ -47,6 +47,10 @@
 
 (defn- loop-key [run-id] (records/loop-key :brian run-id))
 
+(def ^:dynamic ^:private *ws-id*
+  "The workstream `write-run!` records a run's stream under, as a loop records the one it claimed."
+  "ws-1")
+
 (defn- write-run!
   "One run whose loop stream in the core holds `report` — left unended when it is still
    running or was stopped and never settled, as a dead loop leaves it, else ended with its
@@ -66,7 +70,7 @@
          report (if (try (Instant/parse (str (:started-at report))) (catch Exception _ nil))
                   report
                   (assoc report :started-at (str (Instant/ofEpochMilli (- t age-ms)))))
-         k      (records/open-loop! :brian run-id {:ws "brian/ws-1" :kind :diff-review
+         k      (records/open-loop! :brian run-id {:ws (str "brian/" *ws-id*) :kind :diff-review
                                                    :target {:base "main"}})]
      (records/append-loop! k [{:kind :report-opened :report (frontend/sealed report)}])
      (when-not (or (= "running" (:status report))
@@ -357,7 +361,8 @@
           (with-redefs [lifecycle/session-from-cwd (constantly {:project :brian
                                                                 :session "fix-thing"})
                         ws/of-session (constantly ws-id)]
-            (f ws-id))))
+            (binding [*ws-id* ws-id]
+              (f ws-id)))))
       (finally (fs/delete-tree tmp)))))
 
 (def ^:private killed-mid-fix
@@ -506,6 +511,23 @@
            "no claimant needed: a branch nobody reviews again still gets its
             orphan's rulings onto the ledger")
        (is (some? (ws/latest-entry :brian ws-id :review-settled)))))))
+
+(deftest the-coordinator-settles-a-run-whose-session-is-gone-on-the-workstream-it-recorded
+  ;; A dead diff loop's session removed, or its workstream closed, resolves to no open workstream
+  ;; from its tree; it is settled on the workstream its stream recorded, or it stays unended for
+  ;; good — its joiners never answered, its reading tree never reaped.
+  (in-tmp-ws
+   (fn [ws-id]
+     (write-run! (report-in "review-dead" tree killed-mid-fix) (* 13 60 60 1000))
+     (with-redefs [lifecycle/session-from-cwd (constantly nil)
+                   ws/of-session              (constantly nil)]
+       (let [[res :as out] (reconcile/settle-abandoned! {})]
+         (is (= 1 (count out)))
+         (is (= tree (:cwd res)))))
+     (is (= "orphaned" (:status (read-back "review-dead"))))
+     (is (ended? "review-dead") "its stream is ended")
+     (is (some? (ws/latest-entry :brian ws-id :review-settled))
+         "and its rulings reach the workstream it recorded"))))
 
 (deftest the-coordinator-leaves-a-held-claim-to-its-holder
   (in-tmp-ws
