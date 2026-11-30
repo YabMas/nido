@@ -175,6 +175,13 @@
      a remainder no fixer was launched for are both open, and one count for both is the whole of
      what a run that aborted its fix plan reported."
     {:signature [:=> [:catn [:final :map]] :any]})
+  (Operation repaired-unread
+    "The run's own open rows beside a repair no round read after it: one a fixer landed an edit
+     for and left partial or residual, and one the final round's repair was aimed at. The
+     verdict reads the code after the last round, so it is their only reader; unasked, a run
+     ended `unresolved` over a partial its own verdict found repaired."
+    {:signature [:=> [:catn [:final :map]] :any]
+     :delegates [open-across-run handed-to-a-fixer]})
   (Operation handed?
     "Whether a repair for this finding is sitting in the branch, unverified."
     {:signature [:=> [:catn [:handed :any] [:f :any]] :boolean]})
@@ -214,7 +221,7 @@
      open unless the judge names what changed, standing answers are matched to the warden's
      items by index, and the tree the judge read is stamped as `:patch-hashes` when it is known."
     {:signature [:=> [:catn [:verdict :map] [:final :map] [:standing :any] [:prior [:maybe :map]]] :map]
-     :delegates [open-across-run]})
+     :delegates [open-across-run repaired-unread]})
   (Operation outside-the-change
     "A verdict with every `:unraised` row whose file the reviewed range does not touch moved
      onto its `:needs`. `:unraised` is what the next run's reviewers are handed, and a row no
@@ -228,13 +235,14 @@
     {:signature [:=> [:catn [:answered :any] [:item :any]] :boolean]})
   (Operation settled
     "The terminal ctx with the verdict's answers folded in, so every reader of the remainder
-     reads one answered set: an inherited row it answers by id is marked answered, a warden
+     reads one answered set: an inherited row it answers by id is marked answered, a row of
+     the run's own beside an unread repair it answers is recorded verified-by-verdict, a warden
      close it contests reopens as a park, a standing item it answers leaves the standing lists,
      and the status is read again. Runs before the `:review` entry publishes the status — the
      verdict is the only reader a quiet run has, and without this a run ended `unresolved` and
      asked a person about rows its own verdict had found repaired."
     {:signature [:=> [:catn [:final :map] [:verdict [:maybe :map]]] :map]
-     :delegates [still-owed answers-standing?]})
+     :delegates [still-owed answers-standing? repaired-unread]})
   (Operation run!
     "Run the verdict pass, or carry the standing one when this run gave it nothing to revisit."
     {:signature [:=> [:catn [:opts :map]] :map]
@@ -861,6 +869,16 @@
      code as it was, so without the carry each reaches the report and neither the warden that
      could settle it nor the next reviewer that would have to find it again."
     {:signature [:=> [:catn [:prior :any] [:ruled :any]] :any]})
+  (Operation unruled-residuals
+    "The partial and residual answers a fixer left beside an edit it landed that no warden has
+     been shown. A quiet round holding one goes on to its warden: unruled, the residual was open
+     work no fixer was handed, and a run could end on it."
+    {:signature [:=> [:catn [:declines :any]] [:sequential :map]]})
+  (Operation handed-residuals
+    "The unruled residuals a warden shown them left without a ruling, ruled `fix` again with
+     the fixer's words on what is still owed, so the next fixer is handed them rather than a
+     reviewer finding them again."
+    {:signature [:=> [:catn [:unruled :any] [:rulings :any] [:rounds :any] [:findings :any]] :any]})
   (Operation unstarted-fixers
     "The layers whose latest fixer launch never started, off the run's launch record — the one
      account of whether a fixer ran on a layer, written by the fix stage at launch and never

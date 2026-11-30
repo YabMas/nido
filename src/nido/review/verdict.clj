@@ -340,6 +340,23 @@
          "in inherited_answered by its id, with the file:line that shows it. One\n"
          "you leave out stays owed, and the run ends unresolved over it.\n")))
 
+(defn- repaired-unread-section
+  "The run's own open rows beside a repair no round read after it — a
+   `repaired-unread` — or nil when there is none. Answered as an inherited row
+   is, by id with evidence, so `settled` can take each one it answers off what
+   the run owes."
+  [rows]
+  (when (seq rows)
+    (str "\nOPEN BESIDE A REPAIR NO ROUND RE-READ — a fixer landed an edit for each\n"
+         "of these, and either said part of it is still owed or no reviewer read\n"
+         "the code after it:\n"
+         (->> rows
+              (map (fn [{:keys [handle id title where]}]
+                     (str "- " (or handle id) " " title (when where (str " (" where ")")))))
+              (str/join "\n"))
+         "\nWhere the code shows one repaired, put it in inherited_answered by its\n"
+         "id, with the file:line that shows it. One you leave out stays open.\n")))
+
 (defn- closed-section
   "The findings whose last ruling was a warden's close — `closed`, as
    `closed-across-run` reads them — or nil when there is none.
@@ -514,14 +531,15 @@
    `standing` is the terminal warden's standing list, see `standing-section`,
    and `closed` the findings the run's last word on was a warden's close, see
    `closed-section`. Each inherited row may carry `:question`, see
-   `inherited-section`. `moved` and `parks` say what has happened to `prior`
-   since it was reached; see `prior-verdict-section`. `amended` is the rows a
+   `inherited-section`. `repaired-unread` is the run's own rows beside a repair
+   no round re-read, see `repaired-unread-section`. `moved` and `parks` say
+   what has happened to `prior` since it was reached; see `prior-verdict-section`. `amended` is the rows a
    verdict against a superseded record left that the amendment does not name,
    see `amended-section`. `drift` is the run's `:drift` when it ended on the working copy moving,
    see `drift-section`. `toc` is the stack's table of contents, see
    `out-of-scope-section`, and `set-aside` what reviewers set aside, see
    `set-aside-section`."
-  [{:keys [design baseline stance findings inherited closed history rounds prior status
+  [{:keys [design baseline stance findings inherited repaired-unread closed history rounds prior status
            fix-outcomes progress standing moved parks amended drift toc set-aside]}]
   (str
    (opening status (not-landed fix-outcomes))
@@ -585,6 +603,7 @@
      "(none)")
    "\n"
    (inherited-section inherited)
+   (repaired-unread-section repaired-unread)
    (closed-section closed)
    (set-aside-section set-aside)
    (standing-section standing)
@@ -634,8 +653,9 @@
    "  decide AND why you could not. An invariant whose only evidence is a test\n"
    "  you could not run, or one your needs says is still to be verified,\n"
    "  belongs HERE and never in invariants_held: held means you confirmed it.\n"
-   "- inherited_answered: only ids from the left-owed list above, each with\n"
-   "  the evidence in the code. Leave it empty when there is no such list.\n"
+   "- inherited_answered: only ids from the left-owed list or the open-beside-\n"
+   "  a-repair list above, each with the evidence in the code. Leave it empty\n"
+   "  when there is neither list.\n"
    "- contested_closes: only handles from the closed-by-the-warden list.\n"
    "- unmet_lifted: only invariants your last verdict named unmet, each with\n"
    "  what changed in the code since. Leave it empty otherwise.\n"
@@ -981,6 +1001,12 @@
   [final]
   (filterv :introduced-by-round (settled-by-fixing final)))
 
+(defn- finding-key
+  "The id a finding is named by to the verdict pass and back: the warden's
+   handle where it assigned one, as `fold-rulings` keys it."
+  [f]
+  (str (or (:handle f) (:id f))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   open-across-run
   "Everything the run is still OWED when it ends — a fixer's work nobody
@@ -999,6 +1025,9 @@
    What a decline and a deviation leave behind is not nothing, and it is not
    here — see `kept-across-run`.
 
+   A row `settled` recorded under `:verified-by-verdict` is not owed: the design
+   verdict read the repair beside it in the code.
+
    After the fold's own remainder, every park in `[:carry :parks]` the fold does
    not know — `stages/carried-parks` already drops one a later ruling settled,
    so what is left was ruled in a round the history never held, and is owed."
@@ -1006,19 +1035,15 @@
   (let [{:keys [standing repaired]} (fold-rulings final)
         known (into #{} (comp (mapcat (juxt :handle :id)) (remove nil?) (map str))
                     (concat standing repaired))]
-    (into (into [] (remove stages/settled?) standing)
+    (into (into [] (remove #(or (stages/settled? %)
+                                (contains? (:verified-by-verdict final) (finding-key %))))
+                standing)
           (comp (remove (fn [[k _]] (contains? known (str k))))
                 (map (fn [[k p]]
                        (-> (select-keys p [:owner-layer :kind :title :because])
                            (assoc :id (str k) :handle (str k) :disposition :park)))))
           (sort-by (juxt (comp #(or % 0) :since val) (comp str key))
                    (get-in final [:carry :parks])))))
-
-(defn- finding-key
-  "The id a finding is named by to the verdict pass and back: the warden's
-   handle where it assigned one, as `fold-rulings` keys it."
-  [f]
-  (str (or (:handle f) (:id f))))
 
 (defn- closed-across-run
   "The findings whose last ruling in the run was a warden's close — what the
@@ -1114,6 +1139,23 @@
   (repairs-aimed-at (:fixes (if (:review-aborted? final)
                               (last (:history final))
                               final))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  repaired-unread
+  "The rows of `open-across-run` that sit beside a repair no round read after
+   it: one whose fixer landed an edit and left it partial or residual, and one
+   the final round's repair was aimed at. The design verdict reads the code
+   after the last round, so it is their only reader — see `settled`."
+  [final]
+  (let [handed (into #{} (map str) (handed-to-a-fixer final))
+        left   (into #{} (for [{:keys [commit findings]} (stages/fix-outcomes (:history final)
+                                                                              (:carry final))
+                               :when commit
+                               {:keys [id answer]} findings
+                               :when (#{:partial :residual} answer)]
+                           (str id)))]
+    (filterv #(let [k (finding-key %)] (or (contains? handed k) (contains? left k)))
+             (open-across-run final))))
 
 (defn ^{:malli/schema [:=> [:cat :any :any] :boolean]}
   handed?
@@ -1462,7 +1504,8 @@
         unraised  (into [] (comp (remove #(contains? raised (:finding %)))
                                  (map #(dissoc % :finding)))
                         (:unraised v))
-        holding   (into #{} (keep :id) (stages/unanswered-inherited final))
+        holding   (into (into #{} (keep :id) (stages/unanswered-inherited final))
+                        (map finding-key) (repaired-unread final))
         inherited (into [] (filter #(contains? holding (:id %))) (::inherited-answers v))
         broken    (into #{} (map (comp bare-claim :invariant)) (:invariants-broken v))
         held-open (into [] (remove #(contains? broken (bare-claim (:invariant %))))
@@ -1571,6 +1614,9 @@
    what the run is owed, or a run ends `:unresolved` — and asks a person to
    decide — over rows its own verdict found repaired:
 
+   - an `:inherited-answered` id naming one of the run's own `repaired-unread`
+     rows goes under `:verified-by-verdict`, `{handle evidence}`, which
+     `open-across-run` reads as not owed;
    - an `:inherited-answered` row is marked `:answered`, which
      `stages/unanswered-of` reads as answered — so `still-owed`, `owed-rows`, the
      gate and the next run's `prior-open` all drop it, and its `:unplaced`
@@ -1591,6 +1637,7 @@
           contested (into {} (map (juxt :id :reason)) (:contested-closes v))
           said      (:standing-answered v)
           rows      (get-in final [:carry :inherited-open])
+          verified  (select-keys answers (map finding-key (repaired-unread final)))
           answered? #(and (not (:answered %)) (contains? answers (:id %)))
           gone      (into #{} (comp (filter answered?) (map stages/unplaced-standing)) rows)
           standing  (fn [items] (into [] (remove #(or (contains? gone %)
@@ -1608,6 +1655,9 @@
                                                :because (:because (reopened contested f))}])))
                           (closed-across-run final))
           final'    (cond-> final
+                      (seq verified)
+                      (update :verified-by-verdict merge verified)
+
                       (seq rows)
                       (assoc-in [:carry :inherited-open]
                                 (mapv #(if (answered? %)
@@ -1761,6 +1811,7 @@
                        :stance (stages/read-stance (first (stages/project+ws-from-cwd cwd)))
                        :findings (still-open (owed-and-final final))
                        :inherited (as-questions final)
+                       :repaired-unread (repaired-unread final)
                        :closed (closed-across-run final)
                        :history (mapv #(dissoc % :findings :patch-hashes) (:history final))
                        :fix-outcomes (stages/fix-outcomes (:history final) (:carry final))

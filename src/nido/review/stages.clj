@@ -1981,6 +1981,19 @@
   (with-meta (into {} (filter #(= g (or (:generation (val %)) 1))) (cache/read-cache project ws-id))
     {::generation g}))
 
+(defn ^{:malli/schema [:=> [:cat :any] [:sequential :map]]}
+  unruled-residuals
+  "The partial and residual answers in `declines`, a `:fixer-declines` carry,
+   that a fixer left beside an edit it landed and that no warden has been shown
+   yet, as `{:id :layer :answer :evidence}`. The warden stage marks every entry
+   it carries on `:shown`; the fix stage writes a fresh entry without it."
+  [declines]
+  (vec (for [[label {:keys [commit shown findings]}] declines
+             :when (and commit (not shown))
+             {:keys [id answer evidence]} findings
+             :when (#{:partial :residual} answer)]
+         {:id id :layer label :answer answer :evidence evidence})))
+
 (defn- fan-out-reviews
   [ctx]
   (let [{:keys [cwd base]} (:config ctx)
@@ -2108,8 +2121,15 @@
         ;; and no reviewer has raised since, as the run's own `standing`: it is
         ;; handed to nobody and still counted open, and a warden cannot list it
         ;; for being shown none of it. See `placed-on`.
-        unplaced (mapv unplaced-standing (unanswered-of unplaced-rows rounds))]
-    (if (empty? findings)
+        unplaced (mapv unplaced-standing (unanswered-of unplaced-rows rounds))
+        ;; A quiet round holding a fixer's partial or residual no warden has
+        ;; ruled on goes on to the warden with no findings: the residual is
+        ;; open work only the warden can settle or hand on, and a review
+        ;; pass's silence answers neither.
+        residual? (and (seq results)
+                       (not-every? #(= :nothing-to-review (:status %)) results)
+                       (seq (unruled-residuals (get-in ctx [:carry :fixer-declines]))))]
+    (if (and (empty? findings) (not residual?))
       ;; Two different terminal rounds arrive here, and only one of them is a
       ;; review that found nothing.
       ;;
@@ -3928,6 +3948,34 @@
                       (first (apply-rulings [(assoc f :id id)] [r] handles))))))
           (distinct (concat refused (keys parks))))))
 
+(defn ^{:malli/schema [:=> [:cat :any :any :any :any] :any]}
+  handed-residuals
+  "The `unruled` residuals — an `unruled-residuals` — that the warden shown them
+   left without a ruling, each as the finding the run last held, ruled `fix`
+   again with its fixer's words on what is still owed as the `because` the next
+   fixer reads. `rulings` are this round's, `rounds` each earlier round's
+   findings, `findings` this round's, ruled.
+
+   A fixer's partial is work it named as unfinished. Unruled, it stays open on
+   the ledger and goes to no fixer, so it waits for a reviewer to find it again.
+   One the round raised again is left to the finding that raised it; an id the
+   history does not hold is skipped."
+  [unruled rulings rounds findings]
+  (let [ruled  (into #{} (map :id) rulings)
+        raised (into #{} (comp (mapcat (juxt :id :handle)) (remove nil?)) findings)
+        held   (into {} (map (juxt #(or (:handle %) (:id %)) identity))
+                     (latest-rulings rounds))]
+    (into []
+          (keep (fn [{:keys [id answer evidence]}]
+                  (when-let [f (and (not (contains? ruled id))
+                                    (not (contains? raised id))
+                                    (get held id))]
+                    (assoc f :id id :disposition :fix
+                           :because (str "its fixer left it " (name answer)
+                                         (when-not (str/blank? (str evidence))
+                                           (str ": " evidence)))))))
+          unruled)))
+
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   seen-findings
   "Every finding an earlier round raised, oldest first, as {:round :id :title},
@@ -4348,6 +4396,10 @@
                                         (mapv not-absent-when-raised (:rulings decision))
                                         handles)
                          promoted)
+            residuals (handed-residuals (unruled-residuals (get-in ctx [:carry :fixer-declines]))
+                                        (:rulings decision)
+                                        (mapv :findings (:history ctx))
+                                        raised)
             ruled (->> (-> raised
                            (into (ruled-inherited inherited (:rulings decision) handles
                                                   (:findings ctx)))
@@ -4355,7 +4407,8 @@
                                                 (get-in ctx [:carry :parks])
                                                 (:rulings decision) handles
                                                 (mapv :findings (:history ctx))
-                                                raised)))
+                                                raised))
+                           (into residuals))
                        (of-a-claim (:toc ctx))
                        (within-the-fence cwd (:toc ctx))
                        ;; Last, so it sees the disposition every rule above settled on.
@@ -4400,23 +4453,24 @@
                                                                    [label patch-hash])))
                                                          (concat (map :target (:reviews ctx))
                                                                  (:skipped ctx))))
-                                      :fixer-declines declines
+                                      ;; Every entry this warden was shown; see `unruled-residuals`.
+                                      :fixer-declines (update-vals declines #(assoc % :shown (:iter ctx)))
                                       :rolled-back refused
                                       ;; Shown the last run's standing list, this
                                       ;; warden restated what still holds in its
                                       ;; own; what it left out is answered.
                                       :inherited-standing [])
-                        ;; A promotion outranks a `stop` in the same answer.
-                        ;; They are two fields answering one question — is there
-                        ;; work — and the promotion is the specific one: it names
-                        ;; the work, on a layer, for a fixer. Honouring the stop
+                        ;; A promotion outranks a `stop` in the same answer, and
+                        ;; so does a residual handed on. They answer one question
+                        ;; — is there work — and each is the specific answer: it
+                        ;; names the work, on a layer, for a fixer. Honouring the stop
                         ;; instead would end the run holding a finding it had
                         ;; just created, which is the prose outcome this channel
                         ;; exists to replace. `escalate` is untouched: a design
                         ;; question outranks a repair, and the promoted finding
                         ;; is repaired beside it only as any other `fix` is —
                         ;; see `escalation-repairs`.
-                        :control (if (and (seq promoted)
+                        :control (if (and (or (seq promoted) (seq residuals))
                                           (= :stop (:decision decision)))
                                    :continue
                                    (:decision decision)))

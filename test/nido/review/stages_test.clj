@@ -5579,6 +5579,58 @@
                                 [{:iter 1 :findings [{:id "a" :title "t"
                                                       :disposition :fix}]}])))))))))
 
+(def ^:private a-landed-partial
+  {nil {:layer nil :since 1 :commit "c1" :reason "narrowed the guard"
+        :findings [{:id "d021e5fb" :title "the composers" :answer :partial
+                    :evidence "date pickers and switches are still unguarded"}
+                   {:id "9a" :title "disputed" :answer :disputed}]}})
+
+(deftest a-quiet-round-holding-an-unruled-partial-goes-to-the-warden
+  ;; review-b771fee0: a round whose reviewers were quiet skipped the warden while
+  ;; the carry held a fixer's partial no warden had ruled on, so the run could
+  ;; end on work nobody ruled on and no fixer was handed.
+  (let [ctx {:config {:cwd "/w" :base "main" :run-id "r1"} :iter 2
+             :carry {:quiet-reads #{"h"} :fixer-declines a-landed-partial}}]
+    (with-redefs [layers/patch-hash (fn [& _] "h")
+                  pass/merge-base  (fn [& _] "FORK")
+                  cache/read-cache  (fn [& _] {})
+                  cache/write!      (fn [& _] true)
+                  conformance/findings (fn [& _] [])
+                  stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                  stages/layer-briefs (fn [_ _] [])
+                  ws/latest-entry (review-ledger [])
+                  pass/review! (fn [_] {:status nil :findings []})]
+      (let [out ((:run stages/review-stage) ctx)]
+        (is (= [] (:findings out)))
+        (is (nil? (:control out)) "the round goes on to its warden")
+        (is (nil? (:status out))))
+      (testing "and once a warden has been shown it, the quiet round ends as before"
+        (is (= :stop (:control ((:run stages/review-stage)
+                                (assoc-in ctx [:carry :fixer-declines nil :shown] 2))))))))
+  (testing "only a partial or residual beside a landed edit is unruled work"
+    (is (= [{:id "d021e5fb" :layer nil :answer :partial
+             :evidence "date pickers and switches are still unguarded"}]
+           (stages/unruled-residuals a-landed-partial)))
+    (is (empty? (stages/unruled-residuals
+                 (update a-landed-partial nil dissoc :commit)))
+        "an argument for writing nothing is the warden's to answer, not open work")))
+
+(deftest a-partial-the-warden-leaves-unruled-is-handed-to-the-next-fixer
+  ;; review-f5fc8c57: three rounds running, a reviewer re-found what the fixer
+  ;; before it had named as the unfinished part of its partial.
+  (let [rounds  [[{:handle "d021e5fb" :id "x1" :title "the composers"
+                   :disposition :fix :owner-layer "ui"}]]
+        unruled (stages/unruled-residuals a-landed-partial)
+        [f]     (stages/handed-residuals unruled [] rounds [])]
+    (is (= ["d021e5fb" :fix "ui"] ((juxt :id :disposition :owner-layer) f)))
+    (is (str/includes? (:because f) "date pickers and switches are still unguarded")
+        "the next fixer reads what its predecessor left")
+    (is (empty? (stages/handed-residuals unruled [{:id "d021e5fb" :disposition :closed}]
+                                         rounds []))
+        "a ruling on it is the warden's answer")
+    (is (empty? (stages/handed-residuals unruled [] rounds [{:id "n" :handle "d021e5fb"}]))
+        "one the round raised again is the raising finding's")))
+
 (deftest an-inherited-row-naming-no-live-layer-is-placed-by-its-file
   ;; review-830f5aec read 33d8458e from an entry written with no :layer at all.
   ;; Grouped under nil it reached no reviewer and denied no layer its

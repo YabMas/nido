@@ -1384,6 +1384,53 @@
     (is (nil? (:standing (nido.review.report/stopped-on final)))
         "nor does the report still name the row as handed to nobody")))
 
+(deftest a-repair-the-verdict-reads-in-the-code-is-not-owed
+  ;; review-d8d12d48: a fixer landed a repair and left bf3d5dac partial, the
+  ;; verdict read it repaired, and the run ended :unresolved over it all the
+  ;; same. review-9c3bdadf: the cap ended the run on a repair no round re-read,
+  ;; the verdict said it was fixed, and the headline still counted it open.
+  (let [final (let [f {:status :unresolved :iter 3
+                       :history [{:iter 1
+                                  :fixes [{:layer "a" :commit "c1" :handed ["bf3d5dac"] :repaired []
+                                           :partial [{:id "bf3d5dac" :evidence "the label"}]}]
+                                  :findings [{:handle "bf3d5dac" :title "exercise id"
+                                              :disposition :fix}]}
+                                 {:iter 2
+                                  :fixes [{:layer "a" :commit "c2" :handed ["1d32b0e2"]}]
+                                  :findings [{:handle "1d32b0e2" :title "registry"
+                                              :disposition :fix}]}]
+                       :fixes [{:layer "a" :commit "c2" :handed ["1d32b0e2"]}]
+                       :findings [{:handle "1d32b0e2" :title "registry" :disposition :fix}
+                                  {:handle "77aa" :title "untouched" :disposition :fix}]}]
+                (assoc f :owed (verdict/still-owed f)))
+        v     (verdict/against-the-run
+               (assoc judged ::verdict/inherited-answers
+                      [{:id "bf3d5dac" :evidence "analytics.clj:294 prints it"}
+                       {:id "1d32b0e2" :evidence "registry.clj:12 agrees"}
+                       {:id "77aa" :evidence "x.clj:1"}])
+               final [] nil)
+        final' (verdict/settled final v)]
+    (is (= ["bf3d5dac" "1d32b0e2"] (mapv :handle (verdict/repaired-unread final)))
+        "a partial beside a landed edit, and a repair the final round landed")
+    (is (= #{"bf3d5dac" "1d32b0e2"} (set (map :id (:inherited-answered v))))
+        "a row no fixer repaired is not the verdict's to answer")
+    (is (= {"bf3d5dac" "analytics.clj:294 prints it" "1d32b0e2" "registry.clj:12 agrees"}
+           (:verified-by-verdict final')))
+    (is (= ["77aa"] (mapv :handle (:owed final')))
+        "what the verdict read repaired is not owed")
+    (is (= :unresolved (:status final')))
+    (testing "and with nothing else owed the run ends as its rounds would have"
+      (let [f (update final :findings (partial filterv #(not= "77aa" (:handle %))))]
+        (is (= :converged (:status (verdict/settled f (verdict/against-the-run
+                                                       (assoc judged ::verdict/inherited-answers
+                                                              (:inherited-answered v))
+                                                       f [] nil))))))))
+  (testing "the judge is asked about them by id"
+    (let [p (verdict/build-prompt {:design design :findings [] :history [] :rounds 2
+                                   :repaired-unread [{:handle "bf3d5dac" :title "exercise id"}]})]
+      (is (str/includes? p "OPEN BESIDE A REPAIR NO ROUND RE-READ"))
+      (is (str/includes? p "- bf3d5dac exercise id")))))
+
 (deftest an-inherited-row-is-put-to-the-verdict-as-a-question
   ;; A row no reviewer was shown, or that no warden ever ruled on, is one the
   ;; verdict is the only reader of — told so, it answers rather than glances.
