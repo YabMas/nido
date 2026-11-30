@@ -223,38 +223,37 @@
     (checkpoint! #(cond-> (dissoc % :pending) (not= :failed answer) (apply-advance advance)))
     answer))
 
-(defn- resolve-pending
-  "`state` with the :pending a stopped pass left delivered again through `deliver` and folded in
-   as `deliver-advancing!` would have: advanced unless the answer is :failed, then cleared."
-  [state deliver]
-  (if-let [{:keys [event advance]} (:pending state)]
-    (let [answer (deliver event)]
-      (cond-> (dissoc state :pending) (not= :failed answer) (apply-advance advance)))
-    state))
-
 (defn ^{:malli/schema [:=> [:cat :map :string :any [:? :map]] :any]}
   poll-pass!
   "One pass of a poller: read the state kept under `state-key`, skip while its breaker is open and
-   cooling down, else first settle the :pending a stopped pass left (`deliver-advancing!`, through
-   :deliver in `opts`), then call `pass` with that state and persist what it answers through the
-   breaker rules (`settle`). `pass` answers {:result :ok | {:error <kw> …}, :state <map to merge>}
-   over the state as the pass persisted it meanwhile (`advance!`, `deliver-advancing!`); it
-   advances its cursor only past what deliver! answered other than :failed for. A pass that
-   throws is an error like any other, and keeps what it persisted before it threw. Answers the
-   state written, or nil when skipped."
+   cooling down, else first settle the :pending a stopped pass left (`deliver-advancing!`): it is
+   delivered again through :deliver in `opts` and advanced by once deliver! answers other than
+   :failed. While that answer is :failed the :pending is kept and the adapter's pass does not run —
+   its state would be compared with a baseline behind an event the queue may hold — and the pass
+   is a :deliver-failed error. Otherwise call `pass` with the state and persist what it answers
+   through the breaker rules (`settle`). `pass` answers {:result :ok | {:error <kw> …}, :state <map
+   to merge>} over the state as the pass persisted it meanwhile (`advance!`,
+   `deliver-advancing!`); it advances its cursor only past what deliver! answered other than
+   :failed for. A pass that throws is an error like any other, and keeps what it persisted before
+   it threw, a :pending among it. Answers the state written, or nil when skipped."
   [source-config state-key pass & [{:keys [cooldown-s deliver] :or {cooldown-s default-cooldown-s}}]]
-  (let [prior (or (sst/read-state state-key) {})]
+  (let [prior (or (sst/read-state state-key) {})
+        typed #(assoc % :type (:type source-config) :source-config source-config)]
     (when-not (and (= :open (:breaker prior)) (not (cooldown-elapsed? prior cooldown-s)))
-      (let [state (atom (if (:pending prior) (resolve-pending prior deliver) prior))]
-        (when (:pending prior) (sst/write-state! state-key @state))
-        (let [r    (binding [*pass* {:key state-key :state state}]
-                     (try (pass @state)
-                          (catch Throwable t {:result {:error :threw :detail (ex-message t)}})))
-              next (dissoc (settle (assoc @state :type (:type source-config) :source-config source-config)
-                                   r (clock/now-iso))
-                           :pending)]
-          (sst/write-state! state-key next)
-          next)))))
+      (let [{:keys [event advance] :as pending} (:pending prior)
+            answer (when pending (deliver event))]
+        (if (= :failed answer)
+          (let [next (settle (typed prior) {:result {:error :deliver-failed}} (clock/now-iso))]
+            (sst/write-state! state-key next)
+            next)
+          (let [state (atom (cond-> prior pending (-> (dissoc :pending) (apply-advance advance))))]
+            (when pending (sst/write-state! state-key @state))
+            (let [r    (binding [*pass* {:key state-key :state state}]
+                         (try (pass @state)
+                              (catch Throwable t {:result {:error :threw :detail (ex-message t)}})))
+                  next (settle (typed @state) r (clock/now-iso))]
+              (sst/write-state! state-key next)
+              next)))))))
 
 (defn ^{:malli/schema [:=> [:cat :map :any [:? :map]] :map]}
   poller

@@ -66,3 +66,30 @@
           (is (= (sources/state-key sc) (sources/adopt-state! sc)))
           (is (= "1.0" (:last-seen-ts (nido.coordinator.source.state/read-state (sources/state-key sc)))))))
       (finally (babashka.fs/delete-tree tmp)))))
+
+(deftest a-pending-delivery-that-fails-again-is-kept-and-holds-the-pass
+  ;; [catch-up-or-say-so]: an event a stopped pass may have made durable stays pending, and the
+  ;; adapter's pass waits, until delivering it again answers durably — only then is it advanced by.
+  (let [tmp (babashka.fs/create-temp-dir)]
+    (try
+      (with-redefs [nido.platform.core/nido-root (constantly (str tmp))]
+        (nido.coordinator.record.state/ensure-dirs!)
+        (let [sc      {:type :github :project :brian :poll "5m"}
+              k       (sources/state-key sc)
+              read    #(nido.coordinator.source.state/read-state k)
+              answer  (atom :failed)
+              passes  (atom 0)
+              pending {:event {:event-id "e1"} :advance [[[:assigned 1]]]}
+              p       (sources/poller sc (fn [s] (swap! passes inc) {:result :ok :state {:seen (:assigned s)}})
+                                      {:manual? true :deliver (fn [_] @answer)})]
+          (nido.coordinator.source.state/write-state! k {:assigned {1 :a} :pending pending})
+          ((:poll-now! p))
+          (is (= pending (:pending (read))) "a failed recovery keeps the pending")
+          (is (= {1 :a} (:assigned (read))) "and advances nothing")
+          (is (zero? @passes) "and runs no pass over a baseline behind the queue")
+          (reset! answer :duplicate)
+          ((:poll-now! p))
+          (is (nil? (:pending (read))))
+          (is (= {} (:assigned (read))) "advanced once the event is known durable")
+          (is (= 1 @passes))))
+      (finally (babashka.fs/delete-tree tmp)))))

@@ -250,7 +250,8 @@
     {:signature [:=> [:catn [:deliver :any] [:event :map] [:advance :any]] [:enum :delivered :duplicate :rejected :failed]]})
   (Operation poll-pass!
     "One pass of a poller: skip while its breaker is open and cooling down, else first deliver
-     again the pending event a stopped pass left and advance by it, then run the adapter's pass
+     again the pending event a stopped pass left and advance by it — while that delivery answers
+     :failed the pending is kept and the adapter's pass does not run — then run the adapter's pass
      on its persisted state and persist what it answers through the one set of breaker rules —
      success closes, connectivity and rate limits never trip, auth opens at once, other errors
      open at the threshold — over what the pass persisted as it ran."
