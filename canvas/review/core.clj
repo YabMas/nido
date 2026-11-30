@@ -519,6 +519,11 @@
   (Operation sealed "A report as a reader outside this process holds it — through JSON — so a
     :report-final record and an imported report.json read alike."
     {:signature [:=> [:catn [:report [:maybe :map]]] [:maybe :map]]})
+  (Operation seal! "Write the report as it stands to its loop's stream as the report it was sealed
+    with, and wait a bounded time for everything the loop emitted to be committed — what a loop
+    does before it hands itself to a reader of its stream. Answers whether all of it was."
+    {:signature [:=> [:catn [:ra :any] [:timeout-ms :int]] :boolean]
+     :delegates [sink-of sealed]})
   (Operation opened-report "The report a loop stream was opened with — its target and identity,
     before any round — or nothing."
     {:signature [:=> [:catn [:k :string]] [:maybe :map]]})

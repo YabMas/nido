@@ -83,9 +83,14 @@
     (f)
     (binding [*request-read* (atom {})] (f))))
 
-(defn- runs-read [project]
-  (let [held (client/value! (client/prefix-records (client/run-key project "")) :streams)]
-    (->> (client/value! (client/runs project) :runs)
+(defn- runs-read
+  "`project`'s run summaries, each with its records. The summaries are read FIRST: records read
+   after them hold at least what each summary had seen, so a summary that says a run is done is
+   never paired with records from before it finished."
+  [project]
+  (let [summaries (client/value! (client/runs project) :runs)
+        held      (client/value! (client/prefix-records (client/run-key project "")) :streams)]
+    (->> summaries
          (mapv (fn [[id sm]]
                  (let [k (client/run-key project id)]
                    (assoc (dissoc sm :records) :id id :key k

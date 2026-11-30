@@ -106,3 +106,34 @@
             (fn []
               (is (thrown? clojure.lang.ExceptionInfo (records/runs :nido)))
               (is (vector? (records/runs :nido)) "the next ask reads again"))))))))
+
+(deftest a-finished-run-is-never-read-without-the-records-before-its-finish
+  ;; The summaries and the records are two reads. A run that appends its last record and finishes
+  ;; between them must not read as done without that record.
+  (with-home
+    (fn []
+      (let [id    (test-runs/run! :nido :review-analysis {:id "r" :title "t"} :running)
+            k     (client/run-key :nido id)
+            moved (atom false)
+            real  client/request!
+            rs    (with-redefs [client/request!
+                                (fn [req]
+                                  (let [o (real req)]
+                                    (when (and (not @moved)
+                                               (or (and (= :summaries (:op req))
+                                                        (str/starts-with? (str (:project req)) "run:"))
+                                                   (and (= :records (:op req))
+                                                        (str/starts-with? (str (:prefix req)) "run:"))))
+                                      (reset! moved true)
+                                      (records/append-to-run! k {:kind :review-analysis :verdict :degraded
+                                                                 :run-id "r" :status "clean" :rounds 1
+                                                                 :summary "s" :observations []})
+                                      (client/command! k (str "end/" id)
+                                                       {:command :record-outcome :turn (str id " first")
+                                                        :outcome :completed}))
+                                    o))]
+                    (records/runs :nido))
+            run   (some #(when (= id (:id %)) %) rs)]
+        (is @moved)
+        (is (or (not= :done (:status run)) (seq (:records run)))
+            "a run read as done carries the record it appended before finishing")))))
