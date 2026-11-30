@@ -53,6 +53,7 @@
      to make it observe anything ([contract-is-push])."
     {:signature [:=> [:catn] :any]})
   (Operation run!
-    "Run the intake host until the process ends: register the source plugins, warn of a cluster
-     home whose projects declare different :db-users, start the collector, then tick."
+    "Run the intake host until the process ends: register the source plugins — the :github adapter
+     given its landings reading — warn of a cluster home whose projects declare different
+     :db-users, start the collector, then tick."
     {:signature [:=> [:catn [:opts [:* :any]]] :any]}))

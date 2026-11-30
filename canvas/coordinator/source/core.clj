@@ -43,13 +43,17 @@
   "What the `:github` source delivers, tagged by :kind. A merge carries its PR's merge time; an
    assignment change carries the issue's update time as GitHub reported it — for an issue GitHub
    no longer shows, the one its last complete listing reported — which issue intake orders by,
-   an unassignment after an assignment of the same time ([lane-settles-by-version])."
+   an unassignment after an assignment of the same time ([lane-settles-by-version]). A merge-queue
+   step carries GitHub's id and time for it, and a removal the reason GitHub gives."
   [:or [:map [:kind [:= "pr-merged"]] [:project :string] [:repo :string] [:pr :string]
              [:number :int] [:url :string] [:title :string] [:merged-at :string]
              [:base {:optional true} :string]]
        [:map [:kind [:enum "issue-assigned" "issue-unassigned"]] [:project :string] [:repo :string]
              [:issue :string] [:number :int] [:url :string] [:title :string]
-             [:updated-at :string]]])
+             [:updated-at :string]]
+       [:map [:kind [:= "merge-queue-step"]] [:project :string] [:repo :string] [:pr :string]
+             [:number :int] [:step [:enum "added" "removed"]] [:queue-event :string] [:at :string]
+             [:reason {:optional true} :string]]])
 
 (Kind NotionViewPayload
   "What the `:notion-view` source delivers, tagged by :kind. A page entering the view carries the
@@ -224,7 +228,9 @@
     {:signature [:=> [:catn [:source-config SourceConfig]] :string] :delegates [config-hash]})
   (Operation adopt-state!
     "The instance's state-key, its state carried over first from the untyped key an earlier
-     release kept it under, so a cursor survives the upgrade."
+     release kept it under, when the typed key holds none and the untyped one holds this
+     type's state — so a cursor survives the upgrade there, and a poller whose untyped state was
+     another type's, or whose config-hash changed, starts afresh as the record accepts."
     {:signature [:=> [:catn [:source-config SourceConfig]] :string] :delegates [state-key config-hash]})
   (Operation admission-key
     "The key an event is admitted under: its source type, its source-config's hash and a hash of

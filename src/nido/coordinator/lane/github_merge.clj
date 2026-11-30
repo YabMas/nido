@@ -268,3 +268,79 @@
   [project {:keys [on-merge base] :as _cfg} pr & [core]]
   (react-to-merge! project on-merge (or base default-landing-base) (:repo pr) pr core)
   nil)
+
+;; ── a landing's merge-queue steps ────────────────────────────────────────────
+
+(defn- landing-pr
+  "The number of the pull request on `repo` that workstream `w`'s current landing submitted: the PR
+   its newest :landing :submitted names, when that entry was written after the workstream's newest
+   :phase-gate and :reopened — an earlier landing's PR is never read again. nil when the current
+   landing has submitted none, or one on another repo."
+  [project repo w]
+  (let [newest (fn [k] (->> (:entries w) (filter #(= k (:kind %))) (map :seq) (reduce max 0)))
+        cut    (max (newest :phase-gate) (newest :reopened))
+        sub    (->> (ws/entries-of project (:id w) :landing)
+                    (filter #(and (= :submitted (:step %)) (> (:seq %) cut)))
+                    last)
+        prefix (str (str/lower-case repo) "#")
+        id     (some-> (:pr sub) str/lower-case)]
+    (when (and id (str/starts-with? id prefix))
+      (parse-long (subs id (count prefix))))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :string :any] [:sequential :int]]}
+  landing-prs
+  "The pull requests on `repo` whose merge queue the :github source reads for `project`: for every
+   open workstream `landing?` reports, at this reading, as landing — holding the person's :merge
+   grant — the PR its current landing submitted (`landing-pr`). `landing?` is
+   `(fn [project ws-id])`; nothing is read without it."
+  [project repo landing?]
+  (if-not landing?
+    []
+    (->> (ws/project-records project {:open? true})
+         (filter #(and (not (ws/closure %))
+                       (try (landing? project (:id %)) (catch Throwable _ false))))
+         (keep #(landing-pr project repo %))
+         distinct
+         vec)))
+
+(defn- merge-removal?
+  "Whether a merge-queue removal is the PR's own merge leaving the queue, by the reason GitHub gives."
+  [{:keys [reason]}]
+  (= "merged" (some-> reason str/lower-case)))
+
+(defn- submitted?
+  "Whether one of workstream `w`'s landings submitted pull request `number` on `repo`: a
+   :landing :submitted naming it, whatever phase or reopening has come since."
+  [project repo number w]
+  (let [id (str/lower-case (str repo "#" number))]
+    (some #(and (= :submitted (:step %)) (= id (some-> (:pr %) str/lower-case)))
+          (ws/entries-of project (:id w) :landing))))
+
+(defn- landing-of
+  "The workstreams one of whose landings submitted pull request `number` on `repo`: the open ones,
+   else — a merge having closed it before its queue steps were consumed — any. A step consumed
+   after the workstream opened its next phase, or was reopened, still finds it."
+  [project repo number]
+  (let [of (fn [records] (filter #(submitted? project repo number %) records))]
+    (or (seq (of (ws/project-records project {:open? true})))
+        (of (ws/project-records project)))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :any]}
+  on-queue-step!
+  "Consume one merge-queue-step event of `project` — `step` its payload {:repo :pr :number :step
+   \"added\"|\"removed\" :queue-event :at (:reason)} — recording it on the workstream one of whose
+   landings submitted that PR (`landing-of`): :queued for an add, :ejected for a removal whose reason
+   is not the PR's merge — whether or not the PR has merged since, since an ejection followed by a
+   merge is still an ejection. At most once per GitHub event id. Writes nothing outside the ledger."
+  [project {:keys [repo pr number step queue-event at reason] :as e}]
+  (when-not (and (= "removed" step) (merge-removal? e))
+    (doseq [w (landing-of project repo number)]
+      (ws/append-entry-once! project (:id w) {:kind :landing}
+                             (pr-str (cond-> {:format   :landing
+                                              :step     (if (= "added" step) :queued :ejected)
+                                              :pr       pr
+                                              :event-id queue-event
+                                              :event-at at}
+                                       (and (= "removed" step) reason) (assoc :reason reason)))
+                             #(= queue-event (:event-id %)))))
+  nil)

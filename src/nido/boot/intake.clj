@@ -383,6 +383,9 @@
       (when-let [cfg (gh-config/load-config project)]
         (once :github-merge #(github-merge/on-merged! project cfg payload core-settlement)))
 
+      [:github "merge-queue-step"]
+      (once :github-merge-queue #(github-merge/on-queue-step! project payload))
+
       ([:github "issue-assigned"] [:github "issue-unassigned"])
       (once :github-issue-intake #(github-issue-intake/on-assignment! project (assoc payload :event-id eid)))
 
@@ -670,7 +673,12 @@
   [& {:keys [poll-ms] :or {poll-ms (:poll-ms defaults)}}]
   (cstate/ensure-dirs!)
   (println "nido intake: starting (poll" poll-ms "ms)")
-  (doseq [register! [nsource/register! notion-pages-source/register! github-source/register!
+  ;; The :github adapter reads a landing PR's merge queue; which PRs are landing is the core's
+  ;; :merge grant and the ledger's :submitted, neither of which a source reaches, so it is handed in.
+  (github-source/register! {:landings (fn [project repo]
+                                        (github-merge/landing-prs project repo
+                                                                  (fn [p ws-id] (work/core-landing? p ws-id))))})
+  (doseq [register! [nsource/register! notion-pages-source/register!
                      slack-source/register! slack-events-source/register!
                      improvement-source/register! sweep-source/register!
                      review-queue-nightly-source/register! start-failures-source/register!

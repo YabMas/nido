@@ -205,3 +205,44 @@
   (with-redefs [gh-config/load-config (fn [_] nil)
                 gh/list-merged-prs    (fn [& _] (throw (ex-info "must not list" {})))]
     (is (= :ok (:result (src/pass sc {} (fn [_] :delivered)))))))
+
+(deftest a-landing-prs-queue-steps-are-each-one-event-read-only-for-the-prs-the-reading-names
+  (let [reads (atom [])
+        tl    {:status :ok :merged? false
+               :events [{:type :added :id "A1" :at "t1"}
+                        {:type :removed :id "R1" :at "t2" :reason "CI failed"}]}]
+    (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r"})
+                  gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
+                  gh/merge-queue-timeline (fn [repo n] (swap! reads conj [repo n]) tl)]
+      (let [out (atom [])
+            {:keys [result]} (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"}
+                                       (collecting out :delivered)
+                                       (fn [project repo] (is (= [:brian "o/r"] [project repo])) [7]))]
+        (is (= :ok result))
+        (is (= [["o/r" 7]] @reads) "only the PR the landings reading names")
+        (is (= [["queue:o/r#7:A1" {:kind "merge-queue-step" :project "brian" :repo "o/r" :pr "o/r#7"
+                                   :number 7 :step "added" :queue-event "A1" :at "t1"}]
+                ["queue:o/r#7:R1" {:kind "merge-queue-step" :project "brian" :repo "o/r" :pr "o/r#7"
+                                   :number 7 :step "removed" :queue-event "R1" :at "t2" :reason "CI failed"}]]
+               (mapv (juxt :event-id :payload) @out))
+            "each step identified by GitHub's id for it, its removal's reason carried")
+        (is (every? #(m/validate src/events (:payload %)) @out))))))
+
+(deftest no-landings-reading-reads-no-queue
+  (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r"})
+                gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
+                gh/merge-queue-timeline (fn [_ _] (throw (ex-info "read" {})))]
+    (is (= :ok (:result (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"} (collecting (atom []) :delivered)))))))
+
+(deftest an-unread-queue-is-warned-about-and-a-failed-step-delivery-fails-the-pass
+  (with-redefs [gh-config/load-config (fn [_] {:repo "o/r"})
+                gh/list-merged-prs    (fn [& _] {:status :ok :prs []})]
+    (with-redefs [gh/merge-queue-timeline (fn [_ _] {:error :gh :detail "boom"})]
+      (binding [*err* (java.io.StringWriter.)]
+        (is (= :ok (:result (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"}
+                                      (collecting (atom []) :delivered) (constantly [7])))))
+        (is (re-find #"o/r#7 unread" (str *err*)))))
+    (with-redefs [gh/merge-queue-timeline (fn [_ _] {:status :ok :events [{:type :added :id "A1" :at "t1"}]})]
+      (is (= {:error :deliver-failed}
+             (:result (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"}
+                                (collecting (atom []) :failed) (constantly [7]))))))))

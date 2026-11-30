@@ -1,7 +1,7 @@
 (ns nido.coordinator.lane.github-merge-test
   (:require
    [babashka.fs :as fs]
-   [clojure.test :refer [deftest is]]
+   [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
    [nido.coordinator.lane.github-merge :as gm]
    [nido.coordinator.record.state :as cstate]
@@ -490,3 +490,79 @@
         (with-redefs [gh/list-merged-prs prs notion/keychain-token (constantly nil)]
           (poll-and-react! :brian cfg))
         (is (nil? (ws/latest-entry :brian (:id w) :merged)) "and nothing retries the record")))))
+
+;; ── a landing's merge-queue steps ────────────────────────────────────────────
+
+(defn- landing-steps [id]
+  (->> (ws/entries-of :brian id :landing) (remove #(= :submitted (:step %))) (mapv #(dissoc % :seq :at))))
+
+(defn- submitted! [id pr]
+  (ws/append-entry! :brian id {:kind :landing} (pr-str {:format :landing :step :submitted :pr pr :via :queue})))
+
+(defn- step [n s id at & [reason]]
+  (cond-> {:kind "merge-queue-step" :project "brian" :repo "brian-study/brian"
+           :pr (str "brian-study/brian#" n) :number n :step s :queue-event id :at at}
+    reason (assoc :reason reason)))
+
+(deftest a-landing-workstreams-queue-steps-are-recorded-once-each
+  (with-tmp
+    (fn [_]
+      (let [landing (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#7"}]})
+            idle    (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#8"}]})]
+        (submitted! (:id landing) "brian-study/brian#7")
+        (submitted! (:id idle) "brian-study/brian#8")
+        (doseq [_ [1 2]]
+          (gm/on-queue-step! :brian (step 7 "added" "A1" "t1"))
+          (gm/on-queue-step! :brian (step 7 "removed" "R1" "t2" "CI failed"))
+          (gm/on-queue-step! :brian (step 7 "added" "A2" "t3")))
+        (is (= [{:format :landing :step :queued :pr "brian-study/brian#7" :event-id "A1" :event-at "t1"}
+                {:format :landing :step :ejected :pr "brian-study/brian#7" :event-id "R1" :event-at "t2"
+                 :reason "CI failed"}
+                {:format :landing :step :queued :pr "brian-study/brian#7" :event-id "A2" :event-at "t3"}]
+               (landing-steps (:id landing)))
+            "each event once, however often it is consumed; the ejection kept beside the re-queue")
+        (is (empty? (landing-steps (:id idle))))))))
+
+(deftest a-removal-that-was-the-merge-is-not-an-ejection
+  (with-tmp
+    (fn [_]
+      (let [w (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#9"}]})]
+        (submitted! (:id w) "brian-study/brian#9")
+        (gm/on-queue-step! :brian (step 9 "added" "A1" "t1"))
+        (gm/on-queue-step! :brian (step 9 "removed" "R1" "t2" "CI failed"))
+        (gm/on-queue-step! :brian (step 9 "removed" "R2" "t3" "MERGED"))
+        (is (= [:queued :ejected] (map :step (landing-steps (:id w))))
+            "a removal GitHub says was the merge is not an ejection")
+        (testing "an ejection consumed after the merge closed the workstream is still recorded on it"
+          (ws/close! :brian (:id w) :done nil :person)
+          (gm/on-queue-step! :brian (step 9 "removed" "R3" "t4" "CI failed"))
+          (is (= [:queued :ejected :ejected] (map :step (landing-steps (:id w))))))))))
+
+(deftest only-the-current-landings-pr-is-read-and-only-while-the-core-says-it-lands
+  (with-tmp
+    (fn [_]
+      (let [w        (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#3"}
+                                                         {:adapter :github :id "brian-study/brian#4"}]})
+            other    (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#5"}]})
+            landing? (fn [_ id] (not= id (:id other)))]
+        (submitted! (:id other) "brian-study/brian#5")
+        (is (= [] (gm/landing-prs :brian "brian-study/brian" landing?))
+            "a landing that submitted nothing has no PR to read")
+        (submitted! (:id w) "brian-study/brian#3")
+        (ws/append-entry! :brian (:id w) {:kind :reopened} (pr-str {:format :reopened}))
+        (is (= [] (gm/landing-prs :brian "brian-study/brian" landing?))
+            "a PR an earlier landing submitted is never read again")
+        (submitted! (:id w) "brian-study/brian#4")
+        (is (= [4] (gm/landing-prs :brian "brian-study/brian" landing?))
+            "only the PR the current landing submitted, of a workstream the core says is landing")
+        (is (= [] (gm/landing-prs :brian "brian-study/brian" nil)) "no landing reading reads no queue")))))
+
+(deftest a-step-consumed-after-the-next-phase-opened-is-recorded-on-the-landing-that-submitted-it
+  (with-tmp
+    (fn [_]
+      (let [w (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#11"}]})]
+        (submitted! (:id w) "brian-study/brian#11")
+        (ws/append-entry! :brian (:id w) {:kind :reopened} (pr-str {:format :reopened}))
+        (gm/on-queue-step! :brian (step 11 "removed" "R1" "t1" "CI failed"))
+        (is (= [:ejected] (map :step (landing-steps (:id w))))
+            "the PR is no longer the current landing's, and its delayed ejection still lands on it")))))

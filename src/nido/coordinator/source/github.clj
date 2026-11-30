@@ -23,9 +23,14 @@
    assigned event for every issue assigned at it — the backlog is the queue, since nothing fires
    automatically on an issue. Every issue event carries the issue's update time.
 
+   A LANDING PR'S MERGE QUEUE is read whole, every pass, for each pull request the landings reading
+   boot hands in names — the PR a workstream the core reports as landing submitted — one event per
+   add to or removal from its queue, identified by GitHub's id for that queue event. The adapter
+   reaches neither the core nor the ledger for it: without the reading it reads no queue.
+
    An event's id is a function of the change: a merge is its pull request; an assignment is the
    issue at the instant GitHub last updated it; an unassignment is the issue at the instant its
-   view says GitHub last updated it. The cursor advances only past what deliver! did not answer :failed for; the
+   view says GitHub last updated it; a queue step is GitHub's id for it. The cursor advances only past what deliver! did not answer :failed for; the
    listing only once every delivery from it did not fail."
   (:require
    [nido.coordinator.record.clock :as clock]
@@ -169,14 +174,41 @@
               {:assigned prior :failed? true}
               {:assigned now})))))))
 
-(defn ^{:malli/schema [:=> [:cat :map :map :any] :map]}
+(defn- queue-steps!
+  "Deliver one event per add to and removal from the merge queue of each pull request `landings`
+   names for this pass — `(landings project repo)`, the PRs whose landing the core reports as
+   underway — read whole by its timeline, before the merges are listed, so a removal read beside
+   the merge it was is read while the grant that names its PR stands. A timeline that cannot be
+   read is warned about and read again on the next pass; answers {:failed?}."
+  [project repo landings deliver]
+  (reduce
+   (fn [acc n]
+     (let [res (gh/merge-queue-timeline repo n)]
+       (if (:error res)
+         (do (binding [*out* *err*]
+               (println (str "WARN: github source: merge-queue timeline of " (pr-id repo n) " unread — "
+                             (:error res) " " (:detail res))))
+             acc)
+         (if (some #{:failed}
+                   (doall (for [{:keys [type id at reason]} (:events res)]
+                            (deliver (str "queue:" (pr-id repo n) ":" id)
+                                     (cond-> {:kind "merge-queue-step" :repo repo :pr (pr-id repo n)
+                                              :number n :step (name type) :queue-event id :at at}
+                                       reason (assoc :reason reason))))))
+           (assoc acc :failed? true)
+           acc))))
+   {}
+   (when landings (landings project repo))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map :any [:? :any]] :map]}
   pass
   "One pass for `source-config` over its `prior` state: deliver what changed since, and answer
    {:result :state} for the poller. The repository observed is the source-config's :repo, so its
    cursor and its snapshot of issue numbers belong to that repository alone: github.edn naming
    another is another instance, with a state of its own. A project whose github.edn has gone is a
-   pass that does nothing."
-  [source-config prior deliver]
+   pass that does nothing. `landings` is the reading `queue-steps!` asks which PRs to read the
+   merge queue of; without it no queue is read."
+  [source-config prior deliver & [landings]]
   (let [{:keys [issues] :as cfg} (gh-config/load-config (:project source-config))
         repo (when cfg (:repo source-config))
         emit (fn [event-id payload]
@@ -184,13 +216,14 @@
                          :payload (assoc payload :project (name (:project source-config)))}))]
     (if-not repo
       {:result :ok :state {}}
-      (let [m      (merges! repo (:merged-cursor prior) emit)
+      (let [q      (queue-steps! (:project source-config) repo landings emit)
+            m      (merges! repo (:merged-cursor prior) emit)
             issues? (and issues (not (false? (:enabled issues))))
             a      (when (and issues? (not (:error m)))
                      (assignments! repo (or (:assignee issues) "@me") (:assigned prior) emit))
             err    (or (:error m) (:error a))]
         {:result (cond err {:error err}
-                       (or (:failed? m) (:failed? a)) {:error :deliver-failed}
+                       (or (:failed? q) (:failed? m) (:failed? a)) {:error :deliver-failed}
                        :else :ok)
          :state  (cond-> {}
                    (:cursor m)       (assoc :merged-cursor (:cursor m))
@@ -200,30 +233,40 @@
 (defn ^{:malli/schema [:function [:=> [:cat :map :any] :map] [:=> [:cat :map :any :map] :map]]}
   start-instance!
   "Start one configured instance on `deliver`: a poller of its own runs `pass`, every :poll of
-   the project's github.edn (5m when unset). `opts` are the poller's."
+   the project's github.edn (5m when unset). `opts` are the poller's, and :landings the reading
+   `pass` reads merge queues by."
   ([source-config deliver] (start-instance! source-config deliver {}))
-  ([source-config deliver opts]
-   (sources/poller source-config #(pass source-config % deliver)
-                   (merge {:default-poll "5m"} opts))))
+  ([source-config deliver {:keys [landings] :as opts}]
+   (sources/poller source-config #(pass source-config % deliver landings)
+                   (merge {:default-poll "5m"} (dissoc opts :landings)))))
 
 (def events
   "What this source delivers, tagged by :kind: a merge carries its pull request's merge time; an
-   assignment change carries the issue's update time, which issue intake orders by."
+   assignment change carries the issue's update time, which issue intake orders by; a merge-queue
+   step carries GitHub's id and time for it, and a removal the reason GitHub gives."
   [:or
    [:map [:kind [:= "pr-merged"]] [:project :string] [:repo :string] [:pr :string]
     [:number :int] [:url :string] [:title :string] [:merged-at :string]
     [:base {:optional true} :string]]
    [:map [:kind [:enum "issue-assigned" "issue-unassigned"]] [:project :string] [:repo :string]
-    [:issue :string] [:number :int] [:url :string] [:title :string] [:updated-at :string]]])
+    [:issue :string] [:number :int] [:url :string] [:title :string] [:updated-at :string]]
+   [:map [:kind [:= "merge-queue-step"]] [:project :string] [:repo :string] [:pr :string]
+    [:number :int] [:step [:enum "added" "removed"]] [:queue-event :string] [:at :string]
+    [:reason {:optional true} :string]]])
 
-(defn ^{:malli/schema [:=> [:cat] :any]}
-  register! []
-  (sources/register-source!
-   {:type   :github
-    :schema [:map
-             [:type    [:= :github]]
-             [:project keyword?]
-             [:repo    string?]
-             [:poll    {:optional true} string?]]
-    :events events
-    :start! (fn [source-config deliver] (start-instance! source-config deliver {}))}))
+(defn ^{:malli/schema [:function [:=> [:cat] :any] [:=> [:cat [:map [:landings {:optional true} :any]]] :any]]}
+  register!
+  "Register this plugin with the source registry. `:landings`, `(fn [project repo])` answering the
+   pull requests whose merge queue to read, is the reading boot hands in — this adapter reaches
+   neither the core nor the ledger; without it no queue is read."
+  ([] (register! {}))
+  ([{:keys [landings]}]
+   (sources/register-source!
+    {:type   :github
+     :schema [:map
+              [:type    [:= :github]]
+              [:project keyword?]
+              [:repo    string?]
+              [:poll    {:optional true} string?]]
+     :events events
+     :start! (fn [source-config deliver] (start-instance! source-config deliver {:landings landings}))})))
