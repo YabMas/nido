@@ -96,19 +96,21 @@
                  (= :deactivated (ws/activation w))))))
 
 (defn- answer-superseded!
-  "Answer, as nido, the kept blocker superseded record `r` left standing unanswered: no person's
-   act and no grants, its words naming the newer identity that took the reaction over."
+  "Answer, as nido, every blocker superseded record `r` asked and left standing unanswered — the
+   ones it kept, and one a stop wrote before its seq was kept, found by the record's ask key: no
+   person's act and no grants, its words naming the newer identity that took the reaction over."
   [r]
   (let [project (keyword (:project r))
-        owner   (:owner r)
-        kept    (last (:blockers r))]
-    (when (and owner kept
-               (not-any? #(= kept (:blocker-seq %)) (ws/entries-of project owner :blocker-answered)))
-      (ws/append-entry! project owner {:kind :blocker-answered}
-                        (pr-str {:format :blocker-answered :blocker-seq kept :by :nido
-                                 :summary (str "A newer change to the item (" (:superseded-by r)
-                                               ") took this reaction over; this question no longer"
-                                               " stands.")})))))
+        owner   (:owner r)]
+    (when owner
+      (let [asked    (retry/caused-seqs (dissoc r :lineage) (ws/entries-of project owner :blocker) [])
+            answered (set (map :blocker-seq (ws/entries-of project owner :blocker-answered)))]
+        (doseq [b (sort asked) :when (not (answered b))]
+          (ws/append-entry! project owner {:kind :blocker-answered}
+                            (pr-str {:format :blocker-answered :blocker-seq b :by :nido
+                                     :summary (str "A newer change to the item (" (:superseded-by r)
+                                                   ") took this reaction over; this question no longer"
+                                                   " stands.")})))))))
 
 (defn- reaction-of [{:keys [project trigger payload event-id]} p]
   {:project project :trigger (:name trigger) :identity event-id

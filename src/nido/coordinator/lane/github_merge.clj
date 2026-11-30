@@ -9,6 +9,7 @@
    merged into — a ref match alone is not a landing (see `landed-on?`).
    Best-effort throughout."
   (:require
+   [clojure.edn :as edn]
    [clojure.string :as str]
    [nido.coordinator.record.phase :as phase]
    [nido.coordinator.record.workstream :as ws]
@@ -224,16 +225,20 @@
                  " — leaving workstream " (:id w) " open. A stack-internal merge"
                  " lands nothing on " base "."))
       :else (let [ref     (notion-ref w)
-                  d       (merge-design project w id (:url pr))
                   ;; A phase that is not the plan's last closes between phases,
                   ;; naming its plan, and delivers no ticket: the nudge is for the
                   ;; landing that ends the plan.
-                  ;; Chosen once: a dispatch of this event again closes as this one decided, not
-                  ;; as a ledger moved on since (a next phase opened) would decide.
-                  outcome (keyword (first (ws/chosen-targets
-                                           (:id w) :landing-outcome
-                                           #(vector (name (phase/landing-outcome (landing-design project w d)
-                                                                                 (:entries w)))))))]
+                  ;; Chosen once, the outcome with the design it is attributed to: a dispatch of
+                  ;; this event again closes as this one decided, not as a ledger moved on since
+                  ;; would decide — a next phase opened, or this dispatch's own :merged, which
+                  ;; ends the shipment `merge-design` reads its :pr-opened fallback from.
+                  [o ds]  (ws/chosen-targets
+                           (:id w) :landing-outcome
+                           #(let [d (merge-design project w id (:url pr))]
+                              [(name (phase/landing-outcome (landing-design project w d) (:entries w)))
+                               (pr-str d)]))
+                  outcome (keyword o)
+                  d       (some-> ds edn/read-string)]
               (record-merge! project (:id w) id pr d)
               (ws/close! project (:id w) outcome (when (= :between-phases outcome) d))
               (when core ((:merged! core) project (:id w)))

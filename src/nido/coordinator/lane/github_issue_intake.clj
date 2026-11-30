@@ -24,15 +24,20 @@
 
 (defn- upsert-issue!
   "Ensure a :ready workstream exists for one assigned issue — one per issue, found by its
-   :github-issue ref — holding the :issue entry that records its arrival; one lacking it, which an
-   append cut off after the create leaves, gets it now."
+   :github-issue ref — born activated, holding the :issue entry that records its arrival; one
+   lacking them, which an append cut off after the create leaves, gets them now."
   [project repo {:keys [number url title]}]
   (let [id    (issue-id repo number)
         entry #(ws/append-entry! project % {:kind :issue}
                                  (pr-str {:format :issue :id id :url url :title title}))]
     (if-let [w (ws/find-by-ref project :github-issue id)]
-      (when-not (some #(= :issue (:kind %)) (:entries w))
-        (entry (:id w))
+      (do
+        ;; Created and cut off before its first entry: complete the birth this event chose — born
+        ;; activated — rather than read the bare workstream its own create left as one never was.
+        (when (empty? (:entries w))
+          (ws/append-entry! project (:id w) {:kind :activated} (pr-str {:format :activated :by :nido})))
+        (when-not (some #(= :issue (:kind %)) (:entries w))
+          (entry (:id w)))
         nil)
       (let [w (ws/create! project {:external-refs [{:adapter :github-issue :id id :url url :title title}]
                                    :activated? true})]

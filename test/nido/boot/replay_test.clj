@@ -9,6 +9,7 @@
    [nido.boot.intake :as intake]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
+   [nido.coordinator.lane.github-merge-test]
    [nido.coordinator.work :as work]
    [nido.core.client :as client]
    [nido.core.domain :as d]
@@ -179,6 +180,21 @@
         (is (= 1 (count (ws/list-ids :brian))) "a replay with its mark lost creates nothing")
         (is (= 1 (kinds (:id (ws/find-by-ref :brian :github-issue "o/r#3")) :issue)))))))
 
+(deftest an-assignment-cut-off-before-its-activation-is-born-activated-by-the-later-dispatch
+  (with-home
+    (fn [_]
+      (let [append! ws/append-entry!]
+        (with-redefs [ws/append-entry! (fn [p id e c]
+                                         (when (= :activated (:kind e)) (throw (ex-info "cut off" {})))
+                                         (append! p id e c))]
+          (is (thrown? Exception (intake/dispatch! assigned {}))))
+        (intake/dispatch! assigned {})
+        (let [w (ws/find-by-ref :brian :github-issue "o/r#3")]
+          (is (= 1 (count (ws/list-ids :brian))))
+          (is (= 1 (kinds (:id w) :activated)) "born activated, as the first dispatch chose")
+          (is (= :activated (:kind (first (:entries (ws/read-ws :brian (:id w)))))) "first, before its arrival")
+          (is (= 1 (kinds (:id w) :issue))))))))
+
 ;; ── Notion reports, and ordering an item's changes ───────────────────────────
 
 (def ^:private sync-cfg
@@ -245,6 +261,24 @@
           (intake/dispatch! env {})
           (is (= 1 (kinds id :stage-set)))
           (is (= 1 (kinds id :note))))))))
+
+(deftest a-notion-advance-cut-off-before-its-note-is-completed-by-the-later-dispatch
+  ;; The advance committed; its note did not. The later dispatch applies what the first chose —
+  ;; not the :noop the stage its own advance set would give — so the note is written, once.
+  (with-home
+    (fn [c]
+      (with-sync
+        (let [id     (notion-ws! c)
+              env    (page-status "page-status:pg@t2|In progress" id "In progress" "2026-11-27T10:02:00Z")
+              append ws/append-entry!]
+          (with-redefs [ws/append-entry! (fn [p w {:keys [kind] :as e} body]
+                                           (if (= :note kind) (throw (ex-info "cut off" {})) (append p w e body)))]
+            (is (thrown? Exception (intake/dispatch! env {}))))
+          (is (= 1 (kinds id :stage-set)) "the advance committed before the cut")
+          (is (= 0 (kinds id :note)))
+          (intake/dispatch! env {})
+          (is (= 1 (kinds id :stage-set)) "no second advance")
+          (is (= 1 (kinds id :note)) "the note the cut left undone is written"))))))
 
 (deftest a-status-older-than-one-another-watcher-recorded-changes-nothing
   (with-home
@@ -366,3 +400,30 @@
           (intake/dispatch! merged-pr {})
           (is (:closed? (core-state c id)) "the later dispatch completes the landing")
           (is (= 0 (kinds id :merged)) "the best-effort :merged was attempted once, and is not made after the close"))))))
+
+(deftest a-stack-merge-cut-off-before-its-close-closes-under-the-design-it-chose
+  ;; A collapsed stack's top PR is named by no record: the landing is attributed through the
+  ;; shipment's :pr-opened, which the dispatch's own :merged then ends. A dispatch cut off between
+  ;; that :merged and the close must close, when dispatched again, under the design it chose —
+  ;; not the nil a ledger its own write moved would give ([applied-once-per-identity]).
+  (with-home
+    (fn [c]
+      (let [w    (ws/create! :brian {:external-refs [{:adapter :github :id "o/r#7"}]})
+            id   (:id w)
+            add! #(ws/append-entry! :brian id {:kind %1} (pr-str %2))]
+        (add! :intent {:format :intent :goal "g" :done-when ["d"]})
+        (add! :baseline @#'nido.coordinator.lane.github-merge-test/a-baseline)
+        (add! :design @#'nido.coordinator.lane.github-merge-test/a-phased-design)          ; 3, phased
+        (#'nido.coordinator.lane.github-merge-test/decide-and-clear! id 3)
+        (ws/add-ref! :brian id {:adapter :github :id "o/r#5" :url "https://gh/5" :title "[1/2]"}
+                     {:design 3})                                                         ; the shipment
+        (fake-core/seed! c :brian id [{:command :open-unit :unit "u1" :project "brian" :goal "g"}])
+        (let [close! ws/close!]
+          (with-redefs [ws/close! (fn [& _] (throw (ex-info "cut off" {})))]
+            (is (thrown? Exception (intake/dispatch! merged-pr {}))))
+          (is (= 1 (kinds id :merged)) "the :merged committed before the cut")
+          (with-redefs [ws/close! close!]
+            (intake/dispatch! merged-pr {})))
+        (let [closure (ws/closure (ws/read-ws :brian id))]
+          (is (= :between-phases (:outcome closure)))
+          (is (= {:seq 3} (:design closure)) "the close names the plan the landing was attributed to"))))))

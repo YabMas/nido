@@ -10,6 +10,7 @@
    and spawns NO agent session."
   (:require
    [babashka.fs :as fs]
+   [clojure.edn :as edn]
    [clojure.string :as str]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
@@ -141,21 +142,20 @@
                            (some-> (current-stage w) name) (name (second action)) status)))
 
 (defn- apply-action!
-  "Effect one resolved action. dry? logs the would-do without mutating; otherwise
-   mutates the workstream and appends an explanatory ledger entry. :noop → nil."
-  [project w action status page me dry? core]
+  "Effect one resolved action, described by `desc`. dry? logs the would-do without mutating;
+   otherwise mutates the workstream and appends an explanatory ledger entry. :noop → nil."
+  [project w action desc dry? core]
   (when (not= action :noop)
-    (let [desc (action-desc project action w status page me)]
-      (if dry?
-        (println (str "[dry-run] " (:id w) " · " desc))
-        (do
-          (case (if (keyword? action) action (first action))
-            ;; A closure is coordination: the core's, by command, when the host runs it.
-            :close-done    (if core ((:close! core) project (:id w) :done) (ws/close! project (:id w) :done nil :notion))
-            :close-dropped (if core ((:close! core) project (:id w) :dropped) (ws/close! project (:id w) :dropped nil :notion))
-            :advance       (ws/advance-stage! project (:id w) (second action)))
-          (ws/append-entry! project (:id w) {:kind :note} desc)
-          (println (str "notion-sync: " (:id w) " · " desc)))))))
+    (if dry?
+      (println (str "[dry-run] " (:id w) " · " desc))
+      (do
+        (case (if (keyword? action) action (first action))
+          ;; A closure is coordination: the core's, by command, when the host runs it.
+          :close-done    (if core ((:close! core) project (:id w) :done) (ws/close! project (:id w) :done nil :notion))
+          :close-dropped (if core ((:close! core) project (:id w) :dropped) (ws/close! project (:id w) :dropped nil :notion))
+          :advance       (ws/advance-stage! project (:id w) (second action)))
+        (ws/append-entry! project (:id w) {:kind :note} desc)
+        (println (str "notion-sync: " (:id w) " · " desc))))))
 
 (defn- instant [s]
   (try (java.time.Instant/parse s) (catch Exception _ nil)))
@@ -248,15 +248,19 @@
           (when (admits? rs event)
             (when-not (:dry-run? cfg) (record-admitted! project ws-id rs event))
             (when-let [{:keys [me terminal status->stage dry-run?]} cfg]
-              (let [w (ws/read-ws project ws-id)]
-                (apply-action! project w
-                               (sync-action {:status         status
-                                             :ballholder-ids (page-ballholder-ids page)
-                                             :me             me
-                                             :terminal       terminal
-                                             :status->stage  status->stage
-                                             :current-stage  (current-stage w)})
-                               status page me dry-run? core)))))
+              (let [w      (ws/read-ws project ws-id)
+                    decide #(let [a (sync-action {:status         status
+                                                  :ballholder-ids (page-ballholder-ids page)
+                                                  :me             me
+                                                  :terminal       terminal
+                                                  :status->stage  status->stage
+                                                  :current-stage  (current-stage w)})]
+                              [(pr-str a) (if (= :noop a) "" (action-desc project a w status page me))])
+                    ;; Chosen once per event and workstream: a dispatch of this event again
+                    ;; applies what this one decided, not what its own advance — the stage it
+                    ;; already set, read back as current — would decide (a :noop, its note lost).
+                    [a desc] (if dry-run? (decide) (ws/chosen-targets ws-id :notion-action decide))]
+                (apply-action! project w (edn/read-string a) desc dry-run? core)))))
         (catch Throwable t
           (vswap! failed conj [ws-id t])
           (warn (str "notion-sync: " ws-id " (" page-id ") — " (ex-message t) "; skipping")))))

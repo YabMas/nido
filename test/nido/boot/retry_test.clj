@@ -362,6 +362,32 @@
                                   (ws/entries-of :brian owner :blocker-answered))))
               "a later pass answers nothing twice"))))))
 
+(deftest a-replaced-retrys-unkept-question-is-answered-too
+  ;; [real-change-supersedes]: a stop after the exhaustion blocker was written, before its seq was
+  ;; kept, leaves the question on Needs you with only the record's ask key naming it. Superseded
+  ;; then, it is still answered — found by that key — and no stale question stays.
+  (with-home
+    (fn [c]
+      (let [t (tbp watched)]
+        (deliver-as! "page-1@E1")
+        (intake/dispatch-claims! t)
+        (fail-through-cap! c t)
+        (let [r     (the-record)
+              owner (:owner r)
+              asked (last (ws/entries-of :brian owner :blocker))]
+          (#'retry/update-record! (:project r) (:trigger r) (:identity r)
+                                  #(assoc % :blockers [] :asking (get-in asked [:retry :key])))
+          (is (= (:seq asked) (pipeline/owed-blocker :brian owner)))
+          (deliver-as! "page-1@E2")
+          (intake/dispatch-claims! t)
+          (intake/retry-pass! t)
+          (is (:stale-answered? (retry/record "brian" "watch" "page-1@E1")))
+          (is (= 1 (count (filter #(= (:seq asked) (:blocker-seq %))
+                                  (ws/entries-of :brian owner :blocker-answered))))
+              "the unkept question is answered, as nido")
+          (is (not= (:seq asked) (pipeline/owed-blocker :brian owner))
+              "no stale question stays on Needs you"))))))
+
 (deftest a-newer-triage-is-not-settled-by-the-older-reactions-ask
   ;; The older triage exhausted its budget: its blocker and the supersession's answer stand on the
   ;; owner the newer identity takes over. They are the retry rule's own entries, so they settle
