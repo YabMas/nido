@@ -929,7 +929,7 @@
     (fn [_]
       (with-redefs [nido.platform.project/list-projects
                     (constantly {"brian" {:directory "/tmp/brian"}})
-                    client/asking (fn [_] (client/unavailable "/tmp/core.sock"))]
+                    client/stamps (fn [_] (client/unavailable "/tmp/core.sock"))]
         (let [r (work/read-gates)]
           (is (empty? (:gates r)))
           (is (= ["brian"] (keys (:unavailable r))))

@@ -18,6 +18,12 @@
             [nido.ui.components.ask :as ask]
             [nido.coordinator.work :as work]))
 
+(defn- when-visible
+  "Poll expression `expr` guarded so a hidden tab skips it: an open tab nobody looks at polled
+   the pane every 3s and the board every 5s, each poll most of a CPU-second in the dashboard."
+  [expr]
+  (str "!document.hidden && " expr))
+
 ;; ---------------------------------------------------------------------------
 ;; Layout
 
@@ -134,7 +140,7 @@
   [{:keys [active scope rail-polled?] :as ctx}]
   [:header (cond-> {:class "topbar"}
              (not rail-polled?)
-             (assoc :data-on-interval__duration.5s (str "@get('/_fragment/rail?scope=" scope "')")))
+             (assoc :data-on-interval__duration.5s (when-visible (str "@get('/_fragment/rail?scope=" scope "')"))))
    [:a.topbar-brand {:href "/" :title "nido"}
     [:img.topbar-logo {:src "/nido-logo.png" :alt "nido" :width 44 :height 44}]]
    (project-switcher ctx)
@@ -367,7 +373,7 @@
       (into [:main {:class (str "content" (when bleed? " bleed"))}] content)
       side-chat
       [:div.ops-wrap {:data-show "$opsOpen"
-                      :data-on-interval__duration.5s (str "$opsOpen && @get('/_fragment/ops?scope=" (:scope ctx) "')")}
+                      :data-on-interval__duration.5s (when-visible (str "$opsOpen && @get('/_fragment/ops?scope=" (:scope ctx) "')"))}
        [:div {:id "ops-panel"} [:p.meta "…"]]]]])))
 
 (defn ^{:malli/schema [:=> [:cat :map :keyword] :any]}
@@ -701,7 +707,7 @@
   [msg project ws-id pane-id]
   (str
    (h/html
-    [:div {:id pane-id :data-on-interval__duration.3s (pane-fragment {:project project :ws-id ws-id})}
+    [:div {:id pane-id :data-on-interval__duration.3s (when-visible (pane-fragment {:project project :ws-id ws-id}))}
      [:h1 msg]
      [:p.meta "ws " ws-id]
      [:p "Follow it: "
@@ -1593,7 +1599,7 @@
      (assoc ctx :active :needs :title "Needs you" :rail-polled? true)
      [:div.gate-wrap
       [:div.queue-col
-       [:div.inbox {:data-on-interval__duration.3s (str "@get('/_fragment/needs" q "')")}
+       [:div.inbox {:data-on-interval__duration.3s (when-visible (str "@get('/_fragment/needs" q "')"))}
         (h/raw (needs-fragment screen))]]
       [:div.pane (h/raw (workstream-pane (:ws selection) (:dev-states selection) (:machine selection)))]])))
 
@@ -2067,7 +2073,7 @@
         start-triage? (some #(= :start-triage (:id %)) actions)]
     [:div {:id "ws-pane"
            :data-on-interval__duration.3s
-           (str "@get('/_fragment/workstream/" project "/" ws-id "')")}
+           (when-visible (str "@get('/_fragment/workstream/" project "/" ws-id "')"))}
      [:h1 (state/origin-badge origin) " " label]
      (when-let [t (or tag br-id)] [:p.pane-tag t])
      [:p.meta (str/join " · " (keep identity [(name stage)
@@ -2130,7 +2136,7 @@
            (bare-pane-body {:project project :ws-id ws-id :origin origin :label label :tag tag
                             :stage stage :br-id br-id :notion-status notion-status
                             :error-msg error-msg})
-           [:div {:id "ws-pane" :data-on-interval__duration.3s (pane-fragment pos)
+           [:div {:id "ws-pane" :data-on-interval__duration.3s (when-visible (pane-fragment pos))
                   ;; Re-run by Datastar whenever a patch changes it: the position moved.
                   :data-init (pane-location pos)}
             (pane-heading project ws-id origin label links tag)
@@ -2287,7 +2293,7 @@
      [:div.gate-wrap {:data-signals__ifmissing ws-fold-signals-init}
       [:div.queue-col
        (pickup-bar project)
-       [:div.inbox {:data-on-interval__duration.5s (str "@get('/_fragment/workstreams" q "')")}
+       [:div.inbox {:data-on-interval__duration.5s (when-visible (str "@get('/_fragment/workstreams" q "')"))}
         (h/raw (workstreams-fragment screen))]]
       [:div.pane (h/raw (workstream-pane (:ws selection) (:dev-states selection) (:machine selection)))]])))
 
@@ -2854,7 +2860,7 @@
   [ctx cards]
   (shell
    (assoc ctx :active :operations :title "Operations")
-   [:div.ops-col {:data-on-interval__duration.5s "@get('/_fragment/operations')"}
+   [:div.ops-col {:data-on-interval__duration.5s (when-visible "@get('/_fragment/operations')")}
     [:h1 "Operations"]
     (h/raw (operations-home-fragment cards))]))
 
@@ -2876,7 +2882,7 @@
   [ctx proposals holds]
   (shell
    (assoc ctx :active :operations :title "Improvement backlog")
-   [:div.ops-col {:data-on-interval__duration.5s "@get('/_fragment/operations/improvements')"}
+   [:div.ops-col {:data-on-interval__duration.5s (when-visible "@get('/_fragment/operations/improvements')")}
     (ops-crumb "Improvement backlog")
     ;; Rendered inline, not left as a placeholder for the first poll to fill:
     ;; the poll is a refresh, and a surface that is blank until it fires reads
@@ -2922,7 +2928,7 @@
   [ctx host]
   (shell
    (assoc ctx :active :operations :title "Host")
-   [:div.ops-col {:data-on-interval__duration.5s "@get('/_fragment/operations/host')"}
+   [:div.ops-col {:data-on-interval__duration.5s (when-visible "@get('/_fragment/operations/host')")}
     (ops-crumb "Host")
     (h/raw (host-fragment host))]))
 
@@ -2936,10 +2942,10 @@
    ;; The poll asks for the feed page the reader is on, so reading an older page
    ;; does not snap back to the newest every five seconds.
    [:div.ops-col {:data-on-interval__duration.5s
-                  (str "@get('/_fragment/operations/recovery"
+                  (when-visible (str "@get('/_fragment/operations/recovery"
                        (when-let [pos (-> recovery :feed :from)]
                          (str "?feed=" (java.net.URLEncoder/encode (str pos) "UTF-8")))
-                       "')")}
+                       "')"))}
     (ops-crumb "Session recovery")
     (h/raw (recovery-fragment recovery))]))
 
@@ -3136,7 +3142,7 @@
   [ctx queues requested]
   (shell
    (assoc ctx :active :operations :title "Review queue")
-   [:div.ops-col {:data-on-interval__duration.5s "@get('/_fragment/operations/review-queue')"}
+   [:div.ops-col {:data-on-interval__duration.5s (when-visible "@get('/_fragment/operations/review-queue')")}
     (ops-crumb "Review queue")
     (h/raw (review-queue-fragment queues requested))]))
 
@@ -3472,9 +3478,9 @@
   (shell
    (assoc ctx :active :structure :title "Drains")
    (structure-tabs (:scope ctx) :drains)
-   [:div.ops-col {:data-on-interval__duration.5s (str "@get('/_fragment/drains"
+   [:div.ops-col {:data-on-interval__duration.5s (when-visible (str "@get('/_fragment/drains"
                                                        (drains-scope-query (:scope ctx))
-                                                       "')")}
+                                                       "')"))}
     [:h1 "Drains"]
     (h/raw (drains-fragment drains nil (:scope ctx)))
     (drain-start-form ctx (empty? drains))]))

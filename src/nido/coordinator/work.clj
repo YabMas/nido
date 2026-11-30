@@ -2181,22 +2181,26 @@
   "The Needs you cards of every workstream of `project` the core holds whose activity reads it
    stalled (`stall-gate`), each built from the core's held state and that workstream's own
    records — never from rows this process holds, so a process that holds none, or has built
-   none yet, still cards every stall. Leaves out the workstreams in `asked`."
-  [project asked]
-  (let [facts (delay (notion-cache/project-page-facts project))
-        ;; One request for the project's open workstreams, read now: a stall is read from what
-        ;; the core holds, never from a cache of it a moment old.
-        open  (core-client/value! (core-client/project-states project {:open? true}) :states)]
-    (into []
-          (keep (fn [[k st]]
-                  (when-let [[_ ws-id] (core-client/split-key k)]
-                    (when (and (not (contains? asked ws-id)) (stall-candidate? {:state st}))
-                      (when-let [w (cws/read-ws project ws-id)]
-                        (let [row (with-status project (wsv/workstream-row project w @facts) false
-                                               (wcore/of-state st))]
-                          (when (not= :dismissed (:stage row))
-                            (some-> (stall-gate project row) (assoc :needs :system-error)))))))))
-          (sort-by key open))))
+   none yet, still cards every stall. Leaves out the workstreams in `asked`, and with `only` every
+   workstream but that one."
+  ([project asked] (stall-gates project asked nil))
+  ([project asked only]
+   (let [facts (delay (notion-cache/project-page-facts project))
+         ;; The project's open workstreams as the core holds them now: the stamp-keyed copy re-reads
+         ;; every state that moved, so a stall is never read from a state a moment old.
+         open  (into {} (remove (fn [[_ st]] (or (:closed? st) (:discarded? st))))
+                     (:states (core-client/cached-project-states project [])))]
+     (into []
+           (keep (fn [[k st]]
+                   (when-let [[_ ws-id] (core-client/split-key k)]
+                     (when (and (or (nil? only) (= only ws-id))
+                                (not (contains? asked ws-id)) (stall-candidate? {:state st}))
+                       (when-let [w (cws/read-ws project ws-id)]
+                         (let [row (with-status project (wsv/workstream-row project w @facts) false
+                                                (wcore/of-state st))]
+                           (when (not= :dismissed (:stage row))
+                             (some-> (stall-gate project row) (assoc :needs :system-error)))))))))
+           (sort-by key open)))))
 
 (defn- asking-gate
   "What Needs you shows of workstream `ws-id`, which the core answered as asking with `held`
@@ -2231,16 +2235,18 @@
    per workstream whose asks need the person — a question, or its stopped conductor as a
    :system-error (`asks-gate`) — each its own workstream's card, a slice's as any other's.
    Throws when the core does not answer."
-  [project]
-  {:gates (into []
-                (keep (fn [[ws-id held]] (:gate (asking-gate project ws-id held))))
-                (sort-by key (wcore/asking project)))})
+  ([project] (asking-reading project nil))
+  ([project only]
+   {:gates (into []
+                 (keep (fn [[ws-id held]] (:gate (asking-gate project ws-id held))))
+                 (sort-by key (cond-> (wcore/asking project) only (select-keys [only]))))}))
 
 (defn- asking-gates
   "`project`'s gates as the core answers them in one request (`asking-reading`): one per
-   workstream whose asks need the person, in key order. Throws when the core does not answer."
-  [project]
-  (:gates (asking-reading project)))
+   workstream whose asks need the person, in key order — only `only`'s when given. Throws when
+   the core does not answer."
+  ([project] (asking-gates project nil))
+  ([project only] (:gates (asking-reading project only))))
 
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :Gate]]}
@@ -2284,7 +2290,8 @@
    derives its project's (`project-gates`) — or nil when it holds none. Throws when the core does
    not answer."
   [project ws-id]
-  (->> (project-gates project)
+  ;; Only this workstream's: the pane polls it every few seconds.
+  (->> (project-gates project ws-id)
        (filter #(= ws-id (:ws-id %)))
        first))
 
@@ -2306,14 +2313,16 @@
   "`project`'s gates as `read-gates` lists them: the core's asks, in key order, from one request
    (`asking-gates`), then every stall the core holds (`stall-gates`), then the cards of the rows
    this process holds that neither makes (`held-ledger-gates`). Throws when the core does not
-   answer."
-  [project]
-  (let [asked   (asking-gates project)
-        asked-ids (into #{} (map :ws-id) asked)
-        stalled (stall-gates project asked-ids)]
-    (-> asked
-        (into stalled)
-        (into (held-ledger-gates project (into asked-ids (map :ws-id) stalled))))))
+   answer. With `only`, that workstream's alone."
+  ([project] (project-gates project nil))
+  ([project only]
+   (let [asked     (asking-gates project only)
+         asked-ids (into #{} (map :ws-id) asked)
+         stalled   (stall-gates project asked-ids only)]
+     (-> asked
+         (into stalled)
+         (into (cond->> (held-ledger-gates project (into asked-ids (map :ws-id) stalled))
+                 only (filter #(= only (:ws-id %)))))))))
 
 (defn ^{:malli/schema [:=> [:cat] GateReading]}
   read-gates

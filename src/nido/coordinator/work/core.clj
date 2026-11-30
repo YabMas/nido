@@ -201,15 +201,15 @@
    from the feed or a ledger, so it answers as soon as the core does. Throws ex-info
    {:core :unreachable} when no core answers, and {:core :error} when it answers an error."
   [project]
-  (let [r (client/asking project)]
-    (when (contains? r :error)
-      (throw (ex-info (str "the core could not read " (name project) "'s asks: " (pr-str (:error r)))
-                      {:core :error :error (:error r)})))
-    (into {}
-          (for [[k st] (client/value! r :asking)
-                :let [[_ ws-id] (split-key k)]
-                :when ws-id]
-            [ws-id {:state st :awaiting (vec (d/awaiting-person st))}]))))
+  ;; Off the stamp-keyed copy (`client/cached-project-states`), not the core's `:asking`, which
+  ;; sent every asking state whole on every dashboard poll. The same reading as the summary's
+  ;; :asking?: an open ask on a workstream that is not closed.
+  (into {}
+        (for [[k st] (:states (client/cached-project-states project []))
+              :let  [[_ ws-id] (split-key k)
+                     awaiting (when-not (:closed? st) (seq (d/awaiting-person st)))]
+              :when (and ws-id awaiting)]
+          [ws-id {:state st :awaiting (vec awaiting)}])))
 
 (defn ^{:malli/schema [:=> [:cat :map :any :string] [:maybe :map]]} held-ws
   "Workstream `ws-id`'s entry in `held` map `h`, or nil."

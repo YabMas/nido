@@ -29,12 +29,15 @@
   text
   "The content of the entry at `seq-n` on the workstream record `w` (a record `read-ws` answers),
    as it was written — EDN for a typed kind, markdown for any other — or nil when its ledger holds
-   no such entry. A miss asks the core for every entry of `w` not yet read, in one request, since
-   a reader of one entry of a ledger is usually about to read its neighbours."
+   no such entry. A miss asks the core, in one request, for every entry of `w` of the same kind not
+   yet read: a reader of one entry is usually folding that kind. (Every entry of the ledger was
+   asked for before — 198MB for one review:figures, of which it read a fraction.)"
   [w seq-n]
   (when (some #(= seq-n (:seq %)) (:entries w))
     (or (io/cache-lookup texts (text-key w seq-n))
-        (let [missing (vec (remove #(io/cache-lookup texts (text-key w %)) (map :seq (:entries w))))
+        (let [kind    (some #(when (= seq-n (:seq %)) (:kind %)) (:entries w))
+              missing (vec (remove #(io/cache-lookup texts (text-key w %))
+                                   (keep #(when (= kind (:kind %)) (:seq %)) (:entries w))))
               got     (client/value! (client/entry-contents (client/ws-key (:project w) (:id w)) missing)
                                      :entries)]
           (doseq [[n t] got] (io/cache-store texts cap (text-key w n) t))

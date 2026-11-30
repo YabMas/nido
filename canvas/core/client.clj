@@ -129,6 +129,12 @@
      keeping a state checks before reading it again."
     {:signature [:=> [:catn [:k :string]] ReadReply]
      :delegates [request!]})
+  (Operation cached-project-states
+    "Every workstream of a project as the core holds it now, through this process's copy: one
+     stamps request, then only the states whose stamp moved (one bulk read past a bound), and the
+     newest entry of named kinds of each one refreshed."
+    {:signature [:=> [:catn [:project :any] [:newest-of [:sequential :keyword]]] :map]
+     :delegates [stamps state project-states entry-contents socket value!]})
   (Operation stamps
     "A value per workstream of a project that moves whenever its state does, by key, as a
      ReadReply — what a reader keeping states re-reads only the moved ones by."
