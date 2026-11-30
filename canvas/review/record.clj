@@ -295,6 +295,10 @@
     "Each round of a record run's report whose confirmations could not settle because its tree had
      no identity, with why, read off the report."
     {:signature [:=> [:catn [:report [:maybe :map]]] [:vector :map]]})
+  (Operation moved-rounds
+    "Each round of a record run's report whose tree moved while its judge read it, by number, read
+     off the report — the rounds that judged a tree under construction."
+    {:signature [:=> [:catn [:report [:maybe :map]]] [:vector :int]]})
   (Operation readable-from
     "The first round after a record run's last unreadable one whose judge read a tree identity, or
      nil — what retires an unreadable round's `until then` in the headline."

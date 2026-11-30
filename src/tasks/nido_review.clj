@@ -2336,6 +2336,7 @@
       :cap              (record/cap-account final)
       :unreadable       (record/unreadable-rounds report)
       :readable-from    (record/readable-from report)
+      :moved-rounds     (record/moved-rounds report)
       :variance         (judge-variance ledger run-id)
       :continued        (record/continued report)
       :stale-at-start   (get-in report [:target :stale-working-copy])

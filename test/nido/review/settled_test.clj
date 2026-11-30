@@ -673,6 +673,37 @@
               "an identity whose listing is not held is unknown, never an empty move")))
       (finally (fs/delete-tree root)))))
 
+(deftest a-subjects-grounds-are-the-elements-it-rests-on
+  (let [b (model-baseline 1 one-path)]
+    (is (= #{"canvas.a/agg"} (settled/grounds b b ["one-path"])))
+    (is (nil? (settled/grounds {:format :baseline :load-bearing [c1]} {} ["c1"]))
+        "a subject outside a model rests on the whole tree, which no element's identity answers")
+    (is (nil? (settled/grounds b b ["one-path" "not-a-subject"])) "an id the record does not carry")))
+
+(deftest a-moved-tree-keeps-the-identities-its-moves-did-not-touch
+  ;; dd03c1: test files moved under the judge, and every confirmation it made was discarded,
+  ;; though no confirmed subject's module had moved.
+  (let [root (str (fs/create-temp-dir))]
+    (try
+      (spit (str (fs/path root "a.clj")) "(ns a)")
+      (spit (str (fs/path root "b.clj")) "(ns b)")
+      (let [listing {:status :listed
+                     :elements [{:id "canvas.a/a" :sort :module :declaration "d1" :file "a.clj"}
+                                {:id "canvas.a/b" :sort :module :declaration "d2" :file "b.clj"}]}
+            ids     (settled/subject-identities listing root)]
+        (spit (str (fs/path root "b.clj")) "(ns b) (def x 1)")
+        (is (= (select-keys ids ["canvas.a/a"])
+               (settled/held-identities ids listing root ["b.clj" "test/b_test.clj"] ["canvas"]))
+            "the element whose file moved is dropped, the other kept")
+        (is (= (select-keys ids ["canvas.a/a"])
+               (settled/held-identities (select-keys ids ["canvas.a/a"]) listing root ["test/b_test.clj"] ["canvas"]))
+            "a move outside every element's file keeps all it was handed")
+        (is (nil? (settled/held-identities ids listing root ["canvas/a.clj"] ["canvas"]))
+            "a declaration that moved can move any element, so nothing is kept")
+        (is (nil? (settled/held-identities ids listing root nil ["canvas"]))
+            "with what moved unknown, nothing is kept"))
+      (finally (fs/delete-tree root)))))
+
 ;; ── Two readings, and what a reversal overturns ─────────────────────────────
 
 (deftest a-subject-settles-on-its-second-consecutive-confirmation

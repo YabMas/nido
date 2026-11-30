@@ -2267,6 +2267,50 @@
          (:strata (record/run-figures [{:format :design-decision :checks []
                                         :strata-read [{:stratum "s" :verdict :not-a-level :reason "r"}]}])))))
 
+(defn- decide-as-the-tree-moves
+  "`a-stratified-design`, its strata dropped, decided with `settled` taken as read, the tree moving
+   from tree-a to tree-b under the judge along `moved`, and the elements' identities read as the
+   judge launched `ids` and as it returned `now`."
+  [settled moved ids now]
+  (with-redefs [stages/project+ws-from-cwd  (fn [_] [:nido "ws-1"])
+                ws/latest-entry             (fn [_ _ k] (when (= :design k) a-stratified-design))
+                standing/of-design          (constantly {:decidable? true})
+                record/undeclared-subjects  (constantly nil)
+                settled/code-identity       (constantly "tree-b")
+                settled/moved-paths         (constantly moved)
+                settled/subject-identities  (constantly now)
+                design-check/spec-dirs      (constantly ["canvas"])
+                stages/read-stance          (constantly nil)
+                stages/cited-baseline       (constantly nil)
+                record/discover-intent      (constantly nil)
+                record/run-round!           (constantly {:ok a-proceeding-answer})]
+    (record/design-decision! {:cwd "/w" :run-id "r1" :label "l" :listing a-listing
+                              :design (dissoc a-stratified-design :strata)
+                              :settled settled :code-identity "tree-a" :subject-identities ids})))
+
+(deftest a-tree-moving-away-from-the-settled-claims-grounds-keeps-the-decision
+  ;; fcb9d9: viewer files moved under the judge, the one settled claim was about the reference
+  ;; prompt, and the whole decision — two repairs confirmed, two findings — was discarded.
+  (let [report  "canvas.coordinator.report/coordinator-report"
+        record  "canvas.review.record/review-record"
+        ids     {report "r1" record "c1"}
+        settled {"decision-records-levels" {:ws-id "ws-1" :seq 3}}]
+    (testing "a move under neither element appends the decision, banking both"
+      (let [d (decide-as-the-tree-moves settled ["test/viewer_test.clj"] ids ids)]
+        (is (= :design-decision (:format d)))
+        (is (nil? (:code-identity d)) "no whole-tree identity: the tree it read is not one tree")
+        (is (= ids (:subject-identities d)))))
+    (testing "a move under another claim's element appends it, banking only what held"
+      (let [d (decide-as-the-tree-moves settled ["src/nido/review/record.clj"] ids (assoc ids record "c2"))]
+        (is (= :design-decision (:format d)))
+        (is (= {report "r1"} (:subject-identities d)))))
+    (testing "a move under the settled claim's own element refuses the decision"
+      (let [d (decide-as-the-tree-moves settled ["src/nido/coordinator/report.clj"] ids (assoc ids report "r2"))]
+        (is (= :code-moved (:outcome d)))
+        (is (= :design-decision (get-in d [:answer :format])) "the refused judgment is kept for the report")))
+    (testing "what moved unknown refuses it, as a settled claim's grounds cannot be shown to hold"
+      (is (= :code-moved (:outcome (decide-as-the-tree-moves settled nil ids ids)))))))
+
 (deftest the-stratified-check-asks-whether-declared-strata-are-levels
   (let [{:keys [calls]} (decide a-stratified-design {:outcome :no-output :detail "d"})
         p (:prompt (second calls))]

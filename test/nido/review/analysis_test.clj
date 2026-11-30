@@ -526,6 +526,14 @@
     (is (str/includes? h "the copy is stale; readable from round 2"))
     (is (not (str/includes? h "until then")))))
 
+(deftest a-run-whose-tree-moved-under-its-judges-says-it-judged-a-tree-under-construction
+  ;; 4fd0d6: both rounds read a worktree the session was building, banked nothing, and the headline
+  ;; read like two judges that never agreed.
+  (let [h (:headline (analysis/payload (assoc a-design-run :moved-rounds [1 2])))]
+    (is (str/includes? h "Judged a tree under construction: it moved under the judge in rounds 1, 2"))
+    (is (str/includes? h "settles only where its own grounds held still")))
+  (is (not (str/includes? (:headline (analysis/payload a-design-run)) "under construction"))))
+
 (deftest a-record-runs-envelope-says-what-the-run-did
   (let [p (analysis/payload a-design-run)]
     (is (not (contains? p :adapter)))

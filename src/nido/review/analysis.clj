@@ -423,11 +423,16 @@
 
    `variance` is the run's `{:splits n :reading-flips n}` — its judges disagreeing with themselves
    on one record at one tree — said beside weakenings and disputes. `readable-from` is the round
-   after the unreadable ones that read a tree identity, which retires their `until then`."
+   after the unreadable ones that read a tree identity, which retires their `until then`.
+
+   `moved-rounds` is each round whose tree moved while its judge read it (`nido.review.record/
+   moved-rounds`): the run judged a tree under construction, and what those rounds confirmed banked
+   only where the elements it rests on did not move — said, or a run that settled nothing while the
+   session built reads as judges that never agreed."
   [{:keys [loop run-id report-path status rounds launched judged amended unappended judge-unappended weakened unasked retreat-classes disputed
            record-seq still-broken still-asked asks stood-in reviewed-project reviewed-session reviewed-ws-id
            machinery unrecorded spent spent-awaiting cap amend-prompt unreadable stale-at-start repair repaired?
-           amender continued subject variance readable-from amended-seq out-of-reach split-ask]
+           amender continued subject variance readable-from moved-rounds amended-seq out-of-reach split-ask]
     :as run}]
   (let [kind   (name loop)
         broken (seq (map name still-broken))
@@ -508,6 +513,12 @@
                                              "; readable from round " readable-from)
                                         (:why (last unreadable)))
                                       "\n"))
+                               (when (seq moved-rounds)
+                                 (str "Judged a tree under construction: it moved under the judge in round"
+                                      (when (next moved-rounds) "s") " " (str/join ", " moved-rounds)
+                                      ", so what "
+                                      (if (next moved-rounds) "they" "it")
+                                      " confirmed settles only where its own grounds held still\n"))
                                ;; Why a short run was allowed to stop: it finished readings and
                                ;; runs that came before it, which only the ledger otherwise joins.
                                (when-let [runs (seq (:continues continued))]

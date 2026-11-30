@@ -424,6 +424,35 @@
   [record effective]
   (into #{} (mapcat (fn [[_ content]] (rests-on record effective content))) (subjects record)))
 
+(defn ^{:malli/schema [:=> [:cat :map :map [:sequential :string]] [:maybe [:set :string]]]}
+  grounds
+  "Every declared element the subjects `ids` of `record` rest on, roles played as `effective` plays
+   them — or nil when any of them rests on the whole tree, or is not a subject of `record`, since
+   nothing short of the whole tree's identity then says whether its grounds moved."
+  [record effective ids]
+  (let [subjects (subjects record)]
+    (reduce (fn [acc id]
+              (let [on (some->> (get subjects id) (rests-on record effective))]
+                (if (seq on) (into acc on) (reduced nil))))
+            #{} ids)))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe [:map-of :string :string]] [:maybe :map] :Path
+                           [:maybe [:vector :string]] [:sequential :string]]
+                      [:maybe [:map-of :string :string]]]}
+  held-identities
+  "The part of `identities` — `subject-identities` of `listing` at `worktree`, read as a judge
+   launched — that it still reads now: each element whose declaration and files did not move while
+   the tree did. `moved` is what moved between the two trees (`moved-paths`). Nil when that is not
+   known, or a moved path lies under one of `decl-dirs`, the project's spec dirs: `listing` is the
+   declaration as it was read at launch, so a declaration that moved since can move any element
+   without its identity read again here showing it."
+  [identities listing worktree moved decl-dirs]
+  (when (and (seq identities) moved
+             (not-any? (fn [path] (some #(or (= path %) (str/starts-with? path (str % "/"))) decl-dirs))
+                       moved))
+    (let [now (subject-identities listing worktree)]
+      (into {} (filter (fn [[id was]] (= was (get now id)))) identities))))
+
 (defn- about
   "The ids of the elements `content` is about in `record`'s own model: a claim's :about, an
    element's own id, and the players the record gives any of them."

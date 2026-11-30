@@ -4001,6 +4001,16 @@
          (cond-> {:code-identity-before before :code-identity-after after}
            paths (assoc :moved-paths paths)))))))
 
+(defn- grounds-held
+  "Of `subject-identities`, read as a judge launched at `before`, those still read the same as it
+   returned at `after` (`settled/held-identities`) — what a round whose tree moved can still bank a
+   confirmation on. Nil when nothing moved, or the two identities cannot be compared."
+  [project code-cwd listing subject-identities before after]
+  (when (and before after (not= before after)
+             (= (settled/read-from-disk? before) (settled/read-from-disk? after)))
+    (settled/held-identities subject-identities listing code-cwd (settled/moved-paths before after)
+                             (if project (design-check/spec-dirs project) ["canvas"]))))
+
 (defn- after-why
   "Why `after`, the identity read as a judge returned in `code-cwd`, is none — or nil when one was
    read, or none was read at launch either. Read again, so a reason is recorded only when that read
@@ -4156,7 +4166,8 @@
    (`judge-refutations-block`). A round whose tree moved is still appended,
    settled subjects or not: its findings and its rulings on its own checks are a judgment of
    code, and only banking them forward needs the one tree it lacks — which the missing
-   `:code-identity` already withholds. Such a round's review carries `:tree-moved` (`tree-moved`),
+   `:code-identity` withholds, except for subjects whose own elements did not move, whose
+   `:subject-identities` it keeps (`grounds-held`). Such a round's review carries `:tree-moved` (`tree-moved`),
    which is the report's and not the ledger's: the caller takes it off before appending.
 
    Its claims' subjects are resolved against the declared design at the tree the
@@ -4213,12 +4224,16 @@
                       rests-on (settled/rested-on baseline baseline)]
               (if-not (:format result)
                 result
-                (let [kept  (select-keys subject-identities rests-on)
+                (let [kept  (select-keys (if one-tree
+                                           subject-identities
+                                           (grounds-held project code-cwd listing subject-identities
+                                                         before after))
+                                         rests-on)
                       moved (tree-moved before after (after-why before after code-cwd))]
                   (cond-> (held-to-answer result owed)
-                    one-tree                  (assoc :code-identity one-tree)
-                    (and one-tree (seq kept)) (assoc :subject-identities kept)
-                    moved                     (assoc :tree-moved moved))))))))
+                    one-tree    (assoc :code-identity one-tree)
+                    (seq kept)  (assoc :subject-identities kept)
+                    moved       (assoc :tree-moved moved))))))))
         {:outcome :nothing-to-check
          :detail "the baseline records no load-bearing property and no health observation"})
       {:outcome :no-record :detail "this workstream has no :baseline entry"})
@@ -4506,9 +4521,12 @@
    ids whose rulings contradict the judge's own held relation-honest are left unruled
    (`contradicted-relations-open`). It carries `:code-identity`, and
    the `:subject-identities` of what the design's subjects rest on beside it, only when the tree read
-   as the judge launched is the tree read as it returned — and a round holding
-   settled claims whose tree moved appends nothing, answering
-   {:outcome :code-moved :answer <the decision>}. Either way a round whose tree moved carries
+   as the judge launched is the tree read as it returned. A round whose tree moved keeps no
+   `:code-identity`, and `:subject-identities` only of the elements that did not move
+   (`grounds-held`), so what it confirmed banks only where its own grounds held. Its decision is
+   appended unless what its settled claims rest on moved, or one of them rests on the whole tree:
+   the judge took those as read, so its decision is answered
+   {:outcome :code-moved :answer <the decision>} instead. Either way a round whose tree moved carries
    `:tree-moved` (`tree-moved`), for the report; the caller takes it off before appending."
   [{:keys [cwd code-cwd run-id label disputes design settled listing subject-identities
            reviewer prior stale executed] :as opts}]
@@ -4578,20 +4596,26 @@
                 subjects (settled/subjects design)
                 checks   (set (keys (apply dissoc subjects (keys settled))))
                 asked    (decision-asked design settled)
-                rests-on (settled/rested-on design effective)]
+                rests-on (settled/rested-on design effective)
+                held     (when-not one-tree
+                           (grounds-held project code-cwd listing subject-identities before after))
+                unheld   (when (and (seq settled) (nil? one-tree))
+                           (let [on (settled/grounds design effective (vec (keys settled)))]
+                             (or (nil? on) (not-every? #(contains? held %) on))))]
             (cond
               (not (:format result)) result
 
-              (and (seq settled) (nil? one-tree))
+              unheld
               (cond-> {:outcome :code-moved
-                       :detail  (str "the tree changed while the judge read it, with " (count settled)
-                                     " claim(s) outside its checks, so its decision was not appended")
+                       :detail  (str "the tree changed while the judge read it, under what "
+                                     (count settled) " claim(s) outside its checks rest on, so its"
+                                     " decision was not appended")
                        :answer  result}
                 (tree-moved before after) (assoc :tree-moved (tree-moved before after
                                                                          (after-why before after code-cwd))))
 
               :else
-              (let [kept     (select-keys subject-identities rests-on)
+              (let [kept     (select-keys (if one-tree subject-identities held) rests-on)
                     moved    (tree-moved before after (after-why before after code-cwd))
                     standing (get-in asking [:answers :asked])
                     ruled    (-> (rule result checks asked breaks)
@@ -4602,7 +4626,7 @@
                 (cond-> ruled
                   (seq levels)              (assoc :strata-read (mapv :reading levels))
                   one-tree                  (assoc :code-identity one-tree)
-                  (and one-tree (seq kept)) (assoc :subject-identities kept)
+                  (seq kept)                (assoc :subject-identities kept)
                   moved                     (assoc :tree-moved moved)
                   again                     (assoc :reasks again))))))
       {:outcome :no-record :detail "this workstream's current generation holds no :design entry — nothing to review"})
@@ -7321,17 +7345,23 @@
    identity, :identity-unreadable is why (`reading-for`), and :unbanked says it too — the generic
    sentence alone cannot tell a stale workspace, which a person can heal, from a repository nido
    cannot read. A round whose return had no identity, or one not comparable with its launch's
-   (`moved`, its `tree-moved`), says that and not that the tree moved, which it may not have."
-  [asked reading record moved]
-  (let [lost (count (:confirmed record))
-        why  (or (:unreadable reading) "no reason was recorded")]
+   (`moved`, its `tree-moved`), says that and not that the tree moved, which it may not have.
+   One whose tree moved loses only what `grounds-of` — a confirmed id to the elements it rests on,
+   nil for the whole tree (`settled/grounds`) — rests on something the record kept no
+   `:subject-identities` for: the rest banks."
+  [asked reading record moved grounds-of]
+  (let [lost   (count (:confirmed record))
+        kept   (set (keys (:subject-identities record)))
+        unkept (count (remove #(let [on (grounds-of %)] (and (seq on) (every? kept on)))
+                             (:confirmed record)))
+        why    (or (:unreadable reading) "no reason was recorded")]
     (cond-> {:claims (count asked)}
       (and (pos? lost) (nil? (:code-identity reading)))
       (assoc :unbanked (str "no identity could be read for this tree (" why "), so the " lost
                             " subject(s) this round confirmed cannot settle")
              :identity-unreadable why)
 
-      (and (pos? lost) (:code-identity reading) (:format record) (nil? (:code-identity record))
+      (and (pos? unkept) (:code-identity reading) (:format record) (nil? (:code-identity record))
            (nil? (:carried-from record)))
       (assoc :unbanked (str (cond
                               (:identity-after-unreadable moved)
@@ -7342,8 +7372,8 @@
                               (str (:identity-after-incomparable moved)
                                    ", and the two readings cannot be compared")
 
-                              :else "the tree moved while the judge read it")
-                            ", so the " lost " subject(s) this round confirmed cannot settle")))))
+                              :else "the tree moved while the judge read it, under what they rest on")
+                            ", so the " unkept " subject(s) this round confirmed cannot settle")))))
 
 (defn- persons-word?
   "Whether `e`, a grant, an approval or a :blocker-answered, is a person's own word on the work:
@@ -8268,7 +8298,8 @@
                                               lineage))]
                         {:by-hand h})
                       (when-let [k (seq (knock-on-rows knock-ons asked))] {:knock-ons (vec k)})
-                      (when subject (banking asked reading record (:tree-moved judged))))
+                      (when subject (banking asked reading record (:tree-moved judged)
+                                            #(settled/grounds subject subject [%]))))
         ;; Round 1 alone measures it, and an amender of any round may undo what it was for.
         ctx    (cond-> ctx
                  (:by-hand ctx) (assoc-in [:carry :by-hand] (:by-hand ctx)))]
@@ -8764,6 +8795,18 @@
              :when (= "judge" (some-> (:phase ph) name))
              :when (:identity-unreadable ph)]
          {:round (:round round) :why (:identity-unreadable ph)})))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:vector :int]]}
+  moved-rounds
+  "Each round of a record run's report whose tree moved while its judge read it — both identities
+   read, and different — by number, in order: the judge read a tree under construction. Empty for a
+   run none of whose judges saw its tree move."
+  [report]
+  (vec (distinct (for [round (:rounds report)
+                       ph    (:phases round)
+                       :when (= "judge" (some-> (:phase ph) name))
+                       :when (and (:code-identity-before ph) (:code-identity-after ph))]
+                   (:round round)))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :int]]}
   readable-from
@@ -10157,7 +10200,9 @@
                                               lineage))]
                         {:by-hand h})
                       (when-let [k (seq (knock-on-rows knock-ons asked))] {:knock-ons (vec k)})
-                      (when design (banking asked reading record (:tree-moved judged))))
+                      (when design (let [effective (effective-design ledger design)]
+                                     (banking asked reading record (:tree-moved judged)
+                                              #(settled/grounds design effective [%])))))
         traj   (trajectory (:history ctx))
         ;; The status a run ends on is a claim that the ledger holds this decision: an :asked
         ;; whose question was never written is a question no grant can answer and no later round

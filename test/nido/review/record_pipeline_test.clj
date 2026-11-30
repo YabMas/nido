@@ -1518,8 +1518,24 @@
   (let [out (judged-with {:format :baseline-review :verdict :sufficient :reason "ok"
                           :confirmed ["c2"] :checked-at {"c2" ["a.clj:1"]}} (ctx))]
     (is (= 4 (:claims out)) "the subjects left once c1 was settled")
-    (is (str/includes? (:unbanked out) "the tree moved while the judge read it, so the 1 subject(s)")
+    (is (str/includes? (:unbanked out) "the tree moved while the judge read it, under what they rest on, so the 1 subject(s)")
         "a review appended with no identity settles what it confirmed nowhere, and says why")))
+
+(deftest a-moved-tree-loses-only-what-rests-on-what-moved
+  ;; dd03c1: test files moved under the judge, and 27 confirmations were reported lost though no
+  ;; confirmed subject's module had moved.
+  (let [banking  #'record/banking
+        grounds  {"a-claim" #{"canvas.a/a"} "b-claim" #{"canvas.a/b"} "health" nil}
+        reading  {:code-identity "tree-a"}
+        moved    {:code-identity-before "tree-a" :code-identity-after "tree-b"}
+        record   (fn [confirmed kept] {:format :baseline-review :confirmed confirmed
+                                       :subject-identities kept})]
+    (is (nil? (:unbanked (banking #{} reading (record ["a-claim"] {"canvas.a/a" "x"}) moved grounds)))
+        "a confirmation whose element held still banks")
+    (is (str/includes? (:unbanked (banking #{} reading (record ["a-claim" "b-claim" "health"] {"canvas.a/a" "x"})
+                                           moved grounds))
+                       "so the 2 subject(s) this round confirmed cannot settle")
+        "one whose element moved, and one resting on the whole tree, are lost")))
 
 (deftest a-return-with-no-identity-is-not-a-move
   ;; A copy that went stale mid-read was reported as "the tree moved while the judge read it", when

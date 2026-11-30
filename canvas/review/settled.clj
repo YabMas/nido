@@ -92,6 +92,22 @@
      effective record — the only element identities a judgement over that record keeps. Pure."
     {:signature [:=> [:catn [:record :map] [:effective :map]] [:set :string]]
      :delegates [subjects]})
+  (Operation grounds
+    "Every declared element the named subjects of a record rest on, a role's players read from the
+     effective record — or nil when any of them rests on the whole tree or is no subject of it.
+     Pure."
+    {:signature [:=> [:catn [:record :map] [:effective :map] [:ids [:sequential :string]]]
+                 [:maybe [:set :string]]]
+     :delegates [subjects]})
+  (Operation held-identities
+    "Of the element identities read as a judge launched, those a worktree still reads as it
+     returned, given the paths that moved between — nil when what moved is unknown, or a moved path
+     lies under a declaration directory, which can move any element."
+    {:signature [:=> [:catn [:identities [:maybe [:map-of :string :string]]] [:listing [:maybe :map]]
+                        [:worktree Path] [:moved [:maybe [:vector :string]]]
+                        [:decl-dirs [:sequential :string]]]
+                 [:maybe [:map-of :string :string]]]
+     :delegates [subject-identities]})
   (Operation ledger
     "One workstream's reviews and decisions, the baselines and designs they judged, and its
      retractions, as `settled` reads them, within the current generation's span record-generation
