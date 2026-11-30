@@ -153,12 +153,12 @@
     {:signature [:=> [:catn [:instance-id InstanceId] [:mode :keyword]] :any] :delegates [pg-mode-override-file]})
   (Operation clear-pg-mode-override! "Drop a session's Postgres-mode override."
     {:signature [:=> [:catn [:instance-id InstanceId]] :any] :delegates [pg-mode-override-file]})
-  (Operation read-instance-worktree
-    "The worktree an instance's state dir records — its worktree record, or the :project-dir of
-     its session record where it has none — or nil when it records neither. Written with the
-     instance's record and left when that record is deleted — so a down session's state dir still
-     says whose it is."
-    {:signature [:=> [:catn [:instance-id InstanceId]] [:maybe Path]] :delegates [instance-state-dir]})
+  (Operation read-instance-worktrees
+    "Every worktree an instance's state dir records a session of, from its worktree record and
+     its session record's members; empty when it records none. The worktree record is written
+     with the instance's record and left when that is deleted, so a down session's state dir
+     still says whose it is. Never a runtime's own checkout, which its stop deletes."
+    {:signature [:=> [:catn [:instance-id InstanceId]] [:vector Path]] :delegates [instance-state-dir]})
   (Operation read-session "One instance's record, or nil."
     {:signature [:=> [:catn [:instance-id InstanceId]] [:maybe :map]] :delegates [session-state-file]})
   (Operation members
@@ -166,7 +166,7 @@
      membership; a record from before runtimes had members has the session that started it."
     {:signature [:=> [:catn [:session [:maybe :map]]] [:map-of :string [:maybe :string]]]})
   (Operation write-session!
-    "Persist an instance's record, and the worktree it names in a record of its own that outlives it."
+    "Persist an instance's record, and its members' worktrees in a record of their own that outlives it."
     {:signature [:=> [:catn [:instance-id InstanceId] [:data :map]] :any] :delegates [session-state-file]})
   (Operation update-session!
     "Replace an instance's record with a function of it as it is now, read and written under the

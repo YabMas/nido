@@ -343,17 +343,28 @@
     (:members session)  (:members session)
     :else               {(str (:project-dir session)) (:name session)}))
 
+(defn- record-worktrees!
+  "Add the worktrees of `data`'s members to the instance's worktree record. Never its
+   :project-dir as such: a runtime's own checkout is deleted when the runtime stops. One already
+   recorded stays when its member leaves — that session is down too, and its database is here.
+   Called under the session record's file lock, since it reads what it writes."
+  [instance-id data]
+  (let [file  (worktree-record-file instance-id)
+        prior (try (:worktrees (io/read-edn file)) (catch Exception _ nil))]
+    (when-let [wts (seq (remove clojure.string/blank? (concat prior (keys (members data)))))]
+      (io/write-edn! file {:worktrees (vec (sort (distinct wts)))}))))
+
 (defn ^{:malli/schema [:=> [:cat :InstanceId :map] :any]}
   write-session!
-  "Persist an instance's record, and the worktree it names in a record of its own that outlives
-   it."
+  "Persist an instance's record, and its members' worktrees in a record of their own that
+   outlives it."
   [instance-id data]
-  (when-let [wt (:project-dir data)]
-    (io/write-edn! (worktree-record-file instance-id) {:worktree (str wt)}))
   ;; Under the record's file lock, which an update made from another process (an on-demand
   ;; front's) reads and writes under, so neither lands inside the other.
   (let [path (session-state-file instance-id)]
-    (io/with-file-lock (io/lock-path-for path) #(io/write-edn! path data))))
+    (io/with-file-lock (io/lock-path-for path)
+      #(do (record-worktrees! instance-id data)
+           (io/write-edn! path data)))))
 
 (defn ^{:malli/schema [:=> [:cat :InstanceId [:=> [:cat [:maybe :map]] [:maybe :map]]] [:maybe :map]]}
   update-session!
@@ -363,28 +374,25 @@
    would write that older record back over it. `f` is handed nil when there is no record; a nil
    result writes nothing. Returns the record written."
   [instance-id f]
-  (let [path (session-state-file instance-id)
-        data (io/with-file-lock (io/lock-path-for path)
-               #(when-let [data (f (io/read-edn path))]
-                  (io/write-edn! path data)
-                  data))]
-    (when-let [wt (:project-dir data)]
-      (io/write-edn! (worktree-record-file instance-id) {:worktree (str wt)}))
-    data))
+  (let [path (session-state-file instance-id)]
+    (io/with-file-lock (io/lock-path-for path)
+      #(when-let [data (f (io/read-edn path))]
+         (record-worktrees! instance-id data)
+         (io/write-edn! path data)
+         data))))
 
 (defn ^{:malli/schema [:=> [:cat :InstanceId] :any]}
   delete-session!
-  "Drop an instance's record; its worktree record stays, written from the record first when there
-   was none — a down session's state dir still says whose it is."
+  "Drop an instance's record; its worktree record stays, brought up to date from the record
+   first, so a down session's state dir still says whose it is whatever wrote the worktree
+   record before."
   [instance-id]
-  (let [wt-file (worktree-record-file instance-id)]
-    (when-not (fs/exists? wt-file)
-      (when-let [wt (try (:project-dir (io/read-edn (session-state-file instance-id)))
-                         (catch Exception _ nil))]
-        (io/write-edn! wt-file {:worktree (str wt)}))))
   ;; Under the record's lock, so an update read before the delete cannot write it back after.
   (let [path (session-state-file instance-id)]
-    (io/with-file-lock (io/lock-path-for path) #(fs/delete-if-exists path))))
+    (io/with-file-lock (io/lock-path-for path)
+      #(do (when-let [data (try (io/read-edn path) (catch Exception _ nil))]
+             (record-worktrees! instance-id data))
+           (fs/delete-if-exists path)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Registry — global session index at ~/.nido/state/sessions.edn
@@ -542,14 +550,15 @@
   (str (fs/path (core/nido-home) "casualties")))
 
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] [:maybe :Path]]}
-  read-instance-worktree
-  "The worktree an instance's state dir records — its worktree record, or the :project-dir of its
-   session record where it has none — or nil when it records neither. The worktree record is
-   written with the session record and left when that is deleted, so a down session's state dir
-   still says whose it is."
+(defn ^{:malli/schema [:=> [:cat :InstanceId] [:vector :Path]]}
+  read-instance-worktrees
+  "Every worktree an instance's state dir records a session of: those in its worktree record —
+   the single :worktree of one written before it held several, too — and its session record's
+   members'. Empty when it records none. The worktree record is written with the session record
+   and left when that is deleted, so a down session's state dir still says whose it is."
   [instance-id]
-  (let [read (fn [f k] (try (let [v (get (io/read-edn f) k)] (when (string? v) v))
-                            (catch Exception _ nil)))]
-    (or (read (worktree-record-file instance-id) :worktree)
-        (read (session-state-file instance-id) :project-dir))))
+  (let [read (fn [f] (try (io/read-edn f) (catch Exception _ nil)))
+        {:keys [worktree worktrees]} (read (worktree-record-file instance-id))]
+    (into [] (comp (filter string?) (remove clojure.string/blank?) (distinct))
+          (concat worktrees [worktree]
+                  (keys (members (read (session-state-file instance-id))))))))

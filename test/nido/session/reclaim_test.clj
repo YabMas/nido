@@ -128,6 +128,43 @@
           (is (fs/exists? old) "a session.edn written before the record existed keeps it too")))
       (finally (fs/delete-tree tmp)))))
 
+(deftest reclaim-keeps-a-down-session-that-ran-out-of-a-runtime-checkout
+  ;; Such a runtime's :project-dir is a checkout inside its state dir, which the down deletes: the
+  ;; worktrees that say the session is only down are its members'. Its isolation override and
+  ;; PGDATA are in that dir, so deleting it returns the session to the shared cluster.
+  (let [tmp      (fs/create-temp-dir)
+        wt       (str (fs/create-dirs (fs/path tmp "wt")))
+        left     (str (fs/create-dirs (fs/path tmp "left")))
+        root     (str (fs/create-dirs (fs/path tmp "state")))
+        now      (+ (System/currentTimeMillis) 60000)
+        checkout (fn [id] (str (fs/create-dirs (fs/path root id "checkout"))))
+        runtime  (fn [id members] {:project-dir (checkout id) :members members})
+        down!    (fn [id]
+                   (fs/delete-tree (fs/path root id "checkout"))
+                   (state/delete-session! id))
+        sweep!   #(set (map first (:deleted (reclaim/reclaim-orphans! {:min-age-ms 0 :now-ms now}))))]
+    (try
+      (with-redefs [state/state-dir     (constantly root)
+                    state/read-registry (constantly {})]
+        (state/write-session! "p--down" (runtime "p--down" {wt "down"}))
+        (state/write-pg-mode-override! "p--down" :isolated)
+        (down! "p--down")
+        ;; Up since before the record named members: it names the checkout until the down.
+        (state/write-session! "p--older" (runtime "p--older" {wt "older"}))
+        (io/write-edn! (str (fs/path root "p--older" "worktree.edn"))
+                       {:worktree (checkout "p--older")})
+        (down! "p--older")
+        ;; One member left while another stayed, whose worktree then went.
+        (state/write-session! "p--left" (runtime "p--left" {left "left" (str (fs/path tmp "gone")) "gone"}))
+        (state/update-session! "p--left" #(update % :members dissoc left))
+        (down! "p--left")
+        (state/write-session! "p--gone" (runtime "p--gone" {(str (fs/path tmp "gone")) "gone"}))
+        (down! "p--gone")
+        (is (= #{"p--gone"} (sweep!)) "only the one no existing worktree was ever on")
+        (is (= {:mode :isolated} (state/read-pg-mode-override "p--down"))
+            "its next start is still isolated"))
+      (finally (fs/delete-tree tmp)))))
+
 (defn- sh! [dir & args]
   (let [r (apply p/shell {:dir (str dir) :out :string :err :string :continue true} args)]
     (when-not (zero? (:exit r))

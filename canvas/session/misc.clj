@@ -85,16 +85,16 @@
    forget — so the sweep asks the one question that covers all of them: does a registered
    workspace still have a directory."
   (Operation reclaim-orphans!
-    "Remove orphaned instance state older than the grace window, sparing any whose recorded
-     worktree still exists or whose recorded process still runs — and return the latter, since
+    "Remove orphaned instance state older than the grace window, sparing any with a recorded
+     worktree that still exists or whose recorded process still runs — and return the latter, since
      nothing else records them."
     {:signature [:=> [:catn [:opts :map]] :map]
-     :delegates [sstate/state-dir sstate/read-registry sstate/read-instance-worktree]})
+     :delegates [sstate/state-dir sstate/read-registry sstate/read-instance-worktrees]})
   (Operation reclaim!
     "List orphaned state directories, or delete the ones no running process holds and whose
-     recorded worktree is gone."
+     recorded worktrees are all gone."
     {:signature [:=> [:catn [:opts [:* :any]]] :any]
-     :delegates [sstate/read-instance-worktree]})
+     :delegates [sstate/read-instance-worktrees]})
   (Operation forget-dangling-workspaces!
     "Forget every non-default workspace a repo lists whose directory is gone, keeping its
      working-copy commit, and prune the git worktrees behind them in a colocated repo. Nil when

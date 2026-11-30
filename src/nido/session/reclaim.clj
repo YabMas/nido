@@ -22,16 +22,16 @@
        set))
 
 (defn- down-not-gone?
-  "Whether the instance's recorded worktree still exists — its session is down, not gone. A
+  "Whether a worktree the instance records still exists — its session is down, not gone. A
    graceful down and a host boot both clear the registry entry and leave the dir, and a :clone or
-   :isolated session was promised its PGDATA back; only a dir whose worktree is gone, or that
-   names none, is garbage."
+   :isolated session was promised its PGDATA back; only a dir whose worktrees are all gone, or
+   that names none, is garbage."
   [id]
-  (boolean (some-> (state/read-instance-worktree id) fs/directory?)))
+  (boolean (some fs/directory? (state/read-instance-worktrees id))))
 
 (defn- orphan-instance-dirs
-  "State dirs under ~/.nido/state/ with no matching registry entry, whose recorded worktree is
-   gone. Excludes top-level files (the registry itself, legacy metadata)."
+  "State dirs under ~/.nido/state/ with no matching registry entry, whose recorded worktrees are
+   all gone. Excludes top-level files (the registry itself, legacy metadata)."
   []
   (let [root (state/state-dir)
         tracked (tracked-instance-ids)]
