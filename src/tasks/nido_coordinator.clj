@@ -61,14 +61,24 @@
 
 (defn- refused-dispatch-lines
   "The lines intake status prints for each claimed envelope whose dispatch keeps throwing: its
-   identity, how often, the last refusal and when. Nobody is asked about one; this is where a
-   person sees it."
+   source type and source-config — for a direct-target envelope, the project and trigger it is
+   aimed at instead — its identity, how often, the last refusal and when. Nobody is asked about
+   one; this is where a person sees it. nil (the queue could not be read) is said, not read as
+   none refused."
   [refused]
-  (when (seq refused)
+  (cond
+    (nil? refused) ["Refused dispatches: the queue could not be read"]
+    (seq refused)
     (into [(format "Refused dispatches (%d) — tried again every pass until it retires:" (count refused))]
           (map (fn [{:keys [envelope count refusal at]}]
-                 (format "  %s  ×%d, last %s — %s"
-                         (or (:id envelope) (:queue/claim envelope)) count at refusal)))
+                 (let [{:keys [broadcast target]} envelope]
+                   (format "  %s  %s  ×%d, last %s — %s"
+                           (cond broadcast (format "%s %s" (some-> (:type broadcast) name)
+                                                   (pr-str (:source-config broadcast)))
+                                 target    (format "→ %s/%s" (some-> (:project target) name)
+                                                   (some-> (:trigger target) name))
+                                 :else     (some-> (:type envelope) name))
+                           (or (:id envelope) (:queue/claim envelope)) count at refusal))))
           refused)))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}

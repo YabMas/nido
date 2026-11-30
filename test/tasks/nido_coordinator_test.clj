@@ -27,3 +27,26 @@
     (is (str/includes? (first (sut/sweep-hold-lines [(assoc hold :state :waiting-on-you)]))
                        "parked at a gate"))))
 
+
+(deftest refused-dispatch-lines-test
+  ;; [refused-dispatch-shown]: each claimed envelope whose dispatch threw is listed with its
+  ;; source type and source-config, its identity, the last refusal, how often and when.
+  (let [lines #'sut/refused-dispatch-lines]
+    (testing "nothing refused: nothing is said"
+      (is (nil? (lines []))))
+    (testing "an unreadable queue is said, never read as none refused"
+      (is (= ["Refused dispatches: the queue could not be read"] (lines nil))))
+    (testing "a broadcast names its source type and source-config"
+      (let [[head row] (lines [{:envelope {:id "evt-1"
+                                           :broadcast {:type :github
+                                                       :source-config {:type :github :project "brian"}
+                                                       :payload {:kind "pr-merged"}}}
+                                :count 3 :refusal "unit retracted" :at "2026-11-30T10:00:00Z"}])]
+        (is (str/includes? head "(1)"))
+        (doseq [s ["github" ":project \"brian\"" "evt-1" "×3" "2026-11-30T10:00:00Z" "unit retracted"]]
+          (is (str/includes? row s) s))))
+    (testing "a direct-target envelope names the project and trigger it is aimed at"
+      (let [[_ row] (lines [{:envelope {:id "k-1" :target {:project :nido :trigger :sweep}}
+                             :count 1 :refusal "boom" :at "t"}])]
+        (is (str/includes? row "→ nido/sweep"))
+        (is (str/includes? row "k-1"))))))

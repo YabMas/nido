@@ -224,7 +224,7 @@
                               :refusal refusal
                               :at      (clock/now-iso)}))))
 
-(defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat] [:vector [:map [:envelope :Envelope] [:count :int] [:refusal :string] [:at :string]]]]}
   refused
   "Each claimed envelope whose dispatch has thrown: {:envelope :count :refusal :at} — how often,
    the last refusal and when. Reads the queue's directories alone, so it answers whether or not
