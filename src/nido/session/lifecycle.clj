@@ -728,8 +728,11 @@
 (defn- lease-first?
   "Whether lifecycle verb `verb` takes every lease before it runs: every verb that may start
    something, since each stops, moves, creates or alters before its start. Not `down` nor
-   `destroy`, whose stop frees memory and must never wait for it, and not an `up` with
-   `:wait false`, which hands everything it would start to a boot of its own and returns."
+   `destroy`, whose stop frees memory and must not wait for it first: the one start a stop makes
+   — a departure restarting the runtime for the sessions still on it — asks for its lease before
+   the departure's first step (`engine/leave!`), so their pass is unwound with nothing done. And
+   not an `up` with `:wait false`, which hands everything it would start to a boot of its own and
+   returns."
   [verb opts]
   (not (or (#{:down :destroy} verb)
            (and (= :up verb) (false? (:wait opts))))))

@@ -860,3 +860,28 @@
                                                {:run-dir nil})
                             nil
                             (catch clojure.lang.ExceptionInfo e e)))))))
+
+(deftest a-departure-that-restarts-the-runtime-is-admitted-before-it-starts-leaving
+  ;; The last session that wanted services leaves a runtime the others still use: the restart for
+  ;; them is a start. Its lease is asked for before the departure's first step, so a down whose
+  ;; pass is unwound for it has left nothing half done, and the pass run again does all of it.
+  (with-runtime-home
+    (fn [wt-a wt-b]
+      (let [events (atom [])]
+        (state/write-session! "p--ws-1" (assoc (state/read-session "p--ws-1")
+                                               :members {wt-a "a" wt-b "b"}
+                                               :service-defs [{:type :process :name :repl}]))
+        (with-redefs-fn {#'engine/runtime-services (constantly [])
+                         #'engine/unrender-member! (fn [& _] (swap! events conj :depart))
+                         #'engine/sync-checkout!   (constantly nil)
+                         #'engine/stop-services!   (fn [& _] (swap! events conj :stop))
+                         #'engine/start-services!  (fn [& _]
+                                                     (admission/admitted-start
+                                                      :session-start {} #(swap! events conj :start))
+                                                     {})
+                         #'admission/admit!        (fn [kind _] (swap! events conj :admit) {:id "l" :kind kind})
+                         #'admission/release!      (constantly nil)}
+          #(admission/with-admission-scope :session-start {}
+             (fn [] (with-out-str (engine/stop-session! wt-a)))))
+        (is (= [:admit :depart :stop :start] @events)
+            "admitted before anything leaves, then the whole departure once")))))

@@ -1215,7 +1215,14 @@
   [project-dir session]
   (let [instance-id (:instance-id session)
         session-name (get (state/members session) (str project-dir))
-        others       (dissoc (state/members session) (str project-dir))]
+        others       (dissoc (state/members session) (str project-dir))
+        restart?     (and (seq (:service-defs session))
+                          (= [] (runtime-services (:project-name session) {:services []} others)))]
+    ;; A departure that restarts the runtime for the others starts it, and briefs them: admitted
+    ;; before the first step of the departure, so a pass the verb's scope unwinds for its lease
+    ;; has done nothing yet, and runs it all again under the lease.
+    ((if restart? #(with-session-lease (val (first others)) %) #(%))
+     (fn []
     (unrender-member! project-dir session)
     ;; Taken off the record as it is now, not `session`: an on-demand front writes the JVM's pid
     ;; into it meanwhile, from outside this runtime's lock.
@@ -1230,8 +1237,7 @@
            (catch Exception e
              (core/log-step (str "warning: failed to remove launcher artifacts: "
                                  (ex-message e))))))
-    (if (and (seq (:service-defs session))
-             (= [] (runtime-services (:project-name session) {:services []} others)))
+    (if restart?
       (let [[dir member] (first others)
             session-edn  (load-session-edn (:project-name session))]
         (core/log-step (str "Stopping " instance-id "'s services: "
@@ -1245,7 +1251,7 @@
           ;; Serving no member's code, it runs out of no checkout; nothing else would remove it.
           (when (and (:checkout session) (not (:checkout restarted)))
             (checkout/remove! instance-id dir))))
-      (println "Left session" instance-id "— still running for" (str/join ", " (vals others))))))
+      (println "Left session" instance-id "— still running for" (str/join ", " (vals others))))))))
 
 (defn ^{:malli/schema [:=> [:cat :Path] :any]}
   stop-session!
