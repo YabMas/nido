@@ -404,8 +404,14 @@
     (#{:ship :submit-run :execute-run :resume-turn} (:type env))
     (warn "dropping a " (name (:type env)) " envelope: the core runs turns now")
 
+    ;; Under a write key of the fire's identity, as a Lane consumer runs: every workstream write
+    ;; and core command the fire causes — the slice's create, its birth, the drain's
+    ;; :slice-started, the unit it opens, a wake — is keyed from the fire, so a dispatch of it again
+    ;; is answered with what the interrupted one committed rather than making a second slice.
     (= :drain (get-in env [:broadcast :type]))
-    (work/drain-fire! (get-in env [:broadcast :payload]))
+    (let [{:keys [payload event-id]} (:broadcast env)
+          k (write-key (:project payload) :drain event-id)]
+      (ws/with-write-key k (applied-store k) #(work/drain-fire! payload)))
 
     :else (do (consume! env)
               (doseq [routed (events/route env triggers-by-project)] (route-fire! routed)))))

@@ -565,3 +565,20 @@
               (lane/handle-fire! *core* fire))
             (is (= 1 (count (drain/slices (ws/read-ws p d)))) "no second slice")
             (is (= [(:ws-id (first (drain/slices (ws/read-ws p d))))] (mapv first @(:opened *core*))))))))))
+
+(deftest a-fire-whose-write-the-core-gave-no-answer-is-owed-again
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            plan   (in-turn c #(lane/plan! p d {:sites ["src/a.clj"] :rests-on [] :census census}))
+            fire   {:kind "start-slice" :project "brian" :drain d :plan plan :id (str d "/start/" plan)}]
+        (deliver-wakes! d)
+        (with-redefs [drain/start-slice! (fn [& _] (throw (ex-info "The core refused the :slice append"
+                                                                   {:ws-id d :outcome {:error :boom}})))]
+          (is (thrown? clojure.lang.ExceptionInfo (lane/handle-fire! *core* fire))
+              "a write failure is no answer: the envelope stays claimed"))
+        (testing "the drain's own records refusing the start is the answer"
+          (with-redefs [drain/start-slice! (fn [& _] (throw (ex-info "No slice starts: plan 9 is not open"
+                                                                     {:refused :drain})))]
+            (is (nil? (lane/handle-fire! *core* fire)))))))))

@@ -330,3 +330,41 @@
         [b] (configs "o/b")]
     (is (= "o/a" (:repo a)))
     (is (not= (sources/state-key a) (sources/state-key b)))))
+
+;; ── a drain fire ─────────────────────────────────────────────────────────────
+
+(deftest a-drain-fire-cut-off-before-its-slice-is-recorded-makes-no-second-slice
+  (with-home
+    (fn [_]
+      ;; Registered here: the registry is process-wide and another namespace's test may reset it.
+      ((requiring-resolve 'nido.coordinator.source.drain/register!))
+      (let [drain       (requiring-resolve 'nido.coordinator.record.drain/start-drain!)
+            approve!    (requiring-resolve 'nido.coordinator.record.drain/approve-recipe!)
+            propose!    (requiring-resolve 'nido.coordinator.record.drain/propose-recipe!)
+            census!     (requiring-resolve 'nido.coordinator.record.drain/record-census!)
+            plan!       (requiring-resolve 'nido.coordinator.record.drain/plan-slice!)
+            slice-birth (requiring-resolve 'nido.coordinator.record.drain/slice-birth)
+            d    (drain :brian {:established-by {:commit "abcdef1"} :exit "x"})
+            v    (approve! :brian d (propose! :brian d {:reason "r" :recipe {:steps ["s"] :ready-gates ["g"]
+                                                                            :standing-orders []
+                                                                            :counter {:command "c"}}}))
+            c    (census! :brian d {:recipe v :remaining 3 :groups []})
+            p    (plan! :brian d {:sites ["a"] :rests-on [] :census c})
+            id   (str d "/start/" p)
+            fire {:adapter :drain :id id :project "brian" :drain d :kind "start-slice" :plan p}
+            slices #(count (filter (fn [w] (some? (slice-birth (ws/read-ws :brian (:id w)))))
+                                   (ws/project-records :brian)))
+            orig ws/appending-drain!]
+        (with-redefs [nido.coordinator.lane.drain/wake-pending? (constantly false)]
+          (is (= :delivered (sources/emit-broadcast! {:type :drain :source-config {:type :drain :project :brian}
+                                                      :event-id id :payload fire})))
+          ;; Cut off after the slice is made and born, before the drain records it started.
+          (with-redefs [ws/appending-drain! (fn [proj ws-id f]
+                                              (if (= ws-id d)
+                                                (orig proj ws-id #(f (assoc % :append! (fn [_] (throw (ex-info "cut off" {}))))))
+                                                (orig proj ws-id f)))]
+            (intake/dispatch-claims! {}))
+          (is (= 1 (slices)) "the slice was made before the stop")
+          (intake/dispatch-claims! {})
+          (is (= 1 (slices)) "dispatched again, it completes that slice rather than making another")
+          (is (= 1 (count (filter #(= p (:plan %)) (nido.coordinator.record.drain/slices (ws/read-ws :brian d)))))))))))

@@ -567,19 +567,23 @@
                                              (ex-message e))
                                         :seat-failed {:ws-id slice}))))}))
 
-(def ^:private retryable-refusals
-  "The refusals of a slice's start that may clear without the plan changing — so the fire that met
-   one is owed again, not answered."
-  #{:wake-pending :base-uncommitted :rests-unseated :seat-failed})
+(defn- definitive?
+  "Whether refusal `e` of a fire is its answer — the drain's own records refusing the start (no
+   recipe, no census, the plan not open), or the plan's rested-on work that cannot be merged
+   (:base-failed, recorded refused below) — rather than something that may yet clear, which
+   leaves the fire owed."
+  [e]
+  (let [d (ex-data e)]
+    (or (= :drain (:refused d)) (= :base-failed (:reason d)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :any] :any]}
   handle-fire!
   "Carry out one fire source-drain emitted: start the slice it names, or wake the coordinator with
-   the census failure it reports. A start refused for what may yet clear — the coordinator's wake
-   still pending, a base uncommitted, a rested-on slice unseated, the slice's unit not opened, a
-   core that answered or committed nothing — is logged and thrown, so the envelope is not retired
-   and is dispatched again on a later pass. One refused because what it decided from has moved
-   (the plan no longer open) is logged, not thrown: that is the answer. One refused because its
+   the census failure it reports. Only an answer returns (`definitive?`): a start the drain's own
+   records refuse — the plan no longer open, say — is logged, not thrown. Every other failure — the
+   coordinator's wake still pending, a base uncommitted, a rested-on slice unseated, the slice's
+   unit not opened, a write the core refused or gave no answer to — is logged and thrown, so the
+   envelope is not retired and is dispatched again on a later pass. One refused because its
    plan's rested-on work cannot be merged is recorded refused (:start-refused), which source-drain
    then fires no more, and wakes the coordinator, once per plan, to withdraw or replace it; a
    recording the drain's records do not refuse, or a wake, that fails is thrown, so the fire is
@@ -597,8 +601,10 @@
       (catch clojure.lang.ExceptionInfo e
         (binding [*out* *err*]
           (println (str "nido drain: " kind " on " drain " refused — " (ex-message e))))
-        ;; Owed again, too: a core that answered nothing, or committed nothing.
-        (when (or (retryable-refusals (:reason (ex-data e))) (:core (ex-data e))) (throw e))
+        ;; Owed again unless it is an answer: the drain's own records refusing the start, or the
+        ;; plan's rested-on work refused for good. Anything else — a wake pending, a write the
+        ;; core gave no answer to, a core away — may yet clear.
+        (when-not (definitive? e) (throw e))
         ;; A plan whose rested-on work cannot be merged is recorded refused, so source-drain fires
         ;; it no more, and the coordinator is told once, keyed by the fire, to replace or withdraw it.
         (when (= :base-failed (:reason (ex-data e)))
