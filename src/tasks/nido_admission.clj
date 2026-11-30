@@ -37,10 +37,10 @@
     (sun.misc.Signal/handle (sun.misc.Signal. s) (reify sun.misc.SignalHandler (handle [_ _] nil)))))
 
 (def ^:private end-grace-ms
-  "How long a command asked to stop has before it is killed. Shorter than the ten seconds a caller
-   that stops the wrapper gives it before killing the wrapper (`nido.platform.process/wait-within!`,
-   the coordinator agent's budget), so the wrapper has killed what it ran before it is killed."
-  5000)
+  "How long a command asked to stop has before it is killed: `admission/wrapper-end-grace-ms`,
+   inside the `admission/wrapper-stop-ms` every caller that stops the wrapper gives it before
+   killing the wrapper — so the wrapper has killed what it ran before it is killed."
+  admission/wrapper-end-grace-ms)
 
 (defn- end-tree!
   "Stop `p` and everything under it, as the wrapper is stopped: SIGTERM to the whole tree, then,

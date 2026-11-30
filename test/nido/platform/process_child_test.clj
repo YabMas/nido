@@ -8,6 +8,7 @@
   (:require
    [babashka.process :as p]
    [clojure.test :refer [deftest is testing]]
+   [nido.platform.admission :as admission]
    [nido.platform.process :as nprocess]))
 
 (defn- sleeper []
@@ -40,6 +41,28 @@
 (deftest the-helper-returns-what-the-work-returned
   (let [proc (:proc (p/process {:out :inherit} "true"))]
     (is (= :answer (nprocess/with-child-registered proc (constantly :answer))))))
+
+;; A registered child is an admission wrapper as often as not. Asked to stop, the wrapper gives its
+;; command its whole grace before it kills what lives on of it, and only then ends — so it is
+;; never killed alone while that may still be under way, or the command outlives its lease.
+(defn- slow-to-stop
+  "A child that, asked to stop, takes the wrapper's whole grace and a second more, then exits 0."
+  []
+  (let [secs (inc (quot admission/wrapper-end-grace-ms 1000))]
+    (:proc (p/process {:out :inherit} "sh" "-c"
+                      (str "trap 'sleep " secs "; exit 0' TERM; while :; do sleep 0.1; done")))))
+
+(deftest a-wrapper-ending-what-it-runs-is-not-killed-under-it
+  (testing "stopped at this process's exit"
+    (let [proc (slow-to-stop)]
+      (future (nprocess/with-child-registered proc #(Thread/sleep 60000)))
+      (Thread/sleep 300)
+      (nprocess/stop-live-children!)
+      (is (= 0 (.waitFor proc)) "it ended on its own, not killed")))
+  (testing "stopped past its budget"
+    (let [proc (slow-to-stop)]
+      (Thread/sleep 300)
+      (is (= 0 (:exit (nprocess/wait-within! proc 100))) "it ended on its own, not killed"))))
 
 ;; ── What this process puts on the record before it stops them ───────────────
 
@@ -78,7 +101,7 @@
 
 (deftest the-notes-are-written-before-the-children-are-reaped
   ;; The ordering is the claim. Destroying a child unblocks the thread reading
-  ;; it, which then spends the reap's five-second grace unwinding — everything
+  ;; it, which then spends the reap's grace unwinding — everything
   ;; that thread does would land on top of a note written afterwards.
   (let [proc  (sleeper)
         alive (atom nil)

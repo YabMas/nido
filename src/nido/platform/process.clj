@@ -3,6 +3,7 @@
    [babashka.fs :as fs]
    [babashka.process :refer [shell]]
    [clojure.string :as str]
+   [nido.platform.admission :as admission]
    [nido.platform.core :as core]
    [nido.platform.io :as io]))
 
@@ -33,8 +34,10 @@
                (when (.isAlive p)
                  (.destroy p)
                  ;; A judge given no chance to exit leaves a half-written answer
-                 ;; file, which the next round would read as this round's.
-                 (when-not (.waitFor p 5 java.util.concurrent.TimeUnit/SECONDS)
+                 ;; file, which the next round would read as this round's. A child is
+                 ;; an admission wrapper as often as not, and is killed here alone:
+                 ;; it gets the wrapper's whole stop, so what it runs ends first.
+                 (when-not (.waitFor p admission/wrapper-stop-ms java.util.concurrent.TimeUnit/MILLISECONDS)
                    (.destroyForcibly p))
                  true)
                (catch Throwable _ nil))))))
@@ -70,7 +73,7 @@
 
    THE ORDER IS THE WHOLE VALUE OF HAVING THE NOTES HERE. Destroying a child
    unblocks the thread that was reading it, which then spends the reap's own
-   five-second grace unwinding — so a note written after the reap races
+   grace unwinding — so a note written after the reap races
    everything that unwinding does. Written before it, the note costs
    milliseconds out of a budget the reap already holds.
 
@@ -115,7 +118,8 @@
 (defn ^{:malli/schema [:=> [:cat :any [:maybe :int]] :map]}
   wait-within!
   "Wait for `proc` (a java.lang.Process) to exit, destroying it once `budget-ms` has passed — a
-   SIGTERM, then a forcible kill ten seconds later if it is still alive. nil waits without limit.
+   SIGTERM, then a forcible kill of it alone `admission/wrapper-stop-ms` later if it is still
+   alive, so an admission wrapper has ended what it runs first. nil waits without limit.
    Answers {:exit <int> :timed-out? <bool>}; :timed-out? is true only when this killed it."
   [^Process proc budget-ms]
   (if (nil? budget-ms)
@@ -123,7 +127,7 @@
     (if (.waitFor proc (long budget-ms) java.util.concurrent.TimeUnit/MILLISECONDS)
       {:exit (.exitValue proc) :timed-out? false}
       (do (.destroy proc)
-          (when-not (.waitFor proc 10 java.util.concurrent.TimeUnit/SECONDS)
+          (when-not (.waitFor proc admission/wrapper-stop-ms java.util.concurrent.TimeUnit/MILLISECONDS)
             (.destroyForcibly proc))
           {:exit (.waitFor proc) :timed-out? true}))))
 

@@ -83,6 +83,19 @@
    short of the thrashing that preceded the 2026-11-27 OOM."
   10.0)
 
+(def wrapper-end-grace-ms
+  "How long the admission wrapper gives the command it runs, once asked to stop, before it kills
+   what lives on of it — and only then ends, ending its lease."
+  5000)
+
+(def wrapper-stop-ms
+  "How long whoever stops an admission wrapper must give it before killing the wrapper alone: its
+   `wrapper-end-grace-ms`, and as long again for its own JVM to reach its shutdown hook, reap the
+   command's tree and exit. A caller that kills the wrapper sooner leaves the command running
+   past the lease that covered it; one that kills the wrapper's whole tree at once ends the
+   command with it, and needs no such wait."
+  (* 2 wrapper-end-grace-ms))
+
 (def ^:private poll-ms
   "How often a waiting start reads the host again."
   1000)

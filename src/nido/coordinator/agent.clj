@@ -191,10 +191,11 @@
   10000)
 
 (defn- stop!
-  "SIGTERM `proc`, then a forcible kill ten seconds later if it is still alive."
+  "SIGTERM `proc`, then a forcible kill of it alone `admission/wrapper-stop-ms` later if it is
+   still alive: it runs the admission wrapper, which ends what it runs first."
   [^Process proc]
   (.destroy proc)
-  (when-not (.waitFor proc 10 java.util.concurrent.TimeUnit/SECONDS)
+  (when-not (.waitFor proc admission/wrapper-stop-ms java.util.concurrent.TimeUnit/MILLISECONDS)
     (.destroyForcibly proc)))
 
 (defn- call-env
