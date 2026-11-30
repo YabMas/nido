@@ -169,20 +169,22 @@
 (defn- answering
   "A stand-in for the sampler's tool runner: records each argv and env, answers by tool."
   [calls answers]
-  (fn [argv & [env _]]
-    (swap! calls conj {:argv argv :env env})
+  (fn [argv & [opts]]
+    (swap! calls conj {:argv argv :env (:env opts) :limit-ms (:limit-ms opts)})
     (some (fn [[re out]] (when (re-find re (str/join " " argv)) out)) answers)))
 
 (deftest a-fast-pass-covers-every-unit-its-walk-found
   (let [calls (atom [])]
-    (with-redefs [sut/run (answering calls [[#"^df " (recorded "df.txt")]])]
+    (with-redefs [sut/tool (fn [n] n)
+                  sut/run (answering calls [[#"^df " (recorded "df.txt")]])]
       (let [r (sut/sample! :fast {:proc-root proc-root :cgroup-root cgroup-root :home "/home/u/.nido"})]
         (is (= :fast (:kind r)))
         (is (int? (:at r)))
         (is (= #{run-unit svc-unit "nido-core.service"} (:covered r)))
         (is (= (* 553334104 1024) (v (:points r) "mapper/ubuntu--vg-nido" :disk/free-bytes))
             "free space from the df it captured")
-        (is (= ["df" "-Pk" "/home/u/.nido"] (:argv (first @calls)))))
+        (is (= ["df" "-Pk" "/home/u/.nido"] (:argv (first @calls))))
+        (is (= 5000 (:limit-ms (first @calls))) "df runs under its limit"))
       (let [r (sut/sample! :fast {:proc-root proc-root :cgroup-root (str fx "/nowhere") :home "/h"})]
         (is (= #{} (:covered r)) "no nido.slice: the empty set, covered"))
       (with-redefs [fs/list-dir (fn [& _] (throw (java.io.IOException. "Permission denied")))]
@@ -194,7 +196,8 @@
 (deftest a-fast-pass-reads-the-units-its-coverage-names
   (let [census (sut/unit-census cgroup-root)
         walks (atom 0)]
-    (with-redefs [sut/run (answering (atom []) [[#"^df " (recorded "df.txt")]])
+    (with-redefs [sut/tool (fn [n] n)
+                  sut/run (answering (atom []) [[#"^df " (recorded "df.txt")]])
                   ;; A scope that starts between two walks of the tree is in the second alone.
                   sut/unit-census (fn [_] (if (zero? (dec (swap! walks inc))) (dissoc census run-unit) census))]
       (let [r (sut/sample! :fast {:proc-root proc-root :cgroup-root cgroup-root :home "/h"})
@@ -277,9 +280,145 @@
   (let [tmp (str (fs/create-temp-dir)) calls (atom [])]
     (try
       (doseq [d ["state" "core"]] (fs/create-dirs (fs/path tmp d)))
-      (with-redefs [sut/run (answering calls [[#"^du -sk" (str "8\t" tmp "/core\n16\t" tmp "/state\n")]])]
+      (with-redefs [sut/tool (fn [n] n)
+                    sut/run (answering calls [[#"^du -sk .*/core$" (str "8\t" tmp "/core\n")]
+                                              [#"^du -sk .*/state$" (str "16\t" tmp "/state\n")]])]
         (let [r (sut/sample! :dirs {:home tmp})]
-          (is (= ["du" "-sk" (str tmp "/core") (str tmp "/state")] (:argv (first @calls))))
+          (is (= #{["du" "-sk" (str tmp "/core")] ["du" "-sk" (str tmp "/state")]} (set (map :argv @calls)))
+              "one du per directory")
           (is (= (* 16 1024) (v (:points r) (str tmp "/state") :dir/size-bytes)))
           (is (= #{(str tmp "/core") (str tmp "/state")} (:covered r)))))
       (finally (fs/delete-tree tmp)))))
+
+;; ── a tool that hangs ────────────────────────────────────────────────────────
+;; Real subprocesses: fixture tools, shell scripts that answer for one argument and hang on
+;; another, so the sampler's own runner and its limits are what is exercised.
+
+(defn- fixture-tool!
+  "An executable `name` under `dir` running `body` (sh). Answers its path."
+  [dir name body]
+  (let [f (str (fs/path dir name))]
+    (spit f (str "#!/bin/sh\n" body "\n"))
+    (fs/set-posix-file-permissions f "rwxr-xr-x")
+    f))
+
+(defn- elapsed-ms [f] (let [t0 (System/currentTimeMillis) r (f)] [r (- (System/currentTimeMillis) t0)]))
+
+(defn- gone?
+  "Whether the process whose pid `pid-file` records has exited, waiting up to a second."
+  [pid-file]
+  (let [pid (some-> (fs/exists? pid-file) (and (slurp pid-file)) str/trim)]
+    (loop [n 20]
+      (cond (and pid (not (fs/exists? (str "/proc/" pid)))) true
+            (zero? n) false
+            :else (do (Thread/sleep 50) (recur (dec n)))))))
+
+(deftest a-hung-du-costs-only-its-directorys-point
+  (let [tmp (str (fs/create-temp-dir)) home (str tmp "/home") bin (str tmp "/bin")]
+    (try
+      (doseq [d ["core" "hung" "state"]] (fs/create-dirs (fs/path home d)))
+      (fs/create-dirs bin)
+      (let [du (fixture-tool! bin "du"
+                              (str "case \"$2\" in */hung) echo $$ > " bin "/pid; exec sleep 30;; esac\n"
+                                   "printf '4\\t%s\\n' \"$2\""))]
+        (with-redefs [sut/tool (fn [n] (when (= "du" n) du))]
+          (let [[r ms] (elapsed-ms #(sut/sample! :dirs {:home home :tool-limits-ms {"du" 400}}))]
+            (is (< ms 3000) "the pass ends at the hung call's limit, not when the call would")
+            (is (= :dirs (:kind r)) "the pass is not failed")
+            (is (= #{(str home "/core") (str home "/state")} (:covered r)))
+            (is (nil? (v (:points r) (str home "/hung") :dir/size-bytes)) "a missing point, never a zero")
+            (is (= 4096 (v (:points r) (str home "/state") :dir/size-bytes)))
+            (is (gone? (str bin "/pid")) "the hung call is killed")))
+        (testing "every du hanging: the pass still completes and appends, every point missing"
+          (with-redefs [sut/tool (fn [n] (when (= "du" n) du))]
+            (fs/delete-tree (fs/path home "core"))
+            (fs/delete-tree (fs/path home "state"))
+            (let [[r ms] (elapsed-ms #(sut/sample! :dirs {:home home :tool-limits-ms {"du" 400}}))]
+              (is (< ms 3000))
+              (is (= {:kind :dirs :covered #{} :points []} (dissoc r :at)))))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-hung-df-costs-only-the-free-space-points
+  (let [tmp (str (fs/create-temp-dir))]
+    (try
+      (let [df (fixture-tool! tmp "df" "exec sleep 30")]
+        (with-redefs [sut/tool (fn [n] (when (= "df" n) df))]
+          (let [[r ms] (elapsed-ms #(sut/sample! :fast {:proc-root proc-root :cgroup-root cgroup-root
+                                                        :home tmp :tool-limits-ms {"df" 300}}))]
+            (is (< ms 3000) "the :fast pass is not stalled")
+            (is (= #{run-unit svc-unit "nido-core.service"} (:covered r)))
+            (is (some? (v (:points r) "host" :host/load1)) "every other host figure is read")
+            (is (some? (v (:points r) svc-unit :unit/mem-bytes)) "and every unit's")
+            (is (not-any? #(#{:disk/free-bytes :disk/size-bytes} (:metric %)) (:points r))
+                "no free-space point, never a zero"))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-hung-jstat-costs-only-its-jvms-points
+  (let [tmp (str (fs/create-temp-dir)) procs (str tmp "/proc")]
+    (try
+      (doseq [[pid unit] [[301 svc-unit] [302 run-unit]]]
+        (fs/create-dirs (str procs "/" pid))
+        (spit (str procs "/" pid "/comm") "java\n")
+        (spit (str procs "/" pid "/cgroup")
+              (str "0::/user.slice/user-1000.slice/user@1000.service/nido.slice/nido-sessions.slice/" unit "\n")))
+      (let [jstat (fixture-tool! tmp "jstat"
+                                 (str "for a; do last=$a; done\n"
+                                      "[ \"$last\" = 302 ] && exec sleep 30\n"
+                                      "cat " (fs/absolutize (str fx "/jstat-gc-snap.txt"))))]
+        (with-redefs [sut/tool (fn [n] (when (= "jstat" n) jstat))]
+          (let [[r ms] (elapsed-ms #(sut/sample! :jvm {:proc-root procs :cgroup-root cgroup-root
+                                                       :tool-limits-ms {"jstat" 300}}))]
+            (is (< ms 4000) "two hung calls, each ended at its limit")
+            (is (= #{svc-unit} (:covered r)) "the hung JVM's unit is not covered")
+            (is (= 7 (v (:points r) svc-unit :jvm/threads)))
+            (is (not-any? #(= run-unit (:unit %)) (:points r))))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-hung-psql-costs-only-its-clusters-points
+  (let [tmp (str (fs/create-temp-dir))]
+    (try
+      (let [[cg home units] (pg-fixture! tmp)
+            ;; port 6002 is the shared home's cluster (pg-fixture! numbers them in home order)
+            psql (fixture-tool! tmp "psql"
+                                (str "[ \"$4\" = 6002 ] && exec sleep 30\n"
+                                     "cat " (fs/absolutize (str fx "/psql-test-pg.txt"))))]
+        (with-redefs [sut/tool (fn [n] (when (= "psql" n) psql))]
+          (let [[r ms] (elapsed-ms #(sut/sample! :pg {:cgroup-root cg :home home
+                                                      :db-user-by-home (zipmap (keys units) (repeat "user"))
+                                                      :tool-limits-ms {"psql" 300}}))]
+            (is (< ms 3000))
+            (is (= (disj (set (vals units)) (units "shared")) (:covered r)))
+            (is (= 6 (v (:points r) (units "test-pg") :pg/connections))))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest hung-calls-in-one-pass-wait-out-their-limits-together
+  ;; Serially, four hung du calls cost four limits, and a :dirs pass of several hung directories
+  ;; outlives the store's hold and loses the one directory that did answer.
+  (let [tmp (str (fs/create-temp-dir)) home (str tmp "/home") bin (str tmp "/bin")]
+    (try
+      (doseq [d ["core" "hung-1" "hung-2" "hung-3" "hung-4"]] (fs/create-dirs (fs/path home d)))
+      (fs/create-dirs bin)
+      (let [du (fixture-tool! bin "du" (str "case \"$2\" in */hung-*) exec sleep 30;; esac\n"
+                                            "printf '4\\t%s\\n' \"$2\""))]
+        (with-redefs [sut/tool (fn [n] (when (= "du" n) du))]
+          (let [[r ms] (elapsed-ms #(sut/sample! :dirs {:home home :tool-limits-ms {"du" 1000}}))]
+            (is (< ms 2500) "the pass waits one limit, not one per hung call")
+            (is (= #{(str home "/core")} (:covered r))))))
+      (finally (fs/delete-tree tmp))))
+  (let [tmp (str (fs/create-temp-dir)) procs (str tmp "/proc")]
+    (try
+      (doseq [[pid unit] [[301 svc-unit] [302 run-unit]]]
+        (fs/create-dirs (str procs "/" pid))
+        (spit (str procs "/" pid "/comm") "java\n")
+        (spit (str procs "/" pid "/cgroup")
+              (str "0::/user.slice/user-1000.slice/user@1000.service/nido.slice/nido-sessions.slice/" unit "\n")))
+      (let [jstat (fixture-tool! tmp "jstat" "exec sleep 30")]
+        (with-redefs [sut/tool (fn [n] (when (= "jstat" n) jstat))]
+          (let [[_ ms] (elapsed-ms #(sut/sample! :jvm {:proc-root procs :cgroup-root cgroup-root
+                                                       :tool-limits-ms {"jstat" 1000}}))]
+            (is (< ms 2500) "four hung jstat calls, two per JVM, end together at one limit"))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest every-tool-has-a-limit
+  (is (= #{"df" "jstat" "psql" "du"} (set (keys @#'sut/tool-limits))))
+  (is (every? pos-int? (vals @#'sut/tool-limits))))

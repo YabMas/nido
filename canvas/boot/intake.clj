@@ -19,5 +19,6 @@
     "One pass of the loop. A halt stops intake — nothing is drained or polled — and nothing else."
     {:signature [:=> [:catn] :any]})
   (Operation run!
-    "Run the intake host until the process ends: register the source plugins, then tick."
+    "Run the intake host until the process ends: register the source plugins, warn of a cluster
+     home whose projects declare different :db-users, start the collector, then tick."
     {:signature [:=> [:catn [:opts [:* :any]]] :any]}))

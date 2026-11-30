@@ -301,22 +301,52 @@
       (get-in sedn [:templates :pg]) (assoc "templates" tmpl)
       test-pg (assoc "test-pg" (or (:db-user test-pg) "user")))))
 
-(defn- cluster-db-users
-  "The :db-user the collector logs in to each cluster home's clusters as, each home resolved from
-   that home's own declarations (`home-db-users`), the projects read in name order; a home no
-   project declares a cluster in gets \"user\", the default every home's initdb takes."
+(defn- declared-db-users
+  "Each project's {home :db-user} (`home-db-users`), as [project homes] pairs in project-name
+   order; a project whose session.edn does not read is left out."
   []
-  (merge (zipmap ["state" "shared" "templates" "test-pg"] (repeat "user"))
-         (apply merge-with (fn [a _] a)
-                {}
-                (for [p (sort (map name (keys (project/list-projects))))
-                      :let [sedn (try (engine/read-session-edn p) (catch Exception _ nil))]
-                      :when sedn]
-                  (home-db-users sedn)))))
+  (for [p (sort (map name (keys (project/list-projects))))
+        :let [sedn (try (engine/read-session-edn p) (catch Exception _ nil))]
+        :when sedn]
+    [p (home-db-users sedn)]))
+
+(defn- cluster-db-users
+  "The :db-user the collector logs in to each cluster home's clusters as — one login per home —
+   from `declared` ([project homes] pairs in name order): the first project by name that
+   declares a cluster in the home; a home no project declares a cluster in gets \"user\", the
+   default every home's initdb takes."
+  ([] (cluster-db-users (declared-db-users)))
+  ([declared]
+   (merge (zipmap ["state" "shared" "templates" "test-pg"] (repeat "user"))
+          (apply merge-with (fn [a _] a) {} (map second declared)))))
+
+(defn- db-user-conflicts
+  "Each cluster home whose projects in `declared` declare more than one :db-user, as {:home :login
+   :by} — the login the collector uses there (`cluster-db-users`), and {db-user [project …]} — in
+   home order. One login per home cannot reach both: a cluster that refuses it goes unmeasured."
+  [declared]
+  (let [login (cluster-db-users declared)]
+    (for [home ["state" "shared" "templates" "test-pg"]
+          :let [by (reduce (fn [m [p homes]] (if-let [u (get homes home)] (update m u (fnil conj []) p) m))
+                           (sorted-map) declared)]
+          :when (< 1 (count by))]
+      {:home home :login (login home) :by by})))
+
+(defn- warn-db-user-conflicts!
+  "Warn, once at start, of each cluster home whose projects declare different :db-users, naming
+   the login the collector uses there and the projects whose clusters may refuse it."
+  [declared]
+  (doseq [{:keys [home login by]} (db-user-conflicts declared)]
+    (warn "cluster home " home " — projects declare different :db-users ("
+          (str/join "; " (for [[u ps] by] (str u ": " (str/join ", " ps))))
+          "); the collector logs in to every cluster there as " login
+          ", so a cluster of " (str/join ", " (mapcat val (dissoc by login)))
+          " that refuses it is not measured")))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   run!
-  "Run the intake host until the process ends: register the source plugins, start the collector
+  "Run the intake host until the process ends: register the source plugins, warn of any cluster
+   home whose projects declare different :db-users (`db-user-conflicts`), start the collector
    (`nido.coordinator.daemon.collector/start!`) on threads of its own, then tick every `:poll-ms`."
   [& {:keys [poll-ms] :or {poll-ms (:poll-ms defaults)}}]
   (cstate/ensure-dirs!)
@@ -327,7 +357,9 @@
                      drain-source/register!]]
     (register!))
   ;; Measurement runs beside the loop on threads of its own: nothing in tick! or the halt stops it.
-  (let [stop-collector! (collector/start! {:db-user-by-home (cluster-db-users)})]
+  (let [declared (declared-db-users)
+        _ (warn-db-user-conflicts! declared)
+        stop-collector! (collector/start! {:db-user-by-home (cluster-db-users declared)})]
     (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable stop-collector!)))
   (.addShutdownHook (Runtime/getRuntime) (Thread. #(doseq [k (keys @!sources)] (stop-source! k))))
   (reset! !in-background? true)

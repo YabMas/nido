@@ -58,8 +58,12 @@
   {:about [sample/unit-points sample/host-points process/place] :evidence "round"})
 
 (Claim pg-reads-as-the-owner
-  "sample! reads each running cluster nido placed — a :pg scope's postmaster, whose owner names the cluster's home — with one psql over TCP to 127.0.0.1 at the port the cluster's own postmaster.pid records, against the maintenance database postgres, as the cluster's :db-user with no password, which it is handed per cluster home — state, shared, templates and test-pg — in its :db-user-by-home. sample! reads no session state to find a cluster."
-  {:about [sample/sample! sample/pg-points] :evidence "round"})
+  "sample! reads each running cluster nido placed — a :pg scope's postmaster, whose owner names the cluster's home — with one psql over TCP to 127.0.0.1 at the port the cluster's own postmaster.pid records, against the maintenance database postgres, as the cluster's :db-user with no password, which it is handed per cluster home — state, shared, templates and test-pg — in its :db-user-by-home: one login per home, the :db-user of the first project by name that declares a cluster there. sample! reads no session state to find a cluster. Where the projects declaring clusters in one home declare different :db-users, boot-intake's run! warns once at start, naming the home, each :db-user with the projects declaring it, and the login the collector uses there."
+  {:about [sample/sample! sample/pg-points intake/run!] :evidence "round"})
+
+(Claim sampler-tools-are-time-limited
+  "Every subprocess sample! starts — df on a :fast pass, jstat twice per JVM on a :jvm pass, psql once per cluster on a :pg pass, du once per directory on a :dirs pass — runs under a per-call time limit (df 5 s, jstat 10 s, psql 10 s, du 300 s). A call that has not exited at its limit is killed with every process it started and answers nothing: it costs that pass only the points that call would have read — the host's free-space points for df, that JVM's for jstat, that cluster's for psql, that directory's for du — and the pass completes with every other point and appends as any pass does, so the :fast pass, the downsample after it and the store's 15-minute hold deadline never wait on a hung tool. A test runs each of the four through a fixture tool that hangs and asserts the pass ends within the limit, with that call's points missing and the others present."
+  {:about [sample/sample! collector/collect!] :evidence "round"})
 
 (Claim counters-at-rest-rates-derived
   "A counter is stored as the cumulative value read and a gauge as sampled; which a metric is lives in metric-catalog. No rate is stored: rates derives per-second rates at read, treating a decrease as a reset."

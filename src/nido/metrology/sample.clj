@@ -12,7 +12,8 @@
    pressure and cgroup.controllers files; df's, jstat's, psql's and du's output — and which units
    exist, discovered from the cgroup tree at each pass. Every reader is a pure function of the
    roots and captured outputs it is handed, so a fixture tests it; `sample!` alone reads the live
-   host and runs the tools. A figure with no source yields no point, never a zero."
+   host and runs the tools, each call under a time limit. A figure with no source — a tool call
+   killed at its limit among them — yields no point, never a zero."
   (:require
    [babashka.fs :as fs]
    [babashka.process :as p]
@@ -377,16 +378,30 @@
 
 ;; ── the live pass ────────────────────────────────────────────────────────────
 
+(def ^:private tool-limits
+  "How long one call of each tool `sample!` starts may run before it is killed and answers
+   nothing: df on every :fast pass, jstat twice per JVM, psql once per cluster, du once per
+   directory. A call that overruns costs that call's points alone — never the pass, never another
+   unit's points — and, since a pass's calls run at once (`concurrently`), holds its pass up by at
+   most its limit however many of them hang: a :fast pass, whose only tool is df, ends within 5 s
+   of its reads, a :dirs pass within du's 300 s, so the downsample after a :fast pass and the
+   store's hold deadline never wait on a hung tool."
+  {"df" 5000 "jstat" 10000 "psql" 10000 "du" 300000})
+
 (defn- run
-  "A tool's stdout, or nil when it cannot start or — unless `partial-ok?` and it wrote some —
-   exits non-zero. `env` is laid over this process's environment; a nil value removes the key."
-  [argv & [env partial-ok?]]
+  "A tool's stdout, or nil when it cannot start, outruns `limit-ms` — it and every process it
+   started are then killed — or, unless `partial-ok?` and it wrote some, exits non-zero. `env` is
+   laid over this process's environment; a nil value removes the key."
+  [argv & [{:keys [env partial-ok? limit-ms]}]]
   (try
     (let [env (reduce-kv (fn [m k v] (if (nil? v) (dissoc m k) (assoc m k v)))
                          (into {} (System/getenv)) (or env {}))
-          r (apply p/sh {:out :string :err :string :continue true :env env} argv)]
-      (when (or (zero? (:exit r)) (and partial-ok? (not (str/blank? (:out r)))))
-        (:out r)))
+          pr (p/process argv {:out :string :err :string :env env})
+          r (deref pr (long (or limit-ms 10000)) ::overran)]
+      (if (= ::overran r)
+        (do (p/destroy-tree pr) nil)
+        (when (or (zero? (:exit r)) (and partial-ok? (not (str/blank? (:out r)))))
+          (:out r))))
     (catch Exception _ nil)))
 
 (defn- concurrently
@@ -418,7 +433,8 @@
   [home-dir]
   (sort (map str (filter fs/directory? (try (fs/list-dir home-dir) (catch Exception _ []))))))
 
-(defn ^{:malli/schema [:=> [:cat [:enum :fast :jvm :pg :dirs] [:map [:db-user-by-home {:optional true} [:map-of :string :string]]]]
+(defn ^{:malli/schema [:=> [:cat [:enum :fast :jvm :pg :dirs] [:map [:db-user-by-home {:optional true} [:map-of :string :string]]
+                                                              [:tool-limits-ms {:optional true} [:map-of :string :int]]]]
                        [:or [:map [:kind [:enum :fast :jvm :pg :dirs]] [:at :int] [:covered [:set :string]] [:points [:vector :Point]]]
                         [:map [:failed [:enum :fast :jvm :pg :dirs]] [:at :int] [:why :string]]]]}
   sample!
@@ -427,17 +443,21 @@
    the cgroup tree found; for another the units, clusters or directories it read. A pass it could
    not read answers {:failed kind :at :why}. A :pg pass reads each cluster nido placed — a :pg
    scope, its home and id read from the scope's name by `scope-owner` — logging in as the :db-user
-   `:db-user-by-home` hands for that home (`pg-login`); it reads no session state. `:proc-root`,
+   `:db-user-by-home` hands for that home (`pg-login`); it reads no session state. Every tool call
+   runs under its tool's limit (`tool-limits`, overridden per tool by `:tool-limits-ms`) and one
+   that overruns is killed and costs only the points that call would have read. `:proc-root`,
    `:cgroup-root` and `:home` default to the host's own."
-  [pass {:keys [db-user-by-home proc-root cgroup-root home]
+  [pass {:keys [db-user-by-home proc-root cgroup-root home tool-limits-ms]
          :or {proc-root "/proc" cgroup-root "/sys/fs/cgroup"}}]
   (let [t (System/currentTimeMillis)
-        home (or home (str (core/nido-home)))]
+        home (or home (str (core/nido-home)))
+        limits (merge tool-limits tool-limits-ms)
+        call (fn [tool-name argv & [opts]] (run argv (assoc opts :limit-ms (limits tool-name))))]
     (try
       (case pass
         :fast
         (let [units (unit-census cgroup-root)
-              df (or (run ["df" "-Pk" home]) "")]
+              df (or (call "df" [(or (tool "df") "df") "-Pk" home]) "")]
           {:kind :fast :at t :covered (set (keys units))
            :points (into (host-points proc-root cgroup-root df t) (unit-points units proc-root t))})
 
@@ -447,8 +467,8 @@
                               :let [cg (some->> (read-text (str proc-root "/" pid "/cgroup"))
                                                 (re-find #"(?m)^0::(.*)$") second)
                                     out (when jstat
-                                          (str (run [jstat "-gc" (str pid)]) "\n"
-                                               (run [jstat "-J-Djstat.showUnsupported=true" "-snap" (str pid)])))]
+                                          (str (call "jstat" [jstat "-gc" (str pid)]) "\n"
+                                               (call "jstat" [jstat "-J-Djstat.showUnsupported=true" "-snap" (str pid)])))]
                               :let [unit (cgroup-unit cg)]
                               :when (and unit out)]
                           {:unit unit :jstat-out out}))
@@ -462,17 +482,19 @@
                           :let [{:keys [kind parts]} (proc/scope-owner unit)]
                           :when (and (= :pg kind) parts)
                           :let [login (pg-login home parts db-user-by-home psql)
-                                out (when login (run (:argv login) (:env login)))]
+                                out (when login (call "psql" (:argv login) {:env (:env login)}))]
                           :when out]
                       [unit (pg-points unit out t)])]
           {:kind :pg :at t :covered (set (map first reads)) :points (vec (mapcat second reads))})
 
         :dirs
-        (let [dirs (named-dirs home)
-              out (if (seq dirs) (run (into ["du" "-sk"] dirs) nil true) "")]
-          (if (nil? out)
-            {:failed :dirs :at t :why "du did not answer"}
-            (let [points (dir-points out t)]
+        ;; One du per directory, so a directory du hangs on costs that directory's point alone.
+        (let [du (or (tool "du") "du")
+              dirs (named-dirs home)
+              outs (filterv some? (concurrently #(call "du" [du "-sk" %] {:partial-ok? true}) dirs))]
+          (if (and (seq dirs) (empty? outs))
+            {:failed :dirs :at t :why "du answered for no directory"}
+            (let [points (dir-points (str/join "\n" outs) t)]
               {:kind :dirs :at t :covered (set (map :unit points)) :points points}))))
       (catch Exception e
         {:failed pass :at t :why (str (.getSimpleName (class e)) ": " (ex-message e))}))))

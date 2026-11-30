@@ -20,7 +20,8 @@
    HIDES where each figure comes from and how its text is parsed: /proc's stat, loadavg,
    meminfo, vmstat, diskstats, pressure, file-nr and per-pid io and comm; cgroup v2's memory, cpu, pids,
    io, pressure and cgroup.controllers files; df's columns; jstat's columns; psql's rows; du's
-   lines — and which units exist, discovered from the cgroup tree at each pass. Every reader is a
+   lines — how long each tool call may run before it is killed — and which units exist,
+   discovered from the cgroup tree at each pass. Every reader is a
    pure function of the roots and captured outputs it is handed, so a fixture tests it; the live
    read is a separate step.
 
@@ -63,9 +64,11 @@
      its kind, its time, the points it read, and what it covered — for a :fast pass every nido unit
      its complete walk of the cgroup tree found, for another the JVMs, clusters or directories it
      read — or, for a pass it could not read, that pass failed: its kind, time and why. A :pg pass
-     logs in to each cluster as the :db-user it is handed for that cluster's home."
+     logs in to each cluster as the :db-user it is handed for that cluster's home. Every tool call
+     runs under a time limit, and one that overruns is killed and costs only its own points."
     {:signature [:=> [:catn [:pass [:enum :fast :jvm :pg :dirs]]
-                      [:opts [:map [:db-user-by-home {:optional true} [:map-of :string :string]]]]]
+                      [:opts [:map [:db-user-by-home {:optional true} [:map-of :string :string]]
+                                  [:tool-limits-ms {:optional true} [:map-of :string :int]]]]]
                  [:or
                   [:map [:kind [:enum :fast :jvm :pg :dirs]] [:at :int] [:covered [:set :string]]
                    [:points [:vector Point]]]

@@ -4,6 +4,7 @@
    workstream and opens nothing in the core."
   (:require
    [babashka.fs :as fs]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.boot.intake :as intake]
    [nido.coordinator.record.state :as cstate]
@@ -93,3 +94,22 @@
     (is (= {"test-pg" "tester" "state" "dev" "templates" "tmpl" "shared" "tmpl"}
            (#'intake/cluster-db-users))
         "each home from its own declaration — no first-found user broadcast across homes")))
+
+(deftest a-home-whose-projects-disagree-on-the-db-user-is-warned-of
+  (let [declared [["a" {"state" "dev" "test-pg" "user"}]
+                  ["b" {"state" "owner" "test-pg" "user" "shared" "tmpl"}]
+                  ["c" {"state" "dev"}]]]
+    (is (= {"state" "dev" "test-pg" "user" "shared" "tmpl" "templates" "user"}
+           (#'intake/cluster-db-users declared))
+        "one login per home: the first project by name")
+    (is (= [{:home "state" :login "dev" :by {"dev" ["a" "c"] "owner" ["b"]}}]
+           (#'intake/db-user-conflicts declared))
+        "only the home whose projects disagree; agreeing homes are not conflicts")
+    (let [err (java.io.StringWriter.)]
+      (binding [*err* err] (#'intake/warn-db-user-conflicts! declared))
+      (is (str/includes? (str err) "cluster home state"))
+      (is (str/includes? (str err) "logs in to every cluster there as dev"))
+      (is (str/includes? (str err) "a cluster of b that refuses it is not measured")))
+    (let [err (java.io.StringWriter.)]
+      (binding [*err* err] (#'intake/warn-db-user-conflicts! (take 1 declared)))
+      (is (= "" (str err)) "no conflict, no warning"))))
