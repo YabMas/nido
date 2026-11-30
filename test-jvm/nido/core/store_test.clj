@@ -307,3 +307,36 @@
       (is (= [[1 "a"] [2 "b"]] (map (juxt :seq :text) (store/records s j))))
       (is (= 2 (d/record-count st)))
       (is (empty? (store/verify s))))))
+
+(deftest a-stream-stored-carrying-its-records-is-bounded-when-opened
+  ;; A store written before records were kept by (stream, seq): the stream's state and its summary
+  ;; carry every record, and the records table holds none. Opened, neither carries them any more,
+  ;; so an append no longer re-serializes the stream's whole history.
+  (let [path   (str (temp-dir) "/core.db")
+        s      (store/open path)
+        j      "journal:nido/old"
+        recs   [{:kind :note :text "a"} {:kind :plan :text "b"} {:kind :note :text "c"}]
+        evs    (into [{:event :journal-opened :journal {:project "nido" :name "old"}}]
+                     (map (fn [r] {:event :record-appended :record r})) recs)
+        legacy {:journal {:project "nido" :name "old"} :records recs}]
+    (store/commit! s [{:key "old" :ws j :events evs :state (d/fold evs) :outcome {:events 4}}])
+    (jdbc/execute! (:conn s) ["UPDATE workstreams SET state = ? WHERE ws = ?"
+                              (pr-str (merge (dissoc (d/fold evs) :record-count :record-newest) legacy)) j])
+    (jdbc/execute! (:conn s) ["UPDATE summaries SET data = ? WHERE ws = ?"
+                              (pr-str {:project "nido" :journal (:journal legacy) :records recs
+                                       :closed? false :asking? false}) j])
+    (jdbc/execute! (:conn s) ["DELETE FROM records"])
+    (store/close s)
+    (let [s (store/open path)]
+      (try
+        (let [st (store/state s j)]
+          (is (not (contains? st :records)))
+          (is (= 3 (:record-count st)))
+          (is (= {:note 3 :plan 2} (:record-newest st))))
+        (is (not (contains? (#'store/stored-summary (:conn s) j) :records)))
+        (is (= ["a" "b" "c"] (map :text (store/records s j))))
+        (is (empty? (store/verify s)))
+        (commit-command! s j "r4" {:command :append-record :after 3 :record {:kind :note :text "d"}})
+        (is (not (contains? (store/state s j) :records)) "an append after the upgrade stays bounded")
+        (is (= 4 (:record-count (store/state s j))))
+        (finally (store/close s))))))

@@ -109,9 +109,11 @@
    (swap! cores update (str (core/nido-root))
           (fn [c] (-> (or c empty-core)
                       (update-in [:states k] #(f (or % d/empty-state)))
-                      ;; A planted stream's records are what its state carries.
+                      ;; A planted stream's records are what its state carries, kept by seq beside
+                      ;; it as the store keeps them, and the state then carries none (`d/without-records`).
                       (as-> c' (if-let [rs (seq (get-in c' [:states k :records]))]
-                                 (assoc-in c' [:records k] (vec rs))
+                                 (-> c' (assoc-in [:records k] (vec rs))
+                                     (update-in [:states k] d/without-records))
                                  c'))
                       (update :entries into (for [[n t] contents] [[k n] t])))))
    nil))

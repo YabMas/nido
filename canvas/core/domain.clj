@@ -142,6 +142,10 @@
     "How many records a stream's state holds; a state stored before streams counted their records
      counts the records it carried."
     {:signature [:=> [:catn [:state :map]] :int]})
+  (Operation without-records
+    "A stream's state with the records a state stored before streams counted their records carried
+     replaced by their count and each kind's newest seq — what a stream's state keeps now."
+    {:signature [:=> [:catn [:state :map]] :map]})
   (Operation review-claim
     "The review claim that holds on a workstream's state at a moment: its lease while unexpired,
      else nothing. A claim is a lease, so a dead holder's lapses with it."

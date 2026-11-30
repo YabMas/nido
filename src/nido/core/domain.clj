@@ -436,6 +436,18 @@
   [state]
   (or (:record-count state) (count (:records state))))
 
+(defn ^{:malli/schema [:=> [:cat :map] :map]} without-records
+  "Stream `state` with the records a state stored before streams counted their records carried
+   replaced by what a stream's state keeps now: their count and each kind's newest seq — the
+   records numbered from 1 in the order carried, as their events are. `state` as it is when it
+   carries none."
+  [state]
+  (if-let [rs (:records state)]
+    (-> (dissoc state :records)
+        (assoc :record-count (count rs))
+        (assoc :record-newest (into {} (map-indexed (fn [i r] [(:kind r) (inc i)])) rs)))
+    state))
+
 (defmethod evolve :record-appended [state {:keys [record seq]}]
   ;; An event committed before records were kept by seq carries none: it is the next.
   (let [n (or seq (inc (record-count state)))]

@@ -135,7 +135,7 @@
       data    TEXT NOT NULL)"
    "CREATE INDEX IF NOT EXISTS summaries_by_project ON summaries(project, asking)"])
 
-(declare backfill-summaries! backfill-records! entry-contents)
+(declare backfill-summaries! backfill-records! bound-legacy-streams! entry-contents)
 
 (defn- exec! [^Connection c sql] (with-open [st (.createStatement c)] (.execute st sql)))
 
@@ -180,6 +180,7 @@
     (doseq [s schema] (exec! c s))
     (backfill-summaries! c)
     (backfill-records! c)
+    (bound-legacy-streams! c)
     {:conn c :path (str path) :id (store-id path)}))
 
 (defn ^{:malli/schema [:=> [:cat :string] :map]} open-reader
@@ -266,6 +267,29 @@
                                 (jdbc/execute! tx ["SELECT data FROM events WHERE ws = ? ORDER BY pos" ws]
                                                {:builder-fn rs/as-unqualified-lower-maps}))]]
           (insert-records! tx ws evs (d/record-count (edn/read-string state))))))))
+
+(declare put-summary! parsed)
+
+(defn- bound-legacy-streams!
+  "Rewrite every stream state that still carries its records, and every summary that still does,
+   into the shape a stream keeps now (`d/without-records`): a store written before records were
+   kept by (stream, seq) would otherwise re-serialize all of a stream's earlier records on its every
+   append. After `backfill-records!`, which reads a legacy state's count to number its records."
+  [c]
+  (let [legacy (jdbc/execute! c ["SELECT w.ws, w.state FROM workstreams w LEFT JOIN summaries s ON s.ws = w.ws
+                                  WHERE (w.ws LIKE 'run:%' OR w.ws LIKE 'journal:%' OR w.ws LIKE 'loop:%')
+                                    AND (w.state LIKE '%:records %' OR s.data LIKE '%:records %')"]
+                              {:builder-fn rs/as-unqualified-lower-maps})]
+    (when (seq legacy)
+      (jdbc/with-transaction [tx c]
+        (doseq [{:keys [ws state]} legacy
+                :let [s (edn/read-string state)
+                      b (d/without-records s)]]
+          (when-not (identical? s b)
+            (jdbc/execute! tx ["UPDATE workstreams SET state = ? WHERE ws = ?" (pr-str b) ws]))
+          (put-summary! tx ws b)))
+      ;; States were rewritten in place, positions unmoved: nothing parsed before holds.
+      (reset! parsed {}))))
 
 (defn- project-of
   "The project a workstream key names: what precedes its first slash, or nil."
