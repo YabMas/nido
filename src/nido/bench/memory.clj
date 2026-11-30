@@ -471,26 +471,37 @@
 
 (def ^:private sample-ms 250)
 
+(defn- wrapper?
+  "Whether process `p` is an admission wrapper (`admission/wrap-command`): it is the gate's, not
+   the job's, and is never in a sample."
+  [{:keys [argv]}]
+  (boolean (some #{"tasks.nido-admission"} argv)))
+
 (defn- tree-rss
-  "Resident bytes of every process under the `roots` (each root included), from one /proc read."
-  [roots]
+  "Resident bytes of the sample's own processes under the `roots` (each root included), from one
+   /proc read: those whose innermost covering lease is the sample's own — `own?` picks its leases
+   among the live ones. Never an admission wrapper, and never a subtree another lease covers: a
+   start nested in the job is that lease's to pay for, as the gate counts it."
+  [roots own?]
   (let [ps       (or (:processes (host/read-host {:path "/"})) [])
         children (group-by :ppid ps)
-        by-pid   (into {} (map (juxt :pid identity)) ps)]
+        by-pid   (into {} (map (juxt :pid identity)) ps)
+        foreign  (into #{} (comp (remove own?) (mapcat :covers)) (:leases (admission/status)))]
     (loop [todo (vec (filter by-pid roots)) seen #{} total 0]
       (if-let [p (peek todo)]
-        (if (seen p)
-          (recur (pop todo) seen total)
-          (recur (into (pop todo) (map :pid (children p)))
-                 (conj seen p)
-                 (+ total (or (:rss-bytes (by-pid p)) 0))))
+        (cond
+          (or (seen p) (foreign p)) (recur (pop todo) (conj seen p) total)
+          :else (recur (into (pop todo) (map :pid (children p)))
+                       (conj seen p)
+                       (+ total (if (wrapper? (by-pid p)) 0 (or (:rss-bytes (by-pid p)) 0)))))
         total))))
 
 (defn- sampling
-  "Sample `(roots)` every `sample-ms` until `(done?)`; answer the peak tree RSS seen."
-  [roots done?]
+  "Sample `(roots)` every `sample-ms` until `(done?)`; answer the peak of what `tree-rss` counts
+   as the sample's own, its leases picked by `own?`."
+  [roots own? done?]
   (loop [peak 0]
-    (let [peak (max peak (tree-rss (roots)))]
+    (let [peak (max peak (tree-rss (roots) own?))]
       (if (done?)
         peak
         (do (Thread/sleep (long sample-ms)) (recur peak))))))
@@ -498,7 +509,7 @@
 (defn- run-sampled!
   "Run `argv` in `dir` to its end, sampling its tree. Answers `{:peak-bytes :exit :ms}`; an exit
    outside `ok-exits` (default #{0}) is a broken sample and throws. With `wrapped?`, `argv` is an
-   admission wrapper's, and only what it runs is sampled, never the wrapper itself."
+   admission wrapper's: only what it runs under its own lease is sampled, never the wrapper itself."
   [argv dir & {:keys [ok-exits wrapped?] :or {ok-exits #{0}}}]
   (let [t0    (System/currentTimeMillis)
         p     (babashka.process/process argv {:dir (str dir) :out :string :err :string})
@@ -507,7 +518,9 @@
                 #(into [] (map (fn [^java.lang.ProcessHandle h] (.pid h)))
                        (iterator-seq (.iterator (.children (.toHandle ^java.lang.Process (:proc p))))))
                 (constantly [pid]))
-        peak  (sampling roots #(not (.isAlive ^java.lang.Process (:proc p))))
+        ;; The wrapper holds the job's lease: that one is the sample's own.
+        own?  (if wrapped? #(= pid (:holder %)) (constantly false))
+        peak  (sampling roots own? #(not (.isAlive ^java.lang.Process (:proc p))))
         {:keys [exit err]} @p]
     (when-not (ok-exits exit)
       (throw (ex-info (str (str/join " " (take 4 argv)) "… exited " exit ": " (str/trim (str err)))
@@ -566,7 +579,10 @@
                                                  (fs/glob sdir "pg-data/postmaster.pid"))))
                    done (promise)
                    t0   (System/currentTimeMillis)
-                   peak (future (sampling #(into (kids) (detached)) #(realized? done)))]
+                   ;; This process holds the start's own lease; the briefing's fukan reading runs
+                   ;; under a lease of its own, which `tree-rss` leaves out with its wrapper.
+                   own? #(and (= self (:holder %)) (= :session-start (:kind %)))
+                   peak (future (sampling #(into (kids) (detached)) own? #(realized? done)))]
                (try
                  (lifecycle/up! session-name opts)
                  (deliver done true)
