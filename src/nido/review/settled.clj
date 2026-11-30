@@ -790,13 +790,55 @@
                      (:relation-rulings judgement))))
     (boolean (or (checked? judgement id) (held-owed? judgement id)))))
 
-(defn ^{:malli/schema [:=> [:cat [:maybe [:vector :map]] [:enum :baseline :design] :map [:maybe :string]] :map]}
+(def cross-mark
+  "What opens the id a shape's or an element's cross-ruled clauses are keyed under, before the
+   subject's own id (`nido.review.record/clauses-owed`)."
+  "across-")
+
+(defn- cited-ids
+  "The ids of `known` that `finding`'s :cites name as ids: in brackets, by a clause key (`id#n`,
+   cross-ruled or not), or opening the cite, alone or before a colon. An id that is only a word of
+   a quoted sentence is not a cite of its subject."
+  [known finding]
+  (into #{}
+        (comp (mapcat #(re-seq #"\[([\w-]+)\]|([\w-]+)#\d+|^([\w-]+)(?=:|$)" (str %)))
+              (mapcat rest)
+              (remove nil?)
+              (keep (fn [id]
+                      (some known (cond-> [id]
+                                    (str/starts-with? id cross-mark)
+                                    (conj (subs id (count cross-mark))))))))
+        (:cites finding)))
+
+(defn- restated?
+  "Whether `record` words what `finding`, made against `id` of `judged`, was about differently: the
+   subject, one its cites name (`cited-ids`), or, for a relation-honest finding, the id's place
+   under the record's relation to its baseline."
+  [record judged finding id]
+  (let [now  (subjects record)
+        then (subjects judged)]
+    (boolean
+     (or (some #(not= (get now %) (get then %))
+               (conj (cited-ids (into (set (keys now)) (keys then)) finding) id))
+         (and (relation? finding)
+              (not= (relation-of record id) (relation-of judged id)))))))
+
+(defn ^{:malli/schema [:function
+                       [:=> [:cat [:maybe [:vector :map]] [:enum :baseline :design] :map [:maybe :string]] :map]
+                       [:=> [:cat [:maybe [:vector :map]] [:enum :baseline :design] :map [:maybe :string] :map] :map]]}
   prior-findings
   "For each subject of `record`, a `kind` (:baseline or :design) of record, the newest finding
    against its id by a judgement of another run than `run-id` over a record of the same kind, on
    any of `ledgers`, at any content or key, that no later judgement of that kind has answered — as
-   `{id {:ws-id :seq :finding :restated?}}`, :restated? true when the record that judgement read
-   differed in what the finding is about.
+   `{id {:ws-id :seq :finding :restated? :answered?}}`, :restated? true when the record that
+   judgement read differed in what the finding is about (`restated?`). :answered? is true, and
+   otherwise absent, where the words read the same but what they are judged against moved: a design
+   cites another intent than the one judged, or a person answered after the finding. Which finding
+   a person's answer was about is not read, so any later one counts.
+
+   `answers` is the seqs of the person's answers on each ledger, by its :ws-id; none when omitted. A
+   seq means something only on its own ledger, so an answer is read on the finding's, and intents
+   are compared only for a finding on the first of `ledgers`, the record's own.
 
    What a confirmation now would overturn. At any key, because a finding at another tree or text is
    still the last word said against the id, and whether the text moved since is exactly what a
@@ -806,31 +848,36 @@
    Keyed on the kind as well as the id because a baseline and its design share ids — a design's
    `shape` is not its baseline's, and a refutation of one confirmed the other into a false
    :overturns. Answered (`answers?`) because a finding a later judge ruled past is not the last
-   word any more; shown, it is a reversal the judge is asked to justify a second time. And a
-   relation-honest finding is about the id's place under the record's :breaks and its relation as
-   much as about the subject, so a record that moved either has restated what it found against."
-  [ledgers kind record run-id]
-  (let [now (subjects record)]
-    (reduce (fn [prior {j :judgement :keys [ws-id retracted?] :as m}]
-              (if (not= kind (:kind m))
-                prior
-                (let [answered (when-not retracted?
-                                 (keep (fn [[id {f :finding}]]
-                                         (when (answers? j (:record m) f id) id))
-                                       prior))
-                      prior    (apply dissoc prior answered)]
-                  (if (and run-id (= (str run-id) (:run-id j)))
-                    prior
-                    (reduce (fn [p f]
-                              (let [id (some-> (:claim-id f) str not-empty)]
-                                (if (contains? now id)
-                                  (assoc p id {:ws-id ws-id :seq (:seq j) :finding f
-                                               :restated? (or (not= (get now id) (get (:subjects m) id))
-                                                              (and (relation? f)
-                                                                   (not= (relation-of record id)
-                                                                         (relation-of (:record m) id))))})
-                                  p)))
-                            prior
-                            (:findings j))))))
-            {}
-            (chronological (judged ledgers)))))
+   word any more; shown, it is a reversal the judge is asked to justify a second time."
+  ([ledgers kind record run-id] (prior-findings ledgers kind record run-id {}))
+  ([ledgers kind record run-id answers]
+   (let [now       (subjects record)
+         own       (:ws-id (first ledgers))
+         answered? (fn [{:keys [ws-id] j :judgement judged :record}]
+                     (or (and (= :design kind) (= own ws-id)
+                              (get-in record [:intent :seq])
+                              (not= (get-in record [:intent :seq]) (get-in judged [:intent :seq])))
+                         (some #(> (long %) (long (or (:seq j) 0))) (get answers ws-id))))]
+     (reduce (fn [prior {j :judgement :keys [ws-id retracted?] :as m}]
+               (if (not= kind (:kind m))
+                 prior
+                 (let [answered (when-not retracted?
+                                  (keep (fn [[id {f :finding}]]
+                                          (when (answers? j (:record m) f id) id))
+                                        prior))
+                       prior    (apply dissoc prior answered)]
+                   (if (and run-id (= (str run-id) (:run-id j)))
+                     prior
+                     (reduce (fn [p f]
+                               (let [id (some-> (:claim-id f) str not-empty)]
+                                 (if (contains? now id)
+                                   (let [moved (restated? record (:record m) f id)]
+                                     (assoc p id (cond-> {:ws-id ws-id :seq (:seq j) :finding f
+                                                          :restated? moved}
+                                                   (and (not moved) (answered? m))
+                                                   (assoc :answered? true))))
+                                   p)))
+                             prior
+                             (:findings j))))))
+             {}
+             (chronological (judged ledgers))))))

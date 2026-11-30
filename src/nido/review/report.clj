@@ -703,7 +703,8 @@
       ;; :confirmed is what the round kept of the judge's confirmations, and :owed each claim it held
       ;; sound but not yet met at this tree — without it a round that read every claim owed reads
       ;; like one that read none. :overturns is each earlier run's finding this judgement reversed,
-      ;; :restated? when what it found against has been reworded since.
+      ;; :restated? when what it found against has been reworded since, :answered? when only its
+      ;; intent or a person's answer has moved.
       ;; :rejudged is why round 1 asked a judge again over a judgement of the same record already on
       ;; the ledger (`nido.review.record/why-judged-again`), naming that entry and what it recommended.
       ;; :judged-by is who answered — a stand-in's judgement is not the configured reviewer's,

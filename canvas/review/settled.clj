@@ -162,8 +162,13 @@
   (Operation prior-findings
     "For each subject of a record of one kind, baseline or design, the newest finding against its
      id by a judgement of another run over a record of the same kind, at any content or key, that
-     no later judgement of that kind has answered — with the judgement that made it and whether
-     what it found against was restated since — what confirming it now would overturn. Pure."
-    {:signature [:=> [:catn [:ledgers [:maybe [:vector :map]]] [:kind [:enum :baseline :design]]
-                  [:record :map] [:run-id [:maybe :string]]] :map]
+     no later judgement of that kind has answered — with the judgement that made it, whether what
+     it found against, its cited subjects included, was restated since, and, where it was not,
+     whether its intent was or a person answered after it — what confirming it now would overturn.
+     Pure."
+    {:signature [:function
+                 [:=> [:catn [:ledgers [:maybe [:vector :map]]] [:kind [:enum :baseline :design]]
+                       [:record :map] [:run-id [:maybe :string]]] :map]
+                 [:=> [:catn [:ledgers [:maybe [:vector :map]]] [:kind [:enum :baseline :design]]
+                       [:record :map] [:run-id [:maybe :string]] [:answers :map]] :map]]
      :delegates [subjects]}))

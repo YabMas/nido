@@ -3032,6 +3032,7 @@
      :flip-rate          (reduce #(merge-with + %1 %2) {:flips 0 :pairs 0} (keep :flip-rate figures))
      :reversals          (counts :reversals)
      :reversal-rounds    (counts :reversal-rounds)
+     :answered           (counts :answered)
      :repairs            (counts :repairs)
      :contradicted-clauses (counts :contradicted-clauses)
      :clause-flip-rate   (reduce #(merge-with + %1 %2) {:flips 0 :pairs 0} (keep :clause-flip-rate figures))

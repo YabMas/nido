@@ -827,6 +827,47 @@
                       :design (design 7 ["m1"]) "now")
                      "m1")))))
 
+;; Watched: a finding against every-turn-transformed cited across-shape#3, the shape was rewritten
+;; in answer, and four judges confirming the claim counted as judges disagreeing.
+(deftest a-finding-is-restated-when-a-subject-it-cites-is
+  (let [restated? (fn [cites & [now]]
+                    (get-in (settled/prior-findings
+                             [(ledger :designs [(design 3 [] c1)]
+                                      :decisions [(decision 4 3 :run-id "old"
+                                                            :findings [{:claim-id "c1" :cites cites :claim "y"}])])]
+                             :design (or now (assoc (design 5 [] c1) :shape "another shape")) "now")
+                            ["c1" :restated?]))
+        element   (assoc-in (design 5 [] c1) [:model :elements 0 :hides] "reworded")]
+    (is (true? (restated? ["across-shape#1" "c1#1"])) "a cross-ruled clause is its subject's words")
+    (is (true? (restated? ["shape#2"])))
+    (is (true? (restated? ["[shape] one path"])))
+    (is (true? (restated? ["across-m1#1"] element)) "an element's reading as the shape's")
+    (is (true? (restated? ["m1: 'summing order'"] element)))
+    (is (false? (restated? ["across-m1#1"])) "the shape moved, and the finding cites another subject")
+    (is (false? (restated? ["Goal: 'the shape of each record is kept'"]))
+        "a word of a quoted sentence is not a cite of the subject it spells")))
+
+(deftest a-finding-whose-words-stand-is-answered-by-a-moved-intent-or-a-persons-answer
+  ;; Watched: overturns citing a restated intent and the person's answers were counted as judges
+  ;; disagreeing on the same words.
+  (let [on     (fn [intent d] (assoc d :intent {:seq intent}))
+        found  (decision 4 3 :run-id "old" :findings [{:claim-id "c1" :cites ["x"] :claim "y"}])
+        l      (ledger :designs [(on 1 (design 3 [] c1))] :decisions [found])
+        prior  (fn [ls d & [answers]]
+                 (get (settled/prior-findings ls :design d "now" (or answers {})) "c1"))
+        same   (on 1 (design 9 [] c1))]
+    (is (= [false nil] ((juxt :restated? :answered?) (prior [l] same))) "nothing moved: a reversal")
+    (is (= [false true] ((juxt :restated? :answered?) (prior [l] (on 7 (design 9 [] c1))))))
+    (is (true? (:answered? (prior [l] same {"ws-1" [2 6]}))))
+    (is (nil? (:answered? (prior [l] same {"ws-1" [2]}))) "an answer before the finding is not one to it")
+    (is (nil? (:answered? (prior [l] same {"ws-2" [6]}))) "a seq says nothing about another ledger")
+    (is (= [true nil] ((juxt :restated? :answered?)
+                       (prior [l] (on 7 (design 9 [] (assoc c1 :property "reworded"))))))
+        "restated words are a repair, whatever else moved")
+    (is (nil? (:answered? (prior [(ledger :designs [same]) (assoc l :ws-id "parent")]
+                                 (on 7 (design 9 [] c1)))))
+        "a parent's intent is numbered on the parent's ledger")))
+
 (deftest a-standing-confirmation-names-the-run-that-made-it
   ;; A second reading pairs with a confirmation that is often another run's, and the pairing is
   ;; worth recording with that run — which only the judgement carries.

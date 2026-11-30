@@ -245,8 +245,8 @@
    reversal was recorded as if nothing had been said before. Shown, a confirmation is judged
    against the finding it overturns. Shown as a finding and not as a verdict: it may be the one
    that was wrong, so the judge is told to look, not to defer. Whether what it found against was
-   restated since — the subject, and for a relation-honest finding the id's place under :breaks —
-   is said, and how it was is not — the judge still reads the record as it stands
+   restated since — the subject, one the finding cites, and for a relation-honest finding the id's
+   place under :breaks — is said, and how it was is not — the judge still reads the record as it stands
    (`judged-alone`)."
   [prior]
   (when (seq prior)
@@ -845,9 +845,9 @@
                          (:open record))
            (when claims?
              (remove nil?
-                     (cons (cross "across-shape" :shape (clauses (:shape record)))
+                     (cons (cross (str settled/cross-mark "shape") :shape (clauses (:shape record)))
                            (for [{:keys [id interface]} (get-in record [:model :elements])]
-                             (cross (str "across-" id) :interface (clauses interface))))))))))
+                             (cross (str settled/cross-mark id) :interface (clauses interface))))))))))
 
 (defn- clause-lines
   "`owed` (`clauses-owed`, or any part of it) as the prompt lists clauses: each subject's id, then
@@ -2865,9 +2865,17 @@
    sentence about one. A finding naming none of them, or more than one, is left as the judge gave
    it: which of two it refutes is the judge's to say. A finding the judge marked :for-person is
    left too: it refutes nothing (`refuted-ids`), and which claim a question is about is the judge's
-   to say as well."
+   to say as well. So is one whose every cite is a cross-ruled clause (`settled/cross-mark`) of no
+   claim: the judge cited what it found against, a shape's or an element's words, and a claim its
+   prose names is one it passed on the way."
   [ids finding]
-  (if (or (seq (str (:claim-id finding))) (empty? ids) (:for-person finding))
+  (if (or (seq (str (:claim-id finding))) (empty? ids) (:for-person finding)
+          (and (seq (:cites finding))
+               (every? (fn [c]
+                         (let [[_ key-id] (re-find #"^\[?([\w-]+)#\d+" (str c))]
+                           (and key-id (str/starts-with? key-id settled/cross-mark)
+                                (not-any? #{key-id} ids))))
+                       (:cites finding))))
     finding
     (let [texts (cons (:claim finding) (:cites finding))
           named (filterv (fn [id] (some #(re-find (id-pattern id) (str %)) texts)) ids)]
@@ -6986,6 +6994,22 @@
                               :else "the tree moved while the judge read it")
                             ", so the " lost " subject(s) this round confirmed cannot settle")))))
 
+(defn- persons-word?
+  "Whether `e`, a grant, an approval or a :blocker-answered, is a person's own word on the work:
+   not nido's, not a record of an act of theirs, not one carried forward, and not a pick about a
+   run (`run-gate-pick?`), which answers nothing about the design."
+  [project ws-id e]
+  (and (not= :nido (:by e)) (not (:act e)) (not (:carried e))
+       (not (run-gate-pick? project ws-id e))))
+
+(defn- person-answers
+  "The :seq of every answer a person gave on `ws-id`: a blocker answered, or a design approved."
+  [project ws-id]
+  (into [] (comp (mapcat #(ws/entries-of project ws-id %))
+                 (filter #(persons-word? project ws-id %))
+                 (keep :seq))
+        [:blocker-answered :design-approved]))
+
 (defn- judge-inputs
   "What a judge stage reads off the ledgers for `subject`, a `kind` of record, at `reading`, before
    it launches a judge:
@@ -7006,7 +7030,8 @@
      :owed      (if (and project subject) (settled/owed-readings ls subject reading effective) {})
      :settled   (apply dissoc standing (concat single stale))
      :knock-ons (if (and project subject) (settled/knock-ons ls subject reading effective) {})
-     :prior     (when subject (settled/prior-findings ls kind subject run-id))}))
+     :prior     (when subject (settled/prior-findings ls kind subject run-id
+                                                        (into {} (map (juxt :ws-id #(person-answers project (:ws-id %)))) ls)))}))
 
 (defn- knock-on-rows
   "`knock-ons` (`settled/knock-ons`) of the ids `asked`, as the judge phase carries them:
@@ -7284,8 +7309,9 @@
 (defn- with-readings
   "`record` — what the judge returned, before it is appended — carrying :overturns, each earlier
    run's finding (`prior`) against an id it read, with :restated? saying whether what the finding
-   was against has been restated since — a confirmation of the same words is the judges
-   disagreeing, of new ones a repair confirmed; :overrides-settled, the confirmation that
+   was against has been restated since, and :answered? where it was not but its intent was, or a
+   person answered (`settled/prior-findings`) — a confirmation of the same words is the judges
+   disagreeing, of new ones a repair confirmed, of answered ones neither; :overrides-settled, the confirmation that
    settled (`settled`) each id it was shown as outside its checks and refuted anyway; :splits and
    :unpaired, where it and the reading before it disagree; and, when `holds?` says it would end
    the run, :read-once, what of `asked` it read on a first reading, and :amendment-read-once when
@@ -7418,9 +7444,10 @@
                                        (concat (remove seconds (keys ruled))
                                                (filter unchecked (keys before))))))
           once      (when holds (vec (remove (set (:about ask)) firsts)))
-          overturns (vec (for [[id {:keys [ws-id restated?] n :seq}] (sort-by key prior)
+          overturns (vec (for [[id {:keys [ws-id restated? answered?] n :seq}] (sort-by key prior)
                                :when (ruled id)]
-                           {:id id :seq n :ws-id ws-id :restated? (boolean restated?)}))
+                           (cond-> {:id id :seq n :ws-id ws-id :restated? (boolean restated?)}
+                             answered? (assoc :answered? true))))
           inferred? (false? (:executes? judge))
           withdrawn (vec (for [[k {:keys [ruling text]}] (sort-by key (:clause-readings record))
                                :let  [{n :seq :keys [executes?]} (get held [k text])]
@@ -8805,6 +8832,7 @@
       :flip-rate          {:flips n :pairs m}
       :reversals          {id n}
       :reversal-rounds    {id n}
+      :answered           {id n}
       :repairs            {id n}
       :contradicted-clauses {key n}
       :clause-flip-rate   {:flips n :pairs m}
@@ -8887,13 +8915,15 @@
    `texts`, a fn from a judgement to the subjects of the record it read: the judgements carry the
    seq of what they read, not its words. Each present only when non-empty.
 
-   :reversals and :repairs split the run's `:overturns` — confirmations of an id an earlier run had
-   found against — by the row's :restated?: of the same words, the judges disagreeing; of words
-   restated since, a repair confirmed. Each counts, per id, the distinct earlier findings (by :seq)
+   :reversals, :answered and :repairs split the run's `:overturns` — confirmations of an id an
+   earlier run had found against — by the row's :restated? and :answered?: of the same words, the
+   judges disagreeing, unless the intent was restated or a person answered since, which is
+   :answered; of words restated since, a repair confirmed. Each counts, per id, the distinct earlier findings (by :seq)
    overturned, because every round re-reports an overturn that still stands; :reversal-rounds is
    the judgements that carried a reversal of the id. A repair is this run's only when one of its
    own amendments rewrote the id (`amended`), so a restatement an earlier run or a person made is
-   in neither. A row recorded before it carried :restated? is in neither.
+   in none. A row recorded before it carried :restated? is in none, and one recorded before it
+   carried :answered? counts as a reversal.
    :contradicted-clauses counts, per clause key, the judgements that ruled false a clause the run
    had held in the same words (`:contradicts-held-clause`), and :clause-flip-rate is :flip-rate over
    clause rulings (`clause-flip-rate`) — beside the claim series, which a held clause turning false
@@ -8949,7 +8979,8 @@
         rewrote   (into #{} cat (vals amended))
         distinct-by-id (fn [rows] (update-vals (group-by :id (distinct (map #(select-keys % [:id :seq]) rows)))
                                                count))
-        reversals-of (filter #(false? (:restated? %)) overturns)
+        reversals-of (filter #(and (false? (:restated? %)) (not (:answered? %))) overturns)
+        answered  (distinct-by-id (filter :answered? overturns))
         reversed  (distinct-by-id reversals-of)
         held      (frequencies (map :id reversals-of))
         repaired  (distinct-by-id (filter #(and (true? (:restated? %)) (rewrote (:id %))) overturns))
@@ -9007,6 +9038,7 @@
       (seq variance)  (merge variance)
       (seq reversed)  (assoc :reversals (into (sorted-map) reversed)
                              :reversal-rounds (into (sorted-map) held))
+      (seq answered)  (assoc :answered (into (sorted-map) answered))
       (seq repaired)  (assoc :repairs (into (sorted-map) repaired))
       (seq withdrawn) (assoc :contradicted-clauses (into (sorted-map) withdrawn))
       cflip-rate      (assoc :clause-flip-rate cflip-rate)
@@ -9362,8 +9394,8 @@
 (defn- person-entry-since?
   "Whether anything a person writes is on the ledger after entry `n`: a design they wrote, an
    approval, a filing, an intent, a baseline or retraction no run appended, or a grant or answer
-   to a blocker that is their own act (`ws/unspent-grants` reads a person's grant the same way) —
-   not a pick about a run (`run-gate-pick?`), which answers nothing about the design."
+   to a blocker that is their own word (`persons-word?`; `ws/unspent-grants` reads a person's
+   grant the same way)."
   [project ws-id n]
   (let [after?  #(> (long (or (:seq %) 0)) (long n))
         amended (ws/amended-seqs project ws-id)
@@ -9372,9 +9404,7 @@
      (or (some #(written-by-person? amended %) (of :design))
          (seq (mapcat of [:design-approved :findings :intent]))
          (some #(nil? (:run-id %)) (mapcat of [:baseline :retraction]))
-         (some #(and (not= :nido (:by %)) (not (:act %)) (not (:carried %))
-                     (not (run-gate-pick? project ws-id %)))
-               (mapcat of [:blocker-answered :grant]))))))
+         (some #(persons-word? project ws-id %) (mapcat of [:blocker-answered :grant]))))))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :map]]}
   unanswered-ask

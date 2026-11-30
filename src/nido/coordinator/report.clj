@@ -3122,9 +3122,11 @@
    settlement alone would let one clean reading of it hold. It stops the judgement holding, and
    the round reads the record again.
    :overturns names each earlier run's finding against an id this judgement confirmed or held :owed: the
-   reversal, recorded where it was made. :restated? on it says the claim's words (or its settlement
-   key) have changed since that finding: a confirmed repair, not judges disagreeing. Absent on a row
-   recorded before it was carried, which says neither. :overrides-settled is its mirror: each id this judgement
+   reversal, recorded where it was made. :restated? on it says what the finding was about — the
+   claim, a subject it cites, or the id's place under :breaks — has been reworded since: a
+   confirmed repair, not judges disagreeing. Absent on a row recorded before it was carried, which
+   says neither. :answered? says the words stand but the design's intent was restated or a person
+   answered since, which is not judges disagreeing either. :overrides-settled is its mirror: each id this judgement
    was shown as settled and found against anyway, naming the confirmation that had settled it —
    a settlement that was shielding a false claim, recorded where it was caught.
    :splits and :unpaired are where this judgement and the reading before it of the same record at
@@ -3182,7 +3184,8 @@
    [:amendment-read-once {:optional true} [:= true]]
    [:overturns  {:optional true} [:vector [:map {:closed true}
                                            [:id string?] [:seq int?] [:ws-id string?]
-                                           [:restated? {:optional true} boolean?]]]]
+                                           [:restated? {:optional true} boolean?]
+                                           [:answered? {:optional true} [:= true]]]]]
    [:overrides-settled {:optional true} [:vector [:map {:closed true}
                                                   [:id string?] [:seq int?] [:ws-id string?]]]]
    [:splits     {:optional true} [:vector [:map {:closed true}

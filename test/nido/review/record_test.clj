@@ -272,6 +272,18 @@
     (is (nil? (:claim-id (first (:findings (parse (answer {:claim "retrieval composition" :cites ["h1"]}))))))
         "a route cited beside the claim takes the finding off it, as it does a claim the judge named")))
 
+(deftest a-finding-citing-only-cross-ruled-clauses-is-paired-with-no-claim-its-prose-names
+  ;; Watched: a finding citing only a stratum's reading was paired with a claim its prose named in
+  ;; passing, so the reading's repair was shown as an unrepaired finding against that claim.
+  (let [id (fn [ids & cites]
+             (:claim-id (#'record/cite-paired ids {:claim "offsets recipe-independent-anchor takes" :cites cites})))]
+    (is (nil? (id ["recipe-independent-anchor"] "across-stratum-pure-construction#1" "across-shape#2")))
+    (is (= "recipe-independent-anchor"
+           (id ["recipe-independent-anchor"] "across-shape#2" "recipe-independent-anchor#1"))
+        "a claim cited beside the clause is what the finding is against")
+    (is (= "across-lines" (:claim-id (#'record/cite-paired ["across-lines"] {:claim "c" :cites ["across-lines#1"]})))
+        "a claim whose own id opens that way is still a claim")))
+
 ;; Watched: a design listing modal-footer under :baseline :breaks, and a judge confirming modal-footer
 ;; holds at the pre-change tree — which cleared its refutation run and counted it confirmed, while a
 ;; :breaks id that was no element of the design was dropped.
@@ -359,11 +371,12 @@
                                    :checked-at {"build-job" ["a.clj:1"] "sets" ["a.clj:2"]}}
                                   (constantly false)
                                   {:prior {"build-job" {:ws-id "ws-1" :seq 9 :restated? true}
-                                           "sets"      {:ws-id "ws-1" :seq 9 :restated? false}}})]
+                                           "sets"      {:ws-id "ws-1" :seq 9 :restated? false
+                                                        :answered? true}}})]
     (is (= [{:id "build-job" :seq 9 :ws-id "ws-1" :restated? true}
-            {:id "sets" :seq 9 :ws-id "ws-1" :restated? false}]
+            {:id "sets" :seq 9 :ws-id "ws-1" :restated? false :answered? true}]
            (:overturns r))
-        "a confirmation of new words is a repair confirmed, of the same words a reversal, and only the row can say which")
+        "a confirmation of new words is a repair confirmed, of the same words a reversal unless answered, and only the row can say which")
     (is (report/validate-event :baseline-review (assoc r :verdict :sufficient :reason "r" :baseline-seq 1))
         "and the ledger takes it")))
 
@@ -3323,6 +3336,23 @@
         "p#2 held then false flips, p#3 false twice does not, and p#2 over new words pairs with nothing")
     (is (nil? (:clause-flip-rate (record/run-figures (mapv #(assoc % :code-identity (str "t" (:seq %))) es))))
         "rulings at different trees are not the same reading repeated")))
+
+(deftest an-answered-overturn-is-neither-a-reversal-nor-a-repair
+  (let [rows [{:id "a" :seq 9 :ws-id "w" :restated? false :answered? true}
+              {:id "b" :seq 9 :ws-id "w" :restated? false}]
+        r    (fn [n] {:format :design-decision :seq n :design-seq 1 :recommend :amend :overturns rows})
+        f    (record/run-figures [(r 1) (r 2)] nil nil {3 #{"a"}})]
+    (is (= [{"a" 1} {"b" 1} {"b" 2} nil] ((juxt :answered :reversals :reversal-rounds :repairs) f))
+        "each earlier finding answered is counted once, however many rounds report it")))
+
+(deftest only-a-persons-own-word-is-a-persons-answer
+  (let [entries {:blocker-answered [{:seq 3 :blocker-seq 2 :summary "yes"}
+                                    {:seq 5 :blocker-seq 4 :summary "withdrawn" :by :nido}
+                                    {:seq 7 :blocker-seq 6 :summary "done" :act {:seq 6}}]
+                 :design-approved  [{:seq 8} {:seq 9 :carried true}]}]
+    (with-redefs [ws/entries-of   (fn [_ _ kind] (get entries kind))
+                  ws/entry-at-seq (constantly nil)]
+      (is (= [3 8] (#'record/person-answers :brian "ws-1"))))))
 
 (deftest figures-count-each-earlier-finding-overturned-once
   ;; Watched: :repairs {highlight-from-server-page-ranges 3} for one earlier-run repair confirmed in
