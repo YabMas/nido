@@ -63,10 +63,11 @@
   (Operation scope-argv
     "What runs in front of a run so it is placed as a job in a transient scope of its own, under
      the scope's process and memory caps — the placement platform-process gives, the run naming
-     only its limits; nothing without a scope."
+     its limits, with the systemd-run the scope's probe answered among them, and its owner through
+     place, never the scope's name; nothing without a scope."
     {:signature [:=> [:catn [:scope [:maybe :map]] [:run-dir :string] [:turn :string] [:run :int]]
                  [:sequential :string]]
-     :delegates [process/placement-argv]})
+     :delegates [process/place]})
   (Operation probe-scope
     "A scope for runs when a user systemd manager places a job with every property a run's scope
      carries; none when it cannot, and runs start in the core's own cgroup as before."

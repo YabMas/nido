@@ -167,7 +167,7 @@
      uncapped — whoever started it."
     {:signature [:=> [:catn [:bin-dir Path] [:data-dir Path] [:pg-port :int] [:log-path Path]
                             [:socket-dir [:? :any]] [:server-settings [:? [:map-of :string :any]]]] :any]
-     :delegates [pg-cmd process/place process/scope-name]})
+     :delegates [pg-cmd process/place]})
   (Operation wait-for-tcp! "Block until a port accepts connections, or give up."
     {:signature [:=> [:catn [:pg-port :int] [:opts [:? :any]]] :any]})
   (Operation pg-ctl-stop! "Stop a cluster. True on a clean shutdown."

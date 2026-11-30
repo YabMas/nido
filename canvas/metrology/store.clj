@@ -1,0 +1,46 @@
+(ns canvas.metrology.store
+  "Self-spec: `nido.metrology.store` — the local, append-only series store."
+  (:require [fukan.common.vocab.code.module :refer [Module]]
+            [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.metrology.sample :refer [Point]]
+            [fukan.common.typing.malli]))
+
+(Module metrology-store
+  "Keep points and unit lifecycle events on local disk, at a raw resolution and at coarser tiers.
+
+   HIDES the on-disk layout, the segment files and their rotation, how a tier's buckets are
+   aggregated (min, max, sum, count, last per unit and metric, marked partial where what it folds is), and when an expired segment is
+   removed. Nothing is rewritten: a point is appended once, and a tier bucket is appended once it
+   closes — never while a pass that began in it is still being read."
+  (Operation append!
+    "Append one pass: its kind, its time, what it covered and the points it read. Unit lifecycle
+     events are derived here, from :fast passes alone — what a :fast pass covered compared with
+     the newest :fast pass the store holds."
+    {:signature [:=> [:catn [:root :string]
+                      [:pass [:map [:kind [:enum :fast :jvm :pg :dirs]] [:at :int]
+                              [:covered [:set :string]] [:points [:vector Point]]]]]
+                 :any]})
+  (Operation holding-open
+    "Read one pass and append what it answers, the minute it began in held open meanwhile: no
+     downsample closes a bucket its points can still land in. A pass still being read past the
+     hold's deadline loses the hold, appends nothing and is answered failed."
+    {:signature [:=> [:catn [:root :string] [:at :int] [:read-pass fn?]] :map]
+     :delegates [append!]})
+  (Operation downsample!
+    "Append every tier bucket that has closed since the last run — its minute two minutes past and
+     no pass that began in it still being read within the hold's deadline — and remove expired
+     segments, each only once the next tier has aggregated it."
+    {:signature [:=> [:catn [:root :string] [:now :int]] :any]})
+  (Operation read-window
+    "A unit's metric over a window, from the finest tier that still covers it, saying which."
+    {:signature [:=> [:catn [:root :string] [:unit :string] [:metric :keyword] [:from :int] [:to :int]] :map]})
+  (Operation events
+    "Unit lifecycle events in a window: each unit's appearance and vanishing."
+    {:signature [:=> [:catn [:root :string] [:from :int] [:to :int]] [:vector :map]]})
+  (Operation units
+    "The units the store holds points of in a window."
+    {:signature [:=> [:catn [:root :string] [:from :int] [:to :int]] [:vector :string]]})
+  (Operation latest
+    "The newest value the store retains of each unit and metric, from whichever tier still holds
+     it, saying which: every unit any tier retains, whatever pass kind wrote it."
+    {:signature [:=> [:catn [:root :string] [:now :int]] [:map-of :string [:map-of :keyword :map]]]}))

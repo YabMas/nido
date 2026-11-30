@@ -16,6 +16,19 @@
   "Generic low-level libraries and the nido home. Depends on nothing."
   {:prefix ["nido.platform."]})
 
+(Band Metrology
+  "Measuring the machine: samplers that read the host, nido's units, their JVMs, Postgres and
+   named directories as points; a local append-only series store with downsampled tiers; and the
+   pure math over a series — windows, rates, spikes.
+
+   It measures NAMED UNITS — scope and service unit names, the host, a directory — and knows
+   nothing of sessions, runs or workstreams: the owner a unit name encodes is Platform's to
+   decode, and joining a series to the work that caused it belongs above, in a read model. That
+   is why it may reach Platform and nothing else: a sampler that knew a workstream would measure
+   what nido believes rather than what the kernel reports. Tools measure; agents interpret."
+  {:prefix ["nido.metrology."]
+   :may-depend [Platform]})
+
 (Band Library
   "Libraries nido develops inside its own codebase that are meant to outlive it: today
    `nido.libraries.ui`, the UI machinery a server-rendered Clojure + Datastar app builds its
@@ -140,10 +153,11 @@
    :may-depend [Platform Integration Session Record Report]})
 
 (Band Daemon
-  "The running coordinator: its scheduler, agent launcher, pid and heartbeat files, and the
-   brakes — circuit breakers, halt flag, startup reconciliation."
+  "The running coordinator: its scheduler, agent launcher, pid and heartbeat files, the
+   brakes — circuit breakers, halt flag, startup reconciliation — and the collector loop that
+   runs Metrology's passes on a schedule, beside the intake loop and outside the halt."
   {:prefix ["nido.coordinator.daemon."]
-   :may-depend [Platform Integration Record Report]})
+   :may-depend [Platform Integration Record Report Metrology]})
 
 (Band View
   "Pure read models over the records, for the surfaces to render. No writes."
@@ -249,4 +263,4 @@
   {:prefix ["tasks."]
    :may-depend [Platform Integration Session Review Boot Design Surface
                 Record Source Daemon View Lane WorkPlane Report Control Agent Core
-                Library]})
+                Library Metrology]})

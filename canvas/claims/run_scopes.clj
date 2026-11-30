@@ -12,13 +12,12 @@
             [canvas.core.executor-claude :as executor-claude]
             [canvas.core.turn :as turn]
             [canvas.platform.process :as process]
-            [canvas.coordinator.agent :as agent]
             [canvas.session.provisioning :as provisioning]
             [canvas.session.service :as service]
             [canvas.session.support :as support]))
 
 (Claim a-run-in-a-scope-of-its-own
-  "When the runner has a scope, each run starts in its own transient systemd user scope with TasksMax=run-tasks-max (8000). The scope's unit is named nido-run-<hex digest of the run directory's path>.scope, so the name holds nothing of the turn id and differs for every run. The run's processes count against that scope, not against nido-core.service. That cap and its value are the person's decision, recorded at ledger seq 4: \"Every run the core starts gets its own cgroup (a systemd transient scope on Linux) with its own process cap (around 8,000).\" It is the proposal intent 11's done-when 4 asks for, made to the person and decided by them."
+  "When the runner has a scope, each run starts in its own transient systemd user scope with TasksMax=run-tasks-max (8000). The scope's unit name is the one platform-process's scope-name builds for the owner {:kind :run :parts [<the run's stream key> <turn id> <run number>]}, so scope-owner recovers the run from the name alone wherever the full name fits, and otherwise reports it shortened with the run in the scope's Description — never as another run — and no two runs share a scope. The run's processes count against that scope, not against nido-core.service."
   {:about [turn/core-turn turn/start turn/scope-argv] :evidence "test"})
 
 (Claim no-manager-no-scope
@@ -48,10 +47,6 @@
 (Claim an-exhausted-unit-turn-goes-to-its-conductor
   "A unit's turn (a seat) that ends :resource-exhausted is handled like any failed unit turn. The conductor hears a :turn-ended item with :outcome :failed, and the :resource-exhausted detail stays on the turn. No backoff applies, and no rule re-runs the turn."
   {:about [domain/evolve] :evidence "round"})
-
-(Claim judges-share-their-callers-scope
-  "Review judges are not runs the core starts and get no cgroup placement of their own: they start as children of the process running the review loop, so they are in whatever cgroup that process is in. When the loop runs in a seat and the runner has a scope, that is the seat's scope, and the judges count against its cap of 8000. Without a scope, a seat and its judges are in the core's cgroup with no cap of their own."
-  {:about [agent/launch!] :evidence "round"})
 
 (Claim project-shells-run-without-a-callers-startup-file
   "A project command (nido:run), a :process service and a :shell setup step run as `bash -lc` with the calling process's environment minus BASH_ENV and ENV, plus the variables the call site sets for that command. A BASH_ENV or ENV in one of these shells is therefore one those variables set, never one inherited from the caller."
