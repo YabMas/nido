@@ -14,6 +14,7 @@
    [clojure.string :as str]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
+   [nido.notion.client :as notion]
    [nido.platform.io :as io]))
 
 (def default-terminal
@@ -110,11 +111,24 @@
   (let [other (first (remove #(= me (:id %)) (ballholder-people page)))]
     (or (:name other) (:id other) "someone")))
 
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :string]]}
+  ref-page-id
+  "The page id a :notion ref names: its stored :page-id, else the id carried in its :url. The one
+   reading of it — the linked-pages reading the Notion adapters watch by, the page a report is
+   matched to here, and the page a merge's nudge is written to all take it from this.
+
+   The URL fallback is load-bearing rather than belt-and-braces. A ref is stamped with a :page-id
+   only when the spawning event's payload carried one, and the older spawn paths emitted just the
+   BR-####; workstreams holding a :notion ref with a :url and no :page-id would otherwise have
+   their page watched and no report of it matched."
+  [ref]
+  (or (:page-id ref) (notion/extract-page-id (:url ref))))
+
 (defn ^{:malli/schema [:=> [:cat :Workstream] [:maybe :string]]}
   notion-page-id
-  "Page-id of the workstream's :notion external-ref, or nil."
+  "Page id of the workstream's :notion external-ref (`ref-page-id`), or nil."
   [ws]
-  (some #(when (= :notion (:adapter %)) (:page-id %)) (:external-refs ws)))
+  (some #(when (= :notion (:adapter %)) (ref-page-id %)) (:external-refs ws)))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName [:? [:maybe :map]]] [:sequential :Workstream]]}
   open-notion-workstreams

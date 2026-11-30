@@ -248,9 +248,15 @@
               next     (poll-once! source-config token emit)
               final    (if (= :ok (:last-poll-result next))
                          (let [project  (:project source-config)
+                               ;; Each delivered status is persisted with its delivery, into the
+                               ;; map the next pass reads its baseline from — so a stop, or a throw
+                               ;; below, leaves no baseline older than an event the queue holds.
+                               bkey      (if (:status-baseline prior-state) :status-baseline :pages)
+                               delivered (atom {})
                                ;; Which pages are linked decides what is delivered, so a reading
                                ;; that fails fails the status pass: the baseline is kept, never
-                               ;; advanced past changes nothing was delivered for.
+                               ;; advanced past changes nothing was delivered for, nor held back
+                               ;; from those that were.
                                [lp departed failed]
                                (try (let [lp  (vec (when linked (linked project)))
                                           d   (carried (departed-pages baseline (:pages next) token lp) lp)
@@ -258,10 +264,16 @@
                                      [lp d
                                       (into #{}
                                             (keep (fn [{:keys [event-id payload]}]
-                                                    (when (= :failed
-                                                             (deliver {:type :notion-view :source-config source-config
-                                                                       :event-id event-id :payload payload}))
-                                                      (:page-id payload))))
+                                                    (let [id (:page-id payload)
+                                                          f  (get cur id)]
+                                                      (if (= :failed
+                                                             (sources/deliver-advancing!
+                                                              deliver
+                                                              {:type :notion-view :source-config source-config
+                                                               :event-id event-id :payload payload}
+                                                              [[[bkey id] f]]))
+                                                        id
+                                                        (do (swap! delivered assoc id f) nil)))))
                                             (status-events project cur baseline))])
                                    (catch Exception e
                                      (binding [*out* *err*]
@@ -270,7 +282,8 @@
                                      nil))]
                            (cond
                              (nil? departed)
-                             (assoc next :status-baseline baseline :departed (:departed prior-state))
+                             (assoc next :status-baseline (merge baseline @delivered)
+                                    :departed (:departed prior-state))
                              ;; nil, not dissoc: the poller merges a pass's state over the prior
                              ;; one, so a removed key would keep the failed pass's baseline
                              (empty? failed)
@@ -290,7 +303,7 @@
                                       :departed (as-delivered departed) :pages (carried (:pages next) lp)))))
                          next)]
           {:result (:last-poll-result final) :state final}))
-      (dissoc opts :linked)))))
+      (assoc (dissoc opts :linked) :deliver deliver)))))
 
 (def ^:private ballholders [:vector [:map [:id :string] [:name {:optional true} [:maybe :string]]]])
 

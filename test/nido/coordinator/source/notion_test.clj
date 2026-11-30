@@ -588,3 +588,38 @@
             (reset! seen [])
             ((:poll-now! handle))
             (is (= ["page-status:p9@E1|Review"] @seen) "observed again, and delivered")))))))
+
+(deftest a-stop-after-a-delivered-status-still-delivers-the-change-back
+  ;; [catch-up-or-say-so]: a status the queue holds moves the persisted baseline with it, so a
+  ;; page back at its old status before the restart is a difference the next pass delivers.
+  (with-tmp
+    (fn [tmp]
+      (write-views! tmp default-views)
+      (let [seen  (atom [])
+            taken (atom #{})
+            dead? (atom false)
+            write sst/write-state!
+            qr    (atom [])
+            page  (fn [id st ed] {:page-id id :id (str "BR-" id) :status st :edited-time ed})
+            sc    {:type :notion-view :project :brian :view :open-bugs :poll "5m"}]
+        (with-redefs [client/resolve-data-source-id (stub-resolve-ds)
+                      client/normalise-page          identity
+                      client/data-source-query (fn [_ _ _] {:status 200 :results @qr :has_more false})
+                      sst/write-state! (fn [k s] (if @dead? (throw (ex-info "the host stopped" {})) (write k s)))]
+          (let [handle (notion-src/start-instance!
+                        sc (fn [e] (swap! seen conj (:event-id e))
+                             (if (contains? @taken (:event-id e))
+                               :duplicate
+                               (do (swap! taken conj (:event-id e))
+                                   (when (= "page-status:p1@E2|B" (:event-id e)) (reset! dead? true))
+                                   :delivered)))
+                        {:token "t" :manual? true :linked (fn [_] [{:br "BR-p1" :page-id "p1"}])})]
+            (reset! qr [(page "p1" "A" "E1")])
+            ((:poll-now! handle))
+            (reset! qr [(page "p1" "B" "E2")])
+            (is (thrown? Exception ((:poll-now! handle))) "the host stops after B is durable")
+            (reset! dead? false)
+            (reset! qr [(page "p1" "A" "E3")])
+            (reset! seen [])
+            ((:poll-now! handle))
+            (is (some #{"page-status:p1@E3|A"} @seen) "the change back to A is delivered")))))))

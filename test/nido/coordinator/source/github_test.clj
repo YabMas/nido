@@ -360,3 +360,65 @@
           (is (= ["o/a#7"] @reads) "o/a's instance reads the queue of the PR it held")
           (is (= 2 (count (filter #{"queue:o/a#7:A1"} @out))) "the failed step is delivered again")
           (is (= [] (:held-queues (:state a2)))))))))
+
+(defn- crash-after
+  "A deliver! over a queue that takes each identity once, whose state writes fail — the host
+   stopping — from the moment it durably took an identity `crash-at?` matches, until `revive!`."
+  [crash-at?]
+  (let [taken (atom #{}) out (atom []) dead? (atom false)
+        write sst/write-state!]
+    {:deliver (fn [e] (swap! out conj (:event-id e))
+                (if (contains? @taken (:event-id e))
+                  :duplicate
+                  (do (swap! taken conj (:event-id e))
+                      (when (crash-at? (:event-id e)) (reset! dead? true))
+                      :delivered)))
+     :write   (fn [k s] (if @dead? (throw (ex-info "the host stopped" {})) (write k s)))
+     :out out
+     :revive! #(reset! dead? false)}))
+
+(deftest a-stop-after-a-delivered-unassignment-still-delivers-the-reassignment
+  ;; [catch-up-or-say-so]: an unassignment the queue holds moves the persisted listing with it,
+  ;; so the issue assigned again before the restart is a difference the next pass delivers.
+  (let [a1     {:number 1 :url "u1" :title "a" :updated-at "T1"}
+        listed (atom [])
+        {:keys [deliver write out revive!]} (crash-after #(re-find #"^issue-unassigned" %))]
+    (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
+                  gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
+                  gh/list-assigned-issues (fn [& _] {:status :ok :issues @listed})
+                  gh/view-issue           (fn [& _] {:status :ok :issue (assoc a1 :updated-at "T5")})
+                  sst/write-state!        write]
+      (sst/write-state! (sources/state-key sc) {:merged-cursor "2026-11-26T10:00:00Z" :assigned {1 a1}})
+      (let [h (src/start-instance! sc deliver {:manual? true})]
+        (is (thrown? Exception ((:poll-now! h))) "the host stops after the unassignment is durable")
+        (revive!)
+        (reset! listed [(assoc a1 :updated-at "T6")])
+        (reset! out [])
+        ((:poll-now! h))
+        (is (= ["issue-unassigned:o/r#1@T5" "issue-assigned:o/r#1@T6"] @out)
+            "the stopped delivery is settled first — a duplicate — then the reassignment delivered")
+        (is (= "T6" (get-in (sst/read-state (sources/state-key sc)) [:assigned 1 :updated-at])))
+        ((:stop! h))))))
+
+(deftest a-hold-is-persisted-before-a-merge-that-ends-its-reading
+  ;; [landing-steps-observed]: a step that failed holds its PR; the merge delivered after it in
+  ;; the same pass closes the workstream, so a stop then must not lose the hold.
+  (let [named (atom [7])
+        fail? (atom true)
+        reads (atom [])
+        {:keys [deliver write revive!]} (crash-after #{"o/r#7"})
+        deliver' (fn [e] (if (and @fail? (= "queue:o/r#7:A1" (:event-id e)))
+                           :failed
+                           (let [a (deliver e)] (when (= "o/r#7" (:event-id e)) (reset! named [])) a)))]
+    (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r"})
+                  gh/list-merged-prs      (fn [& _] {:status :ok :prs [(pr 7 "2026-11-26T11:00:00Z")]})
+                  gh/merge-queue-timeline (fn [_ n] (swap! reads conj n)
+                                            {:status :ok :events [{:type :added :id "A1" :at "t1"}]})
+                  sst/write-state!        write]
+      (sst/write-state! (sources/state-key sc) {:merged-cursor "2026-11-26T10:00:00Z"})
+      (let [h (sources/poller sc #(src/pass sc % deliver' (fn [_ _] @named)) {:manual? true :deliver deliver'})]
+        (is (thrown? Exception ((:poll-now! h))) "the host stops after the merge is durable")
+        (revive!) (reset! fail? false) (reset! reads [])
+        ((:poll-now! h))
+        (is (= [7] @reads) "the held PR's queue is read though no reading names it")
+        ((:stop! h))))))

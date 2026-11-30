@@ -238,11 +238,22 @@
     {:signature [:=> [:catn [:event :map]] :string] :delegates [config-hash]})
   (Operation duration-ms "A duration like \"30s\", \"5m\" or \"2h\" in milliseconds, or nil."
     {:signature [:=> [:catn [:s [:maybe :string]]] [:maybe :int]]})
+  (Operation advance!
+    "Persist a step of the running pass's state at once — a cursor that must be durable before
+     anything later in the pass can happen, such as a merge-queue hold."
+    {:signature [:=> [:catn [:advance :any]] :any]})
+  (Operation deliver-advancing!
+    "Deliver an event and advance the running pass's persisted state with it once deliver!
+     answered other than :failed, the event and its advance persisted as pending before the
+     delivery — so the state an adapter compares its next observation with is never behind an
+     event the queue holds, as [catch-up-or-say-so] needs of every poller cursor."
+    {:signature [:=> [:catn [:deliver :any] [:event :map] [:advance :any]] [:enum :delivered :duplicate :rejected :failed]]})
   (Operation poll-pass!
-    "One pass of a poller: skip while its breaker is open and cooling down, else run the
-     adapter's pass on its persisted state and persist what it answers through the one set of
-     breaker rules — success closes, connectivity and rate limits never trip, auth opens at once,
-     other errors open at the threshold."
+    "One pass of a poller: skip while its breaker is open and cooling down, else first deliver
+     again the pending event a stopped pass left and advance by it, then run the adapter's pass
+     on its persisted state and persist what it answers through the one set of breaker rules —
+     success closes, connectivity and rate limits never trip, auth opens at once, other errors
+     open at the threshold — over what the pass persisted as it ran."
     {:signature [:=> [:catn [:source-config :map] [:state-key :string] [:pass :any] [:opts [:? :map]]] :any]})
   (Operation poller
     "The handle of a polling adapter's instance: a thread of its own runs its pass at once and

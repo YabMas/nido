@@ -180,22 +180,81 @@
           (or (= :open (:breaker prior)) (>= n failure-threshold))
           (assoc :breaker :open :breaker-opened-at now))))))
 
+(def ^:private ^:dynamic *pass*
+  "The pass running on this thread: {:key the state-key, :state an atom of the state as persisted}."
+  nil)
+
+(defn- apply-advance
+  "`state` with each step of `advance` applied: `[path value]` puts value at path, `[path]`
+   removes what path names."
+  [state advance]
+  (reduce (fn [s [path & vs]]
+            (cond
+              (seq vs)     (assoc-in s path (first vs))
+              (next path)  (update-in s (butlast path) dissoc (last path))
+              :else        (dissoc s (first path))))
+          state advance))
+
+(defn- checkpoint!
+  "Persist the running pass's state as `f` changes it — now, not when the pass ends. Outside a
+   pass (a test calling a pass directly) there is nothing to persist."
+  [f]
+  (when-let [{:keys [key state]} *pass*]
+    (sst/write-state! key (swap! state f))))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  advance!
+  "Persist `advance` ([[path value] or [path] …]) into the running pass's state at once — for a
+   cursor that must be durable before anything later in the pass can happen."
+  [advance]
+  (checkpoint! #(apply-advance % advance)))
+
+(defn ^{:malli/schema [:=> [:cat :any :map :any] [:enum :delivered :duplicate :rejected :failed]]}
+  deliver-advancing!
+  "Deliver `event` with `deliver` and advance the pass's persisted state by `advance` (as
+   `advance!`) once the answer is other than :failed — so the state an adapter compares the next
+   observation with is never behind an event the queue holds. The event and its advance are
+   persisted as :pending before it is delivered: a stop between the delivery and the advance
+   leaves them for the next pass, which delivers the event again before anything else (`poll-pass!`)
+   — answered :duplicate when the first delivery was durable — and advances by it."
+  [deliver event advance]
+  (checkpoint! #(assoc % :pending {:event event :advance advance}))
+  (let [answer (deliver event)]
+    (checkpoint! #(cond-> (dissoc % :pending) (not= :failed answer) (apply-advance advance)))
+    answer))
+
+(defn- resolve-pending
+  "`state` with the :pending a stopped pass left delivered again through `deliver` and folded in
+   as `deliver-advancing!` would have: advanced unless the answer is :failed, then cleared."
+  [state deliver]
+  (if-let [{:keys [event advance]} (:pending state)]
+    (let [answer (deliver event)]
+      (cond-> (dissoc state :pending) (not= :failed answer) (apply-advance advance)))
+    state))
+
 (defn ^{:malli/schema [:=> [:cat :map :string :any [:? :map]] :any]}
   poll-pass!
   "One pass of a poller: read the state kept under `state-key`, skip while its breaker is open and
-   cooling down, else call `pass` with that state and persist what it answers through the breaker
-   rules (`settle`). `pass` answers {:result :ok | {:error <kw> …}, :state <map to merge>}; it
-   advances its cursor in :state only past what deliver! answered other than :failed for. A pass
-   that throws is an error like any other. Answers the state written, or nil when skipped."
-  [source-config state-key pass & [{:keys [cooldown-s] :or {cooldown-s default-cooldown-s}}]]
+   cooling down, else first settle the :pending a stopped pass left (`deliver-advancing!`, through
+   :deliver in `opts`), then call `pass` with that state and persist what it answers through the
+   breaker rules (`settle`). `pass` answers {:result :ok | {:error <kw> …}, :state <map to merge>}
+   over the state as the pass persisted it meanwhile (`advance!`, `deliver-advancing!`); it
+   advances its cursor only past what deliver! answered other than :failed for. A pass that
+   throws is an error like any other, and keeps what it persisted before it threw. Answers the
+   state written, or nil when skipped."
+  [source-config state-key pass & [{:keys [cooldown-s deliver] :or {cooldown-s default-cooldown-s}}]]
   (let [prior (or (sst/read-state state-key) {})]
     (when-not (and (= :open (:breaker prior)) (not (cooldown-elapsed? prior cooldown-s)))
-      (let [r    (try (pass prior)
-                      (catch Throwable t {:result {:error :threw :detail (ex-message t)}}))
-            next (settle (assoc prior :type (:type source-config) :source-config source-config)
-                         r (clock/now-iso))]
-        (sst/write-state! state-key next)
-        next))))
+      (let [state (atom (if (:pending prior) (resolve-pending prior deliver) prior))]
+        (when (:pending prior) (sst/write-state! state-key @state))
+        (let [r    (binding [*pass* {:key state-key :state state}]
+                     (try (pass @state)
+                          (catch Throwable t {:result {:error :threw :detail (ex-message t)}})))
+              next (dissoc (settle (assoc @state :type (:type source-config) :source-config source-config)
+                                   r (clock/now-iso))
+                           :pending)]
+          (sst/write-state! state-key next)
+          next)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :any [:? :map]] :map]}
   poller
@@ -203,7 +262,9 @@
    does) at once and then every :poll of `source-config` (`default-poll` when unset, or :poll-ms
    in `opts`), until :stop!. The handle is {:stop! :poll-now!}: the host calls only :stop!; a
    test drives :poll-now!, and passes :manual? true to start no thread.
-   `opts` may carry :state-key (default the instance's `state-key`), :cooldown-s and :default-poll."
+   `opts` may carry :state-key (default the instance's `state-key`), :cooldown-s, :default-poll,
+   and :deliver — the instance's deliver!, which an adapter that delivers through
+   `deliver-advancing!` must pass."
   [source-config pass {:keys [state-key poll-ms default-poll manual?] :as opts}]
   (let [k        (or state-key (adopt-state! source-config))
         every-ms (or poll-ms (duration-ms (:poll source-config)) (duration-ms default-poll) 300000)

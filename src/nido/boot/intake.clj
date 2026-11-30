@@ -51,7 +51,6 @@
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
    [nido.github.config :as gh-config]
-   [nido.notion.client :as notion]
    [nido.notion.views :as views]
    [nido.platform.desk :as desk]
    [nido.platform.io :as io]
@@ -309,13 +308,14 @@
   linked-pages
   "The linked-pages reading the intake host hands the Notion adapters: for each open workstream of
    `project` carrying a Notion ref (`notion-sync/open-notion-workstreams`, open as its ledger
-   says), the BR its ref names and the page id, nil when the ref names only the BR."
+   says), the BR its ref names and the page id (`notion-sync/ref-page-id`, as notion-sync matches a
+   report by), nil when the ref names only the BR."
   [project]
   (vec (distinct
         (for [w (notion-sync/open-notion-workstreams project)
               r (:external-refs w)
               :when (and (= :notion (:adapter r)) (:id r))]
-          {:br (:id r) :page-id (or (:page-id r) (notion/extract-page-id (:url r)))}))))
+          {:br (:id r) :page-id (notion-sync/ref-page-id r)}))))
 
 (def ^:private core-settlement
   "How the Lane consumers read and settle a workstream: in the core."

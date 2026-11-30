@@ -37,7 +37,9 @@
    issue at the instant GitHub last updated it; an unassignment is the issue at the instant its
    view says GitHub last updated it; a queue step is GitHub's id for it. The cursor advances only
    past what deliver! did not answer :failed for; the listing kept advances issue by issue, each
-   only once its own delivery did not fail; a held PR is let go only once its steps are durable."
+   only once its own delivery did not fail, persisted with that delivery (`sources/deliver-advancing!`)
+   so a stop before the pass ends leaves the listing no older than what the queue holds; a hold is
+   persisted as it is taken; a held PR is let go only once its steps are durable."
   (:require
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.source.registry :as sources]
@@ -181,9 +183,10 @@
                 steps   (doall
                          (concat
                           (for [[n i] now :when (not (contains? prior n))]
-                            [(deliver (id "issue-assigned" i) (ev "issue-assigned" i)) #(assoc % n i)])
+                            [(deliver (id "issue-assigned" i) (ev "issue-assigned" i) [[[:assigned n] i]]) #(assoc % n i)])
                           (for [i gone]
-                            [(deliver (id "issue-unassigned" i) (ev "issue-unassigned" i)) #(dissoc % (:number i))])))
+                            [(deliver (id "issue-unassigned" i) (ev "issue-unassigned" i) [[[:assigned (:number i)]]])
+                             #(dissoc % (:number i))])))
                 failed? (boolean (some (comp #{:failed} first) steps))]
             (cond-> {:assigned (reduce (fn [acc [answer step]] (if (= :failed answer) acc (step acc)))
                                        kept steps)}
@@ -200,19 +203,25 @@
   [project repo landings held deliver]
   (reduce
    (fn [acc n]
-     (let [res (gh/merge-queue-timeline repo n)]
+     (let [res  (gh/merge-queue-timeline repo n)
+           ;; A hold is persisted as it is taken: a merge delivered later in this pass can end
+           ;; the reading that names this PR, and only the hold would then still read its queue.
+           hold (fn [acc]
+                  (let [acc (update acc :held conj n)]
+                    (sources/advance! [[[:held-queues] (vec (sort (into (set held) (:held acc))))]])
+                    acc))]
        (if (:error res)
          (do (binding [*out* *err*]
                (println (str "WARN: github source: merge-queue timeline of " (pr-id repo n) " unread — "
                              (:error res) " " (:detail res))))
-             (update acc :held conj n))
+             (hold acc))
          (if (some #{:failed}
                    (doall (for [{:keys [type id at reason]} (:events res)]
                             (deliver (str "queue:" (pr-id repo n) ":" id)
                                      (cond-> {:kind "merge-queue-step" :repo repo :pr (pr-id repo n)
                                               :number n :step (name type) :queue-event id :at at}
                                        reason (assoc :reason reason))))))
-           (-> acc (assoc :failed? true) (update :held conj n))
+           (hold (assoc acc :failed? true))
            acc))))
    {:held #{}}
    (distinct (concat (when landings (landings project repo)) (sort held)))))
@@ -229,9 +238,12 @@
   [source-config prior deliver & [landings]]
   (let [{:keys [issues] :as cfg} (gh-config/load-config (:project source-config))
         repo (when cfg (:repo source-config))
-        emit (fn [event-id payload]
-               (deliver {:type :github :source-config source-config :event-id event-id
-                         :payload (assoc payload :project (name (:project source-config)))}))]
+        ;; An event delivered with an `advance` moves the persisted state with it
+        ;; (`sources/deliver-advancing!`), so a stop after its delivery leaves no state behind it.
+        emit (fn [event-id payload & [advance]]
+               (let [e {:type :github :source-config source-config :event-id event-id
+                        :payload (assoc payload :project (name (:project source-config)))}]
+                 (if advance (sources/deliver-advancing! deliver e advance) (deliver e))))]
     (if-not repo
       {:result :ok :state {}}
       (let [q      (queue-steps! (:project source-config) repo landings (:held-queues prior) emit)
@@ -256,7 +268,7 @@
   ([source-config deliver] (start-instance! source-config deliver {}))
   ([source-config deliver {:keys [landings] :as opts}]
    (sources/poller source-config #(pass source-config % deliver landings)
-                   (merge {:default-poll "5m"} (dissoc opts :landings)))))
+                   (merge {:default-poll "5m" :deliver deliver} (dissoc opts :landings)))))
 
 (def events
   "What this source delivers, tagged by :kind: a merge carries its pull request's merge time; an

@@ -4,6 +4,8 @@
   (:require
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is use-fixtures]]
+   [nido.coordinator.source.registry :as sources]
+   [nido.coordinator.source.state :as sst]
    [nido.boot.intake :as intake]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
@@ -75,3 +77,30 @@
   (linked! "p1")
   (with-redefs [notion/retrieve-page (fn [_ _] (throw (ex-info "must not read" {})))]
     (is (= {:result :ok :state {:pages {}}} (src/pass sc {} "tok" (constantly :delivered))))))
+
+(deftest a-stop-after-a-delivered-change-still-delivers-the-change-back
+  ;; [catch-up-or-say-so]: a page's change the queue holds moves its persisted facts with it, so
+  ;; a page back at its old status before the restart is a difference the next pass delivers.
+  (let [pages (atom {"p1" (page "In progress" "E1" "me")})
+        taken (atom #{}) out (atom []) dead? (atom false)
+        write sst/write-state!
+        deliver (fn [e] (swap! out conj (:event-id e))
+                  (if (contains? @taken (:event-id e))
+                    :duplicate
+                    (do (swap! taken conj (:event-id e))
+                        (when (re-find #"Done" (:event-id e)) (reset! dead? true))
+                        :delivered)))]
+    (with-redefs [notion/retrieve-page (fn [pid _] (get @pages pid))
+                  sst/write-state!     (fn [k s] (if @dead? (throw (ex-info "the host stopped" {})) (write k s)))]
+      (let [h (src/start-instance! sc deliver {:token "tok" :manual? true
+                                               :linked (fn [_] [{:br "BR-p1" :page-id "p1"}])})]
+        ((:poll-now! h))
+        (swap! pages assoc "p1" (page "Done" "E2" "me"))
+        (is (thrown? Exception ((:poll-now! h))) "the host stops after Done is durable")
+        (reset! dead? false)
+        (swap! pages assoc "p1" (page "In progress" "E3" "me"))
+        (reset! out [])
+        ((:poll-now! h))
+        (is (= ["page:p1@E2|Done|me" "page:p1@E3|In progress|me"] @out)
+            "the stopped delivery is settled first — a duplicate — then the change back delivered")
+        ((:stop! h))))))

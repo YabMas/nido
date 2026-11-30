@@ -26,8 +26,13 @@
     {:signature [:=> [:catn [:page :map]] :any]})
   (Operation page-ballholder-name "The display name of the first ball holder who is not me."
     {:signature [:=> [:catn [:page :map] [:me :any]] [:maybe :string]]})
-  (Operation notion-page-id "A workstream's Notion page id, or nil."
-    {:signature [:=> [:catn [:ws Workstream]] [:maybe :string]]})
+  (Operation ref-page-id
+    "The page id a :notion ref names — its stored page id, else the one its URL carries: the one
+     reading of it, so the page the Notion adapters watch, the page a report is matched to and the
+     page a merge's nudge is written to are one page."
+    {:signature [:=> [:catn [:ref :map]] [:maybe :string]]})
+  (Operation notion-page-id "A workstream's Notion page id (ref-page-id of its :notion ref), or nil."
+    {:signature [:=> [:catn [:ws Workstream]] [:maybe :string]] :delegates [ref-page-id]})
   (Operation open-notion-workstreams "Every open workstream carrying a Notion ref — a page id, or only its BR: open as the core says when `core` is given, else as the ledger's closure does. The intake host composes from it the linked-pages reading it hands the Notion adapters."
     {:signature [:=> [:catn [:project ProjectName] [:core [:? [:maybe :map]]]] [:sequential Workstream]]
      :delegates [notion-page-id workstream/project-records]})

@@ -11,6 +11,7 @@
   (:require
    [clojure.edn :as edn]
    [clojure.string :as str]
+   [nido.coordinator.lane.notion-sync :as notion-sync]
    [nido.coordinator.record.phase :as phase]
    [nido.coordinator.record.workstream :as ws]
    [nido.github.react :as react]
@@ -78,18 +79,6 @@
 
 (defn- notion-ref [w]
   (some #(when (= :notion (:adapter %)) %) (:external-refs w)))
-
-(defn- ref-page-id
-  "The page-id to write a merge reaction to: the ref's stored :page-id, else the
-   id carried in its :url.
-
-   The URL fallback is load-bearing rather than belt-and-braces. A ref is stamped
-   with a :page-id only when the spawning event's payload carried one, and the
-   older spawn paths emitted just the BR-####; seven of brian's workstreams hold
-   a :notion ref with a :url and no :page-id. Reading (:page-id ref) as the whole
-   answer classified those as having no Notion ticket at all."
-  [ref]
-  (or (:page-id ref) (notion/extract-page-id (:url ref))))
 
 (defn- names-pr?
   "True when the trail record `r` is about the PR `id` at `url`: a :pr-opened for
@@ -242,7 +231,7 @@
               (record-merge! project (:id w) id pr d)
               (ws/close! project (:id w) outcome (when (= :between-phases outcome) d))
               (when core ((:merged! core) project (:id w)))
-              (if-let [page-id (when (= :done outcome) (ref-page-id ref))]
+              (if-let [page-id (when (= :done outcome) (notion-sync/ref-page-id ref))]
                 (ws/outbound-once! (str "nudge/" page-id) #(nudge-notion! page-id on-merge))
                 ;; No :notion ref at all (a GitHub-issue or Slack workstream)
                 ;; means there is no ticket to nudge, and silence is right. A ref

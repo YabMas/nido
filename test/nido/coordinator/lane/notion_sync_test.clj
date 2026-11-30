@@ -228,6 +228,20 @@
         (is (= :in-progress (:stage (ws/newest-choice (ws/read-ws :brian (:id b)))))
             "the other workstream was settled all the same")))))
 
+(deftest a-page-watched-through-a-url-ref-is-matched-to-its-workstream
+  ;; The reading watches the page a ref's URL names when the ref stores no :page-id; the report of
+  ;; that page must reach the workstream, or its status changes reach none.
+  (with-tmp
+    (fn [_]
+      (let [url  "https://www.notion.so/team/Fix-the-thing-0123456789abcdef0123456789abcdef"
+            pid  (notion/extract-page-id url)
+            w    (ws/create! :brian {:external-refs [{:adapter :notion :id "BR-url" :url url}]})]
+        (with-redefs [notion/keychain-token (constantly "tok")
+                      notion/retrieve-page  (fn [p _] (when (= pid p) page-mine))]
+          (poll-and-react! :brian cfg))
+        (is (= :in-progress (:stage (ws/newest-choice (ws/read-ws :brian (:id w)))))
+            "the report of the page its URL names is settled on it")))))
+
 (deftest load-config-warns-missing-me-only-once
   (with-tmp
     (fn [tmp]

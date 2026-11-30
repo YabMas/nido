@@ -60,12 +60,17 @@
               (let [f (facts page)]
                 (if (= f (get seen page-id))
                   (recur more seen failed)
-                  (let [answer (deliver {:type :notion-pages :source-config source-config
-                                         :event-id (event-id page-id (:last_edited_time page) f)
-                                         :payload (merge {:kind "page-changed" :page-id page-id
-                                                          :project (name project)
-                                                          :edited-time (:last_edited_time page)}
-                                                         f)})]
+                  ;; The page's facts are persisted with its delivery, so a stop before the pass
+                  ;; ends leaves no facts older than the event the queue holds.
+                  (let [answer (sources/deliver-advancing!
+                                deliver
+                                {:type :notion-pages :source-config source-config
+                                 :event-id (event-id page-id (:last_edited_time page) f)
+                                 :payload (merge {:kind "page-changed" :page-id page-id
+                                                  :project (name project)
+                                                  :edited-time (:last_edited_time page)}
+                                                 f)}
+                                [[[:pages page-id] f]])]
                     (if (= :failed answer)
                       (recur more seen :deliver-failed)
                       (recur more (assoc seen page-id f) failed))))))))))))
@@ -79,7 +84,7 @@
   ([source-config deliver {:keys [token linked] :as opts}]
    (sources/poller source-config
                    #(pass source-config % (or token (notion/keychain-token)) deliver linked)
-                   (merge {:cooldown-s breaker-cooldown-s :default-poll "10m"} (dissoc opts :linked)))))
+                   (merge {:cooldown-s breaker-cooldown-s :default-poll "10m" :deliver deliver} (dissoc opts :linked)))))
 
 (def events
   "What this source delivers: one variant, a linked page whose status or ball holders changed,
