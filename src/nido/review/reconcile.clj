@@ -550,15 +550,17 @@
    has excluded nobody, so every other report saying `running` may belong to a
    process that is very much alive.
 
-   `ws`, the [project ws-id] the caller holds the claim of, settles only the
-   orphans that recorded it on their streams, and names them as that
-   workstream's however it resolves from `cwd` now (`reviewed-names`).
+   `ws`, the [project ws-id] the caller holds the claim of — the claim bound as
+   `stages/*claimed-ws*` when not given, never a fresh resolution of `cwd` —
+   settles only the orphans that recorded it on their streams, and names them as
+   that workstream's however it resolves from `cwd` now (`reviewed-names`).
 
    `now` is an injection seam for the clock; `analyse?` is `settle-one!`'s, and
    `settle?` leaves alone, unsettled and unreported, any orphan it refuses."
   [{:keys [cwd ws run-id now analyse? settle?]
     :or   {now #(System/currentTimeMillis) analyse? (constantly true) settle? (constantly true)}}]
-  (let [reviewed (reviewed-names cwd ws)
+  (let [ws       (or ws stages/*claimed-ws*)
+        reviewed (reviewed-names cwd ws)
         t        (now)
         writing? (fn [o] (boolean (when-let [ms (:last-write o)]
                                     (and (fixing? o)

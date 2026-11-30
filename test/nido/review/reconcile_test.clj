@@ -334,6 +334,19 @@
                 analyse — and an envelope here provisions a worktree and an hour
                 of budget to say nothing happened")))))))
 
+(deftest a-claimant-settles-only-the-orphans-of-the-workstream-whose-claim-it-holds
+  ;; A loop resolves its workstream once, at its claim. Settling on its way in, it must not
+  ;; resolve the tree again: a run another workstream recorded on this tree is not its to settle.
+  (in-tmp-home
+   (fn []
+     (binding [*ws-id* "ws-2"]
+       (write-run! (report-in "review-theirs" tree reviewing) (* 5 60 1000)))
+     (let [out (binding [stages/*claimed-ws* [:brian "ws-1"]]
+                 (reconcile/settle! {:cwd tree :run-id "review-mine"}))]
+       (is (empty? (:settled out)))
+       (is (= "running" (:status (read-back "review-theirs")))
+           "left for the holder of ws-2's claim, or the sweep under it")))))
+
 (deftest a-tree-with-no-workstream-settles-nothing
   ;; `claiming` takes no claim there, so this run has excluded nobody: another
   ;; process may be alive and holding exactly the report this would close.
