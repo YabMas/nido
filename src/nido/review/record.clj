@@ -58,6 +58,7 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.design.check :as design-check]
    [nido.platform.core :as core]
+   [nido.review.frontend :as frontend]
    [nido.review.launch :as launch]
    [nido.review.layers :as layers]
    [nido.review.loop :as rloop]
@@ -7973,20 +7974,21 @@
        (catch Exception _ nil)))
 
 (defn- unread-stale
-  "The questions run `run-id`'s last amender put, as `{id reason}` off its report in the run dir.
-   These are read only when the run ended on that amendment, so no judge of the run read them
-   after. Otherwise, or when the report is gone, `{}`. An amendment may be appended, refused or
-   put back. In each case its :stale says a repair made a subject false, and a run that ends there
-   leaves the statement where no judge reads it."
-  [run-id]
-  (let [path (fs/path (cstate/run-dir (str run-id)) "report.json")]
-    (or (when (fs/exists? path)
-          (try (let [last-phase (last (mapcat #(get % "phases")
-                                              (get (json/parse-string (slurp (str path))) "rounds")))]
-                 (when (= "amend" (get last-phase "phase"))
-                   (into {} (for [id (get last-phase "stale")]
-                              [(str id) (some-> (get-in last-phase ["stale-because" (str id)]) str)]))))
-               (catch Exception _ nil)))
+  "The questions run `run-id` of `project`'s last amender put, as `{id reason}`, off the report
+   its loop stream in the core folds to. These are read only when the run ended on that
+   amendment, so no judge of the run read them after. Otherwise, or when the core holds no such
+   loop or cannot answer, `{}`. An amendment may be appended, refused or put back. In each case
+   its :stale says a repair made a subject false, and a run that ends there leaves the statement
+   where no judge reads it."
+  [project run-id]
+  (let [id-of #(if (keyword? %) (name %) (str %))]
+    (or (try (let [last-phase (->> (frontend/read-report (records/loop-key project (str run-id)))
+                                   :rounds (mapcat :phases) last)]
+               (when (= "amend" (id-of (:phase last-phase)))
+                 (let [why (into {} (for [[k v] (:stale-because last-phase)] [(id-of k) v]))]
+                   (into {} (for [id (:stale last-phase)]
+                              [(id-of id) (some-> (get why (id-of id)) str)])))))
+             (catch Exception _ nil))
         {})))
 
 (defn- inherited-stale
@@ -8001,7 +8003,7 @@
               before (->> (ws/entries-of project ws-id judged)
                           (keep :run-id) (map str) (remove #{run-id}) last)]
           (when before
-            (not-empty (select-keys (unread-stale before) (keys (settled/subjects subject)))))))
+            (not-empty (select-keys (unread-stale project before) (keys (settled/subjects subject)))))))
       {}))
 
 (defn- continues

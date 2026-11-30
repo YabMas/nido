@@ -147,10 +147,11 @@
         days     (or (some-> (:days opts) str parse-long) 14)
         cutoff   (- (System/currentTimeMillis) (* days 86400000))
         by-run   (decisions-by-run)
+        lks      (into {} (map (fn [[k sm]] [(get-in sm [:loop :run-id]) k])) (records/all-loops))
         rounds   (for [d (fs/list-dir (cstate/runs-dir))
                        :let [run-id (str (fs/file-name d))]
                        :when (and (str/starts-with? run-id "design-loop-") (get by-run run-id))
-                       :let [w (worktree-of d)
+                       :let [w (worktree-of lks run-id)
                              ps (->> (fs/glob d "design-decision-round-*-prompt.txt")
                                      (keep #(when-let [[_ k] (re-matches #"design-decision-round-(\d+)-prompt\.txt"
                                                                          (str (fs/file-name %)))]

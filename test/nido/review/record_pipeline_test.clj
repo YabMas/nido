@@ -13,9 +13,11 @@
    [malli.core :as m]
    [nido.platform.core :as core]
    [nido.coordinator.agent :as agent]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
    [nido.design.check :as design-check]
+   [nido.review.frontend :as frontend]
    [nido.review.layers :as layers]
    [nido.review.loop :as rloop]
    [nido.review.record :as record]
@@ -3492,26 +3494,27 @@
         "a sibling of a scope-narrowing finding goes to the next judge as a question, not :unaffected")))
 
 (deftest a-run-hands-its-first-judge-what-the-run-before-it-left-unread
-  (let [tmp     (str (fs/create-temp-dir))
+  ;; The run before is read off its loop stream in the core, as a reader outside its process
+  ;; holds it (`frontend/sealed`), never off a report.json in its run dir — new loops write none.
+  (let [streams (atom {})
+        k0      (records/loop-key :nido "r0")
         report! (fn [rounds]
-                  (fs/create-dirs (fs/path tmp "r0"))
-                  (spit (str (fs/path tmp "r0" "report.json")) (json/generate-string {:rounds rounds})))
+                  (swap! streams assoc k0 [{:seq 1 :kind :report-final
+                                            :report (frontend/sealed {:rounds rounds})}]))
         amend   {:phase "amend" :stale ["c1" "gone"]
                  :stale-because {"c1" "finding 2: the repair hands it a second summing path"}}
         inherit (fn [ctx]
-                  (with-redefs [cstate/run-dir (fn [id] (str (fs/path tmp id)))
-                                ws/entries-of  (fn [_ _ _] [{:run-id "r0"} {:run-id "r1"}])]
+                  (with-redefs [records/loop-records (fn [k & _] (get @streams k []))
+                                ws/entries-of        (fn [_ _ _] [{:run-id "r0"} {:run-id "r1"}])]
                     (#'record/inherited-stale ctx [:nido "ws"] :baseline-review a-baseline)))]
-    (try
-      (report! [{:phases [{:phase "judge"} amend]}])
-      (is (= {"c1" "finding 2: the repair hands it a second summing path"} (inherit (ctx)))
-          "an amendment a run ended on is put to the next run's judge, keyed on the ids the record still holds")
-      (is (= {} (inherit (ctx :iter 2))) "past round 1 the run's own carry speaks")
-      (report! [{:phases [{:phase "judge"} amend]} {:phases [{:phase "judge"}]}])
-      (is (= {} (inherit (ctx))) "a question a judge of that run already read is not asked again")
-      (fs/delete-tree (fs/path tmp "r0"))
-      (is (= {} (inherit (ctx))) "a reclaimed run dir carries nothing")
-      (finally (fs/delete-tree tmp)))))
+    (report! [{:phases [{:phase "judge"} amend]}])
+    (is (= {"c1" "finding 2: the repair hands it a second summing path"} (inherit (ctx)))
+        "an amendment a run ended on is put to the next run's judge, keyed on the ids the record still holds")
+    (is (= {} (inherit (ctx :iter 2))) "past round 1 the run's own carry speaks")
+    (report! [{:phases [{:phase "judge"} amend]} {:phases [{:phase "judge"}]}])
+    (is (= {} (inherit (ctx))) "a question a judge of that run already read is not asked again")
+    (reset! streams {})
+    (is (= {} (inherit (ctx))) "a run the core holds no loop of carries nothing")))
 
 (deftest an-amender-is-told-what-the-run-before-it-questioned
   (let [p (record/amend-prompt {:baseline a-baseline :findings [a-finding] :out-path "/x"
