@@ -10,7 +10,7 @@
 
    HIDES how a changed path is attributed to a band — the prefixes read from the declaration, and a
    test-tree file attributed by the test namespace it is the source of — and how the namespace graph
-   is read from ns forms."
+   is read from ns forms, and the test namespaces a Surface-only footprint carries are selected."
   (Operation footprint
     "The footprint of an arc at a tree: whether it is Surface-only, why not when it is not, and the
      Surface namespaces a reload is seeded with — those whose source it changes — with the test
@@ -22,6 +22,10 @@
      or enters a namespace any other way — the single reading of a namespace and its requires, the
      classification's graph and the dashboard's reload alike."
     {:signature [:=> [:catn [:text :string]] [:maybe [:vector :any]]]})
+  (Operation surface-prefixes
+    "The namespace prefixes the declaration in canvas/ gives the Surface band — the one reading of
+     them, for the classification and the dashboard's reload alike."
+    {:signature [:=> [:catn [:tree :string]] [:vector :string]]})
   (Operation reaching-tests
     "The test namespaces at a tree, in the bb and the JVM suite alike, whose transitive requires
      reach a Surface source namespace."

@@ -1219,8 +1219,8 @@
                               (catch Exception _ nil)))]
               (if (and (sequential? nses) (every? symbol? nses))
                 (let [r (reload/reload! (vec nses))]
-                  (edn-response (if (:failed r) 500 200) r))
-                (edn-response 400 {:failed nil :why "a reload names its namespaces as {:namespaces [sym …]}, with the reload header"})))
+                  (edn-response (cond (:failed r) 500 (contains? r :refused) 409 :else 200) r))
+                (edn-response 400 {:refused nil :why "a reload names its namespaces as {:namespaces [sym …]}, with the reload header"})))
       {:status 405 :headers {"Allow" "GET, POST"} :body ""})))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}

@@ -5,26 +5,41 @@
    re-evaluates them in place, so the dashboard serves the landed code without a restart that
    would drop every connection and chat stream it holds.
 
-   HIDES three decisions. Which namespaces are swept in: every loaded Surface namespace that
+   HIDES four decisions. Which namespaces are swept in: every loaded Surface namespace that
    transitively requires a named one, because a Surface namespace may hold a value computed from
-   another's definitions (the registry's assembled stylesheet is the case). The order: each after
-   the namespaces it requires, read from the ns forms on disk, one reload at a time. And which forms
-   are unmapped first: a var whose defonce or defmulti form changed since it was loaded, because
-   re-evaluating either form keeps the old value; every other defonce keeps its value, which is what
-   keeps the chat registries alive across a reload. Only a plain top-level form is compared; a
-   namespace holding one any other way refuses the whole reload, so the caller restarts instead.
+   another's definitions (the registry's assembled stylesheet is the case); a named namespace the
+   dashboard never loaded is left out, since it holds no copy of it. The order: each after the
+   namespaces it requires, read from the ns forms on disk, one reload at a time. Which vars are
+   unmapped first: a top-level defonce the landing added, changed or removed, because re-evaluating
+   one keeps the old value; every other defonce keeps its value, which is what keeps the chat
+   registries alive across a reload. And the shape a Surface source keeps (`shape-doubt`) so that
+   what loading it defines can be read off its text: one leading ns form, then plain definitions.
 
-   Only names cross into it, never code, and it re-evaluates nothing outside `nido.ui.`. A reload
-   that throws stops there and says which namespace and why: babashka has already dropped that
-   namespace, state and all, so nothing is put back — the caller restarts the process."
+   The reload trusts that shape for what loading defines. It does not look at what a definition's
+   body or initializer calls, so what such a call does at load time is outside what it promises.
+   Only names cross into it, never code, and it requires with :reload nothing outside Surface. A
+   reload that throws stops there and says which namespace and why: babashka has already dropped
+   that namespace, state and all, so nothing is put back — the caller restarts the process."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [edamame.core :as e]
             [nido.design.footprint :as footprint]))
 
-(def ^:private surface-prefix "nido.ui.")
+(defn- checkout
+  "The checkout the dashboard loaded this namespace from: the directory holding the src/ its
+   source sits under, so canvas/ is read beside the code that runs. nil when it is not a file."
+  []
+  (some-> (io/resource "nido/ui/reload.clj") io/file .getParentFile .getParentFile .getParentFile
+          .getParentFile str))
 
-(defn- surface? [ns-sym] (str/starts-with? (str ns-sym) surface-prefix))
+(defn- surface-prefixes
+  "The Surface band's prefixes, as the declaration in canvas/ beside the running code gives them
+   (`footprint/surface-prefixes`), or nil when they cannot be read."
+  []
+  (try (some-> (checkout) footprint/surface-prefixes)
+       (catch Exception _ nil)))
+
+(defn- surface? [prefixes ns-sym] (boolean (some #(str/starts-with? (str ns-sym) %) prefixes)))
 
 (defn- source-of
   "The source text the classpath holds for `ns-sym` now, or nil: the first file it resolves to, by
@@ -34,45 +49,108 @@
     (some-> (some #(io/resource (str base "." %)) footprint/source-exts) slurp)))
 
 (def ^:private parse-opts
-  {:all true :read-cond :allow :features #{:bb :clj}
+  {:all true :read-cond :preserve
    :auto-resolve (fn [a] (if (= :current a) 'user a))})
 
 (defn- forms [text] (e/parse-string-all text parse-opts))
 
-(defn- libspec-names
-  "The namespaces one :require libspec names: a symbol, a vector naming one, or a prefix list."
-  [spec]
-  (cond
-    (symbol? spec) [spec]
-    (and (sequential? spec) (symbol? (first spec)))
-    (let [[head & more] spec]
-      (if (or (empty? more) (keyword? (first more)))
-        [head]
-        (for [s more
-              n (libspec-names s)]
-          (symbol (str head "." n)))))
-    :else []))
+(def ^:private definers
+  "The names of the heads a Surface source's forms after its ns form may have, written bare —
+   clojure.core's, since its ns form can neither exclude nor refer over them. Names, not symbols,
+   so this source holds no symbol named defonce outside a definition's head."
+  #{"def" "defn" "defn-" "declare" "defonce"})
 
-(defn- declared
-  "The ns form `text` declares as babashka reads it — the dashboard's runtime — by the one reading
-   the classification uses (`footprint/declared-ns`). Throws when that reading refuses the text or
-   finds no ns form in it."
-  [text]
-  (or (first (footprint/declared-ns text))
-      (throw (ex-info "it declares no namespace" {}))))
+(defn- definer
+  "The name of the definer the bare symbol `x` is, or nil."
+  [x]
+  (when (and (symbol? x) (nil? (namespace x))) (definers (name x))))
+
+(defn- once-name? [x] (and (symbol? x) (contains? #{"defonce" "defmulti"} (name x))))
+
+(defn- mentions-once?
+  "Whether `f` holds a symbol named defonce or defmulti, under any qualifier, anywhere."
+  [f]
+  (boolean (some once-name? (tree-seq coll? seq [f]))))
+
+(defn- libspec-doubt
+  "Why the :require libspec `spec` breaks the shape, or nil: it must name a namespace, alone or
+   with :as."
+  [spec]
+  (when-not (or (symbol? spec)
+                (and (vector? spec) (symbol? (first spec))
+                     (or (= 1 (count spec))
+                         (and (= 3 (count spec)) (= :as (second spec)) (symbol? (nth spec 2))))))
+    (str "its ns form requires " (pr-str spec) ", which is not a namespace alone or with :as")))
+
+(defn- ns-doubt
+  "Why the ns form `f` of a source that should declare `n` breaks the shape, or nil."
+  [n f]
+  (let [[_ nm & more] f
+        clauses (drop-while #(or (string? %) (map? %)) more)]
+    (if (not= n nm)
+      (str "it declares namespace " nm ", which is not " n)
+      (some (fn [c]
+              (cond
+                (not (seq? c)) (str "its ns form holds " (pr-str c) ", which is not a clause")
+                (= :import (first c)) nil
+                (= :require (first c)) (some libspec-doubt (rest c))
+                :else (str "its ns form holds a " (pr-str (first c))
+                           " clause; only :require and :import are allowed")))
+            clauses))))
+
+(defn- definition-doubt
+  "Why the top-level form `f`, after the ns form, breaks the shape, or nil."
+  [f]
+  (let [h (when (seq? f) (definer (first f)))]
+    (cond
+      (nil? h)
+      (str "it holds a top-level " (if (seq? f) (str "(" (pr-str (first f)) " …)") (pr-str f))
+           ", where only " (str/join ", " (sort definers)) " forms are allowed")
+      (= "declare" h)
+      (when-let [s (first (remove #(and (symbol? %) (not (definers (name %)))) (rest f)))]
+        (str "its declare names " (pr-str s) ", which is not a symbol free of the definer names"))
+      (not (symbol? (second f)))
+      (str "its " h " names " (pr-str (second f)) ", which is not a symbol")
+      (definers (name (second f)))
+      (str "it defines " (second f) ", the name of a definer")
+      (mentions-once? (if (= "defonce" h) (nnext f) (rest f)))
+      (str "its " h " " (second f) " holds a defonce or defmulti inside it"))))
+
+(defn ^{:malli/schema [:=> [:cat :symbol :string] [:maybe :string]]}
+  shape-doubt
+  "Why `text`, the source of Surface namespace `n`, breaks the shape a reload relies on, or nil.
+
+   The shape: no reader conditional anywhere; exactly one ns form, its first top-level form, as
+   every runtime reads it (`footprint/declared-ns`), naming `n`, whose only clauses are :require —
+   each libspec a namespace alone or with :as — and :import; after it only top-level def, defn,
+   defn-, declare and defonce forms headed by that bare symbol, each naming a symbol that is none of
+   those five, and no symbol named defonce or defmulti anywhere but at the head of such a defonce.
+   It says nothing about what a definition calls. The one predicate the suite runs over every
+   Surface source and the reload over every namespace it evaluates."
+  [n text]
+  (try
+    (let [fs (forms text)]
+      (if (some reader-conditional? (tree-seq coll? seq fs))
+        "it holds a reader conditional, so its runtimes may read it differently"
+        (let [[lead & more] fs
+              declared (footprint/declared-ns text)]
+          (cond
+            (not (and (seq? lead) (= 'ns (first lead))))
+            "its first top-level form is not an ns form"
+            (not= [lead] (vec (distinct declared)))
+            "its runtimes read its ns form differently, or it declares a namespace more than once"
+            :else (or (ns-doubt n lead) (some definition-doubt more))))))
+    (catch Exception ex
+      (str "it cannot be read: " (ex-message ex)))))
 
 (defn- requires
-  "The namespaces the ns form `text` declares requires (`declared`), tagged with `n` when the text
-   cannot be read that way."
-  [n text]
-  (let [ns-form (try (declared text)
-                     (catch Exception ex
-                       (throw (ex-info (ex-message ex) {::unreadable n}))))]
-    (set (for [clause (drop 2 ns-form)
-               :when (and (seq? clause) (#{:require :use} (first clause)))
-               spec (rest clause)
-               n (libspec-names spec)]
-           n))))
+  "The namespaces the ns form of `text` requires. Called only on a source that keeps the shape."
+  [text]
+  (let [[_ _ & more] (first (forms text))]
+    (set (for [c more
+               :when (and (seq? c) (= :require (first c)))
+               spec (rest c)]
+           (if (symbol? spec) spec (first spec))))))
 
 (defn- source-span
   "The text of `text` the parsed form `f` was read from, by its location metadata."
@@ -82,477 +160,24 @@
         end   (loop [i start r row] (if (< r end-row) (recur (inc (str/index-of text "\n" i)) (inc r)) i))]
     (subs text (+ start (dec col)) (+ end (dec end-col)))))
 
-(defn- once-name? [x] (and (symbol? x) (contains? #{"defonce" "defmulti"} (name x))))
-
-(defn- mentions-once?
-  "Whether `f` holds a symbol named defonce or defmulti, under any qualifier, outside quoted data."
-  [f]
-  (cond
-    (and (seq? f) (= 'quote (first f))) false
-    (once-name? f) true
-    (coll? f) (boolean (some mentions-once? f))
-    :else false))
-
-(defn- top-forms
-  "`fs` with each top-level `do` opened, recursively: `do` gives its forms no context."
-  [fs]
-  (mapcat #(if (and (seq? %) (= 'do (first %))) (top-forms (rest %)) [%]) fs))
-
-(defn- libspec-entries
-  "[lib opts] for each namespace one :require or :use libspec names, prefix lists opened."
-  [spec]
-  (cond
-    (symbol? spec) [[spec {}]]
-    (and (sequential? spec) (symbol? (first spec)))
-    (let [[head & more] spec]
-      (if (or (empty? more) (keyword? (first more)))
-        [[head (apply hash-map (cond-> (vec more) (odd? (count more)) pop))]]
-        (for [s more
-              [lib opts] (libspec-entries s)]
-          [(symbol (str head "." lib)) opts])))
-    :else []))
-
-(defn- definers
-  "{sym form} for each top-level def-like form of `text`. A name with more than one definition
-   besides a declare maps to ::several: which of them is in force at a call depends on where the
-   call sits in evaluation order, so no one form can say what the name is."
-  [text]
-  (reduce (fn [m [sym f]]
-            (let [declare? #(and (seq? %) (= "declare" (name (first %))))]
-              (cond
-                (not (contains? m sym)) (assoc m sym f)
-                (declare? f)            m
-                (declare? (m sym))      (assoc m sym f)
-                :else                   (assoc m sym ::several))))
-          {}
-          (for [f (top-forms (forms text))
-                :when (and (seq? f) (symbol? (first f)) (symbol? (second f))
-                           (str/starts-with? (name (first f)) "def"))]
-            [(second f) f])))
-
-(defn- unmodelled!
-  "Throws: the ns form holds `what`, which the resolution environment does not model, so what a
-   symbol names there cannot be told the way the loader tells it."
-  [what]
-  (throw (ex-info (str "its ns form holds " what ", which the reload does not model") {})))
-
-(defn- ns-env
-  "What `text`'s ns form makes a symbol name, as the loader will read it: {:self ns :aliases {alias
-   lib} :refers {sym [lib name]} :all {lib #{excluded …}} :core {sym core-name}} — a lib referred
-   whole names whatever it defines except what its :exclude or :rename takes away, and :core is
-   what :refer-clojure leaves of clojure.core, its :only, :exclude and :rename applied (all of it
-   when the form has none). Every clause and option is applied as the loader applies it; one this
-   does not model throws, as does `declared`."
-  [text]
-  (let [ns-form (declared text)
-        clauses (filter seq? (drop 2 ns-form))
-        _       (doseq [c clauses
-                        :when (not (#{:require :use :refer-clojure :import :gen-class :load} (first c)))]
-                  (unmodelled! (str "a " (pr-str (first c)) " clause")))
-        rc      (some #(when (= :refer-clojure (first %)) (apply hash-map (rest %))) clauses)
-        _       (when-let [k (first (remove #{:exclude :only :rename} (keys rc)))]
-                  (unmodelled! (str "the :refer-clojure option " k)))
-        core    (let [all  (set (keys (ns-publics 'clojure.core)))
-                      kept (cond->> (if (:only rc) (set (:only rc)) all)
-                             (:exclude rc) (remove (set (:exclude rc))))
-                      base (zipmap kept kept)]
-                  (reduce (fn [m [old new]] (cond-> (dissoc m old) (contains? m old) (assoc new old)))
-                          base (:rename rc)))]
-    (reduce (fn [env [kind lib {:keys [as as-alias refer rename only exclude] :as opts}]]
-              (when-let [k (first (remove #{:as :as-alias :refer :rename :only :exclude} (keys opts)))]
-                (unmodelled! (str "the libspec option " k " on " lib)))
-              (let [refer (cond (= :use kind) (or only :all) only only :else refer)
-                    env   (cond-> (assoc-in env [:aliases lib] lib)
-                            as       (assoc-in [:aliases as] lib)
-                            as-alias (assoc-in [:aliases as-alias] lib))
-                    env   (cond
-                            (= :all refer)
-                            (assoc-in env [:all lib] (into (set exclude) (keys rename)))
-                            (or (nil? refer) (sequential? refer))
-                            (reduce #(assoc-in %1 [:refers %2] [lib %2])
-                                    env (remove (set (concat exclude (keys rename))) refer))
-                            :else (unmodelled! (str "the :refer " (pr-str refer) " on " lib)))]
-                (reduce (fn [e [old new]]
-                          (-> e (update :refers dissoc old) (assoc-in [:refers new] [lib old])))
-                        env rename)))
-            {:self (second ns-form) :core core :all {}}
-            (for [clause clauses
-                  :when (#{:require :use} (first clause))
-                  spec (rest clause)
-                  [lib opts] (libspec-entries spec)]
-              [(first clause) lib opts]))))
-
-(defn- landed-resolve
-  "[lib sym] for what the symbol `s` names by the landed ns form `env` and landed top-level
-   definitions `own` alone, or nil for one that names nothing there — a local, interop or a class."
-  [env own s]
-  (let [nsp (namespace s)]
-    (cond
-      nsp                      [(get-in env [:aliases (symbol nsp)] (symbol nsp)) (symbol (name s))]
-      (contains? own s)        [(:self env) s]
-      (get-in env [:refers s]) (get-in env [:refers s])
-      :else
-      (if-let [lib (first (for [[lib excluded] (:all env)
-                                :when (and (not (excluded s))
-                                           (if (surface? lib)
-                                             (some-> (source-of lib) definers (contains? s))
-                                             (some-> (find-ns lib) ns-publics (contains? s))))]
-                            lib))]
-        [lib s]
-        (if-let [c (get-in env [:core s])]
-          ['clojure.core c]
-          ;; babashka's expansions of clojure.core macros name core's private vars unqualified;
-          ;; a public one absent from `:core` was excluded or renamed, so it names nothing here
-          (when (and (contains? (ns-interns 'clojure.core) s)
-                     (not (contains? (ns-publics 'clojure.core) s)))
-            ['clojure.core s]))))))
-
-(defn- resolve-in
-  "[lib sym] for what the symbol `s` names in the namespace whose landed ns form is `env` and whose
-   landed top-level definitions are `own`, or nil for one that names nothing there — a local, interop
-   or a class. The one place a symbol's identity is decided: a head, a definer, a once-form and a
-   value are all judged by it. It is the binding loading meets: a loaded namespace keeps every
-   mapping and alias it holds now across its reload, so where what it maps `s` (or `s`'s alias) to
-   now is not what the landed source names, it throws rather than answer either. A name the landed
-   source defines is answered as defined; what a call before that definition meets is judged by
-   `landed-doubt`."
-  [env own s]
-  (let [b      (landed-resolve env own s)
-        loaded (find-ns (:self env))
-        nsp    (namespace s)
-        split! #(throw (ex-info (str "its " s " names " (pr-str b) " in its landed source but " %
-                                     " in the namespace loaded now, which keeps that mapping") {}))]
-    (cond
-      (or (nil? loaded) (and (nil? nsp) (contains? own s))) b
-      nsp
-      (let [a (get (ns-aliases loaded) (symbol nsp))]
-        (if (and a (not= (ns-name a) (first b))) (split! (str "alias " nsp " of " (ns-name a))) b))
-      :else
-      (let [v (get (ns-map loaded) s)]
-        (if (and (var? v) (not= [(ns-name (:ns (meta v))) (:name (meta v))] b))
-          (split! (str (ns-name (:ns (meta v))) "/" (:name (meta v))))
-          b)))))
-
-(defn- core-once?
-  "Whether the head `h` names clojure.core's defonce or defmulti where it stands."
-  [env own h]
-  (and (symbol? h) (contains? #{['clojure.core 'defonce] ['clojure.core 'defmulti]} (resolve-in env own h))))
-
-(defn- definition-kind
-  "Whether the definition form `form` of `sym` makes a macro, as loading it will: :macro when the
-   def its expansion holds for `sym` carries :macro on its name, whichever position of the form
-   put it there; :fn when every such def carries none; :unknown for a form whose head does not name
-   a clojure.core definer where it stands (`resolve-in` over `env` and `own`), whose expansion
-   fails or holds no def of `sym`. A defmacro is :macro by its head, since babashka's expansion of
-   it does not carry the mark."
-  [env own sym form]
-  (let [h        (first form)
-        [lib k]  (if (= 'def h) ['clojure.core 'def] (resolve-in env own h))
-        kind     (when (= 'clojure.core lib) (name k))]
-    (cond
-      (not (#{"def" "defn" "defn-" "defmacro" "defonce" "defmulti" "declare"} kind)) :unknown
-      (= "defmacro" kind) :macro
-      :else
-      (let [x    (try (binding [*ns* (the-ns 'clojure.core)]
-                        (macroexpand (cons (if (= "def" kind) 'def (symbol "clojure.core" kind)) (rest form))))
-                      (catch Throwable _ ::failed))
-            defs (when (not= ::failed x)
-                   (filter #(and (seq? %) (= 'def (first %)) (= sym (second %)))
-                           (tree-seq coll? seq [x])))]
-        (cond
-          (empty? defs)                               :unknown
-          (some #(:macro (meta (second %))) defs)     :macro
-          :else                                       :fn)))))
-
-(defn- prior-bindings
-  "[lib sym] for every binding of `s` in force in the namespace whose landed ns form is `env`
-   before its own landed definition of `s` runs: what the loaded namespace maps it to now —
-   interned, referred or clojure.core's — and what the landed ns form maps it to."
-  [env s]
-  (distinct
-   (remove nil?
-           [(let [v (some-> (find-ns (:self env)) ns-map (get s))]
-              (when (var? v) [(ns-name (:ns (meta v))) (:name (meta v))]))
-            (landed-resolve env {} s)])))
-
-(declare judge-var)
-
-(defn- landed-doubt
-  "Why `sym`, defined in `defs` (`definers` of the landed source of `lib`, whose ns form is `env`),
-   may be a macro the loaded definition does not show, or nil. Every binding a call may meet is
-   judged: the landed definition, and each binding in force before it runs (`prior-bindings`) —
-   the one a call the reload evaluates before the landed definition meets — so any being a macro
-   refuses."
-  [lib sym env defs]
-  (if-let [form (get defs sym)]
-    (if-let [prior (some (fn [[l k]]
-                           (let [j (if (= l lib)
-                                     (when (some-> (find-ns l) ns-interns (get k) meta :macro) :macro)
-                                     (judge-var l k))]
-                             (when j (str lib "/" sym " is bound before its landed definition to " l "/" k
-                                          (if (string? j) (str ", which cannot be judged: " j) ", a macro")
-                                          ", which a call before that definition still meets"))))
-                         (prior-bindings env sym))]
-      prior
-     (cond
-      (= ::several form)
-      (str lib "/" sym " is defined more than once, so what a call of it names depends on where it sits")
-      :else
-      (case (definition-kind env defs sym form)
-        :fn      nil
-        :macro   (str lib "/" sym " is a macro in its landed source, which may define a defonce or defmulti")
-        :unknown (str lib "/" sym " is defined by a " (first form) " form, which may make it a macro"))))
-    (str lib "/" sym " is defined by no form its landed source shows, so it may be a macro")))
-
-(def ^:private load-safe
-  "The clojure.core functions a form the reload evaluates may reference: each one computes on the
-   values it is handed and neither evaluates or loads code, reaches a var or a namespace by its
-   name, moves evaluation to another namespace, nor changes what a name maps to or a var's
-   metadata. The set is fixed rather than derived — it lists what is known safe, so a core function
-   not on it, called or passed as a value, refuses the reload whatever it does (refer, ns-unmap,
-   intern, alias, eval, require, in-ns, alter-meta! and every one added later). clojure.core's
-   macros are not listed: each is expanded and its expansion judged."
-  '#{* *err* *ns* *out* + - -locking-impl / < <= = == > >= abs add-watch apply array-map
-     assoc assoc-in atom binding-conveyor-fn boolean boolean? butlast char char? chunk
-     chunk-append chunk-buffer chunk-cons chunk-first chunk-rest chunked-seq? class class?
-     coll? comp compare compare-and-set! complement completing concat conj cons constantly
-     contains? count cycle dec dedupe deliver deref disj dissoc distinct distinct? double
-     drop drop-last drop-while empty empty? even? every-pred every? ex-cause ex-data ex-info
-     ex-message false? ffirst filter filterv find first flatten flush fn? fnext fnil force
-     format frequencies future-call gensym get get-in group-by hash hash-map hash-set ident?
-     identity ifn? inc instance? int int? integer? interleave interpose into iterate juxt
-     keep keep-indexed key keys keyword keyword? last list list* list? long map map-indexed
-     map? mapcat mapv max max-key memoize merge merge-with meta min min-key mod name
-     namespace nat-int? neg-int? neg? newline next nfirst nil? nnext not not-any? not-empty
-     not-every? not= ns-name nth nthnext nthrest number? odd? parse-boolean parse-double
-     parse-long parse-uuid partial partition partition-all partition-by peek pop
-     pop-thread-bindings pos-int? pos? pr pr-str print print-str println println-str prn
-     prn-str promise push-thread-bindings qualified-keyword? quot random-uuid range re-find
-     re-groups re-matcher re-matches re-pattern re-seq realized? reduce reduce-kv reduced
-     reduced? rem remove remove-watch repeat repeatedly replace reset! rest reverse rseq
-     second select-keys seq seq-to-map-for-destructuring sequence seq? sequential? set set?
-     simple-keyword? slurp some some-fn some? sort sort-by sorted-map sorted-set
-     special-symbol? spit split-at split-with str string? subs subvec swap! swap-vals!
-     symbol symbol? take take-last take-nth take-while trampoline transduce tree-seq true?
-     unchecked-inc update update-in update-keys update-vals uuid? val vals var? vary-meta
-     vec vector vector? volatile! vreset! vswap! with-meta zero? zipmap})
-
-(defn- judge-var
-  "How `sym` in `lib` stands as a head, by what will be in force when the reload evaluates it: nil
-   for a function, {:macro var} for a macro whose loaded definition is the one in force — clojure.core's,
-   or one of a namespace the reload does not re-evaluate — or why it cannot be judged. A Surface
-   namespace's definitions are read from the source the classpath holds now, the landed one, since
-   the reload may re-evaluate it before the namespace calling it."
-  [lib sym]
-  (cond
-    (surface? lib)
-    (if-let [t (source-of lib)]
-      (landed-doubt lib sym (ns-env t) (definers t))
-      (str lib " has no source on the classpath, so whether " sym " is a macro is unknown"))
-    :else
-    (let [v (some-> (find-ns lib) ns-interns (get sym))]
-      (cond
-        (nil? v)            (str lib "/" sym " resolves to nothing loaded, so it may be a macro the landing added")
-        (:macro (meta v))   {:macro v}
-        :else               nil))))
-
-(defn- in-force-ns
-  "The namespace `n` resolves classes and expands macros in: itself once loaded, and clojure.core
-   for one the reload has yet to load for the first time, whose own imports are not in force yet."
-  [n]
-  (or (find-ns n) (the-ns 'clojure.core)))
-
-(defn- symbol-doubt
-  "Why the symbol `s`, in any position of a form of `n` and no local there (`locals`), refuses the
-   reload, or nil: it names a clojure.core function outside `load-safe`, or names nothing — no definition, refer,
-   alias or class — so it may be anything the landing made it. Interop names are left to the forms
-   that hold them."
-  [n env own locals s]
-  (cond
-    (or (locals s) (special-symbol? s) (= '& s)) nil
-    (let [nm (name s)] (and (nil? (namespace s)) (or (str/starts-with? nm ".") (str/ends-with? nm ".")))) nil
-    :else
-    (if-let [[lib sym] (resolve-in env own s)]
-      (when-let [r (some (fn [[l k]] (when (and (= 'clojure.core l) (not (load-safe k))
-                                                (not (some-> (ns-resolve 'clojure.core k) meta :macro)))
-                                       k))
-                         (cons [lib sym] (when (= lib (:self env)) (prior-bindings env s))))]
-        (str "it refers to " r ", a clojure.core function not known to leave code and the names in force alone"))
-      (when-not (class? (try (ns-resolve (in-force-ns n) s) (catch Throwable _ nil)))
-        (str "it names " s ", which nothing it defines, refers or requires names, so it may be anything the landing made it")))))
-
-(defn- judge-head
-  "How the head symbol `h` of a call in namespace `n` stands (`judge-var`), by what it names there
-   (`resolve-in` over the landed ns form `env` and top-level definitions `own`). A head that names
-   nothing is left to `symbol-doubt`."
-  [n env own h]
-  (when-not (special-symbol? h)
-    (when-let [[lib sym] (resolve-in env own h)]
-      (cond
-        (= lib (:self env)) (landed-doubt lib sym env own)
-        (or (surface? lib) (find-ns lib)) (judge-var lib sym)
-        (class? (try (ns-resolve (in-force-ns n) lib) (catch Throwable _ nil))) nil
-        :else (str "its " h " names nothing loaded, so it may be a macro the landing added")))))
-
-(defn- bound-syms
-  "Every symbol a binding form binds — conservatively, every symbol it holds."
-  [x]
-  (set (filter symbol? (tree-seq coll? seq [x]))))
-
-(defn- macro-doubt
-  "Why loading the top-level form `f` of namespace `n` may define a once-form its text does not
-   show, or reach code that does, or nil. The form is judged fully expanded, as loading compiles
-   it: every clojure.core macro call in it, at any depth, is expanded by the definition in force,
-   and what it expands to judged in turn, with the locals its binding forms introduce (`locals`)
-   told apart from what the namespace names. Refused: a defonce or defmulti the expansion holds; a
-   call, at any depth, of a macro from outside clojure.core, whose expansion may read what loading
-   gives it (&env, &form, the bound namespace and dynamic vars) and so is not reproduced here;
-   a symbol in any position, called or as a value, that names a clojure.core function outside `load-safe` or names
-   nothing (`symbol-doubt`); a head whose definition the landing may make a macro; and an expansion
-   that fails. What a symbol names is decided by `resolve-in` alone."
-  [n env own locals f top?]
-  (let [walk (fn walk
-               ([xs] (walk locals xs))
-               ([ls xs] (some #(macro-doubt n env own ls % false) xs)))]
-    (cond
-      (symbol? f) (symbol-doubt n env own locals f)
-      (and (seq? f) (= 'quote (first f))) nil
-      (seq? f)
-      (let [h (first f)]
-        (cond
-          (#{'let* 'loop*} h)
-          (let [[bv & body] (rest f)]
-            (loop [[[b init] & more] (partition 2 bv) ls locals]
-              (if (nil? b)
-                (walk ls body)
-                (or (macro-doubt n env own ls init false) (recur more (into ls (bound-syms b)))))))
-
-          (= 'letfn* h)
-          (let [[bv & body] (rest f)
-                ls (into locals (take-nth 2 bv))]
-            (or (walk ls (take-nth 2 (rest bv))) (walk ls body)))
-
-          (= 'fn* h)
-          (let [[nm & more] (rest f)
-                ls     (cond-> locals (symbol? nm) (conj nm))
-                more   (if (symbol? nm) more (rest f))
-                arities (if (vector? (first more)) [more] more)]
-            (some (fn [[params & body]] (walk (into ls (bound-syms params)) body)) arities))
-
-          (= 'catch h)
-          (let [[_ _ e & body] f] (walk (cond-> locals (symbol? e) (conj e)) body))
-
-          (= 'def h) (walk (nnext f))
-
-          (= 'case* h)
-          (let [[_ ge _ _ default imap] f]
-            (if (map? imap)
-              (or (walk [ge default]) (walk (map #(when (sequential? %) (second %)) (vals imap))))
-              (walk (rest f))))
-
-          (= '. h)
-          (let [[_ target m & args] f]
-            (or (macro-doubt n env own locals target false)
-                (walk (if (seq? m) (concat (rest m) args) args))))
-
-          (and (symbol? h) (locals h)) (walk (rest f))
-
-          (core-once? env own h)
-          (str "its " h " is a defonce or defmulti that is not a plain top-level form")
-
-          :else
-          (let [j (when (symbol? h) (or (symbol-doubt n env own locals h) (judge-head n env own h)))]
-            (cond
-              (string? j) j
-              (and (:macro j) top? (not= 'clojure.core (ns-name (:ns (meta (:macro j))))))
-              (str "its top-level " h " is a macro from " (ns-name (:ns (meta (:macro j))))
-                   ", which may define a defonce or defmulti")
-              ;; only clojure.core's expansions are taken as the loader's: any other macro is code
-              ;; that may read what loading hands it and the check cannot — its &env, its &form,
-              ;; the namespace and dynamic vars bound around it — so it is never expanded here
-              (and (:macro j) (not= 'clojure.core (ns-name (:ns (meta (:macro j))))))
-              (str "its " h " is a macro from " (ns-name (:ns (meta (:macro j))))
-                   ", whose expansion may depend on what loading gives it, which the check cannot reproduce")
-              (:macro j)
-              (let [m (meta (:macro j))
-                    x (try (binding [*ns* (in-force-ns n)]
-                             (macroexpand-1 (cons (symbol (str (ns-name (:ns m))) (str (:name m))) (rest f))))
-                           (catch Throwable _ ::failed))]
-                (cond
-                  (= ::failed x) (str "its " h " is a macro whose expansion failed")
-                  (= x f)        (walk (rest f))
-                  :else          (macro-doubt n env own locals x top?)))
-              (symbol? h) (some #(macro-doubt n env own locals % (and top? (= 'do h))) (rest f))
-              :else (walk f)))))
-      (map? f) (walk (mapcat identity f))
-      (coll? f) (walk f)
-      :else nil)))
-
-(defn- ns-doubt
-  "Why the ns form `f`, in the source of namespace `n`, refuses the reload, or nil: it declares a
-   namespace other than `n`, so what follows it is evaluated there — outside Surface, perhaps —
-   and its once-forms are not `n`'s; or it asks a require to reload what it names, or loads a file
-   by a :load clause, either of which may re-evaluate a namespace outside Surface. Its requires are
-   otherwise the ones the reload already orders. Entering a namespace any other way is refused
-   by `load-safe`."
-  [n f]
-  (cond
-    (not= n (second f))
-    (str "its source declares namespace " (second f) ", which is not " n)
-    (some #{:reload :reload-all} (tree-seq coll? seq f))
-    "its ns form requires with :reload, which may re-evaluate a namespace outside Surface"
-    (some #(and (seq? %) (= :load (first %))) f)
-    "its ns form loads a file by :load, which may evaluate code no form shows"))
-
 (defn- once-forms
-  "{:forms {var-symbol [key …]}} for the defonce and defmulti forms of `text`, the source of loaded
-   namespace `n` — one key per such form naming the symbol, in source order, its own text — or
-   {:unsure \"…\"} when the text cannot show them all.
-
-   Only a plain one counts: a top-level form, or one inside top-level `do`s, whose head names
-   clojure.core's defonce or defmulti where it stands (`core-once?`) — bare, qualified or renamed —
-   naming a symbol, its body holding no other. Any
-   other mention of either — inside a `let`, a `when`, a body, under another qualifier — and any
-   top-level call of a macro from outside clojure.core or of a head `n` does not resolve, and any
-   call at any depth — a plain one's body included — of a macro that expands to either, or whose
-   definition the landing may change, and any reference to code that evaluates or loads code
-   (`macro-doubt`), is a once-form the reload cannot tell changed or not, so the reload is refused
-   rather than risk serving its old value; so is an ns form that requires with :reload, which may
-   re-evaluate a namespace outside Surface. Quoted data defines nothing. Keys are text, not the value read from it, since a read creates a fresh regex or gensym
-   each time and those compare unequal."
-  [n text]
-  (try
-   (let [env (ns-env text)
-        own (definers text)]
-    (reduce (fn [acc f]
-              (let [h (when (seq? f) (first f))]
-                (cond
-                  (and (core-once? env own h)
-                       (symbol? (second f)) (not (mentions-once? (nnext f))))
-                  (if-let [why (some #(macro-doubt n env own #{} % false) (nnext f))]
-                    (reduced {:unsure why})
-                    (update-in acc [:forms (second f)] (fnil conj []) (source-span text f)))
-
-                  (= ['clojure.core 'ns] (when (symbol? h) (resolve-in env own h)))
-                  (if-let [why (ns-doubt n f)] (reduced {:unsure why}) acc)
-
-                  (mentions-once? f)
-                  (reduced {:unsure (str "it holds a defonce or defmulti that is not a plain top-level form"
-                                         (when (symbol? h) (str ", in its top-level " h)))})
-
-                  :else (if-let [why (macro-doubt n env own #{} f true)] (reduced {:unsure why}) acc))))
-            {:forms {}}
-            (top-forms (forms text))))
-   (catch Exception ex
-     {:unsure (str "its namespace, or one it calls into, cannot be read: " (ex-message ex))})))
+  "{var-symbol [text …]} for the top-level defonce forms of `text`, a source that keeps the shape,
+   in source order. Compared as text, not as the value read from it, since a read creates a fresh
+   regex or gensym each time and those compare unequal."
+  [text]
+  (reduce (fn [acc f]
+            (if (and (seq? f) (= "defonce" (definer (first f))))
+              (update acc (second f) (fnil conj []) (source-span text f))
+              acc))
+          {}
+          (rest (forms text))))
 
 (defonce ^:private loaded-forms
-  ;; ns -> the once-forms its loaded code was evaluated from: every Surface namespace loaded when
-  ;; `remember-loaded!` ran whose once-forms its source showed, and each one a reload loaded for
-  ;; the first time whose once-forms its source showed. A namespace absent here — loaded by
-  ;; neither, its source missing or its once-forms unsure, or dropped by a reload of it that
-  ;; failed — has once-forms the reload cannot tell changed or not, so a reload that would
-  ;; re-evaluate it is refused.
+  ;; ns -> the defonce forms its loaded code was evaluated from: every Surface namespace loaded
+  ;; when `remember-loaded!` ran whose source kept the shape, and each one a reload loaded for the
+  ;; first time. A namespace absent here — its source missing or out of shape, or dropped by a
+  ;; reload of it that failed — has defonces the reload cannot tell changed or not, so a reload
+  ;; that would re-evaluate it is refused.
   (atom {}))
 
 (defonce ^:private reload-lock (Object.))
@@ -563,24 +188,39 @@
   [n]
   (contains? (loaded-libs) n))
 
+(defn- test-source?
+  "Whether the source the classpath holds for `ns-sym` lies under the checkout's test trees — a
+   test namespace, which is not a Surface source whatever its name, and which the dashboard never
+   loads."
+  [ns-sym]
+  (let [root (checkout)
+        base (-> (str ns-sym) (str/replace "-" "_") (str/replace "." "/"))
+        url  (some #(io/resource (str base "." %)) footprint/source-exts)
+        path (when (and root url (= "file" (.getProtocol url))) (str (.getCanonicalFile (io/file url))))]
+    (boolean (and path (some #(str/starts-with? path (str (.getCanonicalFile (io/file root %)) "/"))
+                             ["test" "test-jvm"])))))
+
 (defn- loaded-surface
-  "Every Surface namespace the loader loaded and that exists now."
-  []
-  (set (filter #(and (surface? %) (find-ns %)) (loaded-libs))))
+  "Every Surface source namespace the loader loaded and that exists now — test namespaces aside."
+  [prefixes]
+  (set (filter #(and (surface? prefixes %) (find-ns %) (not (test-source? %))) (loaded-libs))))
+
+(defn- remember!
+  "Remember the defonce forms of each of `nses` whose source keeps the shape."
+  [nses]
+  (doseq [n nses
+          :let [t (source-of n)]
+          :when (and t (nil? (shape-doubt n t)))]
+    (swap! loaded-forms assoc n (once-forms t))))
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
   remember-loaded!
-  "Remember the defonce and defmulti forms of every loaded Surface namespace, as their source
-   holds them now. Called once the dashboard has loaded its code, so a later reload can tell a
-   form a landing changed from one it left alone."
+  "Remember the defonce forms of every loaded Surface namespace, as their source holds them now.
+   Called once the dashboard has loaded its code, so a later reload can tell a form a landing
+   changed from one it left alone."
   []
-  (reset! loaded-forms
-          (into {} (for [n (loaded-surface)
-                         :let [t (source-of n)]
-                         :when t
-                         :let [o (once-forms n t)]
-                         :when (:forms o)]
-                     [n (:forms o)]))))
+  (reset! loaded-forms {})
+  (remember! (loaded-surface (surface-prefixes))))
 
 (defn- closure
   "Every namespace `n` reaches through `graph`'s requires."
@@ -603,10 +243,11 @@
         (recur (reduce disj todo batch) (into done batch))))))
 
 (defn- sweep
-  "`seeds` that are loaded, with every loaded Surface namespace that transitively requires one,
-   in reload order. `graph` is the requires the sources on the classpath hold now, of every Surface
-   namespace, loaded or not: a path through a namespace the landing introduced is a path too, so a
-   dependent reached only through it is swept in, and each is reloaded after what it reaches."
+  "`seeds` the dashboard has loaded, with every loaded Surface namespace that transitively requires
+   one, in reload order. `graph` is the requires the sources on the classpath hold now, of every
+   Surface namespace, loaded or not: a path through a namespace the landing introduced is a path
+   too, so a dependent reached only through it is swept in, and each is reloaded after what it
+   reaches."
   [seeds loaded graph]
   (let [reach  (memoize (fn [n] (closure graph n)))
         roots  (set (filter loaded seeds))
@@ -614,110 +255,101 @@
     (order closed reach)))
 
 (defn- first-loads
-  "Every namespace re-evaluating `plan` will load for the first time — not loaded now (`loaded-lib?`), reached
-   from a namespace of `plan` through the requires of the landed sources (`text`), transitively —
-   in name order, or {:failed ns :why} for one the reload cannot check before it loads: a
-   namespace outside Surface, one with no source, one whose requires cannot be read."
-  [plan text]
-  (loop [todo (vec (mapcat #(requires % (text %)) plan)) seen #{}]
+  "Every namespace re-evaluating `plan` will load for the first time — not loaded now
+   (`loaded-lib?`), reached from a namespace of `plan` through the requires of the landed sources —
+   in name order, or {:refused ns :why} for one the reload cannot load: a namespace outside
+   Surface, one with no source, one out of shape."
+  [prefixes plan text]
+  (loop [todo (vec (mapcat #(requires (text %)) plan)) seen #{}]
     (if-let [[x & more] (seq todo)]
       (cond
         (or (seen x) (loaded-lib? x)) (recur (vec more) seen)
-        (not (surface? x))
-        {:failed x :why "the reload would load it for the first time, and it is outside Surface"}
-        (nil? (text x)) {:failed x :why "the reload would load it, and its source is not on the classpath"}
-        :else (recur (into (vec more) (requires x (text x))) (conj seen x)))
+        (not (surface? prefixes x))
+        {:refused x :why "the reload would load it for the first time, and it is outside Surface"}
+        (nil? (text x))
+        {:refused x :why "the reload would load it, and its source is not on the classpath"}
+        (shape-doubt x (text x))
+        {:refused x :why (str "the reload would load it, and " (shape-doubt x (text x)))}
+        :else (recur (into (vec more) (requires (text x))) (conj seen x)))
       (vec (sort seen)))))
 
-(defn- remember-new!
-  "Remember the once-forms of each Surface namespace loaded now and not in `before`: one the reload
-   of another loaded for the first time, from the source the classpath holds now."
-  [before]
-  (doseq [m (remove before (loaded-surface))
-          :let [t (source-of m)
-                o (when t (once-forms m t))]
-          :when (:forms o)]
-    (swap! loaded-forms assoc m (:forms o))))
-
 (defn- reload-one!
-  "Unmap each once-form of `n` that changed between its remembered loaded ones and `now`
-   (`once-forms`) — added, edited or removed — then re-evaluate it. nil, or why it failed. A Surface
-   namespace its reload loads for the first time is remembered as it loaded, whether or not the
-   reload of `n` completed. A namespace whose loaded once-forms are not remembered is neither
-   unmapped nor re-evaluated."
-  [n now]
+  "Unmap each defonce of `n` the landing added, changed or removed — its remembered loaded forms
+   against `now` — then re-evaluate it, and remember what any Surface namespace it first loaded was
+   evaluated from. nil, or why it failed."
+  [prefixes n now]
   (let [was    (get @loaded-forms n)
-        before (conj (loaded-surface) n)]
-    (if (nil? was)
-      "what its loaded defonce and defmulti forms were is not known, so which changed cannot be told"
-      (do
-        ;; a name on either side: one the landing added or changed, and one it removed
-        (doseq [sym (distinct (concat (keys was) (keys now)))
-                :when (not= (get now sym) (get was sym))]
-          (ns-unmap n sym))
-        (try
-          (require n :reload)
-          (swap! loaded-forms assoc n now)
-          nil
-          (catch Throwable t
-            (swap! loaded-forms dissoc n)
-            (or (ex-message t) (str (class t))))
-          (finally (remember-new! before)))))))
+        before (conj (loaded-surface prefixes) n)]
+    (doseq [sym (distinct (concat (keys was) (keys now)))
+            :when (not= (get now sym) (get was sym))]
+      (ns-unmap n sym))
+    (try
+      (require n :reload)
+      (swap! loaded-forms assoc n now)
+      nil
+      (catch Throwable t
+        (swap! loaded-forms dissoc n)
+        (or (ex-message t) (str (class t))))
+      (finally (remember! (remove before (loaded-surface prefixes)))))))
+
+(defn- preflight
+  "{:refused ns :why} for the first reason re-evaluating `plan` may not start, or nil. Every
+   namespace in it already keeps the shape: `graph` refused the reload on any that does not."
+  [prefixes plan text]
+  (or (some #(when-not (contains? @loaded-forms %)
+               {:refused % :why "what its loaded defonce forms were is not recorded, so which changed cannot be told"})
+            plan)
+      (let [fresh (first-loads prefixes plan text)] (when (map? fresh) fresh))))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :symbol]] :map]}
   reload!
-  "Reload the Surface namespaces `names` and every loaded Surface namespace that transitively
-   requires one of them, each after the ones it reaches, one reload at a time — the requires read
-   from the sources the classpath holds now, through Surface namespaces not loaded yet too, so a
-   dependency the landing introduced orders the reload as the loaded ones do. A named namespace
-   that is not loaded is not loaded by it: whatever later requires it reads it from disk.
+  "Reload the Surface namespaces `names` the dashboard has loaded and every loaded Surface
+   namespace that transitively requires one of them, each after the ones it reaches, one reload at
+   a time — the requires read from the sources the classpath holds now, through Surface namespaces
+   not loaded yet too. A named namespace the dashboard never loaded is left out: it holds no copy of
+   it, and whatever later requires it reads it from disk.
 
-   {:reloaded [ns …]} once every one was re-evaluated, or {:failed ns :why \"…\" :reloaded [ns …]}
-   at the first that was not. Refused before any reload: a name outside `nido.ui.` among them; a
-   namespace the reload would load for the first time that it cannot check (`first-loads`); and a
-   namespace it would re-evaluate or first load whose defonce and defmulti forms its text cannot
-   show (`once-forms`), or one it would re-evaluate whose loaded ones are not remembered
-   (`loaded-forms`) — the caller then restarts the process, which is always correct."
+   One of three answers, of which only the first confirms the reload:
+   {:reloaded [ns …]} once every one was re-evaluated;
+   {:refused ns :why \"…\"} when it would not start, before anything was re-evaluated — a name
+   outside Surface, the Surface prefixes unreadable, a Surface source the sweep reads that is
+   missing or out of shape (`shape-doubt`), a namespace it would re-evaluate whose loaded defonce
+   forms are not recorded, or a first load outside Surface;
+   {:failed ns :why \"…\" :reloaded [ns …]} at the first that threw — the caller then restarts the
+   process, which is always correct."
   [names]
   (locking reload-lock
-    (if-let [bad (first (remove surface? names))]
-      {:failed bad :why "not a Surface namespace — only nido.ui.* reloads" :reloaded []}
-      (let [loaded (loaded-surface)
-            text   (memoize source-of)
-            texts  (into {} (keep (fn [n] (when-let [t (text n)] [n t]))) loaded)
-            graph  (memoize (fn [n] (if-let [t (text n)] (set (filter surface? (requires n t))) #{})))
-            plan   (try (sweep (map symbol names) loaded graph)
-                        (catch clojure.lang.ExceptionInfo ex
-                          (if-let [n (::unreadable (ex-data ex))]
-                            {:failed n :why (str "what it requires cannot be read: " (ex-message ex)) :reloaded []}
-                            (throw ex))))
-            fresh  (when (and (not (map? plan)) (every? text plan))
-                     (try (first-loads plan text)
+    (let [prefixes (surface-prefixes)]
+      (cond
+        (empty? prefixes)
+        {:refused nil :why "the Surface band's prefixes cannot be read from the declaration in canvas/"}
+
+        (some #(not (surface? prefixes %)) names)
+        {:refused (first (remove #(surface? prefixes %) names))
+         :why "not a Surface namespace — only Surface namespaces reload"}
+
+        :else
+        (let [loaded (loaded-surface prefixes)
+              text   (memoize source-of)
+              ;; a Surface source the sweep reads must keep the shape, or its requires — and so
+              ;; which loaded namespaces depend on a changed one — cannot be read off it
+              graph  (memoize
+                      (fn [n]
+                        (let [t (text n)
+                              why (if t (shape-doubt n t) "its source is not on the classpath")]
+                          (when why (throw (ex-info why {::refused n})))
+                          (set (filter #(surface? prefixes %) (requires t))))))
+              plan   (try (sweep (map symbol names) loaded graph)
                           (catch clojure.lang.ExceptionInfo ex
-                            (if-let [n (::unreadable (ex-data ex))]
-                              {:failed n :why (str "what it requires cannot be read: " (ex-message ex))}
-                              (throw ex)))))
-            ;; every namespace the reload evaluates is checked: the ones it re-evaluates and the
-            ;; ones it loads for the first time
-            onces  (when (vector? fresh)
-                     (into {} (for [n (concat plan fresh)] [n (once-forms n (text n))])))]
-        (cond
-          (map? plan) plan
-          (some #(nil? (get texts %)) plan)
-          {:failed (some #(when (nil? (get texts %)) %) plan) :why "its source is not on the classpath" :reloaded []}
-          (map? fresh) (assoc fresh :reloaded [])
-          (some #(not (contains? @loaded-forms %)) plan)
-          {:failed (some #(when-not (contains? @loaded-forms %) %) plan)
-           :why "what its loaded defonce and defmulti forms were is not known, so which changed cannot be told"
-           :reloaded []}
-          :else
-          (if-let [[n o] (first (filter (comp :unsure val) (sort-by key onces)))]
-            ;; refused before any reload, so nothing is left half-reloaded
-            {:failed n :why (str "the reload cannot tell its defonce and defmulti forms apart: " (:unsure o))
-             :reloaded []}
-            (loop [[n & more] plan done []]
-              (if (nil? n)
-                {:reloaded done}
-                (if-let [why (reload-one! n (:forms (get onces n)))]
-                  {:failed n :why why :reloaded done}
-                  (recur more (conj done n)))))))))))
+                            (if-let [n (::refused (ex-data ex))]
+                              {:refused n :why (ex-message ex)}
+                              (throw ex))))]
+          (if (map? plan)
+            plan
+            (or (preflight prefixes plan text)
+                (loop [[n & more] plan done []]
+                  (if (nil? n)
+                    {:reloaded done}
+                    (if-let [why (reload-one! prefixes n (once-forms (text n)))]
+                      {:failed n :why why :reloaded done}
+                      (recur more (conj done n))))))))))))

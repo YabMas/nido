@@ -10,6 +10,7 @@
             [canvas.tasks.nido-land :as land]
             [canvas.session.chat :as chat]
             [canvas.tasks.nido-test :as nido-test]
+            [canvas.ui.reload :as reload]
             [canvas.ui.surface :as surface]))
 
 (Claim footprint-derived-from-declaration
@@ -25,7 +26,7 @@
   {:about [land/land land/restart-daemon!] :evidence "round"})
 
 (Claim reload-sweeps-dependents-in-order
-  "The dashboard's reload re-evaluates the namespaces it is named and every loaded Surface namespace that transitively requires one of them, each after the namespaces it requires, one reload at a time. A var defined by a plain defonce or defmulti form — at the top level or inside top-level dos, bare or clojure.core-qualified, its body holding no other — that the landing changed is unmapped before its namespace is re-evaluated; every other such defonce keeps its value. When any namespace the reload would re-evaluate holds a defonce or defmulti any other way, or calls at its top level a macro from outside clojure.core or a head it does not resolve, the reload is refused before it re-evaluates anything, and the dashboard does not confirm it. It re-evaluates no namespace outside Surface."
+  "The dashboard's reload re-evaluates the namespaces it is named that the dashboard has loaded, and every loaded Surface namespace that transitively requires one of them; a named namespace the dashboard never loaded is left out, and nothing is restarted for it, each after the namespaces it requires, one reload at a time. Surface means the prefixes the declaration in canvas/ gives the Surface band, read as design-footprint reads them. Each top-level defonce a namespace's source shows is compared, by its text, with the one its loaded code was evaluated from: one the landing added, changed or removed is unmapped before its namespace is re-evaluated; every other keeps its value, even when its initializer calls a definition the landing changed. The reload is refused before it re-evaluates anything when a namespace it would evaluate breaks [surface-load-shape], when it would re-evaluate a namespace whose loaded defonce forms it did not record, or when the ns forms it would evaluate would load for the first time a namespace outside Surface or one with no source. A refused reload, and one that throws, is not confirmed. It requires with :reload no namespace outside Surface. It trusts [surface-load-shape] for what loading defines and does not vet what a definition's body or initializer calls: whatever such a call does at load time — define a defonce, load or evaluate code, change a name mapping — is outside these guarantees."
   {:about [surface/ui-server] :evidence "round"})
 
 (Claim server-dispatches-through-vars
@@ -43,3 +44,7 @@
 (Claim published-landing-outlives-its-dashboard
   "A landing the dashboard publishes (publish!) runs in a session of its own and, where a user systemd manager can start one, a transient scope of its own, so the end of the dashboard process that published it — ended by that landing after an unconfirmed reload, or restarted by the core upgrade — does not end the landing, and its restart-daemon! still runs."
   {:about [chat/publish!] :evidence "round"})
+
+(Claim surface-load-shape
+  "Every Surface source has the one shape the reload is built on: no reader conditional anywhere in it; exactly one ns form, its first top-level form, naming its own namespace, whose only clauses are :require — each libspec a namespace with at most :as — and :import; and after it only top-level def, defn, defn-, declare and defonce forms, each headed by that bare symbol and naming a symbol that is none of those five, with no symbol named defonce or defmulti anywhere else. One predicate in ui-reload decides it. The suite runs that predicate over every Surface source, in a test whose requires reach Surface, so every landing's gate runs it — a Surface-only one included. The reload runs the same predicate over every namespace it would evaluate. The rule is about the shape of what loading evaluates, never about what a definition calls."
+  {:about [reload/ui-reload] :evidence "round"})

@@ -99,6 +99,15 @@
               :when (seq (:prefix opts))]
           [(name (second form)) (vec (:prefix opts))])))
 
+(defn ^{:malli/schema [:=> [:cat :string] [:vector :string]]}
+  surface-prefixes
+  "The namespace prefixes the declaration in `tree`'s canvas/ gives the Surface band — the one
+   reading of them, for the classification and the dashboard's reload alike. Throws when the
+   declaration names no Surface band with a prefix."
+  [tree]
+  (or (not-empty (get (band-prefixes tree) "Surface"))
+      (throw (ex-info "the declaration in canvas/ names no Surface band with a prefix" {}))))
+
 (def ^{:malli/schema [:vector :string]} source-exts
   "The extensions a namespace's source may carry on the bb or the JVM classpath, in the order bb
    resolves a namespace to its file."
@@ -140,11 +149,8 @@
   "What the classification reads at `tree`: the Surface and Tasks prefixes, the namespace index
    and its graph, and the scoped test set. Throws when any of it cannot be read."
   [tree]
-  (let [bands    (band-prefixes tree)
-        surface  (get bands "Surface")
-        tasks    (get bands "Tasks")
-        _        (when-not (seq surface)
-                   (throw (ex-info "the declaration in canvas/ names no Surface band with a prefix" {})))
+  (let [surface  (surface-prefixes tree)
+        tasks    (get (band-prefixes tree) "Tasks")
         idx      (index tree)
         ;; Every source of a namespace counts — a .bb beside a .clj loads on one runtime and the
         ;; other on the other — so its entry joins them all: their requires, kinds and test-ness.
