@@ -181,10 +181,23 @@
           (with-out-str (review/join-or-refuse! {:kind :diff-review} their :nido "ws-1")))
         (is (not (contains? @captured :render-fn)))))))
 
-(deftest following-ends-when-THAT-holder-ends-not-when-any-does
-  (testing "the follower joined a named run, so the question is whether IT still
-            holds the claim. Asking whether anybody does would keep painting a
-            finished run's frozen report for as long as its replacement ran."
+(deftest a-joiner-follows-the-holders-stream-until-it-ends
+  (testing "a holder that dies leaves its stream unended and its claim to lapse; the joiner
+            keeps following until reconcile ends the stream, and answers the status it ends
+            with — never :detached for a claim that went first"
+    (let [states (atom (conj (vec (repeat 4 {:loop {:run-id "review-7"} :status :running}))
+                             {:loop {:run-id "review-7"} :status :abandoned :closed? true}))
+          joined (atom nil)]
+      (with-redefs [records/loop-of      (fn [_] (let [[x & more] @states]
+                                                   (when more (reset! states (vec more)))
+                                                   x))
+                    records/loop-records (constantly [])
+                    activity/read-live   (constantly nil)]
+        (with-out-str
+          (reset! joined (review/join-or-refuse! {:kind :diff-review} their :nido "ws-1"))))
+      (is (= :abandoned @joined))))
+  (testing "while the core holds no stream for the holder, the joiner stops once THAT holder
+            no longer holds the claim — a replacement's claim says nothing about this run"
     (let [captured (atom nil)]
       (with-redefs [frontend/follow! (fn [opts] (reset! captured opts) :detached)]
         (with-out-str (review/join-or-refuse! {:kind :diff-review} their :nido "ws-1")))
@@ -192,12 +205,9 @@
         (with-redefs [activity/read-live (constantly their)]
           (is (false? (stop?)) "the run it attached to still holds the claim"))
         (with-redefs [activity/read-live (constantly (assoc their :run-id "review-8"))]
-          (is (true? (stop?)) "a replacement holds it — what we attached to is over"))
-        (with-redefs [activity/read-live (constantly nil)]
-          (is (true? (stop?))))
-        (with-redefs [activity/read-live (constantly their)
-                      records/loop-of    (constantly {:closed? true})]
-          (is (true? (stop?)) "its stream ended — followed until then, and no longer"))))))
+          (is (true? (stop?)) "a replacement holds it"))
+        (with-redefs [activity/read-live (fn [& _] (throw (ex-info "core down" {})))]
+          (is (false? (stop?)) "a core that cannot answer is not a holder gone"))))))
 
 (deftest a-refusal-whose-holder-let-go-still-joins-the-holder-the-core-named
   (testing "the take can be refused and a read after it come back empty, when the holder

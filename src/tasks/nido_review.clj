@@ -1265,10 +1265,11 @@
    and an unrecognised terminal parks a blocker. The holder already wrote the
    answer by ending its stream; this reads it rather than inventing one.
 
-   :detached only when the stream is unreadable or still unended — the holder
-   died before ending it, or never opened one. That is a fact about
-   the machinery rather than about the work, and `pipeline` classifies it as
-   one.
+   The joiner follows until the stream ends (`frontend/follow!`), a holder that
+   died included — its stream is ended by `reconcile`, :abandoned, and that is
+   what is answered. :detached only when the holder never opened a stream, or the
+   core cannot be read once following stops. That is a fact about the machinery
+   rather than about the work, and `pipeline` classifies it as one.
 
    Which run this names is the caller's business rather than this fn's:
    `join-or-refuse!` names the holder the core's refusal of its take returned."
@@ -1350,15 +1351,13 @@
                     " — Ctrl-C detaches, the run keeps going"))
       (frontend/follow!
        (cond-> {:loop-key    (their-loop project their)
-                ;; Whether THIS holder still has the claim, not whether anybody does: a
-                ;; follower asking the workstream-wide question would keep painting a
-                ;; finished run's frozen report for as long as its replacement ran.
-                ;; Followed until its stream ends — or, for a holder that died with it unended, until
-                ;; the claim is no longer its.
-                :stop? #(or (:closed? (try (records/loop-of (their-loop project their))
-                                           (catch Exception _ nil)))
-                            (not= (:run-id their)
-                                  (:run-id (activity/read-live project ws-id))))}
+                ;; Followed until its stream ends — a holder that died leaves it for `reconcile`
+                ;; to end, and that end is this request's answer. Asked only while the holder has
+                ;; opened no stream: whether THIS holder still has the claim, not whether anybody
+                ;; does, since a replacement's claim says nothing about this run.
+                :stop? #(not= (:run-id their)
+                              (:run-id (try (activity/read-live project ws-id)
+                                            (catch Exception _ their))))}
          render-fn (assoc :render-fn render-fn)))
       ;; The holder is the one the core's own decision named when it refused this take, so
       ;; its terminal status answers this request — never a re-read of the claim afterwards,
@@ -2861,6 +2860,28 @@
 
 ;; ── A stopped run's answer, appended as written ─────────────────────────────
 
+(defn- run-ref
+  "Review run `run-id` as a reader of what it did finds it in the core: `{:project :ref :kind}`,
+   `:ref` the `{:run-id :within-run}` `frontend/run-report` reads it by and `:kind` :baseline or
+   :design, or nil for a loop of neither — or nil when nothing names the run. A loop with its own
+   stream is found by that stream, its kind the one it opened with. A baseline re-survey inside a
+   design review has none: it is found by the ledger entries its rounds appended, which name the
+   review it ran inside (`:within-run`), its kind the entry's. Never read off the run-id, whose
+   prefix names the run it was nested in."
+  [run-id]
+  (or (when-let [[_ sm] (try (records/loop-of-run run-id) (catch Exception _ nil))]
+        {:project (keyword (str (get-in sm [:loop :project])))
+         :ref     {:run-id run-id}
+         :kind    ({"baseline-round" :baseline "design-round" :design}
+                   (some-> (get-in sm [:loop :kind]) name))})
+      (try (first (for [p   (map keyword (keys (config/read-projects)))
+                        id  (ws/list-ids p)
+                        [fmt kind] [[:baseline-review :baseline] [:design-decision :design]]
+                        e   (ws/entries-of p id fmt)
+                        :when (= run-id (some-> (:run-id e) str))]
+                    {:project p :ref (select-keys e [:run-id :within-run]) :kind kind}))
+           (catch Exception _ nil))))
+
 (defn- stopped-answer
   "What `run-id`'s report says its stop left unappended, or `{:refused why}`:
 
@@ -2871,21 +2892,22 @@
    and appending it again is refused again. `:judged-seq` is the record the round's judge read,
    which is the record the answer amends."
   [run-id]
-  (let [kind   (some #(when (str/starts-with? (str run-id) (str % "-loop-")) (keyword %))
-                     ["baseline" "design"])
-        report (try (some-> (records/loop-of-run (str run-id)) first frontend/read-report)
-                    (catch Exception _ nil))
+  (let [{:keys [project ref kind]} (run-ref (str run-id))
+        report (when ref (try (frontend/run-report project ref) (catch Exception _ nil)))
         round  (last (:rounds report))
         phase  #(some (fn [ph] (when (= % (:phase ph)) ph)) (:phases round))
-        amend  (get-in (phase "amend") [:tree :amendment])]
+        amend  (get-in (phase "amend") [:tree :amendment])
+        ;; A sealed report reads its keywords back as strings; a re-survey's, folded off its
+        ;; records, keeps them as the loop emitted them.
+        nm     #(some-> % name)]
     (cond
       (nil? kind)   {:refused (str run-id " is not a baseline or design loop run")}
       (nil? report) {:refused (str "no readable report for " run-id)}
-      (not= "amend-touched-code" (:status report))
-      {:refused (str run-id " ended " (:status report) ", not amend-touched-code — it set nothing aside")}
-      (not= "record" (:state amend))
+      (not= "amend-touched-code" (nm (:status report)))
+      {:refused (str run-id " ended " (nm (:status report)) ", not amend-touched-code — it set nothing aside")}
+      (not= "record" (nm (:state amend)))
       {:refused (str "its answer " (or (:path amend) "(unnamed)") " was "
-                     (or (:state amend) "not recorded") ", not an amendment")}
+                     (or (nm (:state amend)) "not recorded") ", not an amendment")}
       (nil? (:judged-seq (phase "judge")))
       {:refused (str "its report does not name the record the stopped round judged, so which one"
                      " the answer amends is a guess — append it by hand")}

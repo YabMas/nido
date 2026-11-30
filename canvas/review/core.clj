@@ -531,6 +531,10 @@
   (Operation read-report "The report a loop's stream in the core folds to, or nothing when it holds
     none."
     {:signature [:=> [:catn [:loop-key :string]] [:maybe :map]]})
+  (Operation run-report "The report the run a ledger entry names folds to — its own loop stream's,
+    or, for a baseline re-survey run inside a design review, its own re-survey records on that
+    review's stream, folded alone — or nothing when the core holds none."
+    {:signature [:=> [:catn [:project :any] [:ref :map]] [:maybe :map]] :delegates [read-report]})
   (Operation follow!
     "Paint someone ELSE's run until they finish. The same animator over a different frame source:
      the holder appends every event to its loop stream and the renderer is pure over the report

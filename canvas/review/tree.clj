@@ -21,7 +21,7 @@
    naming none, is a refusal, never a fallback to another tree.
 
    Where the worktree already is that tree it is read in place and nothing is produced. Otherwise
-   the tree is a jj workspace added for the length of the round and removed after it, so the
+   the tree is a jj workspace added for the round and removed once its run has ended, so the
    stages that read jj at the tree — its identity, the amender's guard — read it as they read a
    worktree."
   (Operation reading
@@ -45,14 +45,22 @@
     {:signature [:=> [:catn [:dir Path]] [:maybe [:map [:healed :boolean] [:line :string]]]]})
   (Operation with-reading!
     "Call a function with the directory a reading names, producing it first when it names a
-     revision and removing it when the function returns or throws."
+     revision. A loop's tree is left for the reaper, which removes it once the run it was read
+     for has ended; a caller that is no loop's run asks for it to be removed when the function
+     returns or throws."
     {:signature [:=> [:catn [:worktree Path] [:reading :map] [:ws-name :string] [:dir Path]
-                            [:f [:=> [:cat Path] :any]]] :any]})
+                            [:f [:=> [:cat Path] :any]]
+                            [:opts [:? [:map [:remove? {:optional true} :boolean]]]]] :any]})
+  (Operation resurvey-tree
+    "Where a baseline re-survey run inside a design review has its reading tree produced: under
+     that review's run directory, since the tree is read for that review's run."
+    {:signature [:=> [:catn [:run-dir Path] [:nested-id :string]] Path]})
   (Operation reap-ended!
-    "Remove the produced tree of every run under a runs directory whose report says the run has
-     ended — the removal a round stopped from outside never reached. A running report, or none,
-     is left whatever its age; a tree jj no longer lists has its working-copy commit abandoned
-     before it is deleted."
+    "Remove the produced tree of every run under a runs directory — its own, and each re-survey's
+     read for it — once the core holds the run's loop stream ended and no unexpired claim names
+     the run: the one removal a loop's reading tree has. A running stream, or none, is left
+     whatever its age; a tree jj no longer lists has its working-copy commit abandoned before it
+     is deleted."
     {:signature [:=> [:catn [:runs-dir Path]]
                  [:map [:reaped [:sequential :string]]
                        [:failed [:sequential [:tuple :string :string]]]]]})

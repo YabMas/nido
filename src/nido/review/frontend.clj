@@ -507,7 +507,7 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   follow!
-  "Paint someone else's run until they finish, then return `:detached`.
+  "Paint someone else's run until its loop stream ends, then return the status it ended with.
 
    The whole of joining a live review, and it costs almost nothing because two
    things were already true: the holder appends every event to its loop stream
@@ -527,10 +527,17 @@
    that touched any of them could damage a run it does not own, and the run is
    the thing a follower came to protect.
 
-   Stops when `stop?` says the holder is gone — asked on a timer rather than
-   watched, because the holder's liveness is a lock and a lock has no event.
-   Interrupting the follower unwinds through the animator's own `finally`, so
-   the screen is restored and the holder never learns it was watched."
+   STOPS WHEN THE STREAM ENDS, and on nothing a caller says while it is open: a
+   holder that dies leaves its stream unended, and the status a joiner answers
+   is the one it ends with once `reconcile` settles it — `:abandoned` among them
+   — so no claim lapsing, no process going, ends the following. `stop?` is asked
+   only while the core holds no stream of that key at all: a holder that took its
+   claim and died before opening one leaves nothing to follow, and `stop?` says
+   whether it is gone (answering `:detached`). While the core cannot be read the
+   follower keeps waiting. Asked on a timer, since an open stream has no event
+   for its end. Interrupting the follower unwinds through the animator's own
+   `finally`, so the screen is restored and the holder never learns it was
+   watched."
   [{:keys [loop-key stop? clock poll-ms geom-fn render-fn] :as opts
     :or   {clock #(Instant/now) poll-ms 400 render-fn render/frame}}]
   (let [;; A loop stream is read as it grows: only the records past the last one folded.
@@ -555,9 +562,11 @@
         (contains? opts :plain?) (assoc :plain? (:plain? opts)))
       (fn []
         (loop []
-          (if (stop?)
-            :detached
-            (do (Thread/sleep (long poll-ms)) (recur))))))))
+          (let [lp (try (records/loop-of loop-key) (catch Exception _ ::unread))]
+            (cond
+              (and (map? lp) (:closed? lp)) (keyword (name (:status lp)))
+              (and (nil? lp) stop? (stop?)) :detached
+              :else (do (Thread/sleep (long poll-ms)) (recur)))))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   with-live-display

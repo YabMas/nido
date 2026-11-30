@@ -42,17 +42,17 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
   follow-holder!
-  "Paint the holder's own run until it lets go, then answer with what it ended
-   on.
+  "Paint the holder's own run until its loop stream ends — for a holder that
+   died, once `reconcile` ends it — then answer with what it ended on.
 
    Whatever it is. Attach asked for no particular work, so any live work is the
    answer to what it asked — which is why there is no kind-and-target comparison
    here. That comparison exists in `join-or-refuse!` to protect a caller who
    NAMED work from watching something else finish, and this caller named none.
 
-   Takes no claim: following is a read. Stopping is keyed on THIS holder rather
-   than on the workstream being claimed at all, or a finished run's frozen
-   report would be painted for as long as its replacement ran.
+   Takes no claim: following is a read. Stopping is keyed on THIS holder's
+   stream rather than on the workstream being claimed at all, or a finished
+   run's frozen report would be painted for as long as its replacement ran.
 
    WHOSE CLAIM IT IS ONCE FOLLOWING STOPS is what says whether the report is
    this invocation's answer. `read-live` may hand back the previous holder's
@@ -71,8 +71,11 @@
                     " — Ctrl-C detaches, the run keeps going")))
     (frontend/follow! {:loop-key    (records/loop-key project (:run-id holder))
                        :render-fn   (frame-for project ws-id holder)
+                       ;; Followed until the holder's stream ends, which `reconcile` does for a
+                       ;; holder that died; asked only while the holder has opened no stream.
                        :stop? #(not= (:run-id holder)
-                                     (:run-id (activity/read-live project ws-id)))})
+                                     (:run-id (try (activity/read-live project ws-id)
+                                                   (catch Exception _ holder))))})
     ;; Asked here rather than at attach time because a terminal report cannot
     ;; answer it: a run finalizes its report and then holds the claim through
     ;; its post-processing, so `already finished` is the normal state of a

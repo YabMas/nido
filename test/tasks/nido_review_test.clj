@@ -15,6 +15,7 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.test.claims :as claims]
    [nido.coordinator.lane.pipeline :as pipeline]
+   [nido.review.frontend :as frontend]
    [nido.review.layers :as layers]
    [nido.review.loop :as rloop]
    [nido.review.pass :as pass]
@@ -2811,6 +2812,29 @@
     (is (nil? appended) "nothing is appended")
     (is (nil? entered) "and no round runs")
     (is (str/includes? out "entry 6 is a newer baseline"))))
+
+(deftest a-stopped-re-survey-is-read-off-the-design-review-it-ran-inside
+  ;; A baseline re-survey inside a design review opens no stream: its report is its own records on
+  ;; the review's stream, and it is a baseline run whatever its id's prefix says.
+  (let [nested "design-loop-x-resurvey-1"
+        read   (atom nil)
+        report {:status "amend-touched-code" :target {:cwd "/wt"}
+                :rounds [{:round 2
+                          :phases [{:phase "judge" :judged-seq 4}
+                                   {:phase "amend" :tree {:amendment {:path "/a.edn" :state "record"}}}]}]}]
+    (with-redefs [config/read-projects (constantly {"nido" {}})
+                  ws/list-ids          (fn [_] ["ws-1"])
+                  ws/entries-of        (fn [_ _ fmt]
+                                         (if (= fmt :baseline-review)
+                                           [{:format :baseline-review :run-id nested :within-run "design-loop-x"}]
+                                           []))
+                  frontend/run-report  (fn [project ref] (reset! read [project ref]) report)]
+      (let [{:keys [appended entered]} (append-stopped nested 4)]
+        (is (= [:nido {:run-id nested :within-run "design-loop-x"}] @read)
+            "read through the design review it ran inside")
+        (is (= "/a.edn" (:answer appended)))
+        (is (= :baseline (:kind appended)) "a baseline run, not the design its id is prefixed with")
+        (is (= {:cwd "/wt" :seq 5 :caller "amend:append"} entered))))))
 
 (deftest only-an-amend-touched-code-stop-sets-an-answer-aside
   (let [[run-id _] (stopped-run! "amend-invalid")

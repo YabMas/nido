@@ -211,7 +211,8 @@
                       :code (slurp (str (fs/path d "src" "a.clj")))
                       :decl (slurp (str (fs/path d "canvas" "d.clj")))
                       :new  (fs/exists? (fs/path d "canvas" "e.clj"))
-                      :ws   (workspaces home)}))]
+                      :ws   (workspaces home)})
+                   {:remove? true})]
         (is (= dir (:dir seen)))
         (is (= "base code\n" (:code seen)) "the code is the fork point's")
         (is (= "the design's declaration\n" (:decl seen)) "the declaration is the worktree's")
@@ -231,7 +232,8 @@
       (spit (str (fs/path work "src" "a.clj")) "the change\n")
       (is (thrown-with-msg? Exception #"boom"
                             (tree/with-reading! work {:rev base :overlay []} "round-2" dir
-                              (fn [_] (throw (ex-info "boom" {}))))))
+                              (fn [_] (throw (ex-info "boom" {})))
+                              {:remove? true})))
       (is (not (fs/exists? dir)))
       (is (not (str/includes? (workspaces home) "round-2")))
       (finally (fs/delete-tree root)))))
@@ -246,7 +248,22 @@
       (is (= "base code\n"
              (tree/with-reading! work {:rev base :overlay []} "round-4" dir
                (fn [d] (slurp (str (fs/path d "src" "a.clj")))))))
-      (is (not (fs/exists? dir)))
+      (finally (fs/delete-tree root)))))
+
+(deftest a-loop-s-tree-is-left-for-the-reaper
+  ;; A loop's tree is read for its run, and goes only once that run's stream has ended and no
+  ;; claim names it (`reap-ended!`) — not when the function reading it returns or throws.
+  (let [{:keys [root home work base]} (repo!)
+        dir   (str (fs/path root "runs" "design-loop-y" "tree"))
+        dir-2 (str (fs/path root "runs" "design-loop-z" "tree"))]
+    (try
+      (tree/with-reading! work {:rev base :overlay []} "design-loop-y" dir (fn [_] :done))
+      (is (fs/exists? dir) "kept after the function returns")
+      (is (str/includes? (workspaces home) "design-loop-y"))
+      (is (thrown-with-msg? Exception #"boom"
+                            (tree/with-reading! work {:rev base :overlay []} "design-loop-z" dir-2
+                              (fn [_] (throw (ex-info "boom" {}))))))
+      (is (fs/exists? dir-2) "and after it throws")
       (finally (fs/delete-tree root)))))
 
 (deftest a-tree-that-cannot-be-produced-throws-before-the-round

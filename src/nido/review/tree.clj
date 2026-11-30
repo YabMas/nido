@@ -344,21 +344,27 @@
     false (fs/delete-tree dir)
     nil))
 
-(defn ^{:malli/schema [:=> [:cat :Path :map :string :Path [:=> [:cat :Path] :any]] :any]}
+(defn ^{:malli/schema [:=> [:cat :Path :map :string :Path [:=> [:cat :Path] :any]
+                            [:? [:map [:remove? {:optional true} :boolean]]]] :any]}
   with-reading!
   "Call `f` with the directory `plan` names, and answer what it answers.
 
    A plan naming a directory is handed through. A plan naming a revision is produced first — a
    jj workspace named `ws-name` at `dir`, checked out at the revision, with the worktree's
-   overlay dirs copied over the revision's — and removed when `f` returns or throws, so the
-   repo lists no workspace of the round's after it. `dir` must not exist; its parent is
-   created when missing, because jj adds no workspace under a parent that does not exist and
-   a round's tree sits in a run directory nothing has written yet. Throws when the
-   workspace cannot be added, before `f` is called: a round has no tree to fall back to that
-   would not be the wrong one. Throws, too, when the workspace cannot be removed, rather than
-   answer as though it were gone; when `f` threw as well, that failure rides on f's throw. A
-   plan that `reading` refused throws before `f` is called, naming why: no other tree stands in."
-  [worktree {:keys [rev overlay refused] :as plan} ws-name dir f]
+   overlay dirs copied over the revision's. `dir` must not exist; its parent is created when
+   missing, because jj adds no workspace under a parent that does not exist and a round's tree
+   sits in a run directory nothing has written yet. Throws when the workspace cannot be added,
+   before `f` is called: a round has no tree to fall back to that would not be the wrong one. A
+   plan that `reading` refused throws before `f` is called, naming why: no other tree stands in.
+
+   A loop's tree is left where it is when `f` returns or throws: it is read for the loop's run,
+   and goes only once that run's loop stream has ended and no claim names it (`reap-ended!`) —
+   the loop may still be inside its run, and a stopped one never gets back here. A caller that is
+   no loop's run, and so has no stream to be reaped by, passes `{:remove? true}`: the workspace
+   is then removed when `f` returns or throws, so the repo lists none of its after it, and a
+   removal that fails throws rather than answer as though it were gone — when `f` threw as well,
+   that failure rides on f's throw."
+  [worktree {:keys [rev overlay refused] :as plan} ws-name dir f & [{:keys [remove?]}]]
   (cond
     refused
     (throw (ex-info (str "refused: " refused) {:refused refused}))
@@ -384,10 +390,11 @@
                      (f (str dir))
                      (catch Throwable t
                        ;; A removal that fails too is carried on f's throw, not put in its place.
-                       (try (remove-workspace! worktree ws-name dir)
-                            (catch Throwable removal (.addSuppressed t removal)))
+                       (when remove?
+                         (try (remove-workspace! worktree ws-name dir)
+                              (catch Throwable removal (.addSuppressed t removal))))
                        (throw t)))]
-        (remove-workspace! worktree ws-name dir)
+        (when remove? (remove-workspace! worktree ws-name dir))
         answer))))
 
 (defn- held-claims
@@ -437,11 +444,10 @@
    names reaped (a run's own tree is named for its run) and, for each one jj would not remove,
    why.
 
-   `with-reading!` removes a tree only from inside the round, so a round that never gets back
-   there leaves its tree behind: a stopped round ends through its shutdown hook, which seals the
-   report while the round is still inside `f`, and the process exits before the removal runs.
-   The tree stays on disk and stays registered, and every later jj operation in the repo carries
-   it. This is the removal such a round never reached.
+   This is the one removal a loop's reading tree has: `with-reading!` leaves it in place, since
+   the loop may still be inside its run, and a stopped round never gets back there. Until it
+   runs the tree stays on disk and stays registered, and every later jj operation in the repo
+   carries it.
 
    A run has ended when the core holds its loop stream ended. An unended stream is left whatever
    its age, as is a run with no stream, or any run while the core cannot answer: nothing here can

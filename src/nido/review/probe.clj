@@ -252,7 +252,10 @@
                                 (in-parallel (or parallel 4)
                                              (for [j js]
                                                #(merge (select-keys j [:round :variant :rep :dir])
-                                                       (run-one! plan cwd j))))))))
+                                                       (run-one! plan cwd j)))))
+                              ;; A probe is no loop's run: no stream ends for it, so nothing
+                              ;; else would ever remove its tree.
+                              {:remove? true})))
       (range) rounds))))
 
 ;; ── Grading: is a finding about the design, or about its implementation? ─────
