@@ -23,6 +23,26 @@
     (is (= [:run-started :phase-started] (take 2 (map :kind @sent)))
         "every event folded reaches the stream, and nothing is written to a file")))
 
+(deftest a-loop-run-inside-another-is-kept-on-its-stream-and-not-folded
+  (let [a      (frontend/report-atom nil)
+        sent   (atom [])
+        _      (frontend/open-sink! (frontend/sink-of a) #(swap! sent conj %))
+        emit   (frontend/emit-fn a clock false)
+        within (frontend/within-emit-fn a)]
+    (emit {:event :run-started :run-id "r" :cwd "/w" :base "main" :at "2026-06-30T14:00:00Z"})
+    (emit {:event :phase-started :iter 1 :phase :judge :at "2026-06-30T14:00:01Z"})
+    (within "r-resurvey-1" {:event :run-started :run-id "r-resurvey-1" :cwd "/w" :at "2026-06-30T14:00:02Z"})
+    (within "r-resurvey-1" {:event :phase-started :iter 1 :phase :judge :at "2026-06-30T14:00:03Z"})
+    (is (= [{:kind :within-run :run-id "r-resurvey-1"
+             :record {:kind :phase-started :iter 1 :phase :judge :at "2026-06-30T14:00:03Z"}}]
+           (take-last 1 @sent))
+        "the nested run's events reach this loop's stream, each naming the run that emitted it")
+    (let [rs (map-indexed (fn [i r] (assoc r :seq (inc i))) @sent)]
+      (with-redefs [records/loop-records (fn [& _] (vec rs))]
+        (is (= 1 (count (:rounds (frontend/read-report "k"))))
+            "and the stream folds to this loop's report alone, its rounds not renumbered")
+        (is (= (:rounds @a) (:rounds (frontend/read-report "k"))))))))
+
 (deftest an-interrupt-sent-from-the-shutdown-hook-is-waited-for
   (let [a       (atom nil)
         flushed (atom [])

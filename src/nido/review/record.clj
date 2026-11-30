@@ -10688,10 +10688,12 @@
    the premise the round called wrong was never re-checked: no amendment of the design can make
    it true, and the next round would read the same design against the same baseline.
 
-   The nested loop emits nothing into this run's report: its rounds are not this
-   run's rounds, and folding them in would renumber both. What it does write is
-   the ledger — every baseline review and every superseding baseline — so the
-   trajectory survives where a reader looks for it.
+   The nested loop is part of this run, under its claim: it opens no stream of its own, and every
+   event it emits is kept on this run's stream as a `:within-run` record naming it
+   (`:emit-within`, `frontend/within-emit-fn`), which this run's report does not fold — its rounds
+   are not this run's rounds, and folding them in would renumber both. It also writes the ledger —
+   every baseline review and every superseding baseline — so the trajectory survives where a
+   reader looks for it.
 
    Any non-:sufficient outcome is terminal HERE. A design round cannot proceed on
    a baseline the baseline loop could not make true, and re-judging the design
@@ -10732,7 +10734,9 @@
                                   :within-run run-id
                                   :budget budget
                                   :reviewer reviewer
-                                  :emit (fn [_])
+                                  :emit (if-let [within (get-in ctx [:config :emit-within])]
+                                          (partial within nested-id)
+                                          (fn [_]))
                                   :baseline    cited
                                   :refuted     refuted
                                   ;; Exactly what this round found wrong, settled or not, and no

@@ -1682,6 +1682,20 @@
       (is (= "design-loop-7" (:within-run @seen)))
       (is (str/starts-with? (:run-id @seen) "design-loop-7-resurvey-")))))
 
+(deftest a-resurveys-events-go-to-the-design-runs-stream
+  (let [seen (atom nil)
+        kept (atom [])]
+    (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-1"])
+                  ws/latest-entry            (constantly a-design)
+                  stages/cited-baseline      (constantly {:format :baseline})
+                  tree/reading               (fn [_ _ cwd _] {:dir cwd})
+                  rloop/run-loop             (fn [cfg] (reset! seen cfg) {:status :no-progress})]
+      (#'record/resurvey! (ctx :config {:cwd "/w" :run-id "design-loop-7"
+                                        :emit-within (fn [id e] (swap! kept conj [id e]))}))
+      ((:emit @seen) {:event :run-started})
+      (is (= [[(:run-id @seen) {:event :run-started}]] @kept)
+          "the nested loop's events are the design run's, each naming the re-survey that emitted it"))))
+
 ;; ── A re-survey that cannot pass by carrying ────────────────────────────────
 ;;
 ;; Three runs on one workstream refuted a baseline claim, re-surveyed, and had the nested loop find

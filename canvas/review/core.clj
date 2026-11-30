@@ -493,6 +493,10 @@
   (Operation emit-fn "The emit function: fold each event into the report, append it to the loop's
     stream, and show it."
     {:signature [:=> [:catn [:report-atom :any] [:clock :any] [:plain? :boolean] [:sink [:? :any]]] :any]})
+  (Operation within-emit-fn "The emit function of a loop run inside this one — a baseline
+    re-survey inside a design review — keeping each event it emits on this loop's stream under the
+    nested run's id, unfolded into this loop's report."
+    {:signature [:=> [:catn [:report-atom :any]] :any]})
   (Operation report-atom "The atom a loop holds its report in, carrying the sink its records go to."
     {:signature [:=> [:catn [:report :map]] :any]})
   (Operation open-sink! "Give a sink the append its records are written with from now on, after

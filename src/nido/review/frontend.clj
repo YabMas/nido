@@ -130,6 +130,9 @@
               :report-final   (:report rec)
               :report-amended (merge r (:changes rec))
               :progress       r
+              ;; A loop run inside this one — a baseline re-survey inside a design review — keeps
+              ;; its events here, and its rounds are not this loop's rounds (`within-emit-fn`).
+              :within-run     r
               (report/apply-event r (record->event rec) nil)))
           report rs))
 
@@ -181,6 +184,18 @@
                                  (count f))))}
         open (assoc :judged (count (filter #(number? (:findings %)) (:layers open)))
                     :of     (count (:layers open)))))))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  within-emit-fn
+  "Build the emit fn of a loop run inside `report-atom`'s loop — a baseline re-survey inside a
+   design review, which is part of that review's run and opens no stream of its own: answers
+   (fn [nested-run-id event]) appending each event to this loop's stream as a `:within-run` record
+   naming the nested run that emitted it. This loop's report does not fold them, since folding
+   them in would renumber both runs' rounds."
+  [report-atom]
+  (let [sink (sink-of report-atom)]
+    (fn [nested-id event]
+      (sink-append! sink {:kind :within-run :run-id (str nested-id) :record (event->record event)}))))
 
 (defn ^{:malli/schema [:=> [:cat :any :any :boolean [:? :any]] :any]}
   emit-fn

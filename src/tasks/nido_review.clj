@@ -2449,6 +2449,9 @@
                                  :budget budget
                                  :reviewer reviewer
                                  :clock clock :emit emit
+                                 ;; A baseline re-survey this round runs is part of this run: its
+                                 ;; events go to this loop's stream (`record/resurvey!`).
+                                 :emit-within (frontend/within-emit-fn report-atom)
                                  :pipeline pipeline
                                  ;; Both record pipelines judge in their first
                                  ;; stage. The diff loop passes none: its last
