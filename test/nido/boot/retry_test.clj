@@ -647,3 +647,20 @@
         (is (nil? (the-record)) "nothing was opened, so nothing is armed")
         (intake/dispatch-claims! t)
         (is (some? (the-record)) "the envelope was not retired: dispatched again, its unit opened")))))
+
+(deftest a-run-fire-cut-off-before-arming-arms-the-run-its-key-admitted
+  (with-home
+    (fn [c]
+      (let [t (tbp (assoc watched-run :session-name-prefix "groom-"))]
+        (deliver! "page-1@E1")
+        (with-redefs [retry/arm! (fn [& _] (throw (ex-info "stopped" {})))]
+          (intake/dispatch-claims! t))
+        (let [[[k st]] (seq @(:states c))
+              admitted (get-in st [:run :id])]
+          (is (some? admitted) "the run was admitted before the stop")
+          (is (nil? (the-record)))
+          ;; The trigger's prefix changed while the host was down.
+          (intake/dispatch-claims! (tbp (assoc watched-run :session-name-prefix "other-")))
+          (is (= admitted (:run-id (:target (the-record)))) "armed on the run its key admitted")
+          (is (= 1 (count @(:states c))) "no second run")
+          (is (= (str "run:brian/" admitted) k)))))))

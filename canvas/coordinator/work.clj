@@ -475,8 +475,12 @@
     "Start the run a fire of a `:run?` trigger asks for: no workstream, one turn of the trigger's
      skill with no ask tool, in a session of the trigger's profile, told where its artifacts go;
      keyed by the trigger and the fire's event identity so an envelope dispatched again starts no
-     second run, its id named from that key. Answers {:result :opened|:refused :run-id}."
-    {:signature [:=> [:catn [:routed :map]] :map] :delegates [fire-key]})
+     second run, its id named from that key and nothing else of the trigger's config — or, given
+     one, the run a retry attempt recorded. Answers {:result :opened|:refused :run-id}, :run-id the
+     run the core recorded under the key, so a dispatch again names the run its key admitted."
+    {:signature [:function [:=> [:catn [:routed :map]] :map]
+                 [:=> [:catn [:routed :map] [:id :string]] :map]]
+     :delegates [fire-key]})
   (Operation start-run!
     "`start-reaction!`, answering its :result."
     {:signature [:=> [:catn [:routed :map]] :keyword] :delegates [start-reaction!]})

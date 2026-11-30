@@ -3676,46 +3676,47 @@
     (:agent trigger) (assoc :executor (:agent trigger))))
 
 (defn- run-id-of
-  "The id of the run a fire `routed` of a `:run?` trigger names: its prefix and a suffix of its
-   key when it carries an envelope identity, else fresh."
+  "The id of the run a fire `routed` of a `:run?` trigger names. One carrying an envelope identity
+   is named from exactly what its command key is made of — the trigger's name and that key's
+   digest — and from no other trigger config, so every dispatch of it, whatever the config has
+   become since, names the run its key admitted. One made by hand, keyed by nothing that repeats,
+   is named fresh under the trigger's session-name prefix."
   [{:keys [project trigger] :as routed}]
   (let [tname (name (:name trigger))]
-    (str (or (:session-name-prefix trigger) (str tname "-"))
-         (if (:event-id routed)
-           (digest8 (fire-key "run" project tname routed nil))
-           (subs (str (random-uuid)) 0 8)))))
+    (if (:event-id routed)
+      (str tname "-" (digest8 (fire-key "run" project tname routed nil)))
+      (str (or (:session-name-prefix trigger) (str tname "-")) (subs (str (random-uuid)) 0 8)))))
 
 (defn ^{:malli/schema [:function [:=> [:cat :map] :map] [:=> [:cat :map :string] :map]]}
   start-reaction!
   "Start the run a fire `routed` ({:project :trigger :payload}) of a `:run?` trigger asks for: its
-   id the trigger's session-name prefix (else its name) and a suffix — derived from the fire's
-   key when it carries an envelope identity, else fresh — its artifacts directory made, and
-   `:start-run` sent to the core keyed by the trigger and the fire's event identity (`fire-key`),
-   so an envelope dispatched again is answered rather than run twice. Its turn runs the trigger's
-   skill on the rendered payload, offered no ask tool, in a session of the trigger's profile.
-   Answers {:result :opened|:refused :run-id}; throws when the core committed nothing
-   (`wcore/committed!`). Given `id`, the run is that one — a retry attempt's recorded target —
-   rather than the one the trigger's current config names."
+   id named from the fire's key when it carries an envelope identity, else fresh (`run-id-of`) —
+   its artifacts directory made, and `:start-run` sent to the core keyed by the trigger and the fire's event identity
+   (`fire-key`), so an envelope dispatched again is answered rather than run twice. Its turn runs
+   the trigger's skill on the rendered payload, offered no ask tool, in a session of the trigger's
+   profile. Answers {:result :opened|:refused :run-id}, :run-id the run the core recorded under
+   that key — the one an earlier dispatch admitted, when one did — else the one it named; throws
+   when the core committed nothing (`wcore/committed!`). Given `id`, the run it names is that one
+   — a retry attempt's recorded target."
   ([routed] (start-reaction! routed (run-id-of routed)))
   ([{:keys [project trigger payload] :as routed} id]
    (let [tname (name (:name trigger))
          goal  (str/trim (str (name (:skill trigger)) " " (or (:title payload) (:id payload) "")))]
      (fs/create-dirs (cstate/run-artifacts-dir id))
-     {:run-id id
-      :result
-      (if (wcore/admitted?
-           (wcore/committed!
-            (wcore/request!
-             {:op      :command
-              :ws      (core-client/run-key project id)
-              :key     (fire-key "run" project tname routed (or (:id payload) id))
-              :command {:command :start-run
-                        :run     (cond-> {:id id :project (name project) :trigger tname :goal goal
-                                          :payload payload :fired-at (str (java.time.Instant/now))}
-                                   (:session-profile trigger) (assoc :profile (:session-profile trigger)))
-                        :spec    (run-spec trigger payload id)}})))
-        :opened
-        :refused)})))
+     (let [o        (wcore/committed!
+                     (wcore/request!
+                      {:op      :command
+                       :ws      (core-client/run-key project id)
+                       :key     (fire-key "run" project tname routed (or (:id payload) id))
+                       :command {:command :start-run
+                                 :run     (cond-> {:id id :project (name project) :trigger tname :goal goal
+                                                   :payload payload :fired-at (str (java.time.Instant/now))}
+                                            (:session-profile trigger) (assoc :profile (:session-profile trigger)))
+                                 :spec    (run-spec trigger payload id)}}))
+           ;; A repeated key is answered with the events it admitted: their run is this fire's.
+           admitted (some #(get-in % [:run :id]) (:events o))]
+       {:run-id (or admitted id)
+        :result (if (wcore/admitted? o) :opened :refused)}))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :keyword]}
   start-run!
