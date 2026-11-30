@@ -8,14 +8,14 @@
    [nido.platform.core :as core]))
 
 (defn- run [kind day status rounds minutes]
-  {:kind kind :day day :status status :outcome (trend/outcome status)
+  {:kind kind :day day :status status :outcome (#'trend/outcome status)
    :rounds rounds :minutes minutes})
 
 (deftest a-run-is-converged-handed-or-failed
-  (is (= :converged (trend/outcome "proceed")))
-  (is (= :handed (trend/outcome "asked")))
-  (is (= :handed (trend/outcome "stalled")))
-  (is (= :failed (trend/outcome "interrupted"))))
+  (is (= :converged (#'trend/outcome "proceed")))
+  (is (= :handed (#'trend/outcome "asked")))
+  (is (= :handed (#'trend/outcome "stalled")))
+  (is (= :failed (#'trend/outcome "interrupted"))))
 
 (deftest a-report-names-its-loop-by-its-run-id
   (is (= {:run-id "design-loop-1" :kind :design :day "2026-10-21" :status "asked"
