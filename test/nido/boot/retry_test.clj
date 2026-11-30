@@ -313,7 +313,9 @@
   (with-home
     (fn [c]
       (let [t   (tbp watched)
-            env {:broadcast {:type :test-src :source-config {:type :test-src :view :bugs :project :brian}
+            ;; Routing reads an envelope's identity from its top-level :id, as the queue writes it.
+            env {:id        "page-1@E1"
+                 :broadcast {:type :test-src :source-config {:type :test-src :view :bugs :project :brian}
                              :event-id "page-1@E1" :payload {:id "BR-9" :title "Crash"}}}]
         (deliver-as! "page-1@E1")
         (intake/dispatch-claims! t)
@@ -325,8 +327,9 @@
               sent (count @(:sent c))]
           (is (= 1 (:ordinal r)))
           ;; The envelope dispatched again, as a restart does with a claimed one.
-          (intake/dispatch! env t)
-          (intake/dispatch! env t)
+          (let [said (with-out-str (intake/dispatch! env t) (intake/dispatch! env t))]
+            (is (= 2 (count (re-seq #"repeat — starts nothing page-1@E1" said)))
+                "each repeat is answered by real-change-supersedes' replay branch"))
           (is (= 1 (count (retry/records))) "one record for the identity")
           (is (= r (the-record)) "the record is untouched: no budget renewed, no ordinal reset")
           (is (= sent (count @(:sent c))) "the repeat sends nothing to the core"))))))
