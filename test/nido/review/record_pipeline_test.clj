@@ -3516,6 +3516,27 @@
     (reset! streams {})
     (is (= {} (inherit (ctx))) "a run the core holds no loop of carries nothing")))
 
+(deftest a-re-survey-hands-the-next-run-what-it-left-unread
+  ;; A baseline re-survey inside a design review opens no stream: what it did is its :within-run
+  ;; records on the design review's stream, and the next run's judge is still put its questions.
+  (let [kd     (records/loop-key :nido "design-loop-d")
+        nested "design-loop-d-resurvey-1"
+        within (fn [event] {:kind :within-run :run-id nested :record (frontend/event->record event)})
+        rs     [{:kind :report-opened :report {:run-id "design-loop-d"}}
+                (within {:event :run-started :run-id nested :cwd "/w" :at "2026-11-30T00:00:00Z"})
+                (within {:event :phase-started :iter 1 :phase :judge :at "2026-11-30T00:00:01Z"})
+                (within {:event :phase-finished :iter 1 :phase :judge :ctx {} :at "2026-11-30T00:00:02Z"})
+                (within {:event :phase-started :iter 1 :phase :amend :at "2026-11-30T00:00:03Z"})
+                (within {:event :phase-finished :iter 1 :phase :amend :at "2026-11-30T00:00:04Z"
+                         :ctx {:stale ["c1"] :stale-because {"c1" "finding 1: moved"}}})]
+        inherit (fn []
+                  (with-redefs [records/loop-records (fn [k & _] (if (= k kd) rs []))
+                                ws/entries-of        (fn [_ _ _] [{:run-id nested :within-run "design-loop-d"}
+                                                                  {:run-id "r1"}])]
+                    (#'record/inherited-stale (ctx) [:nido "ws"] :baseline-review a-baseline)))]
+    (is (= {"c1" "finding 1: moved"} (inherit))
+        "the re-survey's amendment is read off the design review's stream, not off a stream of its own")))
+
 (deftest an-amender-is-told-what-the-run-before-it-questioned
   (let [p (record/amend-prompt {:baseline a-baseline :findings [a-finding] :out-path "/x"
                                 :inherited-stale {"c1" "finding 2: a second summing path"}})]

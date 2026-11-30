@@ -690,8 +690,8 @@
   settled
   "The subjects of `record` whose latest judgement at `reading` — `{:code-identity
    :subject-identities}`, what the judge is about to read — confirmed them, as `{id {:ws-id :seq
-   :run-id :judged-by}}`, naming that judgement and, when it carries them, the run that made it and
-   who answered it (what a reading pairing with it has to be `independent?` of).
+   :run-id :within-run :judged-by}}`, naming that judgement and, when it carries them, the run that
+   made it, the run that one was nested in, and who answered it (what a reading pairing with it has to be `independent?` of).
 
    A subject is confirmed here when a baseline review or a design decision, on any of `ledgers`,
    named its id in :confirmed and said where it read it (:checked-at), while judging a record nobody
@@ -721,6 +721,8 @@
                      [id (cond-> {:ws-id (:ws-id latest) :seq (get-in latest [:judgement :seq])}
                            (get-in latest [:judgement :run-id])
                            (assoc :run-id (get-in latest [:judgement :run-id]))
+                           (get-in latest [:judgement :within-run])
+                           (assoc :within-run (get-in latest [:judgement :within-run]))
                            (get-in latest [:judgement :judged-by])
                            (assoc :judged-by (get-in latest [:judgement :judged-by])))]))))
          (bearings ledgers record reading effective))))
@@ -756,8 +758,8 @@
 (defn ^{:malli/schema [:=> [:cat [:maybe [:vector :map]] :map :map :map] :map]}
   owed-readings
   "The subjects of `record` whose latest judgement at `reading` ruled them :owed and said where it
-   read that, over a record nobody retracted, as `{id {:ws-id :seq :run-id :judged-by
-   :first-reading}}` — `settled`'s row, keyed as `settled` keys it. Never in `settled`: a claim not
+   read that, over a record nobody retracted, as `{id {:ws-id :seq :run-id :within-run
+   :judged-by :first-reading}}` — `settled`'s row, keyed as `settled` keys it. Never in `settled`: a claim not
    yet true of the tree is put to every judge. It is only what another judge's reading pairs with,
    whichever run made it. :first-reading is true when the reading before it at the key was not a
    confirmation or an owed ruling by an `independent?` judge, so it is still owed a second."
@@ -768,7 +770,7 @@
                       before (when (next bearing) (peek (pop bearing)))]
                   (when owed?
                     [id (cond-> (merge {:ws-id ws-id :seq (:seq judgement)}
-                                       (select-keys judgement [:run-id :judged-by]))
+                                       (select-keys judgement [:run-id :within-run :judged-by]))
                           (not (and before
                                     (or (:owed? before) (not (:breaks? before)))
                                     (independent? (get-in before [:judgement :judged-by])

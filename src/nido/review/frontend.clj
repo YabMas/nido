@@ -151,6 +151,21 @@
   [k]
   (fold-records nil (records/loop-records k)))
 
+(defn ^{:malli/schema [:=> [:cat :any :map] [:maybe :map]]}
+  run-report
+  "The report review run `ref` (`{:run-id :within-run}`, as a ledger entry names its run) of
+   `project` folds to in the core, or nil when the core holds none. A run nested in another — a
+   baseline re-survey inside a design review, `:within-run` naming that review — has no stream of
+   its own: its report is its own `:within-run` records on the enclosing run's stream, folded
+   alone. Every reader of what a run did by the run a ledger entry names goes through here, so a
+   nested run reads as one. Throws when the core cannot be reached."
+  [project {:keys [run-id within-run]}]
+  (if within-run
+    (fold-records nil (->> (records/loop-records (records/loop-key project (str within-run)))
+                           (filter #(and (= :within-run (:kind %)) (= (str run-id) (str (:run-id %)))))
+                           (map :record)))
+    (read-report (records/loop-key project (str run-id)))))
+
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :map]]}
   round-progress
   "How far a running round has got, read off the report it keeps as it goes:

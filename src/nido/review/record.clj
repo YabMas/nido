@@ -7965,25 +7965,27 @@
         (seq withdrawn)                  (assoc :contradicts-held-clause withdrawn)))))
 
 (defn- run-status
-  "The status a review run `run-id` ended in, read off its loop stream in the core, or nil when
-   the core holds no such loop or cannot answer. A run's own account of itself — `interrupted`,
-   `max-iters`, `sufficient` — which is what a reader joining two runs by hand went to the run
-   dir for."
-  [run-id]
-  (try (some-> (records/loop-of-run (str run-id)) second :status name)
+  "The status review run `ref` (`{:run-id :within-run}`) of `project` ended in, read off the core,
+   or nil when the core holds no such run or cannot answer: its own loop stream's status, or for a
+   run nested in another, the status its report there (`frontend/run-report`) ends with. A run's
+   own account of itself — `interrupted`, `max-iters`, `sufficient` — which is what a reader
+   joining two runs by hand went to the run dir for."
+  [project {:keys [run-id within-run] :as ref}]
+  (try (if within-run
+         (some-> (frontend/run-report project ref) :status name)
+         (some-> (records/loop-of (records/loop-key project (str run-id))) :status name))
        (catch Exception _ nil)))
 
 (defn- unread-stale
-  "The questions run `run-id` of `project`'s last amender put, as `{id reason}`, off the report
-   its loop stream in the core folds to. These are read only when the run ended on that
-   amendment, so no judge of the run read them after. Otherwise, or when the core holds no such
-   loop or cannot answer, `{}`. An amendment may be appended, refused or put back. In each case
-   its :stale says a repair made a subject false, and a run that ends there leaves the statement
-   where no judge reads it."
-  [project run-id]
+  "The questions review run `ref` (`{:run-id :within-run}`) of `project`'s last amender put, as
+   `{id reason}`, off the report it folds to in the core (`frontend/run-report`). These are read
+   only when the run ended on that amendment, so no judge of the run read them after. Otherwise,
+   or when the core holds no such run or cannot answer, `{}`. An amendment may be appended,
+   refused or put back. In each case its :stale says a repair made a subject false, and a run
+   that ends there leaves the statement where no judge reads it."
+  [project ref]
   (let [id-of #(if (keyword? %) (name %) (str %))]
-    (or (try (let [last-phase (->> (frontend/read-report (records/loop-key project (str run-id)))
-                                   :rounds (mapcat :phases) last)]
+    (or (try (let [last-phase (->> (frontend/run-report project ref) :rounds (mapcat :phases) last)]
                (when (= "amend" (id-of (:phase last-phase)))
                  (let [why (into {} (for [[k v] (:stale-because last-phase)] [(id-of k) v]))]
                    (into {} (for [id (:stale last-phase)]
@@ -8001,9 +8003,9 @@
   (or (when (and project subject (= 1 (:iter ctx)) (not (get-in ctx [:carry :under-repair])))
         (let [run-id (str (get-in ctx [:config :run-id]))
               before (->> (ws/entries-of project ws-id judged)
-                          (keep :run-id) (map str) (remove #{run-id}) last)]
+                          (filter :run-id) (remove #(= run-id (str (:run-id %)))) last)]
           (when before
-            (not-empty (select-keys (unread-stale project before) (keys (settled/subjects subject)))))))
+            (not-empty (select-keys (unread-stale project (select-keys before [:run-id :within-run])) (keys (settled/subjects subject)))))))
       {}))
 
 (defn- continues
@@ -8013,22 +8015,25 @@
    still counts (`running`, over `lineage`). A run that starts where another stopped owes a
    reader that join — its first round pairs, inherits and re-judges what those runs left, and
    the ledger's :run-id stamps are otherwise the only trace. :status is each run's own
-   (`run-status`), or \"unknown\" when its report is gone. Empty past round 1, where the run
+   (`run-status`, a re-survey's off the run it is nested in), or \"unknown\" when the core
+   holds no such run. Empty past round 1, where the run
    reads its own amendments, and for a run with no id."
-  [run-id iter standing running lineage]
+  [project run-id iter standing running lineage]
   (when (and run-id (= 1 iter))
     (let [counted (set (keys running))
           refuters (for [j lineage
                          :when (some #(or (counted (some-> (:claim-id %) str))
                                           (counted (some-> (:check %) name)))
                                      (:findings j))]
-                     (:run-id j))]
-      (->> (concat (map :run-id (vals standing)) refuters)
-           (remove nil?)
-           (remove #{(str run-id)})
-           distinct
-           sort
-           (mapv (fn [id] {:run-id id :status (or (run-status id) "unknown")}))))))
+                     j)]
+      (->> (concat (vals standing) refuters)
+           (filter :run-id)
+           (map #(cond-> {:run-id (str (:run-id %))}
+                   (:within-run %) (assoc :within-run (str (:within-run %)))))
+           (remove #(= (str run-id) (:run-id %)))
+           (group-by :run-id)
+           (sort-by key)
+           (mapv (fn [[id [ref]]] {:run-id id :status (or (run-status project ref) "unknown")}))))))
 
 (defn- answered-ask-findings
   "The question decision `j` put to a person, as findings at the ids it was about, when a person
@@ -8368,11 +8373,11 @@
                       (when (:seq subject) {:judged-seq (:seq subject)})
                       (when-let [m (:tree-moved judged)] {:tree-moved m})
                       (when again {:rejudged again})
-                      (when-let [c (seq (continues run-id (:iter ctx) (merge owed standing) running lineage))]
+                      (when-let [c (seq (continues project run-id (:iter ctx) (merge owed standing) running lineage))]
                         {:continues (vec c)})
                       (when-let [h (when (and (= 1 (:iter ctx)) (not (get-in ctx [:carry :under-repair])))
                                      (by-hand ledger :baseline :baseline-seq subject
-                                              (continues run-id (:iter ctx) (merge owed standing) running lineage)
+                                              (continues project run-id (:iter ctx) (merge owed standing) running lineage)
                                               lineage))]
                         {:by-hand h})
                       (when-let [k (seq (knock-on-rows knock-ons asked))] {:knock-ons (vec k)})
@@ -10373,11 +10378,11 @@
                       (when (:seq design) {:judged-seq (:seq design)})
                       (when-let [m (:tree-moved judged)] {:tree-moved m})
                       (when again {:rejudged again})
-                      (when-let [c (seq (continues run-id (:iter ctx) (merge owed standing) running lineage))]
+                      (when-let [c (seq (continues project run-id (:iter ctx) (merge owed standing) running lineage))]
                         {:continues (vec c)})
                       (when-let [h (when (and (= 1 (:iter ctx)) (not (get-in ctx [:carry :under-repair])))
                                      (by-hand ledger :design :design-seq design
-                                              (continues run-id (:iter ctx) (merge owed standing) running lineage)
+                                              (continues project run-id (:iter ctx) (merge owed standing) running lineage)
                                               lineage))]
                         {:by-hand h})
                       (when-let [k (seq (knock-on-rows knock-ons asked))] {:knock-ons (vec k)})
@@ -10753,7 +10758,7 @@
         out (if survey-cwd
               (survey survey-cwd)
               (tree/with-reading! cwd reading nested-id
-                                  (str (fs/path (cstate/run-dir nested-id) "tree")) survey))]
+                                  (str (tree/resurvey-tree (cstate/run-dir run-id) nested-id)) survey))]
         (cond
           (and (= :sufficient (:status out)) (= :carried (resurvey-outcome out)))
           (assoc ctx :resurveyed :carried

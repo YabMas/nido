@@ -421,5 +421,33 @@
               "once the claim is let go the tree is reaped")))
       (finally (fs/delete-tree root)))))
 
+(deftest a-re-survey-s-tree-is-reaped-with-the-design-review-it-ran-inside
+  ;; A re-survey opens no stream of its own: its tree is read for the design review's run, and
+  ;; goes once that run's stream has ended — never while it is still running.
+  (let [{:keys [root home base]} (repo!)
+        runs (str (fs/path root "runs"))]
+    (try
+      (let [nested! (fn [run-id]
+                      (let [dir (str (tree/resurvey-tree (fs/path runs run-id) (str run-id "-resurvey-1")))]
+                        (fs/create-dirs (fs/parent dir))
+                        (jj/jj! home "workspace" "add" "--name" (str run-id "-resurvey-1") "--revision" base dir)
+                        (spit (str (fs/path dir "overlay.txt")) "laid over the revision\n")
+                        (jj/jj! dir "status")
+                        dir))
+            ended   (nested! "design-loop-ended")
+            live    (nested! "design-loop-live")
+            k       (records/open-loop! :p "design-loop-ended" {:ws "p/ws-1" :kind :design-round})
+            _       (records/open-loop! :p "design-loop-live" {:ws "p/ws-1" :kind :design-round})
+            _       (records/end-loop! k :interrupted "2026-01-01T00:00:00Z")
+            {:keys [reaped failed]} (tree/reap-ended! runs)]
+        (is (= ["design-loop-ended-resurvey-1"] reaped))
+        (is (empty? failed))
+        (is (not (fs/exists? ended)) "the ended review's re-survey tree is removed")
+        (is (fs/exists? live) "a running review may still be inside its re-survey")
+        (let [ws (workspaces home)]
+          (is (not (str/includes? ws "design-loop-ended-resurvey-1")))
+          (is (str/includes? ws "design-loop-live-resurvey-1"))))
+      (finally (fs/delete-tree root)))))
+
 (deftest reaping-a-runs-dir-that-does-not-exist-reaps-nothing
   (is (= {:reaped [] :failed []} (tree/reap-ended! "/nonexistent/nido/runs"))))

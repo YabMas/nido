@@ -10,6 +10,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [malli.core :as m]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.workstream :as ws]
@@ -3384,20 +3385,33 @@
 (deftest round-1-names-the-runs-whose-judgements-it-read
   ;; Watched: a run restarted 19 s after its predecessor died in amend-round-2 inherited its
   ;; refutation count and its settled readings, and the report named the predecessor nowhere.
-  (with-redefs [record/run-status (fn [id] ({"baseline-loop-dead" "interrupted"} id))]
+  (with-redefs [record/run-status (fn [_ {id :run-id}] ({"baseline-loop-dead" "interrupted"} id))]
     (let [lineage [{:seq 6 :run-id "baseline-loop-dead" :findings [{:claim-id "citation-helpers"}]}
                    {:seq 4 :run-id "baseline-loop-older" :findings [{:claim-id "withdrawn"}]}
                    {:seq 5 :run-id "baseline-loop-me" :findings [{:claim-id "citation-helpers"}]}]
           standing {"course-store" {:ws-id "ws-1" :seq 6 :run-id "baseline-loop-dead"}
                     "by-hand" {:ws-id "ws-1" :seq 2}}]
       (is (= [{:run-id "baseline-loop-dead" :status "interrupted"}]
-             (#'record/continues "baseline-loop-me" 1 standing {"citation-helpers" 2} lineage))
+             (#'record/continues :nido "baseline-loop-me" 1 standing {"citation-helpers" 2} lineage))
           "the run behind a standing confirmation or a counted refutation, with how it ended — never this run, nor one whose refutation no longer counts")
       (is (= [{:run-id "baseline-loop-gone" :status "unknown"}]
-             (#'record/continues "me" 1 {"c" {:ws-id "ws-1" :seq 1 :run-id "baseline-loop-gone"}} {} []))
+             (#'record/continues :nido "me" 1 {"c" {:ws-id "ws-1" :seq 1 :run-id "baseline-loop-gone"}} {} []))
           "a run whose report is gone is still named")
-      (is (nil? (#'record/continues "baseline-loop-me" 2 standing {"citation-helpers" 2} lineage))
-          "past round 1 the run reads its own amendments, which no earlier run judged"))))
+      (is (nil? (#'record/continues :nido "baseline-loop-me" 2 standing {"citation-helpers" 2} lineage))
+          "past round 1 the run reads its own amendments, which no earlier run judged")))
+  ;; A re-survey inside a design review has no stream of its own: its status is the one its
+  ;; :within-run records on the design review's stream fold to.
+  (with-redefs [records/loop-records
+                (fn [k & _]
+                  (when (= k (records/loop-key :nido "design-loop-d"))
+                    [{:seq 1 :kind :within-run :run-id "design-loop-d-resurvey-1"
+                      :record {:kind :run-started :run-id "design-loop-d-resurvey-1" :cwd "/w" :at "2026-11-30T00:00:00Z"}}
+                     {:seq 2 :kind :within-run :run-id "design-loop-d-resurvey-1"
+                      :record {:kind :run-finalized :status :max-iters :at "2026-11-30T00:01:00Z"}}]))]
+    (is (= [{:run-id "design-loop-d-resurvey-1" :status "max-iters"}]
+           (#'record/continues :nido "me" 1 {"c" {:ws-id "ws-1" :seq 1 :run-id "design-loop-d-resurvey-1"
+                                                  :within-run "design-loop-d"}} {} []))
+        "a re-survey is read off the design review it ran inside, not looked for as a stream of its own")))
 
 (defn- measured-by-hand
   "`record/by-hand` over a ledger holding `entries`, `rows` its index rows and `answers` the seqs of

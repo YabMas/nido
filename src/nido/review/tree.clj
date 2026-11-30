@@ -415,11 +415,27 @@
   [{:keys [run-ids unread?]} run-id]
   (or unread? (contains? run-ids run-id)))
 
+(def ^:private resurvey-trees
+  "The directory, in a design review's run directory, holding the reading trees of the baseline
+   re-surveys run inside it."
+  "resurvey-trees")
+
+(defn ^{:malli/schema [:=> [:cat :Path :string] :Path]}
+  resurvey-tree
+  "Where re-survey `nested-id`, run inside the design review whose run directory is `run-dir`,
+   has its reading tree produced: under that review's run, which it reads for, so the tree is
+   reaped once that review's loop stream has ended and no claim names it (`reap-ended!`). The
+   workspace keeps the re-survey's own name, so it never collides with the review's own tree."
+  [run-dir nested-id]
+  (fs/path run-dir resurvey-trees nested-id))
+
 (defn ^{:malli/schema [:=> [:cat :Path] [:map [:reaped [:sequential :string]]
                                          [:failed [:sequential [:tuple :string :string]]]]]}
   reap-ended!
-  "Remove the produced tree of every run under `runs-dir` whose loop stream the core holds ended,
-   answering the run ids reaped and, for each one jj would not remove, why.
+  "Remove the produced tree of every run under `runs-dir` whose loop stream the core holds ended —
+   its own, and each of the re-surveys run inside it (`resurvey-tree`) — answering the workspace
+   names reaped (a run's own tree is named for its run) and, for each one jj would not remove,
+   why.
 
    `with-reading!` removes a tree only from inside the round, so a round that never gets back
    there leaves its tree behind: a stopped round ends through its shutdown hook, which seals the
@@ -440,21 +456,29 @@
         claims (delay (held-claims))
         ended  (delay (ended-loops))]
     (reduce
-     (fn [acc run]
-       (let [run-id (str (fs/file-name run))
-             dir    (fs/path run "tree")]
-         (if (or (not (fs/directory? dir)) (not (contains? @ended run-id)))
-           acc
-           (try
-             (if (claim-held? @claims run-id)
-               acc
-               (do (case (registered? (str dir) run-id)
-                     true  (remove-workspace! (str dir) run-id dir)
-                     false (do (abandon-forgotten! run-id dir)
-                               (fs/delete-tree dir))
-                     nil   (throw (ex-info "jj would not list the repo's workspaces" {})))
-                   (update acc :reaped conj run-id)))
-             (catch Exception e
-               (update acc :failed conj [run-id (ex-message e)]))))))
+     (fn [acc [run-id ws-name dir]]
+       (if (or (not (fs/directory? dir)) (not (contains? @ended run-id)))
+         acc
+         (try
+           (if (claim-held? @claims run-id)
+             acc
+             (do (case (registered? (str dir) ws-name)
+                   true  (remove-workspace! (str dir) ws-name dir)
+                   false (do (abandon-forgotten! ws-name dir)
+                             (fs/delete-tree dir))
+                   nil   (throw (ex-info "jj would not list the repo's workspaces" {})))
+                 (update acc :reaped conj ws-name)))
+           (catch Exception e
+             (update acc :failed conj [ws-name (ex-message e)])))))
      {:reaped [] :failed []}
-     (sort runs))))
+     ;; Each tree with the run it was read for, which is what decides whether it may go: a run's
+     ;; own, and each re-survey's inside it (`resurvey-tree`) — whose workspace is named for the
+     ;; re-survey, and whose run is the design review's.
+     (for [run  (sort runs)
+           :let [run-id (str (fs/file-name run))
+                 nested (fs/path run resurvey-trees)]
+           tree (cons [run-id run-id (fs/path run "tree")]
+                      (when (fs/directory? nested)
+                        (for [d (sort (fs/list-dir nested))]
+                          [run-id (str (fs/file-name d)) d])))]
+       tree))))
