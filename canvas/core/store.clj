@@ -60,6 +60,9 @@
   (Operation summaries
     "The summary of every workstream of a project, by key: one small row each, never a state."
     {:signature [:=> [:catn [:store :map] [:project :string]] [:map-of :string :map]]})
+  (Operation stamp
+    "The position of the last event applied to one workstream, or nil when it has none."
+    {:signature [:=> [:catn [:store :map] [:ws :string]] [:maybe :int]]})
   (Operation stamps
     "The position of the last event applied to every workstream of a project, by key: it moves
      whenever the state does."

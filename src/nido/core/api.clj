@@ -81,6 +81,7 @@
     :summaries   (if (string? (:project req))
                    {:summaries ((:summaries @session) (:project req))}
                    {:error :project-missing})
+    :stamp       (if (string? (:ws req)) {:stamp ((:stamp @session) (:ws req))} {:error :workstream-missing})
     :stamps      (if (string? (:project req))
                    {:stamps ((:stamps @session) (:project req))}
                    {:error :project-missing})

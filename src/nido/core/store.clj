@@ -154,6 +154,13 @@
   (io/make-parents (io/file path))
   (jdbc/get-connection {:dbtype "sqlite" :dbname (str path)}))
 
+(defn- store-id
+  "The store file at `path` as a key that a file recreated there does not share: path and inode."
+  [path]
+  [(str path) (try (java.nio.file.Files/getAttribute (.toPath (java.io.File. (str path))) "unix:ino"
+                                                     (make-array java.nio.file.LinkOption 0))
+                   (catch Exception _ (Object.)))])
+
 (defn ^{:malli/schema [:=> [:cat :string] :map]} open
   "Open the store at `path` for writing, creating it and its schema if they are absent. Exactly one
    writer may hold it; core-writer is that writer."
@@ -164,7 +171,7 @@
     (widen-unit-status! c)
     (doseq [s schema] (exec! c s))
     (backfill-summaries! c)
-    {:conn c :path (str path)}))
+    {:conn c :path (str path) :id (store-id path)}))
 
 (defn ^{:malli/schema [:=> [:cat :string] :map]} open-reader
   "Open the store at `path` for reading only. Under WAL a reader sees the last committed state and
@@ -172,7 +179,7 @@
   [path]
   (let [c (connect path)]
     (exec! c "PRAGMA query_only=1")
-    {:conn c :path (str path)}))
+    {:conn c :path (str path) :id (store-id path)}))
 
 (defn ^{:malli/schema [:=> [:cat :map] :nil]} close
   "Close a store opened by `open` or `open-reader`."
@@ -284,6 +291,25 @@
 
 ;; ── reads ────────────────────────────────────────────────────────────────────
 
+(defonce ^:private parsed
+  ;; {[store-id ws] [pos state]}: each state parsed once per event position. Readers poll whole
+  ;; projects; re-parsing every stored state's EDN on every read was most of the core's CPU.
+  (atom {}))
+
+(defn- parsed-state
+  "Workstream `ws`'s parsed state at event position `pos`: from `parsed` when it holds that
+   position, else read and parsed now (with the position it was read at)."
+  [store ws pos]
+  (let [k [(:id store) ws]
+        [p st] (get @parsed k)]
+    (if (and st (= p pos))
+      st
+      (when-let [{:keys [state pos]} (jdbc/execute-one! (:conn store) ["SELECT state, pos FROM workstreams WHERE ws = ?" ws]
+                                                        {:builder-fn rs/as-unqualified-lower-maps})]
+        (let [st (edn/read-string state)]
+          (swap! parsed assoc k [pos st])
+          st)))))
+
 (defn ^{:malli/schema [:=> [:cat :map :string] [:maybe :any]]} command-outcome
   "The outcome a command with `key` was answered with, or nil if no such command committed."
   [store key]
@@ -294,9 +320,9 @@
 (defn ^{:malli/schema [:=> [:cat :map :string] :map]} state
   "Workstream `ws`'s committed state; the empty state for a workstream with no events."
   [store ws]
-  (or (some-> (jdbc/execute-one! (:conn store) ["SELECT state FROM workstreams WHERE ws = ?" ws]
-                                 {:builder-fn rs/as-unqualified-lower-maps})
-              :state edn/read-string)
+  (or (some->> (jdbc/execute-one! (:conn store) ["SELECT pos FROM workstreams WHERE ws = ?" ws]
+                                  {:builder-fn rs/as-unqualified-lower-maps})
+               :pos (parsed-state store ws))
       d/empty-state))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :string]]} workstreams
@@ -309,9 +335,9 @@
   "The committed state of every workstream whose id starts with `prefix`, by id."
   [store prefix]
   (into {}
-        (map (fn [{:keys [ws state]}] [ws (edn/read-string state)]))
+        (keep (fn [{:keys [ws pos]}] (some->> (parsed-state store ws pos) (vector ws))))
         (jdbc/execute! (:conn store)
-                       ["SELECT ws, state FROM workstreams WHERE substr(ws, 1, ?) = ? ORDER BY ws"
+                       ["SELECT ws, pos FROM workstreams WHERE substr(ws, 1, ?) = ? ORDER BY ws"
                         (count prefix) prefix]
                        {:builder-fn rs/as-unqualified-lower-maps})))
 
@@ -323,6 +349,13 @@
         (map (fn [{:keys [ws data]}] [ws (edn/read-string data)]))
         (jdbc/execute! (:conn store) ["SELECT ws, data FROM summaries WHERE project = ? ORDER BY ws" project]
                        {:builder-fn rs/as-unqualified-lower-maps})))
+
+(defn ^{:malli/schema [:=> [:cat :map :string] [:maybe :int]]} stamp
+  "The position of the last event applied to workstream `ws`, or nil when it has none: it moves
+   whenever the state does."
+  [store ws]
+  (:pos (jdbc/execute-one! (:conn store) ["SELECT pos FROM workstreams WHERE ws = ?" ws]
+                           {:builder-fn rs/as-unqualified-lower-maps})))
 
 (defn ^{:malli/schema [:=> [:cat :map :string] [:map-of :string :int]]} stamps
   "The position of the last event applied to every workstream of `project`, by key — it moves
@@ -339,8 +372,8 @@
    a workstream that is not closed — by key. Reads only those, through the summaries' index."
   [store project]
   (into {}
-        (map (fn [{:keys [ws state]}] [ws (edn/read-string state)]))
-        (jdbc/execute! (:conn store) ["SELECT w.ws, w.state FROM summaries s JOIN workstreams w ON w.ws = s.ws
+        (keep (fn [{:keys [ws pos]}] (some->> (parsed-state store ws pos) (vector ws))))
+        (jdbc/execute! (:conn store) ["SELECT w.ws, w.pos FROM summaries s JOIN workstreams w ON w.ws = s.ws
                                        WHERE s.project = ? AND s.asking = 1 ORDER BY w.ws" project]
                        {:builder-fn rs/as-unqualified-lower-maps})))
 
@@ -354,12 +387,12 @@
   [store project {:keys [open? summaries? newest-of]}]
   (let [kinds (set newest-of)
         rows  (into []
-                    (keep (fn [{:keys [ws state data]}]
+                    (keep (fn [{:keys [ws pos data]}]
                             (let [sm (edn/read-string data)]
                               (when-not (and open? (or (:closed? sm) (:discarded? sm)))
-                                [ws (edn/read-string state) sm]))))
+                                (when-let [st (parsed-state store ws pos)] [ws st sm])))))
                     (jdbc/execute! (:conn store)
-                                   ["SELECT w.ws, w.state, s.data FROM summaries s JOIN workstreams w ON w.ws = s.ws
+                                   ["SELECT w.ws, w.pos, s.data FROM summaries s JOIN workstreams w ON w.ws = s.ws
                                      WHERE s.project = ? ORDER BY w.ws" project]
                                    {:builder-fn rs/as-unqualified-lower-maps}))]
     (cond-> {:states (into {} (map (fn [[ws st]] [ws st])) rows)}
@@ -475,4 +508,6 @@
           (put-summary! tx ws s)
           (jdbc/execute! tx ["DELETE FROM entries WHERE ws = ?" ws])
           (insert-entries! tx ws evs))))
+    ;; States were rewritten in place, positions unmoved: nothing parsed before holds.
+    (reset! parsed {})
     (count wss)))

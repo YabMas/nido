@@ -120,6 +120,7 @@
    [:states      [:map [:op [:= :states]] [:prefix :string]]]
    [:entries     [:map [:op [:= :entries]] [:ws :string] [:seqs [:vector :int]]]]
    [:summaries   [:map [:op [:= :summaries]] [:project :string]]]
+   [:stamp       [:map [:op [:= :stamp]] [:ws :string]]]
    [:stamps      [:map [:op [:= :stamps]] [:project :string]]]
    [:asking      [:map [:op [:= :asking]] [:project :string]]]
    [:project-states [:map [:op [:= :project-states]] [:project :string]
@@ -145,6 +146,7 @@
        [:map [:states [:map-of :string :map]]]
        [:map [:entries [:map-of :int :string]]]
        [:map [:summaries [:map-of :string :map]]]
+       [:map [:stamp [:maybe :int]]]
        [:map [:stamps [:map-of :string :int]]]
        [:map [:asking [:map-of :string :map]]]
        [:map [:records [:vector :map]]]
@@ -214,6 +216,12 @@
   [project]
   (let [r (request! {:op :summaries :project (name project)})]
     (if (unavailable? r) r (update r :summaries #(or % {})))))
+
+(defn ^{:malli/schema [:=> [:cat :string] ReadReply]} stamp
+  "{:stamp s} for workstream `k`: a value that moves whenever its state does, nil when the core holds
+   none — or `Unavailable`."
+  [k]
+  (request! {:op :stamp :ws k}))
 
 (defn ^{:malli/schema [:=> [:cat :any] ReadReply]} stamps
   "{:stamps {key stamp}} for every workstream of `project`: a value that moves whenever its state

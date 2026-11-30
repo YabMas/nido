@@ -18,6 +18,7 @@
    [:states      [:map [:op [:= :states]] [:prefix :string]]]
    [:entries     [:map [:op [:= :entries]] [:ws :string] [:seqs [:vector :int]]]]
    [:summaries   [:map [:op [:= :summaries]] [:project :string]]]
+   [:stamp       [:map [:op [:= :stamp]] [:ws :string]]]
    [:stamps      [:map [:op [:= :stamps]] [:project :string]]]
    [:asking      [:map [:op [:= :asking]] [:project :string]]]
    [:project-states [:map [:op [:= :project-states]] [:project :string]
@@ -45,6 +46,7 @@
        [:map [:states [:map-of :string :map]]]
        [:map [:entries [:map-of :int :string]]]
        [:map [:summaries [:map-of :string :map]]]
+       [:map [:stamp [:maybe :int]]]
        [:map [:stamps [:map-of :string :int]]]
        [:map [:asking [:map-of :string :map]]]
        [:map [:records [:vector :map]]]
@@ -121,6 +123,11 @@
   (Operation summaries
     "The summary of every workstream of a project, by key, as a ReadReply."
     {:signature [:=> [:catn [:project :any]] ReadReply]
+     :delegates [request!]})
+  (Operation stamp
+    "A value for one workstream that moves whenever its state does, as a ReadReply — what a reader
+     keeping a state checks before reading it again."
+    {:signature [:=> [:catn [:k :string]] ReadReply]
      :delegates [request!]})
   (Operation stamps
     "A value per workstream of a project that moves whenever its state does, by key, as a

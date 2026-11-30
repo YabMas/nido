@@ -125,6 +125,27 @@
   (swap! swept dissoc (sweep-key project ws-id))
   (when-let [p *pass*] (swap! p update :states dissoc (sweep-key project ws-id))))
 
+(defonce ^:private by-stamp
+  ;; {[root key] [stamp state]}: the last state this process read of each workstream, beside the
+  ;; stamp it was read under. Readers call `read-ws` on the same workstream many times over (one
+  ;; `workstream:show` asked for one 1MB state eight times); a stamp is one small row.
+  (atom {}))
+
+(defn- stamped-state
+  "Workstream `ws-id`'s committed state as the core holds it now: the copy this process keeps when
+   its stamp has not moved, else read again. A state read after its stamp is at least as new; one
+   newer than its stamp is read again next time."
+  [project ws-id]
+  (let [k     (client/ws-key project ws-id)
+        sk    (sweep-key project ws-id)
+        stamp (client/value! (client/stamp k) :stamp)
+        [s st] (get @by-stamp sk)]
+    (if (and st (some? stamp) (= s stamp))
+      st
+      (let [st (client/value! (client/state k) :state)]
+        (when (some? stamp) (swap! by-stamp assoc sk [stamp st]))
+        st))))
+
 (defn- core-state
   "Workstream `ws-id`'s committed state in the core."
   [project ws-id]
@@ -134,7 +155,7 @@
     (cond
       (contains? pass k)                                                     (get pass k)
       (and hit (< (- (System/currentTimeMillis) (:at hit)) sweep-ms))        (:state hit)
-      :else (client/value! (client/state (client/ws-key project ws-id)) :state))))
+      :else (stamped-state project ws-id))))
 
 (defn- record-of
   "The workstream record a committed core `state` holds for `ws-id`, or nil when it holds none."
