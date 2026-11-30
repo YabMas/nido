@@ -1100,8 +1100,8 @@
    ;; The worktree's declaration moved under a run that amended it in a produced tree: whose edit
    ;; stands is a person's call, and the amender's was put back.
    :declaration-moved    :escalate
-   ;; The amendment stands but its canvas edit did not reach the worktree: only a person can
-   ;; finish the write a filesystem refused.
+   ;; The amendment stands but its canvas edit did not reach the worktree — a write failed, or a
+   ;; path was changed there since the run laid it over: only a person can settle what is owed.
    :declaration-uncarried :escalate
    :amend-unreadable     :escalate
    ;; Split from the single :fix-noop, which meant three different things. No

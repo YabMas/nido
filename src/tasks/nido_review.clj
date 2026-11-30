@@ -2194,7 +2194,7 @@
    :amend-invalid "the ledger refused the amended record, and refused the amender's repairs of it too"
    :canvas-unverified "the declaration's listing timed out over the amender's canvas edit, or gave no answer twice — the edit was put back and nothing was appended; its canvas as it left it is kept in the run dir, the case to list again against fukan"
    :declaration-moved "the declaration this run amended in its own tree changed in the worktree since the run laid it over, so carrying the amendment's canvas edit back would overwrite someone else's — nothing was appended and the amender's edit was put back; settle the worktree's canvas/ and re-run"
-   :declaration-uncarried "the amendment was appended, but carrying its canvas edit back to the worktree failed — the paths still owed there are named above, with where the run dir keeps them; copy them into the worktree's canvas/ before the next run, which otherwise reads a declaration without the amendment's edit"
+   :declaration-uncarried "the amendment was appended, but its canvas edit did not reach the worktree — a write failed, or someone changed a path there after the run laid it over, which was left as it stands — the paths still owed there are named above, with where the run dir keeps them; settle them into the worktree's canvas/ before the next run, which otherwise reads a declaration without the amendment's edit"
    :amend-touched-code "the amender wrote to the paths named above; whatever it wrote is still there, and its answer was not appended — if the answer is right, append it with the command above rather than re-typing it"
    :dry-run    "nothing was amended"
    :no-workstream "run this from a nido session — its worktree or its session home"

@@ -4173,12 +4173,14 @@
    `produced?` runs the stage as a run reading a produced tree does: `wt` is that tree, and a second
    directory holding the same canvas is the session worktree it was laid over from
    (`record/declaration-home`). `home-edit`, when given, is called with that worktree before the
-   stage runs: an edit made there after the run laid the canvas over its tree.
+   stage runs: an edit made there after the run laid the canvas over its tree. `home-on-append`,
+   when given, is called with that worktree as the ledger takes the amendment: an edit made there
+   after the round's guard read it and before the carry-back writes it.
 
    Answers {:out ctx :appended [payload] :prompts [..] :canvas <core.clj after> :wt :run-dir},
    plus :home-canvas (the session worktree's core.clj after) when produced?, with :thrown in place
    of :out when the stage throws."
-  [{:keys [amend elements append-throws? on-append person produced? home-edit]}]
+  [{:keys [amend elements append-throws? on-append person produced? home-edit home-on-append]}]
   (let [wt       (str (fs/create-temp-dir))
         home-wt  (when produced? (str (fs/create-temp-dir)))
         root     (str (fs/create-temp-dir))
@@ -4206,6 +4208,7 @@
                     stages/working-copy-state tree-of
                     ws/append-entry! (fn [_ _ _ payload]
                                        (when on-append (on-append wt (count @prompts)))
+                                       (when (and home-on-append home-wt) (home-on-append home-wt))
                                        (when append-throws? (throw (ex-info "schema said no" {})))
                                        (swap! appended conj payload)
                                        5)
@@ -4331,6 +4334,20 @@
     (is (str/includes? (:amend-error out) "canvas/review/core.clj"))
     (is (= mine home-canvas) "the person's edit stands")
     (is (= canvas-module canvas) "and the amender's is put back in the run's tree")))
+
+(deftest a-worktree-canvas-edited-during-the-append-is-not-overwritten
+  (let [mine "(ns canvas.review.core)\n;; edited while the ledger took the amendment\n"
+        {:keys [out appended home-canvas kept-core]}
+        (canvas-round {:produced? true
+                       :home-on-append (fn [home] (spit (str (fs/path home "canvas/review/core.clj")) mine))
+                       :amend (fn [wt _ _]
+                                (spit (str (fs/path wt "canvas/review/core.clj")) (renamed canvas-module))
+                                amended)})]
+    (is (= 1 (count appended)))
+    (is (= mine home-canvas) "the edit made after the guard stands")
+    (is (= :declaration-uncarried (:status out)))
+    (is (= ["canvas/review/core.clj"] (:declaration-owed out)))
+    (is (= (renamed canvas-module) kept-core) "and what the amendment owed it is kept")))
 
 (deftest a-carry-back-that-throws-keeps-the-appended-amendment
   ;; The amendment is committed before its declaration is written to the worktree: a write that

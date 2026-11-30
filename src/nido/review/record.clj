@@ -11263,14 +11263,25 @@
 
 (defn- carry-declaration!
   "Write every path of `left` as `code-cwd` holds it into `home`'s worktree — deleting one
-   `code-cwd` no longer holds — and record it as the run's last write there."
+   `code-cwd` no longer holds — and record it as the run's last write there. A path the worktree no
+   longer holds as the run laid it over or last wrote it, read just before it would be written, is
+   someone else's edit made since the guard before the append: it is left as it stands, and once
+   every other path is written this throws naming those it left, so the round stops owing them."
   [{:keys [worktree laid]} code-cwd left]
-  (doseq [path (keys left)
-          :let [now (holds code-cwd path) f (fs/path worktree path)]]
-    (if (some? now)
-      (do (fs/create-dirs (fs/parent f)) (spit (str f) now))
-      (fs/delete-if-exists f))
-    (swap! laid #(if (some? now) (assoc % path now) (dissoc % path)))))
+  (let [moved (vec (for [path (sort (keys left))
+                         :let [now (holds code-cwd path) f (fs/path worktree path)]
+                         :when (if (not= (get @laid path) (holds worktree path))
+                                 true
+                                 (do (if (some? now)
+                                       (do (fs/create-dirs (fs/parent f)) (spit (str f) now))
+                                       (fs/delete-if-exists f))
+                                     (swap! laid #(if (some? now) (assoc % path now) (dissoc % path)))
+                                     false))]
+                     path))]
+    (when (seq moved)
+      (throw (ex-info (str "the worktree's declaration changed since the run laid it over ("
+                           (str/join ", " moved) "), so it was not overwritten")
+                      {:moved moved})))))
 
 (def ^:private canvas-unverified-causes
   "The listing failures that say nothing about the canvas: the reading did not finish, or finished
@@ -11368,13 +11379,20 @@
     (let [{mine true theirs false} (group-by (fn [[path {:keys [content mine?]}]]
                                                (and mine? (= content (holds cwd path))))
                                              left)
-          kept (keep-canvas! kept-dir (amender-canvas left))]
-      (doseq [[path _] mine
-              :let [f (fs/path cwd path) was (get before path)]]
-        (if (some? was)
-          (do (fs/create-dirs (fs/parent f)) (spit (str f) was))
-          (fs/delete-if-exists f)))
-      (cond-> {:put-back (vec (sort (map first mine)))}
+          kept (keep-canvas! kept-dir (amender-canvas left))
+          ;; Read again just before each write: a path changed since the partition is someone's.
+          {put true moved false}
+          (group-by (fn [[path {:keys [content]}]]
+                      (let [f (fs/path cwd path) was (get before path)]
+                        (if (= content (holds cwd path))
+                          (do (if (some? was)
+                                (do (fs/create-dirs (fs/parent f)) (spit (str f) was))
+                                (fs/delete-if-exists f))
+                              true)
+                          false)))
+                    mine)
+          theirs (concat theirs moved)]
+      (cond-> {:put-back (vec (sort (map first put)))}
         kept         (assoc :kept kept)
         (seq theirs) (assoc :changed-since (vec (sort (map first theirs))))))))
 
