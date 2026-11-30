@@ -3133,7 +3133,8 @@
    each id it ruled holds where that reading ruled owed, or the reverse. A split never pairs, so the
    id is read again; holds and owed both say the claim is sound, so from independent judges they
    pair. Both are kept because otherwise the later ruling silently replaces the earlier one.
-   :paired-with names, per id this judgement confirmed, the confirmation standing on one reading
+   :paired-with names, per id this judgement confirmed, the confirmation standing on one reading —
+   or, per id it confirmed or held owed, the owed ruling standing on one —
    at the same content and tree, by another judge than this one, that it completes — the entry, and the run that made it when it
    carries one, since a second reading often comes from a later run than the first and nothing
    else joins the two. :contradicts-read-once is the other answer to such a confirmation: per id

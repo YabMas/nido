@@ -129,6 +129,19 @@
                  [:=> [:catn [:ledgers [:maybe [:vector :map]]] [:record :map] [:reading :map]
                        [:effective :map]] [:set :string]]]
      :delegates [subjects]})
+  (Operation owed-readings
+    "The subjects whose latest judgement at the key `settled` uses ruled them owed, with where that
+     was read, over a record nobody retracted — each marked when it is still a first reading. Never
+     settled: always put to the judge, and only what an independent judge's reading, in this run or
+     a later one, pairs with. Pure."
+    {:signature [:=> [:catn [:ledgers [:maybe [:vector :map]]] [:record :map] [:reading :map]
+                      [:effective :map]] :map]
+     :delegates [subjects]})
+  (Operation same-subjects?
+    "Whether every element identity a judgement kept is the same at a reading, so its first
+     readings may still be paired though the tree around them moved. No ground to take the
+     judgement whole: its checks read the whole tree. Pure."
+    {:signature [:=> [:catn [:reading :map] [:judgement :map]] :boolean]})
   (Operation knock-ons
     "The subjects a round asks again only because an amendment moved what sits around them: the
      newest judgement at their content and key confirmed them beside another context — naming that

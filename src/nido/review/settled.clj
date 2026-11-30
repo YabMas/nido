@@ -502,6 +502,12 @@
   (and (some #{id} (:confirmed judgement))
        (seq (get-in judgement [:checked-at id]))))
 
+(defn- held-owed?
+  "Whether `judgement` ruled `id` :owed and said what it read to do so."
+  [judgement id]
+  (boolean (and (some #{id} (:owed judgement))
+                (seq (get-in judgement [:owed-at id])))))
+
 (def enumeration-mark
   "What opens a :checked-at entry naming the search a judge ran to hold an :interface clause, as
    the round writes it there (`nido.review.record/held-to-clauses`) — the rest of the entry is the
@@ -565,12 +571,16 @@
 (defn- bearing
   "`m`, one of `judged`, as it bears on subject `id` whose content is `content`: marked :breaks? when
    it found against it, declared it unchecked or ruled it :owed, as it is when it banked a
-   confirmation over a record nobody retracted, else nil. A judgement doing both found."
+   confirmation over a record nobody retracted, else nil. A judgement doing both found. An :owed
+   ruling that says where it was read, over a record nobody retracted, is marked :owed? too: it
+   breaks a settlement and is still a reading another judge's can pair with (`owed-readings`)."
   [id content {j :judgement :as m}]
   (cond
     (some #(names? % id) (:findings j))  (assoc m :breaks? true)
     (some #(= id (:id %)) (:unchecked j)) (assoc m :breaks? true)
-    (some #{id} (:owed j))                (assoc m :breaks? true)
+    (some #{id} (:owed j))                (cond-> (assoc m :breaks? true)
+                                            (and (not (:retracted? m)) (held-owed? j id))
+                                            (assoc :owed? true))
     (and (not (:retracted? m)) (banked? j id content)) m))
 
 (defn- bearings
@@ -714,6 +724,40 @@
                      id))))
          (bearings ledgers record reading effective))))
 
+(defn ^{:malli/schema [:=> [:cat [:maybe [:vector :map]] :map :map :map] :map]}
+  owed-readings
+  "The subjects of `record` whose latest judgement at `reading` ruled them :owed and said where it
+   read that, over a record nobody retracted, as `{id {:ws-id :seq :run-id :judged-by
+   :first-reading}}` — `settled`'s row, keyed as `settled` keys it. Never in `settled`: a claim not
+   yet true of the tree is put to every judge. It is only what another judge's reading pairs with,
+   whichever run made it. :first-reading is true when the reading before it at the key was not a
+   confirmation or an owed ruling by an `independent?` judge, so it is still owed a second."
+  [ledgers record reading effective]
+  (into {}
+        (keep (fn [[id bearing]]
+                (let [{:keys [judgement ws-id owed?]} (peek bearing)
+                      before (when (next bearing) (peek (pop bearing)))]
+                  (when owed?
+                    [id (cond-> (merge {:ws-id ws-id :seq (:seq judgement)}
+                                       (select-keys judgement [:run-id :judged-by]))
+                          (not (and before
+                                    (or (:owed? before) (not (:breaks? before)))
+                                    (independent? (get-in before [:judgement :judged-by])
+                                                  (:judged-by judgement))))
+                          (assoc :first-reading true))]))))
+        (bearings ledgers record reading effective)))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] :boolean]}
+  same-subjects?
+  "Whether every declared element `judgement` kept an identity for has that identity at `reading`:
+   what its subjects rest on did not move, whatever else in the tree did. False when it kept none.
+   It says nothing of a subject resting on the whole tree, nor of the checks, so it is no ground
+   to take a judgement whole."
+  [reading judgement]
+  (let [then (:subject-identities judgement)]
+    (boolean (and (seq then)
+                  (every? (fn [[id was]] (= was (get-in reading [:subject-identities id]))) then)))))
+
 (defn ^{:malli/schema [:=> [:cat :map] [:set :string]]}
   checked-confirmations
   "The ids `judgement` confirmed and said where it read — the only confirmations that count."
@@ -735,7 +779,8 @@
   "Whether `judgement`, over `record`, answers `finding` against `id`. A relation-honest finding is
    about where :breaks puts the id, which no confirmation of the subject speaks to; it is answered
    by a ruling on the id that the judged record's :breaks agrees with. Any other finding is answered
-   by a confirmation of the id that says where it read it."
+   by a confirmation of the id, or an :owed ruling on it, that says where it read it: both are a
+   judge's word that the claim is sound."
   [judgement record finding id]
   (if (relation? finding)
     (let [listed? (second (relation-of record id))]
@@ -743,7 +788,7 @@
                            (#{:breaks :stands} (keyword (name (:ruling %))))
                            (= listed? (= :breaks (keyword (name (:ruling %))))))
                      (:relation-rulings judgement))))
-    (checked? judgement id)))
+    (boolean (or (checked? judgement id) (held-owed? judgement id)))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe [:vector :map]] [:enum :baseline :design] :map [:maybe :string]] :map]}
   prior-findings
@@ -760,7 +805,7 @@
 
    Keyed on the kind as well as the id because a baseline and its design share ids — a design's
    `shape` is not its baseline's, and a refutation of one confirmed the other into a false
-   :overturns. Answered (`answers?`) because a finding a later judge confirmed past is not the last
+   :overturns. Answered (`answers?`) because a finding a later judge ruled past is not the last
    word any more; shown, it is a reversal the judge is asked to justify a second time. And a
    relation-honest finding is about the id's place under the record's :breaks and its relation as
    much as about the subject, so a record that moved either has restated what it found against."

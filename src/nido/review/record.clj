@@ -6990,7 +6990,8 @@
   "What a judge stage reads off the ledgers for `subject`, a `kind` of record, at `reading`, before
    it launches a judge:
    :standing, every subject whose latest judgement at the key confirmed it; :single, the ids of it
-   confirmed once only (`settled/single-readings`); :settled, the part of it the judge is not
+   confirmed once only (`settled/single-readings`); :owed, every subject whose latest judgement
+   there ruled it :owed (`settled/owed-readings`); :settled, the part of :standing the judge is not
    asked — those confirmed twice running, less the ids the last amender called `stale`;
    :knock-ons, the subjects asked again only because an amendment moved what sits around them
    (`settled/knock-ons`); and :prior, what earlier runs found against its subjects and nothing has
@@ -7002,6 +7003,7 @@
         single   (if (and project subject) (settled/single-readings ls subject reading effective) #{})]
     {:standing  standing
      :single    single
+     :owed      (if (and project subject) (settled/owed-readings ls subject reading effective) {})
      :settled   (apply dissoc standing (concat single stale))
      :knock-ons (if (and project subject) (settled/knock-ons ls subject reading effective) {})
      :prior     (when subject (settled/prior-findings ls kind subject run-id))}))
@@ -7029,7 +7031,10 @@
      :no-identity   the tree has no identity, so no reading of it can be matched
      :unidentified  `j` carries no identity — the tree moved while it was read, or could not be
                     read — so it banks nothing at any tree; not a base that moved since
-     :tree-moved    `j` was read at another tree
+     :tree-moved    `j` was read at another tree — unless it rested on a first reading and what
+                    its subjects rest on did not move (`settled/same-subjects?`), which is
+                    :read-once: its readings can still be paired. Never taken there, since its
+                    checks read the whole tree
      :carried       `j` restated an earlier verdict with no judge launched
      :unruled       `j` left a check, or a baseline id, without a ruling
      :read-once     `j` rested on a first reading, which is owed a second
@@ -7047,7 +7052,8 @@
       (or (not= 1 (:iter ctx)) (get-in ctx [:carry :under-repair])) :not-round-1
       (nil? (:code-identity reading))                                :no-identity
       (nil? (:code-identity j))                                      :unidentified
-      (not= (:code-identity reading) (:code-identity j))             :tree-moved
+      (not= (:code-identity reading) (:code-identity j))
+      (if (and (seq (:read-once j)) (settled/same-subjects? reading j)) :read-once :tree-moved)
       (:carried-from j)                                              :carried
       (or (seq (:unruled j)) (seq (:relation-unruled j)))            :unruled
       (or (seq (:read-once j)) (:amendment-read-once j))             :read-once
@@ -7096,8 +7102,7 @@
   "What an earlier quiet round of this run read of `subject`, the same record, since a quiet round
    is followed by no amendment: `{id {:ruling :holds|:owed :judged-by j}}`, the ruling it gave each
    id it confirmed or held :owed, and who gave it. What pairs a reading when the tree has no
-   identity to pair it on the ledger, and the only thing that pairs an :owed one, which settles
-   nothing and so stands on no ledger."
+   identity to pair it on the ledger."
   [ctx subject]
   (let [q (get-in ctx [:carry :quiet])]
     (when (= (:seq subject) (:seq q)) (:read q))))
@@ -7294,7 +7299,8 @@
 
    The reading before is the one this run carried from a quiet round of the same record
    (`carried`, `{id {:ruling :judged-by}}`), else a confirmation standing at the key it was read at
-   (`standing`, taken at that key, so only when the record read one tree). A reading pairs with it
+   (`standing`) or an :owed ruling there (`owed`, as `settled/owed-readings` gives it) — both taken
+   at that key, so only when the record read one tree. A reading pairs with it
    only when another judge gave it (`settled/independent?` of `record`'s :judged-by): the same
    judge agreeing with itself has confirmed false claims at an unchanged tree four rounds running.
    Between independent judges holds and owed agree — both say the claim is sound, and for a claim
@@ -7315,7 +7321,7 @@
    on it. A tool failing (:tool-failure) excuses it only where the reading before was already
    paired: a judge whose sandbox refused it has said nothing about the claim, and the other judge,
    who reads next, does not share its tools — so one standing on a single confirmation (`single`
-   of `standing`, or a carried reading marked :first-reading) is still owed its second.
+   of `standing`, or an `owed` or carried reading marked :first-reading) is still owed its second.
 
    An id in `accepted` — a claim a person accepted as unchecked, its evidence owed to the build or
    the landing (the design's :accepted-unchecked) — that this reading declared unchecked is not
@@ -7330,7 +7336,8 @@
    of `standing` that `settled/single-readings` names), this reading is what pairs it or denies
    it, and the record says which. :paired-with `[{:id :seq :ws-id :run-id}]` names, per id this
    one confirmed by a judge independent of that one's, the single confirmation it completes — the run that confirmed it first may be
-   another, dead run, and nothing else joins the two. :contradicts-read-once `[{:id :seq
+   another, dead run, and nothing else joins the two. It names an `owed` reading marked
+   :first-reading the same way, per id this one confirmed or held :owed. :contradicts-read-once `[{:id :seq
    :ws-id}]` names, per id this one refuted, the single confirmation it denies: a :split whose
    earlier reading is on the ledger, said with the entry, because :overturns runs the other way
    only and a refutation of a read-once id is otherwise a bare finding. Both only while `record`
@@ -7358,7 +7365,7 @@
    (`with-questions-of`). And an id the ask filed
    :for-person is never :read-once: the person's answer settles it, and no further reading can
    change that the run stops for them."
-  [record holds? {:keys [standing single settled knock-ons carried prior asked unread-amendment? held ask accepted]}]
+  [record holds? {:keys [standing single owed settled knock-ons carried prior asked unread-amendment? held ask accepted]}]
   (if-not (:format record)
     record
     (let [ruled     (rulings record)
@@ -7368,8 +7375,10 @@
                                :when (found id)]
                            {:id id :seq n :ws-id ws-id}))
           stood     (when (:code-identity record)
-                      (into {} (map (fn [[id s]] [id {:ruling :holds :judged-by (:judged-by s)}]))
-                            standing))
+                      (into (into {} (map (fn [[id s]] [id {:ruling :holds :judged-by (:judged-by s)}]))
+                                  standing)
+                            (map (fn [[id o]] [id (assoc o :ruling :owed)]))
+                            owed))
           before    (into {} (map (fn [[id r]] [id (:ruling r)])) (merge {} stood carried))
           ;; What this reading pairs with: a reading before it by another judge, from either source,
           ;; so an id :paired-with names is never also read once.
@@ -7379,8 +7388,11 @@
                           (concat stood carried knocked))
           once-held (when (:code-identity record)
                       (into (sorted-map) (filter (comp (set single) key)) standing))
-          paired    (vec (for [[id {:keys [ws-id run-id judged-by] n :seq}] once-held
-                               :when (and (= :holds (ruled id)) (settled/independent? judged-by judge))]
+          once-owed (when (:code-identity record)
+                      (filter (comp :first-reading val) owed))
+          paired    (vec (for [[id {:keys [ws-id run-id judged-by] n :seq}] (into (sorted-map) (concat once-held once-owed))
+                               :when (and (if (contains? once-held id) (= :holds (ruled id)) (ruled id))
+                                          (settled/independent? judged-by judge))]
                            (cond-> {:id id :seq n :ws-id ws-id} run-id (assoc :run-id run-id))))
           denied    (vec (for [[id {:keys [ws-id] n :seq}] once-held
                                :when (found id)]
@@ -7396,7 +7408,7 @@
                            (cond-> {:id id :was was} (held-by id) (assoc :held-by (held-by id)))))
           unpaired? (into (set (keys once-held))
                           (keep (fn [[id r]] (when (:first-reading r) id)))
-                          carried)
+                          (concat stood carried))
           unchecked (into #{} (comp (remove #(and (:tool-failure %) (not (unpaired? (:id %)))))
                                     (map :id)
                                     (remove (set accepted)))
@@ -7499,8 +7511,8 @@
 
 (defn- continues
   "The earlier runs whose judgements of this subject round 1 of run `run-id` read, as
-   `[{:run-id :status}]` sorted by id: the run behind each confirmation standing at the key
-   (`standing`, as `judge-inputs` gives it) and behind each refutation that `refuted-running`
+   `[{:run-id :status}]` sorted by id: the run behind each confirmation or :owed ruling
+   standing at the key (`standing`, `judge-inputs`' :standing and :owed together) and behind each refutation that `refuted-running`
    still counts (`running`, over `lineage`). A run that starts where another stopped owes a
    reader that join — its first round pairs, inherits and re-judges what those runs left, and
    the ledger's :run-id stamps are otherwise the only trace. :status is each run's own
@@ -7692,7 +7704,7 @@
         ;; what a confirmation would overturn. Once amended, the record is not the one it refuted.
         refuted (when-not (get-in ctx [:carry :under-repair]) (:refuted (:config ctx)))
         inherited (inherited-stale ctx ledger :baseline-review subject)
-        {:keys [standing single settled knock-ons prior]}
+        {:keys [standing single owed settled knock-ons prior]}
         (-> (judge-inputs project ws-id :baseline subject reading subject run-id
                           (concat (get-in ctx [:carry :stale]) (keys refuted) (keys inherited)))
             (update :prior merge refuted))
@@ -7727,7 +7739,7 @@
                    (-> (dissoc judged :tree-moved)
                        (stamp-run (:config ctx))
                        (with-readings report/review-holds?
-                                      {:standing standing :single single :settled settled :prior prior
+                                      {:standing standing :single single :owed owed :settled settled :prior prior
                                        :knock-ons knock-ons
                                        :carried (carried-readings ctx subject)
                                        :held (run-held-clauses project ws-id :baseline-review run-id)
@@ -7765,7 +7777,7 @@
                       (when (:seq subject) {:judged-seq (:seq subject)})
                       (when-let [m (:tree-moved judged)] {:tree-moved m})
                       (when again {:rejudged again})
-                      (when-let [c (seq (continues run-id (:iter ctx) standing running lineage))]
+                      (when-let [c (seq (continues run-id (:iter ctx) (merge owed standing) running lineage))]
                         (merge {:continues (vec c)}
                                (when-let [h (by-hand ledger :baseline :baseline-seq subject c lineage)]
                                  {:by-hand h})))
@@ -8280,7 +8292,7 @@
   continued
   "What a record run's report says it continued of earlier readings and runs, read off its judge
    phases so a finished run's headline says it as the run did:
-   :paired, per entry whose single confirmations this run's readings completed, `{seq [id ...]}`
+   :paired, per entry whose single confirmations or :owed rulings this run's readings completed, `{seq [id ...]}`
    over every round; :contradicted, each read-once confirmation a round denied, `[{:id :seq}]`;
    :continues, round 1's `[{:run-id :status}]`; and :by-hand, round 1's record when those runs did
    not write it (`by-hand`). Each absent when the run did none of it."
@@ -9542,7 +9554,7 @@
         design  (when project (newest-design project ws-id))
         {:keys [listing reading]} (reading-for project (or code-cwd cwd) design)
         inherited (inherited-stale ctx ledger :design-decision design)
-        {:keys [standing single settled knock-ons prior]}
+        {:keys [standing single owed settled knock-ons prior]}
         (judge-inputs project ws-id :design design reading (when design (effective-design ledger design)) run-id
                       (concat (get-in ctx [:carry :stale]) (keys inherited)))
         ;; A decision that would not proceed, standing at this tree: the round points at it rather
@@ -9571,7 +9583,7 @@
                    (-> (dissoc judged :tree-moved)
                        (stamp-run (:config ctx))
                        (with-readings #(or (report/proceeds? %) (asks-only? %))
-                                      {:standing standing :single single :settled settled :prior prior
+                                      {:standing standing :single single :owed owed :settled settled :prior prior
                                        :knock-ons knock-ons
                                        :carried (carried-readings ctx design)
                                        :ask (carried-ask ctx design)
@@ -9621,7 +9633,7 @@
                       (when (:seq design) {:judged-seq (:seq design)})
                       (when-let [m (:tree-moved judged)] {:tree-moved m})
                       (when again {:rejudged again})
-                      (when-let [c (seq (continues run-id (:iter ctx) standing running lineage))]
+                      (when-let [c (seq (continues run-id (:iter ctx) (merge owed standing) running lineage))]
                         (merge {:continues (vec c)}
                                (when-let [h (by-hand ledger :design :design-seq design c lineage)]
                                  {:by-hand h})))

@@ -3097,6 +3097,35 @@
                                                    :single #{"c"} :asked ["c"]})))
       "the judge that confirmed it once confirming it again completes nothing"))
 
+(deftest a-dead-runs-owed-reading-pairs-with-a-later-runs-agreement
+  ;; Watched: two runs' judges held the same eleven claims owed at one tree, and the second run
+  ;; launched another round only to pair them.
+  (let [row  {:ws-id "ws-1" :seq 75 :run-id "design-loop-dead" :judged-by codex :first-reading true}
+        read (fn [record owed]
+               (#'record/with-readings (merge {:format :design-decision :code-identity "t" :judged-by claude}
+                                              record)
+                                       (constantly true) {:owed {"c" owed} :asked ["c"]}))
+        pair [{:id "c" :seq 75 :ws-id "ws-1" :run-id "design-loop-dead"}]]
+    (doseq [ruling [{:owed ["c"]} {:confirmed ["c"] :checked-at {"c" ["src/a.clj:1"]}}]]
+      (let [r (read ruling row)]
+        (is (= pair (:paired-with r)) (pr-str ruling))
+        (is (nil? (:read-once r)) "a paired id is owed no further reading")
+        (is (report/validate-event :design-decision (assoc r :recommend :proceed :reason "r" :design-seq 1
+                                                              :checks [{:check :goal-served :status :held :note "n"}])))))
+    (testing "what is already paired is read again without being paired twice"
+      (let [r (read {:owed ["c"]} (dissoc row :first-reading))]
+        (is (nil? (:paired-with r)))
+        (is (nil? (:read-once r)))))
+    (testing "the same judge, or a round that read no single tree, pairs nothing"
+      (doseq [over [{:judged-by codex} {:code-identity nil}]]
+        (let [r (read (merge {:owed ["c"]} over) row)]
+          (is (nil? (:paired-with r)) (pr-str over))
+          (is (= ["c"] (:read-once r)) (pr-str over)))))
+    (testing "a refutation of it is a split, and a tool failure still owes its second reading"
+      (is (= [{:id "c" :was :owed :held-by "codex"}]
+             (:splits (read {:findings [{:claim-id "c" :cites ["x"] :claim "y"}]} row))))
+      (is (= ["c"] (:read-once (read {:unchecked [{:id "c" :reason "denied" :tool-failure true}]} row)))))))
+
 (deftest a-refutation-of-a-read-once-id-names-the-confirmation-it-denies
   ;; Watched: #154 confirmed shape on a first reading; #156 refuted it at the same tree and carried
   ;; nothing joining the two — :overturns runs the other way only.
@@ -3681,6 +3710,21 @@
         "nido's own answer is no person's")
     (is (nil? (why [{:seq 9 :blocker-seq 8 :summary "earlier"}]))
         "an answer to a blocker parked before the decision answered an earlier question")))
+
+(deftest a-first-reading-is-still-owed-its-second-when-only-an-unrelated-path-moved
+  ;; Watched: main moved by an unrelated landing between two runs, and round 1 asked the judge that
+  ;; had given the first reading instead of the one that could pair it.
+  (let [ids {"canvas.a/agg" "agg-1"}
+        j   {:seq 10 :code-identity "t1" :subject-identities ids :recommend :amend}
+        why (fn [j now]
+              (with-redefs [ws/entries-of (fn [& _] [])]
+                (#'record/why-judged-again {:iter 1} [:nido "ws-1"] {:seq 5 :format :design}
+                                           {:code-identity "t2" :subject-identities now}
+                                           j (constantly true))))]
+    (is (= :read-once (why (assoc j :read-once ["c"]) ids)))
+    (is (= :tree-moved (why (assoc j :read-once ["c"]) {"canvas.a/agg" "agg-2"})))
+    (is (= :tree-moved (why j ids))
+        "a complete judgement is never taken at another tree: its checks read all of it")))
 
 (deftest a-merged-childs-readings-settle-only-within-its-own-generation
   ;; A child that re-cut can still merge while its parent stays in the generation of its fork base.

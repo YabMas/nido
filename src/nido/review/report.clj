@@ -721,7 +721,7 @@
       ;; only its own, where both asked about the same claims under the same checks.
       ;; :carried-questions is each open question of the standing ask the judge neither kept nor
       ;; settled, carried into :asks anyway; :widens each question it added to that ask.
-      ;; :paired-with is each single confirmation on the ledger this round's confirmation completed,
+      ;; :paired-with is each single confirmation or :owed ruling on the ledger this round's reading completed,
       ;; and :contradicts-read-once each it denied — the entry and (paired) the run, since the first
       ;; reading is often another run's and a 1-round run that stopped is otherwise unexplained.
       ;; :contradicts-held-clause is each clause this run had held, in the same words, that this

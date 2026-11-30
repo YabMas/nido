@@ -850,6 +850,53 @@
     (is (= {} (settled/settled [(update l :decisions pop)] (design 5 [] c1) tree-a))
         "and a confirmation does not stand once the reading after it held the claim owed")))
 
+(defn- owing
+  "A decision holding c1 :owed, with where it read that."
+  [seq-n design-seq & {:as over}]
+  (merge (decision seq-n design-seq :owed ["c1"] :owed-at {"c1" ["src/a.clj:1"]}) over))
+
+(deftest an-owed-reading-stands-to-be-paired-and-never-settles
+  ;; An interrupted design loop on an unbuilt design holds every claim owed, and its first reading
+  ;; has to be there for another run's judge to pair with.
+  (let [d    (design 5 [] c1)
+        at   (fn [& js] (ledger :designs [(design 1 [] c1)] :decisions js))
+        owed (fn [l] (settled/owed-readings [l] d tree-a d))
+        one  (at (owing 2 1 :run-id "dead" :judged-by codex))]
+    (is (= {"c1" {:ws-id "ws-1" :seq 2 :run-id "dead" :judged-by codex :first-reading true}} (owed one)))
+    (testing "two independent owed readings are a pair, and still settle nothing"
+      (let [l (at (owing 2 1 :judged-by codex) (owing 3 1 :judged-by claude))]
+        (is (= {"c1" {:ws-id "ws-1" :seq 3 :judged-by claude}} (owed l)))
+        (is (= {} (settled/settled [l] d tree-a)))))
+    (testing "one judge twice is still a first reading"
+      (is (true? (get-in (owed (at (owing 2 1 :judged-by codex) (owing 3 1 :judged-by codex)))
+                         ["c1" :first-reading]))))
+    (testing "a later finding or unchecked reading leaves nothing to pair with"
+      (is (= {} (owed (at (owing 2 1) (decision 3 1 :findings [{:claim-id "c1"}])))))
+      (is (= {} (owed (at (owing 2 1) (decision 3 1 :unchecked [{:id "c1" :reason "r"}]))))))
+    (testing "nor does one at another tree, citing nothing, over reworded text or a retracted record"
+      (is (= {} (owed (at (owing 2 1 :code-identity "tree-b")))))
+      (is (= {} (owed (at (owing 2 1 :owed-at {})))))
+      (is (= {} (let [d (design 5 [] (assoc c1 :property "reworded"))]
+                  (settled/owed-readings [one] d tree-a d))))
+      (is (= {} (owed (assoc one :retractions [{:seq 4 :retracts {:seq 1}}])))))))
+
+(deftest an-owed-ruling-answers-an-earlier-runs-finding
+  ;; Watched: four judges held the same claims owed, and each was shown the same five findings
+  ;; another run had made and asked to justify reversing them again.
+  (let [found (decision 2 1 :run-id "old" :findings [{:claim-id "c1" :cites ["x"] :claim "y"}])
+        prior (fn [j] (settled/prior-findings [(ledger :designs [(design 1 [] c1)] :decisions [found j])]
+                                              :design (design 5 [] c1) "now"))]
+    (is (= {} (prior (owing 3 1 :run-id "now"))))
+    (is (contains? (prior (owing 3 1 :run-id "now" :owed-at {})) "c1")
+        "one that says nowhere it read answers nothing")))
+
+(deftest the-same-subjects-are-ones-the-judgement-kept-and-nothing-moved
+  (let [j {:subject-identities {"a" "1"}}]
+    (is (settled/same-subjects? {:subject-identities {"a" "1" "b" "2"}} j))
+    (is (not (settled/same-subjects? {:subject-identities {"a" "2"}} j)))
+    (is (not (settled/same-subjects? {:subject-identities {}} j)))
+    (is (not (settled/same-subjects? {:subject-identities {"a" "1"}} {})) "none kept is not none moved")))
+
 (deftest a-second-reading-is-independent-only-when-asked-of-another-judge
   (is (settled/independent? codex claude))
   (is (not (settled/independent? codex codex)))
