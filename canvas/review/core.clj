@@ -334,34 +334,33 @@
     {:signature [:=> [:catn [:report ReviewReport] [:outcome :map]] ReviewReport]}))
 
 (Module review-reconcile
-  "Settling the review runs that died on a tree, so a new one can start.
+  "Settling the review loops that died, so their streams end and a new one can start.
 
-   The counterpart of the daemon's startup reconciliation, run at the moment that makes it
-   sound: a caller holding the workstream's claim is the one process that may conclude every
-   other `running` report on this tree belongs to something dead, exactly as the daemon may at
-   startup. Without it a dead run's report says `running` for the life of the run dir, and
-   `review-analysis` fires only on a terminated run — so the loops that die are the ones never
-   read.
+   A loop is dead when its loop stream is unended and no unexpired claim names its run: the
+   lapsed claim is the proof, as the daemon's startup reconciliation is for its own runs. Without
+   it a dead loop's stream reads as running for ever, and `review-analysis` fires only on a
+   terminated run — so the loops that die are the ones never read.
 
-   WHAT THE CLAIM NEVER COVERED is the agents a run launched. A fixer outlives the loop that
-   spawned it, keeps writing to the run dir and keeps rewriting the branch, so the workstream
-   reads as free while the tree is still moving. An orphan that stopped in its fix phase
-   therefore refuses the next run rather than letting it read a stack mid-edit — and settling
-   that orphan is what clears the refusal, so it fires once. One still being written to is left
-   non-terminal on purpose, so its refusal repeats until the writing stops.
+   WHAT THE LEASE DOES NOT COVER is a loop frozen past its lease while agents it launched keep
+   running: its claim has lapsed while its fixer may still be rewriting the branch. An orphan
+   that stopped in its fix phase therefore refuses the next run rather than letting it read a
+   stack mid-edit — and settling that orphan is what clears the refusal, so it fires once. One
+   whose fixer is still writing is left unended on purpose, so its refusal repeats until the
+   writing stops.
 
-   SETTLING KEEPS WHAT THE RUN WAS HOLDING. The run dir is the only copy of its rulings, its
-   landed repairs and its parks, so settling writes them to the workstream as a
-   `:review-settled` entry the next run inherits from. And it does not wait for a claimant:
-   the coordinator settles every run whose claim nobody holds."
+   SETTLING KEEPS WHAT THE RUN WAS HOLDING. Its rulings, landed repairs and parks are read from
+   its loop stream and written to the workstream as a `:review-settled` entry the next run
+   inherits from. And it does not wait for a claimant: the coordinator settles every run whose
+   claim has lapsed."
   (Operation fixing?
     "Whether an orphan stopped in the phase that rewrites the tree. The whole of what a
      claimant decides on: every other phase only reads the branch."
     {:signature [:=> [:catn [:orphan :map]] :boolean]})
   (Operation orphans
-    "Every review run that was reading this tree and never wrote a terminal status, oldest
-     write first. Sound only under the claim, which is what makes a `running` report a dead
-     process; a record round is not one of these, judging a ledger entry rather than the tree."
+    "Every review loop of this tree's workstream whose loop stream is unended and whose run no
+     unexpired claim names, oldest first, read from the core. Sound only under the claim, which
+     is what makes an unended stream a dead loop; a record round is not one of these, judging a
+     ledger entry rather than the tree."
     {:signature [:=> [:catn [:cwd Path] [:own-run-id [:maybe :string]]] [:sequential :map]]})
   (Operation settled-entry
     "Pure: the `:review-settled` entry a run that never finished leaves its workstream — its
@@ -371,10 +370,9 @@
     {:signature [:=> [:catn [:pre :map] [:post :map] [:prior [:sequential :map]]
                   [:run-id [:maybe :string]]] :map]})
   (Operation settle!
-    "Force each of them terminal, keep what it was holding on the workstream, queue its
-     analysis, and say whether the caller may review the tree. Settles nothing, and proceeds,
-     where there is no workstream — the same condition `claiming` takes no claim on, and a run
-     that took none has excluded nobody."
+    "Force each of them terminal by ending its loop stream, keep what it was holding on the
+     workstream, queue its analysis, and say whether the caller may review the tree. Reached only
+     by a loop holding its workstream's claim: a loop that resolves no workstream stops before it."
     {:signature [:=> [:catn [:opts :map]] :map]
      :delegates [orphans fixing? settled-entry]})
   (Operation settle-abandoned!

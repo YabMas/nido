@@ -536,7 +536,7 @@
      :delegates [discover-design-record discover-prior-verdict across-amendment in-files?]})
   (Operation last-review
     "The newer of the workstream's last `:review` and last `:review-settled` — what the last run
-     left, whether it finished or was settled from its run dir. A run killed mid-fix may be
+     left, whether it finished or was settled from its loop stream. A run killed mid-fix may be
      holding exactly the rulings the next run needs, and `:review` alone would inherit from the
      run before it."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :map]]})

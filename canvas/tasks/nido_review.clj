@@ -90,11 +90,11 @@
   (Operation orphans-refusal-lines
     "Why nothing was reviewed, when a run that died on this tree stopped in its fix phase.
 
-     Two refusals, and the difference is whether the dead run's agents are still going. One
-     that has gone quiet is history and its report has just been closed, so the refusal fires
-     once and the next invocation reviews the branch as it now stands. One still writing is
-     not: its fixers outlived the loop, and reviewing now would read a tree they are part-way
-     through rewriting."
+     Two refusals, and the difference is whether the run's fixer is still writing. One that has
+     gone quiet is history and its stream has just been ended, so the refusal fires once and the
+     next invocation reviews the branch as it now stands. One still writing is not: its loop was
+     frozen past its lease while its fixer kept going, and reviewing now would read a tree it is
+     part-way through rewriting."
     {:signature [:=> [:catn [:orphaned :map]] [:sequential :string]]})
   (Operation join-or-refuse!
     "The branch a second invocation takes: JOIN the holder when it is doing the same work,
@@ -106,9 +106,8 @@
                             [:ws-id WorkstreamId]] :any]
      :delegates [refusal-lines]})
   (Operation claiming
-    "Run a command holding the workstream's activity claim, or hand the caller to whoever has
-     it. A review outside a nido session takes no claim and simply runs: there is no workstream
-     to be the singleton of."
+    "Run a command holding the workstream's review claim, or hand the caller to whoever has
+     it. Where no workstream resolves, or the core cannot answer, it runs nothing."
     {:signature [:=> [:catn [:opts :map] [:f [:=> [:catn] :any]]] :any]
      :delegates [join-or-refuse!]})
   (Operation claimed-workstream

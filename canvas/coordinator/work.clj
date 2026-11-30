@@ -104,9 +104,11 @@
   (Operation board-stamp
     "A value equal across two calls exactly when what `grouped` answers cannot have changed
      between them. While the process holds its rows, their version, moved only by a refresh.
-     Otherwise read off the disk — directory mtimes for the ledger, session and run records, the
-     registry and Notion page facts as values — and blind to what never touches disk: a session
-     port gone dead."
+     Otherwise each workstream's records term — the core positions of its ledger, its review
+     claim and its loop stream, whether the holding claim's lease has ended, and the mtimes of
+     its sessions/ directory and each session's, with no run-record term — beside the registry
+     and Notion page facts as values; blind to what moves neither the core nor the disk: a
+     session port gone dead."
     {:signature [:=> [:catn [:project ProjectName]] :any]})
   (Operation hold!
     "Make this process hold its rows and start the sweep that keeps them: the surfaces that
