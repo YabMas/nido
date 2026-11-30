@@ -167,3 +167,28 @@
           (queue/retire! env)
           (is (empty? (queue/refused)) "dropped with the claim")))
       (finally (fs/delete-tree tmp)))))
+
+(deftest an-envelope-queued-before-identities-is-read-back-with-a-stable-one
+  ;; [fire-key-from-event]: envelopes the previous revision wrote carry no :id. Read back — when
+  ;; drained, when taken back claimed, when listed refused — each has one from what the queue
+  ;; holds of it, the same every time, so a replay of it is keyed as its first dispatch was.
+  (let [tmp (fs/create-temp-dir)]
+    (try
+      (with-redefs [core/nido-root (constantly (str tmp))]
+        (cstate/ensure-dirs!)
+        (fs/create-dirs (cstate/queue-dir))
+        (io/write-edn! (str (fs/path (cstate/queue-dir) "0123456789abcdef.edn"))
+                       {:broadcast {:type :notion-view :source-config {:type :notion-view :project :brian}
+                                    :payload {:id "BR-1"}}})
+        (io/write-edn! (str (fs/path (cstate/queue-dir) "keyed-apply-7.edn"))
+                       {:target {:project :brian :trigger :apply} :payload {}})
+        (io/write-edn! (str (fs/path (cstate/queue-dir) "5f0c-uuid.edn"))
+                       {:target {:project :brian :trigger :t} :payload {}})
+        (let [drained (queue/drain!)
+              ids     (set (map :id drained))]
+          (is (= #{"0123456789abcdef" "apply-7" "5f0c-uuid"} ids))
+          (is (= ids (set (map :id (queue/claimed)))) "the same identity when taken back")
+          (queue/dispatch-threw! (first (queue/claimed)) "refused")
+          (is (= (:id (first (queue/claimed))) (-> (queue/refused) first :envelope :id))
+              "and when listed refused")))
+      (finally (fs/delete-tree tmp)))))

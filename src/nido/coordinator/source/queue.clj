@@ -162,6 +162,18 @@
   (warn "malformed queue file " f " — " (ex-message err))
   (fs/move f (fs/path (quarantine-dir) (str (fs/file-name f) ".malformed")) {:replace-existing true}))
 
+(defn- with-identity
+  "`envelope`, read back from file `f`, with its identity: the :id it was stamped with, or — one
+   queued before envelopes were stamped — what the queue already holds of it: its broadcast's
+   event id, else its key (`keyed-<key>.edn`), else its file's name, which its claim keeps."
+  [f envelope]
+  (if (contains? envelope :id)
+    envelope
+    (assoc envelope :id (or (get-in envelope [:broadcast :event-id])
+                            (if (keyed? f)
+                              (key-of f)
+                              (let [n (str (fs/file-name f))] (subs n 0 (- (count n) (count ".edn")))))))))
+
 (defn- read-claims
   "Read each claimed file `fs`, quarantining what does not read — the file is read back as
    admit! wrote it, and no event in it is checked against a schema again; each envelope carries the
@@ -172,7 +184,7 @@
                  (let [[envelope err] (read-envelope-file f)]
                    (if err
                      (do (quarantine-file! f err) acc)
-                     (conj acc (assoc envelope :queue/claim (str f))))))
+                     (conj acc (assoc (with-identity f envelope) :queue/claim (str f))))))
                [] files)
        (sort-by (juxt #(or (:queue/seq %) 0) :queue/claim))
        vec))
@@ -236,7 +248,7 @@
                  (when (and r (:claim r) (fs/exists? (:claim r)))
                    (let [[env _] (read-envelope-file (:claim r))]
                      (when env
-                       {:envelope (assoc env :queue/claim (:claim r))
+                       {:envelope (assoc (with-identity (:claim r) env) :queue/claim (:claim r))
                         :count    (:count r)
                         :refusal  (:refusal r)
                         :at       (:at r)}))))))
