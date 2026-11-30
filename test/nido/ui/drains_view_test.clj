@@ -129,7 +129,10 @@
           (is (str/includes? html "last checked"))
           (is (str/includes? html "Take census now"))
           (is (str/includes? html "class=\"chart drain-burndown\""))
-          (is (str/includes? html "exempt sites not reported, 1") "the first reading's gap, then its count"))))))
+          (is (str/includes? html "exempt sites not reported, 1") "the first reading's gap, then its count"))
+        (let [dv   (update (view/drain p d) :marks conj {:kind :landing :at "2099-01-01T00:00:00Z" :ws-id "ws-late"})
+              html (views/drain-fragment dv :overview nil)]
+          (is (str/includes? html "ws-late landed") "a landing after the newest census is still marked"))))))
 
 (deftest coverage-shows-exemption-as-its-own-status-with-its-why
   (with-tmp

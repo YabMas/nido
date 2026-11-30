@@ -25,6 +25,19 @@
       (post "/drains/brian/d1/census" "tab=overview" "{}")
       (is (= [:census] (last @acts))))))
 
+(deftest a-drain-poll-seeds-the-signals-of-controls-it-brings
+  (with-redefs [work/drain (fn [_ _] {:project "brian" :ws-id "d1" :charter {:exit "e"} :steps {:current :draining}
+                                      :next {:owner :nido :why "w"} :sites [{:site "brian.a.x" :area "brian.a" :status :untouched}]
+                                      :slices [{:ws-id "ws-new" :plan 1 :column :building :sites [] :misfits 0 :unlandable {:message "not ready"}}]
+                                      :proposals [{:seq 7 :standing :pending}]
+                                      :tally {:total 1} :needs [] :recipes [] :entries []})]
+    (let [body (str (:body (server/handle-request {:request-method :get :uri "/_fragment/drain/brian/d1"
+                                                   :query-string "tab=overview"})))]
+      (is (str/includes? body "event: datastar-patch-signals\ndata: onlyIfMissing true\n")
+          "seeded only where the page lacks them")
+      (doseq [k ["drMenu_ws_new" "drConfirm_ws_new" "drDiff_7" "drReason_7" "drArea_brian_a"]]
+        (is (str/includes? body (str "\"" k "\"")) k)))))
+
 (deftest a-drain-page-holds-its-tab-in-the-url
   (with-redefs [work/drain (fn [_ _] {:project "brian" :ws-id "d1" :charter {:exit "e"} :steps {:current :draining}
                                       :next {:owner :nido :why "w"} :sites [] :slices [] :proposals []

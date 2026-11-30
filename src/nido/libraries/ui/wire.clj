@@ -30,9 +30,12 @@
         (apply str (map #(str "data: elements " % "\n") (str/split-lines html)))
         "\n")))
 
-(defn ^{:malli/schema [:=> [:cat :string] :string]}
+(defn ^{:malli/schema [:=> [:cat :string [:? :map]] :string]}
   patch-signals-event
   "One event merging `json` — an object of signal names to values, as JSON text — into page
-   state."
-  [json]
-  (str "event: datastar-patch-signals\ndata: signals " json "\n\n"))
+   state. `opts` may carry `:only-if-missing?`, which sets only the signals the page lacks."
+  ([json] (patch-signals-event json {}))
+  ([json {:keys [only-if-missing?]}]
+   (str "event: datastar-patch-signals\n"
+        (when only-if-missing? "data: onlyIfMissing true\n")
+        "data: signals " json "\n\n")))

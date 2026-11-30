@@ -34,12 +34,16 @@
   [req]
   (keyword (or (second (re-find #"(?:^|&)tab=([a-z]+)" (str (:query-string req)))) "overview")))
 
-(defn- drain-fragment-html
-  "Drain `ws-id` of `project`'s tab `tab` as its poll and its acts answer it, naming `notice`."
+(defn- drain-tab-events
+  "Drain `ws-id` of `project`'s tab `tab` as its poll and its acts answer it, naming `notice`: the
+   fragment patching #drain-tab, and the page signals its controls live in, seeded only where the
+   page lacks them — a proposal, slice or area the page did not have at load gets its own."
   [project ws-id tab notice]
   (if-let [d (work/drain project ws-id)]
-    (views/drain-fragment d tab notice)
-    (str "<div id=\"drain-tab\"><p class=\"meta\">No drain here: it is no drain, or it could not be read.</p></div>")))
+    (str (wire/patch-elements-event (views/drain-fragment d tab notice))
+         (wire/patch-signals-event (views/drain-signals d) {:only-if-missing? true}))
+    (wire/patch-elements-event
+     "<div id=\"drain-tab\"><p class=\"meta\">No drain here: it is no drain, or it could not be read.</p></div>")))
 
 (defn- html-response [status body]
   {:status status
@@ -917,7 +921,7 @@
                                         (str arg " " (get b (keyword (str "drReason_" arg)))))
               (work/drain-act! project ws-id (keyword act) arg))]
         (work/with-request-read
-         #(sse-response (sse-fragment (drain-fragment-html project ws-id tab refused)))))
+         #(sse-response (drain-tab-events project ws-id tab refused))))
 
       ;; POST /ops/... — ambient ops levers (halt/resume, breaker clear, fire).
       ;; Every lever responds with the refreshed ops fragment + rail status.
@@ -1182,8 +1186,7 @@
 
         ;; GET /_fragment/drain/:project/:ws-id?tab= — SSE refresh of that tab (patches #drain-tab)
         (and (= 4 (count segments)) (= ["_fragment" "drain"] (subvec segments 0 2)))
-        (sse-response (sse-fragment (drain-fragment-html (nth segments 2) (nth segments 3)
-                                                         (drain-tab req) nil)))
+        (sse-response (drain-tab-events (nth segments 2) (nth segments 3) (drain-tab req) nil))
 
         ;; GET /_fragment/workstream/:project/:ws-id — SSE pane refresh (patches #ws-pane)
         (and (= 4 (count segments)) (= "_fragment" (first segments)) (= "workstream" (nth segments 1)))

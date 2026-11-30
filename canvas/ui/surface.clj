@@ -473,12 +473,17 @@
      versions and proposals) or Activity (its ledger in time order) — and what an act was refused
      for. Every act it renders posts for this drain and tab, and is answered with this fragment."
     {:signature [:=> [:catn [:drain :map] [:tab :keyword] [:notice [:? [:maybe :string]]]] :string]})
+  (Operation drain-signals
+    "The page signals a drain's fragment holds its folds, filter, selection, confirms and typed
+     reasons in, as a JSON object: declared on the page's chrome, and sent beside every fragment
+     the poll or an act answers, each time seeded only where the page lacks one."
+    {:signature [:=> [:catn [:drain :map]] :string]})
   (Operation drain-page
     "One drain's page: its header — the exit criterion, what established it, when it was
      chartered, its recipe version, its phase steps and its next move — the tabs, and the tab the
      URL names, with the page signals its folds, filter and typed text are held in."
     {:signature [:=> [:catn [:ctx :map] [:drain [:maybe :map]] [:tab :keyword]] :any]
-     :delegates [shell drain-fragment]}))
+     :delegates [shell drain-fragment drain-signals]}))
 
 (Module ui-server
   "The dashboard's HTTP surface.

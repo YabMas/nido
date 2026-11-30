@@ -195,7 +195,9 @@
   (is (= :script (first (wire/script))))
   (is (= "event: datastar-patch-elements\ndata: selector #x\ndata: elements <a>\ndata: elements </a>\n\n"
          (wire/patch-elements-event "<a>\n</a>" {:selector "#x"})))
-  (is (= "event: datastar-patch-signals\ndata: signals {\"a\":1}\n\n" (wire/patch-signals-event "{\"a\":1}"))))
+  (is (= "event: datastar-patch-signals\ndata: signals {\"a\":1}\n\n" (wire/patch-signals-event "{\"a\":1}")))
+  (is (= "event: datastar-patch-signals\ndata: onlyIfMissing true\ndata: signals {\"a\":1}\n\n"
+         (wire/patch-signals-event "{\"a\":1}" {:only-if-missing? true}))))
 
 ;; ---------------------------------------------------------------------------
 ;; catalog

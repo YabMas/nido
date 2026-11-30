@@ -3476,9 +3476,7 @@
         series (for [xs (partition-by :recipe rs)]
                  {:label (str "recipe v" (:recipe (first xs)))
                   :points (mapv (fn [r] [(epoch (:at r)) (:remaining r)]) xs)})
-        lo     (some-> (first rs) :at epoch)
-        hi     (some-> (last rs) :at epoch)
-        inside (filter #(when-let [t (epoch (:at %))] (and lo (<= lo t hi))) marks)]
+        timed  (filter #(epoch (:at %)) marks)]
     (c/chart {:class "drain-burndown"
               :label "census readings, remaining per recipe version, with exempt sites"
               :series (vec series)
@@ -3486,7 +3484,7 @@
                                     :label (if (= :landing (:kind m))
                                              (str (:ws-id m) " landed")
                                              (str "recipe v" (:seq m) " approved"))})
-                           inside)
+                           timed)
               :second {:label "exempt sites"
                        :points (mapv (fn [r] [(epoch (:at r)) (:exempt r)]) rs)}})))
 
@@ -3755,19 +3753,25 @@
          :recipe   (recipe-tab drain tab)
          :activity (activity-tab drain))]))))
 
-(defn- drain-signals
+(defn ^{:malli/schema [:=> [:cat :map] :string]}
+  drain-signals
   "The page signals the fragment's folds, filter, selection, confirms and typed reasons live in,
-   declared on the chrome outside the polled fragment and seeded only when missing."
+   as a JSON object: declared on the chrome outside the polled fragment, and sent beside every
+   fragment the poll or an act answers, each time seeded only when missing — so a control a later
+   poll brings has its signal, and no fold, confirm or typed reason is overwritten."
   [d]
-  (str "{"
-       (str/join ", "
-                 (concat ["drFilter: ''" "drText: ''" "drSel: ''" "drCounter: false"]
-                         (for [a (distinct (map :area (:sites d)))] (str (sig "drArea" a) ": false"))
-                         (for [p (:proposals d) :when (= :pending (:standing p))]
-                           (str (sig "drDiff" (:seq p)) ": false, " (sig "drReason" (:seq p)) ": ''"))
-                         (for [s (:slices d)]
-                           (str (sig "drMenu" (:ws-id s)) ": false, " (sig "drConfirm" (:ws-id s)) ": false"))))
-       "}"))
+  (let [kv (fn [k v] (str "\"" k "\": " v))]
+    (str "{"
+         (str/join ", "
+                   (concat [(kv "drFilter" "\"\"") (kv "drText" "\"\"") (kv "drSel" "\"\"") (kv "drCounter" "false")]
+                           (for [a (distinct (map :area (:sites d)))] (kv (sig "drArea" a) "false"))
+                           (for [p (:proposals d) :when (= :pending (:standing p))
+                                 x [(kv (sig "drDiff" (:seq p)) "false") (kv (sig "drReason" (:seq p)) "\"\"")]]
+                             x)
+                           (for [s (:slices d)
+                                 x [(kv (sig "drMenu" (:ws-id s)) "false") (kv (sig "drConfirm" (:ws-id s)) "false")]]
+                             x)))
+         "}")))
 
 (defn ^{:malli/schema [:=> [:cat :map [:maybe :map] :keyword] :any]}
   drain-page

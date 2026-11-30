@@ -124,8 +124,9 @@
   (Operation patch-elements-event
     "One server-sent event patching markup into a page, by id or appended under a selector."
     {:signature [:=> [:catn [:html :string] [:opts [:? :map]]] :string]})
-  (Operation patch-signals-event "One server-sent event merging signals into page state."
-    {:signature [:=> [:catn [:json :string]] :string]}))
+  (Operation patch-signals-event
+    "One server-sent event merging signals into page state — only those it lacks, when asked."
+    {:signature [:=> [:catn [:json :string] [:opts [:? :map]]] :string]}))
 
 (Module libraries-ui-catalog-page
   "The component catalog over an app's registry.
