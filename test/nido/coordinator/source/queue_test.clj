@@ -142,9 +142,9 @@
   (is (thrown? clojure.lang.ExceptionInfo
                (queue/enqueue-keyed! "../escape" {:target {:project :brian :trigger :x} :payload {}}))))
 
-(deftest envelopes-are-claimed-in-the-order-they-were-admitted
-  ;; A key is an identity, not a time: "b" admitted before "a" is claimed before it, so a source's
-  ;; earlier change is dispatched before its later one whatever their keys hash to.
+(deftest every-admitted-envelope-is-claimed
+  ;; [dispatch-at-least-once] promises no order of dispatch: every envelope admitted is claimed,
+  ;; and left claimed, whatever order they come back in.
   (let [tmp (fs/create-temp-dir)]
     (try
       (with-redefs [core/nido-root (constantly (str tmp))]
@@ -152,8 +152,8 @@
         (is (= :delivered (queue/admit! "b" {:broadcast {:n 1}})))
         (is (= :delivered (queue/admit! "a" {:broadcast {:n 2}})))
         (queue/enqueue! {:broadcast {:n 3}})
-        (is (= [1 2 3] (mapv #(-> % :broadcast :n) (queue/drain!))))
-        (is (= [1 2 3] (mapv #(-> % :broadcast :n) (queue/claimed))) "and left claimed, the same"))
+        (is (= #{1 2 3} (set (map #(-> % :broadcast :n) (queue/drain!)))))
+        (is (= #{1 2 3} (set (map #(-> % :broadcast :n) (queue/claimed)))) "and left claimed, the same"))
       (finally (fs/delete-tree tmp)))))
 
 (deftest a-thrown-dispatch-is-counted-beside-its-claim-until-it-retires

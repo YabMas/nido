@@ -30,8 +30,9 @@
 
    An event's id is a function of the change: a merge is its pull request; an assignment is the
    issue at the instant GitHub last updated it; an unassignment is the issue at the instant its
-   view says GitHub last updated it; a queue step is GitHub's id for it. The cursor advances only past what deliver! did not answer :failed for; the
-   listing only once every delivery from it did not fail."
+   view says GitHub last updated it; a queue step is GitHub's id for it. The cursor advances only past what deliver! did not answer :failed for — and
+   not past any merge while a PR's queue steps this pass did not make durable; the listing only
+   once every delivery from it did not fail."
   (:require
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.source.registry :as sources]
@@ -90,13 +91,21 @@
   "Deliver every pull request merged at or after `cursor`, oldest first; answer {:cursor
    :failed? :error}. With no cursor it seeds at the present — the listing only says the
    repository answers — so no merge from before the seed is delivered, on this pass or the next:
-   a cursor at the newest historical merge would be met again by the inclusive bound."
-  [repo cursor deliver]
-  (if (nil? cursor)
+   a cursor at the newest historical merge would be met again by the inclusive bound.
+
+   While `held` names any pull request — one whose merge-queue steps this pass did not make
+   durable — no merge is delivered and the cursor stays: a merge, of
+   that PR or of another its workstream claims, would close the workstream and drop the PR from
+   the landings reading, and no later pass would read those steps again."
+  [repo cursor deliver held]
+  (cond
+    (seq held) {:cursor cursor}
+    (nil? cursor)
     (let [res (gh/list-merged-prs repo 1)]
       (if (:error res)
         res
         {:cursor (clock/now-iso)}))
+    :else
     (let [res (merged-since repo cursor)]
       (if (:error res)
         res
@@ -179,7 +188,9 @@
    names for this pass — `(landings project repo)`, the PRs whose landing the core reports as
    underway — read whole by its timeline, before the merges are listed, so a removal read beside
    the merge it was is read while the grant that names its PR stands. A timeline that cannot be
-   read is warned about and read again on the next pass; answers {:failed?}."
+   read is warned about and read again on the next pass. Answers {:failed? :held}, :held the PR
+   numbers whose timeline went unread or one of whose steps deliver! answered :failed for: the
+   merges wait for a pass that makes their steps durable."
   [project repo landings deliver]
   (reduce
    (fn [acc n]
@@ -188,16 +199,16 @@
          (do (binding [*out* *err*]
                (println (str "WARN: github source: merge-queue timeline of " (pr-id repo n) " unread — "
                              (:error res) " " (:detail res))))
-             acc)
+             (update acc :held conj n))
          (if (some #{:failed}
                    (doall (for [{:keys [type id at reason]} (:events res)]
                             (deliver (str "queue:" (pr-id repo n) ":" id)
                                      (cond-> {:kind "merge-queue-step" :repo repo :pr (pr-id repo n)
                                               :number n :step (name type) :queue-event id :at at}
                                        reason (assoc :reason reason))))))
-           (assoc acc :failed? true)
+           (-> acc (assoc :failed? true) (update :held conj n))
            acc))))
-   {}
+   {:held #{}}
    (when landings (landings project repo))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map :any [:? :any]] :map]}
@@ -217,7 +228,7 @@
     (if-not repo
       {:result :ok :state {}}
       (let [q      (queue-steps! (:project source-config) repo landings emit)
-            m      (merges! repo (:merged-cursor prior) emit)
+            m      (merges! repo (:merged-cursor prior) emit (:held q))
             issues? (and issues (not (false? (:enabled issues))))
             a      (when (and issues? (not (:error m)))
                      (assignments! repo (or (:assignee issues) "@me") (:assigned prior) emit))

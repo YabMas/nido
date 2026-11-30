@@ -246,3 +246,43 @@
       (is (= {:error :deliver-failed}
              (:result (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"}
                                 (collecting (atom []) :failed) (constantly [7]))))))))
+
+(deftest a-merge-waits-while-its-prs-queue-steps-are-not-durable
+  (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r"})
+                gh/list-merged-prs      (fn [& _] {:status :ok :prs [(pr 7 "2026-11-26T11:00:00Z")]})
+                gh/merge-queue-timeline (fn [_ _] {:status :ok :events [{:type :added :id "A1" :at "t1"}]})]
+    (let [out   (atom [])
+          prior {:merged-cursor "2026-11-26T10:00:00Z"}
+          {:keys [result state]} (src/pass sc prior
+                                           (fn [e] (swap! out conj e)
+                                             (if (= "queue:o/r#7:A1" (:event-id e)) :failed :delivered))
+                                           (constantly [7]))]
+      (is (= {:error :deliver-failed} result))
+      (is (= ["queue:o/r#7:A1"] (mapv :event-id @out))
+          "the merge, which would drop the PR from the landings reading, is not delivered")
+      (is (= "2026-11-26T10:00:00Z" (:merged-cursor state)) "the next pass lists the merge again")
+      (testing "the next pass, its step durable, delivers the step and then the merge"
+        (reset! out [])
+        (let [{:keys [result state]} (src/pass sc state (collecting out :delivered) (constantly [7]))]
+          (is (= :ok result))
+          (is (= ["queue:o/r#7:A1" "o/r#7"] (mapv :event-id @out)))
+          (is (= "2026-11-26T11:00:00Z" (:merged-cursor state))))))
+    (testing "a step failed for one PR holds every merge, another PR's included: it may close the same workstream"
+      (with-redefs [gh/list-merged-prs (fn [& _] {:status :ok :prs [(pr 8 "2026-11-26T11:00:00Z")]})]
+        (let [out (atom [])
+              {:keys [result state]} (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"}
+                                               (fn [e] (swap! out conj e)
+                                                 (if (= "queue:o/r#7:A1" (:event-id e)) :failed :delivered))
+                                               (constantly [7]))]
+          (is (= {:error :deliver-failed} result))
+          (is (= ["queue:o/r#7:A1"] (mapv :event-id @out)))
+          (is (= "2026-11-26T10:00:00Z" (:merged-cursor state))))))
+    (testing "an unread timeline holds the merges too, the pass only warning"
+      (with-redefs [gh/merge-queue-timeline (fn [_ _] {:error :gh :detail "boom"})]
+        (binding [*err* (java.io.StringWriter.)]
+          (let [out (atom [])
+                {:keys [result state]} (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"}
+                                                 (collecting out :delivered) (constantly [7]))]
+            (is (= :ok result))
+            (is (empty? @out))
+            (is (= "2026-11-26T10:00:00Z" (:merged-cursor state)))))))))
