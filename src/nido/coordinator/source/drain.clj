@@ -3,9 +3,10 @@
    most one thing per drain per poll.
 
    THE COUNTER'S OUTPUT IS TRUSTED HERE AND NOWHERE ELSE. A recipe's counter is a shell command
-   run in the project's main checkout; what it prints is parsed once, by `read-counter`, into
-   {:remaining n :groups [{:group s :n k} …]}, and a reading that is not exactly that is a
-   failure naming its cause — :counter-failed (it exited non-zero or could not run), :unreadable
+   run in the project's main checkout; what it prints is parsed once, by `read-counter`, into a
+   `Reading` — {:remaining n :groups [{:group s :n k} …]} and, only where the counter reports
+   them, :exempt [{:site s :why w} …], the sites it takes out of scope — and a reading that is not
+   exactly that is a failure naming its cause — :counter-failed (it exited non-zero or could not run), :unreadable
    (it printed no EDN) or :invalid (EDN of another shape). A failure appends no :census.
 
    A reading is appended only when it differs from the drain's newest one under the same recipe,
@@ -21,6 +22,7 @@
   (:require
    [babashka.process :as process]
    [clojure.edn :as edn]
+   [clojure.string :as str]
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.workstream :as ws]
@@ -43,22 +45,50 @@
 
 ;; ── reading a counter ───────────────────────────────────────────────────────
 
+(def Reading
+  "One census reading as a counter's output is trusted: the count remaining, the counted groups,
+   and — only where the counter reports them — the sites it exempts, each with why. A site is
+   either counted or exempt, never both, and each exempt site is named once. A reading with no
+   :exempt has reported no exemptions, which no reader takes for zero; an empty :exempt reports
+   that none are exempt."
+  [:map
+   [:remaining nat-int?]
+   [:groups [:vector [:map [:group [:string {:min 1}]] [:n nat-int?]]]]
+   [:exempt {:optional true} [:vector [:map [:site [:string {:min 1}]] [:why [:string {:min 1}]]]]]])
+
 (def ^:private reading-shape?
   (every-pred map?
               #(nat-int? (:remaining %))
               #(sequential? (:groups % []))
               #(every? (fn [g] (and (map? g) (string? (:group g)) (nat-int? (:n g)))) (:groups % []))))
 
+(defn- non-blank? [x] (and (string? x) (not (str/blank? x))))
+
+(defn- exempt-shape?
+  "Whether reading `v`'s :exempt, when it has one, is a list of {:site :why} with both non-empty,
+   each site named once and none of them counted in its groups."
+  [v]
+  (or (not (contains? v :exempt))
+      (let [ex (:exempt v)]
+        (and (sequential? ex)
+             (every? #(and (map? %) (non-blank? (:site %)) (non-blank? (:why %))) ex)
+             (apply distinct? nil (map :site ex))
+             (not-any? (set (map :group (:groups v []))) (map :site ex))))))
+
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   read-counter
-  "A counter's printed `out` as a census reading {:remaining n :groups [...]}, or {:failed cause}
-   with cause :unreadable (not EDN) or :invalid (EDN that is not a reading). `:groups` may be left
-   out and reads as []."
+  "A counter's printed `out` as a Reading — {:remaining n :groups [...]} and, only where the
+   counter printed one, :exempt [{:site s :why w} ...] — or {:failed cause} with cause :unreadable
+   (not EDN) or :invalid (EDN that is not a Reading: an exempt entry without its site or why, a
+   site exempt twice, or a site both exempt and counted). `:groups` may be left out and reads as
+   []; an absent :exempt stays absent, never read as an empty list."
   [out]
   (let [v (try (edn/read-string (str out)) (catch Exception _ ::unreadable))]
     (cond
       (= ::unreadable v)   {:failed :unreadable}
-      (reading-shape? v)   {:remaining (:remaining v) :groups (vec (:groups v []))}
+      (and (reading-shape? v) (exempt-shape? v))
+      (cond-> {:remaining (:remaining v) :groups (vec (:groups v []))}
+        (contains? v :exempt) (assoc :exempt (mapv #(select-keys % [:site :why]) (:exempt v))))
       :else                {:failed :invalid})))
 
 (defn- main-checkout
@@ -101,8 +131,9 @@
 (defn ^{:malli/schema [:function [:=> [:cat :ProjectName :WorkstreamId] :any] [:=> [:cat :ProjectName :WorkstreamId :any] :any]]}
   take-census!
   "Run drain `ws-id`'s current recipe's counter against the project's main checkout and append the
-   reading, citing the recipe — unless it reads the same as the newest under that recipe and no
-   slice of the drain has landed since that one was taken (`landed-since?`). `run`
+   reading, citing the recipe — unless it reads the same as the newest under that recipe (its
+   :remaining, :groups and :exempt, whether present included) and no slice of the drain has landed
+   since that one was taken (`landed-since?`). `run`
    (default `run-counter`) is the injection seam a test substitutes. Answers {:census seq} for an
    appended reading, {:unchanged seq} for a repeated one, {:failed cause} for a failed one, and
    {:failed :no-recipe} for a drain with none."
@@ -116,7 +147,7 @@
              newest  (drain/newest-census w)]
          (cond
            (:failed reading) reading
-           (and newest (= (select-keys newest [:remaining :groups]) reading)
+           (and newest (= (select-keys newest [:remaining :groups :exempt]) reading)
                 (not (landed-since? project w newest)))
            {:unchanged (:seq newest)}
            :else {:census (drain/record-census! project ws-id (assoc reading :recipe v))}))))))
@@ -147,15 +178,19 @@
               (or (= :on-top (:start plan)) (landed? project slice))))
           (:rests-on plan)))
 
-(defn- next-start
+(defn ^{:malli/schema [:=> [:cat :ProjectName :any :any] :any]}
+  next-start
   "The open plan of drain `w` a slice should start from now, or nil: the oldest whose rested-on
-   plans stand as it asks and whose start lane-drain has not refused (`drain/refused-plans` — a
-   replacing plan is a new one), while fewer than `cap` of the drain's slices are in flight and the
-   drain could start one at all (`drain/startable`)."
+   plans stand as it asks — started for :on-top, landed for :after-landing, so a plan resting on a
+   withdrawn plan or on a slice closed without landing is never started — and whose start
+   lane-drain has not refused (`drain/refused-plans` — a replacing plan is a new one), while fewer
+   than `cap` of the drain's slices are in flight and the drain could start one at all
+   (`drain/startable`). What the source starts, and what the drains surfaces say it would start.
+   `cap` nil is the source's default."
   [project w cap]
   (let [by-seq  (into {} (map (juxt :seq identity)) (drain/plans w))
         refused (drain/refused-plans w)]
-    (when (< (count (in-flight project w)) cap)
+    (when (< (count (in-flight project w)) (or cap default-cap))
       (first (filter #(and (nil? (drain/startable w (:seq %)))
                            (not (refused (:seq %)))
                            (rests-satisfied? project by-seq %))
@@ -214,6 +249,31 @@
    project and poll would otherwise share the drain source's state file."
   [source-config]
   (str "drain-" (sources/config-hash source-config)))
+
+(defn- drain-states
+  "Every drain source instance's last persisted poll, as `start-instance!` wrote it."
+  []
+  (into [] (keep #(when (str/starts-with? % "drain-")
+                    (let [st (sst/read-state %)] (when (= :drain (:type st)) st))))
+        (sst/list-state-hashes)))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
+  last-poll
+  "When the source last read drain `ws-id`'s census and what that reading came to — {:at
+   :outcome}, the outcome {:census seq}, {:unchanged seq} or {:failed cause} — read from the
+   source instance's state; nil before any poll of it. A poll of the drain that threw reads as
+   {:failed :poll-failed :detail message}."
+  [project ws-id]
+  (->> (drain-states)
+       (filter #(= (name project) (some-> % :source-config :project name)))
+       (keep (fn [st]
+               (when-let [r (first (filter #(= ws-id (:drain %)) (:drains st)))]
+                 {:at      (:last-polled-at st)
+                  :outcome (if (:error r)
+                             {:failed :poll-failed :detail (:error r)}
+                             (:census r))})))
+       (sort-by :at)
+       last))
 
 (defonce ^:private !running
   ;; instance-key → the future of that source's poll in progress. Kept by key, not per instance,

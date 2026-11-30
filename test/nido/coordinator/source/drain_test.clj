@@ -176,3 +176,65 @@
         (is (nil? (sst/read-state (sources/config-hash {:type :improvement :project p :poll "2m"})))
             "an improvement source of the same project and poll does not find the drain's state")
         (is (= :drain (:type (sst/read-state (#'sd/instance-key cfg)))))))))
+
+;; ── exemptions, the last poll, the next start ──────────────────────────────
+
+(deftest a-counter-may-report-the-sites-it-exempts
+  (is (= {:remaining 1 :groups [{:group "a" :n 1}] :exempt [{:site "b" :why "generated"}]}
+         (sd/read-counter "{:remaining 1 :groups [{:group \"a\" :n 1}] :exempt [{:site \"b\" :why \"generated\"}]}")))
+  (is (= {:remaining 0 :groups [] :exempt []} (sd/read-counter "{:remaining 0 :exempt []}"))
+      "an empty list reports none exempt")
+  (is (not (contains? (sd/read-counter "{:remaining 0}") :exempt))
+      "no list is never read as an empty one")
+  (testing "a malformed exempt list is :invalid"
+    (is (= {:failed :invalid} (sd/read-counter "{:remaining 0 :exempt [{:site \"b\"}]}")) "no why")
+    (is (= {:failed :invalid} (sd/read-counter "{:remaining 0 :exempt [{:why \"w\"}]}")) "no site")
+    (is (= {:failed :invalid} (sd/read-counter "{:remaining 0 :exempt [{:site \"b\" :why \"\"}]}")) "blank why")
+    (is (= {:failed :invalid}
+           (sd/read-counter "{:remaining 0 :exempt [{:site \"b\" :why \"w\"} {:site \"b\" :why \"v\"}]}"))
+        "a site exempt twice")
+    (is (= {:failed :invalid}
+           (sd/read-counter "{:remaining 1 :groups [{:group \"b\" :n 1}] :exempt [{:site \"b\" :why \"w\"}]}"))
+        "a site both counted and exempt")
+    (is (= {:failed :invalid} (sd/read-counter "{:remaining 0 :exempt {:site \"b\"}}")) "not a list")))
+
+(deftest a-reading-whose-exempt-list-alone-changed-is-appended
+  (with-tmp
+    (fn [_]
+      (let [d  (with-recipe)
+            r1 (sd/take-census! p d (fn [_ _] {:remaining 1 :groups []}))
+            r2 (sd/take-census! p d (fn [_ _] {:remaining 1 :groups [] :exempt []}))
+            r3 (sd/take-census! p d (fn [_ _] {:remaining 1 :groups [] :exempt []}))
+            r4 (sd/take-census! p d (fn [_ _] {:remaining 1 :groups [] :exempt [{:site "x" :why "y"}]}))]
+        (is (:census r1))
+        (is (:census r2) "a list where there was none is a change")
+        (is (:unchanged r3))
+        (is (:census r4) "a changed list is a change")
+        (is (= [{:site "x" :why "y"}] (:exempt (drain/newest-census (ws/read-ws p d)))))))))
+
+(deftest the-last-poll-is-read-from-the-source-state
+  (with-tmp
+    (fn [_]
+      (let [d    (with-recipe)
+            cfg  {:type :drain :project p :poll "2m"}
+            inst (#'sd/start-instance! cfg (fn [_]) (counting 1))]
+        (is (nil? (sd/last-poll p d)) "nothing before any poll")
+        ((:poll! inst))
+        (run! #(deref % 10000 nil) (vals @@#'sd/!running))
+        (let [lp (sd/last-poll p d)]
+          (is (string? (:at lp)))
+          (is (:census (:outcome lp))))
+        (sst/write-state! (#'sd/instance-key cfg)
+                          {:type :drain :source-config cfg :last-polled-at "2099-01-01T00:00:00Z"
+                           :drains [{:drain d :census {:failed :counter-failed :detail "exit 1"}}]})
+        (is (= {:at "2099-01-01T00:00:00Z" :outcome {:failed :counter-failed :detail "exit 1"}}
+               (sd/last-poll p d)))))))
+
+(deftest next-start-is-the-plan-the-source-would-start
+  (with-tmp
+    (fn [_]
+      (let [d (with-recipe)
+            {c :census} (sd/take-census! p d (counting 2))
+            plan (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c})]
+        (is (= plan (:seq (sd/next-start p (ws/read-ws p d) nil))))
+        (is (nil? (sd/next-start p (ws/read-ws p d) 0)) "none within a cap of zero")))))
