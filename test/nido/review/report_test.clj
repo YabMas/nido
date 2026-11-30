@@ -119,6 +119,26 @@
     (is (= ["lower" "upper" "stack"] (mapv :label (:layers review))))
     (is (= ["pending" "skipped" "pending"] (mapv :status (:layers review))))))
 
+(deftest a-stack-carrying-no-brief-is-missing-layer-briefs
+  ;; Four layers arrived with no parseable brief, and the run's target said it
+  ;; was missing nothing: no reviewer was told what any layer claimed.
+  (let [resolve (fn [targets]
+                  (drive [{:event :run-started :run-id "r" :cwd "/w" :base "main" :at "t0"}
+                          {:event :phase-started :iter 1 :phase :review :at "t1"}
+                          {:event :targets-resolved :iter 1 :at "t1a" :base-rev "BASE"
+                           :files [] :targets targets}]))
+        none    (resolve [{:label "lower" :stack? false :status "pending" :brief? false}
+                          {:label "upper" :stack? false :status "pending" :brief? false}
+                          {:label "stack" :stack? true :status "pending"}])
+        one     (resolve [{:label "lower" :stack? false :status "pending" :brief? true}
+                          {:label "upper" :stack? false :status "pending" :brief? false}
+                          {:label "stack" :stack? true :status "pending"}])]
+    (is (= ["layer briefs"] (get-in none [:target :context :missing])))
+    (is (not-any? #{"layer briefs"} (get-in one [:target :context :missing]))
+        "one layer's brief is a brief to read")
+    (is (= [true false] (keep :brief? (:layers (first (:phases (first (:rounds one)))))))
+        "each layer row says whether its brief was read")))
+
 (deftest a-finished-review-replaces-the-seeded-rows-with-its-own
   (let [r (drive
            [{:event :run-started :run-id "r" :cwd "/w" :base "main" :at "t0"}

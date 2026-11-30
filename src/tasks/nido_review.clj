@@ -30,6 +30,7 @@
    [nido.review.launch :as launch]
    [nido.review.frontend :as frontend]
    [nido.review.layers :as layers]
+   [nido.review.pass :as pass]
    [nido.review.record :as record]
    [nido.review.loop :as rloop]
    [nido.review.provenance :as provenance]
@@ -1813,7 +1814,7 @@
         owed   (into [] (distinct) (keep :owner-layer ruled))]
     (try
       (if-let [stack (when-not (:dry-run? config) (not-empty (stages/session-stack cwd (:base config))))]
-        (let [claims (layers/layer-claims cwd stack)
+        (let [claims (layers/layer-claims cwd stack (pass/merge-base cwd (:base config)))
               devs   (into (mapv #(assoc % :owner-layer (layers/claim-layer claims %)) ruled)
                            (stages/broken-intermediates
                             (mapv stages/layer-label stack)

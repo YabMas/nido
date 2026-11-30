@@ -294,11 +294,41 @@
                      :raw     (str/trim description))
         (seq (:mode joined)) (update :mode #(keyword (str/lower-case (str/trim %))))))))
 
-(defn ^{:malli/schema [:=> [:cat :Path :any] :map]}
+(def ^:private authored-fields
+  "The fields a layer's author writes. `Deviation` is not one: the loop stamps it, onto whatever
+   commit is the layer's tip when the run ends."
+  [:mode :claims :verify :lane :out-of-scope :stratum])
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] :boolean]}
+  carries-brief?
+  "Does `brief` hold any field its layer's author writes? A message with none still parses, to a
+   subject and nothing else."
+  [brief]
+  (boolean (some (fn [k] (let [v (get brief k)]
+                           (if (string? v) (not (str/blank? v)) (some? v))))
+                 authored-fields)))
+
+(defn ^{:malli/schema [:=> [:cat :Path :any :any] [:maybe :map]]}
   brief
-  "The review brief of the layer whose tip is `rev`, or nil."
-  [cwd rev]
-  (parse-brief (description cwd rev)))
+  "The review brief of the layer contributing `from..to`: the authored fields of the EARLIEST
+   commit in the range that carries any, with every `Deviation` the range's commits carry. The
+   tip's message, parsed, when no commit carries a brief or jj cannot list the range; nil when
+   that has none either.
+
+   Not the tip's alone: `land-fix!` makes each repair the layer's new tip, under a message of its
+   own, so read off the tip a layer's Claims, Out of scope and Lane are gone from every prompt
+   after its first fix."
+  [cwd from to]
+  (let [{:keys [exit out]} (jj/jj! cwd "log" "-r" (str from ".." to) "--reversed" "--no-graph"
+                                   "-T" "commit_id ++ \"\\n\"")
+        briefs   (when (zero? exit)
+                   (into [] (keep #(parse-brief (description cwd %)))
+                         (remove str/blank? (str/split-lines out))))
+        authored (or (first (filter carries-brief? briefs))
+                     (parse-brief (description cwd to)))]
+    (when authored
+      (assoc authored :deviations
+             (into [] (distinct) (mapcat :deviations (conj briefs authored)))))))
 
 ;; ---- recording a deviation on a layer ------------------------------------
 
@@ -369,16 +399,16 @@
                 claims))
         owner-layer)))
 
-(defn ^{:malli/schema [:=> [:cat :Path :any] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :Path :any :any] [:vector :map]]}
   layer-claims
-  "Each layer of `stack` with the `Claims:` its commit message carries, as
-   `claim-layer` reads them."
-  [cwd stack]
+  "Each layer of `stack` with the `Claims:` its `brief` carries, as `claim-layer` reads them.
+   `base-rev` is the fork point the bottom layer's range starts at."
+  [cwd stack base-rev]
   (into []
-        (keep (fn [{:keys [bookmark slug] :as layer}]
-                (when-let [c (:claims (brief cwd (rev-of layer)))]
+        (keep (fn [{:keys [bookmark slug from to]}]
+                (when-let [c (:claims (brief cwd from to))]
                   {:label (or slug bookmark) :claim c})))
-        stack))
+        (ranges stack base-rev)))
 
 (defn ^{:malli/schema [:=> [:cat :Path :any :any] :any]}
   record-deviations!

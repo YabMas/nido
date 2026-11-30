@@ -261,8 +261,13 @@
     {:signature [:=> [:catn [:cwd Path] [:rev :any]] :string]})
   (Operation parse-brief "A layer message as its review brief."
     {:signature [:=> [:catn [:description :string]] :map]})
-  (Operation brief "A layer's review brief."
-    {:signature [:=> [:catn [:cwd Path] [:rev :any]] :map] :delegates [description parse-brief]})
+  (Operation carries-brief? "Whether a parsed message holds any field a layer's author writes."
+    {:signature [:=> [:catn [:brief [:maybe :map]]] :boolean]})
+  (Operation brief
+    "A layer's review brief: the earliest commit of its range that carries one, so a fix landed
+     as the layer's new tip does not take it away."
+    {:signature [:=> [:catn [:cwd Path] [:from :any] [:to :any]] [:maybe :map]]
+     :delegates [description parse-brief carries-brief?]})
   (Operation commit-briefs
     "Every commit of the branch, empty or not, with its brief and the layer owning it — none on a branch no layer
      owns. Throws on what jj cannot read, where `stack` and `brief` read it as nothing there."
@@ -277,9 +282,9 @@
     "The layer a deviation is stamped on: the one whose claims hold the sentence its `of`
      quotes, else the warden's owner — which is where a fixer works, not who made the claim."
     {:signature [:=> [:catn [:claims [:sequential :map]] [:deviation :map]] [:maybe :string]]})
-  (Operation layer-claims "Each layer of a stack with the claims its message carries."
-    {:signature [:=> [:catn [:cwd Path] [:stack :any]] [:vector :map]]
-     :delegates [brief]})
+  (Operation layer-claims "Each layer of a stack with the claims its brief carries."
+    {:signature [:=> [:catn [:cwd Path] [:stack :any] [:base-rev :any]] [:vector :map]]
+     :delegates [ranges brief]})
   (Operation record-deviations!
     "Write each settled deviation onto the layer whose claim it qualifies, so the sentence
      that says the claim did not hold ships in the same message as the claim."

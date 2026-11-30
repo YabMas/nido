@@ -1257,7 +1257,8 @@
   ;; `jj describe` that fails drops its layer and changes nothing else, so the
   ;; two lists are what make a partial stamp legible at all.
   (with-redefs [stages/session-stack (fn [_ _] [{:slug "voice-core"} {:slug "voice-api"}])
-                layers/layer-claims (fn [_ _] [])
+                layers/layer-claims (fn [_ _ _] [])
+                pass/merge-base (fn [_ _] "FORK")
                 layers/record-deviations! (fn [_ _ _] ["voice-core"])]
     (let [out (#'t/record-deviations! "/w" {:base "main"} two-deviations)]
       (is (= ["voice-core" "voice-api"] (:owed out)))

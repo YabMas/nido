@@ -707,12 +707,14 @@
       [whole]
       (let [per-layer (into []
                             (map-indexed
-                             (fn [i r] {:label (or (:slug r) (:bookmark r))
-                                        :index (inc i)
-                                        :layer r
-                                        :from  (:from r)
-                                        :to    (:to r)
-                                        :brief (layers/brief cwd (:tip r))}))
+                             (fn [i r] (let [b (layers/brief cwd (:from r) (:to r))]
+                                         {:label  (or (:slug r) (:bookmark r))
+                                          :index  (inc i)
+                                          :layer  r
+                                          :from   (:from r)
+                                          :to     (:to r)
+                                          :brief  b
+                                          :brief? (layers/carries-brief? b)})))
                             (layers/ranges stack base-rev))]
         (conj per-layer
               (assoc whole :composition
@@ -1678,7 +1680,8 @@
                        (cond-> {:label  (:label t)
                                 :stack? (boolean (:stack? t))
                                 :status status}
-                         (:index t) (assoc :index (:index t))))
+                         (:index t) (assoc :index (:index t))
+                         (contains? t :brief?) (assoc :brief? (:brief? t))))
             previous (when (= 1 (:iter ctx))
                        (let [[project ws-id] (project+ws-from-cwd cwd)]
                          (stack-since-last-review project ws-id (or cache {})
@@ -4176,6 +4179,32 @@
            (assoc :introduced-by-round nil))
         rulings))
 
+(defn- out-of-scope-unread
+  "`rulings` with each `closed` on the authority `out-of-scope` demoted to `fix` where no row of
+   `toc` for its owner layer carries an Out of scope.
+
+   The authority is \"a layer's Out of scope names it\", and the table of contents is all of any
+   layer's brief the warden is shown: where the owner's row has none, the close rests on a brief
+   nobody could read — a prior run's account of it, or a guess. `unmet-requirement` cannot see
+   this, holding one ruling and no stack, so it is asked here, where the round's table is."
+  [toc rulings]
+  (let [declared (into #{} (comp (remove #(str/blank? (str (:out-of-scope %)))) (map :label)) toc)]
+    (mapv (fn [{:keys [owner-layer because] :as r}]
+            (if (and (= :closed (:disposition r))
+                     (= "out-of-scope" (:authority r))
+                     (not (contains? declared owner-layer)))
+              (assoc r
+                     :disposition :fix
+                     :authority nil
+                     :because (str "the warden ruled `closed` as out of scope, and "
+                                   (if owner-layer (str "layer " owner-layer) "no layer")
+                                   " declares no Out of scope it could have read,"
+                                   " so this is being fixed rather than settled"
+                                   (when (and (string? because) (not (str/blank? because)))
+                                     (str " — it said: " because))))
+              r))
+          rulings)))
+
 (defn- spit-prompt!
   "Leave `prompt` in `run-dir` as `file`, when the dir exists. Best-effort: a prompt that cannot be
    kept costs the reader, never the round."
@@ -4253,7 +4282,9 @@
                                     :tools :none
                                     :err-file (str (fs/path run-dir "agent.err.log"))})
                     decision (-> (parse-warden-decision result-text design)
-                                 (update :rulings #(some->> % (attributed-before (:iter ctx)))))]
+                                 (update :rulings #(some->> %
+                                                            (attributed-before (:iter ctx))
+                                                            (out-of-scope-unread (:toc ctx)))))]
                 {:launch   launch
                  :decision decision
                  :failure  (when (or (zero? (or num-turns 0)) result-error?

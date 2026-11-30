@@ -454,6 +454,7 @@
     (merge (cond-> {:label  (:label target)
                     :stack? (boolean (:stack? target))}
              (:index target)      (assoc :index (:index target))
+             (contains? target :brief?) (assoc :brief? (:brief? target))
              change               (assoc :change change)
              (:patch-hash target) (assoc :patch-hash (:patch-hash target))
              (:range-hash target) (assoc :range-hash (:range-hash target)))
@@ -1059,6 +1060,19 @@
       :reshape (assoc ph :reshapes (vec (:reshapes ctx)))
       ph)))
 
+(def ^:private briefless-context
+  "What `run-context` names, on the run's target, when not one layer of the stack carries a
+   brief: no reviewer is told what a layer claims or leaves out, and no warden can close a
+   finding as out of scope."
+  "layer briefs")
+
+(defn- briefless?
+  "Do `targets` hold layers, none of which carries a brief? A target from before `:brief?` was
+   recorded says nothing either way."
+  [targets]
+  (let [layer-rows (filter #(contains? % :brief?) (remove :stack? targets))]
+    (and (seq layer-rows) (not-any? :brief? layer-rows))))
+
 (defn- resolve-target
   "Record what the round is about to review, and seed one row per target on the
    running review phase.
@@ -1079,6 +1093,10 @@
    is this run's own repairs, which the rounds already record."
   [report {:keys [base-rev files targets previous]}]
   (-> report
+      (cond-> (briefless? targets)
+        (update-in [:target :context]
+                   (fnil #(update % :missing (fn [m] (into [] (distinct) (conj (vec m) briefless-context))))
+                         {:has [] :missing []})))
       (assoc-in [:target :base-rev] base-rev)
       (assoc-in [:target :files] (vec files))
       (assoc-in [:target :layers] (count (remove :stack? targets)))

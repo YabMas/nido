@@ -419,13 +419,34 @@
   (is (nil? (layers/parse-brief nil)))
   (is (nil? (layers/parse-brief "   "))))
 
-(deftest brief-reads-the-description-of-the-given-revision
-  (let [calls (atom [])]
-    (with-redefs [jj/jj! (fn [_dir & args]
-                           (swap! calls conj (vec args))
-                           {:exit 0 :out layer-message :err ""})]
-      (is (= :mechanical (:mode (layers/brief "/w" "cB"))))
-      (is (some #{"cB"} (first @calls))))))
+(defn- stub-messages
+  "jj/jj! stub for a range whose commits, bottom→top, carry `messages`: the listing of
+   `from..to` answers their ids, and `description` of each answers its message."
+  [messages]
+  (let [ids (mapv #(str "c" %) (range (count messages)))
+        by  (zipmap ids messages)]
+    (fn [_dir & args]
+      (let [rev (second (drop-while #(not= "-r" %) args))]
+        (if (str/includes? (str rev) "..")
+          {:exit 0 :out (str (str/join "\n" ids) "\n") :err ""}
+          {:exit 0 :out (get by rev "") :err ""})))))
+
+(deftest brief-reads-the-earliest-commit-of-the-range-that-carries-one
+  (with-redefs [jj/jj! (stub-messages ["chore: scaffolding with no brief"
+                                       layer-message
+                                       "review-loop: iter 1 fixes\n\nDeviation: one"
+                                       "review-loop: iter 2 fixes\n\nLane: a fixer's own line"])]
+    (let [b (layers/brief "/w" "FORK" "c3")]
+      (is (= :mechanical (:mode b)))
+      (is (str/starts-with? (:claims b) "the rename is uniform"))
+      (is (= "lane-malli" (:lane b)) "the layer's own brief, not the later commit's field")
+      (is (= ["one"] (:deviations b)) "a deviation stamped on a fix commit is still the layer's"))))
+
+(deftest brief-of-a-range-with-none-is-its-tips-message
+  (with-redefs [jj/jj! (stub-messages ["one" "two"])]
+    (let [b (layers/brief "/w" "FORK" "c1")]
+      (is (= "two" (:subject b)))
+      (is (false? (layers/carries-brief? b))))))
 
 (deftest restore-top-fails-loud-rather-than-parking-the-working-copy-mid-stack
   ;; Swallowing the exit code here does not degrade this run, it corrupts the
@@ -736,3 +757,31 @@
       (layers/land-fix! "/w" {:bookmark "sess--l1" :slug "l1" :tip "c2"} "msg"))
     (is (some #{["bookmark" "move" "exact:sess" "--from" "@-" "--to" "@"]} @calls)
         "moved only FROM the layer's old tip, so a bare bookmark anywhere else stays put")))
+
+(deftest a-layers-brief-survives-a-fix-landed-on-it
+  ;; Read off the layer's tip, the brief was gone after its first fix: the tip is
+  ;; then the fix commit, and every later prompt went without the layer's Claims,
+  ;; Out of scope and Lane.
+  (let [root (fs/create-temp-dir {:prefix "nido-layers-brief"})
+        dir  (str root)]
+    (try
+      (jj/jj! dir "git" "init" ".")
+      (spit (str (fs/path dir "base.txt")) "base\n")
+      (jj/jj! dir "commit" "-m" "base")
+      (jj/jj! dir "bookmark" "create" "main" "-r" "@-")
+      (spit (str (fs/path dir "pay.txt")) "pay\n")
+      (jj/jj! dir "commit" "-m" layer-message)
+      (jj/jj! dir "bookmark" "create" "sess--pay" "-r" "@-")
+      (let [fork  (layers/resolve-rev dir "main")
+            layer (first (layers/stack dir "sess" "main"))]
+        (layers/position-for-fix! dir layer)
+        (spit (str (fs/path dir "pay.txt")) "pay, fixed\n")
+        (layers/land-fix! dir layer "review-loop: iter 1 fixes")
+        (let [{:keys [from to]} (first (layers/ranges (layers/stack dir "sess" "main") fork))
+              b                 (layers/brief dir from to)]
+          (is (= "review-loop: iter 1 fixes" (:subject (layers/parse-brief (layers/description dir to))))
+              "the layer's tip is now its fix")
+          (is (str/starts-with? (str (:claims b)) "the rename is uniform"))
+          (is (str/starts-with? (str (:out-of-scope b)) "the new validation logic"))
+          (is (= "lane-malli" (:lane b)))))
+      (finally (fs/delete-tree root)))))

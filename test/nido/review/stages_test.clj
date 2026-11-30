@@ -58,6 +58,28 @@
                                   {})]
     (is (= 1 (:introduced-by-round f)))))
 
+(deftest an-out-of-scope-close-stands-only-on-an-out-of-scope-its-layer-declares
+  ;; Two closes were accepted on "a prior run's account" of a brief the warden
+  ;; could not read: the owner's row carried no Out of scope.
+  (let [toc   [{:label "lower" :out-of-scope "the export path — the layer above"}
+               {:label "upper" :out-of-scope nil}]
+        close (fn [owner] {:id "aa11" :owner-layer owner :disposition :closed
+                           :authority "out-of-scope" :because "the layer above owns it"})
+        [kept demoted unowned other]
+        (#'stages/out-of-scope-unread
+         toc [(close "lower") (close "upper") (close nil)
+              {:id "bb22" :owner-layer "upper" :disposition :closed
+               :authority "false-positive" :because "the reviewer misread it"}])]
+    (is (= (close "lower") kept) "a declared Out of scope is one the warden could read")
+    (is (= :fix (:disposition demoted)))
+    (is (nil? (:authority demoted)) "no ground the loop refused is carried on")
+    (is (str/includes? (:because demoted) "layer upper declares no Out of scope"))
+    (is (str/ends-with? (:because demoted) "it said: the layer above owns it"))
+    (is (= :fix (:disposition unowned)) "a close owned by no layer has no Out of scope behind it")
+    (is (= :closed (:disposition other)) "another authority is not this check's to judge")
+    (is (= :fix (:disposition (first (#'stages/out-of-scope-unread [] [(close nil)]))))
+        "a branch with no layers shows the warden no Out of scope at all")))
+
 (deftest parse-warden-decision-reads-an-unknown-disposition-as-fix
   ;; The fail-safe direction: an unrecognised ruling is worked on, never dropped.
   (let [txt (str "```json\n{\"decision\":\"continue\",\"findings\":"
@@ -2638,11 +2660,13 @@
                 pass/changed-files  (fn [& _] [])
                 stages/session-stack (fn [& _] [{:bookmark "s--a" :slug "a" :tip "cA"}
                                                 {:bookmark "s--b" :slug "b" :tip "cB"}])
-                layers/brief         (fn [_ rev] {:claims (str "claim of " rev)})]
+                layers/brief         (fn [_ from rev] {:claims (str "claim of " from ".." rev)})]
     (let [ts (stages/review-targets "/w" "main")]
       (is (= ["a" "b" "stack"] (map :label ts)))
       (is (= [["FORK" "cA"] ["cA" "cB"] ["FORK" "@"]] (map (juxt :from :to) ts)))
-      (is (= "claim of cA" (:claims (:brief (first ts)))) "each layer carries its own brief")
+      (is (= "claim of FORK..cA" (:claims (:brief (first ts))))
+          "each layer carries the brief of its own range, not of its tip alone")
+      (is (= [true true] (map :brief? (butlast ts))))
       (is (nil? (:brief (last ts))) "the whole-stack pass is deliberately unbounded")
       (is (= [1 2] (map :index (butlast ts)))
           "a layer is numbered by its place in the stack, bottom→top")
@@ -3503,8 +3527,8 @@
                 pass/changed-files  (fn [_ from _to] [(str "touched-since-" from)])
                 stages/session-stack (fn [& _] [{:bookmark "s--a" :slug "a" :tip "cA"}
                                                 {:bookmark "s--b" :slug "b" :tip "cB"}])
-                layers/brief         (fn [_ rev] {:claims       (str "claim of " rev)
-                                                  :out-of-scope (str "not " rev)})]
+                layers/brief         (fn [_ _ rev] {:claims       (str "claim of " rev)
+                                                    :out-of-scope (str "not " rev)})]
     (let [ls (:layers (:composition (last (stages/review-targets "/w" "main"))))]
       (is (= ["a" "b"] (mapv :label ls)) "in stack order, bottom→top")
       (is (= [["FORK" "cA"] ["cA" "cB"]] (mapv (juxt :from :tip) ls))
