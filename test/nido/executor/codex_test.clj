@@ -138,7 +138,15 @@
           {:op :shell :command "/bin/zsh -lc 'x'" :error? true}]
          (:tool-calls (read-log (str "exec 2026-11-30T19:19:53Z\n/bin/zsh -lc 'rg x' in /t\n succeeded in 0ms:\nsrc/a.clj:1:x\n"
                                      "exec\n/bin/zsh -lc 'x' in /t\n exited 1 in 12ms:\ncannot create temp file\n")))))
-  (is (= [] (:tool-calls (read-log "thinking\n"))) "none run, none recorded"))
+  (is (= [] (:tool-calls (read-log "thinking\n"))) "none run, none recorded")
+  (is (= [{:op :shell :command "/bin/zsh -lc 'cat <<EOF\na in b\nEOF'" :error? false}
+          {:op :shell :command "/bin/zsh -lc 'rg y'" :error? false}]
+         (:tool-calls (read-log (str "exec\n/bin/zsh -lc 'cat <<EOF\na in b\nEOF' in /t\n succeeded in 1ms:\na in b\n"
+                                     "exec\n/bin/zsh -lc 'rg y' in /t\n"))))
+      "a command over several lines is kept whole, and one the call ended during is kept too")
+  (is (= [{:op :shell :command "jj diff --name-only" :error? false}]
+         (:tool-calls (read-log "exec jj diff --name-only in /w\nERROR: x\n")))
+      "the older one-line header"))
 
 (deftest its-usage-is-the-footer-s-total-an-estimate
   (is (= {:total 39431 :estimate? true} (:usage (read-log "x\ntokens used\n39,431\n"))))

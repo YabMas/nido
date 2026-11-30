@@ -163,18 +163,42 @@
   "How codex's stream ends an `exec` block whose command did not succeed: ` exited <n> in <t>`."
   #"(?m)^\s*exited -?\d+ in \d")
 
-(def ^:private executed-command
-  "How codex's stream records a command it ran: an `exec` header (stamped by `stamp-line`, or
-   carrying the command on its own line in older streams), `<command> in <dir>`, then whether it
-   ` succeeded` or ` exited <n>`."
-  #"(?m)^exec(?:[ ]\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)?(?:\n|[ ])(.+) in [^\n]+\n[ \t]*(?:succeeded|exited (-?\d+)) in ")
+(def ^:private exec-header
+  "Where codex's stream opens an `exec` block: the bare header (stamped by `stamp-line`) with the
+   command on the lines after it, or, in older streams, the command on the header line itself."
+  #"(?m)^exec(?:[ ]\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)?(?:\n|[ ])")
+
+(def ^:private completed-command
+  "An `exec` block's command, over as many lines as it runs to, ended by ` in <dir>` and the line
+   saying whether it ` succeeded` or ` exited <n>`."
+  #"(?s)\A(.+?) in [^\n]+\n[ \t]*(?:succeeded|exited (-?\d+)) in ")
+
+(def ^:private started-command
+  "An `exec` block's command with no completion line after it — the call ended while it ran —
+   ended by ` in <dir>` at the end of a line."
+  #"(?s)\A(.+?) in /[^\n]*(?:\n|\z)")
+
+(defn- exec-blocks
+  "The text of each `exec` block in `log`, from after its header to the next header."
+  [log]
+  (let [m (re-matcher exec-header log)]
+    (loop [ends []]
+      (if (.find m)
+        (recur (conj ends [(.start m) (.end m)]))
+        (mapv (fn [[[_ from] [to _]]] (subs log from to))
+              (partition 2 1 (conj ends [(count log) nil])))))))
 
 (defn- tool-calls
   "Every command codex ran in `log`, in order, as the report's tool calls: {:op :shell :command
-   :error?}, :error? when it did not succeed."
+   :error?}, :error? when it did not succeed. A command still running when the call ended is
+   kept, not an error."
   [log]
-  (mapv (fn [[_ command exit]] {:op :shell :command command :error? (some? exit)})
-        (re-seq executed-command (str log))))
+  (vec (keep (fn [block]
+               (if-let [[_ command exit] (re-find completed-command block)]
+                 {:op :shell :command command :error? (some? exit)}
+                 (when-let [[_ command] (re-find started-command block)]
+                   {:op :shell :command command :error? false})))
+             (exec-blocks (str log)))))
 
 (defn- tokens-used
   "The rounded total codex prints after `tokens used`, or nil."
@@ -203,7 +227,7 @@
   (let [log    (log-text log-path from)
         tail   (log-tail log tail-chars)
         ans    (let [f (io/file (answer-file log-path))]
-                 (when (.exists f) (slurp f)))
+                 (when (.exists f) (try (slurp f) (catch Throwable _ nil))))
         u      (when-not ans (unavailability tail))
         total  (tokens-used log)]
     (cond-> {:status        (cond ans :answered u :unavailable :else :failed)

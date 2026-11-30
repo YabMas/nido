@@ -234,6 +234,22 @@
         (is (= :failed (:status r)))
         (is (not (fs/exists? out)))))))
 
+(deftest a-call-whose-output-cannot-be-kept-is-failed-not-thrown
+  (with-home [tmp "r1"]
+    (testing "a log that cannot be written"
+      (let [log (str (fs/create-dirs (fs/path tmp "a-dir.log")))
+            r   (agent/launch! (call tmp "r1" :out-file log))]
+        (is (= :failed (:status r)))
+        (is (string? (:why r)))))
+    (testing "an answer that cannot be kept"
+      (let [out (str (fs/create-dirs (fs/path tmp "out-dir")))
+            ev  (json/generate-string {:type "result" :subtype "success" :is_error false :result ""
+                                       :structured_output {:findings []}})
+            r   (agent/launch! (call tmp "r1" :schema "{}" :out-path out
+                                     :bin (script tmp (str "echo '" ev "'"))))]
+        (is (= :failed (:status r)))
+        (is (str/includes? (:why r) "could not keep its answer"))))))
+
 (deftest a-call-its-agent-cannot-make-is-failed-without-a-spawn
   (with-home [tmp "r1"]
     (let [marker (str (fs/path tmp "spawned"))

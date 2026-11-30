@@ -276,27 +276,37 @@
         budget-ms (capped-budget-ms (parse-budget-ms budget))
         agent     (call-agent agent)
         caller    (caller-of agent)
-        _         (when run-id (runs/register! run-id))
         log-path  (or out-file (when run-id (cstate/run-agent-log run-id))
                       (throw (ex-info "a call needs a :run-id or an :out-file for its log"
                                       {:reason :no-log})))
-        {:keys [argv stdin files clears line refused]
-         adapter-env :env} ((:call-argv caller) (assoc call :log-path log-path))
-        facts     {:agent agent :schema schema :session-id session-id :log-path log-path}]
-    (fs/create-dirs (fs/parent (fs/absolutize log-path)))
+        facts     {:agent agent :schema schema :session-id session-id :log-path log-path}
+        failed    (fn [exit why] (settle {:status :failed :result-text why} (assoc facts :exit exit)))
+        ;; Everything up to the spawn, any step of which a full disk or a missing dir can refuse:
+        ;; a call that could not be set up is a failed call, not a throw.
+        prepared  (try
+                    (when run-id (runs/register! run-id))
+                    (let [{:keys [argv refused] :as argv-of} ((:call-argv caller) (assoc call :log-path log-path))]
+                      (fs/create-dirs (fs/parent (fs/absolutize log-path)))
+                      (if refused
+                        {:refused refused}
+                        (let [_ (doseq [f (:clears argv-of)] (fs/delete-if-exists f))
+                              ;; Where this call's stream starts in a log earlier calls may have
+                              ;; written: its report is read from here on, never from a previous
+                              ;; call's output.
+                              log-from (if (fs/exists? log-path) (fs/size log-path) 0)
+                              _ (doseq [[path content] (:files argv-of)] (spit path content))
+                              cmd (if run-id
+                                    (let [lock-path (str (fs/path (cstate/run-locks-dir run-id) (str (random-uuid) ".lock")))]
+                                      (fs/create-dirs (cstate/run-locks-dir run-id))
+                                      (holding-run-lock lock-path argv))
+                                    argv)]
+                          (assoc argv-of :cmd cmd :log-from log-from))))
+                    (catch Exception e
+                      {:refused (str "could not set up the call to " (name agent) ": " (ex-message e))}))
+        {:keys [cmd stdin line refused log-from] adapter-env :env} prepared]
     (if refused
-      (settle {:status :failed :result-text refused} (assoc facts :exit -1))
-      (let [_    (doseq [f clears] (fs/delete-if-exists f))
-            ;; Where this call's stream starts in a log earlier calls may have written: its
-            ;; report is read from here on, never from a previous call's output.
-            log-from (if (fs/exists? log-path) (fs/size log-path) 0)
-            _    (doseq [[path content] files] (spit path content))
-            cmd  (if run-id
-                   (let [lock-path (str (fs/path (cstate/run-locks-dir run-id) (str (random-uuid) ".lock")))]
-                     (fs/create-dirs (cstate/run-locks-dir run-id))
-                     (holding-run-lock lock-path argv))
-                   argv)
-            proc (try (p/process cmd (cond-> {:dir cwd
+      (failed -1 refused)
+      (let [proc (try (p/process cmd (cond-> {:dir cwd
                                               :env (call-env env adapter-env)
                                               ;; Closed when there is no prompt to give, so the
                                               ;; agent doesn't wait for input.
@@ -307,8 +317,7 @@
                                        err-file (assoc :err-file (jio/file err-file))))
                       (catch Exception e e))]
         (if (instance? Exception proc)
-          (settle {:status :failed :result-text (str "could not start " (name agent) ": " (ex-message proc))}
-                  (assoc facts :exit -1))
+          (failed -1 (str "could not start " (name agent) ": " (ex-message proc)))
           (let [jproc     ^Process (:proc proc)
                 timed-out (atom false)
                 timer     (future
@@ -324,20 +333,40 @@
               (fn []
                 (let [abandoned  (atom false)
                       copied     (future
-                                   (with-open [r (jio/reader (:out proc))]
-                                     (when-let [why (copy-stream! r log-path (or line identity)
-                                                                  (:degenerate caller) abandoned)]
+                                   (try
+                                     (with-open [r (jio/reader (:out proc))]
+                                       (when-let [why (copy-stream! r log-path (or line identity)
+                                                                    (:degenerate caller) abandoned)]
+                                         (stop! jproc)
+                                         why))
+                                     ;; A log that cannot be written stops the agent: nothing it
+                                     ;; says from here on could be read back as its report.
+                                     (catch Exception e
                                        (stop! jproc)
-                                       why)))
+                                       [::copy-failed (str "could not keep " (name agent) "'s output: "
+                                                           (ex-message e))])))
                       exit       (try (:exit @proc) (finally (future-cancel timer)))
                       ;; Bounded: a command the agent left running can hold its stdout open past
                       ;; the agent itself, and nothing would ever end that wait. Abandoned, the
                       ;; copy writes nothing more to the log, which a later call may share.
-                      degenerate (let [d (deref copied drain-ms ::undrained)]
+                      copy       (let [d (deref copied drain-ms ::undrained)]
                                    (if (= ::undrained d) (do (reset! abandoned true) nil) d))
-                      report     (settle ((:read-call caller) log-path log-from)
+                      copy-fail  (when (vector? copy) (second copy))
+                      degenerate (when (keyword? copy) copy)
+                      reading    (if copy-fail
+                                   {:status :failed :result-text copy-fail}
+                                   (try ((:read-call caller) log-path log-from)
+                                        (catch Exception e
+                                          {:status :failed
+                                           :result-text (str "could not read " (name agent) "'s output: "
+                                                             (ex-message e))})))
+                      report     (settle reading
                                          (assoc facts :exit exit :timed-out? @timed-out
                                                 :degenerate degenerate))]
-                  (when (and out-path (= :answered (:status report)))
-                    (write-answer! out-path (:answer report)))
-                  report)))))))))
+                  (if (and out-path (= :answered (:status report)))
+                    (try (write-answer! out-path (:answer report))
+                         report
+                         (catch Exception e
+                           (assoc report :status :failed
+                                  :why (str "could not keep its answer at " out-path ": " (ex-message e)))))
+                    report))))))))))
