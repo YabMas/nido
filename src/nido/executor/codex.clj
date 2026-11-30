@@ -37,13 +37,14 @@
   "What runs one one-shot call: {:argv :stdin :files :clears :line}, or {:refused <why>} for a call codex
    cannot make. The prompt goes in on stdin, with `-` as the positional prompt. codex's sandbox is
    read-only, and it reads the whole disk, so :readable needs no granting; a call that needs to
-   write, or a resume handle, is one it cannot make. Its last message goes to a file beside the
+   write, one with no tools at all (its sandbox still runs commands), or a resume handle, is one
+   it cannot make. Its last message goes to a file beside the
    log, the schema (when the call has one) to another, and both are cleared before it starts so
    an earlier attempt's answer is never read as this one's. :line is how each line of its stream
    is kept in the log (`stamp-line`)."
-  [{:keys [first-message schema tools log-path session-id model bin]}]
+  [{:keys [first-message system-prompt schema tools log-path session-id model bin]}]
   (cond
-    (not (#{:read-only :none} tools))
+    (not= :read-only tools)
     {:refused (str "codex runs read-only calls only, not " (pr-str (or tools :full)))}
 
     session-id
@@ -54,7 +55,8 @@
                schema                (into ["--output-schema" (schema-file log-path)])
                (string? model)       (into ["-m" model])
                true                  (into ["-o" (answer-file log-path) "-"]))
-     :stdin  (str first-message)
+     ;; codex exec takes no system prompt of its own; one a call carries goes ahead of its prompt.
+     :stdin  (str (when system-prompt (str system-prompt "\n\n")) first-message)
      :files  (cond-> {} schema (assoc (schema-file log-path) schema))
      :clears [(answer-file log-path)]
      :line   stamp-line}))
@@ -161,6 +163,19 @@
   "How codex's stream ends an `exec` block whose command did not succeed: ` exited <n> in <t>`."
   #"(?m)^\s*exited -?\d+ in \d")
 
+(def ^:private executed-command
+  "How codex's stream records a command it ran: an `exec` header (stamped by `stamp-line`, or
+   carrying the command on its own line in older streams), `<command> in <dir>`, then whether it
+   ` succeeded` or ` exited <n>`."
+  #"(?m)^exec(?:[ ]\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)?(?:\n|[ ])(.+) in [^\n]+\n[ \t]*(?:succeeded|exited (-?\d+)) in ")
+
+(defn- tool-calls
+  "Every command codex ran in `log`, in order, as the report's tool calls: {:op :shell :command
+   :error?}, :error? when it did not succeed."
+  [log]
+  (mapv (fn [[_ command exit]] {:op :shell :command command :error? (some? exit)})
+        (re-seq executed-command (str log))))
+
 (defn- tokens-used
   "The rounded total codex prints after `tokens used`, or nil."
   [log]
@@ -175,6 +190,7 @@
      :answer        the answer: its JSON parsed when it parses, else its text
      :result-text   the answer's text
      :unavailable   {:signal :message :retry-at}
+     :tool-calls    every command it ran (`tool-calls`)
      :tool-failed?  whether a command it ran exited non-zero
      :refused-reads none — its read-only sandbox reads the whole disk
      :usage         {:total n :estimate? true} from its rounded footer
@@ -191,7 +207,7 @@
         u      (when-not ans (unavailability tail))
         total  (tokens-used log)]
     (cond-> {:status        (cond ans :answered u :unavailable :else :failed)
-             :tool-calls    []
+             :tool-calls    (tool-calls log)
              :tool-failed?  (boolean (some->> log (re-find failed-command)))
              :refused-reads []}
       ans   (assoc :answer (or (try (json/parse-string ans true) (catch Exception _ nil)) ans)

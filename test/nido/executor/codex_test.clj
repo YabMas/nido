@@ -33,7 +33,11 @@
   (is (:refused (argv {:tools :full})) "codex writes nothing")
   (is (:refused (argv {:tools :confined})))
   (is (:refused (argv {:session-id "s"})) "and resumes nothing")
-  (is (not (:refused (argv {:tools :none})))))
+  (is (:refused (argv {:tools :none})) "its sandbox still runs commands, so it cannot run with none"))
+
+(deftest a-system-prompt-goes-ahead-of-the-prompt
+  (is (= "SYS\n\nREVIEW\n\n<huge diff>" (:stdin (argv {:system-prompt "SYS"}))))
+  (is (= "REVIEW\n\n<huge diff>" (:stdin (argv {})))))
 
 (deftest the-log-stamps-each-exec-header-with-its-time
   (let [line (:line (argv {}))]
@@ -128,6 +132,13 @@
   (is (not (:tool-failed? (read-log "exec\n/bin/zsh -lc 'rg x' in /t\n succeeded in 0ms:\nsrc/a.clj:1:x\n"))))
   (is (:tool-failed? (read-log "exec\n/bin/zsh -lc 'x' in /t\n exited 1 in 12ms:\ncannot create temp file\n")))
   (is (= [] (:refused-reads (read-log ""))) "its read-only sandbox reads the whole disk"))
+
+(deftest the-commands-it-ran-are-its-tool-calls
+  (is (= [{:op :shell :command "/bin/zsh -lc 'rg x'" :error? false}
+          {:op :shell :command "/bin/zsh -lc 'x'" :error? true}]
+         (:tool-calls (read-log (str "exec 2026-11-30T19:19:53Z\n/bin/zsh -lc 'rg x' in /t\n succeeded in 0ms:\nsrc/a.clj:1:x\n"
+                                     "exec\n/bin/zsh -lc 'x' in /t\n exited 1 in 12ms:\ncannot create temp file\n")))))
+  (is (= [] (:tool-calls (read-log "thinking\n"))) "none run, none recorded"))
 
 (deftest its-usage-is-the-footer-s-total-an-estimate
   (is (= {:total 39431 :estimate? true} (:usage (read-log "x\ntokens used\n39,431\n"))))

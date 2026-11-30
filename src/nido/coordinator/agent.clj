@@ -174,7 +174,7 @@
                               (let [l (str line)]
                                 (.write out (str (line-fn l) "\n"))
                                 (.setLength line 0)
-                                (if-let [why (when degenerate (degenerate (str seg l)))]
+                                (if-let [why (when degenerate (degenerate (str seg)))]
                                   why
                                   (do (if (str/blank? l) (.append seg \newline) (.setLength seg 0))
                                       (recur (inc i) (min asked-at (.length seg))))))

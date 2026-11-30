@@ -275,7 +275,10 @@
   (is (= :whitespace-run (first (copied (apply str (repeat 70000 "\n")) #(when (re-find #"\s{65537}" %) :whitespace-run))))
       "blank lines run on into one whitespace run")
   (is (= [nil "a\nb\nc"] (copied "a\nb\nc" (constantly nil))) "an ordinary stream is copied whole")
-  (is (= [nil "a\n"] (copied "a\n" nil)) "with no watch, nothing is asked"))
+  (is (= [nil "a\n"] (copied "a\n" nil)) "with no watch, nothing is asked")
+  (let [asked (atom [])]
+    (copied "abc\n" #(do (swap! asked conj %) nil))
+    (is (= ["abc"] @asked) "a completed line is asked about once, not doubled")))
 
 (deftest a-running-codex-that-runs-to-whitespace-is-stopped
   ;; Through the real pipe: the watch, not the budget, ends a reply that never stops.

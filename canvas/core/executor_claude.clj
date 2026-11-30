@@ -47,8 +47,12 @@
     "What runs one one-shot call: its command line, stdin and the files it needs."
     {:signature [:=> [:catn [:call :map]] :map]})
   (Operation read-call
-    "A finished or running call's log as the call's provider-neutral report."
-    {:signature [:=> [:catn [:log-path :string]] :map]})
+    "A finished or running call's log as the call's provider-neutral report; with `from`, only what
+     the log holds from that byte on — the one call that started writing there, in a log earlier
+     calls appended to."
+    {:signature [:function
+                 [:=> [:catn [:log-path :string]] :map]
+                 [:=> [:catn [:log-path :string] [:from :int]] :map]]})
   (Operation supervise
     "Run a Claude command line with its output passed through, ending it and everything it started
      at its first deferred call; answers the exit code."
