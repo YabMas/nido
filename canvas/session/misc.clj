@@ -115,7 +115,9 @@
    rather than assumed.
 
    HIDES how a job's memory is measured: the peak resident size of its whole process tree,
-   sampled across its run, per lever for a session and once per kind for the cost table."
+   sampled across its run — never the admission wrapper a sample runs under — per lever for a
+   session and once per kind for the cost table. Every cost sample runs under a lease of its
+   kind, as the kind's first measurement while it has no cost."
   (Operation snapshot "A process's memory, broken down."
     {:signature [:=> [:catn [:pid :any]] :map]})
   (Operation run-all! "Run every lever for a project and write the per-lever results."

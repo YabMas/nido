@@ -16,7 +16,7 @@
    HIDES which provider runs a turn. An executor runs a turn from instructions and context
    and returns exactly one outcome — completed, asked (a pending call carrying nido's ask),
    failed or cancelled — cancels a running turn, resumes an asked turn with a
-   resolution, takes back a turn by the handle recorded when it started (a turn
+   resolution, and takes back a turn by the handle recorded when it started (a turn
    outlives the daemon that started it). A spec that names no executor runs on the
    default the runner was started with. The port is where an executor's output is parsed: output
    that is not one of the four outcomes is the outcome failed.

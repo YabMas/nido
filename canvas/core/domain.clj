@@ -32,6 +32,12 @@
    fields are its writer's to check. Records are only ever appended, each after the record seq its
    author read.
 
+   Among a workstream's commands, :record-waiting is core-turn's report that a turn's current run
+   has started or stopped waiting for the host's memory gate to admit it (platform-admission). It
+   is decided against the turn's own state alone — refused for a turn whose run is not awaited, or
+   for a run that is no longer current — and folds to the run's waiting mark, read only while that
+   run is the turn's current one and its end is still awaited.
+
    It publishes ask-problems, the question-form problems of an ask's content, which its admission
    applies and the ask tool's hook applies before the ask reaches decide."
   (Operation decide
@@ -70,9 +76,11 @@
     {:signature [:=> [:catn [:state :map]] [:maybe :keyword]]})
   (Operation activity
     "What the core is doing on a workstream, or nothing: an ask awaiting the person — :failed? when
-     one is a machine failure, :failure-only? when every one is — a turn stuck, a unit's turn
-     working, the conductor deciding, or a session starting — the move it owes between turns
-     named as well as the turn running. An ask carries a stuck run it outranks, set independently
+     one is a machine failure, :failure-only? when every one is — a turn stuck, a turn
+     :waiting-memory (launched, and its run still waiting for the memory gate, per
+     :record-waiting, so nothing of its agent runs yet), a unit's turn working, the conductor
+     deciding, or a session starting — the move it owes between turns named as well as the turn
+     running. An ask carries a stuck run it outranks, set independently
      of :failed?: a reader of an ask accepts both."
     {:signature [:=> [:catn [:state :map]] [:maybe :map]]
      :delegates [awaiting-person machine-ask? stuck-run]})
