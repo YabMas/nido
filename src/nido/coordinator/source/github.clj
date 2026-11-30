@@ -204,7 +204,7 @@
   ([source-config deliver] (start-instance! source-config deliver {}))
   ([source-config deliver opts]
    (sources/poller source-config #(pass source-config % deliver)
-                   (merge {:cooldown-s breaker-cooldown-s :default-poll "5m"} opts))))
+                   (merge {:default-poll "5m"} opts))))
 
 (def events
   "What this source delivers, tagged by :kind: a merge carries its pull request's merge time; an

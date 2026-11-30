@@ -162,17 +162,41 @@
   (warn "malformed queue file " f " — " (ex-message err))
   (fs/move f (fs/path (quarantine-dir) (str (fs/file-name f) ".malformed")) {:replace-existing true}))
 
+(defn- tagged-payload
+  "The payload of a broadcast a source emitted before events were tagged by :kind and deliver!
+   admitted them (its envelope carries no :id), in the variant its source's Event union now
+   gives the same change — the base revision's broadcast shapes, one per source type it ran.
+   Only these types were ever broadcast untagged: every other type was admitted by deliver!."
+  [{:keys [type payload]}]
+  (case type
+    :drain             (-> payload (dissoc :what) (assoc :kind (some-> (:what payload) name)))
+    :improvement       (-> payload (dissoc :kind)
+                           (cond-> (:kind payload) (assoc :proposal-kind (:kind payload)))
+                           (assoc :kind "proposal"))
+    :improvement-sweep (assoc payload :kind (:leg payload))
+    :session-failure   (assoc payload :kind "start-failures")
+    :slack-channel     (assoc payload :kind "message")
+    :slack-events      (assoc payload :kind "thread-owled")
+    :notion-view       (assoc payload :kind "page-entered")
+    payload))
+
 (defn- with-identity
   "`envelope`, read back from file `f`, with its identity: the :id it was stamped with, or — one
    queued before envelopes were stamped — what the queue already holds of it: its broadcast's
-   event id, else its key (`keyed-<key>.edn`), else its file's name, which its claim keeps."
+   event id, else its key (`keyed-<key>.edn`), else its file's name, which its claim keeps. A
+   broadcast queued before deliver! admitted events (no :id) has its payload read back in
+   the shape its source's Event union now gives it (`tagged-payload`) — the one place that shape
+   is translated, so nothing after the queue reads a pre-upgrade payload."
   [f envelope]
-  (if (contains? envelope :id)
-    envelope
-    (assoc envelope :id (or (get-in envelope [:broadcast :event-id])
-                            (if (keyed? f)
-                              (key-of f)
-                              (let [n (str (fs/file-name f))] (subs n 0 (- (count n) (count ".edn")))))))))
+  (let [envelope (if (and (:broadcast envelope) (not (contains? envelope :id)))
+                   (assoc-in envelope [:broadcast :payload] (tagged-payload (:broadcast envelope)))
+                   envelope)]
+    (if (contains? envelope :id)
+      envelope
+      (assoc envelope :id (or (get-in envelope [:broadcast :event-id])
+                              (if (keyed? f)
+                                (key-of f)
+                                (let [n (str (fs/file-name f))] (subs n 0 (- (count n) (count ".edn"))))))))))
 
 (defn- read-claims
   "Read each claimed file `fs`, quarantining what does not read — the file is read back as
