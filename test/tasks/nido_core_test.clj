@@ -62,13 +62,16 @@
       (put! "state/brian--b/session.edn" (pr-str {:service-states {:repl {:pid (.pid elsewhere)}}}))
       (with-redefs [nido.platform.process/cgroup-of
                     (fn [p] (let [real (orig p)]
-                              (cond (some-> real (str/includes? "/nido-session-")) real
+                              (cond (= :service (:kind (nido.platform.process/scope-owner (str real)))) real
                                     (= p (.pid reached)) "/user.slice/u/user@1000.service/app.slice/nido-intake.service"
                                     :else "/user.slice/u/user@1000.service/app.slice/somebody.scope")))]
         (let [tried (nido-core/adopt-live-sessions! {:home home})]
           (is (= [(.pid reached)] (mapv :pid tried)) "only a process the upgrade reaches is tried")
           (when (nido.platform.process/host-systemd-run)
             (is (= [(.pid reached)] (:adopted (first tried))))
-            (is (str/includes? (orig (.pid reached)) "/nido-sessions.slice/nido-session-"))
+            (is (str/includes? (orig (.pid reached)) "/nido-sessions.slice/"))
+            (is (= {:kind :service :parts ["brian--a" "repl"]}
+                   (nido.platform.process/scope-owner (orig (.pid reached))))
+                "adopted into a scope named for the service its session record claims")
             (is (= "200" (str/trim (slurp (str "/proc/" (.pid reached) "/oom_score_adj"))))))))
       (finally (.destroy reached) (.destroy elsewhere)))))

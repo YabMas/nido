@@ -130,30 +130,35 @@
   (set (map second (filter #(= "-p" (first %)) (partition 2 1 argv)))))
 
 (deftest a-job-is-placed-capped-in-the-jobs-slice-at-rank-900
-  (let [argv (sut/placement-argv "systemd-run" :job {:unit "u.scope" :memory-max "12G" :tasks-max 8000})
-        script (nth argv (- (count argv) 2))]
+  (let [owner {:kind :run :parts ["nido/ws-1" "t 1" "2"]}
+        argv (sut/placement-argv "systemd-run" :job {:memory-max "12G" :tasks-max 8000} owner)
+        script (nth argv (- (count argv) 2))
+        unit (some #(second (re-matches #"--unit=(.*)" %)) argv)]
     (is (= ["systemd-run" "--user" "--scope"] (take 3 argv)))
     (is (some #{"--expand-environment=no"} argv) "the command reaches the job verbatim")
-    (is (some #{"--unit=u.scope"} argv))
+    (is (= owner (sut/scope-owner unit)) "the scope is named for its owner")
+    (is (some #{"--description=nido run [\"nido/ws-1\" \"t 1\" \"2\"]"} argv)
+        "and described by it in full")
     (is (some #{"--slice=nido-jobs.slice"} argv))
-    (is (= #{"MemoryMax=12G" "MemorySwapMax=0" "OOMPolicy=kill" "TasksMax=8000"} (props argv)))
+    (is (= #{"IOAccounting=yes" "MemoryMax=12G" "MemorySwapMax=0" "OOMPolicy=kill" "TasksMax=8000"} (props argv)))
     (is (re-find #"^echo 900 > /proc/self/oom_score_adj" script))
     (is (str/includes? script "-XX:MaxRAMPercentage=75") "the job's JVMs size to its cap")
     (is (str/includes? script "${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }") "appended to any it has")
     (is (= ["--" "sh" "-c" script "sh"] (take-last 5 argv)) "then the command's own argv, verbatim")))
 
 (deftest a-session-is-placed-uncapped-in-the-sessions-slice-at-rank-200
-  (let [argv (sut/placement-argv "systemd-run" :session {:unit "s.scope"})
+  (let [argv (sut/placement-argv "systemd-run" :session {} {:kind :service :parts ["i" "repl"]})
         script (nth argv (- (count argv) 2))]
     (is (some #{"--slice=nido-sessions.slice"} argv))
-    (is (= #{"OOMPolicy=continue"} (props argv)) "no memory cap, and one OOM kill stops nothing else")
+    (is (= #{"IOAccounting=yes" "OOMPolicy=continue"} (props argv))
+        "no memory cap, and one OOM kill stops nothing else")
     (is (re-find #"^echo 200 > /proc/self/oom_score_adj" script))))
 
 (defn- jvm-options-through
   "The JAVA_TOOL_OPTIONS a command sees when started through `placements` in turn, outermost
    first, from an environment whose JAVA_TOOL_OPTIONS is `jto` (nil: unset)."
   [jto placements]
-  (let [script (fn [p] (let [argv (sut/placement-argv "systemd-run" p {:memory-max "1G"})]
+  (let [script (fn [p] (let [argv (sut/placement-argv "systemd-run" p {:memory-max "1G"} nil)]
                          (nth argv (- (count argv) 2))))
         argv (concat (mapcat (fn [p] ["sh" "-c" (script p) "sh"]) placements)
                      ["sh" "-c" "printf %s \"${JAVA_TOOL_OPTIONS-UNSET}\""])
@@ -194,9 +199,63 @@
     (is (true? (sut/placement-available? "true" {:memory-max "1G"})) "both hold: jobs are placed")))
 
 (deftest a-scope-name-is-a-unit-name-and-never-repeats
-  (let [a (sut/scope-name "fukan") b (sut/scope-name "fukan")]
-    (is (re-matches #"nido-fukan-[0-9a-f]{32}\.scope" a))
+  (let [o {:kind :fukan :parts ["check" "/w"]}
+        a (sut/scope-name o) b (sut/scope-name o)]
+    (is (re-matches #"nido-fukan-check-\\x2fw-[0-9a-f]{16}\.scope" a))
+    (is (re-matches #"[A-Za-z0-9:_.\\-]+" a) "only characters a unit name may hold")
     (is (not= a b))))
+
+(def ^:private owners
+  "An owner of every kind place and adopt! take, a :pg one in each of the four homes."
+  [{:kind :run     :parts ["nido/ws-20261130-dc4f70" "turn 1 first" "3"]}
+   {:kind :agent   :parts ["run-20261130-abc"]}
+   {:kind :agent   :parts [""]}
+   {:kind :service :parts ["brian--feature-x" "repl"]}
+   {:kind :service :parts ["brian--a" "repl-front"]}
+   {:kind :pg      :parts ["state" "brian--a"]}
+   {:kind :pg      :parts ["shared" "brian"]}
+   {:kind :pg      :parts ["templates" "brian"]}
+   {:kind :pg      :parts ["test-pg" "brian"]}
+   {:kind :fukan   :parts ["check" "/home/u/Code/nido-worktrees/a b-c"]}
+   {:kind :run     :parts ["p/ws" "ünïcode ✓ \\x41 -- \"q\"" "1"]}])
+
+(deftest the-name-gives-back-the-owner
+  (doseq [o owners]
+    (let [n (sut/scope-name o)]
+      (is (<= (count n) 255))
+      (is (= o (sut/scope-owner n)) (str "full form round-trips: " n))
+      (is (= o (sut/scope-owner (str "/user.slice/user@1000.service/nido.slice/nido-jobs.slice/" n)))
+          "read off a cgroup path by its last segment"))))
+
+(deftest an-over-long-owner-is-shortened-and-marked-never-misattributed
+  (let [long-path (apply str "/home/u/" (repeat 300 "d"))
+        o {:kind :fukan :parts ["check" long-path]}
+        n (sut/scope-name o)
+        r (sut/scope-owner n)]
+    (is (<= (count n) 255))
+    (is (str/starts-with? n "nido_s-fukan-"))
+    (is (= :fukan (:kind r)))
+    (is (true? (:shortened r)))
+    (is (not (contains? r :parts)) "no :parts, so no reader takes it for a full owner")
+    (is (re-matches #"[0-9a-f]{16}" (:digest r)))
+    (is (= (:digest r) (:digest (sut/scope-owner (sut/scope-name o)))) "one owner, one digest")
+    (is (not= (:digest r) (:digest (sut/scope-owner (sut/scope-name (update o :parts conj "x"))))))))
+
+(deftest a-name-nido-did-not-build-has-no-owner
+  (doseq [u ["nido-core.service" "nido-intake.service" "session-3.scope" "init.scope"
+             "nido-run-0123456789abcdef.scope"                 ; the digest name a run carried before
+             "nido-session-0123456789abcdef0123456789abcdef.scope" ; the random name a session carried
+             "nido-run-a-b-XYZ.scope" "nido-run-a\\x2-0123456789abcdef.scope"
+             "nido-run-\\x41-0123456789abcdef.scope"           ; an escape scope-name never writes
+             "nido_s-run-a-nothex-0123456789abcdef.scope" "" "nido-.scope"]]
+    (is (nil? (sut/scope-owner u)) u)))
+
+(deftest place-uses-the-callers-systemd-run-and-the-owner
+  (let [argv (sut/place :job {:systemd-run "/x/systemd-run" :memory-max "1G"} {:kind :agent :parts ["r"]})]
+    (is (= "/x/systemd-run" (first argv)))
+    (is (not-any? #(str/includes? % ":systemd-run") argv) "the probed path is not a property")
+    (is (= {:kind :agent :parts ["r"]}
+           (sut/scope-owner (some #(second (re-matches #"--unit=(.*)" %)) argv))))))
 
 (def ^:private G (* 1024 1024 1024))
 
@@ -269,7 +328,7 @@
                   sut/bus-call (constantly true)
                   sut/cgroup-of (fn [_] (str "/a/" @unit))
                   spit (fn [& _] (throw (java.io.IOException. "Permission denied")))]
-      (let [{:keys [adopted failed]} (sut/adopt! [me] :session)]
+      (let [{:keys [adopted failed]} (sut/adopt! [me] :session {:kind :service :parts ["i" "repl"]})]
         (is (= [] adopted))
         (is (= [me] (map :pid failed)))
         (is (re-find #"oom_score_adj 200 was refused" (:why (first failed))))))))

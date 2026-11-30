@@ -375,13 +375,14 @@
         asked (atom nil)]
     (try
       (with-redefs [project/get-project (constantly {:design {:cmd (answering "{:violations []}" 0)}})
-                    nido.platform.process/place (fn [placement limits]
-                                                  (reset! asked [placement limits])
+                    nido.platform.process/place (fn [placement limits owner]
+                                                  (reset! asked [placement limits owner])
                                                   ["env" "PLACED=1"])]
         (is (= :satisfied (:status (design/check "p" wt))))
         (is (= :job (first @asked)))
         (is (= "8G" (:memory-max (second @asked)) design/fukan-memory-max))
-        (is (re-matches #"nido-fukan-[0-9a-f]{32}\.scope" (:unit (second @asked)))))
+        (is (= {:kind :fukan :parts ["check" (str wt)]} (nth @asked 2))
+            "owned by the verb and the worktree it reads"))
       (finally (fs/delete-tree wt)))))
 
 (deftest a-fukan-verb-killed-by-a-signal-is-undecidable

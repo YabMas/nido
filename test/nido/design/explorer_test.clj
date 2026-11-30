@@ -62,8 +62,9 @@
       (with-redefs [project/get-project
                     (constantly {:design {:cmd ["sh" "-c" "echo \"$1\" >&2; exit 2" "--"]}})
                     nido.platform.process/place
-                    (fn [placement limits] (reset! placed [placement limits]) ["env"])]
+                    (fn [placement limits owner] (reset! placed [placement limits owner]) ["env"])]
         (let [a (settled (explorer/start! "p" d))]
-          (is (= [:job "8G"] (some-> @placed (update 1 :memory-max))) "a job capped as every fukan verb is")
+          (is (= [:job "8G"] (some-> @placed (update 1 :memory-max) (subvec 0 2))) "a job capped as every fukan verb is")
+          (is (= {:kind :fukan :parts ["explore" (str d)]} (nth @placed 2)) "owned by the verb and the canvas it reads")
           (is (= "explore" (:error a)) "the verb follows the placement, verbatim")))
       (finally (fs/delete-tree d)))))

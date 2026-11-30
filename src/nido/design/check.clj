@@ -100,13 +100,14 @@
    complete."
   "8G")
 
-(defn ^{:malli/schema [:=> [:cat [:sequential :string] :string [:sequential :string]] [:sequential :string]]}
+(defn ^{:malli/schema [:=> [:cat [:sequential :string] :string :string [:sequential :string]] [:sequential :string]]}
   fukan-argv
-  "The argv that runs fukan verb `verb` with `flags` through the configured `cmd`, placed as a
-   capped job (`fukan-memory-max`) in a scope of its own where the host places jobs, and as it
-   always did where it does not. Every fukan verb nido starts, a long-lived one included, starts so."
-  [cmd verb flags]
-  (concat (proc/place :job {:unit (proc/scope-name "fukan") :memory-max fukan-memory-max})
+  "The argv that runs fukan verb `verb` over `worktree` with `flags` through the configured `cmd`,
+   placed as a capped job (`fukan-memory-max`) in a scope of its own owned by
+   {:kind :fukan :parts [<verb> <worktree>]} where the host places jobs, and as it always did where
+   it does not. Every fukan verb nido starts, a long-lived one included, starts so."
+  [cmd worktree verb flags]
+  (concat (proc/place :job {:memory-max fukan-memory-max} {:kind :fukan :parts [(str verb) (str worktree)]})
           cmd [verb] flags))
 
 (defn- run-fukan
@@ -117,7 +118,7 @@
   [{:keys [cmd]} worktree verb flags timeout-ms]
   ;; Under a lease of the fukan kind, taken inside the launched process: a reading waits there
   ;; for memory measured to fit it, and its budget counts the wait.
-  (let [argv (admission/wrap-command :fukan (vec (fukan-argv cmd verb flags)))
+  (let [argv (admission/wrap-command :fukan (vec (fukan-argv cmd (str worktree) verb flags)))
         proc (process/process argv {:dir (str worktree) :out :string :err :string})
         done (deref proc timeout-ms ::timeout)]
     (when (= ::timeout done) (process/destroy-tree proc))

@@ -277,6 +277,9 @@
       (is (not (fs/exists? marker))))))
 
 (deftest a-call-whose-agent-will-not-start-is-failed-not-thrown
+  ;; Unplaced: a placed agent is exec'd by systemd-run, which reports a missing binary in its own
+  ;; words. Placement is nido.platform.every-placement-resolves-test's subject.
+  (with-redefs [nido.platform.process/place (fn [_ _ _] [])]
   (with-home [tmp "r1"]
     (let [r (agent/launch! (call tmp "r1" :bin (str tmp "/no-such-binary")))]
       (is (= :failed (:status r)) "under a run, the lock wrapper's exec fails and says so in the log")
@@ -284,7 +287,7 @@
     (let [r (agent/launch! (-> (call tmp "r1" :bin (str tmp "/no-such-binary") :out-file (str tmp "/l.log"))
                                (dissoc :run-id)))]
       (is (= :failed (:status r)))
-      (is (str/includes? (:why r) "could not start")))))
+      (is (str/includes? (:why r) "could not start"))))))
 
 (deftest an-unknown-agent-is-refused
   (with-home [tmp "r1"]

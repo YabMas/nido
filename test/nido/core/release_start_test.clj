@@ -69,8 +69,15 @@
     (put! "state/brian--c/worktree.edn" (pr-str {:pid 999}))
     (put! "state/brian--c/pg-data/postmaster.pid" "202\n/data\n")
     (put! "shared/brian/pg-data/postmaster.pid" "303\n/data\n")
-    (is (= #{101 202 303} (release/session-claimed-pids home))
-        "a record's service pids and every postmaster; a down session's worktree.edn claims nothing")))
+    (put! "test-pg/brian/pg-data/postmaster.pid" "404\n/data\n")
+    (is (= #{101 202 303 404} (release/session-claimed-pids home))
+        "a record's service pids and every postmaster; a down session's worktree.edn claims nothing")
+    (is (= {101 {:kind :service :parts ["brian--a" "repl"]}
+            202 {:kind :pg :parts ["state" "brian--c"]}
+            303 {:kind :pg :parts ["shared" "brian"]}
+            404 {:kind :pg :parts ["test-pg" "brian"]}}
+           (release/session-claims home))
+        "each claimed root with the owner its claiming record names")))
 
 (deftest a-core-outside-its-unit-sweeps-nothing
   ;; This JVM is no nido-core.service: its cgroup is a test runner's, which the sweep must never take.

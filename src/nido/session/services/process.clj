@@ -127,8 +127,10 @@
    The shell is placed as a session (`nido.platform.process/place`): a scope of its own in
    nido-sessions.slice at rank 200 with no memory cap, which the detached process stays in once
    the shell exits — whatever started it, the core, a run or a person — so a job's cap or kill
-   never reaches it. Where the host places nothing it starts in its caller's cgroup, as before."
-  [{:keys [command project-dir git-dir log-path pid-path svc-name]}]
+   never reaches it. The scope is owned by {:kind :service :parts [<instance-id> <service>]}, so
+   the runtime and service are read back from its name. Where the host places nothing it starts
+   in its caller's cgroup, as before."
+  [{:keys [command project-dir git-dir log-path pid-path svc-name instance-id]}]
   (let [cmd (str "nohup " command " > "
                  (proc/quoted log-path)
                  " 2>&1 & printf %s $! > " (proc/quoted pid-path))
@@ -136,7 +138,7 @@
         result (apply shell {:continue true :out :string :err :string
                              :dir project-dir :shutdown nil
                              :env (proc/project-shell-env (when git-dir {"GIT_DIR" git-dir}))}
-                      (concat (proc/place :session {:unit (proc/scope-name "session")})
+                      (concat (proc/place :session {} {:kind :service :parts [(str instance-id) (name svc-name)]})
                               ["bash" "-lc" cmd]))
         pid (recorded-pid pid-path)]
     (when-not (zero? (:exit result))
@@ -163,7 +165,8 @@
         pid-path (state/pid-file instance-id svc-name)
         pf (when port-file (str (fs/path project-dir port-file)))
         spawn #(spawn! {:command command :project-dir project-dir :git-dir git-dir
-                        :log-path log-path :pid-path pid-path :svc-name svc-name})]
+                        :log-path log-path :pid-path pid-path :svc-name svc-name
+                        :instance-id instance-id})]
 
     (when (str/blank? command)
       (throw (ex-info ":process service missing :command or :command-template"
@@ -325,7 +328,8 @@
                                                    [(front-executable) "--config" (str nido-dir "/bb.edn")
                                                     "nido:session:front" instance-id (name svc-name)]))
                        :project-dir nido-dir :log-path log-path :pid-path pid-path
-                       :svc-name (keyword (str (name svc-name) "-front"))})]
+                       :svc-name (keyword (str (name svc-name) "-front"))
+                       :instance-id instance-id})]
       (try (wait-for-front! pid (cons nrepl-port (map :port apps)) log-path)
            (catch Exception e
              (try (retire-recorded! pid-path) (catch Exception _ nil))
@@ -362,14 +366,15 @@
    first or the declared :port-timeout-ms passes; a JVM that died building its classpath is started
    once more, as an eager start does."
   [{:keys [command socket socket-args project-dir git-dir log-path pid-file port-timeout-ms service
-           on-spawn]}]
+           on-spawn instance-id]}]
   (retire-recorded! pid-file)
   (fs/delete-if-exists socket)
   (let [command (str command " " (str/join " " (map proc/quoted (conj (vec socket-args) socket))))
         ;; `on-spawn` hears each pid the moment its process exists — before it answers, while it
         ;; already holds memory — so what records it is never behind the process.
         spawn   #(let [pid (spawn! {:command command :project-dir project-dir :git-dir git-dir
-                                    :log-path log-path :pid-path pid-file :svc-name service})]
+                                    :log-path log-path :pid-path pid-file :svc-name service
+                                    :instance-id instance-id})]
                    (when on-spawn (on-spawn pid))
                    pid)
         {:keys [pid ready outcome]}

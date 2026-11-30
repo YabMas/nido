@@ -97,10 +97,18 @@
     (when-not (zero? (:exit r)) (throw (ex-info (str "rebuild failed: " (:err r)) {:dir release-dir})))
     (println " " (str/trim (:out r)))))
 
-(def ^:private upgrade-reached
-  "Where a live session's process can sit that an upgrade's stop or restarts reach: the core's
-   unit, the bb services' units, and a run's scope."
-  #"/(nido-core\.service|nido-intake\.service|nido-dashboard\.service|nido-run-[0-9a-f]+\.scope)$")
+(defn- upgrade-reached
+  "Whether cgroup `cg` is where a live session's process can sit that the upgrade moves into a
+   scope named for its owner: the core's unit, the bb services' units and a run's scope, which its
+   stop or restarts reach, and a session-service or Postgres scope an older release placed with no
+   owner in its name, which nothing reading the name could attribute (a cluster there goes
+   unmeasured). The scopes are asked of `nido.platform.process/run-scope?` and
+   `legacy-session-scope?`, which alone read a scope's name."
+  [cg]
+  (let [leaf (last (str/split (str cg) #"/"))]
+    (or (contains? #{"nido-core.service" "nido-intake.service" "nido-dashboard.service"} leaf)
+        (proc/run-scope? leaf)
+        (proc/legacy-session-scope? leaf))))
 
 (defn- descendants-of [pid]
   (if-let [ph (.orElse (java.lang.ProcessHandle/of pid) nil)]
@@ -108,18 +116,19 @@
     []))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} adopt-live-sessions!
-  "Try to move every process a live session claims (`nido.core.release/session-claimed-pids` of
+  "Try to move every process a live session claims (`nido.core.release/session-claims` of
    home `(:home ps)`), each with its descendants now, that sits where the upgrade reaches it
-   (`upgrade-reached`) into a session scope of its own at rank 200 (`nido.platform.process/adopt!`).
+   (`upgrade-reached`) into a session scope of its own at rank 200 (`nido.platform.process/adopt!`),
+   owned as the record claiming it names it.
    Answers one {:pid :cgroup :adopted [..] :failed [{:pid :why}]} per service it tried: a process it
    could not move stays where it was — in nido-core.service the start's sweep spares it, since its
    session still claims it; in a bb unit, that unit's restart ends it, as restarts did before."
   [ps]
-  (vec (for [pid (sort (release/session-claimed-pids (:home ps)))
+  (vec (for [[pid owner] (sort-by key (release/session-claims (:home ps)))
              :let [cg (proc/cgroup-of pid)]
-             :when (and cg (re-find upgrade-reached cg))]
-         (let [tree (into [pid] (filter #(some->> (proc/cgroup-of %) (re-find upgrade-reached))) (descendants-of pid))]
-           (assoc (proc/adopt! tree :session) :pid pid :cgroup cg)))))
+             :when (and cg (upgrade-reached cg))]
+         (let [tree (into [pid] (filter #(some-> (proc/cgroup-of %) upgrade-reached)) (descendants-of pid))]
+           (assoc (proc/adopt! tree :session owner) :pid pid :cgroup cg)))))
 
 (defn- report-adoptions!
   "Print what the adoption did, naming each process it could not move."

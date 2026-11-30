@@ -31,7 +31,7 @@
   [project-name dir]
   (when-let [{:keys [cmd spec-dirs]} (design/design-of project-name dir)]
     (let [proc   (process/process (admission/wrap-command
-                                   :fukan (vec (design/fukan-argv cmd "explore"
+                                   :fukan (vec (design/fukan-argv cmd (str dir) "explore"
                                                                   ["--spec-dirs" (str/join "," spec-dirs)
                                                                    "--port" "0"])))
                                   {:dir (str dir) :err :string :shutdown process/destroy})

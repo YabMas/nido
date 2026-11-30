@@ -235,6 +235,15 @@
           (f)
           (admission/admitted-start :session-start {} (fn [] (binding [*start-leased?* true] (f)))))))))
 
+(defn- cluster-owner
+  "The owner a cluster's scope is placed for: {:kind :pg :parts [<home> <id>]}, read off
+   `data-dir`, which every cluster nido runs keeps at <nido home>/<home>/<id>/pg-data — home one
+   of state (id: the instance), shared, templates or test-pg (id: the project)."
+  [data-dir]
+  (let [d (fs/absolutize (fs/path (str data-dir)))
+        id (fs/parent d)]
+    {:kind :pg :parts [(str (fs/file-name (fs/parent id))) (str (fs/file-name id))]}))
+
 (defn- start-postmaster!
   "Run pg_ctl start, waiting until the postmaster accepts connections."
   [bin-dir data-dir pg-port log-path socket-dir server-settings]
@@ -246,11 +255,12 @@
    ;; setting locale explicitly here protects every caller regardless of
    ;; ambient env. en_US.UTF-8 is a safe, ubiquitous macOS default.
    ;; Placed as a session (`nido.platform.process/place`): the postmaster pg_ctl forks stays in
-   ;; a scope of its own in nido-sessions.slice at rank 200, uncapped, whoever started it.
+   ;; a scope of its own in nido-sessions.slice at rank 200, uncapped, whoever started it, owned
+   ;; by the cluster (`cluster-owner`), so its home and id are read back from the scope's name.
    (let [result (apply shell {:continue true :out :string :err :string :shutdown nil
                               :extra-env {"LC_ALL" "en_US.UTF-8"
                                           "LANG"   "en_US.UTF-8"}}
-                       (concat (proc/place :session {:unit (proc/scope-name "pg")})
+                       (concat (proc/place :session {} (cluster-owner data-dir))
                                [(pg-cmd bin-dir "pg_ctl")
                                 "start" "-D" data-dir
                                 "-l" log-path

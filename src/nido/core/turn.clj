@@ -67,7 +67,7 @@
             [nido.platform.process :as proc])
   (:import [java.io File]
            [java.lang ProcessHandle]
-           [java.net URLEncoder]
+           [java.net URLDecoder URLEncoder]
            [java.nio.channels FileChannel OverlappingFileLockException]
            [java.nio.charset StandardCharsets]
            [java.nio.file OpenOption StandardOpenOption]
@@ -306,34 +306,39 @@
    shared by every run is what failed on 2026-11-25: one storm at 96,330 refused the core and every
    seat beside it. 8,000 is far above what a working seat holds (an agent, its tool shells, and the
    threads of a JVM it starts), and far below the host's threads-max, so a few runs at their cap at
-   once leave the host forking."
-  8000)
-
-(defn- scope-unit
-  "The transient scope's unit name for the run in `rdir`: a digest of the run's directory and
-   nothing of its turn id, which is a free string — `<unit> first` has a space — and no unit name
-   may carry every character a turn id can."
-  [rdir]
-  (let [digest (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes (str rdir) StandardCharsets/UTF_8))]
-    (str "nido-run-" (apply str (map #(format "%02x" (bit-and % 0xff)) (take 8 digest))) ".scope")))
+   once leave the host forking. The value is `nido.platform.process/run-limits`', which a headless
+   agent's scope is placed under too."
+  (:tasks-max proc/run-limits))
 
 (def run-memory-max
   "The memory one run may hold, set as its own scope's MemoryMax beside `run-tasks-max`, with no
    swap. A run past it is killed whole by the kernel inside its scope, and nothing outside it is.
    12G against the clj-kondo jobs of 2026-11-27, with a run's own agent and shells at about 1-2 GB
-   beside them: it kills the 13 and 18 GB ones and lets the 10 GB one through."
-  "12G")
+   beside them: it kills the 13 and 18 GB ones and lets the 10 GB one through. The value is
+   `nido.platform.process/run-limits`'."
+  (:memory-max proc/run-limits))
+
+(defn- stream-key-of
+  "The stream key run directory `rdir` was made for: `turn-dir` names it, URL-encoded, two levels
+   above the run; empty for a directory with no such ancestor."
+  [rdir]
+  (if-let [d (some-> (io/file rdir) .getParentFile .getParentFile)]
+    (URLDecoder/decode (.getName d) StandardCharsets/UTF_8)
+    ""))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map] :string :string :int] [:sequential :string]]} scope-argv
   "What to run in front of the wrapper so the run in `rdir` (turn `turn`, run `run`) is placed as a
-   job (`nido.platform.process/placement-argv`) in a scope of its own, under `scope`'s
-   `:tasks-max` and `:memory-max` (default `run-memory-max`); empty without a scope. The command
+   job (`nido.platform.process/place`) in a scope of its own, under `scope`'s `:tasks-max` and
+   `:memory-max` (default `run-memory-max`), through the systemd-run its probe answered; empty
+   without a scope. The scope is owned by {:kind :run :parts [<stream key> <turn> <run>]} and
+   platform-process names it, so the run is read back from the scope's name alone. The command
    after it reaches the run verbatim: systemd-run otherwise expands `$NAME` and `$$` in it,
    rewriting any argument — an agent's prompt — that holds a `$`."
-  [scope rdir _turn _run]
+  [scope rdir turn run]
   (if-let [{:keys [systemd-run tasks-max memory-max]} scope]
-    (proc/placement-argv systemd-run :job {:unit (scope-unit rdir) :tasks-max tasks-max
-                                           :memory-max (or memory-max run-memory-max)})
+    (proc/place :job {:systemd-run systemd-run :tasks-max tasks-max
+                      :memory-max (or memory-max run-memory-max)}
+                {:kind :run :parts [(stream-key-of rdir) (str turn) (str run)]})
     []))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :string] :int [:? :string]] [:maybe :map]]} probe-scope

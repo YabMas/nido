@@ -95,34 +95,50 @@
 ;; ── what a stop left ─────────────────────────────────────────────────────────
 
 (defn- pids-in
-  "Every integer :pid anywhere in `x`, a session record's service or member states."
-  [x]
-  (cond (map? x) (concat (when (pos-int? (:pid x)) [(:pid x)]) (mapcat pids-in (vals x)))
-        (coll? x) (mapcat pids-in x)
-        :else nil))
+  "Every integer :pid anywhere in `x`, a session record's service or member states, each with the
+   key it sits under — the service whose state holds it: [[pid service] …]."
+  ([x] (pids-in x nil))
+  ([x k]
+   (cond (map? x) (concat (when (pos-int? (:pid x)) [[(:pid x) k]])
+                          (mapcat (fn [[k' v]] (pids-in v (if (keyword? k') (name k') (str k')))) x))
+         (coll? x) (mapcat #(pids-in % k) x)
+         :else nil)))
 
 (defn- postmaster-pid [^java.io.File pg-data]
   (try (some-> (io/file pg-data "postmaster.pid") slurp str/split-lines first str/trim parse-long)
        (catch Exception _ nil)))
 
-(defn ^{:malli/schema [:=> [:cat :string] [:set :int]]} session-claimed-pids
-  "The processes live sessions claim under nido home `home`: every service pid a session record
-   (state/<instance>/session.edn) names, and the postmaster of every cluster under the home — the
-   shared clusters', whose sessions name them by mode and not by pid, and the per-session ones."
+(def ^:private cluster-homes
+  "The homes under the nido home that keep Postgres clusters, each at <home>/<id>/pg-data."
+  ["state" "shared" "templates" "test-pg"])
+
+(defn ^{:malli/schema [:=> [:cat :string] [:map-of :int :map]]} session-claims
+  "The processes live sessions claim under nido home `home`, each with the owner the record that
+   claims it names (`nido.platform.process/scope-name`'s owner): every service pid a session record
+   (state/<instance>/session.edn) names, as {:kind :service :parts [<instance> <service>]}, and the
+   postmaster of every cluster under the home — the shared clusters', whose sessions name them by
+   mode and not by pid, the per-session ones, the templates' and the test clusters' — as
+   {:kind :pg :parts [<home> <directory>]}."
   [home]
   (let [kids (fn [d] (or (.listFiles (io/file d)) []))]
-    (set (concat
-          (for [^java.io.File d (kids (str home "/state"))
-                :let [f (io/file d "session.edn")]
-                :when (.exists f)
-                pid (try (pids-in (select-keys (edn/read-string (slurp f)) [:service-states :member-states]))
-                         (catch Exception _ nil))]
-            pid)
-          (for [base ["state" "shared" "templates"]
-                ^java.io.File d (kids (str home "/" base))
-                :let [pid (postmaster-pid (io/file d "pg-data"))]
-                :when pid]
-            pid)))))
+    (into {}
+          (concat
+           (for [^java.io.File d (kids (str home "/state"))
+                 :let [f (io/file d "session.edn")]
+                 :when (.exists f)
+                 [pid svc] (try (pids-in (select-keys (edn/read-string (slurp f)) [:service-states :member-states]))
+                                (catch Exception _ nil))]
+             [pid {:kind :service :parts [(.getName d) (str svc)]}])
+           (for [base cluster-homes
+                 ^java.io.File d (kids (str home "/" base))
+                 :let [pid (postmaster-pid (io/file d "pg-data"))]
+                 :when pid]
+             [pid {:kind :pg :parts [base (.getName d)]}])))))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:set :int]]} session-claimed-pids
+  "The processes live sessions claim under nido home `home` (`session-claims`)."
+  [home]
+  (set (keys (session-claims home))))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:vector :int]]} leftovers
   "Of `in-cgroup`, the pids in the core's cgroup, those the start sweep takes: every one but the

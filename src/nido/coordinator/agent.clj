@@ -253,7 +253,11 @@
    :agent and :log-path.
 
    :num-turns is nil when no final result arrived — killed, or died mid-turn — and 0 when the agent
-   did no work: a clean exit with no turns is no completion."
+   did no work: a clean exit with no turns is no completion.
+
+   Where the host places jobs the agent runs in a transient scope of its own
+   (`nido.platform.process/place`), owned by {:kind :agent :parts [<run-id, else the log>]}, under
+   the caps of a core run (`nido.platform.process/run-limits`); it stays this process's child."
   [{:keys [agent run-id cwd budget out-file err-file env out-path schema session-id fresh-log?] :as call}]
   (let [;; BEFORE the spawn, and that ordering is the whole point: refused after it, the agent
         ;; would already be running with no timer to stop it.
@@ -289,8 +293,18 @@
                                 log-from (if (fs/exists? log-path) (fs/size log-path) 0)
                                 _ (doseq [[path content] (:files argv-of)] (spit path content))
                                 ;; the agent waits for memory inside the launched process, under
-                                ;; its lease — whichever adapter's agent it is
-                                admitted (admission/wrap-command :agent-run (vec argv))]
+                                ;; its lease — whichever adapter's agent it is. Admitted, it runs
+                                ;; as a job in a scope of its own under a core run's caps, owned by
+                                ;; its run (its log where it has none), so its use is not counted
+                                ;; in its caller's scope. The scope is placed inside the wait, so a
+                                ;; waiting call holds none, and systemd-run --scope execs the
+                                ;; command: the agent stays the wrapper's child, which the budget
+                                ;; kill and the lease's process cover both reach. Empty where the
+                                ;; host places nothing.
+                                owner    {:kind :agent :parts [(str (or run-id log-path))]}
+                                admitted (admission/wrap-command
+                                          :agent-run
+                                          (into (nprocess/place :job nprocess/run-limits owner) argv))]
                             (assoc argv-of :cmd admitted :log-from log-from))))
                       (catch Exception e
                         {:refused (str "could not set up the call to " (name agent) ": " (ex-message e))})))

@@ -120,12 +120,12 @@
   (on-a-placing-host
    (let [core-unit (unit-name "core")
          core-main (start-service! core-unit (rendered-oom-lines (core-spec)) ["sleep" "60"])
-         session (bp/process (into (proc/placement-argv @systemd-run :session {:unit (proc/scope-name "session")})
+         session (bp/process (into (proc/placement-argv @systemd-run :session {} {:kind :service :parts ["oom-test" "session"]})
                                    ["sleep" "60"]))
          live-core (let [p (unit-prop "nido-core.service" "MainPID")] (when (not= "0" p) p))
          dir (fs/create-temp-dir)
          child-f (str (fs/path dir "child"))
-         job (bp/sh (into (proc/placement-argv @systemd-run :job {:unit (proc/scope-name "job") :memory-max "64M"})
+         job (bp/sh (into (proc/placement-argv @systemd-run :job {:memory-max "64M"} {:kind :agent :parts ["oom-test"]})
                           ["sh" "-c" (str "sleep 60 & echo $! > " child-f "; "
                                           (str/join " " (map proc/quoted alloc)))]))]
      (try
@@ -152,7 +152,8 @@
      (try
        (let [{:keys [out]} (#'design/run-fukan {:cmd probe} wt "check" [] 30000)
              [cg mem swap rank jto] (str/split-lines out)]
-         (is (re-find #"/nido\.slice/nido-jobs\.slice/nido-fukan-[0-9a-f]{32}\.scope$" cg) "a scope of its own in the jobs' slice")
+         (is (and (re-find #"/nido\.slice/nido-jobs\.slice/[^/]+$" cg)
+                (= :fukan (:kind (proc/scope-owner cg)))) "a scope of its own in the jobs' slice")
          (is (= (str (* 8 1024 1024 1024)) mem) "capped at 8G")
          (is (= "0" swap) "with no swap")
          (is (= "900" rank))
@@ -174,7 +175,7 @@
 ;; ── 4. a-capped-jvm-sizes-to-its-cap ─────────────────────────────────────────
 
 (defn- max-heap [extra]
-  (some->> (bp/sh (into (proc/placement-argv @systemd-run :job {:memory-max "256M"})
+  (some->> (bp/sh (into (proc/placement-argv @systemd-run :job {:memory-max "256M"} nil)
                         (concat ["java"] extra ["-XX:+PrintFlagsFinal" "-version"])))
            :out (re-find #"MaxHeapSize\s+=\s+(\d+)") second parse-long))
 
@@ -192,7 +193,7 @@
   "What `placement` gives a process, and that process's child and grandchild."
   [placement]
   (str/split-lines
-   (:out (bp/sh (into (proc/placement-argv @systemd-run placement {:memory-max "64M"})
+   (:out (bp/sh (into (proc/placement-argv @systemd-run placement {:memory-max "64M"} nil)
                       ["sh" "-c" "cat /proc/self/oom_score_adj; sh -c 'cat /proc/self/oom_score_adj; sh -c \"cat /proc/self/oom_score_adj\"'"])))))
 
 (deftest the-three-ranks-read-from-proc

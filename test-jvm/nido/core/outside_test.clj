@@ -13,6 +13,7 @@
             [nido.core.turn :as turn]
             [nido.core.writer :as writer]
             [nido.executor.claude :as claude]
+            [nido.platform.process :as proc]
             [nido.test.sessions :as sessions])
   (:import [java.lang ProcessHandle]
            [java.nio.file Files]
@@ -348,7 +349,8 @@
       (cmd! "ws" {:command :start-turn :turn "t" :unit "u" :spec (spec (str own-cgroup "; echo '{:outcome :completed}'"))})
       (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
       (let [[cg cap] (str/split-lines (slurp (io/file (turn/run-dir (turn/turn-dir root "ws" "t") 1) "out")))]
-        (is (re-find #"/nido-run-[0-9a-f]{16}\.scope$" cg) "its own scope")
+        (is (= {:kind :run :parts ["ws" "t" "1"]} (proc/scope-owner cg))
+            "its own scope, named for the run, which the name gives back")
         (is (= "50" cap) "under its own cap")))))
 
 (deftest a-run-past-its-memory-cap-dies-alone-as-any-dying-run
@@ -443,11 +445,17 @@
         (finally (writer/stop! w) (store/close s))))))
 
 (deftest a-runs-scope-is-a-capped-job-in-the-jobs-slice
-  (let [argv (turn/scope-argv {:systemd-run "systemd-run" :tasks-max 8000} "/r" "t" 1)
-        props (set (map second (filter #(= "-p" (first %)) (partition 2 1 argv))))]
+  (let [argv (turn/scope-argv {:systemd-run "systemd-run" :tasks-max 8000} "/root/p%2Fws-1/turn+a/1" "turn a" 1)
+        props (set (map second (filter #(= "-p" (first %)) (partition 2 1 argv))))
+        unit (some #(second (re-matches #"--unit=(.*)" %)) argv)]
     (is (= "12G" turn/run-memory-max))
     (is (some #{"--slice=nido-jobs.slice"} argv))
-    (is (= #{"TasksMax=8000" "MemoryMax=12G" "MemorySwapMax=0" "OOMPolicy=kill"} props))
+    (is (= #{"IOAccounting=yes" "TasksMax=8000" "MemoryMax=12G" "MemorySwapMax=0" "OOMPolicy=kill"} props))
+    (is (= {:kind :run :parts ["p/ws-1" "turn a" "1"]} (proc/scope-owner unit))
+        "named by platform-process for the run's stream, turn and number")
+    (is (not= unit (some #(second (re-matches #"--unit=(.*)" %))
+                         (turn/scope-argv {:systemd-run "systemd-run" :tasks-max 8000} "/root/p%2Fws-1/turn+a/1" "turn a" 1)))
+        "no two runs share a scope")
     (is (re-find #"^echo 900 > /proc/self/oom_score_adj" (nth argv (- (count argv) 2)))
         "the job's rank is platform-process's prefix, not the wrapper's")
     (is (not (str/includes? @#'turn/wrapper "oom_score_adj")) "core-turn's wrapper writes no rank")))

@@ -16,7 +16,7 @@
 (defn- run-with [admit f]
   ;; Placing a command probes the host once (a `delay`), through the shell stubbed below: realized
   ;; here, so no test's events count it.
-  (nido.platform.process/place :session {:unit "probe"})
+  (nido.platform.process/place :session {} {:kind :pg :parts ["probe" "probe"]})
   (let [events (atom [])
         d      (str (fs/create-temp-dir {:prefix "nido-pg-lease"}))]
     (try

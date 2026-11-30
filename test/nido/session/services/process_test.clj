@@ -348,14 +348,17 @@
     (try
       (with-redefs [core/nido-home (constantly (str tmp))
                     core/log-step (constantly nil)
-                    proc/place (fn [placement limits] (swap! asked conj [placement limits]) [])]
+                    proc/place (fn [placement limits owner] (swap! asked conj [placement limits owner]) [])]
         (let [svc {:type :process :name :repl :command "sleep 30"}
               {:keys [state]} (service/start-service! svc {:session {:project-name "proj"
                                                                     :project-dir (str tmp)
                                                                     :instance-id "inst-placed"}} {})]
           (try
             (is (= [:session] (mapv first @asked)))
-            (is (re-matches #"nido-session-[0-9a-f]{32}\.scope" (:unit (second (first @asked)))))
+            (is (= {:kind :service :parts ["inst-placed" "repl"]} (nth (first @asked) 2))
+                "owned by its runtime and service, which the scope's name gives back")
+            (is (= {:kind :service :parts ["inst-placed" "repl"]}
+                   (proc/scope-owner (proc/scope-name (nth (first @asked) 2)))))
             (is (not (contains? (second (first @asked)) :memory-max)) "no memory cap")
             (finally (proc/stop-process! (:pid state))))))
       (finally (fs/delete-tree tmp)))))

@@ -525,31 +525,167 @@
                        "unset " pre-job-heap-var "; fi; "))
        "exec \"$@\""))
 
-(defn ^{:malli/schema [:=> [:cat :string [:enum :job :session] :map] [:vector :string]]}
+(def run-limits
+  "The caps every agent run is placed under, whoever starts it — a core run's scope and a headless
+   agent's alike: the processes and threads it may hold at once (TasksMax) and its memory
+   (MemoryMax, with no swap). The values and why are `nido.core.turn/run-tasks-max` and
+   `nido.core.turn/run-memory-max`'s; they live here so a launcher below Core places by them too."
+  {:tasks-max 8000 :memory-max "12G"})
+
+;; ── scope names: the owner a scope was placed for ────────────────────────────
+;;
+;; A scope's unit name carries its owner, so whoever reads a cgroup path — systemctl, a person, a
+;; sampler walking the tree — holds the owner with no second record to keep in step. The full form
+;; is nido-<kind>-<part>-…-<nonce>.scope, every byte of kind and parts outside [A-Za-z0-9_.:]
+;; written \xNN, so a part never holds the "-" that separates parts. An owner too long for the
+;; unit-name limit gets nido_s-<kind>-<part prefix>-…-<digest>-<nonce>.scope, which `scope-owner`
+;; reports shortened and never as an owner; the full owner is then only in its Description.
+
+(def ^:private unit-name-max
+  "systemd's limit on a unit name's length, its suffix included."
+  255)
+
+(def ^:private nonce-hex 16)
+(def ^:private digest-hex 16)
+
+(defn- escape-part
+  "`s` with every UTF-8 byte outside [A-Za-z0-9_.:] written \\xNN (lowercase hex)."
+  [s]
+  (let [sb (StringBuilder.)]
+    (doseq [b (.getBytes (str s) java.nio.charset.StandardCharsets/UTF_8)]
+      (let [c (bit-and (int b) 0xff)]
+        (if (or (<= 48 c 57) (<= 65 c 90) (<= 97 c 122) (#{95 46 58} c))
+          (.append sb (char c))
+          (.append sb (format "\\x%02x" c)))))
+    (str sb)))
+
+(defn- unescape-part
+  "The string `escape-part` wrote as `s`, or nil when `s` is not one it writes."
+  [s]
+  (let [out (java.io.ByteArrayOutputStream.)
+        n   (count s)]
+    (loop [i 0]
+      (cond
+        (= i n)
+        (let [v (String. (.toByteArray out) java.nio.charset.StandardCharsets/UTF_8)]
+          (when (= s (escape-part v)) v))
+
+        (= \\ (.charAt ^String s i))
+        (when-let [[_ hex] (and (<= (+ i 4) n) (re-matches #"\\x([0-9a-f]{2})" (subs s i (+ i 4))))]
+          (.write out (Integer/parseInt hex 16))
+          (recur (+ i 4)))
+
+        :else (do (.write out (int (.charAt ^String s i))) (recur (inc i)))))))
+
+(defn- hex-digest [^String s n]
+  (let [d (.digest (java.security.MessageDigest/getInstance "SHA-256")
+                   (.getBytes s java.nio.charset.StandardCharsets/UTF_8))]
+    (subs (apply str (map #(format "%02x" (bit-and % 0xff)) d)) 0 n)))
+
+(defn- nonce []
+  (subs (str/replace (str (java.util.UUID/randomUUID)) "-" "") 0 nonce-hex))
+
+(defn ^{:malli/schema [:=> [:cat [:map [:kind :keyword] [:parts [:vector :string]]]] :string]}
+  scope-name
+  "A unit name for a transient scope placed for `owner` — {:kind <keyword> :parts [<key part>…]},
+   e.g. {:kind :run :parts [<stream key> <turn id> <run number>]} — unique to this call: no two
+   placements share a scope, and a scope still being collected is never reused. The full form
+   where it fits systemd's 255-character limit, from which `scope-owner` gives the owner back
+   exactly; else the shortened form, which `scope-owner` reports as shortened."
+  [{:keys [kind parts]}]
+  (when (empty? parts)
+    (throw (ex-info "A scope's owner names at least one key part" {:kind kind})))
+  (let [k     (escape-part (name kind))
+        enc   (mapv escape-part parts)
+        n     (nonce)
+        full  (str (str/join "-" (concat ["nido" k] enc [n])) ".scope")]
+    (if (<= (count full) unit-name-max)
+      full
+      (let [digest (hex-digest (str/join "-" (cons k enc)) digest-hex)
+            fixed  (+ (count "nido_s-") (count k) 1 (count enc) digest-hex 1 nonce-hex (count ".scope"))
+            room   (max 0 (quot (- unit-name-max fixed) (max 1 (count enc))))
+            prefix (fn [^String p] (subs p 0 (min room (count p))))]
+        (str (str/join "-" (concat ["nido_s" k] (map prefix enc) [digest n])) ".scope")))))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :map]]}
+  scope-owner
+  "The owner unit name `unit` was built for by `scope-name` — {:kind :parts} exactly — or, for a
+   name in the shortened form, {:kind :shortened true :prefixes [..] :digest ..} with no :parts,
+   so no reader takes it for a full owner (the full owner is in the scope's Description). nil for
+   any unit name `scope-name` did not build — the random and digest names scopes carried before
+   owners were named among them. Pure: the name alone. A path is read by its last
+   segment, so a cgroup path answers as its scope does."
+  [unit]
+  (let [leaf (last (str/split (str unit) #"/"))]
+    (when-let [[_ body] (re-matches #"(.+)\.scope" (str leaf))]
+      (let [segs (str/split body #"-" -1)
+            nonce? #(re-matches #"[0-9a-f]{16}" (str %))]
+        (case (first segs)
+          "nido"
+          (when (and (>= (count segs) 4) (nonce? (peek segs)))
+            (let [kind  (unescape-part (second segs))
+                  parts (mapv unescape-part (subvec segs 2 (dec (count segs))))]
+              (when (and (seq kind) (every? some? parts)
+                         (> (count leaf) 0) (<= (count leaf) unit-name-max))
+                {:kind (keyword kind) :parts parts})))
+
+          "nido_s"
+          (when (and (>= (count segs) 5) (nonce? (peek segs))
+                     (re-matches #"[0-9a-f]{16}" (nth segs (- (count segs) 2))))
+            (let [kind (unescape-part (second segs))]
+              (when (seq kind)
+                {:kind (keyword kind) :shortened true
+                 :prefixes (subvec segs 2 (- (count segs) 2))
+                 :digest (nth segs (- (count segs) 2))})))
+
+          nil)))))
+
+(defn ^{:malli/schema [:=> [:cat :string] :boolean]} run-scope?
+  "Whether unit name `unit` (or a cgroup path, read by its last segment) is a run's scope: one
+   `scope-owner` reads as a :run, full or shortened, or one in the form runs' scopes were named
+   before owners were — nido-run-<16 hex digits>.scope — which `scope-owner` answers nil for, since
+   that name carries no owner to give back. Pure: the name alone."
+  [unit]
+  (let [leaf (last (str/split (str unit) #"/"))]
+    (boolean (or (= :run (:kind (scope-owner leaf)))
+                 (re-matches #"nido-run-[0-9a-f]{16}\.scope" (str leaf))))))
+
+(defn ^{:malli/schema [:=> [:cat :string] :boolean]} legacy-session-scope?
+  "Whether unit name `unit` (or a cgroup path, read by its last segment) is a scope a release older
+   than owner-named scopes placed a session's service or a Postgres cluster in —
+   nido-session-<32 hex>.scope or nido-pg-<32 hex>.scope — whose name carries no owner, so
+   `scope-owner` answers nil for it and nothing reading the name can attribute what it holds.
+   Pure: the name alone."
+  [unit]
+  (let [leaf (last (str/split (str unit) #"/"))]
+    (boolean (re-matches #"nido-(?:session|pg)-[0-9a-f]{32}\.scope" (str leaf)))))
+
+(defn- owner-description
+  "The scope's Description: its full owner, for a person reading systemctl --user status."
+  [{:keys [kind parts]}]
+  (str "nido " (name kind) " " (pr-str (vec parts))))
+
+(defn ^{:malli/schema [:=> [:cat :string [:enum :job :session] :map [:maybe [:map [:kind :keyword] [:parts [:vector :string]]]]] [:vector :string]]}
   placement-argv
   "What to run in front of a command so it is placed at `placement` through `systemd-run`: a
-   transient user scope of its own named `:unit`, in the placement's slice, with its rank.
-   A :job scope carries `:memory-max` (a systemd size, e.g. \"12G\"), MemorySwapMax=0 and
-   OOMPolicy=kill — a job past its cap dies whole — and `:tasks-max` when given. A :session
-   scope carries no memory cap and OOMPolicy=continue, so an OOM kill of one process in it never
-   stops the rest. The command after it reaches the process verbatim: systemd-run expands no `$`."
-  [systemd-run placement {:keys [unit memory-max tasks-max]}]
+   transient user scope of its own named for `owner` (`scope-name`), its Description the full
+   owner, in the placement's slice, with its rank and IOAccounting on. A :job scope carries
+   `:memory-max` (a systemd size, e.g. \"12G\"), MemorySwapMax=0 and OOMPolicy=kill — a job past
+   its cap dies whole — and `:tasks-max` when given. A :session scope carries no memory cap and
+   OOMPolicy=continue, so an OOM kill of one process in it never stops the rest. The command after
+   it reaches the process verbatim: systemd-run expands no `$`. Only the availability probe, here,
+   passes no owner, and systemd names its scope."
+  [systemd-run placement {:keys [memory-max tasks-max]} owner]
   (into [systemd-run "--user" "--scope" "--quiet" "--collect" "--expand-environment=no"]
         (concat
-         (when unit [(str "--unit=" unit)])
-         [(str "--slice=" (if (= :job placement) jobs-slice sessions-slice))]
+         (when owner [(str "--unit=" (scope-name owner)) (str "--description=" (owner-description owner))])
+         [(str "--slice=" (if (= :job placement) jobs-slice sessions-slice))
+          "-p" "IOAccounting=yes"]
          (case placement
            :job     (concat ["-p" (str "MemoryMax=" memory-max) "-p" "MemorySwapMax=0" "-p" "OOMPolicy=kill"]
                             (when tasks-max ["-p" (str "TasksMax=" tasks-max)]))
            :session ["-p" "OOMPolicy=continue"])
          ["--" "sh" "-c" (rank-script placement) "sh"])))
-
-(defn ^{:malli/schema [:=> [:cat :string] :string]}
-  scope-name
-  "A unit name for a transient scope of `kind` (a word: \"session\", \"fukan\"), unique to this
-   call: no two placements share a scope, and a scope still being collected is never reused."
-  [kind]
-  (str "nido-" kind "-" (str/replace (str (java.util.UUID/randomUUID)) "-" "") ".scope"))
 
 (defn- size-bytes
   "A systemd size (\"48G\", \"512M\", \"0\") in bytes."
@@ -589,7 +725,7 @@
    (when systemd-run
      (try
        (when (ensure-jobs-slice!)
-         (let [p (-> (ProcessBuilder. ^java.util.List (conj (placement-argv systemd-run :job limits) "true"))
+         (let [p (-> (ProcessBuilder. ^java.util.List (conj (placement-argv systemd-run :job limits nil) "true"))
                      (.redirectErrorStream true)
                      (.redirectOutput java.lang.ProcessBuilder$Redirect/DISCARD)
                      (.start))]
@@ -610,14 +746,15 @@
   (delay (let [sr (host-systemd-run)]
            (when (placement-available? sr {:memory-max "1G"}) sr))))
 
-(defn ^{:malli/schema [:=> [:cat [:enum :job :session] :map] [:vector :string]]}
+(defn ^{:malli/schema [:=> [:cat [:enum :job :session] :map [:map [:kind :keyword] [:parts [:vector :string]]]] [:vector :string]]}
   place
-  "What to run in front of a command to place it at `placement` with `limits` on this host
-   (`placement-argv`), or [] where no user manager places jobs — and the command starts where its
-   caller is, as before placements. The host is probed once per process."
-  [placement limits]
-  (if-let [sr @host-placement]
-    (placement-argv sr placement limits)
+  "What to run in front of a command to place it at `placement` with `limits`, in a scope named
+   for `owner` ({:kind :parts}, `scope-name`) — through the `:systemd-run` the limits carry, where a
+   caller probed one itself, else the host's, probed once per process — or [] where neither
+   places, and the command starts where its caller is, as before placements."
+  [placement limits owner]
+  (if-let [sr (or (:systemd-run limits) @host-placement)]
+    (placement-argv sr placement (dissoc limits :systemd-run) owner)
     []))
 
 (defn ^{:malli/schema [:=> [:cat :int] [:maybe :string]]}
@@ -703,23 +840,26 @@
        (let [at (or (some (fn [[cg e]] (when (< e wants) cg)) (map vector chain elows)) (peek chain))]
          {:at at :low (low (dir at)) :holds holds :wants wants})))))
 
-(defn ^{:malli/schema [:=> [:cat [:sequential :int] [:enum :session]] :map]}
+(defn ^{:malli/schema [:=> [:cat [:sequential :int] [:enum :session] :map] :map]}
   adopt!
   "Move the live processes `pids` into a transient scope of their own at `placement` — today
    only :session: `sessions-slice`, OOMPolicy=continue, rank 200 — through the user manager,
    which moves them while they run. Answers {:scope name :adopted [pid] :failed [{:pid :why}]}:
    a pid the manager would not move stays where it was, and is named; so is one it moved whose
-   rank the kernel refused, which sits in the scope at the rank it had."
-  [pids placement]
-  (let [unit (scope-name (name placement))
+   rank the kernel refused, which sits in the scope at the rank it had. The scope is named for
+   `owner` ({:kind :parts}, `scope-name`) and described by it."
+  [pids placement owner]
+  (let [unit (scope-name owner)
         live (filterv process-alive? pids)
         gone (mapv (fn [p] {:pid p :why "not running"}) (remove (set live) pids))]
     (if (empty? live)
       {:scope nil :adopted [] :failed gone}
-      (if (apply bus-call "StartTransientUnit" "ssa(sv)a(sa(sv))" unit "fail" 4
+      (if (apply bus-call "StartTransientUnit" "ssa(sv)a(sa(sv))" unit "fail" 6
                  (concat ["PIDs" "au" (count live)] live
                          ["Slice" "s" sessions-slice "OOMPolicy" "s" "continue"
-                          "CollectMode" "s" "inactive-or-failed" 0]))
+                          "CollectMode" "s" "inactive-or-failed"
+                          "Description" "s" (owner-description owner)
+                          "IOAccounting" "b" "true" 0]))
         (let [moved? (fn [p] (some-> (cgroup-of p) (str/ends-with? (str "/" unit))))]
           ;; The manager answers before it has moved every pid; give it a moment to.
           (loop [n 0] (when (and (< n 20) (not (every? moved? live))) (Thread/sleep 50) (recur (inc n))))
