@@ -59,18 +59,10 @@
       (doseq [^java.lang.ProcessHandle h tree :when (.isAlive h)] (.destroyForcibly h))
       (.waitFor p))))
 
-(defn- run-holding!
-  "Run `argv` holding `lease`, with its process covered by it, and answer its exit code. A lease
-   the wrapper `owns?` ends with the command; one adopted from its caller's scope is the scope's
-   to end."
-  [lease argv owns?]
-  (hold-terminal-signals!)
-  (let [pb    (doto (ProcessBuilder. ^java.util.List (vec argv)) (.inheritIO))
-        env   (.environment pb)
-        _     (.remove env wait-file-env)
-        _     (.put env lease-env (:id lease))
-        p     (.start pb)
-        hook  (Thread. ^Runnable (fn [] (end-tree! p)))]
+(defn- run-started!
+  "Hold `lease` over the started command `p` until it exits, and answer its exit code."
+  [lease ^Process p owns?]
+  (let [hook  (Thread. ^Runnable (fn [] (end-tree! p)))]
     (.addShutdownHook (Runtime/getRuntime) hook)
     (let [lease (admission/cover! lease #{(.pid p)})
           code  (.waitFor p)]
@@ -81,6 +73,26 @@
                  owns?)
         (admission/release! lease))
       code)))
+
+(defn- run-holding!
+  "Run `argv` holding `lease`, with its process covered by it, and answer its exit code. A lease
+   the wrapper `owns?` ends with the command; one adopted from its caller's scope is the scope's
+   to end. A command that cannot be started at all answers 127, its reason as the last line on
+   stderr — what a caller reading the command's output reads as why it failed."
+  [lease argv owns?]
+  (hold-terminal-signals!)
+  (let [pb    (doto (ProcessBuilder. ^java.util.List (vec argv)) (.inheritIO))
+        env   (.environment pb)
+        _     (.remove env wait-file-env)
+        _     (.put env lease-env (:id lease))
+        p     (try (.start pb)
+                   (catch java.io.IOException e
+                     (when owns? (admission/release! lease))
+                     (err! (str "could not start " (first argv) ": " (ex-message e)))
+                     nil))]
+    (if-not p
+      127
+      (run-started! lease p owns?))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   run
