@@ -23,6 +23,10 @@
   "The cost table as nido reads it, kept before any test stubs it."
   @#'admission/*read-cost-table*)
 
+(def ^:private real-root
+  "Where the records live as nido reads it, kept before any test stubs it."
+  @#'admission/*root*)
+
 (def ^:private root (atom nil))
 
 (use-fixtures :each
@@ -334,3 +338,11 @@
       "inside the bench's sample of the kind")
   (is (not-any? #{":first-measurement"}
                 (admission/with-first-measurement :other #(admission/wrap-command :nope ["x"])))))
+
+(deftest the-records-are-one-set-for-the-host-whatever-nido-home-a-process-runs-under
+  ;; Under bb nido:test NIDO_HOME names the run's own home: a root keyed by it would be a gate
+  ;; of that home's alone, admitting without the leases of every process under another.
+  (let [r (str (real-root))]
+    (is (= "/tmp/nido-admission" r))
+    (when-let [home (System/getenv "NIDO_HOME")]
+      (is (not (str/starts-with? r home))))))

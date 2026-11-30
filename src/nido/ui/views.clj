@@ -2719,14 +2719,16 @@
 
 (defn- gate-line
   "The memory admission gate in one line: whether it measured, what it holds and what waits. Absent
-   when the model was not asked for it; said when it could not be read."
+   when the model was not asked for it; said when it could not be read. Unmeasured names the
+   readings it could not take — each waived as a reason to hold a start back, while the reading
+   that was taken still refuses — so it never claims starts go ahead."
   [host]
   (when (contains? host :gate)
     (if-let [{:keys [measured? unmeasured leases waiters]} (:gate host)]
       (str "memory gate " (if measured?
                             "measured"
                             (str "unmeasured — cannot read " (str/join " or " (map name (sort unmeasured)))
-                                 ", starting work anyway"))
+                                 ", which holds no start back"))
            " · " (count leases) (if (= 1 (count leases)) " lease" " leases")
            " · " (count waiters) " waiting")
       "memory gate could not be read")))

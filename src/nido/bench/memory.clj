@@ -554,11 +554,19 @@
                    self (.pid (java.lang.ProcessHandle/current))
                    kids (fn [] (into [] (map #(.pid ^java.lang.ProcessHandle %))
                                      (iterator-seq (.iterator (.children (java.lang.ProcessHandle/current))))))
+                   ;; A session's services are detached — a :process service's launching shell
+                   ;; exits at once, pg_ctl daemonizes a session-owned postmaster — and the registry
+                   ;; names the repl only once every service is up. The pid file each one writes
+                   ;; the moment it starts is what names it for the whole start.
+                   sdir (state/instance-state-dir
+                         (engine/runtime-instance-id (str wt) session-project session-name))
+                   detached (fn [] (into [] (keep #(some-> (try (slurp (str %)) (catch Exception _ nil))
+                                                           str/split-lines first str/trim parse-long))
+                                         (concat (fs/glob sdir "*.pid")
+                                                 (fs/glob sdir "pg-data/postmaster.pid"))))
                    done (promise)
                    t0   (System/currentTimeMillis)
-                   peak (future (sampling #(cond-> (kids)
-                                             (wait-for-repl-pid (str wt)) (conj (wait-for-repl-pid (str wt))))
-                                          #(realized? done)))]
+                   peak (future (sampling #(into (kids) (detached)) #(realized? done)))]
                (try
                  (lifecycle/up! session-name opts)
                  (deliver done true)

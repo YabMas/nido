@@ -9,7 +9,7 @@
    start goes ahead with a warning on stderr, and `status` says the gate is unmeasured. Nothing
    here stops, signals or throttles a process that is already running.
 
-   The leases are files, one per start, under `<nido home>/admission/`: `<id>.edn` says what the
+   The leases are files, one per start, under `/tmp/nido-admission/`, one directory for the host: `<id>.edn` says what the
    start is, and `<id>.lock` is held under an OS file lock by the start's process for as long as
    it waits or holds. A record whose lock can be taken belongs to a process that has gone, so a
    killed holder's lease ends with it and nothing has to time it out. Every decision is made under
@@ -133,11 +133,11 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- ^:dynamic *root*
-  "Where the records live: the nido home's `admission/`, shared by every process on the host."
+  "Where the records live: one directory for the whole host, `/tmp/nido-admission`, shared by
+   every process on it whatever nido home it runs under — a gate keyed by `NIDO_HOME` would be one
+   gate per home, each admitting without the others' leases. Tests rebind this."
   []
-  (file (or (System/getenv "NIDO_HOME")
-            (str (System/getProperty "user.home") "/.nido"))
-        "admission"))
+  (file "/tmp" "nido-admission"))
 
 (defn- record-file [id] (file (*root*) (str id ".edn")))
 (defn- lock-file [id] (file (*root*) (str id ".lock")))

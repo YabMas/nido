@@ -72,7 +72,8 @@
                                      :idle {:readable? true
                                             :sessions [{:project "brian" :session "quiz"
                                                         :bytes 4000000000 :idle-ms 10800000}]}}))]
-    (is (str/includes? page "memory gate unmeasured — cannot read pressure, starting work anyway"))
+    (is (str/includes? page "memory gate unmeasured — cannot read pressure, which holds no start back"))
+    (is (not (str/includes? page "anyway")) "the reading that was taken still refuses")
     (is (str/includes? page "session-start"))
     (is (str/includes? page "Waiting, in the order they will start"))
     (is (str/includes? page "brian/quiz"))

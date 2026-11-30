@@ -211,8 +211,9 @@
 
 (defn- start-existing!
   "Start (or adopt) the already-seeded shared cluster; return its live port. A start runs
-   the postmaster with `max-connections`; a cluster already running is adopted as it is,
-   never restarted to apply a changed limit."
+   the postmaster with `max-connections`, once memory admits it (`pg/pg-ctl-start!`); a cluster
+   already running is adopted as it is, never restarted to apply a changed limit, and takes no
+   lease."
   [project-name max-connections]
   (let [data-dir (state/shared-pg-data-dir project-name)
         log-path (state/shared-log-file project-name)

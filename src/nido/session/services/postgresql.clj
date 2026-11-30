@@ -3,6 +3,7 @@
    [babashka.fs :as fs]
    [babashka.process :refer [shell]]
    [clojure.string :as str]
+   [nido.platform.admission :as admission]
    [nido.platform.core :as core]
    [nido.platform.process :as proc]
    [nido.session.service :as service]
@@ -197,37 +198,14 @@
     (fs/create-dirs parent))
   (copy-tree-cheaply! source-data-dir target-data-dir))
 
-(defn ^{:malli/schema [:=> [:cat :Path :Path :int :Path [:? :any] [:? [:map-of :string :any]]] :any]}
-  pg-ctl-start!
-  "Start a Postgres cluster on a given port. Overrides port and socket dir via
-   `-o` so the cloned cluster's stored postgresql.conf doesn't need editing.
+(def ^:dynamic *start-leased?*
+  "True inside a session start, whose own :session-start lease covers the postmasters its
+   services start; every other postmaster start takes a lease of its own."
+  false)
 
-   The optional `socket-dir` (4-arg arity → defaults to `data-dir`)
-   controls where PG creates its Unix-domain socket. macOS's `sun_path`
-   limit (103 bytes) makes the default impractical for deeply nested
-   PGDATAs (e.g. CI step work-dirs under `~/.nido/state/<…>/runs/<…>/
-   steps/<…>/work/pg-data/`); pass `/tmp` (or any short writable dir)
-   for those callers.
-
-   :shutdown nil disables the destroy-tree JVM shutdown hook
-   babashka.process/shell registers by default — pg_ctl exits as soon as
-   the postmaster is ready, but that postmaster is meant to outlive bb,
-   and the hook hangs the bb process trying to manage it at exit.
-
-   `server-settings` (name → value) are passed as `-c` flags, so they hold for
-   this start whatever the cloned postgresql.conf says."
-  ([bin-dir data-dir pg-port log-path]
-   (pg-ctl-start! bin-dir data-dir pg-port log-path data-dir))
-  ([bin-dir data-dir pg-port log-path socket-dir]
-   (pg-ctl-start! bin-dir data-dir pg-port log-path socket-dir {}))
-  ([bin-dir data-dir pg-port log-path socket-dir server-settings]
-   (core/log-step (str "Starting PostgreSQL on port " pg-port " (data-dir=" data-dir ")"))
-   ;; The `-k` socket dir is a precondition of the flag, not something PG
-   ;; creates. macOS reaps idle `/tmp` entries, so a short-lived socket-base-dir
-   ;; under /tmp can vanish while a cluster is down — the next start then dies
-   ;; with "could not create lock file …: No such file or directory". Ensure it
-   ;; here so every caller (session, shared cluster, template) is protected.
-   (fs/create-dirs socket-dir)
+(defn- start-postmaster!
+  "Run pg_ctl start, waiting until the postmaster accepts connections."
+  [bin-dir data-dir pg-port log-path socket-dir server-settings]
    ;; LC_ALL / LANG must be set BEFORE pg_ctl forks the postmaster — on macOS
    ;; PG's startup invokes locale-sensitive code that becomes multithreaded
    ;; when the locale is empty, which fails the single-threaded-fork invariant
@@ -256,7 +234,60 @@
                          {:error    (:err result)
                           :output   (:out result)
                           :log-path log-path
-                          :pg-log   pg-log})))))))
+                          :pg-log   pg-log}))))))
+
+(defn- with-start-lease
+  "Run `f`, a postmaster start, under a lease of the :session-start kind — the start of a session
+   service, whoever asks for it: a shared, test or template cluster as much as a session's own —
+   held for the start and released however it ends. Inside a session start it is that start's."
+  [data-dir f]
+  (if *start-leased?*
+    (f)
+    (let [lease (admission/admit! :session-start
+                                  {:on-wait #(core/log-step (str "Waiting for memory to start "
+                                                                 "PostgreSQL (data-dir=" data-dir "): " %))})]
+      (when (:refused lease)
+        (throw (ex-info (str "Memory admission refused starting PostgreSQL (data-dir=" data-dir "). "
+                             (admission/refusal-message :session-start))
+                        lease)))
+      (try (binding [*start-leased?* true] (f))
+           (finally (admission/release! lease))))))
+
+(defn ^{:malli/schema [:=> [:cat :Path :Path :int :Path [:? :any] [:? [:map-of :string :any]]] :any]}
+  pg-ctl-start!
+  "Start a Postgres cluster on a given port. Overrides port and socket dir via
+   `-o` so the cloned cluster's stored postgresql.conf doesn't need editing.
+
+   The optional `socket-dir` (4-arg arity → defaults to `data-dir`)
+   controls where PG creates its Unix-domain socket. macOS's `sun_path`
+   limit (103 bytes) makes the default impractical for deeply nested
+   PGDATAs (e.g. CI step work-dirs under `~/.nido/state/<…>/runs/<…>/
+   steps/<…>/work/pg-data/`); pass `/tmp` (or any short writable dir)
+   for those callers.
+
+   :shutdown nil disables the destroy-tree JVM shutdown hook
+   babashka.process/shell registers by default — pg_ctl exits as soon as
+   the postmaster is ready, but that postmaster is meant to outlive bb,
+   and the hook hangs the bb process trying to manage it at exit.
+
+   `server-settings` (name → value) are passed as `-c` flags, so they hold for
+   this start whatever the cloned postgresql.conf says.
+
+   It starts once memory admits it, under a lease of its own unless a session start's lease
+   already covers it (`*start-leased?*`)."
+  ([bin-dir data-dir pg-port log-path]
+   (pg-ctl-start! bin-dir data-dir pg-port log-path data-dir))
+  ([bin-dir data-dir pg-port log-path socket-dir]
+   (pg-ctl-start! bin-dir data-dir pg-port log-path socket-dir {}))
+  ([bin-dir data-dir pg-port log-path socket-dir server-settings]
+   (core/log-step (str "Starting PostgreSQL on port " pg-port " (data-dir=" data-dir ")"))
+   ;; The `-k` socket dir is a precondition of the flag, not something PG
+   ;; creates. macOS reaps idle `/tmp` entries, so a short-lived socket-base-dir
+   ;; under /tmp can vanish while a cluster is down — the next start then dies
+   ;; with "could not create lock file …: No such file or directory". Ensure it
+   ;; here so every caller (session, shared cluster, template) is protected.
+   (fs/create-dirs socket-dir)
+   (with-start-lease data-dir #(start-postmaster! bin-dir data-dir pg-port log-path socket-dir server-settings))))
 
 (defn ^{:malli/schema [:=> [:cat :int [:? :any]] :any]}
   wait-for-tcp!

@@ -1013,7 +1013,8 @@
       (throw (ex-info (str "Memory admission refused " session-name "'s start. "
                            (admission/refusal-message :session-start))
                       lease)))
-    (try (f) (finally (admission/release! lease)))))
+    ;; This lease is the start's: a postmaster its services start takes none of its own.
+    (try (binding [pg/*start-leased?* true] (f)) (finally (admission/release! lease)))))
 
 (defn- join!
   "Put the session `session-name` in `project-dir` on the live runtime `existing`. When the
