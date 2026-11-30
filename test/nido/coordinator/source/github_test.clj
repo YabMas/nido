@@ -60,12 +60,15 @@
         (is (= "2026-11-26T12:00:00Z" (:merged-cursor state)))))))
 
 (deftest merges-past-a-full-listing-are-paged-back-to-the-cursor
-  ;; A listing holds only the newest `limit` merges of the interval: the pass lists again below
-  ;; the oldest one it held, so the older merges are delivered before the cursor moves past them.
-  (let [all   [(pr 1 "2026-11-26T11:00:00Z") (pr 2 "2026-11-26T12:00:00Z")
-               (pr 3 "2026-11-26T13:00:00Z") (pr 4 "2026-11-26T14:00:00Z")]
+  ;; gh lists merged pull requests newest-CREATED first, not by merge time: a listing that fills
+  ;; its cap can leave out a merge of any time in its interval. The pass splits the interval by
+  ;; merge time until every listing comes back short, so no merge is left out whatever the order.
+  ;; #1 was created first and merged last — the one a merge-time paging would skip for good.
+  (let [all   [(pr 1 "2026-11-26T14:00:00Z") (pr 2 "2026-11-26T11:00:00Z")
+               (pr 3 "2026-11-26T12:00:00Z") (pr 4 "2026-11-26T13:00:00Z")]
         asked (atom [])]
     (with-redefs [gh-config/load-config (fn [_] {:repo "o/r"})
+                  clock/now-iso         (constantly "2026-11-26T15:00:00Z")
                   src/merged-page-limit 2
                   gh/list-merged-prs    (fn [_ limit since & [until]]
                                           (swap! asked conj [since until])
@@ -73,17 +76,17 @@
                                            :prs (->> all
                                                      (filter #(and (>= (compare (:merged-at %) since) 0)
                                                                    (or (nil? until) (<= (compare (:merged-at %) until) 0))))
-                                                     (sort-by :merged-at #(compare %2 %1))
+                                                     (sort-by :number >)       ; gh's order: newest created first
                                                      (take limit) vec)})]
       (let [out (atom [])
             {:keys [result state]} (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"}
                                              (collecting out :delivered))]
         (is (= :ok result))
-        (is (= ["o/r#1" "o/r#2" "o/r#3" "o/r#4"] (mapv :event-id @out))
-            "every merge of the interval, oldest first — none left out by the listing's cap")
+        (is (= ["o/r#2" "o/r#3" "o/r#4" "o/r#1"] (mapv :event-id @out))
+            "every merge of the interval, oldest merge first — none left out by the listing's cap")
         (is (= "2026-11-26T14:00:00Z" (:merged-cursor state)))
-        (is (= [nil "2026-11-26T13:00:00Z" "2026-11-26T12:00:00Z" "2026-11-26T11:00:00Z"] (mapv second @asked))
-            "each listing again below the oldest it held, its bound inclusive")))))
+        (is (every? (fn [[since until]] (and since until)) @asked)
+            "every listing bounded by merge time at both ends")))))
 
 (deftest assignments-diff-a-complete-listing-and-view-what-departed
   ;; The listing is asked for whole (no limit: gh reads it page by page until it ends), and the
@@ -96,7 +99,7 @@
                   gh/view-issue           (fn [_ n] {:status :ok :issue {:number n :url "u1" :title "a" :state "OPEN"
                                                                          :assignees [] :updated-at "T9"}})]
       (let [out (atom [])
-            s   (:state (src/pass sc {:merged-cursor "c" :assigned {1 {:number 1 :url "u1" :title "a" :updated-at "T1"}}}
+            s   (:state (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z" :assigned {1 {:number 1 :url "u1" :title "a" :updated-at "T1"}}}
                                   (collecting out :delivered)))]
         (is (and (seq @asked) (every? #{2} @asked)) "every listing asked for whole")
         (is (= #{"issue-assigned:o/r#2@T2" "issue-unassigned:o/r#1@T9"} (set (map :event-id @out))))
@@ -112,7 +115,7 @@
   ;; is delivered from that pass, nothing advances, and the next pass sees it assigned all along.
   (let [listings (atom [{:status :ok :issues []}
                         {:status :ok :issues [{:number 1 :url "u1" :title "a" :updated-at "T9"}]}])
-        prior    {:merged-cursor "c" :assigned {1 {:number 1 :url "u1" :title "a" :updated-at "T1"}}}]
+        prior    {:merged-cursor "2026-11-26T10:00:00Z" :assigned {1 {:number 1 :url "u1" :title "a" :updated-at "T1"}}}]
     (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
                   gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
                   gh/list-assigned-issues (fn [& _] (let [l (first @listings)]
@@ -138,7 +141,7 @@
                 gh/view-issue           (fn [& _] {:error :gh :detail "Could not resolve to an issue"})
                 clock/now-iso           (constantly "2026-11-27T12:00:00Z")]
     (let [out (atom [])
-          s   (:state (src/pass sc {:merged-cursor "c"
+          s   (:state (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"
                                     :assigned {1 {:number 1 :url "u1" :title "a" :updated-at "2026-11-26T09:00:00Z"}}}
                                 (collecting out :delivered)))]
       (is (= ["issue-unassigned:o/r#1@2026-11-26T09:00:00Z"] (map :event-id @out)))
@@ -153,7 +156,7 @@
     (let [prior {1 {:number 1 :url "u1" :title "a" :updated-at "T1"}}
           answers (atom [:delivered :failed])
           {:keys [result state]} (with-redefs [gh/view-issue (fn [& _] {:error :gh :detail "Could not resolve to an issue"})]
-                                   (src/pass sc {:merged-cursor "c" :assigned prior}
+                                   (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z" :assigned prior}
                                              (fn [_] (let [a (or (first @answers) :delivered)] (swap! answers rest) a))))]
       (is (= {:error :deliver-failed} result))
       (is (= prior (:assigned state)) "the next pass diffs against the listing it last delivered from whole"))))
@@ -176,7 +179,7 @@
                   gh/list-assigned-issues (fn [& _] {:status :ok :issues @listed})
                   gh/view-issue          (fn [_ n] {:status :ok :issue {:number n :url "u1" :title "a" :updated-at "T5"}})]
       (let [out (atom [])
-            s1  (:state (src/pass sc {:merged-cursor "c"} (collecting out :delivered)))]
+            s1  (:state (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"} (collecting out :delivered)))]
         (is (= ["issue-assigned:o/r#1@T1" "issue-assigned:o/r#2@T2"] (sort (map :event-id @out)))
             "the first listing delivers the backlog: nothing fires on an issue by itself")
         (reset! out [])
@@ -191,7 +194,7 @@
 (deftest a-gh-error-is-the-pass-result-the-poller-settles
   (with-redefs [gh-config/load-config (fn [_] {:repo "o/r"})
                 gh/list-merged-prs    (fn [& _] {:error :auth})]
-    (is (= {:error :auth} (:result (src/pass sc {:merged-cursor "c"} (fn [_] :delivered)))))
+    (is (= {:error :auth} (:result (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"} (fn [_] :delivered)))))
     (testing "through the poller, an auth refusal opens the breaker"
       (let [h (src/start-instance! sc (fn [_] :delivered) {:manual? true})]
         ((:poll-now! h))

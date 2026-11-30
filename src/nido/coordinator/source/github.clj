@@ -34,36 +34,52 @@
    [nido.github.config :as gh-config]))
 
 (def ^:private merged-page-limit
-  "How many merges one listing reads. A listing that fills it is newest-first and may have left
-   out older merges of the interval, so the pass lists again below its oldest until one does not."
+  "How many merges one listing reads. A listing that fills it may have left out merges of its
+   interval — in whatever order gh lists them — so the pass splits that interval and lists each
+   half, until every listing comes back short."
   1000)
-
-(def ^:private breaker-cooldown-s
-  "Auth failures need a person to re-auth `gh`, so a tripped breaker backs off half an hour."
-  (* 30 60))
 
 (defn- pr-id [repo number] (str repo "#" number))
 
 (defn- issue-on [issues]
   (into {} (map (fn [i] [(:number i) i])) issues))
 
+(defn- instant [s] (java.time.Instant/parse s))
+
+(defn- iso-seconds [^java.time.Instant i]
+  (str (.truncatedTo i java.time.temporal.ChronoUnit/SECONDS)))
+
 (defn- merged-since
-  "Every pull request merged at or after `cursor`: listed newest-first, and listed again below
-   the oldest one a full listing held until a listing comes back short, so no merge of the
-   interval is left out however many there were. Answers {:prs} or {:error}."
+  "Every pull request merged at or after `cursor`, up to now. Each listing is bounded by merge
+   time, so one that comes back short holds every merge of its interval whatever order gh lists
+   them in; one that fills the cap is split in two at the interval's midpoint, each half listed
+   the same way, so no merge of the interval is left out however many there were — and none
+   relies on the listing's order. Answers {:prs} or {:error}; an interval one second wide that
+   still fills the cap cannot be split, and is said so, the cursor kept."
   [repo cursor]
-  (loop [until nil, acc {}]
-    (let [res (gh/list-merged-prs repo merged-page-limit cursor until)]
+  (letfn [(listed [lo hi]
+            (let [res (gh/list-merged-prs repo merged-page-limit lo hi)]
+              (cond
+                (:error res) res
+                (< (count (:prs res)) merged-page-limit) res
+                :else
+                (let [a (instant lo) b (instant hi)
+                      secs (.getSeconds (java.time.Duration/between a b))]
+                  (if (< secs 2)
+                    {:error :merged-unpageable :detail (str lo ".." hi)}
+                    (let [mid   (iso-seconds (.plusSeconds a (quot secs 2)))
+                          older (listed lo mid)]
+                      (if (:error older)
+                        older
+                        (let [newer (listed mid hi)]
+                          (if (:error newer)
+                            newer
+                            {:prs (concat (:prs older) (:prs newer))})))))))))]
+    ;; Whole seconds, as a search range reads them; the cursor rounded down stays inclusive.
+    (let [res (listed (iso-seconds (instant cursor)) (iso-seconds (instant (clock/now-iso))))]
       (if (:error res)
         res
-        (let [prs    (:prs res)
-              acc    (into acc (map (juxt :number identity)) prs)
-              oldest (some->> (keep :merged-at prs) seq (apply min-key #(.toEpochMilli (java.time.Instant/parse %))))]
-          (cond
-            (< (count prs) merged-page-limit) {:prs (vals acc)}
-            ;; A full listing all at one instant cannot be paged below: say so, cursor kept.
-            (or (nil? oldest) (= oldest until)) {:error :merged-unpageable :detail oldest}
-            :else (recur oldest acc)))))))
+        {:prs (vals (into {} (map (juxt :number identity)) (:prs res)))}))))
 
 (defn- merges!
   "Deliver every pull request merged at or after `cursor`, oldest first; answer {:cursor
