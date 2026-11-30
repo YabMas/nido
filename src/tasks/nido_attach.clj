@@ -69,6 +69,7 @@
       (println (str "attached to " (:run-id holder)
                     (when pid (str " (pid " pid ", since " started-at ")"))
                     " — Ctrl-C detaches, the run keeps going")))
+    (let [status
     (frontend/follow! {:loop-key    (records/loop-key project (:run-id holder))
                        :render-fn   (frame-for project ws-id holder)
                        ;; Followed until the holder's stream ends, which `reconcile` does for a
@@ -76,15 +77,15 @@
                        :stop? #(not= (:run-id holder)
                                      (:run-id (try (activity/read-live project ws-id)
                                                    (catch Exception _ holder))))})
-    ;; Asked here rather than at attach time because a terminal report cannot
-    ;; answer it: a run finalizes its report and then holds the claim through
-    ;; its post-processing, so `already finished` is the normal state of a
-    ;; holder that is still working.
-    (let [now         (activity/read-live project ws-id)
-          replacement (when (and now (not= (:run-id holder) (:run-id now))) now)
-          s           (try (:status (records/loop-of (records/loop-key project (:run-id holder))))
-                           (catch Exception _ nil))
-          status      (if (and s (not= :running s)) s :detached)]
+          ;; Asked here rather than at attach time because a terminal report cannot
+          ;; answer it: a run finalizes its report and then holds the claim through
+          ;; its post-processing, so `already finished` is the normal state of a
+          ;; holder that is still working. A claim that cannot be read names no
+          ;; replacement, and the status `follow!` saw the stream end with stays the
+          ;; answer — never re-read, where a core restarting meanwhile would turn an
+          ;; observed end into :detached.
+          now         (try (activity/read-live project ws-id) (catch Exception _ nil))
+          replacement (when (and now (not= (:run-id holder) (:run-id now))) now)]
       (println (str "detached — " (:run-id holder)
                     (cond
                       replacement          " was replaced while this watched it"

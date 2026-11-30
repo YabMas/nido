@@ -226,7 +226,7 @@
               out (java.io.StringWriter.)
               res (binding [*err* err *out* out]
                     (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-9"])
-                                  frontend/follow!   (constantly nil)
+                                  frontend/follow!   (constantly :detached)
                                   activity/read-live (constantly nil)]
                       (review/claiming {:cwd "/in/a/session" :kind :diff-review
                                         :run-id "r"}
@@ -243,11 +243,20 @@
             that it followed turns a holder's :sufficient into a parked blocker."
     (do
       (ended-loop! :nido "review-7" :sufficient)
-      (with-redefs [frontend/follow! (constantly :detached)]
+      (with-redefs [frontend/follow! (constantly :sufficient)]
         (let [holder their
               joined (atom nil)]
           (with-out-str (reset! joined (review/join-or-refuse! {:kind :diff-review}
                                                                holder :nido "ws-1")))
+          (is (= :sufficient @joined)))))
+    (testing "and the status following saw the stream end with is the answer, never a
+              re-read after it — a core restarting meanwhile does not turn it into :detached"
+      (with-redefs [frontend/follow!   (constantly :sufficient)
+                    records/loop-of    (fn [_] (throw (ex-info "core restarting" {})))
+                    activity/read-live (fn [_ _] (throw (ex-info "core restarting" {})))]
+        (let [joined (atom nil)]
+          (with-out-str (reset! joined (review/join-or-refuse! {:kind :diff-review}
+                                                               their :nido "ws-1")))
           (is (= :sufficient @joined)))))
     (testing "and :detached only when the report cannot say — a fact about the
               machinery, which is how the driver reads it"
@@ -289,7 +298,7 @@
     (let [_   (ended-loop! :nido "review-old" :converged)
           was {:kind :diff-review :target {:base "main"} :run-id "review-old"
                :pid 4242 :started-at "2026-09-03T09:00:00Z"}
-          res (with-redefs [frontend/follow! (constantly :detached)
+          res (with-redefs [frontend/follow! (constantly :converged)
                             activity/read-live (constantly (assoc was :run-id "review-new"))]
                 (binding [*out* (java.io.StringWriter.)]
                   (review/join-or-refuse! {:kind :diff-review :target {:base "main"}}
@@ -303,7 +312,7 @@
           mine {:kind :diff-review :target {:base "main"} :run-id "review-old"
                 :pid 4242 :started-at "t"}
           res  (atom nil)]
-      (with-redefs [frontend/follow! (constantly :detached)
+      (with-redefs [frontend/follow! (constantly :converged)
                     activity/read-live (constantly nil)]   ; claim free again
         (with-out-str
           (reset! res (review/join-or-refuse! {:kind :diff-review :target {:base "main"}}

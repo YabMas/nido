@@ -11,6 +11,7 @@
    [nido.coordinator.report :as report]
    [nido.coordinator.record.session :as csession]
    [nido.coordinator.record.records :as records]
+   [nido.review.analysis :as analysis]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
    [nido.test.claims :as claims]
@@ -134,6 +135,24 @@
       (is (= {:project :nido :trigger :review-analysis} (:target (first envs)))
           "aimed nido-side, never at the reviewed project")
       (is (= "converged" (get-in (first envs) [:payload :status]))))))
+
+(deftest a-run-is-handed-to-analysis-only-once-its-stream-holds-all-of-it
+  ;; The analysis reads the run back off its stream; handed off while records were
+  ;; still queued, it folds a run missing its rounds or the report it was sealed with.
+  (let [sealed (atom ::not-handed)
+        orig   analysis/enqueue!]
+    (with-redefs [rloop/run-loop    (fn [{:keys [emit run-id]}]
+                                      (emit {:event :run-started :run-id run-id :cwd "/w" :base "main"
+                                             :at "2026-01-01T00:00:00Z"})
+                                      (emit {:event :run-finalized :status :converged :ctx {}
+                                             :at "2026-01-01T00:00:05Z"})
+                                      {:status :converged :history []})
+                  analysis/enqueue! (fn [run]
+                                      (reset! sealed (records/sealed-report :nido (str (:run-id run))))
+                                      (orig run))]
+      (t/loop-cmd ":cwd" "/w")
+      (is (= "converged" (:status @sealed))
+          "the sealed report was on the stream when the analysis was queued"))))
 
 (defn- analysis-payload-for
   "Queue one analysis for a hand-built run and give back the payload it carried.

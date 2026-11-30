@@ -84,8 +84,8 @@
                      :started-at "2026-09-08T00:01:00Z"}
             painted (atom [])]
         (with-redefs [frontend/follow! (fn [{:keys [loop-key]}]
-                                         (swap! painted conj loop-key))
-                      records/loop-of (fn [k] {:status (if (= k "loop:brian/r-1") :converged :clean)})
+                                         (swap! painted conj loop-key)
+                                         (if (= loop-key "loop:brian/r-1") :converged :clean))
                       ;; The claim is r-2's once r-1's frames stop, and free
                       ;; once r-2's do.
                       activity/read-live (fn [_ _] (when (= 1 (count @painted)) live))]
@@ -93,6 +93,21 @@
               "r-1's terminal report was never this invocation's to report")
           (is (= ["loop:brian/r-1" "loop:brian/r-2"] @painted)
               "the replacement is followed, not merely noticed"))))))
+
+(deftest a-followed-holders-observed-end-is-the-answer-when-the-core-then-cannot-be-read
+  ;; follow! saw the stream end :sufficient; a core restarting right after must
+  ;; not turn that observed outcome into :detached, nor throw it away.
+  (with-tmp
+    (fn []
+      (let [id     (a-ws)
+            holder {:kind :diff-review :run-id "r-1" :pid 1
+                    :started-at "2026-09-08T00:00:00Z"}]
+        (with-redefs [frontend/follow!   (constantly :sufficient)
+                      records/loop-of    (fn [_] (throw (ex-info "core restarting" {})))
+                      activity/read-live (fn [_ _] (throw (ex-info "core restarting" {})))]
+          (is (= :sufficient
+                 (binding [*out* (java.io.StringWriter.)]
+                   (attach/follow-holder! :brian id holder)))))))))
 
 ;; ── What a person is told when nothing will run ─────────────────────────────
 

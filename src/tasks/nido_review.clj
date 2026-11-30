@@ -1246,36 +1246,6 @@
 
     :else []))
 
-(defn- terminal-status
-  "The status a run has ENDED on, read off loop stream `loop-key` in the core, or nil while it is
-   still running — or when it cannot be read at all, which is indistinguishable from here and
-   asks the same thing of every caller: do not treat this run as finished."
-  [loop-key]
-  (when-let [lp (when loop-key (try (records/loop-of loop-key) (catch Exception _ nil)))]
-    (let [s (:status lp)] (when (and s (not= :running s)) (keyword s)))))
-
-(defn- holder-outcome
-  "The terminal status the run we followed ended on, read off its own loop stream, or
-   :detached when the stream cannot say.
-
-   A JOINER'S RETURN IS A WORK OUTCOME, not a description of what it did. The
-   record loops have an in-process caller — `lane.drive/run-stage!` — that reads
-   the returned status through `pipeline/disposition`, so a follower reporting
-   that it followed makes a holder's :sufficient into an unrecognised terminal,
-   and an unrecognised terminal parks a blocker. The holder already wrote the
-   answer by ending its stream; this reads it rather than inventing one.
-
-   The joiner follows until the stream ends (`frontend/follow!`), a holder that
-   died included — its stream is ended by `reconcile`, :abandoned, and that is
-   what is answered. :detached only when the holder never opened a stream, or the
-   core cannot be read once following stops. That is a fact about the machinery
-   rather than about the work, and `pipeline` classifies it as one.
-
-   Which run this names is the caller's business rather than this fn's:
-   `join-or-refuse!` names the holder the core's refusal of its take returned."
-  [loop-key]
-  (or (terminal-status loop-key) :detached))
-
 (def ^:private verb-stages
   "The pipeline stage each of these verbs runs, so a verb can be compared with
    the position that would have chosen for it. The baseline round has no entry: it
@@ -1341,7 +1311,13 @@
    joined by a baseline round is painted by the record frame, not by a diff
    review's.
 
-   Returns the holder's own terminal status after a join, or :refused."
+   Returns the holder's own terminal status after a join, or :refused.
+
+   A JOINER'S RETURN IS A WORK OUTCOME, not a description of what it did: the
+   record loops' in-process caller, `lane.drive/run-stage!`, reads it through
+   `pipeline/disposition`, so it is the status the holder's stream ended with as
+   `follow!` saw it end — :abandoned for a holder `reconcile` settled — and
+   :detached only when the holder never opened a stream."
   [{:keys [kind target render-fn] :as mine} their project ws-id]
   (let [their (with-their-process project their)]
   (if (and (= kind (:kind their)) (= target (:target their)))
@@ -1349,6 +1325,7 @@
       (println (str "attached to " (:run-id their) " (pid " (:pid their)
                     ", since " (:started-at their) ")"
                     " — Ctrl-C detaches, the run keeps going"))
+      (let [status
       (frontend/follow!
        (cond-> {:loop-key    (their-loop project their)
                 ;; Followed until its stream ends — a holder that died leaves it for `reconcile`
@@ -1358,11 +1335,11 @@
                 :stop? #(not= (:run-id their)
                               (:run-id (try (activity/read-live project ws-id)
                                             (catch Exception _ their))))}
-         render-fn (assoc :render-fn render-fn)))
+         render-fn (assoc :render-fn render-fn)))]
       ;; The holder is the one the core's own decision named when it refused this take, so
-      ;; its terminal status answers this request — never a re-read of the claim afterwards,
-      ;; which a holder that finished and let go would leave empty.
-      (let [status (holder-outcome (their-loop project their))]
+      ;; the terminal status `follow!` saw its stream end with answers this request — never a
+      ;; re-read afterwards, of the claim or of the stream, which a holder that finished and
+      ;; let go, or a core restarting meanwhile, would leave empty.
         (println (str "detached — " (:run-id their)
                       (if (= :detached status)
                         " is no longer running, and left no terminal status"
@@ -1374,6 +1351,18 @@
 (def ^:private loop-end-flush-ms
   "How long a loop waits, as it ends, for the records it emitted to reach its stream."
   180000)
+
+(defn- sealed-for-readers?
+  "Seal loop `run-id`'s report on its stream and wait for everything it emitted to reach it
+   (`frontend/seal!`) — before the loop hands itself to a reader that folds the stream as a
+   finished run. False, said on stderr, when the stream did not take it all: such a hand-off
+   would publish a run missing rounds or its verdict, so it is not made."
+  [report-atom run-id]
+  (or (frontend/seal! report-atom loop-end-flush-ms)
+      (do (binding [*out* *err*]
+            (println "review-loop: some of what" run-id "emitted did not reach its stream —"
+                     "its analysis was not queued"))
+          false)))
 
 (defn- no-workstream-lines [cwd]
   (str "refused: no workstream resolves from " cwd " — a review loop runs on a workstream's"
@@ -1997,7 +1986,10 @@
     ;; envelope, read back off the report `record-verdict!` just folded it
     ;; into, so moving this line above that one would publish a headline
     ;; that silently drops it.
-    (queue-analysis! cwd final @report-atom config (:ws-id entry))
+    ;; Sealed and flushed first: the analysis reads the run back off its stream, and a record
+    ;; still queued when it opens it is a round or a verdict it never sees.
+    (when (sealed-for-readers? report-atom (:run-id config))
+      (queue-analysis! cwd final @report-atom config (:ws-id entry)))
     status))
 
 (defn- reviewer-of
@@ -2493,7 +2485,8 @@
                   " · report " (records/report-command (str run-id))))
     ;; Before anything below can throw: the run is over, and how it went is worth reading whatever
     ;; the rest of this prints.
-    (queue-record-analysis! cwd ledger kind final @report-atom {:run-id run-id :dry-run? dry-run?})
+    (when (sealed-for-readers? report-atom run-id)
+      (queue-record-analysis! cwd ledger kind final @report-atom {:run-id run-id :dry-run? dry-run?}))
     ;; :amend-error is one of two ways a run explains itself. The other is the
     ;; :detail on a no-verdict outcome, and it was never printed — so a run that
     ;; stopped because the design cites an unverified baseline said which status it

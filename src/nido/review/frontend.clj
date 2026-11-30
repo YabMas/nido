@@ -119,6 +119,21 @@
   [report]
   (some-> report json/generate-string (json/parse-string true)))
 
+(defn ^{:malli/schema [:=> [:cat :any :int] :boolean]}
+  seal!
+  "Write the report `ra` holds, as it stands, to its loop's stream as the report it was sealed
+   with (:report-final), and wait up to `timeout-ms` for everything the loop emitted to be
+   committed — what a loop does before it hands itself to a reader of its stream, which folds
+   what is committed and reads the newest :report-final. Answers whether all of it was: false
+   when the stream did not take it in time. An atom whose stream is not open has nothing to wait
+   for, and answers true."
+  [ra timeout-ms]
+  (let [sink (sink-of ra)]
+    (sink-append! sink {:kind :report-final :report (sealed @ra)})
+    (if-let [flush (some-> sink deref :flush)]
+      (boolean (flush timeout-ms))
+      true)))
+
 (defn- ^{:malli/schema [:=> [:cat :any [:sequential :map]] :any]}
   fold-records
   "The report `rs` — a loop stream's records, oldest first — fold to over `report`: nil when
