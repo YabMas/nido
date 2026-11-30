@@ -969,6 +969,8 @@
      (record-profile! (:project-name runtime) session-name profile)
      (try (render-member! project-dir session-name runtime)
           (catch Exception e
+            ;; A test cluster the render starts asks the verb's scope for a lease; it runs us again.
+            (when (admission/needs-lease? e) (throw e))
             (core/log-step (str "warning: rendering " session-name "'s config files: " (ex-message e)))))
      (try (launcher/write-artifacts! ctx session-edn run-dir)
           (catch Exception e

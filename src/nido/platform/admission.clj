@@ -436,7 +436,13 @@
   []
   (and (some? *scope*) (not (:free? *scope*))))
 
-(defn- needs-lease! [kind]
+(defn- needs-lease!
+  "Signal the scope this start is made in that it needs a lease of `kind`. The scope is told
+   twice: by the throw, which unwinds the pass, and in its own record, which a handler between
+   them cannot swallow — a pass that ends without the throw reaching the scope is run again under
+   the lease all the same."
+  [kind]
+  (some-> (:asked *scope*) (swap! #(or % kind)))
   (throw (ex-info (str "nido admission: a start of " (name kind) " needs its scope's lease")
                   {::needs-lease kind})))
 
@@ -490,11 +496,17 @@
       (try
         (when lease-first? (own!))
         (loop []
-          (let [r (binding [*scope* {:leases (merge outer @leases)}]
-                    (try {:value (f)}
-                         (catch Exception e
-                           (let [k (needed-kind e)]
-                             (if (and k (not (held? k))) {:retry k} (throw e))))))]
+          (let [asked (atom nil)
+                r     (binding [*scope* {:leases (merge outer @leases) :asked asked}]
+                        (try {:value (f)}
+                             (catch Throwable e
+                               (let [k (or (needed-kind e) @asked)]
+                                 (if (and k (not (held? k))) {:retry k} (throw e))))))
+                ;; A signal a handler in `f` swallowed still asked: the pass ran without a start
+                ;; it needed, so it is run again under the lease.
+                r     (if-let [k (and (not (:retry r)) @asked)]
+                        (if (held? k) r {:retry k})
+                        r)]
             (if-let [k (:retry r)]
               (do (if (or (= k kind) (contains? with k)) (own!) (take! k))
                   (recur))

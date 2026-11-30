@@ -846,3 +846,17 @@
               (is (= "/state/p--ws-1/checkout" (:checkout rt) (:project-dir rt)))
               (is (= {wt-a "a" wt-b "b"} (:members rt)))
               (is (false? (engine/owes-checkout? rt))))))))))
+
+(deftest a-member-render-that-asks-for-a-lease-is-not-a-render-that-failed
+  ;; A test cluster the render starts asks the verb's scope for a lease: rebrief passes it on, so
+  ;; the scope takes it and runs the verb again, rather than briefing a member with no config.
+  (let [signal (ex-info "lease" {::admission/needs-lease :session-start})]
+    (with-redefs-fn {#'engine/register!          (constantly nil)
+                     #'engine/record-profile!    (constantly nil)
+                     #'engine/render-member!     (fn [& _] (throw signal))
+                     #'launcher/write-artifacts! (constantly nil)}
+      #(is (identical? signal
+                       (try (#'engine/rebrief! "/wt" "feat" "k" {:project-name "brian" :context {}} {}
+                                               {:run-dir nil})
+                            nil
+                            (catch clojure.lang.ExceptionInfo e e)))))))

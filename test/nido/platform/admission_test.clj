@@ -430,3 +430,16 @@
          (finally (reset! locked false)))))
     (is (= 3 @runs) "run again once per lease it found it needed")
     (is (some #{":held"} @argv))))
+
+(deftest a-signal-a-handler-swallowed-still-gets-its-lease
+  ;; A catch between the start and its scope cannot leave the start undone: the scope was told.
+  (let [runs (atom 0) started (atom 0)]
+    (admission/with-admission-scope
+     :light {}
+     (fn []
+       (swap! runs inc)
+       (try (admission/admitted-start :light {} #(swap! started inc))
+            (catch Exception _ :swallowed))))
+    (is (= 2 @runs) "run again under the lease")
+    (is (= 1 @started) "and the start it needed made")
+    (is (empty? (:leases (admission/status))))))
