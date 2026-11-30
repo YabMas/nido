@@ -669,12 +669,24 @@
 
 (defn- survey-subjects
   "What a baseline in survey shape commits to, as `narrowings` reads it: its shape, each module's
-   :hides and each claim's statement and :falsified-by, under their ids."
+   :hides and the :because of each of its readings, and each claim's statement and :falsified-by,
+   under their ids.
+
+   A reading is told apart by its lens and its verdict, so a :because is compared only while the
+   verdict it argues for stands: one that keeps `:sound` while its reason carves out what it no
+   longer covers claims less under the same label. A changed verdict is a different conclusion,
+   not a narrower reason for the same one."
   [b]
   (concat
    [["the baseline's" nil :shape (:shape b)]]
    (for [m (:modules b) :when (:id m)]
      ["module" (:id m) :hides (:hides m)])
+   (for [m (:modules b) :when (:id m)
+         {:keys [lens verdict because]} (:readings m)]
+     ["module" (:id m)
+      (keyword nil (str (some-> lens namespace (str "/")) (some-> lens name) " " (some-> verdict name)
+                        " reading"))
+      because])
    (for [c (:load-bearing b) :when (:id c)
          [field k] [[:statement :property] [:falsified-by :falsified-by]]]
      ["claim" (:id c) field (get c k)])))

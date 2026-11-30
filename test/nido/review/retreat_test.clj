@@ -685,6 +685,27 @@
     (is (:ordered r))
     (is (= ["say which writes"] (:answering r)))))
 
+(def ^:private strata-baseline
+  (assoc-in model-baseline [:model :elements 0]
+            {:id "canvas.x/m" :sort :stratum :hides "h"
+             :readings [{:lens :stratified/level :verdict :sound
+                         :because "everything above reads prompt materials through its interface"}]}))
+
+(deftest a-reading-that-keeps-its-verdict-and-gains-an-exception-is-a-narrowing
+  ;; Seen live (baseline-loop-5277c195 round 2): a stratum stayed :sound while its reason gained
+  ;; 'the viewer, which reads files by raw id, is outside this reading', and no retreat was reported.
+  (let [curr (assoc-in strata-baseline [:model :elements 0 :readings 0 :because]
+                       "everything above reads prompt materials through its interface; the viewer, which reads files by raw id, is outside this reading")
+        [r]  (narrowed (retreat/baseline-retreats strata-baseline curr))]
+    (is (= "canvas.x/m" (:id r)))
+    (is (some #{:exception-added} (:signals r)))))
+
+(deftest a-reading-whose-verdict-changed-is-not-a-narrowed-reason
+  (let [curr (update-in strata-baseline [:model :elements 0 :readings 0] assoc
+                        :verdict :bypassed
+                        :because "the viewer reads files by raw id, outside this level")]
+    (is (empty? (narrowed (retreat/baseline-retreats strata-baseline curr))))))
+
 ;; ── Polarity, scope and moved commitments ────────────────────────────────────
 
 (deftest a-counterexample-added-to-a-falsifier-is-no-narrowing
