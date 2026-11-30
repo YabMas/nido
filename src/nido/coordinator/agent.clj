@@ -150,16 +150,20 @@
    `degenerate` is asked of each line as it completes and of a line still being written each time
    it has grown by `watch-every` characters; blank lines run on into the line after them, so a
    whitespace run that spans newlines is asked about whole. The stream is read in chunks rather
-   than lines, because the line to stop is the one that never ends."
-  [^java.io.Reader in log-path line-fn degenerate]
+   than lines, because the line to stop is the one that never ends. Once `abandoned` (an atom)
+   holds true it copies nothing more and answers nil."
+  [^java.io.Reader in log-path line-fn degenerate abandoned]
   (with-open [^java.io.Writer out (jio/writer log-path :append true)]
     (let [buf  (char-array 8192)
           line (StringBuilder.)
           seg  (StringBuilder.)]
       (loop [asked-at 0]
         (let [n (.read in buf)]
-          (if (neg? n)
+          (cond
+            @abandoned nil
+            (neg? n)
             (do (.write out (str line)) (.flush out) nil)
+            :else
             (let [why (loop [i 0 asked-at asked-at]
                         (if (= i n)
                           (if (and degenerate (>= (- (.length seg) asked-at) watch-every))
@@ -180,6 +184,10 @@
               (if (vector? why)
                 (recur (second why))
                 (do (.write out (str line)) (.flush out) why)))))))))
+
+(def ^:private drain-ms
+  "How long the call's stream may stay open once its process has exited."
+  10000)
 
 (defn- stop!
   "SIGTERM `proc`, then a forcible kill ten seconds later if it is still alive."
@@ -279,6 +287,9 @@
     (if refused
       (settle {:status :failed :result-text refused} (assoc facts :exit -1))
       (let [_    (doseq [f clears] (fs/delete-if-exists f))
+            ;; Where this call's stream starts in a log earlier calls may have written: its
+            ;; report is read from here on, never from a previous call's output.
+            log-from (if (fs/exists? log-path) (fs/size log-path) 0)
             _    (doseq [[path content] files] (spit path content))
             cmd  (if run-id
                    (let [lock-path (str (fs/path (cstate/run-locks-dir run-id) (str (random-uuid) ".lock")))]
@@ -311,13 +322,20 @@
             (nprocess/with-child-registered
               jproc
               (fn []
-                (let [degenerate (try
+                (let [abandoned  (atom false)
+                      copied     (future
                                    (with-open [r (jio/reader (:out proc))]
-                                     (copy-stream! r log-path (or line identity) (:degenerate caller)))
-                                   (finally (future-cancel timer)))
-                      _          (when degenerate (stop! jproc))
-                      exit       (:exit @proc)
-                      report     (settle ((:read-call caller) log-path)
+                                     (when-let [why (copy-stream! r log-path (or line identity)
+                                                                  (:degenerate caller) abandoned)]
+                                       (stop! jproc)
+                                       why)))
+                      exit       (try (:exit @proc) (finally (future-cancel timer)))
+                      ;; Bounded: a command the agent left running can hold its stdout open past
+                      ;; the agent itself, and nothing would ever end that wait. Abandoned, the
+                      ;; copy writes nothing more to the log, which a later call may share.
+                      degenerate (let [d (deref copied drain-ms ::undrained)]
+                                   (if (= ::undrained d) (do (reset! abandoned true) nil) d))
+                      report     (settle ((:read-call caller) log-path log-from)
                                          (assoc facts :exit exit :timed-out? @timed-out
                                                 :degenerate degenerate))]
                   (when (and out-path (= :answered (:status report)))

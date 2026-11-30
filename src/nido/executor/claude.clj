@@ -549,15 +549,24 @@
      :env   call-env
      :stdin (when stdin? prompt)}))
 
-(defn- call-events
-  "Every JSON event of the stream at `log-path`, in order; nothing when it cannot be read."
-  [log-path]
+(defn- log-text
+  "The log at `log-path` from byte `from` on, as text; nil when it cannot be read."
+  [log-path from]
   (try
-    (with-open [r (io/reader (str log-path))]
-      (vec (keep #(when (str/starts-with? % "{")
-                    (try (json/read-str % :key-fn keyword) (catch Exception _ nil)))
-                 (line-seq r))))
-    (catch Exception _ [])))
+    (with-open [f (java.io.RandomAccessFile. (str log-path) "r")]
+      (let [n   (max 0 (- (.length f) from))
+            buf (byte-array n)]
+        (.seek f from)
+        (.readFully f buf)
+        (String. buf "UTF-8")))
+    (catch Exception _ nil)))
+
+(defn- call-events
+  "Every JSON event of the stream `log`, in order."
+  [log]
+  (vec (keep #(when (str/starts-with? % "{")
+                (try (json/read-str % :key-fn keyword) (catch Exception _ nil)))
+             (some-> log str/split-lines))))
 
 (def ^:private file-tool-path
   "Where each file tool names what it reads, in the input a permission denial echoes back."
@@ -607,7 +616,7 @@
     (when (= "rejected" status)
       {:type rateLimitType :resets-at-ms (some-> resetsAt long (* 1000))})))
 
-(defn ^{:malli/schema [:=> [:cat :string] :map]} read-call
+(defn ^{:malli/schema [:function [:=> [:cat :string] :map] [:=> [:cat :string :int] :map]]} read-call
   "The stream a call left at `log-path`, read as the call's provider-neutral report — what the log
    alone says; `nido.coordinator.agent/launch!` adds what the process said (its exit, its budget):
      :status         :answered when the stream ended on a successful result, :unavailable when the
@@ -625,9 +634,14 @@
      :usage          its token usage
      :usage-limit    {:type :resets-at-ms} when the account's usage limit refused it
      :unavailable    {:signal :usage-limit :message} likewise
-     :last-line      the last non-blank line of the log"
-  [log-path]
-  (let [events  (call-events log-path)
+     :last-line      the last non-blank line of the log
+
+   With `from`, only what the log holds from that byte on is read: the output of the one call
+   that started writing there, in a log earlier calls appended to."
+  ([log-path] (read-call log-path 0))
+  ([log-path from]
+  (let [log     (log-text log-path from)
+        events  (call-events log)
         sid     (some #(when (and (= "system" (:type %)) (= "init" (:subtype %))) (:session_id %)) events)
         result  (last (filter #(= "result" (:type %)) events))
         limit   (usage-limit (last (filter #(= "rate_limit_event" (:type %)) events)))
@@ -640,8 +654,7 @@
         calls   (mapv #(tool-call % failed) (blocks "tool_use"))
         denials (:permission_denials result)
         text    (:result result)
-        lines   (try (->> (slurp (str log-path)) str/split-lines (map str/trim) (remove str/blank?))
-                     (catch Exception _ nil))
+        lines   (some->> log str/split-lines (map str/trim) (remove str/blank?))
         error?  (boolean (:is_error result))
         answered? (and result (not error?) (or (nil? (:subtype result)) (= "success" (:subtype result))))]
     (cond-> {:status        (cond limit :unavailable answered? :answered :else :failed)
@@ -668,7 +681,7 @@
       ;; A failed call's own words are what its log would end on, were they not buried in a
       ;; JSON event.
       (or (and error? (not (str/blank? (str text)))) (seq lines))
-      (assoc :last-line (if (and error? (not (str/blank? (str text)))) (str/trim (str text)) (last lines))))))
+      (assoc :last-line (if (and error? (not (str/blank? (str text)))) (str/trim (str text)) (last lines)))))))
 
 (defn ^:export -main
   "`hook <run-dir>`: answer one PreToolUse event on stdin. `guard <cwd> [<writable-dir>…]`: refuse

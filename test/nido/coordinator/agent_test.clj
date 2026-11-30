@@ -82,6 +82,32 @@
       (is (= :failed (:status r)))
       (is (string? (:why r))))))
 
+(deftest a-stream-a-leftover-command-holds-open-does-not-hold-the-call
+  ;; The agent answers and exits, but a command it started still holds its stdout: the call
+  ;; answers once the drain's bound passes, not when that command ends.
+  (with-home [tmp "r1"]
+    (let [bin (script tmp (str "cat >/dev/null\n"
+                               "echo '{\"type\":\"result\",\"subtype\":\"success\",\"num_turns\":2,\"result\":\"ok\"}'\n"
+                               "sleep 60 &"))
+          t0  (System/currentTimeMillis)
+          r   (agent/launch! (call tmp "r1" :bin bin))]
+      (is (= :answered (:status r)))
+      (is (< (- (System/currentTimeMillis) t0) 30000) "bounded after the agent exits"))))
+
+(deftest a-call-is-read-from-its-own-output-not-the-log-before-it
+  ;; Calls of one run share its agent.log; a call that ends with no result must not answer with
+  ;; an earlier call's.
+  (with-home [tmp "r1"]
+    (let [first-call (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_NUM_TURNS" "4"
+                                                         "FAKE_CLAUDE_RESULT_TEXT" "earlier"}))
+          bin        (script tmp "cat >/dev/null; echo died mid-turn; exit 1")
+          later      (agent/launch! (call tmp "r1" :bin bin))]
+      (is (= 4 (:num-turns first-call)))
+      (is (nil? (:num-turns later)) "no result arrived in this call")
+      (is (nil? (:result-text later)))
+      (is (= "died mid-turn" (:last-line later)))
+      (is (str/includes? (slurp (cstate/run-agent-log "r1")) "earlier") "the log keeps both calls"))))
+
 (deftest launch!-times-out-and-sigterms
   (with-home [tmp "r1"]
     (let [t0 (System/currentTimeMillis)
@@ -238,7 +264,7 @@
   "`copy-stream!` over `s` with `degenerate`: [what it answered, what it wrote]."
   [s degenerate]
   (let [f (str (fs/create-temp-file))]
-    [(#'agent/copy-stream! (java.io.StringReader. s) f identity degenerate) (slurp f)]))
+    [(#'agent/copy-stream! (java.io.StringReader. s) f identity degenerate (atom false)) (slurp f)]))
 
 (deftest the-copier-stops-where-the-watch-trips
   (let [watch (fn [l] (cond (> (count l) (* 4 1024 1024)) :line-cap

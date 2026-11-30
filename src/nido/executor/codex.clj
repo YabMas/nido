@@ -110,11 +110,21 @@
    reading."
   8192)
 
-(defn- log-tail [path n]
+(defn- log-text
+  "The log at `log-path` from byte `from` on, as text; nil when it cannot be read."
+  [log-path from]
   (try
-    (let [s (slurp (str path))]
-      (cond-> s (> (count s) n) (subs (- (count s) n))))
+    (with-open [f (java.io.RandomAccessFile. (str log-path) "r")]
+      (let [n   (max 0 (- (.length f) from))
+            buf (byte-array n)]
+        (.seek f from)
+        (.readFully f buf)
+        (String. buf "UTF-8")))
     (catch Throwable _ nil)))
+
+(defn- log-tail [s n]
+  (when s
+    (cond-> s (> (count s) n) (subs (- (count s) n)))))
 
 (defn- ascii-punctuation [line]
   (str/replace line #"[\x{2018}\x{2019}\x{201C}\x{201D}]"
@@ -157,7 +167,7 @@
   (some->> (re-seq #"(?m)^tokens used\s*\n([\d,]+)" (str log)) last second
            (#(str/replace % "," "")) parse-long))
 
-(defn ^{:malli/schema [:=> [:cat :string] :map]} read-call
+(defn ^{:malli/schema [:function [:=> [:cat :string] :map] [:=> [:cat :string :int] :map]]} read-call
   "The log a call left at `log-path`, with the answer file beside it, read as the call's
    provider-neutral report — what the log alone says; launch! adds the process's exit and budget:
      :status        :answered when codex left an answer, else :unavailable when its log says it
@@ -168,10 +178,14 @@
      :tool-failed?  whether a command it ran exited non-zero
      :refused-reads none — its read-only sandbox reads the whole disk
      :usage         {:total n :estimate? true} from its rounded footer
-     :last-line     the line most likely to say why it stopped"
-  [log-path]
-  (let [log    (try (slurp (str log-path)) (catch Throwable _ nil))
-        tail   (log-tail log-path tail-chars)
+     :last-line     the line most likely to say why it stopped
+
+   With `from`, only what the log holds from that byte on is read: the output of the one call
+   that started writing there, in a log earlier calls appended to."
+  ([log-path] (read-call log-path 0))
+  ([log-path from]
+  (let [log    (log-text log-path from)
+        tail   (log-tail log tail-chars)
         ans    (let [f (io/file (answer-file log-path))]
                  (when (.exists f) (slurp f)))
         u      (when-not ans (unavailability tail))
@@ -184,4 +198,4 @@
                    :result-text ans)
       u     (assoc :unavailable u)
       total (assoc :usage {:total total :estimate? true})
-      (last-line tail) (assoc :last-line (last-line tail)))))
+      (last-line tail) (assoc :last-line (last-line tail))))))
