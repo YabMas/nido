@@ -34,7 +34,7 @@
   [:or
    [:map [:id :string] [:kind :keyword] [:cost-bytes :int] [:first-measurement? [:= false]]
     [:holder :int] [:covers [:set :int]] [:nested-in [:maybe :string]]]
-   [:map [:id :string] [:kind :keyword] [:first-measurement? [:= true]]
+   [:map {:closed true} [:id :string] [:kind :keyword] [:first-measurement? [:= true]]
     [:holder :int] [:covers [:set :int]] [:nested-in [:maybe :string]]]])
 
 (Kind Waiter
