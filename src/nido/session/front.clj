@@ -26,6 +26,7 @@
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
+   [nido.platform.admission :as admission]
    [nido.platform.core :as core]
    [nido.platform.io :as io]
    [nido.platform.process :as proc]
@@ -264,30 +265,39 @@
       (lifecycle/with-runtime-lock instance-id :on-demand-start
         (fn []
           (try
-            (let [session (or (state/read-session instance-id)
-                              (throw (ex-info (str "Runtime " instance-id " is not up") {:instance-id instance-id})))
-                  ;; The pid is the front's and the registry's from the moment it is spawned, not
-                  ;; once it answers; a start that fails settles it from whether it still runs.
-                  _       (process/start-jvm!
-                           (assoc cfg :on-spawn (fn [pid]
-                                                  (swap! front assoc :jvm-pid pid
-                                                         :jvm-started (proc/process-started pid))
-                                                  (note-jvm! cfg pid))))]
-              (assert-port-file! cfg)
-              (doseq [[d s] (app-services cfg session)]
-                (when-not (eval-svc/start-app! d (assoc s :fresh-jvm? true) (:context session))
-                  (throw (ex-info (str "The app " (name (:name d)) " did not open port " (:bind-port s)
-                                       " after its start form")
-                                  {:service (:name d) :bind-port (:bind-port s)})))
-                (ready! front (:name d)))
-              ;; The nREPL is released only now. A start form loads the app's code, and a client
-              ;; eval loading it alongside — a `(require … :reload)` — races it: Clojure's loads are
-              ;; not safe on two threads, so one of them finds a namespace half-defined ("No such
-              ;; var") and the start fails. A failed app start rolls the JVM back in any case, so
-              ;; an nREPL released earlier would have been closed under its client.
-              (ready! front :repl)
-              (swap! front assoc :phase :running :last-traffic (now-ms)))
+            ;; Admitted as a :session-start before the JVM is spawned, like a lifecycle verb's
+            ;; bring-up: under the lease the runtime lock's admission scope takes, waited for
+            ;; holding no lock. The app start below draws on the same lease.
+            (admission/admitted-start
+             :session-start
+             {:on-wait #(core/log-step (str "Waiting for memory to start " instance-id "'s JVM: " %))}
+             (fn []
+               (let [session (or (state/read-session instance-id)
+                                 (throw (ex-info (str "Runtime " instance-id " is not up") {:instance-id instance-id})))
+                     ;; The pid is the front's and the registry's from the moment it is spawned, not
+                     ;; once it answers; a start that fails settles it from whether it still runs.
+                     _       (process/start-jvm!
+                              (assoc cfg :on-spawn (fn [pid]
+                                                     (swap! front assoc :jvm-pid pid
+                                                            :jvm-started (proc/process-started pid))
+                                                     (note-jvm! cfg pid))))]
+                 (assert-port-file! cfg)
+                 (doseq [[d s] (app-services cfg session)]
+                   (when-not (eval-svc/start-app! d (assoc s :fresh-jvm? true) (:context session))
+                     (throw (ex-info (str "The app " (name (:name d)) " did not open port " (:bind-port s)
+                                          " after its start form")
+                                     {:service (:name d) :bind-port (:bind-port s)})))
+                   (ready! front (:name d)))
+                 ;; The nREPL is released only now. A start form loads the app's code, and a client
+                 ;; eval loading it alongside — a `(require … :reload)` — races it: Clojure's loads are
+                 ;; not safe on two threads, so one of them finds a namespace half-defined ("No such
+                 ;; var") and the start fails. A failed app start rolls the JVM back in any case, so
+                 ;; an nREPL released earlier would have been closed under its client.
+                 (ready! front :repl)
+                 (swap! front assoc :phase :running :last-traffic (now-ms)))))
             (catch Throwable e
+              ;; Not a failure: the scope unwinds this lock, waits for the lease and starts again.
+              (when (admission/needs-lease? e) (throw e))
               (reset! handled? true)
               (fail-start! front e true)
               (throw e)))))

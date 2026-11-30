@@ -6,6 +6,7 @@
    [babashka.fs :as fs]
    [babashka.process]
    [clojure.test :refer [deftest is testing]]
+   [nido.platform.admission :as admission]
    [nido.platform.core :as core]
    [nido.session.cold-starts :as cold-starts]
    [nido.session.failure :as failure]
@@ -71,6 +72,11 @@
               #'process/stop-jvm!          (fn [_] (swap! log conj :stop)
                                              (when-let [f @server] (f) (reset! server nil)))
               #'lifecycle/with-runtime-lock (fn [_ _ f] (f))
+              ;; The gate stands in too: a start's lease is logged, never taken on this host.
+              #'admission/admit!           (fn [k _] (swap! log conj [:admit k])
+                                             {:id "lease" :kind k :first-measurement? false :holder 1
+                                              :covers #{} :nested-in nil :cost-bytes 1})
+              #'admission/release!         (fn [_] (swap! log conj :release) nil)
               #'state/read-session         (fn [_] {:name "t" :service-defs [] :service-states {}})
               #'state/write-session!       (fn [& _] nil)
               #'state/update-runtime-entries! (fn [_ f] (swap! log conj [:registry (f {})]))
@@ -744,4 +750,24 @@
                      (if fails? "after a failed start" "while it read as running")))
             (is (= [:registry {}] (last (filter #(and (vector? %) (= :registry (first %))) @log)))
                 "and the fleet does not charge it")))
+        (finally (cleanup fx))))))
+
+(deftest an-on-demand-jvm-start-is-admitted-before-it-spawns
+  (testing "under the runtime lock's admission scope: the lease is waited for holding no lock, the
+            JVM spawned under it, and the scope's first, unleased pass is no failed start"
+    (let [{:keys [cfg log redefs front] :as fx} (fixture {})]
+      (try
+        (with-redefs-fn (assoc redefs #'lifecycle/with-runtime-lock
+                               (fn [_ _ f]
+                                 (admission/with-admission-scope
+                                  :session-start {}
+                                  (fn [] (swap! log conj :locked) (try (f) (finally (swap! log conj :unlocked)))))))
+          (fn []
+            (is (= "x" (call (:nrepl-port cfg) "x" 3000)))
+            (await-phase front :running)
+            (let [l (remove #(and (vector? %) (#{:registry :record} (first %))) @log)]
+              (is (= [:locked :unlocked [:admit :session-start] :locked :start :unlocked :release] l)
+                  "the unleased pass unwinds before spawning, the lease is taken outside the lock, and the JVM starts under it"))
+            (is (not-any? #(and (vector? %) (= :failure (first %))) @log)
+                "asking the scope for its lease is not kept as a failed start")))
         (finally (cleanup fx))))))
