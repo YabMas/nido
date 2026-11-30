@@ -581,7 +581,7 @@
    no claim are shrugs, and a shrug is how a review quietly stops reviewing.
 
    `:one-of` closes the field further, where the answers are enumerable. An
-   authority is one of five named grounds; a deviation's claim and a decline's
+   authority is one of six named grounds; a deviation's claim and a decline's
    reason are prose and have no such list. It is here rather than beside the
    parser for the same reason the words are: a set of grounds the warden is
    offered and the parser refuses is a destination that silently becomes `fix`.
@@ -592,6 +592,8 @@
    settles the finding but not its defect, and `nido.review.stages` holds a
    duplicate open for as long as the finding it names is. With nothing named
    there is nothing to hold it by, and the close settles unconditionally.
+   `absent-at-head` rests on what someone else read, so its `because` has to
+   cite that reading.
 
    `:settles?` marks a disposition that ENDS a finding: it was decided, nobody
    owes anything further, and a later round re-raising it has found nothing new.
@@ -613,14 +615,18 @@
    {:disposition :closed
     :settles? true
     :requires :authority
-    :one-of ["duplicate" "out-of-scope" "design" "spun-out" "false-positive"]
-    :and-requires {"duplicate" :duplicate_of}
+    :one-of ["duplicate" "out-of-scope" "design" "spun-out" "false-positive"
+             "absent-at-head"]
+    :and-requires {"duplicate" :duplicate_of
+                   "absent-at-head" :because}
     :means (str "no fix, AND you name the authority — duplicate (of another id\n"
                 "  in this round, which you put in `duplicate_of`; it stays open\n"
                 "  for as long as that one does), out-of-scope (a layer's Out of\n"
                 "  scope names it), design (the record puts it behind a boundary),\n"
                 "  spun-out (it is already filed as a ref), false-positive (the\n"
-                "  reviewer is wrong; say what they missed).")}
+                "  reviewer is wrong; say what they missed), absent-at-head (only\n"
+                "  for an earlier row no reviewer raised this round: the defect\n"
+                "  is gone; cite in `because` where that was read).")}
    {:disposition :deviation
     :settles? true
     :kept? true
@@ -785,8 +791,7 @@
        (->> disposition-vocabulary
             (mapcat (comp seq :and-requires))
             (map (fn [[v field]]
-                   (str "or closes as `" v "` without naming the finding in `"
-                        (name field) "`,\n")))
+                   (str "or closes as `" v "` without its `" (name field) "`,\n")))
             (apply str))
        "is read as `fix` and handed to a fixer. If you cannot name the field,\n"
        "the answer is `fix` — say so yourself, and put your reasoning in\n"
@@ -2549,6 +2554,9 @@
           "no finding below covers; that section says when to fill it.\n")
      "}\n")
    "Every finding below must appear exactly once.\n"
+   (when (seq parked)
+     (str "A row under STILL PARKED may appear too, by its id, only to close it\n"
+          "as `absent-at-head` — see that section.\n"))
    (when (seq inherited)
      (str "A row under LEFT OWED BY THE LAST RUN may appear too, by its id — see\n"
           "that section.\n"))
@@ -2766,9 +2774,18 @@
           "No one has answered these — you parked them, or the loop refused the\n"
           "recut they asked for and has no other move. They are open. Do not\n"
           "re-adjudicate them from scratch, and do not treat their absence from\n"
-          "this round's findings as resolution — nothing raises a park twice:\n"
+          "this round's findings as resolution — nothing raises a park twice.\n"
+          "One whose defect a later repair removed is not a question any more.\n"
+          "Where a fixer's account below, or a finding's text, says the code at\n"
+          "head no longer holds it, rule on it by its id in `findings`: `closed`,\n"
+          "authority `absent-at-head`, citing in `because` the account (its layer\n"
+          "and round) or the finding, and the place it names. That is the only\n"
+          "ruling a row here takes. Without such a source, or where the question\n"
+          "outlives the code it was raised on, leave the row out: it stays open.\n"
+          "If a finding below is the same defect, rule that finding with this id\n"
+          "in its `same_as` instead:\n"
           (->> parked
-               (map (fn [p] (str "- since round " (:since p) ": " (:title p)
+               (map (fn [p] (str "- " (:id p) "  since round " (:since p) ": " (:title p)
                                  (when-let [b (:because p)] (str "\n    " b)) "\n")))
                (apply str))
           "\n"))

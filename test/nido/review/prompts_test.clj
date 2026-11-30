@@ -292,8 +292,7 @@
             [v field] and-requires]
       (is (str/includes? out (str "\"" (name field) "\":"))
           (str (name field) " has a slot in the answer shape"))
-      (is (str/includes? out (str "or closes as `" v "` without naming the finding in `"
-                                  (name field) "`"))
+      (is (str/includes? out (str "or closes as `" v "` without its `" (name field) "`"))
           (str "and a `" v "` without it is named among the rulings read as `fix`")))))
 
 (deftest the-sweep-criterion-is-on-the-field-the-warden-writes-it-in

@@ -1224,17 +1224,17 @@
   (let [declines {"lower" {:findings [{:id "h1" :title "x"}]}}
         rounds   [[{:id "r3" :handle "h1" :title "x" :file "/w/a.clj"
                     :disposition :fix :owner-layer "lower"}]]
-        ruled    (#'stages/ruled-declined
-                  declines
+        ruled    (#'stages/ruled-carried
+                  declines {}
                   [{:id "h1" :disposition :closed :authority "false-positive"
                     :because "the fixer showed the guard is present"}]
                   {} rounds [])]
     (is (= [["h1" :closed "/w/a.clj"]] (mapv (juxt :id :disposition :file) ruled))
         "the ruling lands on the finding as the run last held it")
-    (is (empty? (#'stages/ruled-declined declines [] {} rounds []))
+    (is (empty? (#'stages/ruled-carried declines {} [] {} rounds []))
         "no ruling, no finding: silence leaves the refusal where it was")
-    (is (empty? (#'stages/ruled-declined declines [{:id "h1" :disposition :closed}]
-                                         {} rounds [{:id "h1"}]))
+    (is (empty? (#'stages/ruled-carried declines {} [{:id "h1" :disposition :closed}]
+                                        {} rounds [{:id "h1"}]))
         "a finding raised again this round is ruled as itself")))
 
 (def ^:private stale-err
@@ -4119,12 +4119,76 @@
 (deftest the-warden-is-shown-the-parks-it-is-still-holding
   (let [out (prompts/warden-prompt
              {:findings [] :history [] :design nil
-              :parked [{:since 1 :title "the doc-ordering seam"
+              :parked [{:id "h1" :since 1 :title "the doc-ordering seam"
                         :because "no fixer has standing here"}]})]
     (is (str/includes? out "STILL PARKED"))
-    (is (str/includes? out "since round 1"))
-    (is (str/includes? out "the doc-ordering seam"))
+    (is (str/includes? out "h1  since round 1: the doc-ordering seam")
+        "under the id a ruling on it names")
     (is (str/includes? out "nothing raises a park twice"))))
+
+(defn- warden-round-holding-a-park
+  "A warden round answering `rulings` while the run holds one park under the
+   handle \"h1\" — first raised as \"r1\" — and reviewers raised `aa11`."
+  [rulings]
+  (with-redefs [agent/launch! (fn [_] {:num-turns 3 :result-error? false
+                                       :result-text (str "```json\n"
+                                                         (json/generate-string
+                                                          {:decision "continue" :reason "r"
+                                                           :findings rulings})
+                                                         "\n```")})
+                stages/discover-design-record (fn [_] nil)
+                stages/project+ws-from-cwd (fn [_] nil)]
+    ((:run stages/warden-stage)
+     {:config {:cwd "/w" :run-id "r1"} :iter 4
+      :findings [{:id "aa11" :title "another defect"}]
+      :history [{:iter 3 :findings [{:id "r1" :handle "h1" :title "a second baseline check"
+                                     :file "/w/work.clj" :disposition :recut}]}]
+      :carry {:handles {"r1" "h1" "h1" "h1"}
+              :parks {"h1" {:since 3 :title "a second baseline check"}}}})))
+
+(deftest a-park-whose-defect-a-repair-removed-is-closed-by-its-id
+  ;; review-1420b1bf: a refused recut was parked in round 3 and a fixer deleted
+  ;; the code the same round. No warden could close it, and round 6 ended the
+  ;; run unfixable on it.
+  (let [gone "wiring's round 3 account: shows-baseline? is deleted from work.clj"
+        ctx  (warden-round-holding-a-park
+              [{:id "aa11" :disposition "fix"}
+               {:id "h1" :disposition "closed" :authority "absent-at-head" :because gone}])
+        f    (first (filter #(= "h1" (:handle %)) (:findings ctx)))]
+    (is (empty? (get-in ctx [:carry :parks])) "nothing is left to stand too long")
+    (is (= [:closed "absent-at-head" gone "/w/work.clj"]
+           ((juxt :disposition :authority :because :file) f))
+        "the close is a ruling of this round, with the reading it cites, so the
+         run's record and the verdict that may contest it both hold it")))
+
+(deftest a-park-takes-no-ruling-by-id-but-an-absent-close-with-its-reading
+  ;; Any other ruling would answer, in the person's place, the question the park
+  ;; puts to them.
+  (doseq [r [{:disposition "declined" :because "not worth it"}
+             {:disposition "deviation" :of "a claim"}
+             {:disposition "closed" :authority "false-positive" :because "b"}
+             {:disposition "closed" :authority "absent-at-head"}
+             {:disposition "fix"}]]
+    (let [ctx (warden-round-holding-a-park [{:id "aa11" :disposition "fix"}
+                                            (assoc r :id "h1")])]
+      (is (= ["h1"] (keys (get-in ctx [:carry :parks]))) (pr-str r))
+      (is (= ["aa11"] (map :id (:findings ctx))) (pr-str r)))))
+
+(deftest a-park-raised-again-this-round-is-not-closed-as-absent
+  (let [absent {:disposition "closed" :authority "absent-at-head" :because "an account"}
+        ctx    (warden-round-holding-a-park [{:id "aa11" :same_as "h1" :disposition "fix"}
+                                             (assoc absent :id "h1")])]
+    (is (= ["h1"] (keys (get-in ctx [:carry :parks]))))
+    (is (= [["aa11" :fix]] (map (juxt :id :disposition) (:findings ctx)))
+        "a finding filed under the park by `same_as` is the park raised again"))
+  (let [ctx (warden-round-holding-a-park
+             [{:id "aa11" :same_as "h1" :disposition "closed"
+               :authority "absent-at-head" :because "an account"}])
+        [f] (:findings ctx)]
+    (is (= ["h1"] (keys (get-in ctx [:carry :parks]))))
+    (is (= [:fix nil] ((juxt :disposition :authority) f))
+        "a reviewer just read the defect, so no account shows it absent")
+    (is (str/includes? (:because f) "an account") "and the fixer reads what the warden said")))
 
 (deftest the-fix-stage-refuses-when-the-tree-moved-under-the-round
   ;; Every finding this round holds was found in a state that is no longer what

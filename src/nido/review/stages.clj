@@ -3839,33 +3839,63 @@
                                             handles))))))
           rows)))
 
-(defn- ruled-declined
-  "The findings an earlier round's fixer refused that the warden RULED on this
-   round by id, each as a ruled finding of this round — `declines` is the
-   `:fixer-declines` carry, `rounds` each earlier round's findings.
+(def ^:private absent-at-head
+  "The authority a close rests on when its defect is no longer in the code."
+  "absent-at-head")
 
-   The warden is shown every refusal and told to answer it, and the finding
-   itself is usually not in front of it: nothing changed in the code, so no
-   reviewer raised it again. Its answer then had nowhere to land but its
-   `reason`, and a finding it accepted as already fixed in prose was written to
-   the ledger still `:open :fix`. A ruling by id lands here instead, on the
-   finding as the run last held it, and the fold reads it like any later
-   ruling.
+(defn- closed-absent?
+  "Does this ruling close its finding as no longer in the code?"
+  [r]
+  (and (= :closed (:disposition r)) (= absent-at-head (:authority r))))
 
-   A finding this round's reviewers raised again is left to that finding, which
-   is ruled as itself; a refused id the history does not hold is skipped."
-  [declines rulings handles rounds findings]
-  (let [by-id  (into {} (map (juxt :id identity)) rulings)
-        raised (into #{} (comp (mapcat (juxt :id :handle)) (remove nil?)) findings)
-        held   (into {} (map (juxt #(or (:handle %) (:id %)) identity))
-                     (latest-rulings rounds))]
+(defn- not-absent-when-raised
+  "`r`, a ruling on a finding a reviewer raised THIS round, read as `fix` where
+   it closes the finding as absent. The reviewer read the code after any account
+   the warden could cite, and the warden reads none, so the account is the stale
+   one: a recurrence closed on it would be lost."
+  [r]
+  (if (closed-absent? r)
+    (assoc r :disposition :fix :authority nil
+           :because (str "the warden closed this as `absent-at-head`, but a reviewer"
+                         " read it in the code this round, so this is being fixed"
+                         " rather than settled — it said: " (:because r)))
+    r))
+
+(defn- ruled-carried
+  "The findings carried from earlier rounds that the warden RULED on this round
+   by id, each as a ruled finding of this round — `declines` is the
+   `:fixer-declines` carry, `parks` the `:parks` one, `rounds` each earlier
+   round's findings.
+
+   The warden is shown every refusal and every park, and the finding itself is
+   usually not in front of it: no reviewer raises a park twice, or a refused
+   finding whose code did not change. A ruling by id lands here, on the finding
+   as the run last held it, and the fold reads it like any later ruling.
+
+   A refusal takes any ruling, because it is an argument owed an answer. A park
+   is a question put to a person, so it takes only a close as `absent-at-head`:
+   its defect being gone is a fact about the code, while any other ruling would
+   answer the question in the person's place. A finding that is both takes any
+   ruling, as a refusal.
+
+   `findings` are this round's, ruled. A carried finding raised again, under its
+   own id or through `same_as`, is left to the one that raised it, whose handle
+   says so; an id the history does not hold is skipped."
+  [declines parks rulings handles rounds findings]
+  (let [by-id   (into {} (map (juxt :id identity)) rulings)
+        raised  (into #{} (comp (mapcat (juxt :id :handle)) (remove nil?)) findings)
+        refused (into #{} (for [[_ {fs :findings}] declines {:keys [id]} fs] id))
+        held    (into {} (map (juxt #(or (:handle %) (:id %)) identity))
+                      (latest-rulings rounds))]
     (into []
           (keep (fn [id]
                   (let [r (get by-id id)
                         f (get held id)]
-                    (when (and r f (not (contains? raised id)))
+                    (when (and r f
+                               (not (contains? raised id))
+                               (or (contains? refused id) (closed-absent? r)))
                       (first (apply-rulings [(assoc f :id id)] [r] handles))))))
-          (distinct (for [[_ {fs :findings}] declines {:keys [id]} fs] id)))))
+          (distinct (concat refused (keys parks))))))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   seen-findings
@@ -4196,7 +4226,9 @@
                                           (concat (:findings ctx)
                                                   (map #(assoc % :file (where-file (:where %)))
                                                        inherited))))
-                 :parked   (vals (get-in ctx [:carry :parks] {}))
+                 :parked   (mapv (fn [[id p]] (assoc p :id id))
+                                 (sort-by (juxt (comp :since val) (comp str key))
+                                          (get-in ctx [:carry :parks])))
                  :inherited inherited
                  :inherited-standing (get-in ctx [:carry :inherited-standing])
                  :fix-outcomes (fix-outcomes (:history ctx) (:carry ctx))
@@ -4253,14 +4285,18 @@
             decision (cond-> decision
                        (seq unplaceable)
                        (update :standing #(into [] (distinct) (concat % unplaceable))))
-            ruled (->> (-> (apply-rulings (:findings ctx) (:rulings decision) handles)
-                           (into promoted)
+            raised (into (apply-rulings (:findings ctx)
+                                        (mapv not-absent-when-raised (:rulings decision))
+                                        handles)
+                         promoted)
+            ruled (->> (-> raised
                            (into (ruled-inherited inherited (:rulings decision) handles
                                                   (:findings ctx)))
-                           (into (ruled-declined (get-in ctx [:carry :fixer-declines])
-                                                 (:rulings decision) handles
-                                                 (mapv :findings (:history ctx))
-                                                 (:findings ctx))))
+                           (into (ruled-carried (get-in ctx [:carry :fixer-declines])
+                                                (get-in ctx [:carry :parks])
+                                                (:rulings decision) handles
+                                                (mapv :findings (:history ctx))
+                                                raised)))
                        (of-a-claim (:toc ctx))
                        (within-the-fence cwd (:toc ctx))
                        ;; Last, so it sees the disposition every rule above settled on.
@@ -4950,9 +4986,10 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
 
 (def ^:private fixer-close-authorities
   "The authorities a fixer's own answer settles a finding on — see
-   `absent-ruling`. A finding settled on one and raised again is a dispute the
-   second time, because a reviewer read the code after the fixer's evidence."
-  #{"absent-at-head" "refuted-at-head"})
+   `absent-ruling`. The warden closes a carried finding on the first of them
+   too. A finding settled on one and raised again is a dispute the second time,
+   because a reviewer read the code after the evidence it was settled on."
+  #{absent-at-head "refuted-at-head"})
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   repaired-ids
@@ -5292,7 +5329,7 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
        :authority   "refuted-at-head"
        :because     (str on " refuted it, a false positive at its head: " evidence)}
       {:disposition :closed
-       :authority   "absent-at-head"
+       :authority   absent-at-head
        :because     (str on " found it already absent at its head: " evidence)})))
 
 (defn- answered
