@@ -27,7 +27,7 @@
    [nido.coordinator.report.model :as claim-model]
    [nido.design.check :as design-check]
    [nido.review.analysis :as analysis]
-   [nido.review.codex :as codex]
+   [nido.review.launch :as launch]
    [nido.review.frontend :as frontend]
    [nido.review.layers :as layers]
    [nido.review.record :as record]
@@ -1886,7 +1886,7 @@
   (str (fs/path (cstate/nido-root) "review" "unavailable" (str (name reviewer) ".edn"))))
 
 (defn- remember-unavailable!
-  "Keep `unavailable` — `codex/unavailability`'s map — as `reviewer`'s latest,
+  "Keep `unavailable` — `launch/run-reviewer!`'s :unavailable — as `reviewer`'s latest,
    stamped with when this run met it. Best-effort: a record that cannot be written
    costs the next launch its refusal, never this run its ending."
   [reviewer unavailable at]
@@ -1984,13 +1984,13 @@
 
 (defn- reviewer-of
   "Who judges this run's rounds: `override`, else the `:reviewer` of the
-   project `cwd` is a session of — see `codex/reviewer-for`.
+   project `cwd` is a session of — see `launch/reviewer-for`.
 
    Once, as the run starts, and carried on its config from there. Read per round,
    a projects.edn edited mid-run would put two reviewers on one run. A cwd in no
    nido session has no project to ask, and the default stands."
   [cwd override]
-  (codex/reviewer-for override
+  (launch/reviewer-for override
                       (some->> (lifecycle/session-from-cwd cwd) :project
                                (get (config/read-projects)) :reviewer)))
 
@@ -2038,7 +2038,7 @@
                     :fixer-model fixer-model
                     ;; Who judges each target: codex unless the run or its
                     ;; project says otherwise, with claude standing in for a
-                    ;; codex out of quota. See `codex/run-reviewer!`.
+                    ;; codex out of quota. See `launch/run-reviewer!`.
                     :reviewer  (reviewer-of cwd reviewer)
                     :run-id    run-id
                     :clock     clock
@@ -2536,7 +2536,7 @@
 
    No default cap, for the same reason the diff loop has none: the run ends when
    it converges, escalates, retreats, stalls or fails. `:max-iters` only caps it
-   when a caller asks. `:budget` bounds each amender launch, `codex/judge-budget`
+   when a caller asks. `:budget` bounds each amender launch, `launch/judge-budget`
    each judge's, and `:wall-clock` (`default-run-wall-clock`) the whole run: with
    the iteration count uncapped, those clocks are what stands between a hung
    agent and a loop that never returns.

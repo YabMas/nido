@@ -2630,7 +2630,7 @@
    [:unavailable {:optional true}
     [:map {:closed true}
      ;; Not an enum, and unlike :status that is the safe choice rather than a
-     ;; concession: the producing side is a signature table in nido.review.codex
+     ;; concession: the producing side is a signature table in a provider adapter
      ;; that this band may not read, and a value a closed enum refused would
      ;; lose the WHOLE entry — status, counts, findings — over one descriptive
      ;; field.
@@ -3057,7 +3057,7 @@
 (def JudgedBy
   "Which reviewer answered: `:reviewer`, and — when it stood in for the configured one, which could
    not be run — `:instead-of` and `:because`, the line that made it stand in. Not an enum: the
-   reviewers are `nido.review.codex`'s table, which this band may not read, and a closed enum
+   reviewers are the installed agents, which this band may not read, and a closed enum
    refusing a new one would lose the whole judgement over its signature.
 
    Kept on the judgement because a record's confirmations settle subjects for later rounds whoever

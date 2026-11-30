@@ -41,8 +41,9 @@
     {:signature [:=> [:catn [:opts :map]] :map]
      :delegates [parse-budget-ms capped-budget-ms]})
   (Operation read-log
-    "A call's log read again, by the adapter of the agent that wrote it, as its report."
-    {:signature [:=> [:catn [:agent :keyword] [:log-path :string]] :map]})
+    "A call's log read again, by the adapter of the agent that wrote it, as its report — nil for
+     the agent a call that names none runs on."
+    {:signature [:=> [:catn [:agent [:maybe :keyword]] [:log-path :string]] :map]})
   (Operation agents
     "Every agent a one-shot call may name — the registry's answer."
     {:signature [:=> [:catn] [:set :keyword]]})

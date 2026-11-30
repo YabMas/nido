@@ -176,7 +176,7 @@
    ends `unresolved`, and no round of this report mentions them.
 
    `:unavailable` is why no reviewer could be run, as the reviewer said it —
-   `nido.review.codex/unavailability`'s `{:signal :message :retry-at}`. The
+   `nido.review.launch/run-reviewer!`'s :unavailable `{:signal :message :retry-at}`. The
    status names the condition; this is the remedy and the hour to come back,
    whose only other copies are the `:review` entry and a log in the run dir.
 

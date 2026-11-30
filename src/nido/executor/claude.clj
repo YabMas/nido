@@ -420,6 +420,256 @@
                         "finishes.")})
       nil)))
 
+;; ── the one-shot call ────────────────────────────────────────────────────────
+;;
+;; Claude's side of `nido.coordinator.agent/launch!`: a call that is not a Turn, given as nido's
+;; data, becomes one `claude --print` command line, and the stream it leaves is read back as the
+;; call's report. Nothing past this section knows a flag or the stream format.
+
+(def ^:private call-env
+  "What every one-shot claude runs with, over whatever its caller passes. Nobody is left to come
+   back to a headless run once its agent returns its result, and `claude --print` then decides what
+   happens to work still in flight — a background subagent is waited on for ten idle minutes and
+   dropped, background Bash is killed seconds after the result. So nothing is backgrounded (no
+   run_in_background on Bash or Agent), no cron is offered, and claude's own ceiling is lifted: the
+   budget launch! runs the call under is the one clock. CLAUDECODE is cleared (nil): the call is
+   no nested session of whatever claude the caller happens to run inside."
+  {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS" "1"
+   "CLAUDE_CODE_DISABLE_CRON"             "1"
+   "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS" "0"
+   "CLAUDECODE"                           nil})
+
+(def ^:private call-disallowed-tools
+  "Tools removed from every one-shot call that the settings above leave in place. ScheduleWakeup
+   survives CLAUDE_CODE_DISABLE_CRON and would schedule a wakeup nothing can deliver.
+   AskUserQuestion would open a dialog no person is at the terminal to answer."
+  ["ScheduleWakeup" "AskUserQuestion"])
+
+(def ^:private model-tiers
+  "The model each tier a call may name runs on. A call naming a string names a model outright, as
+   a person's configuration does; naming none leaves the CLI's own choice."
+  {:light "haiku" :strong "opus"})
+
+(def ^:private max-prompt-arg-bytes
+  "The largest prompt passed as an argument. Linux refuses any single argument over 128 KiB
+   (MAX_ARG_STRLEN) — the exec fails with E2BIG before claude starts — so a prompt past this goes
+   to claude --print on stdin, which it reads as the prompt when none is given."
+  100000)
+
+(defn- prompt-on-stdin? [prompt]
+  (> (alength (.getBytes (str prompt) "UTF-8")) max-prompt-arg-bytes))
+
+(defn- read-only-note
+  "What a read-only call is told about its tools, after its prompt. A prompt written for any
+   agent may name shell reads (`rg`, `sed`, `cat`) this one's shell does not run."
+  [commands readable]
+  (str "\n\nTOOLS IN THIS CALL: your shell runs only "
+       (if (seq commands) (str/join ", " (map #(str "`" % " …`") commands)) "nothing")
+       ".\nUse the Grep and Glob tools where the text above says `rg`, and the Read tool where it "
+       "says `sed` or `cat`. Anything else is refused."
+       (when (seq readable)
+         (str " The Read, Grep and Glob tools also reach, at their absolute paths, these directories "
+              "beyond your working directory:\n"
+              (str/join "\n" (map #(str "- " %) readable))))
+       "\n"))
+
+(defn- spellings
+  "Both spellings of `path` a permission rule may need to match: as given and canonical, since a
+   rule matches the path as the agent spells it, which may run through a symlink or not."
+  [path]
+  (let [f (io/file (str path))]
+    (distinct [(.getAbsolutePath f) (.getCanonicalPath f)])))
+
+(defn- confined-rules
+  "The permission rules that are ALL a :confined call may do: read anything, write `writable-files`
+   and under `writable` dirs, run the `commands` prefixes and the `exact-commands` verbatim."
+  [{:keys [writable writable-files commands exact-commands]}]
+  (vec (concat ["Read" "Grep" "Glob"]
+               (for [f writable-files, s (spellings f)] (str "Edit(/" s ")"))
+               (for [d writable, s (spellings d)] (str "Edit(/" s "/**)"))
+               (map #(str "Bash(" % ":*)") commands)
+               (map #(str "Bash(" % ")") exact-commands))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]} call-argv
+  "What runs one one-shot call: {:argv :env :stdin}. `call` is
+   `nido.coordinator.agent/launch!`'s, read here as:
+     :first-message  the prompt
+     :system-prompt  appended to the system prompt
+     :schema         the answer's JSON schema, as JSON text
+     :tools          :full (or absent) — everything, nothing asked; :none — no tools at all;
+                     :read-only — reads, and a shell running only :commands; :confined — reads,
+                     writes only under :writable dirs and to :writable-files, and a shell running
+                     only :commands (prefixes) and :exact-commands
+     :readable       dirs beyond its cwd it may read
+     :model          a tier (:light, :strong) or a model's name; absent, the CLI's choice
+     :session-id     the call's resume handle: recorded under it, or continued with :resume?
+     :bin            the CLI to run (default `claude`)
+   It never loads a session's local settings: a nido session home or worktree holds the launch
+   baseline in its settings.local.json — nido's session event hook, the supervisor briefing — and
+   none of it is this call's."
+  [{:keys [first-message system-prompt schema tools readable model session-id resume? bin
+           commands] :as call}]
+  (let [profile (or tools :full)
+        prompt  (cond-> (str first-message)
+                  (= :read-only profile) (str (read-only-note commands readable)))
+        stdin?  (or (= :read-only profile) (prompt-on-stdin? prompt))
+        model   (if (keyword? model) (model-tiers model) model)]
+    {:argv  (cond-> (into [(or bin "claude") "--print"
+                           ;; stream-json in --print mode is refused without --verbose.
+                           "--verbose" "--output-format=stream-json"
+                           "--setting-sources" "user,project"]
+                          (case profile
+                            :full      ["--dangerously-skip-permissions"]
+                            ;; --tools narrows only the BUILT-IN set; --strict-mcp-config keeps the
+                            ;; MCP servers discovered from cwd away too.
+                            :none      ["--dangerously-skip-permissions" "--tools" "" "--strict-mcp-config"]
+                            ;; Read-only is enforced by the CLI, never asked for in the prompt:
+                            ;; restricted mode ignores the settings files an allow rule could widen
+                            ;; it from, and dontAsk denies whatever the rules do not admit.
+                            :read-only ["--restricted" "--strict-mcp-config" "--no-session-persistence"
+                                        "--permission-mode" "dontAsk" "--tools" "Bash,Read,Grep,Glob"]
+                            ;; Under --dangerously-skip-permissions an allow rule restricts nothing,
+                            ;; so a confined call trades it for dontAsk.
+                            :confined  ["--permission-mode" "dontAsk" "--strict-mcp-config"
+                                        "--tools" "Read,Grep,Glob,Write,Edit,Bash"]))
+              ;; Variadic: the next option ends its list.
+              true                         (into (cons "--disallowedTools" call-disallowed-tools))
+              model                        (into ["--model" model])
+              (and session-id resume?)     (into ["--resume" session-id])
+              (and session-id (not resume?)) (into ["--session-id" session-id])
+              system-prompt                (into ["--append-system-prompt" system-prompt])
+              schema                       (into ["--json-schema" schema])
+              (seq readable)               (into (mapcat (fn [d] ["--add-dir" d]) readable))
+              ;; Last of the options: variadic, it would take whatever option followed as a rule.
+              (and (= :read-only profile) (seq commands))
+              (into (cons "--allowedTools" (map #(str "Bash(" % ":*)") commands)))
+              (= :confined profile)        (into (cons "--allowedTools" (confined-rules call)))
+              ;; `--` keeps the prompt from being read as one more value of a variadic option.
+              (not stdin?)                 (into ["--" prompt]))
+     :env   call-env
+     :stdin (when stdin? prompt)}))
+
+(defn- call-events
+  "Every JSON event of the stream at `log-path`, in order; nothing when it cannot be read."
+  [log-path]
+  (try
+    (with-open [r (io/reader (str log-path))]
+      (vec (keep #(when (str/starts-with? % "{")
+                    (try (json/read-str % :key-fn keyword) (catch Exception _ nil)))
+                 (line-seq r))))
+    (catch Exception _ [])))
+
+(def ^:private file-tool-path
+  "Where each file tool names what it reads, in the input a permission denial echoes back."
+  {"Read" :file_path "Glob" :path "Grep" :path})
+
+(defn- tool-call
+  "One tool_use block as the provider-neutral tool call the report carries: what it did (:op —
+   :write, :edit, :write-unknown for a write it does not state, :shell, :read, :other), the :path
+   a file tool names, a write's whole :content, an edit's :edits [{:old :new :all?}], a shell's
+   :command, and :error? when its result came back an error."
+  [{:keys [id name input]} failed]
+  (let [path (or (:file_path input) (:notebook_path input) (:path input))]
+    (cond-> {:op (case name
+                   "Write"        :write
+                   ("Edit" "MultiEdit") :edit
+                   "NotebookEdit" :write-unknown
+                   "Bash"         :shell
+                   ("Read" "Grep" "Glob") :read
+                   :other)
+             :error? (contains? failed id)}
+      path               (assoc :path (str path))
+      (= "Write" name)   (assoc :content (str (:content input)))
+      (= "Edit" name)    (assoc :edits [{:old (:old_string input) :new (:new_string input)
+                                         :all? (boolean (:replace_all input))}])
+      (= "MultiEdit" name) (assoc :edits (mapv (fn [{:keys [old_string new_string replace_all]}]
+                                                 {:old old_string :new new_string :all? (boolean replace_all)})
+                                               (:edits input)))
+      (= "Bash" name)    (assoc :command (str (:command input))))))
+
+(defn- usage-of
+  "A result event's token usage, as the report states it."
+  [{:keys [input_tokens output_tokens cache_read_input_tokens cache_creation_input_tokens]}]
+  (let [u (cond-> {}
+            input_tokens                (assoc :input input_tokens)
+            output_tokens               (assoc :output output_tokens)
+            cache_read_input_tokens     (assoc :cache-read cache_read_input_tokens)
+            cache_creation_input_tokens (assoc :cache-write cache_creation_input_tokens))]
+    (when (seq u) (assoc u :total (reduce + (vals u))))))
+
+(defn- usage-limit
+  "The account usage limit a call died on, from the LAST `rate_limit_event` it saw — {:type
+   \"five_hour\" :resets-at-ms <epoch ms>} — or nil when that event did not reject. Claude emits
+   one per request, mostly `allowed`; only the last says whether the account could still spend
+   when the agent stopped."
+  [event]
+  (let [{:keys [status resetsAt rateLimitType]} (:rate_limit_info event)]
+    (when (= "rejected" status)
+      {:type rateLimitType :resets-at-ms (some-> resetsAt long (* 1000))})))
+
+(defn ^{:malli/schema [:=> [:cat :string] :map]} read-call
+  "The stream a call left at `log-path`, read as the call's provider-neutral report — what the log
+   alone says; `nido.coordinator.agent/launch!` adds what the process said (its exit, its budget):
+     :status         :answered when the stream ended on a successful result, :unavailable when the
+                     account refused it, :failed otherwise
+     :answer         the structured answer when a schema was asked for, else the final text
+     :result-text    the agent's final words, also on an error
+     :result-error?  whether it ended on an error it stated
+     :num-turns      how many turns it took; nil when no result arrived (killed, or died mid-turn)
+     :cause          :malformed-tool-use when it kept writing tool calls it could not parse
+     :session-id     the resume handle
+     :tool-calls     every tool call it made (`tool-call`), in order
+     :tool-failed?   whether a call of its was refused or errored
+     :refused-reads  the paths a file tool was denied, in the order first denied — each a read
+                     nido did not grant
+     :usage          its token usage
+     :usage-limit    {:type :resets-at-ms} when the account's usage limit refused it
+     :unavailable    {:signal :usage-limit :message} likewise
+     :last-line      the last non-blank line of the log"
+  [log-path]
+  (let [events  (call-events log-path)
+        sid     (some #(when (and (= "system" (:type %)) (= "init" (:subtype %))) (:session_id %)) events)
+        result  (last (filter #(= "result" (:type %)) events))
+        limit   (usage-limit (last (filter #(= "rate_limit_event" (:type %)) events)))
+        blocks  (fn [type] (for [e events
+                                 :let [c (get-in e [:message :content])]
+                                 :when (sequential? c)
+                                 b c :when (and (map? b) (= type (:type b)))]
+                             b))
+        failed  (set (keep #(when (true? (:is_error %)) (:tool_use_id %)) (blocks "tool_result")))
+        calls   (mapv #(tool-call % failed) (blocks "tool_use"))
+        denials (:permission_denials result)
+        text    (:result result)
+        lines   (try (->> (slurp (str log-path)) str/split-lines (map str/trim) (remove str/blank?))
+                     (catch Exception _ nil))
+        error?  (boolean (:is_error result))
+        answered? (and result (not error?) (or (nil? (:subtype result)) (= "success" (:subtype result))))]
+    (cond-> {:status        (cond limit :unavailable answered? :answered :else :failed)
+             :result-error? error?
+             :tool-calls    calls
+             :tool-failed?  (boolean (or (seq denials) (seq failed)))
+             :refused-reads (or (some->> denials
+                                         (keep (fn [{:keys [tool_name tool_input]}]
+                                                 (when-let [k (file-tool-path tool_name)]
+                                                   (let [v (get tool_input k)]
+                                                     (when-not (str/blank? (str v)) (str v))))))
+                                         distinct vec)
+                                [])}
+      result                         (assoc :num-turns (:num_turns result))
+      (some? (:structured_output result)) (assoc :answer (:structured_output result))
+      (and result (nil? (:structured_output result)) text) (assoc :answer text)
+      text                           (assoc :result-text text)
+      (= "malformed_tool_use_exhausted" (:terminal_reason result)) (assoc :cause :malformed-tool-use)
+      sid                            (assoc :session-id sid)
+      (usage-of (:usage result))     (assoc :usage (usage-of (:usage result)))
+      limit                          (assoc :usage-limit limit
+                                            :unavailable (cond-> {:signal :usage-limit}
+                                                           (not (str/blank? (str text))) (assoc :message (str/trim (str text)))))
+      ;; A failed call's own words are what its log would end on, were they not buried in a
+      ;; JSON event.
+      (or (and error? (not (str/blank? (str text)))) (seq lines))
+      (assoc :last-line (if (and error? (not (str/blank? (str text)))) (str/trim (str text)) (last lines))))))
+
 (defn ^:export -main
   "`hook <run-dir>`: answer one PreToolUse event on stdin. `guard <cwd> [<writable-dir>…]`: refuse
    a file edit into working copy `cwd` outside every writable dir, for a read-only turn.

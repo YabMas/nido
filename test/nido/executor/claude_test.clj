@@ -202,3 +202,173 @@
         (is (not (contains? (servers (launch {:ask? false})) :nido)))
         (is (contains? (disallowed (launch {:ask? false})) "mcp__nido__ask")))
       (finally (fs/delete-tree dir)))))
+
+;; ── the one-shot call ───────────────────────────────────────────────────────
+
+(defn- call-argv [call] (claude/call-argv (merge {:first-message "hi"} call)))
+(defn- argv [call] (:argv (call-argv call)))
+(defn- flag-value [args flag] (second (drop-while #(not= flag %) args)))
+(defn- after [args flag] (vec (rest (drop-while #(not= flag %) args))))
+
+(deftest a-call-never-loads-the-local-settings-source
+  (doseq [tools [nil :full :none :read-only :confined]]
+    (is (= "user,project" (flag-value (argv {:tools tools}) "--setting-sources")) (str tools))))
+
+(deftest a-call-is-offered-no-way-to-schedule-itself-or-ask-a-dialog
+  (let [args (argv {:tools :none})]
+    (is (= ["--disallowedTools" "ScheduleWakeup" "AskUserQuestion"]
+           (take 3 (drop-while #(not= "--disallowedTools" %) args))))
+    (is (= ["--" "hi"] (take-last 2 args)) "and no variadic flag can swallow the prompt")))
+
+(deftest a-call-runs-everything-in-the-foreground
+  (let [env (:env (call-argv {}))]
+    (is (= "1" (env "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")))
+    (is (= "1" (env "CLAUDE_CODE_DISABLE_CRON")))
+    (is (= "0" (env "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS")) "the budget is the one clock")
+    (is (and (contains? env "CLAUDECODE") (nil? (env "CLAUDECODE")))
+        "cleared: the call is no nested session")))
+
+(deftest each-tools-profile-is-enforced-by-the-cli
+  (testing ":full skips permissions, as a fixer runs"
+    (let [args (argv {})]
+      (is (some #{"--dangerously-skip-permissions"} args))
+      (is (not (some #{"--tools"} args)))))
+  (testing ":none has no tools and no ambient MCP server"
+    (let [args (argv {:tools :none})]
+      (is (= "" (flag-value args "--tools")))
+      (is (some #{"--strict-mcp-config"} args))))
+  (testing ":read-only cannot write, and its shell runs only the commands named"
+    (let [args (argv {:tools :read-only :commands ["jj --ignore-working-copy diff" "grep"]})]
+      (is (some #{"--restricted"} args) "the settings an allow rule could widen it from are ignored")
+      (is (= "dontAsk" (flag-value args "--permission-mode")))
+      (is (not (some #{"--dangerously-skip-permissions"} args)))
+      (is (= "Bash,Read,Grep,Glob" (flag-value args "--tools")))
+      (is (= ["Bash(jj --ignore-working-copy diff:*)" "Bash(grep:*)"] (after args "--allowedTools"))
+          "--allowedTools is last — an option after it would be read as a rule")))
+  (testing ":confined writes only where it is let, and runs only what it is let"
+    (let [tmp  (str (fs/canonicalize (fs/create-temp-dir)))
+          link (str (fs/path (fs/create-temp-dir) "link"))
+          _    (fs/create-sym-link link tmp)
+          args (argv {:tools :confined :writable-files [(str link "/out.json")] :writable [(str tmp "/canvas")]
+                      :commands ["jj --ignore-working-copy log"] :exact-commands ["bb nido:design:check"]})
+          rules (set (after args "--allowedTools"))]
+      (is (= "dontAsk" (flag-value args "--permission-mode")))
+      (is (not (some #{"--dangerously-skip-permissions"} args)))
+      (is (= "Read,Grep,Glob,Write,Edit,Bash" (flag-value args "--tools")))
+      (is (every? rules ["Read" "Grep" "Glob" (str "Edit(/" tmp "/canvas/**)")
+                         "Bash(jj --ignore-working-copy log:*)" "Bash(bb nido:design:check)"]))
+      (is (rules (str "Edit(/" link "/out.json)")) "the path as given")
+      (is (rules (str "Edit(/" tmp "/out.json)")) "and as the symlink resolves"))))
+
+(deftest a-model-is-a-tier-or-a-name-and-absent-is-the-cli-s-choice
+  (is (= "haiku" (flag-value (argv {:model :light}) "--model")))
+  (is (= "opus" (flag-value (argv {:model :strong}) "--model")))
+  (is (= "sonnet" (flag-value (argv {:model "sonnet"}) "--model")))
+  (is (not (some #{"--model"} (argv {})))))
+
+(deftest a-handle-records-or-resumes
+  (is (= "sid" (flag-value (argv {:session-id "sid"}) "--session-id")))
+  (is (= "sid" (flag-value (argv {:session-id "sid" :resume? true}) "--resume")))
+  (is (not (some #{"--session-id"} (argv {:session-id "sid" :resume? true})))))
+
+(deftest a-call-s-system-prompt-schema-and-readable-dirs
+  (let [args (argv {:system-prompt "sys" :schema "{\"type\":\"object\"}" :readable ["/a" "/b"]})]
+    (is (= "sys" (flag-value args "--append-system-prompt")))
+    (is (= "{\"type\":\"object\"}" (flag-value args "--json-schema")) "the schema's text, inline")
+    (is (= ["--add-dir" "/a" "--add-dir" "/b" "--" "hi"] (take-last 6 args)))))
+
+(deftest a-prompt-too-large-for-an-argument-goes-on-stdin
+  (let [big (apply str (repeat 150000 "x"))
+        {:keys [argv stdin]} (call-argv {:first-message big})]
+    (is (not-any? #{big "--"} argv) "Linux refuses an argument over 128 KiB")
+    (is (= big stdin)))
+  (is (nil? (:stdin (call-argv {})))))
+
+(deftest a-read-only-prompt-goes-on-stdin-with-the-tool-limits-after-it
+  (let [{:keys [argv stdin]} (call-argv {:first-message "review this" :tools :read-only
+                                         :commands ["grep"] :readable ["/Code/svc"]})]
+    (is (str/starts-with? stdin "review this"))
+    (is (str/includes? stdin "Anything else is refused") "the shared prompt names rg and cat")
+    (is (str/includes? stdin "/Code/svc"))
+    (is (not (some #{"review this" "--"} argv)))))
+
+;; ── its stream, read ────────────────────────────────────────────────────────
+
+(defn- read-stream
+  "`read-call` over a log holding `events` as stream-json, then `tail` verbatim."
+  ([events] (read-stream events nil))
+  ([events tail]
+   (let [f (str (fs/path (fs/create-temp-dir) "l.log"))]
+     (spit f (str (str/join (map #(str (json/write-str %) "\n") events)) tail))
+     (claude/read-call f))))
+
+(deftest a-successful-result-is-answered
+  (let [r (read-stream [{:type "system" :subtype "init" :session_id "s1"}
+                        {:type "result" :subtype "success" :is_error false :num_turns 4 :result "done"
+                         :usage {:input_tokens 10 :output_tokens 5 :cache_read_input_tokens 100}}])]
+    (is (= :answered (:status r)))
+    (is (= "done" (:answer r)) "with no schema, the final text is the answer")
+    (is (= "done" (:result-text r)))
+    (is (= 4 (:num-turns r)))
+    (is (false? (:result-error? r)))
+    (is (= "s1" (:session-id r)))
+    (is (= {:input 10 :output 5 :cache-read 100 :total 115} (:usage r)))))
+
+(deftest a-structured-answer-is-the-answer
+  (is (= {:findings []} (:answer (read-stream [{:type "result" :subtype "success" :is_error false
+                                                :result "" :structured_output {:findings []}}])))))
+
+(deftest an-error-is-failed-and-ends-on-its-own-words
+  (let [r (read-stream [{:type "result" :subtype "error_during_execution" :is_error true :num_turns 1
+                         :result "API Error: 500" :terminal_reason "malformed_tool_use_exhausted"}])]
+    (is (= :failed (:status r)))
+    (is (true? (:result-error? r)))
+    (is (= :malformed-tool-use (:cause r)))
+    (is (= "API Error: 500" (:last-line r)) "the words a JSON event would bury"))
+  (let [r (read-stream [{:type "system" :subtype "init" :session_id "s"}])]
+    (is (= :failed (:status r)) "no result: it died mid-turn")
+    (is (nil? (:num-turns r)))))
+
+(deftest a-rejected-rate-limit-is-the-agent-unavailable
+  (let [r (read-stream [{:type "rate_limit_event" :rate_limit_info {:status "allowed"}}
+                        {:type "rate_limit_event" :rate_limit_info {:status "rejected" :resetsAt 1790077200
+                                                                    :rateLimitType "five_hour"}}
+                        {:type "result" :is_error true :result "Claude AI usage limit reached"}])]
+    (is (= :unavailable (:status r)))
+    (is (= {:type "five_hour" :resets-at-ms 1790077200000} (:usage-limit r)))
+    (is (= {:signal :usage-limit :message "Claude AI usage limit reached"} (:unavailable r))))
+  (is (nil? (:usage-limit (read-stream [{:type "rate_limit_event" :rate_limit_info {:status "allowed_warning"}}
+                                        {:type "result" :is_error false :result "ok"}])))
+      "only the last event's rejection counts"))
+
+(deftest its-tool-calls-are-read-as-provider-neutral-ops
+  (let [use (fn [id name input] {:type "tool_use" :id id :name name :input input})
+        r (read-stream [{:type "assistant" :message {:content [(use "1" "Write" {:file_path "/a" :content "A"})
+                                                               (use "2" "Edit" {:file_path "/b" :old_string "x" :new_string "y"
+                                                                                :replace_all true})
+                                                               (use "3" "MultiEdit" {:file_path "/c" :edits [{:old_string "p" :new_string "q"}]})
+                                                               (use "4" "Bash" {:command "ls"})
+                                                               (use "5" "Read" {:file_path "/d"})
+                                                               (use "6" "NotebookEdit" {:notebook_path "/e"})]}}
+                        {:type "user" :message {:content [{:type "tool_result" :tool_use_id "4" :is_error true}]}}])]
+    (is (= [{:op :write :path "/a" :content "A" :error? false}
+            {:op :edit :path "/b" :edits [{:old "x" :new "y" :all? true}] :error? false}
+            {:op :edit :path "/c" :edits [{:old "p" :new "q" :all? false}] :error? false}
+            {:op :shell :command "ls" :error? true}
+            {:op :read :path "/d" :error? false}
+            {:op :write-unknown :path "/e" :error? false}]
+           (:tool-calls r)))
+    (is (:tool-failed? r) "a tool_result the CLI marked an error is a failed call")))
+
+(deftest refused-reads-are-the-file-tool-denials
+  (let [den (fn [tool input] {:tool_name tool :tool_use_id "x" :tool_input input})
+        r (read-stream [{:type "result" :is_error false
+                         :permission_denials [(den "Bash" {:command "ls /x"})
+                                              (den "Glob" {:pattern "*.clj" :path "/svc"})
+                                              (den "Read" {:file_path "/svc/a.clj"})
+                                              (den "Read" {:file_path "/svc/a.clj"})]}])]
+    (is (= ["/svc" "/svc/a.clj"] (:refused-reads r)) "a refused shell command is the narrowed shell")
+    (is (:tool-failed? r) "a permission denial is a failed call"))
+  (is (not (:tool-failed? (read-stream [{:type "user" :message {:content [{:type "tool_result" :is_error false}]}}
+                                        {:type "result" :is_error false :permission_denials []}]))))
+  (is (= [] (:refused-reads (claude/read-call "/no/such/log")))))

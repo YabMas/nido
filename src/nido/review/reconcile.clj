@@ -40,6 +40,7 @@
    otherwise keep its orphan, and its orphan's rulings, for ever."
   (:require
    [babashka.fs :as fs]
+   [nido.coordinator.agent :as agent]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
@@ -440,29 +441,20 @@
   [orphan]
   (str (Instant/ofEpochMilli (observed-ms orphan))))
 
-(def ^:private write-tools-re
-  "A tool call in a fixer's stream-json transcript that writes a file."
-  #"\"name\"\s*:\s*\"(?:Edit|MultiEdit|Write|NotebookEdit)\"")
-
-(def ^:private shell-tool-re
-  "A tool call in a fixer's stream-json transcript that runs a shell command."
-  #"\"name\"\s*:\s*\"Bash\"")
-
 (defn- fixer-wrote?
-  "Whether the fixer a run stopped under had written to the tree — read off its
-   own transcript, the only record of what it did before the stop: true for a
-   tool that writes, `:unknown` for a shell command, which may have (a heredoc
-   rewriting a source file is a Bash call like any read), false when it called
-   neither. nil when there is no transcript to read, which says nothing either
-   way."
+  "Whether the fixer a run stopped under had written to the tree — read off its own transcript,
+   as its adapter reads it (`agent/read-log`), the only record of what it did before the stop:
+   true for a tool call that writes, `:unknown` for a shell command, which may have (a heredoc
+   rewriting a source file is a shell call like any read), false when it made neither. nil when
+   there is no transcript to read, which says nothing either way."
   [run-id {:keys [layer]} round]
   (let [log (stages/fixer-log run-id layer round ".log")]
     (when (fs/exists? log)
-      (let [t (slurp log)]
+      (let [ops (set (map :op (:tool-calls (agent/read-log nil log))))]
         (cond
-          (re-find write-tools-re t) true
-          (re-find shell-tool-re t)  :unknown
-          :else                      false)))))
+          (some ops [:write :edit :write-unknown]) true
+          (ops :shell)                             :unknown
+          :else                                    false)))))
 
 (defn- settle-one!
   "Force one orphan terminal, keep what it was holding on the workstream it

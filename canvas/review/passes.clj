@@ -37,9 +37,10 @@
     {:signature [:=> [:catn [:log-path [:maybe :string]] [:prompt [:? [:maybe :string]]]] [:vector :string]]
      :delegates [cited-repos]})
   (Operation last-line
-    "The last non-blank line of a reviewer's log — what a failure nothing classifies is reported
-     by, since the reviewer's own last words are usually its error."
-    {:signature [:=> [:catn [:log-path [:maybe :string]]] [:maybe :string]]})
+    "The line of a reviewer's log most likely to say why it stopped, as the adapter of the agent
+     that wrote it reads it — what a failure nothing classifies is reported by, since the
+     reviewer's own last words are usually its error."
+    {:signature [:=> [:catn [:log-path [:maybe :string]] [:reviewer [:? :any]]] [:maybe :string]]})
   (Operation other-reviewer
     "An installed agent that is not the one given — who reads a record the second time, so two
      agreeing readings are two judges agreeing."

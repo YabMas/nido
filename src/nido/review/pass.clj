@@ -1,6 +1,6 @@
 (ns nido.review.pass
   "The diff review pass, git-free: one revision range's manifest and prompt -> a reviewer
-   launched through `codex/run-reviewer!` -> normalized, identified findings. nido worktrees are
+   launched through `launch/run-reviewer!` -> normalized, identified findings. nido worktrees are
    non-colocated jj workspaces, so git-coupled `codex review` cannot run there."
   (:require
    [babashka.fs :as fs]
@@ -8,7 +8,7 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [nido.coordinator.record.state :as cstate]
-   [nido.review.codex :as codex]
+   [nido.review.launch :as launch]
    [nido.review.digest :as digest]
    [nido.review.prompts :as prompts]
    [nido.platform.jj :as jj]))
@@ -229,8 +229,8 @@
   review!
   "Git-free review of ONE revision range. See ns doc.
 
-   `reviewer` is who judges it, `codex/default-reviewer` when nil;
-   `codex/run-reviewer!` says what happens when it cannot be run. The answer
+   `reviewer` is who judges it, the default `launch/reviewer-for` gives when nil;
+   `launch/run-reviewer!` says what happens when it cannot be run. The answer
    carries `:judged-by`, because a stand-in's findings are not codex's and a
    reader of the report is owed the difference.
 
@@ -337,7 +337,7 @@
         ;; turn: without this file, which variant a reviewer was given cannot be read from the run.
         (spit (str (fs/path dir (artifact-name label iter "-prompt.txt"))) prompt)
         (let [{:keys [exit judged-by unavailable timed-out] ran-log :log-path}
-              (codex/run-reviewer! {:reviewer reviewer :cwd cwd :schema-path schema-path
+              (launch/run-reviewer! {:reviewer reviewer :cwd cwd :schema-path schema-path
                                     :out-path out-path :log-path log-path
                                     :prompt prompt})]
           (when timed-out
@@ -348,7 +348,7 @@
             ;; Two reasons, because they ask opposite things of a reader. A
             ;; classified failure is a condition outside the branch that must be
             ;; waited out or authenticated past; an unclassified one is this run
-            ;; failing, and the diff is where to look. See `codex/unavailability`.
+            ;; failing, and the diff is where to look. See `launch/run-reviewer!`.
             ;; Read from whoever ran LAST: a stand-in that broke is this run
             ;; failing, whatever the reviewer it replaced ran out of.
             (if-let [u unavailable]
@@ -361,7 +361,7 @@
                                           (name (:instead-of judged-by)) ": " why)))
                               ;; :last-line is rowed on the failed layer: without
                               ;; it, the cause is only at the tail of its log.
-                              (let [line (codex/last-line ran-log)]
+                              (let [line (launch/last-line ran-log (:reviewer judged-by))]
                                 (cond-> {:reason :review-failed :exit exit :cwd cwd :label label
                                          :judged-by judged-by}
                                   line (assoc :last-line line)))))))

@@ -32,7 +32,7 @@
    [clojure.java.io :as jio]
    [clojure.string :as str]
    [nido.coordinator.record.state :as cstate]
-   [nido.review.codex :as codex]
+   [nido.review.launch :as launch]
    [nido.review.prompt-shape :as shape]
    [nido.review.tree :as tree]
    [nido.platform.jj :as jj])
@@ -141,17 +141,6 @@
 
 ;; ── What an answer says ───────────────────────────────────────────────────────
 
-(defn- tokens-used
-  "The token count codex prints after `tokens used`, or claude's usage on its result line; nil when
-   the log has neither."
-  [log]
-  (or (some->> (re-seq #"(?m)^tokens used\s*\n([\d,]+)" log) last second (re-find #"[\d,]+")
-               (#(str/replace % "," "")) parse-long)
-      (some->> (str/split-lines log) (filter #(str/includes? % "\"type\":\"result\"")) last
-               (#(try (json/parse-string % true) (catch Exception _ nil))) :usage
-               ((juxt :input_tokens :output_tokens :cache_read_input_tokens :cache_creation_input_tokens))
-               (remove nil?) seq (reduce +))))
-
 (defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:maybe :map]]}
   metrics
   "What a design-decision or baseline-review answer (its JSON text) says, as the probe compares it:
@@ -194,17 +183,17 @@
         _           (spit schema-path schema)
         _           (spit (str (fs/path dir "prompt.txt")) prompt)
         t0          (System/currentTimeMillis)
-        res         (try (codex/run-reviewer! {:reviewer reviewer :cwd cwd :schema-path schema-path
+        res         (try (launch/run-reviewer! {:reviewer reviewer :cwd cwd :schema-path schema-path
                                                :out-path out-path :log-path log-path :prompt prompt})
                          (catch Throwable t {:exit -1 :error (ex-message t)}))
         answer      (when (fs/exists? out-path) (slurp out-path))
-        ran-log     (or (:log-path res) log-path)
         result      {:exit      (:exit res)
                      :error     (:error res)
                      :judged-by (:judged-by res)
                      :stand-in? (boolean (get-in res [:judged-by :instead-of]))
                      :minutes   (/ (- (System/currentTimeMillis) t0) 60000.0)
-                     :tokens    (when (fs/exists? ran-log) (tokens-used (slurp ran-log)))
+                     ;; The judge's own report's count: the adapter that ran it reads its log.
+                     :tokens    (get-in res [:usage :total])
                      :metrics   (metrics answer)}]
     (spit (str (fs/path dir "result.edn")) (pr-str result))
     result))
@@ -238,7 +227,7 @@
    round's worktree is frozen once at its current commit (`tree/with-reading!`), all of its jobs
    are judged against that tree, and the tree is removed after. `plan`:
 
-     {:probe-id <str> :reviewer :codex :parallel 4
+     {:probe-id <str> :reviewer <an agent; default the default reviewer> :parallel 4
       :reps     {:control 2 :default 1}
       :rounds   [{:prompt <path to a recorded *-prompt.txt> :schema <its *-schema.json>
                   :worktree <the reviewed worktree> :edits {<variant name> [<edit> …]}} …]
@@ -298,8 +287,9 @@
    that round's findings from every run together, shuffled under opaque ids, so no label can follow
    the variant that produced it."
   ([probe-id results] (grade! probe-id results {}))
-  ([probe-id results {:keys [reviewer] :or {reviewer :codex}}]
-   (let [dir    (fs/path (probes-dir) probe-id "grade")
+  ([probe-id results {:keys [reviewer]}]
+   (let [reviewer (launch/reviewer-for reviewer nil)
+         dir    (fs/path (probes-dir) probe-id "grade")
          labels (into {}
                       (for [[round rs] (group-by :round results)
                             :let [fs (shuffle (for [r rs f (get-in r [:metrics :findings])]
@@ -310,7 +300,7 @@
                                   sp     (str (fs/path rd "schema.json"))
                                   op     (str (fs/path rd "out.json"))
                                   _      (spit sp (json/generate-string grade-schema))
-                                  _      (codex/run-reviewer! {:reviewer reviewer :cwd (str rd) :schema-path sp
+                                  _      (launch/run-reviewer! {:reviewer reviewer :cwd (str rd) :schema-path sp
                                                                :out-path op :log-path (str (fs/path rd "grade.log"))
                                                                :prompt (grade-prompt fs)})
                                   by-gid (into {} (map (juxt :gid :at)) fs)

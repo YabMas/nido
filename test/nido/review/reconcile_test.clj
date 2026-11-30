@@ -542,10 +542,15 @@
         wrote? (fn [text]
                  (spit log text)
                  (with-redefs [stages/fixer-log (fn [& _] log)]
-                   (#'reconcile/fixer-wrote? "r" {:layer "a"} 1)))]
-    (is (= :unknown (wrote? "{\"name\": \"Bash\", \"input\": {\"command\": \"python3 - <<PY\"}}")))
-    (is (true? (wrote? "{\"name\": \"Bash\"} {\"name\": \"Edit\"}")))
-    (is (false? (wrote? "{\"name\": \"Read\"}")))))
+                   (#'reconcile/fixer-wrote? "r" {:layer "a"} 1)))
+        call (fn [& tools] (clojure.string/join "\n" (for [[name input] tools]
+                                             (json/generate-string
+                                              {:type "assistant"
+                                               :message {:content [{:type "tool_use" :id (str (random-uuid))
+                                                                    :name name :input input}]}}))))]
+    (is (= :unknown (wrote? (call ["Bash" {:command "python3 - <<PY"}]))))
+    (is (true? (wrote? (call ["Bash" {:command "ls"}] ["Edit" {:file_path "/w/a.clj" :old_string "a" :new_string "b"}]))))
+    (is (false? (wrote? (call ["Read" {:file_path "/w/a.clj"}]))))))
 
 (deftest a-settled-run-from-before-the-design-stamp-cites-the-design-it-started-under
   ;; parse-cache: an orphan from 2026-09-24 was refused as :no-design though it judged against

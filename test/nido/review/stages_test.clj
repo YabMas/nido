@@ -542,11 +542,9 @@
                   stages/project+ws-from-cwd (fn [_] nil)]
       ((:run stages/warden-stage)
        {:config {:cwd "/w" :run-id "r1"} :iter 1 :findings [{:title "x"}]})
-      (let [cmd (#'agent/build-cmd (assoc @opts :claude-bin "claude"))]
-        (is (= ["--tools" ""] (take 2 (drop-while #(not= "--tools" %) cmd)))
-            "no built-in tool")
-        (is (some #{"--strict-mcp-config"} cmd) "no MCP server discovered from cwd")
-        (is (not (some #{"--mcp-config"} cmd)) "and none granted")))))
+      ;; What :none withholds — every built-in tool and every MCP server discovered from cwd —
+      ;; is the adapter's to enforce, and its tests pin it.
+      (is (= :none (:tools @opts)) "no tool at all"))))
 
 (def ^:private stop-answer
   "```json\n{\"decision\":\"stop\",\"reason\":\"r\"}\n```")
@@ -595,9 +593,9 @@
       (is (= :continue (:control ctx)) "the round goes on with the retry's rulings")
       (is (= :unusable-answer (get-in ctx [:warden :relaunched :cause]))
           "and the report can still say the first answer failed")))
-  (testing "malformed_tool_use_exhausted is retried; a second failure stops the run, keeping the answer"
+  (testing "a run that kept writing malformed tool calls is retried; a second failure stops the run, keeping the answer"
     (let [long-text (apply str "<invoke name=\"Bash\">sed</invoke>" (repeat 5000 "x"))
-          dead {:num-turns 2 :result-error? true :terminal-reason "malformed_tool_use_exhausted"
+          dead {:num-turns 2 :result-error? true :cause :malformed-tool-use
                 :result-text long-text}
           [ctx launches] (warden-launches [dead dead])]
       (is (= 2 (count launches)) "once, not until it works")
@@ -2391,7 +2389,7 @@
       ((:run stages/fix-stage)
        {:config {:cwd "/w" :run-id "r1" :impl-session-id "impl-1"} :iter 1
         :findings [{:id "aa11" :title "x" :disposition :fix}]})
-      (is (= (stages/layer-fixer-session "impl-1" nil) (:claude-session-id @seen))
+      (is (= (stages/layer-fixer-session "impl-1" nil) (:session-id @seen))
           "records under this layer's own fixer session")
       (is (false? (:resume? @seen)) "first round (empty history) records, does not resume"))))
 
@@ -2430,7 +2428,7 @@
   (let [done   {:num-turns 4 :result-error? false :result-text "done"}
         argued {:num-turns 3 :result-error? false :result-text "no minimal edit here is right"}]
     (is (= (stages/layer-fixer-session "impl-1" nil)
-           (:claude-session-id (round-two-launch done)))
+           (:session-id (round-two-launch done)))
         "the layer's own session, the same id across rounds")
     (is (true? (:resume? (round-two-launch done))) "after a landed repair")
     (is (true? (:resume? (round-two-launch done :conflicts [["xuspsuww"] []])))
@@ -2567,7 +2565,7 @@
                                    :result-text "```json\n{\"decision\":\"stop\"}\n```"})]
       ((:run stages/warden-stage)
        {:config {:cwd "/w" :run-id "r1"} :iter 1 :findings [{:title "x"}]})
-      (is (= "" (:tools @seen)) "warden launches with tools disabled (report-only)"))))
+      (is (= :none (:tools @seen)) "warden launches with tools disabled (report-only)"))))
 
 (deftest review-stage-passes-iter-to-codex
   (let [seen (atom nil)]
@@ -5956,33 +5954,23 @@
 
 (deftest the-amender-may-write-only-its-answer-and-permitted-dirs
   ;; The confinement is what makes attribution from write tools exact: nothing else the
-  ;; amender can run writes a path.
+  ;; amender can run writes a path. How a profile becomes rules — both spellings of a place
+  ;; reached through a symlink among them — is the adapter's, and its tests pin it.
   (let [dir (str (fs/canonicalize (fs/create-temp-dir {:prefix "nido-amender-tools"})))]
     (try
-      (let [{:keys [tools allowed]} (stages/amender-tools
-                                     {:cwd dir :out-path (str dir "/run/amend-round-1.edn")
-                                      :permitted ["canvas"] :check-cmd "bb nido:review:amend:check :file a.edn"})
-            writes (filter #(str/starts-with? % "Edit(") allowed)
-            shell  (filter #(str/starts-with? % "Bash(") allowed)]
-        (is (= "Read,Grep,Glob,Write,Edit,Bash" tools))
-        (is (= #{(str "Edit(/" dir "/run/amend-round-1.edn)") (str "Edit(/" dir "/canvas/**)")} (set writes))
-            "an absolute Edit rule per writable place — Edit rules are what govern Write")
-        (let [link (str (fs/create-temp-dir) "/wt")]
-          (fs/create-sym-link link dir)
-          (is (every? (set (filter #(str/starts-with? % "Edit(")
-                                   (:allowed (stages/amender-tools {:cwd link :out-path (str link "/a.edn")
-                                                                    :permitted ["canvas"]}))))
-                      [(str "Edit(/" link "/a.edn)") (str "Edit(/" dir "/a.edn)")
-                       (str "Edit(/" link "/canvas/**)") (str "Edit(/" dir "/canvas/**)")])
-              "a place reached through a symlink is writable under either spelling — a rule matches the path as written"))
-        (is (every? #(or (str/starts-with? % "Bash(jj ")
-                         (= % "Bash(bb nido:review:amend:check :file a.edn)"))
-                    shell)
-            "the shell runs read-only jj and the exact check command, nothing else")
-        (is (every? #(str/starts-with? % "Bash(jj --ignore-working-copy ")
-                    (filter #(str/starts-with? % "Bash(jj ") shell))
+      (let [{:keys [tools writable writable-files commands exact-commands]}
+            (stages/amender-tools {:cwd dir :out-path (str dir "/run/amend-round-1.edn")
+                                   :permitted ["canvas"] :check-cmd "bb nido:review:amend:check :file a.edn"})]
+        (is (= :confined tools) "every call no rule admits is denied")
+        (is (= [(str dir "/run/amend-round-1.edn")] writable-files) "its answer file")
+        (is (= [(str dir "/canvas")] writable) "and the permitted dirs, nothing else")
+        (is (= ["bb nido:review:amend:check :file a.edn"] exact-commands)
+            "the check command exactly")
+        (is (every? #(str/starts-with? % "jj --ignore-working-copy ") commands)
             "every jj read skips the snapshot: a snapshot writes the working-copy lock, which a read-only sandbox denies")
-        (is (not-any? #{"Bash(jj new:*)" "Bash(jj describe:*)" "Bash(jj squash:*)" "Bash"} allowed)))
+        (is (not-any? #(re-find #"^jj --ignore-working-copy (new|describe|squash)" %) commands)
+            "and none of them writes"))
+      (is (= [] (:exact-commands (stages/amender-tools {:cwd dir :out-path (str dir "/a.edn")}))))
       (finally (fs/delete-tree dir)))))
 
 (deftest a-permitted-dir-moves-without-counting-against-the-amender

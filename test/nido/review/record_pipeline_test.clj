@@ -479,11 +479,11 @@
                   stages/working-copy-state (fn [_] (tree {}))
                   agent/launch! (fn [opts] (reset! launched opts) {:num-turns 1})]
       (run record/amend-stage (ctx :findings [a-finding])))
-    (let [{:keys [tools allowed first-message]} @launched]
-      (is (some? tools) "a confined launch names its tools")
-      (is (some #(and (str/starts-with? % "Edit(/") (str/ends-with? % "amend-round-1.edn)")) allowed)
+    (let [{:keys [tools writable-files exact-commands first-message]} @launched]
+      (is (= :confined tools) "a confined launch")
+      (is (some #(str/ends-with? % "amend-round-1.edn") writable-files)
           "the one file it may write is this round's answer")
-      (is (some #(str/includes? % "nido:review:amend:check") allowed)
+      (is (some #(str/includes? % "nido:review:amend:check") exact-commands)
           "and the check command it is told to run is one it can run")
       (is (str/includes? first-message "Read, Grep and Glob")
           "the prompt says how it reads, so its first shell read is not spent finding out"))))

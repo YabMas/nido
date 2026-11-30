@@ -39,7 +39,7 @@
    Both are about the judge: a review stage that produced no review, split by
    whether the REVIEWER could be run at all, which is the difference between a
    diff someone should open and a quota or a credential they must clear first;
-   `nido.review.codex/unavailability` derives the second and carries the
+   `nido.review.launch/run-reviewer!` derives the second and carries the
    sentence that said so. `:timed-out` is the third: the reviewer ran and was
    killed on its wall clock, so nothing about the diff was learned. A refusal that belongs to one program — the diff
    review's `:stack-unmovable` — is that program's to name, and its caller

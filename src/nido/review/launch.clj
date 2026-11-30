@@ -1,0 +1,317 @@
+(ns nido.review.launch
+  "Launching a reviewer: which agent judges, running it read-only over a prompt and an answer
+   schema through `nido.coordinator.agent/launch!`, its stand-in in its place when its refusal is
+   one the registry names, and — when none could be run — why, in the vendor's own words.
+
+   The agent is the run's own choice, else its project's, else the registry's default, all three
+   reached through coordinator-agent, this band's one route to the registry. Every judge the
+   review programs launch goes through `run-reviewer!`, and nothing past it knows which agent ran
+   except by the `:judged-by` it answers with. It names no provider: an agent is an opaque keyword,
+   and every reading of a reviewer's output comes from the call's report.
+
+   Read-only is the call's tools profile, enforced by the adapter's CLI, never asked for in the
+   prompt; what a reviewer may read beyond its cwd is nido's policy (`read-roots`), passed as the
+   call's readable dirs."
+  (:require
+   [babashka.fs :as fs]
+   [babashka.process :as p]
+   [clojure.java.io :as io]
+   [clojure.string :as str]
+   [nido.coordinator.agent :as agent]
+   [nido.platform.core :as core]
+   [nido.platform.project :as project]
+   [nido.session.lifecycle :as lifecycle]))
+
+(def ^:private reviewer-commands
+  "The shell commands a reviewer whose shell is narrowed may run, as prefixes: the two `jj` reads
+   the review prompt gives a reviewer to see the change with, and `grep` to filter what they print.
+   Not `rg`, `sed` or `cat`, which the prompt also names: file tools answer the same questions with
+   no way to write, while `rg --pre` runs a program and `sed -i` edits in place."
+  ["jj --ignore-working-copy diff"
+   "jj --ignore-working-copy file show"
+   "grep"])
+
+(defn- git-worktrees
+  "The worktrees git knows of for the checkout at `dir`, the main one included. A worktree a
+   person or an agent added by hand lives wherever they put it — BR-7085's document-service
+   worktree sits beside the checkout, not under it — and git's own list is the one place every
+   one of them is named. None when `dir` is no git checkout, or git cannot be run."
+  [dir]
+  (try
+    (let [{:keys [exit out]} (p/shell {:out :string :err :string :continue true}
+                                      "git" "-C" (str dir) "worktree" "list" "--porcelain")]
+      (when (zero? exit)
+        (keep #(second (re-find #"^worktree (.+)$" %)) (str/split-lines out))))
+    (catch Exception _ nil)))
+
+(defn- project-roots
+  "For one registered project: its checkout, its session worktrees directory, and every git
+   worktree of the checkout."
+  [[project-name {:keys [directory]}]]
+  (when directory
+    (concat [directory]
+            (some-> (try (lifecycle/worktrees-dir (name project-name) directory)
+                         (catch Exception _ nil))
+                    vector)
+            (git-worktrees directory))))
+
+(def ^:private cited-path
+  "An absolute or home-relative path as a record writes one: `~/Code/x/src/a.clj:41` gives
+   `~/Code/x/src/a.clj`. The line suffix and any closing punctuation are not part of it."
+  #"(?:^|[\s\"'`(\[{<])(~(?:/[\w.@+-]+)+|(?:/[\w.@+-]+){2,})")
+
+(defn ^{:malli/schema [:=> [:cat] :string]}
+  home-dir
+  "The home directory, which no cited repository may be at or above (`repo-root`)."
+  []
+  (str (fs/home)))
+
+(defn- outermost
+  "`dirs` without any that lies inside another of them: `--add-dir` grants a directory's whole
+   subtree, and a project's checkout already holds the worktrees under it."
+  [dirs]
+  (reduce (fn [kept d]
+            (if (some #(or (= % d) (str/starts-with? d (str % "/"))) kept) kept (conj kept d)))
+          [] (sort-by count dirs)))
+
+(defn- repo-root
+  "The nearest directory at or above `path` holding a `.git` or `.jj` — the repository a cited
+   file lives in — or nil when there is none short of the home directory. Walks up from the
+   nearest part of `path` that exists, so a citation of a file since deleted still names its repo.
+   Never the home directory or anything above it: a stray repository there would hand a reviewer
+   every checkout on the machine on the strength of one citation."
+  [path]
+  (let [home (home-dir)]
+    (loop [f (fs/absolutize (fs/expand-home path))]
+      (when (and f (str/starts-with? (str f) (str home "/")))
+        (if (and (fs/directory? f)
+                 (or (fs/exists? (fs/path f ".git")) (fs/exists? (fs/path f ".jj"))))
+          (str f)
+          (recur (fs/parent f)))))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:vector :string]]}
+  cited-repos
+  "The repository of every path `text` names that has one (`repo-root`). A design that changes two
+   repos names files in both, and its reviewer is owed both however the second was checked out."
+  [text]
+  (->> (re-seq cited-path (str text))
+       (keep (comp repo-root second))
+       distinct
+       vec))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string] [:? [:maybe :string]]] [:vector :string]]}
+  read-roots
+  "The directories a reviewer may read beyond its cwd:
+
+   - every project nido drives: its checkout, its session worktrees directory, and every git
+     worktree of the checkout wherever it was added;
+   - the repository of every path `prompt` names (`cited-repos`), which is how a record reaches a
+     repo nido does not drive, or a checkout made by hand;
+   - nido's own records it is asked to cite: the ledgers under the nido root's `projects/` and the
+     runs under its `runs/`, the directory `log-path` is in among them (the run's earlier rounds).
+
+   Only those that exist; a project whose registry entry cannot be read adds nothing rather than
+   failing the review.
+
+   Each is a path a judge was refused before it was here: the project checkout alone left
+   ~/Code/document-service-br-7085 — a git worktree beside the checkout, named on every clause of
+   BR-7085's design — and the workstream's own ledger entries unread."
+  ([log-path] (read-roots log-path nil))
+  ([log-path prompt]
+   (let [projects (try (project/list-projects) (catch Exception _ nil))
+         root     (try (core/nido-root) (catch Exception _ nil))]
+     (->> (concat (mapcat project-roots projects)
+                  (cited-repos prompt)
+                  (when root [(str (fs/path root "projects")) (str (fs/path root "runs"))])
+                  (some-> log-path io/file .getAbsoluteFile .getParent vector))
+          (map str)
+          (filter #(.isDirectory (io/file %)))
+          outermost))))
+
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string] [:? :any]] [:maybe :string]]}
+  last-line
+  "The line of the log at `log-path` most likely to say why the reviewer stopped, trimmed, or nil
+   when the log says nothing or cannot be read — as the adapter of `reviewer` (default: the
+   default reviewer) reads its own log. For a failure nothing classifies, the reviewer's own last
+   words are usually the error, and the only other copy of them is at the end of a long log."
+  ([log-path] (last-line log-path nil))
+  ([log-path reviewer]
+   (when log-path
+     (:last-line (agent/read-log (or reviewer (agent/default-agent)) log-path)))))
+
+;; ── Which agent judges ──────────────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]}
+  executes?
+  "Whether `agent` runs commands of its own choosing, as against only reading the tree — how a
+   record round knows whether its next reader can observe what an earlier judge did.
+   coordinator-agent's answer, passed on."
+  [agent]
+  (agent/executes? agent))
+
+(defn ^{:malli/schema [:=> [:cat :any [:maybe :string]] :boolean]}
+  tool-failed?
+  "Whether the log `reviewer` streamed to `log-path` shows a tool call of its that was denied or
+   errored — the only ground a judge's `tool-failure` cause can stand on. False when the log cannot
+   be read, or `reviewer` is no installed agent."
+  [reviewer log-path]
+  (boolean
+   (when (and log-path (contains? (agent/agents) reviewer))
+     (:tool-failed? (agent/read-log reviewer log-path)))))
+
+(defn ^{:malli/schema [:=> [:cat :any [:maybe :string]] [:vector :string]]}
+  refused-paths
+  "The paths the log `reviewer` streamed to `log-path` shows it was refused reading — each a read
+   nido did not grant, so whatever the judge needed there went unread however it ruled."
+  [reviewer log-path]
+  (if (and log-path (contains? (agent/agents) reviewer))
+    (vec (:refused-reads (agent/read-log reviewer log-path)))
+    []))
+
+(defn- stand-in-log
+  "Where a stand-in writes its stream: beside the log of the reviewer it replaced, never over it.
+   That log holds the line saying why the stand-in ran."
+  [log-path stand-in]
+  (str (str/replace log-path #"\.log$" "") "-" (name stand-in) ".log"))
+
+(defn ^{:malli/schema [:=> [:cat :string :map] :string]}
+  log-of
+  "Where the reading `judged-by` names streamed, for a round that asked for `log-path`: the log
+   itself, or a stand-in's beside it (`run-reviewer!`)."
+  [log-path judged-by]
+  (if (:instead-of judged-by)
+    (stand-in-log log-path (:reviewer judged-by))
+    log-path))
+
+(defn ^{:malli/schema [:=> [:cat :keyword] :keyword]}
+  other-reviewer
+  "An installed agent that is not `reviewer` — who reads a record a second time, so that two
+   agreeing readings are two judges agreeing rather than one judge sampled twice."
+  [reviewer]
+  (first (sort (disj (agent/agents) reviewer))))
+
+(defn ^{:malli/schema [:=> [:cat :any :any] :keyword]}
+  reviewer-for
+  "The agent a run is judged by: `override`, the run's own choice, else `configured`, its
+   project's `:reviewer` in projects.edn, else the registry's default. Either may be spelled as a
+   keyword, a string or a symbol, which is how an EDN file and a command line spell it.
+
+   A name that is no installed agent THROWS rather than falling back to the default. A misspelled
+   `:reviewer` that quietly ran the default would look exactly like the setting working."
+  [override configured]
+  (if-let [chosen (or override configured)]
+    (let [k (keyword (name chosen))
+          installed (agent/agents)]
+      (or (installed k)
+          (throw (ex-info (str "unknown reviewer " (pr-str chosen) " — expected one of "
+                               (str/join ", " (map name (sort installed))))
+                          {:reason :unknown-reviewer :reviewer chosen}))))
+    (agent/default-agent)))
+
+(def ^:private transient-retries-ms
+  "The :unavailable signals worth running the SAME reviewer again for, each with how long to
+   wait before each re-run — one entry per retry, so its length is the retry bound.
+
+   Capacity: the vendor shedding load, which a request moments later usually gets past. Each
+   unretried capacity refusal ended a whole record run, or aborted a diff round and the clean layer
+   reviews already paid for beside it. Two minutes is the most a vendor blip costs before the run
+   says the reviewer was unavailable.
+
+   A degenerate reply, once and at once: it is one bad sample of a prompt the same judge answers
+   in minutes, and its prefix is no answer to keep — it lacks the schema's closing fields.
+
+   Not a 429, whose window is minutes — a short backoff only spends the wait without outlasting it."
+  {:capacity          [20000 60000]
+   :degenerate-output [0]})
+
+(defn- sleep!
+  "Seam for tests."
+  [ms]
+  (Thread/sleep (long ms)))
+
+(defn- run-one!
+  "One reviewer launch over `opts`, its stream to `log-path` from fresh: an earlier attempt's log
+   is not this one's."
+  [reviewer {:keys [cwd schema-path out-path prompt budget-ms]} log-path]
+  (fs/delete-if-exists log-path)
+  (agent/launch! {:agent reviewer :cwd cwd :first-message prompt
+                  :schema (slurp schema-path) :out-path out-path
+                  :tools :read-only :commands reviewer-commands
+                  :readable (read-roots log-path prompt)
+                  :model :strong
+                  ;; In whole seconds, rounded up: launch! cuts it to the deadline again anyway.
+                  :budget (str (max 1 (quot (+ budget-ms 999) 1000)) "s")
+                  :out-file log-path}))
+
+(defn- ran
+  "What `run-reviewer!` answers of one launch's `report`."
+  [report log-path judged-by]
+  (cond-> {:exit (or (:exit-code report) -1) :log-path log-path :judged-by judged-by}
+    (= :timed-out (:status report))   (assoc :timed-out true)
+    (= :unavailable (:status report)) (assoc :unavailable (:unavailable report))
+    (:usage report)                   (assoc :usage (:usage report))))
+
+(defn- run-within!
+  "`run-reviewer!` over a launch budget already settled: the primary, its transient retries, and
+   its stand-in."
+  [reviewer opts log-path judged-by]
+  (let [r        (loop [retried {}]
+                   (let [r     (ran (run-one! reviewer opts log-path) log-path judged-by)
+                         sig   (get-in r [:unavailable :signal])
+                         waits (get transient-retries-ms sig)
+                         n     (get retried sig 0)]
+                     (if (< n (count waits))
+                       (do (sleep! (nth waits n)) (recur (assoc retried sig (inc n))))
+                       r)))
+        stand-in (agent/stand-in reviewer)
+        u        (:unavailable r)]
+    (if (contains? (:on stand-in) (:signal u))
+      (let [who  (:agent stand-in)
+            log' (stand-in-log log-path who)]
+        (ran (run-one! who opts log') log'
+             {:reviewer   who
+              :executes?  (executes? who)
+              :instead-of reviewer
+              :because    (:message u)}))
+      r)))
+
+(def judge-budget
+  "The wall clock one reviewer launch runs under when its caller names none. A judge only reads
+   and reports; one still reading after this long is not about to answer, and before this cap
+   existed a judge ran unbounded — 66 minutes on one baseline round — while its loop's declared
+   budget bounded only the amenders."
+  "30m")
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  run-reviewer!
+  "Run `:reviewer` (`reviewer-for`'s default when absent) read-only over `opts` — :cwd, :prompt,
+   :schema-path, :out-path, :log-path, :budget. When it could not be run for a refusal its
+   stand-in covers, run the stand-in on the same prompt and schema, writing the same :out-path.
+
+   Returns {:exit <int> :log-path <str> :judged-by <map>}, plus :unavailable when the last run left
+   no answer because the reviewer could not be run — {:signal :message :retry-at}, so a caller
+   tells an absent reviewer from a failed review without reading a log — and :usage, the last
+   run's token usage. :exit and :log-path are the LAST run's, since the stand-in's log is a
+   different file. :judged-by says who that was: {:reviewer <kw> :executes? <bool>}, plus
+   :instead-of and :because (the line that made it stand in) when it was a stand-in.
+
+   The primary runs first every time, including on a round after one it could not run in. A quota
+   can lift mid-run, and nothing says when except a date in the vendor's own wording.
+
+   A primary whose run left a signal `transient-retries-ms` names is run again after each of its
+   waits, over the same log, and only the last attempt is answered for. Still refused, it returns
+   :unavailable like any other signal.
+
+   Every launch runs under `:budget` (`judge-budget` when absent), cut to what the caller's
+   `agent/*deadline-ms*` leaves. A launch killed on it answers :timed-out true and is neither
+   retried nor handed to a stand-in: the clock, not the vendor, stopped it. With nothing left on
+   the deadline nothing is launched, and the answer is :timed-out with :exit -1."
+  [{:keys [reviewer log-path budget] :as opts}]
+  (let [reviewer  (or reviewer (agent/default-agent))
+        budget-ms (agent/capped-budget-ms (agent/parse-budget-ms (or budget judge-budget)))
+        opts      (assoc opts :budget-ms budget-ms)
+        judged-by {:reviewer reviewer :executes? (executes? reviewer)}]
+    (if (zero? budget-ms)
+      {:exit -1 :log-path log-path :judged-by judged-by :timed-out true}
+      (run-within! reviewer opts log-path judged-by))))

@@ -16,7 +16,7 @@
 
    Note `<base>..@` is a REVSET, not a diff, so it stays correct when base's tip
    has moved on: it is the ancestors of @ that are not ancestors of base. The
-   merge-base subtlety that `nido.review.codex` documents applies to diffing,
+   merge-base subtlety that `nido.review.pass` documents applies to diffing,
    not to enumerating."
   (:require
    [babashka.fs :as fs]

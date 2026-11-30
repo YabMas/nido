@@ -1,198 +1,103 @@
 (ns nido.coordinator.agent-test
+  "The one-shot call seam: launch! runs whatever the named agent's adapter says, under the budget,
+   and answers the adapter's report. The command lines themselves are the adapters' (see
+   nido.executor.claude-test, nido.executor.codex-test)."
   (:require
    [babashka.fs :as fs]
+   [babashka.process :as p]
+   [cheshire.core :as json]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]
+   [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
    [nido.coordinator.agent :as agent]
    [nido.coordinator.record.runs :as runs]
-   [nido.coordinator.record.state :as cstate]))
+   [nido.coordinator.record.state :as cstate]
+   [nido.executor.registry :as registry]))
 
 (def fake-claude
   (str (fs/canonicalize "resources/test/fake-claude/claude")))
 
-(deftest build-cmd-includes-session-id-when-given
-  (let [cmd (#'agent/build-cmd {:claude-bin "claude" :first-message "/x hi"
-                                :system-prompt nil :claude-session-id "abc-123"})]
-    (is (some #{"--session-id"} cmd) "passes --session-id flag")
-    (is (some #{"abc-123"} cmd) "passes the id")
-    (is (= "/x hi" (last cmd)) "first-message stays the trailing positional arg"))
-  (let [cmd (#'agent/build-cmd {:claude-bin "claude" :first-message "/x"
-                                :system-prompt nil :claude-session-id nil})]
-    (is (not (some #{"--session-id"} cmd)) "omits --session-id when none given")))
+(defmacro with-home
+  "Run `body` with the nido root at a fresh temp dir bound to `tmp`, the run `run-id`'s dir made."
+  [[tmp run-id] & body]
+  `(let [~tmp (fs/create-temp-dir)]
+     (try
+       (with-redefs [core/nido-root (constantly (str ~tmp))]
+         (fs/create-dirs (cstate/run-dir ~run-id))
+         ~@body)
+       (finally (fs/delete-tree ~tmp)))))
 
-(deftest build-cmd-passes-a-settings-layer
-  (let [cmd (#'agent/build-cmd {:claude-bin "claude" :first-message "hi" :settings "{}"})]
-    (is (= ["--settings" "{}"] (->> cmd (drop-while #(not= % "--settings")) (take 2))))
-    (is (= "hi" (last cmd))))
-  (is (not (some #{"--settings"} (#'agent/build-cmd {:claude-bin "claude" :first-message "hi"})))))
+(defn- call [tmp run-id & {:as more}]
+  (merge {:run-id run-id :cwd (str tmp) :first-message "/x" :bin fake-claude :budget "5m"} more))
 
-(deftest build-cmd-never-loads-the-local-settings-source
-  (doseq [opts [{} {:resume? true :claude-session-id "s"} {:settings "{}" :allowed ["Read"]}]]
-    (let [cmd (#'agent/build-cmd (merge {:claude-bin "claude" :first-message "hi"} opts))]
-      (is (= ["--setting-sources" "user,project"]
-             (->> cmd (drop-while #(not= % "--setting-sources")) (take 2)))
-          "the worktree's settings.local.json holds a session's launch baseline, not this call's"))))
+(defn- script
+  "An executable shell script in `dir` running `body`."
+  [dir body]
+  (let [f (str (fs/path dir (str "bin-" (random-uuid))))]
+    (spit f (str "#!/bin/sh\n" body "\n"))
+    (p/shell "chmod" "+x" f)
+    f))
 
-(deftest build-cmd-resume-uses-resume-flag
-  (is (= ["claude" "--print" "--verbose" "--output-format=stream-json"
-          "--setting-sources" "user,project"
-          "--dangerously-skip-permissions" "--disallowedTools" "ScheduleWakeup" "AskUserQuestion"
-          "--resume" "sid-1" "--" "hi"]
-         (#'agent/build-cmd {:claude-bin "claude" :first-message "hi"
-                             :claude-session-id "sid-1" :resume? true}))
-      "resume? routes the recorded id through --resume"))
+;; ── the registry's answers, passed on ───────────────────────────────────────
 
-(deftest build-cmd-without-resume-uses-session-id
-  (is (= ["claude" "--print" "--verbose" "--output-format=stream-json"
-          "--setting-sources" "user,project"
-          "--dangerously-skip-permissions" "--disallowedTools" "ScheduleWakeup" "AskUserQuestion"
-          "--session-id" "sid-1" "--" "hi"]
-         (#'agent/build-cmd {:claude-bin "claude" :first-message "hi"
-                             :claude-session-id "sid-1"}))
-      "the original burst still records under --session-id"))
+(deftest the-registry-s-policy-is-passed-on-unchanged
+  (is (= (registry/agents) (agent/agents)))
+  (is (= (registry/default-agent) (agent/default-agent)))
+  (is (= (registry/stand-in :codex) (agent/stand-in :codex)))
+  (is (nil? (agent/stand-in :claude)))
+  (is (= (registry/executes? :codex) (agent/executes? :codex)))
+  (is (false? (agent/executes? nil))))
 
-(deftest build-cmd-guards-prompt-with-option-terminator
-  ;; claude 2.x made --add-dir/--mcp-config variadic (<directories...>/<configs...>),
-  ;; so a trailing prompt positional gets swallowed as another dir/config unless a
-  ;; `--` terminates option parsing first. Regression test for the spawn fail-burst.
-  (let [cmd (#'agent/build-cmd {:claude-bin "claude" :first-message "/triage-bug BR-1"
-                                :mcp-config "/m.json" :add-dirs ["/a" "/b"]})]
-    (is (= "/triage-bug BR-1" (last cmd)) "prompt is the final token")
-    (is (= "--" (last (butlast cmd)))
-        "`--` immediately precedes the prompt so no variadic flag can swallow it")
-    (is (= ["--add-dir" "/a" "--add-dir" "/b" "--" "/triage-bug BR-1"]
-           (take-last 6 cmd))
-        "the option terminator sits between the variadic flags and the prompt")))
+;; ── a call, run ─────────────────────────────────────────────────────────────
 
 (deftest launch!-returns-the-given-session-id
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (with-redefs [core/nido-root (constantly (str tmp))]
-        (fs/create-dirs (cstate/run-dir "r1"))
-        (let [result (agent/launch!
-                       {:run-id        "r1"
-                        :cwd           (str tmp)
-                        :first-message "/x"
-                        :claude-bin    fake-claude
-                        :budget "5m"
-                        :claude-session-id "preset-id"
-                        :env           {"FAKE_CLAUDE_SESSION_ID" "ignored-emitted-id"}})]
-          (is (= "preset-id" (:claude-session-id result))
-              "a pre-generated session-id is returned (not the emitted one)")))
-      (finally (fs/delete-tree tmp)))))
+  (with-home [tmp "r1"]
+    (let [r (agent/launch! (call tmp "r1" :session-id "preset-id"
+                                 :env {"FAKE_CLAUDE_SESSION_ID" "ignored-emitted-id"}))]
+      (is (= "preset-id" (:session-id r)) "a pre-generated handle is returned, not the emitted one"))))
 
-(deftest launch!-hands-its-settings-to-the-command
-  (let [tmp  (fs/create-temp-dir)
-        seen (atom nil)
-        real @#'agent/build-cmd]
-    (try
-      (with-redefs [core/nido-root  (constantly (str tmp))
-                    agent/build-cmd (fn [opts] (reset! seen opts) (real opts))]
-        (fs/create-dirs (cstate/run-dir "r1"))
-        (agent/launch! {:run-id "r1" :cwd (str tmp) :first-message "/x"
-                        :claude-bin fake-claude :budget "5m" :settings "{\"hooks\":{}}"})
-        (is (= "{\"hooks\":{}}" (:settings @seen))))
-      (finally (fs/delete-tree tmp)))))
-
-(deftest launch!-captures-session-id-and-exits-clean
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (with-redefs [core/nido-root (constantly (str tmp))]
-        (fs/create-dirs (cstate/run-dir "r1"))
-        (let [result (agent/launch!
-                       {:run-id        "r1"
-                        :cwd           (str tmp)
-                        :first-message "/x hi"
-                        :claude-bin    fake-claude
-                        :budget        "5m"
-                        :env           {"FAKE_CLAUDE_SESSION_ID" "session-xyz"}})]
-          (is (= 0 (:exit-code result)))
-          (is (= "session-xyz" (:claude-session-id result)))
-          (is (fs/exists? (cstate/run-agent-log "r1"))
-              "agent.log captured stream-json output")))
-      (finally (fs/delete-tree tmp)))))
+(deftest launch!-captures-session-id-and-answers
+  (with-home [tmp "r1"]
+    (let [r (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_SESSION_ID" "session-xyz"}))]
+      (is (= :answered (:status r)))
+      (is (= :claude (:agent r)) "a call naming no agent runs on the one a turn runs on by default")
+      (is (= 0 (:exit-code r)))
+      (is (= "session-xyz" (:session-id r)))
+      (is (fs/exists? (cstate/run-agent-log "r1")) "agent.log captured the stream"))))
 
 (deftest launch!-surfaces-result-event-fields
-  ;; launch! pulls num_turns / is_error / result from claude's final `result`
-  ;; stream-json event so the caller can detect a no-op exit (zero turns).
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (with-redefs [core/nido-root (constantly (str tmp))]
-        (fs/create-dirs (cstate/run-dir "r1"))
-        (let [worked (agent/launch!
-                       {:run-id "r1" :cwd (str tmp) :first-message "/x"
-                        :claude-bin fake-claude
-                        :budget "5m"
-                        :env {"FAKE_CLAUDE_SESSION_ID" "s" "FAKE_CLAUDE_NUM_TURNS" "4"}})]
-          (is (= 4 (:num-turns worked)) "captures num_turns from the result event")
-          (is (false? (:result-error? worked))))
-        (let [no-op (agent/launch!
-                      {:run-id "r1" :cwd (str tmp) :first-message "/triage-bug x"
-                       :claude-bin fake-claude
-                       :budget "5m"
-                       :env {"FAKE_CLAUDE_SESSION_ID" "s" "FAKE_CLAUDE_NUM_TURNS" "0"
-                             "FAKE_CLAUDE_RESULT_TEXT" "Unknown command: /triage-bug"}})]
-          (is (= 0 (:num-turns no-op)) "zero turns surfaced for a no-op exit")
-          (is (= "Unknown command: /triage-bug" (:result-text no-op)))))
-      (finally (fs/delete-tree tmp)))))
+  (with-home [tmp "r1"]
+    (let [worked (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_NUM_TURNS" "4"}))]
+      (is (= 4 (:num-turns worked)))
+      (is (false? (:result-error? worked))))
+    (let [no-op (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_NUM_TURNS" "0"
+                                                    "FAKE_CLAUDE_RESULT_TEXT" "Unknown command: /triage-bug"}))]
+      (is (= 0 (:num-turns no-op)) "zero turns surfaced for a no-op exit")
+      (is (= "Unknown command: /triage-bug" (:result-text no-op))))))
 
-(deftest launch!-records-non-zero-exit
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (with-redefs [core/nido-root (constantly (str tmp))]
-        (fs/create-dirs (cstate/run-dir "r1"))
-        (let [result (agent/launch!
-                       {:run-id        "r1"
-                        :cwd           (str tmp)
-                        :first-message "/x"
-                        :claude-bin    fake-claude
-                        :budget        "5m"
-                        :env           {"FAKE_CLAUDE_EXIT_CODE" "7"}})]
-          (is (= 7 (:exit-code result)))))
-      (finally (fs/delete-tree tmp)))))
+(deftest launch!-records-non-zero-exit-as-failed
+  (with-home [tmp "r1"]
+    (let [r (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_EXIT_CODE" "7"}))]
+      (is (= 7 (:exit-code r)))
+      (is (= :failed (:status r)))
+      (is (string? (:why r))))))
 
 (deftest launch!-times-out-and-sigterms
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (with-redefs [core/nido-root (constantly (str tmp))]
-        (fs/create-dirs (cstate/run-dir "r1"))
-        (let [t0 (System/currentTimeMillis)
-              result (agent/launch!
-                       {:run-id        "r1"
-                        :cwd           (str tmp)
-                        :first-message "/x"
-                        :claude-bin    fake-claude
-                        :budget        "1s"
-                        :env           {"FAKE_CLAUDE_HANG_MS" "10000"
-                                        "FAKE_CLAUDE_SESSION_ID" "s"}})
-              elapsed (- (System/currentTimeMillis) t0)]
-          (is (true? (:timed-out? result)))
-          ;; 1s budget + ≤10s SIGKILL grace; hang would be 10s. Land < 12s.
-          (is (< elapsed 12000) (str "took " elapsed "ms"))))
-      (finally (fs/delete-tree tmp)))))
+  (with-home [tmp "r1"]
+    (let [t0 (System/currentTimeMillis)
+          r  (agent/launch! (call tmp "r1" :budget "1s" :env {"FAKE_CLAUDE_HANG_MS" "10000"}))
+          elapsed (- (System/currentTimeMillis) t0)]
+      (is (true? (:timed-out? r)))
+      (is (= :timed-out (:status r)))
+      (is (< elapsed 12000) (str "took " elapsed "ms")))))
 
 (deftest launch!-does-not-time-out-inside-its-budget
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (with-redefs [core/nido-root (constantly (str tmp))]
-        (fs/create-dirs (cstate/run-dir "r1"))
-        (let [result (agent/launch!
-                       {:run-id        "r1"
-                        :cwd           (str tmp)
-                        :first-message "/x"
-                        :claude-bin    fake-claude
-                        :budget        "5m"
-                        :env           {"FAKE_CLAUDE_SESSION_ID" "s"}})]
-          (is (false? (:timed-out? result)))))
-      (finally (fs/delete-tree tmp)))))
+  (with-home [tmp "r1"]
+    (is (false? (:timed-out? (agent/launch! (call tmp "r1")))))))
 
 (deftest launch!-refuses-an-undeclared-or-unreadable-budget
-  ;; This replaces a test called launch!-no-timeout-by-default, which asserted
-  ;; the behaviour being removed: no budget meant no timer, so the default was
-  ;; unbounded. The refusal has to happen BEFORE the spawn — parsed beside the
-  ;; timer it arms, it would throw with claude already running and nothing left
-  ;; to stop it, which is the state being refused plus an orphan.
+  ;; The refusal has to happen BEFORE the spawn: parsed beside the timer it arms, it would throw
+  ;; with the agent already running and nothing left to stop it.
   (doseq [[label b reason] [["absent"     nil          :budget-undeclared]
                             ["blank"      ""           :budget-undeclared]
                             ["wrong unit" "1w"         :budget-unreadable]
@@ -203,262 +108,206 @@
       (is (= reason (:reason (ex-data e))) label)
       (is (seq (:hint (ex-data e))) (str label " must say what to do"))))
   (is (= 28800000 (agent/parse-budget-ms "8h")))
-  (is (= 1000 (agent/parse-budget-ms "1s"))))
+  (is (= 1000 (agent/parse-budget-ms "1s")))
+  (with-home [tmp "r1"]
+    (let [marker (str (fs/path tmp "spawned"))]
+      (is (thrown? clojure.lang.ExceptionInfo
+                   (agent/launch! (call tmp "r1" :budget nil :bin (script tmp (str "touch " marker))))))
+      (is (not (fs/exists? marker)) "nothing was spawned"))))
 
-(deftest build-cmd-includes-mcp-and-add-dirs-when-given
-  (let [cmd (#'agent/build-cmd {:claude-bin "claude" :first-message "hi"
-                                :mcp-config "/s/mcp.json" :add-dirs ["/opt/nido"]})]
-    (is (= ["--mcp-config" "/s/mcp.json"]
-           (->> cmd (drop-while #(not= % "--mcp-config")) (take 2))))
-    (is (= ["--add-dir" "/opt/nido"]
-           (->> cmd (drop-while #(not= % "--add-dir")) (take 2))))
-    (is (= "hi" (last cmd))))                      ; positional stays last
-  (let [cmd (#'agent/build-cmd {:claude-bin "claude" :first-message "hi"})]
-    (is (not (some #{"--mcp-config" "--add-dir"} cmd)))))
+(deftest a-budget-is-cut-to-the-deadline
+  (binding [agent/*deadline-ms* (+ (System/currentTimeMillis) 60000)]
+    (is (<= 55000 (agent/capped-budget-ms 3600000) 60000)))
+  (binding [agent/*deadline-ms* (- (System/currentTimeMillis) 1)]
+    (is (zero? (agent/capped-budget-ms 3600000))))
+  (is (= 5 (agent/capped-budget-ms 5)) "no deadline bound: the budget itself"))
 
 (deftest launch!-redirects-stderr-to-err-file-when-given
-  (let [tmp (fs/create-temp-dir)]
-    (with-redefs [core/nido-root (constantly (str tmp))]
-      (fs/create-dirs (cstate/run-dir "r-err"))
-      (let [err-path (str (fs/path tmp "agent.err.log"))]
-        (agent/launch! {:run-id "r-err" :cwd (str tmp)
-                        :first-message "/x" :claude-bin fake-claude
-                        :budget "5m"
-                        :claude-session-id "sid" :err-file err-path})
-        (is (fs/exists? err-path) "stderr is captured to the given file")))))
+  (with-home [tmp "r-err"]
+    (let [err-path (str (fs/path tmp "agent.err.log"))]
+      (agent/launch! (call tmp "r-err" :bin (script tmp "echo oops >&2; echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"x\"}'")
+                           :err-file err-path))
+      (is (= "oops\n" (slurp err-path)) "stderr is captured to the given file")
+      (is (not (str/includes? (slurp (cstate/run-agent-log "r-err")) "oops")) "and not into the log"))))
+
+(deftest launch!-merges-stderr-into-the-log-when-no-err-file-is-named
+  (with-home [tmp "r-err"]
+    (agent/launch! (call tmp "r-err" :bin (script tmp "echo oops >&2")))
+    (is (str/includes? (slurp (cstate/run-agent-log "r-err")) "oops")
+        "a vendor's refusal printed on stderr is where its adapter reads it")))
 
 (deftest launch!-writes-its-transcript-to-out-file-when-given
+  (with-home [tmp "r-out"]
+    (let [out-path (str (fs/path tmp "fix-lower-round-1.log"))
+          r        (agent/launch! (call tmp "r-out" :env {"FAKE_CLAUDE_SESSION_ID" "s-out"}
+                                        :out-file out-path))]
+      (is (str/includes? (slurp out-path) "\"subtype\":\"init\""))
+      (is (not (fs/exists? (cstate/run-agent-log "r-out")))
+          "and nothing goes to the run's shared log")
+      (is (= "s-out" (:session-id r)) "the report is read from the named file")
+      (is (= out-path (:log-path r))))))
+
+(deftest a-call-outside-any-run-names-its-log
   (let [tmp (fs/create-temp-dir)]
     (try
-      (with-redefs [core/nido-root (constantly (str tmp))]
-        (fs/create-dirs (cstate/run-dir "r-out"))
-        (let [out-path (str (fs/path tmp "fix-lower-round-1.log"))
-              result   (agent/launch! {:run-id "r-out" :cwd (str tmp)
-                                       :first-message "/x" :claude-bin fake-claude
-                                       :budget "5m"
-                                       :env {"FAKE_CLAUDE_SESSION_ID" "s-out"}
-                                       :out-file out-path})]
-          (is (str/includes? (slurp out-path) "\"subtype\":\"init\"")
-              "the whole stream-json transcript goes to the named file")
-          (is (not (fs/exists? (cstate/run-agent-log "r-out")))
-              "and nothing goes to the run's shared log, where a second agent's
-               lines would merge with it beyond separating")
-          (is (= "s-out" (:claude-session-id result))
-              "redirecting the transcript must not cost the caller the events
-               launch! parses out of it")))
+      (is (thrown? clojure.lang.ExceptionInfo
+                   (agent/launch! {:cwd (str tmp) :first-message "/x" :bin fake-claude :budget "5m"}))
+          "no run and no log: nowhere to read its report from")
+      (let [log (str (fs/path tmp "judge.log"))
+            r   (agent/launch! {:cwd (str tmp) :first-message "/x" :bin fake-claude :budget "5m"
+                                :out-file log})]
+        (is (= :answered (:status r)))
+        (is (fs/exists? log)))
       (finally (fs/delete-tree tmp)))))
 
-(deftest launch!-without-out-file-still-writes-the-shared-agent-log
-  ;; The default is what every launch outside the fix stage relies on, including
-  ;; the coordinator runs `reconcile/agent-log-reached-result?` settles from.
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (with-redefs [core/nido-root (constantly (str tmp))]
-        (fs/create-dirs (cstate/run-dir "r-default"))
-        (agent/launch! {:run-id "r-default" :cwd (str tmp)
-                        :first-message "/x" :claude-bin fake-claude
-                        :budget "5m" :env {"FAKE_CLAUDE_SESSION_ID" "s"}})
-        (is (str/includes? (slurp (cstate/run-agent-log "r-default")) "\"type\":\"result\"")
-            "an unredirected launch still lands in agent.log"))
-      (finally (fs/delete-tree tmp)))))
-
-(deftest build-cmd-tools-flag-disables-tools
-  (let [cmd (#'agent/build-cmd {:claude-bin "claude" :first-message "hi" :tools ""})]
-    (is (= ["--tools" ""]
-           (->> cmd (drop-while #(not= % "--tools")) (take 2)))
-        "emits --tools with the given (empty) value to disable all tools")
-    (is (< (.indexOf cmd "--tools") (.indexOf cmd "--"))
-        "--tools precedes the -- option terminator")))
-
-(deftest a-tool-restricted-launch-reaches-no-ambient-mcp-server
-  ;; --tools narrows only the built-in set. Without --strict-mcp-config the
-  ;; report-only warden launched holding ~140 MCP tools discovered from cwd,
-  ;; incident and team-membership writes among them, and used them.
-  (let [cmd (#'agent/build-cmd {:claude-bin "claude" :first-message "hi" :tools ""})]
-    (is (some #{"--strict-mcp-config"} cmd)
-        "a launch that restricts tools must not inherit MCP servers from its cwd")
-    (is (not (some #{"--mcp-config"} cmd))
-        "and names none, so it holds no MCP server at all")
-    (is (= ["--" "hi"] (take-last 2 cmd)) "the prompt is still the trailing positional"))
-  (let [cmd (#'agent/build-cmd {:claude-bin "claude" :first-message "hi" :tools ""
-                                :mcp-config "/grant.json"})]
-    (is (and (some #{"--strict-mcp-config"} cmd) (some #{"/grant.json"} cmd))
-        "a server granted outright is the only one it holds")))
-
-(deftest a-confined-launch-is-denied-whatever-its-rules-do-not-allow
-  ;; Under --dangerously-skip-permissions an allow rule restricts nothing: the amender's
-  ;; confinement exists only if the skip is traded for dontAsk.
-  (let [cmd (#'agent/build-cmd {:claude-bin "claude" :first-message "hi" :tools "Read,Bash"
-                                :allowed ["Read" "Bash(jj log:*)"]})]
-    (is (not (some #{"--dangerously-skip-permissions"} cmd)) "a confined launch skips no permission")
-    (is (= ["--permission-mode" "dontAsk" "--allowedTools" "Read" "Bash(jj log:*)" "--disallowedTools"]
-           (->> cmd (drop-while #(not= "--permission-mode" %)) (take 6)))
-        "every call the rules do not match is denied rather than asked about")
-    (is (= ["--" "hi"] (take-last 2 cmd))))
-  (is (some #{"--dangerously-skip-permissions"}
-            (#'agent/build-cmd {:claude-bin "claude" :first-message "hi"}))
-      "an unconfined launch is unchanged"))
-
-(deftest build-cmd-omits-tools-when-absent
-  (let [cmd (#'agent/build-cmd {:claude-bin "claude" :first-message "hi"})]
-    (is (not (some #{"--tools"} cmd)) "no --tools flag when :tools is not given")
-    (is (not (some #{"--strict-mcp-config"} cmd))
-        "an unrestricted launch keeps the MCP servers its cwd configures")))
-
-(deftest build-cmd-passes-a-model-only-when-one-is-named
-  ;; Omitting is not the same as naming the default: a launch that passes no
-  ;; model gets whatever the CLI would have chosen, which is what every caller
-  ;; had before the key existed.
-  (let [cmd (#'agent/build-cmd {:claude-bin "claude" :first-message "hi" :model "sonnet"})]
-    (is (= ["--model" "sonnet"]
-           (->> cmd (drop-while #(not= % "--model")) (take 2))))
-    (is (= "hi" (last cmd)) "the prompt is still the trailing positional"))
-  (is (not (some #{"--model"} (#'agent/build-cmd {:claude-bin "claude" :first-message "hi"})))
-      "no key, no flag"))
-
-(deftest launch!-runs-claude-on-the-model-it-was-given
-  ;; build-cmd has always honoured :model; this pins that launch! hands it on.
-  ;; It did not, so every :fixer-model a caller named was dropped on the way to
-  ;; the command line and the fixer ran on the CLI's default.
-  (let [tmp (fs/create-temp-dir)
-        argv-of (fn [opts]
-                  (let [f (str (fs/path tmp (str (random-uuid) ".argv")))]
-                    (agent/launch! (merge {:run-id "r-model" :cwd (str tmp)
-                                           :first-message "/x" :claude-bin fake-claude
-                                           :budget "5m"
-                                           :env {"FAKE_CLAUDE_ARGV_FILE" f}}
-                                          opts))
-                    (str/split-lines (slurp f))))]
-    (try
-      (with-redefs [core/nido-root (constantly (str tmp))]
-        (fs/create-dirs (cstate/run-dir "r-model"))
-        (is (= ["--model" "opus"]
-               (->> (argv-of {:model "opus"}) (drop-while #(not= % "--model")) (take 2))))
-        (is (not (some #{"--model"} (argv-of {})))
-            "a launch naming no model still leaves the CLI's choice alone"))
-      (finally (fs/delete-tree tmp)))))
-
-;; ── nothing a headless agent starts may outlive its turn ────────────────────
-
-(deftest a-headless-agent-is-offered-no-way-to-schedule-itself-or-ask-a-dialog
-  ;; CLAUDE_CODE_DISABLE_CRON removes the Cron tools but not ScheduleWakeup, and
-  ;; a wakeup scheduled by a headless agent has no session left to wake.
-  (let [cmd (#'agent/build-cmd {:claude-bin "claude" :first-message "hi" :tools ""})]
-    (is (= ["--disallowedTools" "ScheduleWakeup" "AskUserQuestion"]
-           (take 3 (drop-while #(not= "--disallowedTools" %) cmd))))
-    (is (= ["--" "hi"] (take-last 2 cmd))
-        "and the variadic flag cannot swallow the prompt")))
+(deftest launch!-runs-the-agent-on-the-model-it-was-given
+  (with-home [tmp "r-model"]
+    (let [argv-of (fn [more]
+                    (let [f (str (fs/path tmp (str (random-uuid) ".argv")))]
+                      (agent/launch! (merge (call tmp "r-model" :env {"FAKE_CLAUDE_ARGV_FILE" f}) more))
+                      (str/split-lines (slurp f))))]
+      (is (= ["--model" "opus"] (->> (argv-of {:model "opus"}) (drop-while #(not= % "--model")) (take 2))))
+      (is (not (some #{"--model"} (argv-of {}))) "naming no model leaves the CLI's choice alone"))))
 
 (deftest a-headless-agent-runs-everything-in-the-foreground-whatever-the-caller-asks
-  ;; The 2026-09-11 claim run ended its turn waiting on a background review;
-  ;; --print dropped the review at its ten-minute idle ceiling and the run never
-  ;; finished. A caller cannot opt back in: the settings are merged last.
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (with-redefs [core/nido-root (constantly (str tmp))]
-        (fs/create-dirs (cstate/run-dir "r1"))
-        (let [env-file (str (fs/path tmp "env"))]
-          (agent/launch! {:run-id "r1" :cwd (str tmp) :first-message "/x"
-                          :claude-bin fake-claude :budget "5m"
-                          :env {"FAKE_CLAUDE_ENV_FILE" env-file
-                                "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS" "0"
-                                "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS" "600000"}})
-          (let [lines (set (str/split-lines (slurp env-file)))]
-            (is (contains? lines "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1")
-                "no run_in_background on Bash or Agent, whatever :env said")
-            (is (contains? lines "CLAUDE_CODE_DISABLE_CRON=1") "no cron tools")
-            (is (contains? lines "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0")
-                "claude sets no ceiling of its own — the budget is the one clock")
-            (is (contains? lines (str "FAKE_CLAUDE_ENV_FILE=" env-file))
-                "and the caller's other variables still reach the child"))))
-      (finally (fs/delete-tree tmp)))))
-
-(deftest usage-limit-reads-only-a-rejection
-  (is (= {:type "five_hour" :resets-at-ms 1790077200000}
-         (#'agent/usage-limit {:type "rate_limit_event"
-                             :rate_limit_info {:status "rejected" :resetsAt 1790077200
-                                               :rateLimitType "five_hour"}})))
-  (is (nil? (#'agent/usage-limit {:type "rate_limit_event"
-                                :rate_limit_info {:status "allowed_warning" :resetsAt 1}})))
-  (is (nil? (#'agent/usage-limit nil))))
+  (with-home [tmp "r1"]
+    (let [env-file (str (fs/path tmp "env"))]
+      (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_ENV_FILE" env-file
+                                          "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS" "0"
+                                          "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS" "600000"
+                                          "CLAUDECODE" "1"}))
+      (let [lines (set (str/split-lines (slurp env-file)))]
+        (is (contains? lines "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1") "whatever :env said")
+        (is (contains? lines "CLAUDE_CODE_DISABLE_CRON=1"))
+        (is (contains? lines "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0"))
+        (is (not-any? #(str/starts-with? % "CLAUDECODE=") lines) "an adapter's nil removes a variable")
+        (is (contains? lines (str "FAKE_CLAUDE_ENV_FILE=" env-file))
+            "and the caller's other variables still reach the child")))))
 
 (deftest launch!-surfaces-the-usage-limit-that-rejected-it
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (with-redefs [core/nido-root (constantly (str tmp))]
-        (fs/create-dirs (cstate/run-dir "r1"))
-        (let [result (agent/launch!
-                       {:run-id "r1" :cwd (str tmp) :first-message "/x"
-                        :claude-bin fake-claude :budget "5m"
-                        :env {"FAKE_CLAUDE_EXIT_CODE" "1"
-                              "FAKE_CLAUDE_RATE_LIMIT_STATUS" "rejected"}})]
-          (is (= "five_hour" (-> result :usage-limit :type))))
-        (is (nil? (:usage-limit (agent/launch!
-                                  {:run-id "r1" :cwd (str tmp) :first-message "/x"
-                                   :claude-bin fake-claude :budget "5m"
-                                   :env {"FAKE_CLAUDE_RATE_LIMIT_STATUS" "allowed"}})))))
-      (finally (fs/delete-tree tmp)))))
+  (with-home [tmp "r1"]
+    (let [r (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_EXIT_CODE" "1"
+                                                "FAKE_CLAUDE_RATE_LIMIT_STATUS" "rejected"}))]
+      (is (= :unavailable (:status r)))
+      (is (= "five_hour" (-> r :usage-limit :type)))
+      (is (= :usage-limit (-> r :unavailable :signal))))
+    (is (nil? (:usage-limit (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_RATE_LIMIT_STATUS" "allowed"})))))))
+
+(deftest an-answered-schema-call-keeps-its-answer-at-out-path
+  (with-home [tmp "r1"]
+    (let [out  (str (fs/path tmp "out.json"))
+          ev   (json/generate-string {:type "result" :subtype "success" :is_error false :result ""
+                                      :structured_output {:findings []}})
+          r    (agent/launch! (call tmp "r1" :schema "{}" :out-path out
+                                    :bin (script tmp (str "echo '" ev "'"))))]
+      (is (= :answered (:status r)))
+      (is (= {:findings []} (json/parse-string (slurp out) true))))
+    (testing "a schema call that ended in prose answered nothing the schema asked for"
+      (let [out (str (fs/path tmp "out2.json"))
+            r   (agent/launch! (call tmp "r1" :schema "{}" :out-path out))]
+        (is (= :failed (:status r)))
+        (is (not (fs/exists? out)))))))
+
+(deftest a-call-its-agent-cannot-make-is-failed-without-a-spawn
+  (with-home [tmp "r1"]
+    (let [marker (str (fs/path tmp "spawned"))
+          r (agent/launch! (call tmp "r1" :agent :codex :tools :full
+                                 :bin (script tmp (str "touch " marker))))]
+      (is (= :failed (:status r)))
+      (is (str/includes? (:why r) "read-only"))
+      (is (not (fs/exists? marker))))))
+
+(deftest a-call-whose-agent-will-not-start-is-failed-not-thrown
+  (with-home [tmp "r1"]
+    (let [r (agent/launch! (call tmp "r1" :bin (str tmp "/no-such-binary")))]
+      (is (= :failed (:status r)) "under a run, the lock wrapper's exec fails and says so in the log")
+      (is (str/includes? (:why r) "No such file")))
+    (let [r (agent/launch! (-> (call tmp "r1" :bin (str tmp "/no-such-binary") :out-file (str tmp "/l.log"))
+                               (dissoc :run-id)))]
+      (is (= :failed (:status r)))
+      (is (str/includes? (:why r) "could not start")))))
+
+(deftest an-unknown-agent-is-refused
+  (with-home [tmp "r1"]
+    (is (= :unknown-agent (:reason (ex-data (try (agent/launch! (call tmp "r1" :agent :nobody)) nil
+                                                 (catch clojure.lang.ExceptionInfo e e))))))))
+
+;; ── a degenerate stream ─────────────────────────────────────────────────────
+
+(defn- copied
+  "`copy-stream!` over `s` with `degenerate`: [what it answered, what it wrote]."
+  [s degenerate]
+  (let [f (str (fs/create-temp-file))]
+    [(#'agent/copy-stream! (java.io.StringReader. s) f identity degenerate) (slurp f)]))
+
+(deftest the-copier-stops-where-the-watch-trips
+  (let [watch (fn [l] (cond (> (count l) (* 4 1024 1024)) :line-cap
+                            (re-find #"\s{65537}" l) :whitespace-run))
+        [why out] (copied (str "codex\n{\"findings\": []}" (apply str (repeat 200000 \space)) "}") watch)]
+    (is (= :whitespace-run why))
+    (is (< (count out) 140000) "cut near where it tripped, not copied whole"))
+  (is (= :whitespace-run (first (copied (apply str (repeat 70000 "\n")) #(when (re-find #"\s{65537}" %) :whitespace-run))))
+      "blank lines run on into one whitespace run")
+  (is (= [nil "a\nb\nc"] (copied "a\nb\nc" (constantly nil))) "an ordinary stream is copied whole")
+  (is (= [nil "a\n"] (copied "a\n" nil)) "with no watch, nothing is asked"))
+
+(deftest a-running-codex-that-runs-to-whitespace-is-stopped
+  ;; Through the real pipe: the watch, not the budget, ends a reply that never stops.
+  (let [dir (fs/create-temp-dir)
+        log (str (fs/path dir "l.log"))
+        bin (script dir "cat >/dev/null; printf 'exec\\nrg x\\n'; yes ' ' | tr -d '\\n'")
+        t0  (System/currentTimeMillis)
+        r   (agent/launch! {:agent :codex :tools :read-only :cwd (str dir) :first-message "p"
+                            :bin bin :budget "60s" :out-file log})]
+    (is (= :unavailable (:status r)))
+    (is (= :degenerate-output (-> r :unavailable :signal)))
+    (is (not (:timed-out? r)))
+    (is (< (- (System/currentTimeMillis) t0) 30000) "stopped by its stream, long before its budget")
+    (is (re-find #"^exec \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\nrg x\n" (slurp log))
+        "the adapter keeps each line: the exec header carries the time it was seen")))
+
+;; ── a log read again ────────────────────────────────────────────────────────
+
+(deftest a-log-is-read-again-by-the-agent-that-wrote-it
+  (let [f (str (fs/create-temp-file))]
+    (spit f "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s9\"}\n")
+    (is (= "s9" (:session-id (agent/read-log :claude f))))
+    (is (= "s9" (:session-id (agent/read-log nil f))) "nil: the default a call naming none runs on")
+    (is (= :failed (:status (agent/read-log :codex f))) "codex reads it as its own, and finds no answer")))
+
+;; ── the run's lock ──────────────────────────────────────────────────────────
 
 (deftest a-run-is-live-exactly-while-its-agent-runs
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (with-redefs [core/nido-root (constantly (str tmp))]
-        (fs/create-dirs (cstate/run-dir "r-live"))
-        (is (not (runs/live? "r-live")) "no agent ever started: no lock to hold")
-        (let [seen   (promise)
-              launch (future (agent/launch! {:run-id "r-live" :cwd (str tmp) :first-message "/x"
-                                             :claude-bin fake-claude :budget "5m"
-                                             :env {"FAKE_CLAUDE_DELAY_MS" "1500"}}))]
-          (loop [n 0]
-            (if (or (runs/live? "r-live") (> n 100))
-              (deliver seen (runs/live? "r-live"))
-              (do (Thread/sleep 20) (recur (inc n)))))
-          (is (true? @seen) "the agent process holds its run's lock while it runs")
-          (is (= 0 (:exit-code @launch)))
-          (is (not (runs/live? "r-live")) "the lock goes with the agent")))
-      (finally (fs/delete-tree tmp)))))
+  (with-home [tmp "r-live"]
+    (is (not (runs/live? "r-live")) "no agent ever started: no lock to hold")
+    (let [launch (future (agent/launch! (call tmp "r-live" :env {"FAKE_CLAUDE_DELAY_MS" "1500"})))
+          seen   (loop [n 0]
+                   (if (or (runs/live? "r-live") (> n 100))
+                     (runs/live? "r-live")
+                     (do (Thread/sleep 20) (recur (inc n)))))]
+      (is (true? seen) "the agent process holds its run's lock while it runs")
+      (is (= 0 (:exit-code @launch)))
+      (is (not (runs/live? "r-live")) "the lock goes with the agent"))))
 
 (deftest the-agent-not-its-launcher-holds-the-run-lock
   (let [cmd (#'agent/holding-run-lock "/runs/r/run.lock" ["claude" "--print"])]
     (is (= ["python3" "-c"] (take 2 cmd)))
-    (is (= ["/runs/r/run.lock" "claude" "--print"] (drop 3 cmd))
-        "the wrapper is handed the lock and then the command it becomes")))
+    (is (= ["/runs/r/run.lock" "claude" "--print"] (drop 3 cmd)))))
 
 (deftest agents-launched-together-under-one-run-each-hold-their-own-lock
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (with-redefs [core/nido-root (constantly (str tmp))]
-        (fs/create-dirs (cstate/run-dir "r-par"))
-        (let [go #(future (agent/launch! {:run-id "r-par" :cwd (str tmp) :first-message "/x"
-                                           :claude-bin fake-claude :budget "5m"
-                                           :env {"FAKE_CLAUDE_DELAY_MS" "800"}}))
-              a  (go) b (go)]
-          (is (= [0 0] [(:exit-code @a) (:exit-code @b)]) "neither launch is refused the lock")
-          (is (not (runs/live? "r-par")))))
-      (finally (fs/delete-tree tmp)))))
+  (with-home [tmp "r-par"]
+    (let [go #(future (agent/launch! (call tmp "r-par" :env {"FAKE_CLAUDE_DELAY_MS" "800"})))
+          a  (go) b (go)]
+      (is (= [0 0] [(:exit-code @a) (:exit-code @b)]) "neither launch is refused the lock")
+      (is (not (runs/live? "r-par"))))))
 
 (deftest a-run-against-a-workstream-is-found-from-the-workstream
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (with-redefs [core/nido-root (constantly (str tmp))]
-        (fs/create-dirs (cstate/run-dir "r-ws"))
-        (spit (cstate/run-edn-path "r-ws") (pr-str {:project :brian :workstream-id "ws-1"}))
-        (let [launch (future (agent/launch! {:run-id "r-ws" :cwd (str tmp) :first-message "/x"
-                                             :claude-bin fake-claude :budget "5m"
-                                             :env {"FAKE_CLAUDE_DELAY_MS" "1500"}}))]
-          (loop [n 0]
-            (when (and (empty? (runs/live-runs :brian "ws-1")) (< n 100))
-              (Thread/sleep 20) (recur (inc n))))
-          (is (= ["r-ws"] (runs/live-runs :brian "ws-1")))
-          @launch
-          (is (= [] (runs/live-runs :brian "ws-1")) "a run whose agent exited is not live")))
-      (finally (fs/delete-tree tmp)))))
-
-(deftest build-cmd-leaves-a-prompt-too-large-for-an-argument-to-stdin
-  (let [small (#'agent/build-cmd {:claude-bin "claude" :first-message "hi"})
-        big   (apply str (repeat 150000 "x"))
-        large (#'agent/build-cmd {:claude-bin "claude" :first-message big})]
-    (is (= ["--" "hi"] (take-last 2 small)))
-    (is (not-any? #{big "--"} large) "Linux refuses an argument over 128 KiB; stdin carries it")
-    (is (#'agent/prompt-on-stdin? big))
-    (is (not (#'agent/prompt-on-stdin? "hi")))))
+  (with-home [tmp "r-ws"]
+    (spit (cstate/run-edn-path "r-ws") (pr-str {:project :brian :workstream-id "ws-1"}))
+    (let [launch (future (agent/launch! (call tmp "r-ws" :env {"FAKE_CLAUDE_DELAY_MS" "1500"})))]
+      (loop [n 0]
+        (when (and (empty? (runs/live-runs :brian "ws-1")) (< n 100))
+          (Thread/sleep 20) (recur (inc n))))
+      (is (= ["r-ws"] (runs/live-runs :brian "ws-1")))
+      @launch
+      (is (= [] (runs/live-runs :brian "ws-1")) "a run whose agent exited is not live"))))

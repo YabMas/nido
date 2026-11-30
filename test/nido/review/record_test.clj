@@ -15,7 +15,7 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.report :as report]
    [nido.coordinator.report.model :as model]
-   [nido.review.codex :as codex]
+   [nido.review.launch :as launch]
    [nido.review.record :as record]
    [nido.review.retreat :as retreat]
    [nido.review.settled :as settled]
@@ -949,7 +949,7 @@
   (let [tmp  (str (fs/create-temp-dir))
         sent (atom nil)]
     (with-redefs [cstate/run-dir (fn [_] tmp)
-                  codex/run-reviewer! (fn [{:keys [prompt out-path log-path]}]
+                  launch/run-reviewer! (fn [{:keys [prompt out-path log-path]}]
                                         (reset! sent prompt)
                                         (spit out-path "{}")
                                         {:exit 0 :log-path log-path :judged-by {:reviewer :codex}})]
@@ -3081,7 +3081,7 @@
   (let [dir (str (fs/create-temp-dir))]
     (try
       (with-redefs [cstate/run-dir       (constantly dir)
-                    codex/run-reviewer!  (fn [{:keys [out-path]}]
+                    launch/run-reviewer!  (fn [{:keys [out-path]}]
                                            (spit out-path "{}")
                                            {:exit 0 :log-path "l" :judged-by stand-in})]
         (is (= stand-in (:judged-by (#'record/run-round! {:run-id "r" :kind :baseline-review
@@ -3094,7 +3094,7 @@
         sent (atom nil)]
     (try
       (with-redefs [cstate/run-dir      (constantly dir)
-                    codex/run-reviewer! (fn [{:keys [prompt]}]
+                    launch/run-reviewer! (fn [{:keys [prompt]}]
                                           (reset! sent prompt)
                                           {:exit 1 :log-path "l" :judged-by {:reviewer :codex}})]
         (#'record/run-round! {:run-id "r" :kind :baseline-review :prompt "THE CHECKS"})
@@ -3113,7 +3113,7 @@
         line "ERROR: Selected model is at capacity. Please try a different model."]
     (try
       (with-redefs [cstate/run-dir      (constantly dir)
-                    codex/run-reviewer! (fn [_] {:exit 1 :log-path "l" :judged-by {:reviewer :codex}
+                    launch/run-reviewer! (fn [_] {:exit 1 :log-path "l" :judged-by {:reviewer :codex}
                                                  :unavailable {:signal :capacity :message line}})]
         (let [r (#'record/run-round! {:run-id "r" :kind :baseline-review :prompt "p"})]
           (is (= :reviewer-unavailable (:outcome r))

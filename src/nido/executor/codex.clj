@@ -1,0 +1,187 @@
+(ns nido.executor.codex
+  "The codex adapter, for `nido.coordinator.agent/launch!`'s one-shot call only: codex runs no Turn.
+
+   A call given as nido's data — prompt, answer schema, a read-only tools profile — becomes one
+   `codex exec` command line in its read-only sandbox, and the log it streams is read back as the
+   call's report: its answer, why it could not run (quota, rate limit, credential, capacity, in
+   the vendor's words), whether a command it ran failed, and its token usage. A run whose stream
+   degenerates — a whitespace run or a line past any answer's size — is stopped by launch!'s watch
+   on its output, which asks `degenerate` here.
+
+   Everything codex-specific stays here: its flags and sandbox, its output-schema and last-message
+   files, its log format and the signatures of its vendor's refusals."
+  (:require [cheshire.core :as json]
+            [clojure.java.io :as io]
+            [clojure.string :as str]))
+
+(defn- answer-file
+  "Where codex writes a call's last message — its answer — beside the log at `log-path`."
+  [log-path]
+  (str log-path ".answer"))
+
+(defn- schema-file
+  "Where a call's answer schema is written for codex, beside the log at `log-path`."
+  [log-path]
+  (str log-path ".schema.json"))
+
+(defn- stamp-line
+  "`line` as the log keeps it: codex's `exec` header stamped with the time it was read, since
+   codex's log carries no clock of its own and the command a judge sat in is otherwise found only
+   by its place in the stream."
+  [line]
+  (if (= "exec" line)
+    (str "exec " (.truncatedTo (java.time.Instant/now) java.time.temporal.ChronoUnit/SECONDS))
+    line))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]} call-argv
+  "What runs one one-shot call: {:argv :stdin :files :clears :line}, or {:refused <why>} for a call codex
+   cannot make. The prompt goes in on stdin, with `-` as the positional prompt. codex's sandbox is
+   read-only, and it reads the whole disk, so :readable needs no granting; a call that needs to
+   write, or a resume handle, is one it cannot make. Its last message goes to a file beside the
+   log, the schema (when the call has one) to another, and both are cleared before it starts so
+   an earlier attempt's answer is never read as this one's. :line is how each line of its stream
+   is kept in the log (`stamp-line`)."
+  [{:keys [first-message schema tools log-path session-id model bin]}]
+  (cond
+    (not (#{:read-only :none} tools))
+    {:refused (str "codex runs read-only calls only, not " (pr-str (or tools :full)))}
+
+    session-id
+    {:refused "codex calls cannot be resumed"}
+
+    :else
+    {:argv   (cond-> [(or bin "codex") "exec" "--skip-git-repo-check" "-s" "read-only"]
+               schema                (into ["--output-schema" (schema-file log-path)])
+               (string? model)       (into ["-m" model])
+               true                  (into ["-o" (answer-file log-path) "-"]))
+     :stdin  (str first-message)
+     :files  (cond-> {} schema (assoc (schema-file log-path) schema))
+     :clears [(answer-file log-path)]
+     :line   stamp-line}))
+
+(def ^:private degenerate-whitespace-run
+  "How many whitespace characters in a row end a reading as degenerate. A judge's answer is a few
+   kilobytes of JSON and a command's output is source text; neither holds a blank run this long.
+   A runaway answer does: 15.8 million spaces after 14 KB of valid JSON, generated for thirty
+   minutes until codex's own next request was refused for its size."
+  65536)
+
+(def ^:private degenerate-line-chars
+  "How long one line of the stream may grow before the reading is degenerate, whatever it holds —
+   well under the 10 MiB a codex request may carry, which a final message past it can only fail."
+  (* 4 1024 1024))
+
+(def ^:private whitespace-run
+  (re-pattern (str "\\s{" (inc degenerate-whitespace-run) "}")))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :keyword]]} degenerate
+  "Why `line` of a running call's stream — a line as far as it has been written, run on over the
+   blank lines before it — shows it degenerate: :line-cap or :whitespace-run; nil when it does
+   not."
+  [line]
+  (cond (> (count line) degenerate-line-chars) :line-cap
+        (re-find whitespace-run line)          :whitespace-run))
+
+(def ^:private unavailability-signatures
+  "What codex prints when the agent could not be run, as against when it ran and the call failed.
+
+   Each row is a phrase codex emits for a condition outside the call — a billing quota, a rate
+   limit, a credential, the model being at capacity — or for an answer too large to send back,
+   which is the model sampling a degenerate reply. What they share is that the run says nothing
+   about what it was asked.
+
+   Literal vendor phrasing, and deliberately narrow. A looser pattern that also matched an ordinary
+   failure would report a working agent as an absent one. A phrase codex re-words falls back to the
+   unclassified reading, which costs a classification and nothing else — the cheap direction.
+
+   Rows are matched against a line with its typographic punctuation made ASCII, so a row is written
+   with a plain apostrophe and survives codex switching between ' and ’. Order decides ties."
+  [{:signal :usage-limit  :re #"(?i)hit your usage limit"}
+   {:signal :usage-limit  :re #"(?i)usage limit reached"}
+   {:signal :rate-limited :re #"(?i)429 too many requests"}
+   {:signal :capacity     :re #"(?i)selected model is at capacity"}
+   {:signal :degenerate-output :re #"(?i)string too long.*maximum length"}
+   {:signal :unauthorized :re #"(?i)401 unauthorized"}
+   {:signal :unauthorized :re #"(?i)\bnot logged in\b"}])
+
+(def ^:private tail-chars
+  "How much of the END of a log to classify against. The line saying how the run stopped is the
+   last thing in it; reading the body would match an agent DISCUSSING a rate limit in what it was
+   reading."
+  8192)
+
+(defn- log-tail [path n]
+  (try
+    (let [s (slurp (str path))]
+      (cond-> s (> (count s) n) (subs (- (count s) n))))
+    (catch Throwable _ nil)))
+
+(defn- ascii-punctuation [line]
+  (str/replace line #"[\x{2018}\x{2019}\x{201C}\x{201D}]"
+               {"‘" "'" "’" "'" "“" "\"" "”" "\""}))
+
+(defn- unavailability
+  "Why the agent could not be run, read out of `tail` — {:signal :message :retry-at} with the line
+   VERBATIM, the only place the remedy and the reset hour exist — or nil. The LAST matching line,
+   because codex retries internally and narrates each attempt."
+  [tail]
+  (when tail
+    (let [lines (str/split-lines tail)]
+      (some (fn [{:keys [signal re]}]
+              (when-let [line (some-> (last (filter #(re-find re (ascii-punctuation %)) lines)) str/trim)]
+                (let [when-back (second (re-find #"(?i)try again at (.+?)\.?\s*$" line))]
+                  (cond-> {:signal signal :message line}
+                    when-back (assoc :retry-at when-back)))))
+            unavailability-signatures))))
+
+(defn- usage-footer?
+  "Whether `line` is part of the token count codex prints after a run ends, even a failed one."
+  [line]
+  (boolean (re-matches #"(?i)tokens used|[\d,]+" line)))
+
+(defn- last-line
+  "The line of the log most likely to say why codex stopped: the last line beginning `ERROR`, else
+   the last non-blank line before its token-count footer."
+  [tail]
+  (when-let [lines (some->> tail str/split-lines (map str/trim) (remove str/blank?) reverse
+                            (drop-while usage-footer?) seq)]
+    (or (first (filter #(str/starts-with? % "ERROR") lines)) (first lines))))
+
+(def ^:private failed-command
+  "How codex's stream ends an `exec` block whose command did not succeed: ` exited <n> in <t>`."
+  #"(?m)^\s*exited -?\d+ in \d")
+
+(defn- tokens-used
+  "The rounded total codex prints after `tokens used`, or nil."
+  [log]
+  (some->> (re-seq #"(?m)^tokens used\s*\n([\d,]+)" (str log)) last second
+           (#(str/replace % "," "")) parse-long))
+
+(defn ^{:malli/schema [:=> [:cat :string] :map]} read-call
+  "The log a call left at `log-path`, with the answer file beside it, read as the call's
+   provider-neutral report — what the log alone says; launch! adds the process's exit and budget:
+     :status        :answered when codex left an answer, else :unavailable when its log says it
+                    could not be run, else :failed
+     :answer        the answer: its JSON parsed when it parses, else its text
+     :result-text   the answer's text
+     :unavailable   {:signal :message :retry-at}
+     :tool-failed?  whether a command it ran exited non-zero
+     :refused-reads none — its read-only sandbox reads the whole disk
+     :usage         {:total n :estimate? true} from its rounded footer
+     :last-line     the line most likely to say why it stopped"
+  [log-path]
+  (let [log    (try (slurp (str log-path)) (catch Throwable _ nil))
+        tail   (log-tail log-path tail-chars)
+        ans    (let [f (io/file (answer-file log-path))]
+                 (when (.exists f) (slurp f)))
+        u      (when-not ans (unavailability tail))
+        total  (tokens-used log)]
+    (cond-> {:status        (cond ans :answered u :unavailable :else :failed)
+             :tool-calls    []
+             :tool-failed?  (boolean (some->> log (re-find failed-command)))
+             :refused-reads []}
+      ans   (assoc :answer (or (try (json/parse-string ans true) (catch Exception _ nil)) ans)
+                   :result-text ans)
+      u     (assoc :unavailable u)
+      total (assoc :usage {:total total :estimate? true})
+      (last-line tail) (assoc :last-line (last-line tail)))))

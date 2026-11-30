@@ -4005,7 +4005,7 @@
   "Whether a warden answer the round cannot use is worth one more launch.
 
    The failures this answers yes to are the ones a second asking can fix: the
-   model wrote tool calls it does not hold (`malformed_tool_use_exhausted`, or an
+   model wrote tool calls it does not hold (its report's :malformed-tool-use cause, or an
    answer `wrote-tool-calls?`), the API turned it away (`:launch-failed` — a 529
    is the common one), or it answered in a shape the parser refuses. Each cost a
    whole round's reviewer fan-out, and a warden retry costs seconds.
@@ -4016,10 +4016,10 @@
    relaunch carrying the identical limit text is all it would add. Never once a ruling
    parsed, either — a launch that errored after writing rulings has given the
    round something, and asking again could only replace it."
-  [{:keys [terminal-reason]} decision {:keys [cause]}]
+  [launch decision {:keys [cause]}]
   (and (not (#{:budget-spent :usage-limited} cause))
        (empty? (:rulings decision))
-       (or (= "malformed_tool_use_exhausted" terminal-reason)
+       (or (= :malformed-tool-use (:cause launch))
            (contains? #{:launch-failed :unusable-answer} cause))))
 
 (defn- restated-warden-prompt
@@ -4250,7 +4250,7 @@
                     ;; this prompt.
                     (agent/launch! {:run-id run-id :cwd run-dir
                                     :first-message message :budget budget
-                                    :tools ""
+                                    :tools :none
                                     :err-file (str (fs/path run-dir "agent.err.log"))})
                     decision (-> (parse-warden-decision result-text design)
                                  (update :rulings #(some->> % (attributed-before (:iter ctx)))))]
@@ -4471,10 +4471,6 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
       (vec (sort (filter #(not= (get a %) (get b %))
                          (into (set (keys a)) (keys b))))))))
 
-(def ^:private file-writing-tools
-  "The tool calls that name the one file they write."
-  #{"Edit" "MultiEdit" "Write" "NotebookEdit"})
-
 (def ^:private amender-jj-reads
   "The jj subcommands an amender may run: each reads the repo and none writes a path in its tree.
    Only with --ignore-working-copy, so that none snapshots the working copy either — a snapshot
@@ -4486,10 +4482,10 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   amender-tools
-  "The launch options that confine an amender — `agent/launch!`'s `:tools` and `:allowed` — so that
+  "The call options that confine an amender — `agent/launch!`'s :confined tools profile — so that
    the only paths it can write are its answer file at `out-path` and the dirs under `cwd` named in
    `permitted`, and the only commands it can run are read-only jj, `check-cmd` verbatim (nil for
-   none) and the plain reads (`cat`, `sed -n`, `grep`) claude itself classes as read-only.
+   none) and the plain reads its agent itself classes as read-only.
 
    The confinement is what makes `amender-trespass` exact. A shell command can write a path it
    never names and name a path it only reads, so attribution read off commands convicted amenders
@@ -4497,41 +4493,30 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
    amender reads the area the implementer edits. With no command that writes, only file-writing
    tools can move a path, and each names the one path it wrote."
   [{:keys [cwd out-path permitted check-cmd]}]
-  (let [;; A rule matches the path as the agent spells it, which may run through a symlink
-        ;; (/tmp, a session home's worktree) or not, so each place gets both spellings.
-        edit (fn [p] (map #(str "Edit(/" % ")")
-                          (distinct [(str (fs/absolutize p)) (str (fs/canonicalize p))])))]
-    {:tools   "Read,Grep,Glob,Write,Edit,Bash"
-     :allowed (vec (concat ["Read" "Grep" "Glob"]
-                           (edit out-path)
-                           (mapcat #(map (fn [r] (str/replace r #"\)$" "/**)"))
-                                         (edit (fs/path cwd %)))
-                                   permitted)
-                           (map #(str "Bash(" % ":*)") amender-jj-reads)
-                           (when check-cmd [(str "Bash(" check-cmd ")")])))}))
+  {:tools          :confined
+   :writable-files [(str out-path)]
+   :writable       (mapv #(str (fs/path cwd %)) permitted)
+   :commands       amender-jj-reads
+   :exact-commands (if check-cmd [check-cmd] [])})
+
+(def ^:private writing-ops
+  "The tool calls of a report that name the one file they write."
+  #{:write :edit :write-unknown})
 
 (defn- transcript-write-calls
-  "Every file-writing tool call in an agent's stream-json transcript, in the order it made them, as
-   {:name :input :path}, less the calls whose result came back an error — a write the permission
-   rules denied, an edit whose old text was not there — since those wrote nothing. A call with no
-   result yet (the agent was killed mid-write) counts. An absent or unparseable transcript shows
-   nothing."
+  "Every file-writing tool call in an agent's transcript, as its adapter reads it (`agent/read-log`)
+   — its report's :tool-calls of a writing op — in the order it made them, less the calls whose
+   result came back an error — a write the permission rules denied, an edit whose old text was not
+   there — since those wrote nothing. A call with no result yet (the agent was killed mid-write)
+   counts. An absent or unreadable transcript shows nothing."
   [transcript]
-  (let [events (when (and transcript (fs/exists? transcript))
-                 (keep #(try (json/parse-string % keyword) (catch Exception _ nil))
-                       (str/split-lines (slurp transcript))))
-        blocks (fn [type] (for [e events, b (get-in e [:message :content])
-                                :when (and (map? b) (= type (:type b)))]
-                            b))
-        failed (set (keep #(when (:is_error %) (:tool_use_id %)) (blocks "tool_result")))]
-    (vec (keep (fn [{:keys [id name input]}]
-                 (when (and (file-writing-tools name) (not (failed id)))
-                   (when-let [path (or (:file_path input) (:notebook_path input))]
-                     {:name name :input input :path path})))
-               (blocks "tool_use")))))
+  (if (and transcript (fs/exists? transcript))
+    (filterv #(and (writing-ops (:op %)) (:path %) (not (:error? %)))
+             (:tool-calls (agent/read-log nil transcript)))
+    []))
 
 (defn- transcript-writes
-  "Every path a file-writing tool in an agent's stream-json transcript was pointed at
+  "Every path a file-writing tool in an agent's transcript was pointed at
    (`transcript-write-calls`)."
   [transcript]
   (mapv :path (transcript-write-calls transcript)))
@@ -4554,13 +4539,11 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
    old text of). Only an edit reads `content`, through `replay-edit`, which is the one place an
    unknown base stays unknown: a full Write states the file whole, so it is known whatever
    preceded it."
-  [content {:keys [name input]}]
-  (case name
-    "Write"     (str (:content input))
-    "Edit"      (replay-edit content (:old_string input) (:new_string input) (:replace_all input))
-    "MultiEdit" (reduce (fn [c {:keys [old_string new_string replace_all]}]
-                          (replay-edit c old_string new_string replace_all))
-                        content (:edits input))
+  [content {:keys [op] :as call}]
+  (case op
+    :write (str (:content call))
+    :edit  (reduce (fn [c {:keys [old new all?]}] (replay-edit c old new all?))
+                   content (:edits call))
     ::unknown))
 
 (defn- under
@@ -4595,7 +4578,7 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
   "What moved in `cwd` while an amender ran, and which of it the amender wrote.
 
    `before` and `after` are `working-copy-state` readings either side of the launch; `transcript`
-   is the amender's own stream-json log; `permitted` holds dirs relative to `cwd` the amender may
+   is the amender's own transcript; `permitted` holds dirs relative to `cwd` the amender may
    write in, whose moves are reported and never held against it. Returns
 
      {:before id :after id :moved [path] :permitted [path] :attributed [path] :wrote [path]}
@@ -6176,7 +6159,7 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                                                      @!said
                                                      (:files (toc-row (:toc ctx) label)))})
                          :budget wall
-                         :claude-session-id (layer-fixer-session impl-session-id label)
+                         :session-id (layer-fixer-session impl-session-id label)
                          :resume? (session-opened? (get-in acc [:carry :fixer-launches])
                                                    label)
                          :err-file (fixer-log run-id label (:iter ctx) ".err.log")

@@ -57,7 +57,7 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.design.check :as design-check]
    [nido.platform.core :as core]
-   [nido.review.codex :as codex]
+   [nido.review.launch :as launch]
    [nido.review.layers :as layers]
    [nido.review.loop :as rloop]
    [nido.review.report :as rreport]
@@ -3637,9 +3637,9 @@
 
 (defn- run-round!
   "One read-only reviewer pass over a record — `:reviewer`, or codex, with
-   codex's stand-in when codex has run out of quota (`codex/run-reviewer!`).
+   codex's stand-in when codex has run out of quota (`launch/run-reviewer!`).
    Returns {:ok <json-string> :judged-by <map> :log-path <str>} or {:outcome <kw> :detail <str>} —
-   never nil, and never throws. :judged-by is `codex/run-reviewer!`'s, naming a stand-in when one
+   never nil, and never throws. :judged-by is `launch/run-reviewer!`'s, naming a stand-in when one
    answered, and :log-path the stream of whoever did.
 
    The outcome is tagged rather than collapsed because a judgment surface cannot
@@ -3671,7 +3671,7 @@
       (spit schema-path (or schema (schemas kind)))
       (spit (str (fs/path dir (str n "-prompt.txt"))) prompt)
       (let [{:keys [exit judged-by unavailable timed-out] ran-log :log-path}
-            (codex/run-reviewer! {:reviewer reviewer :cwd cwd :schema-path schema-path
+            (launch/run-reviewer! {:reviewer reviewer :cwd cwd :schema-path schema-path
                                   :out-path out-path :log-path log-path
                                   :prompt prompt})
             who (name (:reviewer judged-by))]
@@ -3704,7 +3704,7 @@
   (let [result (run-round! round)]
     (cond-> result
       (and (:ok result) (nil? (:judged-by result)))
-      (assoc :judged-by {:reviewer (or (:reviewer round) codex/default-reviewer)}))))
+      (assoc :judged-by {:reviewer (or (:reviewer round) (launch/reviewer-for nil nil))}))))
 
 (defn- judged
   "Apply `parse` to a round result, keeping the outcome tagged the whole way.
@@ -3714,9 +3714,9 @@
    A judgement — a parse carrying :format — keeps who answered as :judged-by, so a stand-in's
    ruling is appended and reported as the stand-in's. Its :unchecked keeps :tool-failure only where
    that judge's stream (`result`'s :log-path) shows a call of its denied or errored
-   (`codex/tool-failed?`): the cause exempts a subject from its second reading and its amender, and
+   (`launch/tool-failed?`): the cause exempts a subject from its second reading and its amender, and
    a judge has claimed it for a refusal it only predicted. Every path that stream shows a file tool
-   refused is kept as :refused-reads (`codex/refused-paths`), whatever the judge ruled.
+   refused is kept as :refused-reads (`launch/refused-paths`), whatever the judge ruled.
 
    A parse that refused the answer by name (`parse-design-decision`'s :refused) is still
    :unusable-answer, carrying the rule as :refused and in :detail, and the refused judgement as
@@ -3741,13 +3741,13 @@
                               (string? because)     (assoc :because because)))
 
           (and (:format parsed) (some :tool-failure (:unchecked parsed))
-               (not (codex/tool-failed? reviewer (:log-path result))))
+               (not (launch/tool-failed? reviewer (:log-path result))))
           (update :unchecked #(mapv (fn [u] (dissoc u :tool-failure)) %))
 
           ;; Whatever it ruled: a read the judge was refused is a hole in the grant, not in the
           ;; claim, and a judge that worked around it may say nothing of it.
           (:format parsed)
-          (as-> p (let [refused (codex/refused-paths reviewer (:log-path result))]
+          (as-> p (let [refused (launch/refused-paths reviewer (:log-path result))]
                     (cond-> p (seq refused) (assoc :refused-reads refused)))))))
       {:outcome :unusable-answer
        :detail "the answer did not satisfy what a round must return"})
@@ -6538,7 +6538,7 @@
    agent.log, because it is the evidence: a moved path is held against the amender only when its
    own writes reach it, and its lines interleaved with a judge's could not be told apart.
 
-   `first-message` goes beside it as `<label>-prompt.txt`, because claude's stream-json transcript
+   `first-message` goes beside it as `<label>-prompt.txt`, because the agent's transcript
    does not carry it: without the file, what the amender was told — the rules it then ignored —
    cannot be read from the run."
   [ctx {:keys [label first-message permitted out-path check-cmd]}]
@@ -7539,7 +7539,7 @@
    run commands and named where it read, with the transcript of the round that made them — nil
    when `reader` can run commands itself, since it can observe what the other observed."
   [ctx subject reader]
-  (when-not (codex/executes? reader)
+  (when-not (launch/executes? reader)
     (let [read (into {} (keep (fn [[id {:keys [ruling judged-by at]}]]
                                 (when (and (:executes? judged-by) (seq at))
                                   [id {:ruling ruling :at at}])))
@@ -7612,7 +7612,7 @@
 
 (defn- reading-judge
   "Who reads this round: `reviewer`, the run's own, on a run's first judgement, and after that the
-   reviewer that did not answer the judgement before it (`codex/other-reviewer` of the carried
+   reviewer that did not answer the judgement before it (`launch/other-reviewer` of the carried
    :judged-by), every round. A reading pairs only with one by another judge
    (`settled/independent?`), so a confirmation of a subject an amendment left unchanged settles in
    the round after it only when that round is the other judge's. Reserved for a quiet round's second
@@ -7631,7 +7631,7 @@
   (let [refuters (into #{} (map :reviewer) (vals (get-in ctx [:carry :refuted-by])))]
     (cond
       (= 1 (count refuters))                       (first refuters)
-      (get-in ctx [:carry :judged-by :reviewer])   (codex/other-reviewer
+      (get-in ctx [:carry :judged-by :reviewer])   (launch/other-reviewer
                                                     (get-in ctx [:carry :judged-by :reviewer]))
       :else                                        reviewer)))
 
@@ -8160,7 +8160,7 @@
                                                                      (seq (get at id)) (assoc :at (vec (get at id))))]))
                                                      (rulings record))))}
                     (and (:judged-by record) (round-log ctx (:format record)))
-                    (assoc :trace (codex/log-of (round-log ctx (:format record)) (:judged-by record)))
+                    (assoc :trace (launch/log-of (round-log ctx (:format record)) (:judged-by record)))
                     ask (assoc :ask ask))))))
 
 (defn- ledger-lost
