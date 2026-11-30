@@ -258,23 +258,27 @@
               next     (poll-once! source-config token emit)
               final    (if (= :ok (:last-poll-result next))
                          (let [project  (:project source-config)
-                               wss      (try (read-all project) (catch Exception _ nil))
-                               departed (try (let [d (carried (departed-pages baseline (:pages next) token wss) wss)]
-                                               (when (some #{:failed}
-                                                           (doall
-                                                            (for [{:keys [event-id payload]}
-                                                                  (status-events project
-                                                                                 (merge (carried (:pages next) wss) d)
-                                                                                 baseline)]
-                                                              (deliver {:type :notion-view :source-config source-config
-                                                                        :event-id event-id :payload payload}))))
-                                                 (throw (ex-info "a page-status delivery failed" {})))
-                                               d)
-                                             (catch Exception e
-                                               (binding [*out* *err*]
-                                                 (println "notion source: delivering status changes failed —"
-                                                          (ex-message e)))
-                                               nil))]
+                               ;; Which workstream carries each page decides what is delivered, so
+                               ;; a lookup that fails fails the status pass: the baseline is kept,
+                               ;; never advanced past changes nothing was delivered for.
+                               [wss departed]
+                               (try (let [wss (read-all project)
+                                          d   (carried (departed-pages baseline (:pages next) token wss) wss)]
+                                     (when (some #{:failed}
+                                                 (doall
+                                                  (for [{:keys [event-id payload]}
+                                                        (status-events project
+                                                                       (merge (carried (:pages next) wss) d)
+                                                                       baseline)]
+                                                    (deliver {:type :notion-view :source-config source-config
+                                                              :event-id event-id :payload payload}))))
+                                       (throw (ex-info "a page-status delivery failed" {})))
+                                     [wss d])
+                                   (catch Exception e
+                                     (binding [*out* *err*]
+                                       (println "notion source: delivering status changes failed —"
+                                                (ex-message e)))
+                                     nil))]
                            (if departed
                              ;; nil, not dissoc: the poller merges a pass's state over the prior
                              ;; one, so a removed key would keep the failed pass's baseline

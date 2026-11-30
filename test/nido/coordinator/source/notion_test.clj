@@ -175,6 +175,30 @@
             ((:poll-now! handle))                   ; and then not again
             (is (= ["p1@t" "p1@t"] @seen))))))))
 
+(deftest a-failed-workstream-lookup-keeps-the-status-baseline
+  ;; [delivery-is-durable-before-ack]: which workstream carries a page decides what status events
+  ;; are delivered, so a lookup that throws delivers nothing and must not advance the cursor.
+  (with-tmp
+    (fn [tmp]
+      (write-views! tmp default-views)
+      (let [qr      (atom [(stub-page "p0")])
+            lookup? (atom true)
+            sc      {:type :notion-view :project :brian :view :open-bugs :poll "5m"}
+            state   #(sst/read-state (sources/state-key sc))]
+        (with-redefs [client/resolve-data-source-id (stub-resolve-ds)
+                      client/data-source-query (fn [_ _ _] {:status 200 :results @qr :has_more false})
+                      notion-src/read-all      (fn [_] (if @lookup? [] (throw (ex-info "core unavailable" {}))))]
+          (let [handle (notion-src/start-instance! sc (constantly :delivered) {:token "t" :manual? true})]
+            ((:poll-now! handle))                   ; seed
+            (reset! qr [(stub-page "p0") (stub-page "p1")])
+            (reset! lookup? false)
+            ((:poll-now! handle))                   ; the lookup fails
+            (is (contains? (:status-baseline (state)) "p0")
+                "the baseline the pass started from is kept, not cleared")
+            (reset! lookup? true)
+            ((:poll-now! handle))
+            (is (nil? (:status-baseline (state))) "a pass whose lookup reads advances it")))))))
+
 (deftest breaker-opens-after-3-consecutive-failures
   (with-tmp
     (fn [tmp]

@@ -258,13 +258,16 @@
                                              :current-stage  (current-stage w)})
                                status page me dry-run? core)))))
         (catch Throwable t
-          (vswap! failed conj ws-id)
+          (vswap! failed conj [ws-id t])
           (warn (str "notion-sync: " ws-id " (" page-id ") — " (ex-message t) "; skipping")))))
     ;; The rest settled; an incomplete settlement fails the dispatch, so the envelope stays
-    ;; claimed and is dispatched again — its committed writes answered by their keys.
+    ;; claimed and is dispatched again — its committed writes answered by their keys. Each
+    ;; workstream's own failure rides along suppressed, so what refused it is what is shown.
     (when (seq @failed)
-      (throw (ex-info (str "notion-sync: " page-id " not settled on " (pr-str @failed))
-                      {:page-id page-id :ws-ids @failed})))
+      (let [e (ex-info (str "notion-sync: " page-id " not settled on " (pr-str (mapv first @failed)))
+                       {:page-id page-id :ws-ids (mapv first @failed)})]
+        (doseq [[_ t] @failed] (.addSuppressed e t))
+        (throw e)))
     nil))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :map [:maybe :map] [:? [:maybe :map]]] :any]}

@@ -408,6 +408,18 @@
     :else (do (consume! env)
               (doseq [routed (events/route env triggers-by-project)] (route-fire! routed)))))
 
+(defn- refusal-of
+  "What a thrown dispatch is kept as: the message of `t`, each cause beneath it and each exception
+   suppressed into any of them — so a refusal the core gave, wrapped or aggregated on its way out
+   of a consumer, is what intake status shows, not only the wrapper's words."
+  [^Throwable t]
+  (letfn [(msgs [^Throwable t]
+            (when t
+              (concat [(or (ex-message t) (str (class t)))]
+                      (mapcat msgs (.getSuppressed t))
+                      (msgs (.getCause t)))))]
+    (str/join " ← " (distinct (msgs t)))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   dispatch-claims!
   "One dispatch pass: claim what the queue holds, then dispatch, whole and each on its own, every
@@ -424,8 +436,8 @@
          (queue/retire! env)
          (catch Throwable t
            (warn "dispatch failed, left claimed — " (or (:id env) (:queue/claim env)) " — "
-                 (ex-message t))
-           (try (queue/dispatch-threw! env (or (ex-message t) (str (class t))))
+                 (refusal-of t))
+           (try (queue/dispatch-threw! env (refusal-of t))
                 (catch Throwable t2 (warn "thrown dispatch not recorded — " (ex-message t2))))))))
 
 ;; ── sources ──────────────────────────────────────────────────────────────────

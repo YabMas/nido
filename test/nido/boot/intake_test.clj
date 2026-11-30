@@ -205,6 +205,25 @@
           (is (= ["b" "a"] @seen) "and is dispatched on the next pass")
           (is (empty? (queue/claimed))))))))
 
+(deftest a-thrown-dispatch-is-kept-with-the-refusal-under-its-wrapper
+  ;; [refused-dispatch-shown]: a consumer that aggregates or wraps the core's refusal on its way
+  ;; out still has that refusal listed, not only its own words.
+  (with-home
+    (fn [_]
+      (sources/register-source! {:type :test-src :schema [:map] :events [:map]
+                                 :start! (fn [_ _] {:stop! (fn [])})})
+      (sources/emit-broadcast! {:type :test-src :source-config {:type :test-src :project :brian}
+                                :event-id "a" :payload {:id "a"}})
+      (with-redefs [intake/dispatch! (fn [_ _]
+                                       (let [agg (ex-info "notion-sync: p1 not settled on [\"ws-1\"]" {})]
+                                         (.addSuppressed agg (ex-info "wrapped"
+                                                                      {} (ex-info "unit u1 already retracted" {})))
+                                         (throw agg)))]
+        (intake/dispatch-claims! {})
+        (let [{:keys [refusal]} (first (queue/refused))]
+          (is (re-find #"not settled on" refusal))
+          (is (re-find #"unit u1 already retracted" refusal) "the core's refusal is kept"))))))
+
 (deftest the-host-starts-and-stops-instances-and-never-calls-into-one
   (with-home
     (fn [_]
