@@ -3148,9 +3148,9 @@
    is, but naming the entry, which :splits does not. :contradicts-held-clause is the same denial a
    clause at a time: each clause this judgement ruled false that its run last ruled held in the same
    words, naming the entry that held it — a held clause beside a false one confirms nothing by id,
-   so nothing else withdraws it. :by-inference on one says this judgement could not run commands
-   and the one that held it could: a reading of the text against an observation, which a reader
-   weighs as such.
+   so nothing else withdraws it. :by-inference on one says this judgement could not run commands,
+   the one that held it could, and that holding cited what running a command showed (:observed):
+   a reading of the text against an observation, which a reader weighs as such.
    :spent is each subject this judgement still holds open — refutes, or asks a person about — that
    its lineage has refuted that many readings running, counting this judgement, among those an
    amender is offered a weakening, withdrawal or restatement for (`nido.review.record/spent`) —
@@ -3166,6 +3166,8 @@
    ruled — false, or held citing what a held ruling owes — with the words it ruled on and the part
    of its subject they are, which is
    what a later reading of the same clause is compared against: its key is a position, and an amendment moves what sits there.
+   A held one carries :observed when it cited something no file:line names — what running a
+   command showed.
    :confirmed-over-findings is each confirmation whose evidence reads a site the
    same judgement's own finding against another subject cites — recorded, not ruled, since a
    chokepoint both pass through shares a site as surely as a confirmation denying the finding
@@ -3175,7 +3177,8 @@
    [:clause-readings {:optional true} [:map-of string? [:map {:closed true}
                                                         [:ruling [:enum :held :false]]
                                                         [:text string?]
-                                                        [:field {:optional true} keyword?]]]]
+                                                        [:field {:optional true} keyword?]
+                                                        [:observed {:optional true} [:= true]]]]]
    [:confirmed-over-findings {:optional true} [:vector [:map {:closed true}
                                                         [:id string?] [:site string?]]]]
    [:unchecked  {:optional true} [:vector [:map {:closed true} [:id string?] [:reason string?]

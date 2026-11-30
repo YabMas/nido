@@ -2792,6 +2792,12 @@
                  (map :key))
         cs))
 
+(defn- observed?
+  "Whether `evidence`, a clause ruling's, cites something no file:line names: what running a
+   command showed, which a judge that only reads files cannot have seen."
+  [evidence]
+  (boolean (some #(empty? (site-spans [%])) evidence)))
+
 (defn- held-to-clauses
   "A ruled judgement (`rule`) held to the clauses its prompt listed (`clauses-owed`), with the
    answer's :clause-rulings taken off and what they ruled kept as :clause-readings.
@@ -2817,7 +2823,9 @@
    with no counterexample anywhere — no file:line of its own, and no finding refuting its subject
    (`refuted-ids`) — is not one: all it can rest on is the record, its open notes or a person's
    question beside it, and read as a reading it contradicts every holding of the same words
-   (`:contradicts-held-clause`).
+   (`:contradicts-held-clause`). A clause held citing anything that is no file:line — a command's
+   exit, what a socket answered — carries :observed: its holding rests on the host's behaviour,
+   which no reading of the tree shows (`observed?`).
 
    A subject only :unchecked owes no clause: it was ruled as out of the code's reach. One the
    judgement called unchecked for a TOOL FAILURE while holding every listed clause, citing what a
@@ -2852,7 +2860,9 @@
                              :when (and r (not (open-any key))
                                         (not (and (= :false r) (empty? (site-spans evidence))
                                                   (not (refuted id)))))]
-                         [key (cond-> {:ruling r :text text} field (assoc :field field))]))
+                         [key (cond-> {:ruling r :text text}
+                                field                (assoc :field field)
+                                (and (= :held r) (observed? evidence)) (assoc :observed true))]))
         affirmed (set (concat (:confirmed result) (:owed result)))
         judged   (into affirmed (keep :claim-id) (:findings result))
         cross?   (fn [cs] (every? :cross? cs))
@@ -7677,15 +7687,17 @@
 
 (defn- held-clauses
   "Per clause of `judgements` — one run's, oldest first — whose latest ruling in them was held, the
-   entry that held it and whether its judge could run commands (`:executes?` of its :judged-by):
-   `{[key text] {:seq n :executes? bool}}`. Keyed on the words as well as the key, because a key is
+   entry that held it, whether its judge could run commands (`:executes?` of its :judged-by) and
+   whether the holding cited what running one showed (:observed of its reading):
+   `{[key text] {:seq n :executes? bool :observed? bool}}`. Keyed on the words as well as the key, because a key is
    a position and an amendment moves what sits there; a clause held, then ruled false, then held
    again is held by the last entry."
   [judgements]
   (reduce (fn [acc {n :seq :keys [clause-readings judged-by]}]
-            (reduce-kv (fn [a k {:keys [ruling text]}]
+            (reduce-kv (fn [a k {:keys [ruling text observed]}]
                          (if (= :held ruling)
-                           (assoc a [k text] {:seq n :executes? (true? (:executes? judged-by))})
+                           (assoc a [k text] {:seq n :executes? (true? (:executes? judged-by))
+                                              :observed? (true? observed)})
                            (dissoc a [k text])))
                        acc clause-readings))
           {} judgements))
@@ -7766,8 +7778,12 @@
    of the run's earlier judgements), naming the entry that held it. A subject is confirmed only
    when every clause held, so a held clause beside a false one confirms nothing by id, and without
    this its holding is overtaken in silence. :by-inference marks one this reading's judge, which
-   cannot run commands, withdraws from a judge that could: an inference set against what may have
-   been an observation, and a reader weighing the two has to know that.
+   cannot run commands, withdraws from a judge that could, where the holding is :observed — it
+   cited what a command showed: an inference set against an observation, and a reader weighing the
+   two has to know that. A holding that rests on files read is a reading the refuting judge could
+   make as well, so withdrawing it is one reading against another, and is not marked. Nor is the
+   refutation's own evidence a guide: a judge that cannot run commands cites files or the record,
+   both of which it read.
 
    `ask` is the standing ask the reading before made of this record (`carried-ask`). A reading
    that recommends anything else is kept with :unpaired-recommend `{:was :ask :seq :asks}`, and
@@ -7842,10 +7858,11 @@
                              answered? (assoc :answered? true))))
           inferred? (false? (:executes? judge))
           withdrawn (vec (for [[k {:keys [ruling text]}] (sort-by key (:clause-readings record))
-                               :let  [{n :seq :keys [executes?]} (get held [k text])]
+                               :let  [{n :seq :keys [executes? observed?]} (get held [k text])]
                                :when (and n (= :false ruling))]
                            (cond-> {:clause k :seq n}
-                             (and inferred? executes?) (assoc :by-inference true))))
+                             (and inferred? executes? observed?)
+                             (assoc :by-inference true))))
           was-ask   (when (and ask (not= :ask (:recommend record)))
                       (cond-> {:was :ask :asks (:asks ask)} (:seq ask) (assoc :seq (:seq ask))))
           own-asks  (str/trim (str (:asks record)))

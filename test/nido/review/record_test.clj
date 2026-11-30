@@ -3805,7 +3805,7 @@
   ;; restored it.
   (let [held (#'record/held-clauses
               [{:seq 3 :judged-by {:reviewer :codex :executes? true}
-                :clause-readings {"swallowed#2" {:ruling :held :text "errors are swallowed."}}}
+                :clause-readings {"swallowed#2" {:ruling :held :text "errors are swallowed." :observed true}}}
                {:seq 4 :judged-by {:reviewer :claude :executes? false}
                 :clause-readings {"lib#1" {:ruling :held :text "it calls sha256sum."}}}])
         read (fn [judge] (#'record/with-readings
@@ -3821,6 +3821,39 @@
         "a reader that can run the command has observed as much as the one it contradicts")
     (is (report/validate-event :baseline-review (assoc r :verdict :sufficient :reason "r" :baseline-seq 1))
         "and the ledger takes it")))
+
+(deftest a-reader-that-cannot-execute-refuting-a-file-read-is-not-marked-as-inference
+  ;; Watched (f0c3f2): every round-2 withdrawal was marked :by-inference though each rested on
+  ;; file reads on both sides; the mark was the judge's, not the clause's.
+  (let [held (#'record/held-clauses
+              [{:seq 3 :judged-by {:reviewer :codex :executes? true}
+                :clause-readings {"read#1" {:ruling :held :text "it sorts by rank."}
+                                  "ran#1"  {:ruling :held :text "it exits 0." :observed true}}}])
+        r    (#'record/with-readings
+              {:format :baseline-review :judged-by {:reviewer :claude :executes? false}
+               :clause-readings {"read#1" {:ruling :false :text "it sorts by rank."}
+                                 "ran#1"  {:ruling :false :text "it exits 0."}}}
+              (constantly false) {:held held})]
+    (is (= [{:clause "ran#1" :seq 3 :by-inference true} {:clause "read#1" :seq 3}]
+           (:contradicts-held-clause r))
+        "a file read against a file read is two readings; against a command's outcome, an inference")))
+
+(deftest a-clause-held-citing-no-file-line-is-kept-as-observed
+  (let [owed {"c" [{:key "c#1" :text "Sourcing exits 127." :field :statement :search? false}
+                   {:key "c#2" :text "It reads once." :field :statement :search? false}]}
+        r    (#'record/held-to-clauses
+              {:clause-rulings {"c#1" {:ruling :held :evidence ["ci/lib.sh:12" "PATH=/usr/bin:/bin sourcing exits 127"] :search ""}
+                                "c#2" {:ruling :held :evidence ["a.clj:1"] :search ""}}}
+              owed)]
+    (is (:observed (get-in r [:clause-readings "c#1"])) "evidence beyond the tree is what a command showed")
+    (is (not (contains? (get-in r [:clause-readings "c#2"]) :observed)) "a file:line is a reading")
+    (is (not (contains? (get-in (#'record/held-to-clauses
+                                 {:findings [{:claim-id "c" :cites ["x"] :claim "no"}]
+                                  :clause-rulings {"c#1" {:ruling :false :evidence ["the record's open notes"] :search ""}}}
+                                 owed)
+                                [:clause-readings "c#1"])
+                        :observed))
+        "a refutation citing the record is no observation: the judge read it")))
 
 (deftest a-reader-that-cannot-execute-is-handed-what-an-executing-one-observed
   (let [ctx  {:carry {:quiet {:seq 7 :trace "/runs/r/baseline-review-round-3.log"
