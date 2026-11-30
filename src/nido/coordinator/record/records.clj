@@ -256,16 +256,18 @@
 
 (defn ^{:malli/schema [:=> [:cat :any :string :map] :string]} open-loop!
   "Open review loop `run-id`'s stream in `project`, naming its workstream `:ws` (a core workstream
-   key), `:kind` and `:target`, and answer its key. Throws when the core refuses — a stream of that
-   name already opened, a loop naming no workstream — or cannot be reached."
-  [project run-id {:keys [ws kind target started-at]}]
+   key), `:kind`, `:target`, `:started-at` and its process `:pid`, and answer its key. Throws when
+   the core refuses — a stream of that name already opened, a loop naming no workstream — or
+   cannot be reached."
+  [project run-id {:keys [ws kind target started-at pid]}]
   (let [k (loop-key project run-id)]
     (refused! "loop open" k
               (client/command! k (str "open/" k)
                                {:command :open-loop
                                 :loop (cond-> {:run-id run-id :project (name project) :ws ws
                                                :kind kind :target target}
-                                        started-at (assoc :started-at started-at))}))
+                                        started-at (assoc :started-at started-at)
+                                        pid        (assoc :pid pid))}))
     k))
 
 (defn ^{:malli/schema [:=> [:cat :string :keyword [:maybe :string] [:? [:maybe :int]]] :any]} end-loop!

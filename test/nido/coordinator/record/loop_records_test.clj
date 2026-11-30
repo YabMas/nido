@@ -36,6 +36,13 @@
                  (records/open-loop! :nido "review-2" {:kind :diff-review :target nil}))
         "a live loop names its workstream")))
 
+(deftest a-loop-stream-names-the-process-its-loop-runs-in
+  (let [k (records/open-loop! :nido "review-pid" {:ws "nido/ws-1" :kind :diff-review :target {:base "main"}
+                                                  :started-at "t0" :pid 4242})]
+    (is (= {:pid 4242 :started-at "t0"}
+           (select-keys (:loop (records/loop-of k)) [:pid :started-at]))
+        "a refused caller is shown the holder's process from the stream: claims carry none")))
+
 (deftest an-old-loop-is-imported-once
   (is (= :imported (records/import-loop! :nido "design-loop-9" {:kind :design-round :target {:seq 3}}
                                          [{:kind :round-finished :n 1}] :converged "t9")))
