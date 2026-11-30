@@ -22,7 +22,6 @@
                                      :agent-run ["sh" "-c" (str "trap '' TERM; echo $$ > " pidf "; exec sleep 60")]))
                (.redirectErrorStream true)
                (.redirectOutput (java.io.File. (str (fs/path dir "out")))))
-        _    (.put (.environment pb) "NIDO_ADMISSION_HEADROOM_BYTES" "0")
         p    (.start pb)]
     (try
       (is (wait-until #(and (fs/exists? pidf) (seq (slurp pidf))) 30000) "the command ran")
@@ -46,7 +45,6 @@
                                                                 "; exec sleep 60') & wait")]))
                (.redirectErrorStream true)
                (.redirectOutput (java.io.File. (str (fs/path dir "out")))))
-        _    (.put (.environment pb) "NIDO_ADMISSION_HEADROOM_BYTES" "0")
         p    (.start pb)
         held? #(some (fn [l] (= (.pid p) (:holder l))) (:leases (admission/status)))]
     (try

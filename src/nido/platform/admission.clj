@@ -64,12 +64,18 @@
    nothing leases (the desktop, a person's editor) out of the reclaim that ended in that kill."
   (* 4 1024 1024 1024))
 
-(defn- headroom
-  "The headroom in force: `headroom-bytes`, unless `NIDO_ADMISSION_HEADROOM_BYTES` declares
-   another for the processes that see it — what an on-host demonstration narrows the gate with,
-   rather than exhausting the host to show it waiting."
+(defn- ^:dynamic *headroom-override*
+  "The headroom `NIDO_ADMISSION_HEADROOM_BYTES` declares for the processes that see it, or nil."
   []
-  (or (some-> (System/getenv "NIDO_ADMISSION_HEADROOM_BYTES") parse-long) headroom-bytes))
+  (some-> (System/getenv "NIDO_ADMISSION_HEADROOM_BYTES") parse-long))
+
+(defn- headroom
+  "The headroom in force: `headroom-bytes`, or more where `NIDO_ADMISSION_HEADROOM_BYTES`
+   declares more — what an on-host demonstration narrows the gate with, rather than exhausting the
+   host to show it waiting. It only ever raises it: a caller's bound may hold a start back longer,
+   never admit one the declared headroom would not."
+  []
+  (max headroom-bytes (or (*headroom-override*) 0)))
 
 (def ^:private pressure-threshold
   "/proc/pressure/memory `some avg10`, in percent, above which nothing new is admitted. Idle, this
@@ -184,19 +190,24 @@
   (delete-if-exists! (lock-file id)))
 
 (defn- read-records
-  "Every live record, oldest first; a dead one is removed on the way."
+  "Every live record, oldest first; a dead one is removed on the way. A record's `:nested-in`
+   is kept only while it names a lease live now: a start is nested in a live lease, not in one
+   that has ended since it was made — so its place in line, its draw on that lease and its pass
+   through a first measurement are all read from the leases as they are, never as they were."
   []
-  (let [dir (io/file (str (*root*)))]
-    (->> (or (.listFiles dir) [])
-         (keep (fn [^java.io.File f]
-                 (let [n (.getName f)]
-                   (when (str/ends-with? n ".edn")
-                     (let [id (subs n 0 (- (count n) 4))]
-                       (if (live? id)
-                         (try (edn/read-string (slurp f)) (catch Exception _ nil))
-                         (do (forget! id) nil)))))))
-         (sort-by (juxt :arrival :id))
-         vec)))
+  (let [dir  (io/file (str (*root*)))
+        recs (->> (or (.listFiles dir) [])
+                  (keep (fn [^java.io.File f]
+                          (let [n (.getName f)]
+                            (when (str/ends-with? n ".edn")
+                              (let [id (subs n 0 (- (count n) 4))]
+                                (if (live? id)
+                                  (try (edn/read-string (slurp f)) (catch Exception _ nil))
+                                  (do (forget! id) nil)))))))
+                  (sort-by (juxt :arrival :id)))
+        live (set (keep #(when (= :leased (:state %)) (:id %)) recs))]
+    (mapv #(cond-> % (and (:nested-in %) (not (live (:nested-in %)))) (assoc :nested-in nil))
+          recs)))
 
 (defn- ->lease
   "A record as a Lease: a costed one carrying its cost, or a first measurement carrying none."
@@ -285,7 +296,8 @@
   "Whether waiter `rec` may be admitted now, given the live `records` and a host `reading`:
    `{:admit? bool :unmeasured #{…} :why str}`."
   [rec records {:keys [available-bytes pressure processes]}]
-  (let [ahead      (->> records
+  (let [rec        (or (some #(when (= (:id rec) (:id %)) %) records) rec)
+        ahead      (->> records
                         (filter #(= :waiting (:state %)))
                         (sort-by precedence)
                         first)

@@ -176,6 +176,11 @@
     {:signature [:=> [:catn [:data-dir Path]] [:maybe :int]]})
   (Operation detect-running-postmaster "Whether a data directory has a live postmaster, and which."
     {:signature [:=> [:catn [:data-dir Path]] :map]})
+  (Operation with-start-admission
+    "Run a function that may start a cluster admitted: under a memory lease taken before any lock
+     the function takes, unless a start already admitted covers it or the cluster already runs."
+    {:signature [:=> [:catn [:data-dir Path] [:f :any]] :any]
+     :delegates [detect-running-postmaster]})
   (Operation finish-stopping!
     "Complete a postmaster's requested shutdown, so a start never adopts a cluster refusing connections."
     {:signature [:=> [:catn [:data-dir Path] [:existing [:maybe :map]]] [:maybe :map]]

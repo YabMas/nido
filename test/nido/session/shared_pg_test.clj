@@ -106,7 +106,8 @@
                     state/write-shared-meta!   (fn [& _] nil)
                     shared/resolve-shared-port (constantly port)]
         (try
-          (is (= port (#'shared/start-existing! "tshared" 1000)))
+          ;; A real start, so admitted as `ensure-up!` admits one, before it starts the postmaster.
+          (is (= port (pg/with-start-admission dir #(#'shared/start-existing! "tshared" 1000))))
           (is (<= 1000 (parse-long
                         (str/trim (:out (babashka.process/shell
                                          {:out :string :err :string}

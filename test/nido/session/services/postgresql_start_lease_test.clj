@@ -1,37 +1,62 @@
 (ns nido.session.services.postgresql-start-lease-test
-  "Every postmaster start is admitted: a shared, test or template cluster's under a lease of its
-   own, a session's own under the session start's lease."
+  "Every postmaster start is admitted, and admitted before any lock it runs under: a shared, test
+   or template cluster's under a lease `with-start-admission` takes, a session's own under the
+   session start's lease. `pg-ctl-start!` never waits for memory itself."
   (:require
    [babashka.fs :as fs]
    [babashka.process]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.admission :as admission]
-   [nido.session.services.postgresql :as pg]))
+   [nido.platform.io :as io]
+   [nido.session.services.postgresql :as pg]
+   [nido.session.shared-pg :as shared]
+   [nido.session.state :as state]))
 
-(defn- start-with [admit]
+(defn- run-with [admit f]
   (let [events (atom [])
         d      (str (fs/create-temp-dir {:prefix "nido-pg-lease"}))]
     (try
       (with-redefs [admission/admit!   (fn [kind _] (swap! events conj [:admit kind]) (admit))
                     admission/release! (fn [_] (swap! events conj [:release]) nil)
                     babashka.process/shell (fn [& _] (swap! events conj [:pg_ctl]) {:exit 0})]
-        (try (pg/pg-ctl-start! "/nowhere/bin" d 1 (str d "/log"))
+        (try (f d events)
              (catch clojure.lang.ExceptionInfo e (swap! events conj [:threw (ex-message e)]))))
       @events
       (finally (fs/delete-tree d)))))
 
+(defn- start! [d _] (pg/pg-ctl-start! "/nowhere/bin" d 1 (str d "/log")))
+
 (deftest a-postmaster-start-outside-a-session-start-waits-for-its-own-lease
   (is (= [[:admit :session-start] [:pg_ctl] [:release]]
-         (start-with (constantly {:id "l"})))))
+         (run-with (constantly {:id "l"}) (fn [d e] (pg/with-start-admission d #(start! d e)))))))
 
 (deftest a-refused-postmaster-start-never-runs-pg-ctl
-  (let [ev (start-with (constantly {:refused :unmeasured-kind :kind :session-start}))]
+  (let [ev (run-with (constantly {:refused :unmeasured-kind :kind :session-start})
+                     (fn [d e] (pg/with-start-admission d #(start! d e))))]
     (is (= [:admit :session-start] (first ev)))
     (is (not-any? #{[:pg_ctl]} ev))
+    (is (= :threw (first (last ev))))))
+
+(deftest an-unadmitted-postmaster-start-throws-and-never-waits
+  (let [ev (run-with (constantly {:id "l"}) start!)]
+    (is (not-any? #{[:pg_ctl] [:admit :session-start]} ev))
     (is (= :threw (first (last ev))))))
 
 (deftest a-postmaster-a-session-start-runs-is-under-that-start-s-lease
   (testing "the session start's lease covers it: no second lease"
     (is (= [[:pg_ctl]]
            (binding [pg/*start-leased?* true]
-             (start-with (constantly {:id "l"})))))))
+             (run-with (constantly {:id "l"}) (fn [d e] (pg/with-start-admission d #(start! d e)))))))))
+
+(deftest the-shared-cluster-is-admitted-before-its-lock-is-taken
+  ;; A session start holds its lease, then takes this lock: a standalone start that waited for
+  ;; memory holding it would leave neither able to finish.
+  (let [ev (run-with (constantly {:id "l"})
+                     (fn [d events]
+                       (with-redefs [state/shared-pg-data-dir (constantly d)
+                                     state/shared-lock-file   (constantly (str d "/lock"))
+                                     io/with-file-lock        (fn [_ f] (swap! events conj [:lock]) (f))
+                                     shared/start-existing!   (fn [& _] 1)]
+                         (spit (str d "/PG_VERSION") "16")
+                         (shared/ensure-up! "p" nil))))]
+    (is (= [[:admit :session-start] [:lock] [:release]] ev))))

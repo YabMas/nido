@@ -2,21 +2,21 @@
 ;; `bb nido:bench:costs`. Never edit a figure by hand — re-measure it.
 {:costs
  [{:kind :agent-run,
-   :peak-bytes 488517632,
+   :peak-bytes 486952960,
    :measured
-   {:at "2026-11-28T10:15:52.263821931Z",
+   {:at "2026-11-30T13:15:32.858703695Z",
     :host "devbox",
     :samples 3,
     :bench
-    "bb nido:bench:costs — claude -p over nido's checkout, reading two files with its tools; peaks 472383488, 488517632, 469250048"}}
+    "bb nido:bench:costs — claude -p over nido's checkout, reading two files with its tools; peaks 481800192, 479977472, 486952960"}}
   {:kind :fukan,
-   :peak-bytes 3640832000,
+   :peak-bytes 3709313024,
    :measured
-   {:at "2026-11-28T10:15:04.131844601Z",
+   {:at "2026-11-30T13:14:56.553219161Z",
     :host "devbox",
     :samples 3,
     :bench
-    "bb nido:bench:costs — fukan check over nido's canvas (/home/yabmas/Code/nido-worktrees/memory-aware-executor); peaks 3640832000, 3591499776, 3616522240"}}
+    "bb nido:bench:costs — fukan check over nido's canvas (/home/yabmas/Code/nido-worktrees/memory-aware-executor); peaks 3535740928, 3709313024, 3635183616"}}
   {:kind :session-start,
    :peak-bytes 2385907712,
    :measured

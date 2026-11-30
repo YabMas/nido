@@ -44,7 +44,8 @@
   (fs/exists? (str (fs/path (data-dir project-name) "PG_VERSION"))))
 
 (defn- with-lock
-  "Run (f) holding the project's test-cluster lock. Not reentrant: the public
+  "Run (f) holding the project's test-cluster lock. A section that may start the cluster takes
+   its admission first (`with-start-lock`). Not reentrant: the public
    functions take it once and call only lock-free helpers inside it."
   [project-name f]
   (fs/create-dirs (cluster-dir project-name))
@@ -106,6 +107,12 @@
         (core/log-step (str "Test cluster for " project-name " running (port " port ")"))
         port))))
 
+(defn- with-start-lock
+  "Run (f), which may start the cluster, admitted and then holding the project's test-cluster
+   lock: admission is taken before the lock, so a wait for memory never holds it."
+  [project-name f]
+  (pg/with-start-admission (data-dir project-name) #(with-lock project-name f)))
+
 (defn- up!
   "The cluster running, initialized first when there is none. Returns its port."
   [project-name {:keys [db-user max-connections settings locale]
@@ -163,7 +170,7 @@
    :schema, :baseline and :project-dir as `setup-fresh-database!` takes them,
    and :source-repo, whose main@origin the template follows (nil: no advance)."
   [project-name opts]
-  (with-lock project-name
+  (with-start-lock project-name
     (fn []
       (let [port (up! project-name opts)]
         (ensure-template! port opts)
@@ -193,7 +200,7 @@
    Returns {:port p :db-name n}."
   [project-name {:keys [db-user schema db-stem instance-id] :or {db-user "user"} :as opts}]
   (let [db-name (session-db-name db-stem instance-id)]
-    (with-lock project-name
+    (with-start-lock project-name
       (fn []
         (let [port (up! project-name opts)]
           (ensure-template! port opts)
@@ -215,7 +222,7 @@
   [project-name {:keys [db-user db-stem instance-id] :or {db-user "user"} :as opts}]
   (when (initialized? project-name)
     (let [db-name (session-db-name db-stem instance-id)]
-      (with-lock project-name
+      (with-start-lock project-name
         (fn []
           (let [port (up! project-name opts)]
             (core/log-step (str "Dropping test database " db-name " (if exists)"))

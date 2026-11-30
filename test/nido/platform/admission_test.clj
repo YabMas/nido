@@ -346,3 +346,31 @@
     (is (= "/tmp/nido-admission" r))
     (when-let [home (System/getenv "NIDO_HOME")]
       (is (not (str/starts-with? r home))))))
+
+(deftest the-declared-headroom-override-only-ever-raises-it
+  (with-redefs-fn {#'admission/*headroom-override* (constantly 0)}
+    #(is (= headroom (@#'admission/headroom)) "a lower override admits nothing the gate would not"))
+  (with-redefs-fn {#'admission/*headroom-override* (constantly (* 44 GiB))}
+    #(is (= (* 44 GiB) (@#'admission/headroom)) "a higher one holds starts back longer")))
+
+(deftest a-start-whose-enclosing-lease-ended-waits-as-one-not-nested
+  ;; Nested is read from the leases live now: once the outer lease ends, the start made inside it
+  ;; no longer jumps the line it was ahead of.
+  (let [outer (admission/admit! :light {})]
+    (swap! reading assoc :available-bytes 0)
+    (let [plain  (admit-async :light {:priority 0})
+          _      (wait-until #(= 1 (count (:waiters (admission/status)))))
+          nested (admit-async :light {:priority -1 :nested-in (:id outer)})]
+      (wait-until #(= 2 (count (:waiters (admission/status)))))
+      (admission/release! outer)
+      (testing "the status orders it by priority alone"
+        (is (= [nil nil] (mapv :nested-in (:waiters (admission/status)))))
+        (is (= [0 -1] (mapv :priority (:waiters (admission/status))))))
+      (swap! reading assoc :available-bytes (+ (* 1 GiB) headroom))
+      (is (settles? plain 2000) "the older start, not nested now, goes first")
+      (is (not (realized? nested)))
+      ;; Never deref an unsettled start: a failure here must fail, not hang the run.
+      (when (realized? plain) (admission/release! @plain))
+      (swap! reading assoc :available-bytes (* 64 GiB))
+      (is (settles? nested 2000))
+      (doseq [f [plain nested]] (if (realized? f) (admission/release! @f) (future-cancel f))))))

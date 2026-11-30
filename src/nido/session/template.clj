@@ -201,7 +201,8 @@
           (fs/delete-tree data-dir))
         (fs/create-dirs (state/project-template-dir project-name))
         (pg/initdb! bin-dir data-dir db-user nil)
-        (pg/pg-ctl-start! bin-dir data-dir port log-path)
+        ;; No lock is held here, so the start waits for its admission in place.
+        (pg/with-start-admission data-dir #(pg/pg-ctl-start! bin-dir data-dir port log-path))
         (pg/wait-for-tcp! port)
         (try
           (let [project-dir (resolve-project-dir project-name)]
@@ -255,7 +256,8 @@
     ;; destroyed. Only on a clean run do we discard the snapshot and stamp meta.
     (with-template-rollback data-dir
       (fn []
-        (pg/pg-ctl-start! bin-dir data-dir port log-path)
+        ;; No lock is held here, so the start waits for its admission in place.
+        (pg/with-start-admission data-dir #(pg/pg-ctl-start! bin-dir data-dir port log-path))
         (pg/wait-for-tcp! port)
         (try
           ;; pg_restore --clean cannot CASCADE; FKs from a previous refresh block

@@ -199,9 +199,33 @@
   (copy-tree-cheaply! source-data-dir target-data-dir))
 
 (def ^:dynamic *start-leased?*
-  "True inside a session start, whose own :session-start lease covers the postmasters its
-   services start; every other postmaster start takes a lease of its own."
+  "True inside an admitted start: a session start, whose own :session-start lease covers the
+   postmasters its services start, or `with-start-admission`."
   false)
+
+(declare detect-running-postmaster)
+
+(defn ^{:malli/schema [:=> [:cat :Path :any] :any]}
+  with-start-admission
+  "Run `f`, which may start the postmaster over `data-dir`, admitted: under a lease of the
+   :session-start kind — the start of a session service, whoever asks for it: a shared, test or
+   template cluster as much as a session's own — held while `f` runs and released however it ends.
+   Nothing is leased inside a start already admitted, nor for a cluster already running, which `f`
+   adopts. Take it BEFORE any lock `f` takes: it may wait for memory, and a wait inside a lock
+   holds every start that needs the lock behind this one's memory — `pg-ctl-start!` never waits
+   itself, it refuses a start that was not admitted."
+  [data-dir f]
+  (if (or *start-leased?* (= :running (:status (detect-running-postmaster data-dir))))
+    (f)
+    (let [lease (admission/admit! :session-start
+                                  {:on-wait #(core/log-step (str "Waiting for memory to start "
+                                                                 "PostgreSQL (data-dir=" data-dir "): " %))})]
+      (when (:refused lease)
+        (throw (ex-info (str "Memory admission refused starting PostgreSQL (data-dir=" data-dir "). "
+                             (admission/refusal-message :session-start))
+                        lease)))
+      (try (binding [*start-leased?* true] (f))
+           (finally (admission/release! lease))))))
 
 (defn- start-postmaster!
   "Run pg_ctl start, waiting until the postmaster accepts connections."
@@ -236,23 +260,6 @@
                           :log-path log-path
                           :pg-log   pg-log}))))))
 
-(defn- with-start-lease
-  "Run `f`, a postmaster start, under a lease of the :session-start kind — the start of a session
-   service, whoever asks for it: a shared, test or template cluster as much as a session's own —
-   held for the start and released however it ends. Inside a session start it is that start's."
-  [data-dir f]
-  (if *start-leased?*
-    (f)
-    (let [lease (admission/admit! :session-start
-                                  {:on-wait #(core/log-step (str "Waiting for memory to start "
-                                                                 "PostgreSQL (data-dir=" data-dir "): " %))})]
-      (when (:refused lease)
-        (throw (ex-info (str "Memory admission refused starting PostgreSQL (data-dir=" data-dir "). "
-                             (admission/refusal-message :session-start))
-                        lease)))
-      (try (binding [*start-leased?* true] (f))
-           (finally (admission/release! lease))))))
-
 (defn ^{:malli/schema [:=> [:cat :Path :Path :int :Path [:? :any] [:? [:map-of :string :any]]] :any]}
   pg-ctl-start!
   "Start a Postgres cluster on a given port. Overrides port and socket dir via
@@ -273,8 +280,9 @@
    `server-settings` (name → value) are passed as `-c` flags, so they hold for
    this start whatever the cloned postgresql.conf says.
 
-   It starts once memory admits it, under a lease of its own unless a session start's lease
-   already covers it (`*start-leased?*`)."
+   It starts only inside an admitted start — a session start's, or `with-start-admission`'s,
+   taken before any lock — and throws, starting nothing, outside one: it never waits for memory
+   itself, so it never waits holding a lock its caller took."
   ([bin-dir data-dir pg-port log-path]
    (pg-ctl-start! bin-dir data-dir pg-port log-path data-dir))
   ([bin-dir data-dir pg-port log-path socket-dir]
@@ -287,7 +295,11 @@
    ;; with "could not create lock file …: No such file or directory". Ensure it
    ;; here so every caller (session, shared cluster, template) is protected.
    (fs/create-dirs socket-dir)
-   (with-start-lease data-dir #(start-postmaster! bin-dir data-dir pg-port log-path socket-dir server-settings))))
+   (when-not *start-leased?*
+     (throw (ex-info (str "PostgreSQL start not admitted (data-dir=" data-dir "): take "
+                          "pg/with-start-admission before any lock the start runs under")
+                     {:data-dir data-dir})))
+   (start-postmaster! bin-dir data-dir pg-port log-path socket-dir server-settings)))
 
 (defn ^{:malli/schema [:=> [:cat :int [:? :any]] :any]}
   wait-for-tcp!

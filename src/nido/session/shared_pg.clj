@@ -211,9 +211,8 @@
 
 (defn- start-existing!
   "Start (or adopt) the already-seeded shared cluster; return its live port. A start runs
-   the postmaster with `max-connections`, once memory admits it (`pg/pg-ctl-start!`); a cluster
-   already running is adopted as it is, never restarted to apply a changed limit, and takes no
-   lease."
+   the postmaster with `max-connections`, admitted by `ensure-up!` before it took the lock; a
+   cluster already running is adopted as it is, never restarted to apply a changed limit."
   [project-name max-connections]
   (let [data-dir (state/shared-pg-data-dir project-name)
         log-path (state/shared-log-file project-name)
@@ -248,7 +247,9 @@
    nil). Concurrency-safe. Opens no client connection. Returns {:port p}."
   [project-name service-def]
   (let [limit (limit-of project-name service-def)]
-    (with-lock (state/shared-lock-file project-name)
+    ;; Admitted before the lock: a session start holds its lease and then takes this lock.
+    (pg/with-start-admission (state/shared-pg-data-dir project-name)
+      #(with-lock (state/shared-lock-file project-name)
       (fn []
         (let [data-dir (state/shared-pg-data-dir project-name)
               seeded?  (fs/exists? (str (fs/path data-dir "PG_VERSION")))]
@@ -260,7 +261,7 @@
             (state/write-shared-meta! project-name
                                       {:project-name project-name
                                        :seeded-at (core/now-iso)}))
-          {:port (start-existing! project-name limit)})))))
+          {:port (start-existing! project-name limit)}))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Admission — claims on the budget
