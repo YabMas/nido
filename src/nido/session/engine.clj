@@ -489,16 +489,19 @@
                (assoc-in [:service-states svc-name] state))))
        {:ctx ctx :service-defs [] :service-states {}}
        services)
-      (catch Exception e
-        (core/log-step (start-failure-report e (count @started)))
-        (doseq [{:keys [resolved-def state]} (reverse @started)]
-          (let [svc-name (:name resolved-def)]
-            (try
-              (core/log-step (str "Rolling back " (name svc-name) "..."))
-              (service/stop-service! resolved-def state)
-              (catch Exception e2
-                (println (str "warning: rollback of " (name svc-name)
-                              " threw: " (ex-message e2)))))))
+      ;; A failed start, or one unwound for its scope's lease (`admission/needs-lease?`, an Error),
+      ;; rolls back what it started.
+      (catch Throwable e
+        (when (or (instance? Exception e) (admission/needs-lease? e))
+          (core/log-step (start-failure-report e (count @started)))
+          (doseq [{:keys [resolved-def state]} (reverse @started)]
+            (let [svc-name (:name resolved-def)]
+              (try
+                (core/log-step (str "Rolling back " (name svc-name) "..."))
+                (service/stop-service! resolved-def state)
+                (catch Exception e2
+                  (println (str "warning: rollback of " (name svc-name)
+                                " threw: " (ex-message e2))))))))
         (throw e)))))
 
 (defn- stop-services!
@@ -734,8 +737,9 @@
           ;; No session state is persisted unless every service starts. One that throws has
           ;; rolled back what it started, so the placeholder written for it goes too.
           result (try (start-each! init-ctx services opts)
-                      (catch Exception e
-                        (when placeholder? (state/remove-from-registry! (str project-dir)))
+                      (catch Throwable e
+                        (when (and placeholder? (or (instance? Exception e) (admission/needs-lease? e)))
+                          (state/remove-from-registry! (str project-dir)))
                         (throw e)))
           final-ctx (:ctx result)
           session-data (cond-> {:project-dir run-dir

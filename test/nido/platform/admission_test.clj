@@ -520,3 +520,15 @@
                    (try (some #(when (= (:id l) (:id %)) %) (:leases (admission/status)))
                         (finally (admission/release! l))))))]
     (is (= @outer (:nested-in inner)) "nested in the lease its process holds")))
+
+(deftest a-pass-that-asked-for-a-lease-goes-no-further
+  ;; A step that logs a failure and goes on — a `catch Exception` between the start and its scope —
+  ;; never holds the request: the pass that asked does nothing after it, and runs once, leased.
+  (let [after (atom 0)]
+    (admission/with-admission-scope
+     :light {}
+     (fn []
+       (try (admission/admitted-start :light {} (constantly nil))
+            (catch Exception _ nil))
+       (swap! after inc)))
+    (is (= 1 @after) "the step after the request ran only in the leased pass")))

@@ -1015,10 +1015,11 @@
               (try
                 (engine/start-session! wt-path (assoc opts :session-name name :profile profile
                                                       :runtime-key runtime-key))
-                (catch Exception e
-                  ;; A boot that failed leaves the session down, so the entry
-                  ;; that said it was coming up goes with it.
-                  (clear-placeholder! wt-path)
+                (catch Throwable e
+                  ;; A boot that failed — or was unwound for its scope's lease, an Error — leaves
+                  ;; the session down, so the entry that said it was coming up goes with it.
+                  (when (or (instance? Exception e) (admission/needs-lease? e))
+                    (clear-placeholder! wt-path))
                   (throw e)))))))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}

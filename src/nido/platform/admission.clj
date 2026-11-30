@@ -110,7 +110,11 @@
 
 (def ^:private cost-table-resource "nido/admission/costs.edn")
 
-(defn- valid-cost? [{:keys [kind peak-bytes measured]}]
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]}
+  valid-cost?
+  "Whether `entry` is a cost-table entry the gate reads as measured: a kind, a positive peak, and
+   the bench measurement it came from. A table holding any other refuses every start."
+  [{:keys [kind peak-bytes measured]}]
   (and (keyword? kind) (pos-int? peak-bytes)
        (string? (:at measured)) (string? (:host measured))
        (pos-int? (:samples measured)) (string? (:bench measured))))
@@ -505,11 +509,16 @@
   "Signal the scope this start is made in that it needs a lease of `kind`. The scope is told
    twice: by the throw, which unwinds the pass, and in its own record, which a handler between
    them cannot swallow — a pass that ends without the throw reaching the scope is run again under
-   the lease all the same."
+   the lease all the same.
+
+   It is thrown as an `Error`, its request in the `ex-info` it carries as its cause, so a
+   `catch Exception` between the start and its scope — a step that logs a failure and goes on —
+   never catches it: the pass goes no further once it has asked. Only a `catch Throwable` sees
+   it, and must rethrow it (`needs-lease?`)."
   [kind]
   (some-> (:asked (scope)) (swap! #(or % kind)))
-  (throw (ex-info (str "nido admission: a start of " (name kind) " needs its scope's lease")
-                  {::needs-lease kind})))
+  (let [msg (str "nido admission: a start of " (name kind) " needs its scope's lease")]
+    (throw (Error. msg (ex-info msg {::needs-lease kind})))))
 
 (defn- needed-kind
   "The kind a scope's signal in `e` asks a lease of, or nil when `e` carries none."

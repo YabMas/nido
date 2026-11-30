@@ -481,9 +481,12 @@
   "Resident bytes of the sample's own processes under the `roots` (each root included), from one
    /proc read: those whose innermost covering lease is the sample's own — `own?` picks its leases
    among the live ones. Never an admission wrapper, and never a subtree another lease covers: a
-   start nested in the job is that lease's to pay for, as the gate counts it."
+   start nested in the job is that lease's to pay for, as the gate counts it. A host that gives no
+   process table (macOS) is a reading not taken, never a sample of nothing: it throws."
   [roots own?]
-  (let [ps       (or (:processes (host/read-host {:path "/"})) [])
+  (let [ps       (or (:processes (host/read-host {:path "/"}))
+                     (throw (ex-info "nido bench: this host gives no process table — a cost cannot be measured here"
+                                     {:reading :processes})))
         children (group-by :ppid ps)
         by-pid   (into {} (map (juxt :pid identity)) ps)
         foreign  (into #{} (comp (remove own?) (mapcat :covers)) (:leases (admission/status)))]
@@ -597,7 +600,7 @@
 (defn- host-name []
   (or (some-> (try (slurp "/etc/hostname") (catch Exception _ nil)) str/trim not-empty)
       (System/getenv "HOSTNAME")
-      "unknown"))
+      (.getHostName (java.net.InetAddress/getLocalHost))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   measure-costs!
@@ -631,6 +634,12 @@
                                           :samples samples
                                           :bench   (str "bb nido:bench:costs — " bench
                                                         "; peaks " (str/join ", " (map :peak-bytes runs)))}}]))
+        ;; Nothing is replaced unless every new entry is one the gate reads as measured: a table it
+        ;; refuses would refuse every start of every kind.
+        _        (when-let [bad (seq (remove admission/valid-cost? (vals measured)))]
+                   (throw (ex-info (str "nido bench: not a measurement, nothing written: "
+                                        (str/join ", " (map #(str (name (:kind %)) " " (:peak-bytes %)) bad)))
+                                   {:entries (vec bad)})))
         table    (merge (into {} (map (juxt :kind identity)) (:costs old)) measured)
         out      {:costs (vec (sort-by :kind (vals table)))}]
     (fs/create-dirs (fs/parent file))

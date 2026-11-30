@@ -131,6 +131,10 @@
     "Whether an exception is a scope's signal that a start inside it needs a lease — which a catch
      between the scope and the start must rethrow."
     {:signature [:=> [:catn [:e :any]] :boolean]})
+  (Operation valid-cost?
+    "Whether a cost-table entry is one the gate reads as measured — what the cost bench checks
+     every entry against before it writes the table."
+    {:signature [:=> [:catn [:entry :any]] :boolean]})
   (Operation status
     "The gate now: measured, or naming the readings it could not take."
     {:signature [:=> [:catn] GateStatus]}))

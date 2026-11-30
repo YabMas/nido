@@ -59,3 +59,21 @@
                 admission/status   (constantly {:leases [{:id "s" :kind :session-start :holder 1 :covers #{}}
                                                          {:id "f" :kind :fukan :holder 1 :covers #{21}}]})]
     (is (= 10 (#'bench/tree-rss [10 20] #(= :session-start (:kind %)))))))
+
+(deftest a-reading-not-taken-fails-the-bench-and-writes-nothing
+  ;; Where the host gives no process table (macOS) a sample is no measurement: a zero peak written
+  ;; over the table would make the gate refuse every start of every kind.
+  (with-redefs [host/read-host   (constantly {:processes nil})
+                admission/status (constantly {:leases []})]
+    (is (thrown-with-msg? Exception #"no process table" (#'bench/tree-rss [10] (constantly true)))))
+  (let [tmp  (fs/create-temp-dir)
+        file (fs/file tmp "resources" "nido" "admission" "costs.edn")
+        old  "{:costs []}\n"]
+    (try
+      (fs/create-dirs (fs/parent file))
+      (spit file old)
+      (with-redefs-fn {#'bench/cost-benches (fn [_ _] {:fukan {:bench "b" :run (constantly {:peak-bytes 0 :ms 1})}})}
+        #(is (thrown-with-msg? Exception #"nothing written"
+                               (with-out-str (bench/measure-costs! {:kinds [:fukan] :samples 1 :nido-dir (str tmp)})))))
+      (is (= old (slurp file)) "the table it had is left as it was")
+      (finally (fs/delete-tree tmp)))))
