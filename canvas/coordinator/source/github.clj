@@ -19,16 +19,20 @@
    intake, one per issue that becomes or stops being an open issue assigned to its assignee,
    carrying the issue's update time — and one per add to or removal from the merge queue of each
    pull request the landings reading boot hands in names, identified by GitHub's id for that
-   queue event. It reaches neither the core nor the ledger for which PRs are landing; without the
-   reading it reads no queue."
+   queue event, and of each pull request whose steps it holds — its timeline unread, or a step
+   whose delivery failed — kept in the instance's state and read every pass, named by the reading
+   or not, until its steps are delivered. It reaches neither the core nor the ledger for which PRs
+   are landing, and reads the queue of no PR the reading has never named."
   (Operation pass
     "One pass over the instance's prior state, as [catch-up-or-say-so] states: merges paged back
      to the cursor; assignments diffed between a complete listing, read page by page, and the
      last complete listing it delivered from, a departed issue read by viewing it, and one GitHub
      no longer shows versioned by the update time its last complete listing reported. Answers
      {:result :state} for the poller; nothing advances past a delivery that answered :failed.
-     Before the merges, the merge queue of each PR the landings reading names is read whole and
-     each step delivered; a timeline that cannot be read is warned about and read on the next pass."
+     Before the merges, the merge queue of each PR the landings reading names, and of each PR the
+     prior state holds, is read whole and each step delivered; a PR whose timeline cannot be read,
+     or one of whose steps fails to deliver, is held in the state it answers and read again on the
+     next pass."
     {:signature [:=> [:catn [:source-config :map] [:prior :map] [:deliver :any] [:landings [:? :any]]] :map]
      :delegates [github/list-merged-prs github/list-assigned-issues github/view-issue
                  github/merge-queue-timeline]})
