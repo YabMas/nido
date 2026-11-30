@@ -11,8 +11,11 @@
    count the kernel or tool reported; a gauge is the level at that instant. Which a metric is, and
    its unit of measure, is the metric catalog's, never the point's. A value summed from a source
    that misses part of what it counts (a unit's I/O from its live members' /proc/<pid>/io) carries
-   :partial true."
-  [:map [:unit :string] [:metric :keyword] [:t :int] [:v number?] [:partial {:optional true} :boolean]])
+   :partial true. Where the unit holds several of what the metric measures, the point carries a
+   :label naming which — a JVM's pid, a database's name — so each is a series of its own: a series
+   is a unit, a metric and a label."
+  [:map [:unit :string] [:metric :keyword] [:t :int] [:v number?] [:partial {:optional true} :boolean]
+   [:label {:optional true} :string]])
 
 (Module metrology-sample
   "Read the host, nido's units, their JVMs, Postgres clusters and named directories as Points.
@@ -47,13 +50,15 @@
      tree, so a pass's points are of the units its coverage names."
     {:signature [:=> [:catn [:units [:map-of :string :string]] [:proc-root :string] [:t :int]] [:vector Point]]})
   (Operation jvm-points
-    "Every JVM's points from its jstat output, under the unit its pid's cgroup names, and the
-     live-JVM count: the processes under a /proc root whose comm is java."
+    "Every JVM's points from its jstat output, under the unit its pid's cgroup names and labelled
+     with its pid — never summed over a unit's JVMs — and the live-JVM count: the processes under a
+     /proc root whose comm is java."
     {:signature [:=> [:catn [:proc-root :string]
-                      [:jvms [:vector [:map [:unit :string] [:jstat-out :string]]]] [:t :int]]
+                      [:jvms [:vector [:map [:unit :string] [:pid :int] [:jstat-out :string]]]] [:t :int]]
                  [:vector Point]]})
   (Operation pg-points
-    "One Postgres cluster's points from its catalog query output, under its scope's unit."
+    "One Postgres cluster's points from its catalog query output, under its scope's unit: each
+     database's size labelled with its name, its connections and its connection limit."
     {:signature [:=> [:catn [:unit :string] [:psql-out :string] [:t :int]] [:vector Point]]})
   (Operation dir-points
     "Named directories' sizes, each under the path it was asked about, from [path du-output] pairs:

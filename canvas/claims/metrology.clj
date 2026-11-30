@@ -46,7 +46,7 @@
   {:about [sample/metrology-sample sample/host-points sample/unit-points sample/jvm-points sample/pg-points sample/dir-points sample/sample!] :evidence "round"})
 
 (Claim the-catalog-covers-the-survey
-  "metric-catalog names, and the samplers read: host CPU time, load, PSI (cpu, memory, io), MemAvailable, swap, disk I/O and free space, open fds, and whether the io controller is present; per unit memory current and peak, CPU time, pids, PSI and I/O bytes; per JVM heap, GC time, threads and metaspace, and the live-JVM count; per Postgres cluster its databases' sizes and its connections; and the size of each named nido directory."
+  "metric-catalog names, and the samplers read: host CPU time, load, PSI (cpu, memory, io), MemAvailable, swap, disk I/O and free space, open fds, and whether the io controller is present; per unit memory current and peak, CPU time, pids, PSI and I/O bytes; per JVM — each JVM its own series — heap, GC time, threads and metaspace, and the live-JVM count; per Postgres cluster each database's size, a series per database, and its connections; and the size of each named nido directory."
   {:about [sample/metric-catalog sample/host-points sample/unit-points sample/jvm-points sample/pg-points sample/dir-points] :evidence "round"})
 
 (Claim every-sampler-has-a-fixture-test
@@ -70,11 +70,11 @@
   {:about [sample/metric-catalog series/rates store/metrology-store] :evidence "round"})
 
 (Claim the-store-only-appends
-  "The store appends raw points and, once a bucket closes, one aggregate per unit, metric and bucket — min, max, sum, count, last — for each coarser tier (1 minute, 1 hour); it never rewrites what it wrote, and retention removes whole expired segments, each tier keeping its own span (raw 48 hours, 1 minute 14 days, 1 hour 400 days)."
+  "The store appends raw points and, once a bucket closes, one aggregate per series — unit, metric and label — and bucket — min, max, sum, count, last — for each coarser tier (1 minute, 1 hour); it never rewrites what it wrote, and retention removes whole expired segments, each tier keeping its own span (raw 48 hours, 1 minute 14 days, 1 hour 400 days)."
   {:about [store/append! store/downsample! store/metrology-store] :evidence "round"})
 
 (Claim a-window-says-its-tier
-  "read-window answers from the finest tier whose retention covers the window and says which; window-stats over a coarse tier's buckets is computed over the bucket aggregates (p50 and p95 of the bucket means, max of the bucket maxima) and is labelled with that tier, never presented as raw."
+  "read-window answers one series — a unit, a metric and a label, or none — from the finest tier whose retention covers the window and says which; window-stats over a coarse tier's buckets is computed over the bucket aggregates (p50 and p95 of the bucket means, max of the bucket maxima) and is labelled with that tier, never presented as raw."
   {:about [store/read-window series/window-stats] :evidence "round"})
 
 (Claim spikes-are-median-and-mad
@@ -94,7 +94,7 @@
   {:about [collector/daemon-collector collector/start! collector/collect! intake/run!] :evidence "round"})
 
 (Claim a-person-reads-the-same-numbers
-  "bb nido:metrology:show prints the units the store holds with their last values, and for a named unit and metric its last value and window-stats over a window with the tier it came from — computed by the same metrology-series functions any later reader uses."
+  "bb nido:metrology:show prints the units the store holds with their last values, and for a named unit and metric — one label's series, else each label's in turn — its last value and window-stats over a window with the tier it came from — computed by the same metrology-series functions any later reader uses."
   {:about [cmd/show-cmd series/window-stats store/read-window] :evidence "round"})
 
 (Claim metrology-is-a-band
@@ -105,6 +105,10 @@
   "On a host with /proc/meminfo, machine-bytes is its MemTotal and in-use-bytes is MemTotal minus MemAvailable; sysctl and vm_stat are read only where there is no /proc."
   {:about [fleet/machine-bytes fleet/in-use-bytes] :evidence "round"})
 
+(Claim each-jvm-and-database-is-a-series
+  "A series is a unit, a metric and a label: a Point carries a :label exactly where its unit holds several of what its metric measures — each JVM's figures (heap used and capacity, metaspace, GC time, threads) labelled with that JVM's pid, each database's size (:pg/db-size-bytes) with that database's name — and carries none otherwise. jvm-points answers one point per JVM per figure, never a sum over a unit's JVMs, and pg-points one :pg/db-size-bytes point per database. The store appends the label with the point, aggregates per series (two labels of one unit and metric are never folded together, at any tier), and read-window and latest answer one series by its label, so a JVM that exits ends its own series and is never read as a reset of another's."
+  {:about [sample/Point sample/jvm-points sample/pg-points store/append! store/downsample! store/read-window store/latest] :evidence "round"})
+
 (Claim a-catalog-entry-says-its-source
-  "Each metric in metric-catalog states its layer (host, unit, jvm, pg or dir), whether it is a counter or a gauge, its unit of measure and the source it is read from — the /proc or cgroup file, jstat column, catalog query, du line or captured df/statvfs line its sampler reads it from."
+  "Each metric in metric-catalog states its layer (host, unit, jvm, pg or dir), whether it is a counter or a gauge, its unit of measure, what its label names where its points carry one, and the source it is read from — the /proc or cgroup file, jstat column, catalog query, du line or captured df/statvfs line its sampler reads it from."
   {:about [sample/metric-catalog] :evidence "round"})

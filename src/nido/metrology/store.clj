@@ -4,14 +4,15 @@
    HIDES the on-disk layout, the segment files and their rotation, how a tier's buckets are
    aggregated, and when an expired segment is removed. Nothing is rewritten: a pass's points are
    appended once, and a tier bucket is appended once it has closed — its minute two minutes past
-   and no pass that began in it still being read — one aggregate per unit, metric and bucket
-   (min, max, sum, count, last). Retention removes whole segments, each tier keeping its
+   and no pass that began in it still being read — one aggregate per series and bucket
+   (min, max, sum, count, last) — a series being a unit, a metric and, where the point carries
+   one, its label (a JVM's pid, a database's name). Retention removes whole segments, each tier keeping its
    own span: raw 48 hours, 1 minute 14 days, 1 hour 400 days — and a segment the next tier has
    not yet aggregated past it, until it has.
 
    Layout under the root, every segment named by the epoch ms its span begins at:
-     raw/<5-minute start>.tsv  t unit metric v partial        — every point appended
-     1m/<hour start>.tsv       bucket unit metric min max sum count last partial
+     raw/<5-minute start>.tsv  t unit metric v partial label  — every point appended
+     1m/<hour start>.tsv       bucket unit metric min max sum count last partial label
      1h/<day start>.tsv        the same, per hour, folded from the 1m tier
      fast/<day start>.edn      {:at :covered} of each :fast pass
      events/<day start>.tsv    at unit appeared|vanished
@@ -99,12 +100,36 @@
 
 (defn- metric-str [m] (subs (str m) 1))
 
-(defn- point-line [{:keys [t unit metric v partial]}]
-  (str t "\t" unit "\t" (metric-str metric) "\t" v "\t" (if partial 1 0)))
+;; Every text field of a row — a unit, a metric, a label — is written escaped, so a tab, newline or
+;; backslash in it (a directory's path, a database's name) reads back as itself and never splits
+;; the row. A label column is empty for none and `=` then the label for one, so the empty label is
+;; kept apart from no label.
+
+(def ^:private escapes {"\\" "\\\\" "\t" "\\t" "\n" "\\n" "\r" "\\r"})
+
+(defn- esc [s] (str/replace (str s) #"[\\\t\n\r]" escapes))
+
+(defn- unesc [s] (str/replace s #"\\(.)" (fn [[_ c]] (case c "t" "\t" "n" "\n" "r" "\r" c))))
+
+(defn- label-col [label] (if (some? label) (str "=" (esc label)) ""))
+
+(defn- with-label
+  "`x` with label `label` — none where it is nil."
+  [x label]
+  (cond-> x (some? label) (assoc :label label)))
+
+(defn- col-label
+  "The label a row's label column names: nil where it is empty or absent."
+  [s]
+  (when (and s (str/starts-with? s "=")) (unesc (subs s 1))))
+
+(defn- point-line [{:keys [t unit metric v partial label]}]
+  (str/join "\t" [t (esc unit) (esc (metric-str metric)) v (if partial 1 0) (label-col label)]))
 
 (defn- parse-point [line]
-  (let [[t unit metric v partial] (str/split line #"\t")]
-    (cond-> {:t (parse-long t) :unit unit :metric (keyword metric) :v (->num v)}
+  (let [[t unit metric v partial label] (str/split line #"\t")]
+    (cond-> (with-label {:t (parse-long t) :unit (unesc unit) :metric (keyword (unesc metric)) :v (->num v)}
+              (col-label label))
       (= "1" partial) (assoc :partial true))))
 
 (defn- raw-points [root from to]
@@ -115,13 +140,14 @@
 
 ;; ── buckets ──────────────────────────────────────────────────────────────────
 
-(defn- bucket-line [{:keys [t unit metric min max sum count last partial]}]
-  (str/join "\t" [t unit (metric-str metric) min max sum count last (if partial 1 0)]))
+(defn- bucket-line [{:keys [t unit metric min max sum count last partial label]}]
+  (str/join "\t" [t (esc unit) (esc (metric-str metric)) min max sum count last (if partial 1 0) (label-col label)]))
 
 (defn- parse-bucket [line]
-  (let [[t unit metric mn mx sum n last partial] (str/split line #"\t")]
-    (cond-> {:t (parse-long t) :unit unit :metric (keyword metric)
-             :min (->num mn) :max (->num mx) :sum (->num sum) :count (parse-long n) :last (->num last)}
+  (let [[t unit metric mn mx sum n last partial label] (str/split line #"\t")]
+    (cond-> (with-label {:t (parse-long t) :unit (unesc unit) :metric (keyword (unesc metric))
+                         :min (->num mn) :max (->num mx) :sum (->num sum) :count (parse-long n) :last (->num last)}
+              (col-label label))
       (= "1" partial) (assoc :partial true))))
 
 (defn- tier-buckets [root tier from to]
@@ -131,23 +157,24 @@
     b))
 
 (defn- aggregate
-  "One bucket per unit and metric of `width` from `xs`, each either a point ({:t :v}) or a finer
+  "One bucket per series — unit, metric and label — of `width` from `xs`, each either a point ({:t :v}) or a finer
    bucket ({:t :min :max :sum :count :last}), in time order — :partial true where any of what it
    folds is, so a partial reading stays marked at every tier."
   [xs width]
   (->> xs
-       (group-by (juxt #(floor-to (:t %) width) :unit :metric))
-       (map (fn [[[t unit metric] ys]]
+       (group-by (juxt #(floor-to (:t %) width) :unit :metric :label))
+       (map (fn [[[t unit metric label] ys]]
               (let [ys (sort-by :t ys)
                     b? (contains? (first ys) :count)]
-                (cond-> {:t t :unit unit :metric metric
+                (cond-> (with-label {:t t :unit unit :metric metric
                          :min (apply min (map (if b? :min :v) ys))
                          :max (apply max (map (if b? :max :v) ys))
                          :sum (reduce + (map (if b? :sum :v) ys))
                          :count (reduce + (map (if b? :count (constantly 1)) ys))
                          :last ((if b? :last :v) (last ys))}
+                                    label)
                   (some :partial ys) (assoc :partial true)))))
-       (sort-by (juxt :t :unit #(metric-str (:metric %))))))
+       (sort-by (juxt :t :unit #(metric-str (:metric %)) #(str (:label %))))))
 
 (def ^:private watermarks
   "The newest bucket each tier has written, per root, once read: {[root tier] bucket-start}."
@@ -316,19 +343,22 @@
   [from now]
   (some (fn [t] (when (>= from (- now (get-in tiers [t :keep]))) t)) [:raw :1m :1h]))
 
-(defn ^{:malli/schema [:=> [:cat :string :string :keyword :int :int] :map]}
+(defn ^{:malli/schema [:=> [:cat :string :string :keyword :int :int [:? [:maybe :string]]] :map]}
   read-window
-  "`unit`'s `metric` over [from, to), from the finest tier whose retention covers the window, saying
-   which: {:tier :raw :points [{:t :v}…]} or {:tier :1m|:1h :points [{:t :min :max :sum :count
-   :last}…]} — bucket aggregates, never presented as raw points."
-  [root unit metric from to]
-  (let [tier (or (tier-for from (System/currentTimeMillis)) :1h)
-        pts (if (= :raw tier)
-              (->> (raw-points root from to) (filter #(and (= unit (:unit %)) (= metric (:metric %))))
-                   (map #(select-keys % [:t :v :partial])))
-              (->> (tier-buckets root tier from to) (filter #(and (= unit (:unit %)) (= metric (:metric %))))
-                   (map #(dissoc % :unit :metric))))]
-    {:tier tier :unit unit :metric metric :from from :to to :points (vec (sort-by :t pts))}))
+  "One series — `unit`'s `metric` with `label`, none when it is nil — over [from, to), from the
+   finest tier whose retention covers the window, saying which: {:tier :raw :points [{:t :v}…]} or
+   {:tier :1m|:1h :points [{:t :min :max :sum :count :last}…]} — bucket aggregates, never presented
+   as raw points. A labelled series is never folded into another: each JVM, each database, is read
+   on its own."
+  ([root unit metric from to] (read-window root unit metric from to nil))
+  ([root unit metric from to label]
+   (let [tier (or (tier-for from (System/currentTimeMillis)) :1h)
+         this? #(and (= unit (:unit %)) (= metric (:metric %)) (= label (:label %)))
+         pts (if (= :raw tier)
+               (->> (raw-points root from to) (filter this?) (map #(select-keys % [:t :v :partial])))
+               (->> (tier-buckets root tier from to) (filter this?) (map #(dissoc % :unit :metric :label))))]
+     (cond-> {:tier tier :unit unit :metric metric :from from :to to :points (vec (sort-by :t pts))}
+       label (assoc :label label)))))
 
 (defn ^{:malli/schema [:=> [:cat :string :int :int] [:vector :string]]}
   units
@@ -339,24 +369,26 @@
         xs (if (= :raw tier) (raw-points root from to) (tier-buckets root tier from to))]
     (vec (sort (distinct (map :unit xs))))))
 
-(defn ^{:malli/schema [:=> [:cat :string :int] [:map-of :string [:map-of :keyword :map]]]}
+(defn ^{:malli/schema [:=> [:cat :string :int] [:map-of :string [:map-of :keyword [:map-of [:maybe :string] :map]]]]}
   latest
-  "The newest value the store retains of each unit and metric, from whichever tier still holds it:
-   {unit {metric {:t :v :tier [:partial true]}}} — a raw point where the raw tier holds the metric,
+  "The newest value the store retains of each series, from whichever tier still holds it:
+   {unit {metric {label {:t :v :tier [:partial true]}}}}, the label nil for a metric whose points
+   carry none — a raw point where the raw tier holds the metric,
    else the newest 1-minute bucket, else the newest hour bucket, a bucket's :t its start and :v its
    last. Every unit any tier retains is in it, whatever pass kind wrote it and however long ago.
    Each coarse tier is read only over the span the finer one no longer keeps, with an overlap of one
    of its segments."
   [root now]
-  (let [newest (fn [m {:keys [unit metric t] :as x}]
-                 (let [o (get-in m [unit metric])]
-                   (if (or (nil? o) (>= t (:t o))) (assoc-in m [unit metric] (dissoc x :unit :metric)) m)))
+  (let [newest (fn [m {:keys [unit metric label t] :as x}]
+                 (let [k [unit metric label]
+                       o (get-in m k)]
+                   (if (or (nil? o) (>= t (:t o))) (assoc-in m k (dissoc x :unit :metric :label)) m)))
         from (fn [tier] (- now (get-in tiers [tier :keep])))
-        bucket-pt (fn [tier b] (cond-> {:unit (:unit b) :metric (:metric b) :t (:t b) :v (:last b) :tier tier}
+        bucket-pt (fn [tier b] (cond-> {:unit (:unit b) :metric (:metric b) :label (:label b) :t (:t b) :v (:last b) :tier tier}
                                  (:partial b) (assoc :partial true)))
         raw (reduce newest {} (map #(assoc % :tier :raw) (raw-points root (from :raw) (inc now))))
         m1 (reduce newest {} (map #(bucket-pt :1m %)
                                   (tier-buckets root :1m (from :1m) (+ (from :raw) (get-in tiers [:1m :segment])))))
         h1 (reduce newest {} (map #(bucket-pt :1h %)
                                   (tier-buckets root :1h (from :1h) (+ (from :1m) (get-in tiers [:1h :segment])))))]
-    (merge-with merge h1 m1 raw)))
+    (merge-with (partial merge-with merge) h1 m1 raw)))

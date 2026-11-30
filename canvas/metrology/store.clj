@@ -9,9 +9,12 @@
   "Keep points and unit lifecycle events on local disk, at a raw resolution and at coarser tiers.
 
    HIDES the on-disk layout, the segment files and their rotation, how a tier's buckets are
-   aggregated (min, max, sum, count, last per unit and metric, marked partial where what it folds is), and when an expired segment is
-   removed. Nothing is rewritten: a point is appended once, and a tier bucket is appended once it
-   closes — never while a pass that began in it is still being read."
+   aggregated (min, max, sum, count, last per series — unit, metric and label — marked partial
+   where what it folds is), and when an expired segment is removed. Nothing is rewritten: a point is appended once, and a tier bucket is appended once it
+   closes — never while a pass that began in it is still being read.
+
+   Outside, the collector reads each pass through holding-open and then calls downsample!; the
+   show task reads read-window, units and latest. append! is holding-open's internal step."
   (Operation append!
     "Append one pass: its kind, its time, what it covered and the points it read. Unit lifecycle
      events are derived here, from :fast passes alone — what a :fast pass covered compared with
@@ -32,8 +35,10 @@
      segments, each only once the next tier has aggregated it."
     {:signature [:=> [:catn [:root :string] [:now :int]] :any]})
   (Operation read-window
-    "A unit's metric over a window, from the finest tier that still covers it, saying which."
-    {:signature [:=> [:catn [:root :string] [:unit :string] [:metric :keyword] [:from :int] [:to :int]] :map]})
+    "One series — a unit's metric with a label, or none — over a window, from the finest tier that
+     still covers it, saying which."
+    {:signature [:=> [:catn [:root :string] [:unit :string] [:metric :keyword] [:from :int] [:to :int]
+                      [:label [:? [:maybe :string]]]] :map]})
   (Operation events
     "Unit lifecycle events in a window: each unit's appearance and vanishing."
     {:signature [:=> [:catn [:root :string] [:from :int] [:to :int]] [:vector :map]]})
@@ -41,6 +46,8 @@
     "The units the store holds points of in a window."
     {:signature [:=> [:catn [:root :string] [:from :int] [:to :int]] [:vector :string]]})
   (Operation latest
-    "The newest value the store retains of each unit and metric, from whichever tier still holds
-     it, saying which: every unit any tier retains, whatever pass kind wrote it."
-    {:signature [:=> [:catn [:root :string] [:now :int]] [:map-of :string [:map-of :keyword :map]]]}))
+    "The newest value the store retains of each series — by unit, metric and label — from
+     whichever tier still holds it, saying which: every unit any tier retains, whatever pass kind
+     wrote it."
+    {:signature [:=> [:catn [:root :string] [:now :int]]
+                 [:map-of :string [:map-of :keyword [:map-of [:maybe :string] :map]]]]}))

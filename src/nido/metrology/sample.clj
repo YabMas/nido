@@ -2,7 +2,8 @@
   "Read the host, nido's units, their JVMs, Postgres clusters and named directories as Points.
 
    A Point is one measured value of a unit: {:unit :metric :t :v}, with :partial true where its
-   source misses part of what it counts. Its unit is a unit name (a scope or service unit),
+   source misses part of what it counts, and a :label where the unit holds several of what the
+   metric measures — a JVM's pid, a database's name — so each is a series of its own. Its unit is a unit name (a scope or service unit),
    \"host\", a block device or a named directory — never a session, run or workstream: owners are
    decoded only through `nido.platform.process/scope-owner`, by whoever reads the series. A counter
    is stored as the cumulative value read; which a metric is lives in `metric-catalog`.
@@ -59,13 +60,13 @@
    :unit/psi-io-full-us        {:layer :unit :kind :counter :uom "µs" :source "the unit's io.pressure `full` total="}
    :unit/io-read-bytes         {:layer :unit :kind :counter :uom "bytes" :source "the unit's io.stat rbytes= summed over devices; without io.stat, /proc/<pid>/io read_bytes summed over its live members (:partial)"}
    :unit/io-write-bytes        {:layer :unit :kind :counter :uom "bytes" :source "the unit's io.stat wbytes= summed over devices; without io.stat, /proc/<pid>/io write_bytes summed over its live members (:partial)"}
-   :jvm/heap-used-bytes        {:layer :jvm :kind :gauge :uom "bytes" :source "jstat -gc columns S0U + S1U + EU + OU (KiB) × 1024, summed over the unit's JVMs"}
-   :jvm/heap-capacity-bytes    {:layer :jvm :kind :gauge :uom "bytes" :source "jstat -gc columns S0C + S1C + EC + OC (KiB) × 1024, summed over the unit's JVMs"}
-   :jvm/metaspace-used-bytes   {:layer :jvm :kind :gauge :uom "bytes" :source "jstat -gc column MU (KiB) × 1024, summed over the unit's JVMs"}
-   :jvm/gc-seconds             {:layer :jvm :kind :counter :uom "s" :source "jstat -gc column GCT, summed over the unit's JVMs"}
-   :jvm/threads                {:layer :jvm :kind :gauge :uom "threads" :source "jstat -snap java.threads.live, summed over the unit's JVMs"}
+   :jvm/heap-used-bytes        {:layer :jvm :kind :gauge :uom "bytes" :label "the JVM's pid" :source "jstat -gc columns S0U + S1U + EU + OU (KiB) × 1024, of one JVM"}
+   :jvm/heap-capacity-bytes    {:layer :jvm :kind :gauge :uom "bytes" :label "the JVM's pid" :source "jstat -gc columns S0C + S1C + EC + OC (KiB) × 1024, of one JVM"}
+   :jvm/metaspace-used-bytes   {:layer :jvm :kind :gauge :uom "bytes" :label "the JVM's pid" :source "jstat -gc column MU (KiB) × 1024, of one JVM"}
+   :jvm/gc-seconds             {:layer :jvm :kind :counter :uom "s" :label "the JVM's pid" :source "jstat -gc column GCT, of one JVM"}
+   :jvm/threads                {:layer :jvm :kind :gauge :uom "threads" :label "the JVM's pid" :source "jstat -snap java.threads.live, of one JVM"}
    :jvm/live-count             {:layer :jvm :kind :gauge :uom "processes" :source "processes under /proc whose comm is java (unit \"host\")"}
-   :pg.db-size-bytes/*         {:layer :pg :kind :gauge :uom "bytes" :source "psql catalog query: pg_database_size of each connectable database — one metric per database, :pg.db-size-bytes/<database>"}
+   :pg/db-size-bytes           {:layer :pg :kind :gauge :uom "bytes" :label "the database's name" :source "psql catalog query: pg_database_size of each connectable database, its name hex-encoded"}
    :pg/connections             {:layer :pg :kind :gauge :uom "backends" :source "psql catalog query: count(*) from pg_stat_activity"}
    :pg/max-connections         {:layer :pg :kind :gauge :uom "backends" :source "psql catalog query: current_setting('max_connections')"}
    :dir/size-bytes             {:layer :dir :kind :gauge :uom "bytes" :source "du -sk of the directory, one call each: the KiB it opens with × 1024"}})
@@ -73,16 +74,10 @@
 (defn ^{:malli/schema [:=> [:cat] :map]}
   metric-catalog
   "Every metric: its layer (:host, :unit, :jvm, :pg or :dir), whether it is a :counter or a
-   :gauge, its unit of measure and the source it is read from. A metric of one database is named
-   :pg.db-size-bytes/<database>, under the catalog's :pg.db-size-bytes/* entry."
+   :gauge, its unit of measure and the source it is read from — and, for a metric whose points
+   carry a :label, what the label names."
   []
   catalog)
-
-(defn- catalog-entry
-  "`metric`'s catalog entry, a per-database metric's through its family's."
-  [metric]
-  (or (get catalog metric)
-      (when-let [n (namespace metric)] (get catalog (keyword n "*")))))
 
 ;; ── parsing helpers ──────────────────────────────────────────────────────────
 
@@ -298,19 +293,18 @@
               :when (= "java" (some-> (read-text (str d "/comm")) str/trim))]
           pid)))
 
-(defn ^{:malli/schema [:=> [:cat :string [:vector [:map [:unit :string] [:jstat-out :string]]] :int] [:vector :Point]]}
+(defn ^{:malli/schema [:=> [:cat :string [:vector [:map [:unit :string] [:pid :int] [:jstat-out :string]]] :int] [:vector :Point]]}
   jvm-points
   "Every JVM's points from its captured jstat output — `jstat -gc` with `jstat -snap`'s lines after
-   it — under the unit its pid's cgroup names, summed per unit where a unit runs more than one; and
-   the live-JVM count, the processes under a /proc root whose comm is java, under \"host\". A JVM
-   whose output holds no figure (no hsperfdata) yields no point."
+   it — under the unit its pid's cgroup names, each labelled with its pid, so two JVMs of one unit
+   are two series and one exiting ends its own; and the live-JVM count, the processes under a /proc
+   root whose comm is java, under \"host\". A JVM whose output holds no figure (no hsperfdata)
+   yields no point."
   [proc-root jvms t]
   (vec (concat
-        (for [[unit js] (group-by :unit jvms)
-              :let [figs (keep (comp not-empty jvm-figures :jstat-out) js)]
-              :when (seq figs)
-              [m v] (apply merge-with + figs)]
-          (point unit m t v))
+        (for [{:keys [unit pid jstat-out]} jvms
+              [m v] (jvm-figures jstat-out)]
+          (assoc (point unit m t v) :label (str pid)))
         (when (fs/directory? proc-root)
           [(point "host" :jvm/live-count t (count (java-pids proc-root)))]))))
 
@@ -331,15 +325,16 @@
 (defn ^{:malli/schema [:=> [:cat :string :string :int] [:vector :Point]]}
   pg-points
   "One Postgres cluster's points from its catalog query's output (`psql -At`), under its scope's
-   unit: each connectable database's size as :pg.db-size-bytes/<database>, its connections and its
-   connection limit."
+   unit: each connectable database's size as :pg/db-size-bytes labelled with the database's name,
+   its connections and its connection limit. The query writes each name hex-encoded, so no byte of
+   it — a newline, a `|` — can split its line or pass for another database's."
   [unit psql-out t]
   (vec (for [line (str/split-lines (str psql-out))
              :let [[_ hex size] (re-matches #"db\|((?:[0-9a-f]{2})+)\|(\d+)" line)
                    db (some-> hex unhex)
                    [_ conn] (re-matches #"conn\|(\d+)" line)
                    [_ maxc] (re-matches #"maxconn\|(\d+)" line)]
-             p (cond size [(point unit (keyword "pg.db-size-bytes" db) t (parse-long size))]
+             p (cond size [(assoc (point unit :pg/db-size-bytes t (parse-long size)) :label db)]
                      conn [(point unit :pg/connections t (parse-long conn))]
                      maxc [(point unit :pg/max-connections t (parse-long maxc))])]
          p)))
@@ -463,38 +458,48 @@
 
         :jvm
         (let [jstat (tool "jstat")
-              jvms (vec (for [pid (java-pids proc-root)
-                              :let [cg (some->> (read-text (str proc-root "/" pid "/cgroup"))
-                                                (re-find #"(?m)^0::(.*)$") second)
-                                    out (when jstat
-                                          (str (call "jstat" [jstat "-gc" (str pid)]) "\n"
-                                               (call "jstat" [jstat "-J-Djstat.showUnsupported=true" "-snap" (str pid)])))]
-                              :let [unit (cgroup-unit cg)]
-                              :when (and unit out)]
-                          {:unit unit :jstat-out out}))
+              jvms (->> (java-pids proc-root)
+                        (keep (fn [pid]
+                                (when-let [unit (cgroup-unit (some->> (read-text (str proc-root "/" pid "/cgroup"))
+                                                                      (re-find #"(?m)^0::(.*)$") second))]
+                                  [unit pid])))
+                        (concurrently
+                         (fn [[unit pid]]
+                           (when jstat
+                             (let [[gc snap] (concurrently
+                                              #(call "jstat" %)
+                                              [[jstat "-gc" (str pid)]
+                                               [jstat "-J-Djstat.showUnsupported=true" "-snap" (str pid)]])]
+                               {:unit unit :pid pid :jstat-out (str gc "\n" snap)}))))
+                        (filterv some?))
               points (jvm-points proc-root jvms t)]
           {:kind :jvm :at t :covered (set (map :unit (remove #(#{:jvm/live-count} (:metric %)) points)))
            :points points})
 
         :pg
         (let [psql (or (tool "psql") "psql")
-              reads (for [[unit _] (unit-census cgroup-root)
-                          :let [{:keys [kind parts]} (proc/scope-owner unit)]
-                          :when (and (= :pg kind) parts)
-                          :let [login (pg-login home parts db-user-by-home psql)
-                                out (when login (call "psql" (:argv login) {:env (:env login)}))]
-                          :when out]
-                      [unit (pg-points unit out t)])]
+              reads (->> (for [[unit _] (unit-census cgroup-root)
+                               :let [{:keys [kind parts]} (proc/scope-owner unit)]
+                               :when (and (= :pg kind) parts)
+                               :let [login (pg-login home parts db-user-by-home psql)]
+                               :when login]
+                           [unit login])
+                         (concurrently
+                          (fn [[unit login]]
+                            (when-let [out (call "psql" (:argv login) {:env (:env login)})]
+                              [unit (pg-points unit out t)])))
+                         (filterv some?))]
           {:kind :pg :at t :covered (set (map first reads)) :points (vec (mapcat second reads))})
 
         :dirs
-        ;; One du per directory, so a directory du hangs on costs that directory's point alone.
-        (let [du (or (tool "du") "du")
-              dirs (named-dirs home)
-              outs (filterv some? (concurrently #(call "du" [du "-sk" %] {:partial-ok? true}) dirs))]
-          (if (and (seq dirs) (empty? outs))
-            {:failed :dirs :at t :why "du answered for no directory"}
-            (let [points (dir-points (str/join "\n" outs) t)]
-              {:kind :dirs :at t :covered (set (map :unit points)) :points points}))))
+        ;; One du per directory, so a directory du hangs on costs that directory's point alone —
+        ;; every one of them hanging included: the pass still appends, with those points missing.
+        ;; Only a host with no du to run fails it.
+        (if-let [du (tool "du")]
+          (let [dirs (named-dirs home)
+                outs (concurrently #(call "du" [du "-sk" %] {:partial-ok? true}) dirs)
+                points (dir-points (filterv second (map vector dirs outs)) t)]
+            {:kind :dirs :at t :covered (set (map :unit points)) :points points})
+          {:failed :dirs :at t :why "no du on PATH"}))
       (catch Exception e
         {:failed pass :at t :why (str (.getSimpleName (class e)) ": " (ex-message e))}))))

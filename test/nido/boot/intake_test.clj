@@ -93,7 +93,38 @@
                                :services [{:type :postgresql :mode :shared :db-user "owner"}]}))]
     (is (= {"test-pg" "tester" "state" "dev" "templates" "tmpl" "shared" "tmpl"}
            (#'intake/cluster-db-users))
-        "each home from its own declaration — no first-found user broadcast across homes")))
+        "each home from its own declaration — no first-found user broadcast across homes"))
+  (with-redefs [project/list-projects (fn [] {"a" {} "b" {}})
+                nido.session.engine/read-session-edn
+                (fn [p] (case p
+                          "a" {:templates {:pg {:db-user "alice"}}}
+                          "b" {:templates {:pg {:db-user "bob"}}
+                               :services [{:type :postgresql :mode :shared}]}))]
+    (is (= {"templates" "alice" "shared" "bob" "state" "user" "test-pg" "user"}
+           (#'intake/cluster-db-users))
+        "a template-only project declares no shared cluster, so it supplies no shared login")
+    (is (= [{:home "templates" :login "alice" :by {"alice" ["a"] "bob" ["b"]}}]
+           (#'intake/db-user-conflicts (#'intake/declared-db-users)))
+        "and is not a shared-home candidate in the warning either"))
+  (with-redefs [project/list-projects (fn [] {"a" {} "b" {}})
+                nido.session.engine/read-session-edn
+                (fn [p] (case p
+                          "a" {:services [{:type :postgresql :mode :isolated :db-user "dev"}]}
+                          "b" {:templates {:pg {:db-user "bob"}}
+                               :services [{:type :postgresql :mode :shared :clone-from-template true}]}))]
+    (is (= "bob" (get (#'intake/home-db-users (nido.session.engine/read-session-edn "b")) "state"))
+        "an isolated session of a shared, template-cloned service is a state cluster owned by bob")
+    (is (= {"templates" "bob" "shared" "bob" "state" "dev" "test-pg" "user"}
+           (#'intake/cluster-db-users)))
+    (is (= [{:home "state" :login "dev" :by {"bob" ["b"] "dev" ["a"]}}]
+           (#'intake/db-user-conflicts (#'intake/declared-db-users)))
+        "so the state home's warning names it beside the private declaration"))
+  (with-redefs [project/list-projects (fn [] {"b" {}})
+                nido.session.engine/read-session-edn
+                (fn [_] {:templates {:pg {:db-user "bob"}}
+                         :services [{:type :postgresql :mode :shared :clone-from-template true}]})]
+    (is (= "bob" (get (#'intake/cluster-db-users) "state"))
+        "with no private declaration anywhere, the state login is still bob's, not the default")))
 
 (deftest a-home-whose-projects-disagree-on-the-db-user-is-warned-of
   (let [declared [["a" {"state" "dev" "test-pg" "user"}]

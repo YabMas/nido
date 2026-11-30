@@ -19,18 +19,21 @@
 (def ^:private svc-unit "nido-service-brian_a-repl-fedcba9876543210.scope")
 
 (defn- by [points]
-  (into {} (map (fn [p] [[(:unit p) (:metric p)] p])) points))
+  (into {} (map (fn [p] [[(:unit p) (:metric p) (:label p)] p])) points))
 
-(defn- v [points unit metric] (:v (get (by points) [unit metric])))
+(defn- v
+  "The value of the series `unit` `metric` — with `label`, where its points carry one."
+  ([points unit metric] (v points unit metric nil))
+  ([points unit metric label] (:v (get (by points) [unit metric label]))))
 
 (defn- close? [a b] (and (some? a) (< (Math/abs (- (double a) (double b))) 1e-6)))
 
 (def ^:private host (sut/host-points proc-root cgroup-root (recorded "df.txt") 7))
 (def ^:private units (sut/unit-points (sut/unit-census cgroup-root) proc-root 7))
-(def ^:private jvms (sut/jvm-points proc-root [{:unit "u1" :jstat-out (recorded "jstat-gc-snap.txt")}
-                                               {:unit "u1" :jstat-out (recorded "jstat-gc-snap.txt")}
-                                               {:unit "u2" :jstat-out (recorded "jstat-gc-snap.txt")}
-                                               {:unit "u3" :jstat-out (recorded "jstat-no-hsperfdata.txt")}]
+(def ^:private jvms (sut/jvm-points proc-root [{:unit "u1" :pid 11 :jstat-out (recorded "jstat-gc-snap.txt")}
+                                               {:unit "u1" :pid 12 :jstat-out (recorded "jstat-gc-snap.txt")}
+                                               {:unit "u2" :pid 21 :jstat-out (recorded "jstat-gc-snap.txt")}
+                                               {:unit "u3" :pid 31 :jstat-out (recorded "jstat-no-hsperfdata.txt")}]
                                     7))
 (def ^:private pg (sut/pg-points "nido-pg-x.scope" (recorded "psql-test-pg.txt") 7))
 (def ^:private dirs
@@ -98,8 +101,8 @@
   (testing "unit I/O without io.stat: /proc/<pid>/io over its live members, marked partial"
     (is (= 5096 (v units svc-unit :unit/io-read-bytes)) "101's 4096 + its child cgroup's 102's 1000")
     (is (= 8216 (v units svc-unit :unit/io-write-bytes)))
-    (is (true? (:partial (get (by units) [svc-unit :unit/io-read-bytes]))))
-    (is (true? (:partial (get (by units) [svc-unit :unit/io-write-bytes])))))
+    (is (true? (:partial (get (by units) [svc-unit :unit/io-read-bytes nil]))))
+    (is (true? (:partial (get (by units) [svc-unit :unit/io-write-bytes nil])))))
   (testing "a figure with no source yields no point"
     (is (= 1073741824 (v units "nido-core.service" :unit/mem-bytes)))
     (is (nil? (v units "nido-core.service" :unit/io-read-bytes)) "no io.stat and no members")
@@ -107,20 +110,24 @@
 
 (deftest jvm-figures-from-recorded-jstat
   (let [kib (fn [& xs] (* 1024 (reduce + xs)))]
-    (is (close? (kib 0.0 128821.2 524288.0 2148008.8) (v jvms "u2" :jvm/heap-used-bytes)) "S0U + S1U + EU + OU")
-    (is (close? (kib 0.0 131072.0 1064960.0 2490368.0) (v jvms "u2" :jvm/heap-capacity-bytes)) "S0C + S1C + EC + OC")
-    (is (close? (kib 60248.1) (v jvms "u2" :jvm/metaspace-used-bytes)) "MU")
-    (is (close? 0.731 (v jvms "u2" :jvm/gc-seconds)) "GCT")
-    (is (= 7 (v jvms "u2" :jvm/threads)) "java.threads.live")
-    (is (close? 1.462 (v jvms "u1" :jvm/gc-seconds)) "two JVMs in one unit are summed")
-    (is (= 14 (v jvms "u1" :jvm/threads)))
+    (is (close? (kib 0.0 128821.2 524288.0 2148008.8) (v jvms "u2" :jvm/heap-used-bytes "21")) "S0U + S1U + EU + OU")
+    (is (close? (kib 0.0 131072.0 1064960.0 2490368.0) (v jvms "u2" :jvm/heap-capacity-bytes "21")) "S0C + S1C + EC + OC")
+    (is (close? (kib 60248.1) (v jvms "u2" :jvm/metaspace-used-bytes "21")) "MU")
+    (is (close? 0.731 (v jvms "u2" :jvm/gc-seconds "21")) "GCT")
+    (is (= 7 (v jvms "u2" :jvm/threads "21")) "java.threads.live")
+    (is (close? 0.731 (v jvms "u1" :jvm/gc-seconds "11")) "two JVMs in one unit are two series, by pid")
+    (is (close? 0.731 (v jvms "u1" :jvm/gc-seconds "12")))
+    (is (= 7 (v jvms "u1" :jvm/threads "12")))
+    (is (nil? (v jvms "u1" :jvm/threads)) "never summed into an unlabelled series")
+    (is (every? :label (remove #(= :jvm/live-count (:metric %)) jvms)) "every JVM figure carries its pid")
     (is (not-any? #(= "u3" (:unit %)) jvms) "a JVM without hsperfdata yields no point, never a zero")
     (is (= 2 (v jvms "host" :jvm/live-count)) "pids 101 and 103 run java; a non-pid entry is not counted")))
 
 (deftest pg-figures-from-a-test-pg-clusters-recorded-output
-  (is (= 7771827 (v pg "nido-pg-x.scope" :pg.db-size-bytes/postgres)))
-  (is (= 23451315 (v pg "nido-pg-x.scope" :pg.db-size-bytes/nido_test_template)))
-  (is (= 28694195 (v pg "nido-pg-x.scope" :pg.db-size-bytes/brian_test_brian_ws_1)))
+  (is (= 7771827 (v pg "nido-pg-x.scope" :pg/db-size-bytes "postgres")) "one series per database, by name")
+  (is (= 23451315 (v pg "nido-pg-x.scope" :pg/db-size-bytes "nido_test_template")))
+  (is (= 28694195 (v pg "nido-pg-x.scope" :pg/db-size-bytes "brian_test_brian_ws_1")))
+  (is (nil? (v pg "nido-pg-x.scope" :pg/connections "postgres")) "a cluster-wide figure carries no label")
   (is (= 6 (v pg "nido-pg-x.scope" :pg/connections)))
   (is (= 200 (v pg "nido-pg-x.scope" :pg/max-connections)))
   (is (= [] (sut/pg-points "u" "" 7)) "a cluster that refused the login: no point"))
@@ -154,13 +161,15 @@
 
 (deftest every-catalogued-metric-states-its-source-and-is-read-here
   (let [cat (sut/metric-catalog)
-        read (set (for [p (concat host units jvms pg dirs)]
-                    (if (= "pg.db-size-bytes" (namespace (:metric p))) :pg.db-size-bytes/* (:metric p))))]
+        read (set (map :metric (concat host units jvms pg dirs)))
+        labelled (set (keep #(when (:label %) (:metric %)) (concat host units jvms pg dirs)))]
     (doseq [[m e] cat]
       (is (#{:host :unit :jvm :pg :dir} (:layer e)) (str m " has a layer"))
       (is (#{:counter :gauge} (:kind e)) (str m " is a counter or a gauge"))
       (is (not (str/blank? (:uom e))) (str m " has a unit of measure"))
-      (is (not (str/blank? (:source e))) (str m " has a source")))
+      (is (not (str/blank? (:source e))) (str m " has a source"))
+      (is (= (contains? labelled m) (some? (:label e)))
+          (str m ": the catalog says what its label names exactly when its points carry one")))
     (is (= #{} (set/difference (set (keys cat)) read)) "a catalogued figure no fixture test reads")
     (is (= #{} (set/difference read (set (keys cat)))) "a figure read that the catalog does not name")))
 
@@ -213,7 +222,7 @@
                                             [#"jstat -gc 103" (recorded "jstat-no-hsperfdata.txt")]])]
       (let [r (sut/sample! :jvm {:proc-root proc-root :cgroup-root cgroup-root})]
         (is (= #{svc-unit} (:covered r)) "103 has no hsperfdata: read, but yields nothing")
-        (is (= 7 (v (:points r) svc-unit :jvm/threads)))
+        (is (= 7 (v (:points r) svc-unit :jvm/threads "101")))
         (is (= 2 (v (:points r) "host" :jvm/live-count)))))))
 
 (deftest a-jvm-in-a-child-cgroup-is-measured-under-its-containing-unit
@@ -228,7 +237,7 @@
                     sut/run (answering (atom []) [[#"jstat -gc 201" (recorded "jstat-gc-snap.txt")]])]
         (let [r (sut/sample! :jvm {:proc-root procs :cgroup-root cgroup-root})]
           (is (= #{svc-unit} (:covered r)) "the scope that holds the child cgroup, never \"child\"")
-          (is (= 7 (v (:points r) svc-unit :jvm/threads)))))
+          (is (= 7 (v (:points r) svc-unit :jvm/threads "201")))))
       (finally (fs/delete-tree tmp)))))
 
 (defn- pg-fixture!
@@ -370,7 +379,7 @@
                                                        :tool-limits-ms {"jstat" 300}}))]
             (is (< ms 4000) "two hung calls, each ended at its limit")
             (is (= #{svc-unit} (:covered r)) "the hung JVM's unit is not covered")
-            (is (= 7 (v (:points r) svc-unit :jvm/threads)))
+            (is (= 7 (v (:points r) svc-unit :jvm/threads "301")))
             (is (not-any? #(= run-unit (:unit %)) (:points r))))))
       (finally (fs/delete-tree tmp)))))
 

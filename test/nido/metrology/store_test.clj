@@ -113,7 +113,7 @@
         (is (= {:n 3 :over :buckets :p50 30.0 :p95 92.1 :max 99.0 :last 99.0}
                (series/window-stats (:points w)))
             "window stats over bucket means (15, 30, 99), the max of maxima, labelled buckets"))
-      (is (= [(str base "\tu\tunit/mem-bytes\t10\t30\t60\t3\t30\t0")]
+      (is (= [(str base "\tu\tunit/mem-bytes\t10\t30\t60\t3\t30\t0\t")]
              (str/split-lines (slurp (str (fs/path root "1h" (str (* day (quot base day)) ".tsv"))))))
           "the hour bucket, folded from its minutes once its hour was written there"))))
 
@@ -171,7 +171,7 @@
       (is (nil? (:partial (first (:points (sut/read-window root "u" :unit/pids (- base hour) (+ base minute)))))))
       (is (true? (:partial (series/window-stats (:points (sut/read-window root "u" m (- base hour) (+ base minute))))))
           "the stats over a partial reading say so")
-      (is (= {"u" {m {:t base :v 20 :tier :1h :partial true} :unit/pids {:t base :v 3 :tier :1h}}}
+      (is (= {"u" {m {nil {:t base :v 20 :tier :1h :partial true}} :unit/pids {nil {:t base :v 3 :tier :1h}}}}
              (sut/latest root (System/currentTimeMillis)))
           "a unit only the hour tier retains is listed, its partial reading marked"))))
 
@@ -224,3 +224,69 @@
       (is (fs/exists? m-new))
       (is (not (fs/exists? h-old)) "1 hour: 400 days")
       (is (fs/exists? h-new)))))
+
+(deftest each-label-is-a-series-of-its-own-in-every-tier
+  (with-root [root]
+    (forget!)
+    (let [base (* day (quot (- (System/currentTimeMillis) (* 3 day)) day))
+          m :jvm/gc-seconds
+          lab (fn [p l] (assoc p :label l))]
+      ;; Two JVMs in one unit: 101's counter keeps rising while 102's is lower — summed or
+      ;; interleaved, 102 would read as a reset of 101.
+      (sut/append! root {:kind :jvm :at base :covered #{"u"}
+                         :points [(lab (pt "u" m base 50) "101") (lab (pt "u" m base 2) "102")
+                                  (lab (pt "u" m (+ base 30000) 60) "101") (lab (pt "u" m (+ base 30000) 3) "102")]})
+      (sut/downsample! root (+ base (* 2 hour)))
+      (forget!)
+      (let [w (sut/read-window root "u" m base (+ base hour) "101")]
+        (is (= :1m (:tier w)))
+        (is (= "101" (:label w)))
+        (is (= [{:t base :min 50 :max 60 :sum 110 :count 2 :last 60}] (:points w)) "101's minute, alone"))
+      (is (= [{:t base :min 2 :max 3 :sum 5 :count 2 :last 3}]
+             (:points (sut/read-window root "u" m base (+ base hour) "102"))))
+      (is (empty? (:points (sut/read-window root "u" m base (+ base hour))))
+          "no unlabelled series is made of labelled points")
+      (is (= {"101" {:t base :v 60 :tier :1m} "102" {:t base :v 3 :tier :1m}}
+             (get-in (sut/latest root (System/currentTimeMillis)) ["u" m]))
+          "latest keeps each label's newest value"))))
+
+(deftest a-line-written-before-labels-reads-as-unlabelled
+  (with-root [root]
+    (forget!)
+    (let [t (- (System/currentTimeMillis) minute)
+          seg (* 5 minute (quot t (* 5 minute)))]
+      (fs/create-dirs (fs/path root "raw"))
+      (spit (str (fs/path root "raw" (str seg ".tsv"))) (str t "\tu\tunit/pids\t4\t0\n"))
+      (is (= [{:t t :v 4}] (:points (sut/read-window root "u" :unit/pids (- t 1000) (+ t 1000))))))))
+
+(deftest every-text-field-reads-back-exactly-what-was-written
+  (with-root [root]
+    (forget!)
+    (let [base (* day (quot (- (System/currentTimeMillis) (* 3 day)) day))
+          m :pg/db-size-bytes
+          u "/home/u/.nido/odd\tdir\nname\\x2d"
+          labels ["a\tb" "a" " " "" "x\\ty" "n\nl"]]
+      ;; Each database a series of its own: a tab in a name must not read back as another
+      ;; database, whitespace must not read as no label, and the empty name is not "none".
+      (sut/append! root {:kind :fast :at base :covered #{u}
+                         :points (into [(pt u m base 1)]
+                                       (map-indexed (fn [i l] (assoc (pt u m base (+ 10 i)) :label l)) labels))})
+      (sut/append! root {:kind :fast :at (+ base 15000) :covered #{}
+                         :points []})
+      (is (= [{:at base :unit u :event :appeared} {:at (+ base 15000) :unit u :event :vanished}]
+             (sut/events root base (+ base minute)))
+          "a lifecycle event's unit reads back whole")
+      (is (= (set (cons {:t base :unit u :metric m :v 1}
+                        (map-indexed (fn [i l] {:t base :unit u :metric m :v (+ 10 i) :label l}) labels)))
+             (set (#'sut/raw-points root (- base 1000) (+ base 1000))))
+          "every raw point reads back with its unit, metric and label — none where it had none")
+      (sut/downsample! root (+ base (* 2 hour)))
+      (forget!)
+      (doseq [[i l] (map-indexed vector labels)]
+        (let [w (sut/read-window root u m base (+ base hour) l)]
+          (is (= :1m (:tier w)))
+          (is (= [{:t base :min (+ 10 i) :max (+ 10 i) :sum (+ 10 i) :count 1 :last (+ 10 i)}] (:points w))
+              (str "1m series " (pr-str l)))))
+      (is (= [{:t base :min 1 :max 1 :sum 1 :count 1 :last 1}]
+             (:points (sut/read-window root u m base (+ base hour)))))
+      (is (= (set (cons nil labels)) (set (keys (get-in (sut/latest root (System/currentTimeMillis)) [u m]))))))))
