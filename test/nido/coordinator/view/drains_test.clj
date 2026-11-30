@@ -235,3 +235,33 @@
         (is (nil? (view/drain p s)))
         (is (= [d] (map :ws-id (view/drains p))))
         (is (= {:engagement :active} (:doing (first (:slices (view/drain p d {s {:engagement :active}}))))))))))
+
+(def ^:private a-blocker
+  (pr-str {:format :blocker :summary "stuck" :after "the slice resumes"
+           :needs "Which base should it rebase on?"}))
+
+(deftest a-closed-drain-owes-no-decision
+  (with-tmp
+    (fn []
+      (let [{:keys [d v]} (drain-with [{:group "a.x" :n 1}])]
+        (drain/record-census! p d {:recipe v :remaining 0 :groups []})
+        (is (= [:close] (map :kind (:needs (view/drain p d)))))
+        (let [n (drain/observe-exit! p d (constantly true))]
+          (ws/append-entry! p d {:kind :closed}
+                            (pr-str {:format :closed :outcome :done :by :person
+                                     :note (str "the drain's exit was observed at entry " n)})))
+        (let [r (view/drain p d)]
+          (is (= [] (:needs r)) "no Close, nor anything else, once closed")
+          (is (not= :person (get-in r [:next :owner]))))))))
+
+(deftest a-landed-slice-still-open-keeps-its-escalation
+  (with-tmp
+    (fn []
+      (let [{:keys [d c]} (drain-with [{:group "a.x" :n 1}])
+            s (slice! d c ["a.x"])]
+        (passed! s)
+        (ws/append-entry! p s {:kind :merged} (pr-str {:format :merged :pr "o/r#1" :url "u" :title "t"}))
+        (ws/append-entry! p s {:kind :blocker} a-blocker)
+        (let [r (view/drain p d)]
+          (is (= :landed (col r s)) "it stands landed, its workstream not closed")
+          (is (= [s] (map :ws-id (filter #(= :escalation (:kind %)) (:needs r))))))))))

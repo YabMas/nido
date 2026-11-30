@@ -201,8 +201,8 @@
    answered on."
   [project w slices]
   (into (mapv #(escalation (:id w) %) (drain/open-escalations w))
-        (for [{:keys [ws-id column]} slices
-              :when (not (#{:closed :landed} column))
+        (for [{:keys [ws-id]} slices
+              :when (nil? (some-> (ws/read-ws project ws-id) ws/closure))
               b (open-blockers project ws-id)]
           (assoc (escalation ws-id b) :slice ws-id))))
 
@@ -317,9 +317,12 @@
 (defn- needs
   "The decisions drain `w` owes the person: its open escalations, its pending proposals, its
    slices awaiting their Land that slice-unlandable admits, and its close once its position is
-   :drain-exhausted — never while a proposal is pending, which places it at :recipe-proposed."
+   :drain-exhausted — never while a proposal is pending, which places it at :recipe-proposed.
+   None once the drain is closed: a closed drain owes no decision."
   [project w escs pending slices uncovered]
-  (vec (concat
+  (if (ws/closure w)
+   []
+   (vec (concat
         (for [e escs] (merge {:kind :escalation} e))
         (for [p pending]
           {:kind :proposal :seq (:seq p) :reason (:reason p) :at (:at p)
@@ -328,7 +331,7 @@
           (land-need s))
         (when (= :drain-exhausted (drain/drain-position w))
           [{:kind :close :census (select-keys (drain/newest-census w) [:seq :remaining :at])
-            :residue (mapv #(select-keys % [:seq :site :disposition]) uncovered)}]))))
+            :residue (mapv #(select-keys % [:seq :site :disposition]) uncovered)}])))))
 
 (defn- next-move
   "Who owes the drain's next move, read from the value alone: the owner of the first row that
