@@ -33,7 +33,9 @@
   (if-let [o (get-in c [:outcomes key])]
     [c o]
     (let [st (get-in c [:states ws] d/empty-state)
-          [st' evs refused] (d/step st command)
+          ;; Decided at this core's own clock, as the writer decides (`nido.core.writer`): a
+          ;; lease is judged at the time a command is decided, never the time its sender stamped.
+          [st' evs refused] (d/step st (assoc command :now (System/currentTimeMillis)))
           o (if refused {:refused refused} {:events (vec evs)})]
       [(cond-> (assoc-in c [:outcomes key] o)
          (seq evs) (-> (assoc-in [:states ws] st')

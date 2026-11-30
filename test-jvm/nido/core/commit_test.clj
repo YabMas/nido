@@ -228,3 +228,23 @@
                        (for [m ms] (when (map? m) (set (keys (:units (:state m))))))))))
             (api/disconnect c) (api/disconnect sub))
           (finally (api/close! srv)))))))
+
+(deftest a-lease-is-judged-at-the-writers-clock-not-the-senders
+  (let [clock (atom 1000)]
+    (with-writer [w s db {:clock #(deref clock)}]
+      (let [cmd (fn [key c] (answer (writer/submit! w {:key key :ws "ws" :command c})))]
+        (cmd "create" {:command :create-workstream
+                       :identity {:project :nido :external-refs [] :created-at "2026-11-30T00:00:00Z"}})
+        (testing "a take is granted a lease from the time it is decided"
+          (reset! clock 1010)
+          (is (= 1110 (get-in (cmd "take" {:command :take-review-claim :run-id "r1" :kind :diff-review
+                                            :target nil :now 1000 :lease-ms 100})
+                              [:events 0 :claim :lease-until]))))
+        (reset! clock 1200)
+        (testing "a renewal sent before the lease ended but decided after it does not revive it"
+          (is (= :claim-not-held
+                 (get-in (cmd "renew" {:command :renew-review-claim :run-id "r1" :now 1050 :lease-ms 100})
+                         [:refused :reason]))))
+        (testing "nor does a stale time keep refusing another taker"
+          (is (:events (cmd "take2" {:command :take-review-claim :run-id "r2" :kind :design-round
+                                     :target nil :now 1050 :lease-ms 100}))))))))

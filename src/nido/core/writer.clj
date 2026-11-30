@@ -17,6 +17,11 @@
    commit throws is answered {:error ...} and nothing is recorded under its key, so its sender
    may resend it.
 
+   Time. Every command is decided with :now set to the writer's own clock at the moment it is
+   decided, whatever its sender put there: a command that judges a lease (a review claim's take or
+   renewal, a generation's opening) is judged at the time it is decided, not the time it was sent,
+   so one that waited in the queue past a lease's end cannot revive it.
+
    Idle, the thread blocks on the queue and executes nothing."
   (:require [nido.core.domain :as d]
             [nido.core.store :as store])
@@ -44,7 +49,7 @@
 (defn- decide-batch
   "Decide `pendings` in order against committed state, carrying each workstream's state forward
    through the batch. Answers {:entries [store batch entries] :answers [[pending outcome] ...]}."
-  [store decide pendings]
+  [store decide clock pendings]
   (dissoc
    (reduce
     (fn [{:keys [states seen] :as acc} {:keys [envelope] :as p}]
@@ -52,7 +57,7 @@
         (if-let [o (or (get seen key) (store/command-outcome store key))]
           (update acc :answers conj [p o])
           (let [st (or (get states ws) (store/state store ws))
-                [st' evs refused] (decide st command)
+                [st' evs refused] (decide st (assoc command :now (clock)))
                 o (if refused {:refused refused} {:events (vec evs)})]
             (-> acc
                 (assoc-in [:states ws] st')
@@ -80,8 +85,8 @@
 
 (defn- run-batch!
   "Decide, commit, then answer and publish: nothing leaves before the commit is durable."
-  [{:keys [store decide publish]} pendings]
-  (let [{:keys [entries answers]} (decide-batch store decide pendings)
+  [{:keys [store decide clock publish]} pendings]
+  (let [{:keys [entries answers]} (decide-batch store decide clock pendings)
         positions (if (seq entries) (store/commit! store entries) [])]
     (doseq [[p o] answers] (deliver (:answer p) o))
     (when-let [cs (seq (changes entries positions))]
@@ -135,10 +140,14 @@
      :max-batch  commands per batch, at least 1 (default 64)
      :publish    called on the writer thread after each durable commit with the batch's
                  changes, [{:ws :pos :state} ...] in commit order; it must not block (default no-op)
-     :decide     (fn [state command]) -> [state events refusal] (default `nido.core.domain/step`)"
-  [store {:keys [max-batch publish decide] :or {max-batch 64 publish (fn [_]) decide d/step}}]
+     :decide     (fn [state command]) -> [state events refusal] (default `nido.core.domain/step`)
+     :clock      (fn []) -> epoch ms, stamped as :now on each command as it is decided
+                 (default `System/currentTimeMillis`)"
+  [store {:keys [max-batch publish decide clock]
+          :or {max-batch 64 publish (fn [_]) decide d/step clock #(System/currentTimeMillis)}}]
   (let [w {:store     store
            :decide    decide
+           :clock     clock
            :publish   publish
            :max-batch (max 1 max-batch)
            :queue     (PriorityBlockingQueue. 64 queue-order)
