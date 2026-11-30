@@ -20,11 +20,9 @@
   (let [c (drain/newest-census w)]
     (cond
       (ws/closure w)                     :closed
-      (seq (drain/pending-proposals w))  :recipe-proposed
-      (nil? (drain/version w))           :chartered
-      (nil? c)                           :awaiting-census
-      (zero? (:remaining c))             :exhausted
-      :else                              :draining)))
+      :else (case (drain/drain-position w)
+              :drain-chartered :chartered :drain-exhausted :exhausted
+              (drain/drain-position w)))))
 
 (defn- slice-state [project w {:keys [ws-id]}]
   (cond
@@ -51,9 +49,17 @@
               b (open-blockers project ws-id)]
           (assoc (escalation b) :slice ws-id))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
+(declare drain*)
+
+(defn ^{:malli/schema [:function [:=> [:cat :ProjectName :WorkstreamId] :any]
+                       [:=> [:cat :ProjectName :WorkstreamId :any] :any]]}
   drain
-  "Drain `drain-id` of `project` as the page shows it, or nil when it is no drain."
+  "Drain `drain-id` of `project` as the page shows it, with `observed` — what runs on the drain
+   and on each of its slices, keyed by ws-id — as the work plane read it; nil when it is no drain."
+  ([project drain-id] (drain project drain-id {}))
+  ([project drain-id observed] (some-> (drain* project drain-id) (assoc :observed observed))))
+
+(defn- drain*
   [project drain-id]
   (let [w (ws/read-ws project drain-id)]
     (when (and w (drain/drain? w))
@@ -80,8 +86,9 @@
          :residue      (mapv #(select-keys % [:seq :site :disposition]) (drain/residue w))
          :escalations  (escalations project drain-id slices)}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:function [:=> [:cat :ProjectName] :any] [:=> [:cat :ProjectName :any] :any]]}
   drains
-  "Every open drain of `project`, as `drain` reads it."
-  [project]
-  (into [] (keep #(drain project %)) (source-drain/open-drains project)))
+  "Every open drain of `project`, as `drain` reads it, with `observed`."
+  ([project] (drains project {}))
+  ([project observed]
+   (into [] (keep #(drain project % observed)) (source-drain/open-drains project))))

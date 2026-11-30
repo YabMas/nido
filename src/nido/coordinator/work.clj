@@ -39,6 +39,7 @@
    [nido.coordinator.record.drain :as rdrain]
    [nido.coordinator.record.workstream :as cws]
    [nido.coordinator.source.queue :as queue]
+   [nido.coordinator.source.drain :as source-drain]
    [nido.coordinator.view.drains :as drains-view]
    [nido.coordinator.view.recoveries :as recoveries-view]
    [nido.coordinator.view.review-queue :as review-queue-view]
@@ -4826,16 +4827,84 @@
 
 ;; ── drains ──────────────────────────────────────────────────────────────────
 
+(defn- drain-observed
+  "What runs on each workstream of `ws-ids` — a drain and its slices — keyed by ws-id: view-activity's
+   `of` over each one's observation, composed as a board row's :doing is (`observation`), a drain
+   and a slice sitting on the :drained band. A workstream whose reading throws reads as nothing
+   running."
+  [project ws-ids]
+  (into {}
+        (for [id ws-ids
+              :let [a (try
+                        (let [w      (cws/read-ws project id)
+                              closed (some-> w cws/closure)
+                              facts  (when-not closed (pipeline/status project id))]
+                          (act/of (observation project id (core-of project id) (boolean closed) :drained facts)))
+                        (catch Throwable _ nil))]]
+          [id (cond-> {:engagement (or (:engagement a) :settled)}
+                (:doing a) (assoc :doing (:doing a))
+                (:live a)  (assoc :live true)
+                (:stuck a) (assoc :stuck true))])))
+
+(defonce ^:private !censuses
+  ;; [project ws-id] → {:running? bool :started-at iso :outcome take-census!'s answer :at iso}:
+  ;; the person's takes of a drain's census in this process, at most one running per drain.
+  (atom {}))
+
+(defn- drain-ids
+  "Drain `ws-id` and every slice its records name."
+  [project ws-id]
+  (let [w (cws/read-ws project ws-id)]
+    (cons ws-id (when (and w (rdrain/drain? w)) (map :ws-id (rdrain/slices w))))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
+  drain
+  "One drain as its page shows it: view-drains' value with what runs on the drain and on each of
+   its slices, composed from view-activity's reading of each row as the board composes it — and
+   :take, the person's newest take of its census in this process ({:running? :started-at :outcome
+   :at}, `drain-census!`), when there is one; nil when it is no drain."
+  [project ws-id]
+  (let [project (keyword (name project))]
+    (some-> (drains-view/drain project ws-id (drain-observed project (drain-ids project ws-id)))
+            (cond-> (get @!censuses [(name project) ws-id])
+              (assoc :take (get @!censuses [(name project) ws-id]))))))
+
 (defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:vector :map]]}
   drains
-  "Every open drain, as the drains page shows it (`view.drains`), across every project — or the one
-   `scope` names, when it names one other than \"all\". A project whose drains cannot be read
-   shows none."
+  "Every open drain, as the drains index shows it (`view.drains`), across every project — or the
+   one `scope` names, when it names one other than \"all\" — with what runs on each and its
+   slices. A project whose drains cannot be read is listed with why, as {:project p :unreadable
+   message}, never as having none."
   [scope]
   (vec (mapcat (fn [[pname _]]
                  (when (or (nil? scope) (= "all" scope) (= scope pname))
-                   (try (drains-view/drains (keyword pname)) (catch Throwable _ []))))
+                   (let [project (keyword pname)]
+                     (try
+                       (let [ids (mapcat #(drain-ids project %) (source-drain/open-drains project))]
+                         (drains-view/drains project (drain-observed project ids)))
+                       (catch Throwable t
+                         [{:project pname :unreadable (or (ex-message t) (str (class t)))}])))))
                (project/list-projects))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
+  drain-census!
+  "The person's take of a drain's census now: source-drain's take-census! started off the
+   request, at most one at a time per drain in this process. Answers {:started true}, or
+   {:running true} when one is already running."
+  [project ws-id]
+  (let [k       [(name project) ws-id]
+        started (clock/now-iso)
+        [old _] (swap-vals! !censuses
+                            (fn [m] (if (get-in m [k :running?]) m
+                                        (assoc m k {:running? true :started-at started}))))]
+    (if (get-in old [k :running?])
+      {:running true}
+      (do (future
+            (let [r (try (source-drain/take-census! (keyword (name project)) ws-id)
+                         (catch Throwable t {:failed :take-failed :detail (ex-message t)}))]
+              (swap! !censuses assoc k {:running? false :started-at started
+                                        :outcome r :at (clock/now-iso)})))
+          {:started true}))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :map]}
   start-drain!
@@ -4916,7 +4985,8 @@
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword [:maybe :string]] :map]}
   drain-act!
   "Carry out one of the person's acts on drain `ws-id` — from the drains page, the drain verbs, or a
-   drain marked done: :approve the recipe proposal whose seq is `arg`, :land the slice `arg`, or
+   drain marked done: :approve the recipe proposal whose seq is `arg`, :reject the proposal `arg`
+   names as `<seq> <reason>` — its seq, then the person's reason — :land the slice `arg`, or
    :close the drain, which closes it in the core too (`lane-drain/close!`, handed the drain-core
    map; every close of a drain comes through here). Answers {:ok result} or {:refused message}: a
    refusal names what the act's records did not support."
@@ -4925,6 +4995,10 @@
     (try
       {:ok (case act
              :approve (drain-lane/approve! project ws-id (parse-long (str arg)))
+             :reject  (let [[_ n reason] (re-matches #"(?s)\s*(\d+)\s*(.*)" (str arg))]
+                        (when-not n
+                          (throw (ex-info "Name the proposal to reject, then the reason" {})))
+                        (drain-lane/reject! project ws-id (parse-long n) reason))
              :land    (:slice (drain-land! project (str arg)))
              :close   (drain-lane/close! drain-core project ws-id))}
       (catch clojure.lang.ExceptionInfo e

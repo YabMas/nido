@@ -5,8 +5,8 @@
    WHO ASKS IS CHECKED HERE; WHAT THE ASK CITES IS CHECKED IN record-drain. The coordinator's levers
    — plan, withdraw, clear, dispose, answer a misfit, propose a recipe — are refused from any
    session but the drain's conductor (:not-the-coordinator). A misfit is refused from any session
-   but one of a slice of that drain (:not-a-slice). The person's acts — start a drain, approve a
-   recipe, land a slice, close the drain — are refused from the coordinator's and every slice's
+   but one of a slice of that drain (:not-a-slice). The person's acts — start a drain, approve or
+   reject a recipe, land a slice, close the drain — are refused from the coordinator's and every slice's
    turns by the commit gate, which reads their tasks as a person's; this namespace does not try to
    tell a person from a turn on its own.
 
@@ -180,6 +180,8 @@
                            "\nCounter: " (get-in (drain/recipe w) [:recipe :counter :command]))
                       "none approved yet — propose one") "\n"
          "Pending proposals: " (or (seq (map :seq (drain/pending-proposals w))) "none") "\n"
+         (when-let [rs (seq (filter #(= :rejected (:standing %)) (drain/proposals w)))]
+           (str "Rejected proposals: " (str/join "; " (map #(str "#" (:seq %) " — " (:rejection %)) rs)) "\n"))
          "Census (oldest first): " (if (seq cs)
                                      (str/join ", " (map #(str "#" (:seq %) " v" (:recipe %) " → " (:remaining %)) cs))
                                      "none yet") "\n"
@@ -204,7 +206,7 @@
          "- " lever-verb " nido:drain:dispose :residue <seq> :disposition '{:to :follow-up :plan <seq>}'\n"
          "- " lever-verb " nido:drain:answer :misfit <seq> :answer '{:as :carved :site \"…\" :disposition {:to :closing}}' "
          "(or {:as :proposed :proposal <seq>}, {:as :escalated :asks \"…\"})\n"
-         "Approving a recipe, landing a slice and closing the drain are the person's: when one is due, "
+         "Approving or rejecting a recipe, landing a slice and closing the drain are the person's: when one is due, "
          "ask the person.\n\n"
          "This brief was read from the drain's records when your turn started.")))
 
@@ -309,6 +311,16 @@
   [project drain-id proposal-seq]
   (drain/approve-recipe! project drain-id proposal-seq))
 
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :any] :any]}
+  reject!
+  "The person rejecting recipe proposal `proposal-seq` with their reason. The drain's coordinator
+   is woken with the proposal and the reason by the next wakes pass (`wake-events`), once. Answers
+   the :recipe-rejected seq."
+  [project drain-id proposal-seq reason]
+  (when (str/blank? (str reason))
+    (refuse! "A rejection gives its reason" :no-reason {:ws-id drain-id}))
+  (drain/reject-proposal! project drain-id proposal-seq (str/trim (str reason))))
+
 (defn ^{:malli/schema [:=> [:cat :map :ProjectName :WorkstreamId] :any]}
   close!
   "The person closing the drain: refused (:closed) on a drain closed already; then the exit observed
@@ -344,7 +356,8 @@
 
 (defn- wake-events
   "The events drain `w` wakes its coordinator for, each {:key :text} keyed by its event: its charter
-   while it has no recipe version and no pending proposal, every census reading, each landed slice
+   while it has no recipe version and no pending proposal, every rejected proposal with the
+   person's reason, every census reading, each landed slice
    and each failed slice landing — every one, never a newest per kind, so one appended before the
    last pass is woken too; the keys post each once. Grouped by kind, not ordered by when each
    happened."
@@ -354,6 +367,10 @@
      [{:key (str "wake:charter:" (:seq ch))
        :text (str "Drain " (:id w) " is chartered (entry " (:seq ch) ") and no recipe is approved or proposed: "
                   "propose one.")}])
+   (for [p (drain/proposals w) :when (= :rejected (:standing p))]
+     {:key (str "wake:rejected:" (:seq p))
+      :text (str "The person rejected recipe proposal #" (:seq p) ": " (:rejection p)
+                 ". Propose again, or carry on under the current recipe.")})
    (for [c (drain/censuses w)]
      {:key (str "wake:census:" (:seq c))
       :text (str "Census #" (:seq c) " under recipe version " (:recipe c) ": " (:remaining c) " remaining.")})

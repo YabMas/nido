@@ -838,6 +838,11 @@
    :doc "The person approves a recipe proposal; its seq becomes the recipe version. :proposal <seq> [:project <p> :drain <ws-id>]"
    :task (apply nido-drain/approve-cmd *command-line-args*)}
 
+  nido:drain:reject
+  {:requires ([tasks.nido-drain :as nido-drain])
+   :doc "The person rejects a pending recipe proposal with their reason; the coordinator is woken with it. :proposal <seq> :reason \"…\" [:project <p> :drain <ws-id>]"
+   :task (apply nido-drain/reject-cmd *command-line-args*)}
+
   nido:drain:land
   {:requires ([tasks.nido-drain :as nido-drain])
    :doc "The person lands a slice: a landing Run gives /drive-home to the slice's own session, beside its siblings'. :slice <ws-id> [:project <p> :drain <ws-id>]"

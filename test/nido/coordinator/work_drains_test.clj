@@ -7,6 +7,7 @@
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.state :as cstate]
+   [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.source.drain :as source-drain]
    [nido.coordinator.source.notion-cache :as notion-cache]
    [nido.coordinator.view.drains :as view]
@@ -61,3 +62,35 @@
         (is (= p2 (:placed-by pos)) "the proposal pending approval placed it, not the census above it")
         (is (= {:decision :done} (work/resolve-gate! :brian d :approve-recipe (:placed-by pos)))
             "and approving the record it names is accepted")))))
+
+(deftest the-page-rejects-a-proposal-with-its-reason
+  (with-tmp
+    (fn []
+      (let [d  (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"})
+            pr (drain/propose-recipe! :brian d {:reason "r" :recipe a-recipe})]
+        (is (:refused (work/drain-act! :brian d :reject "")) "a proposal is named")
+        (is (:refused (work/drain-act! :brian d :reject (str pr))) "a reason is given")
+        (is (:ok (work/drain-act! :brian d :reject (str pr " not this way"))))
+        (is (= "not this way" (:rejection (first (drain/proposals (ws/read-ws :brian d))))))
+        (is (:refused (work/drain-act! :brian d :reject (str pr " again"))) "only a pending proposal")))))
+
+(deftest a-census-taken-on-demand-runs-off-the-request-once-at-a-time
+  (with-tmp
+    (fn []
+      (let [d    (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"})
+            _    (drain/approve-recipe! :brian d (drain/propose-recipe! :brian d {:reason "r" :recipe a-recipe}))
+            gate (promise)]
+        (with-redefs [source-drain/take-census! (fn [_ _] @gate {:census 9})]
+          (is (= {:started true} (work/drain-census! :brian d)) "answers at once")
+          (is (= {:running true} (work/drain-census! :brian d)) "a second take waits for the first")
+          (is (:running? (:take (work/drain :brian d))) "the page says it is running")
+          (deliver gate :go)
+          (loop [n 0] (when (and (< n 100) (:running? (:take (work/drain :brian d)))) (Thread/sleep 50) (recur (inc n))))
+          (is (= {:census 9} (:outcome (:take (work/drain :brian d)))) "then what it came to"))))))
+
+(deftest a-project-whose-drains-cannot-be-read-is-listed-with-why
+  (with-tmp
+    (fn []
+      (with-redefs [project/list-projects (fn [] {"brian" {:directory "/x"}})
+                    source-drain/open-drains (fn [_] (throw (ex-info "ledger unreadable" {})))]
+        (is (= [{:project "brian" :unreadable "ledger unreadable"}] (work/drains "brian")))))))

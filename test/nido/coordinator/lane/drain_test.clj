@@ -530,3 +530,21 @@
         (is (str/includes? b "ask the person"))
         (is (not (re-find #"(?i)act only|mcp__|conductor tools" b))
             "the brief says nothing of the tools the turn acts through, nor how an ask is made")))))
+
+(deftest a-rejection-carries-its-reason-and-wakes-the-coordinator-once
+  (with-tmp
+    (fn []
+      (let [[d _] (coordinated-drain)
+            prop  (drain/propose-recipe! p d {:reason "widen" :recipe a-recipe})]
+        (deliver-wakes! d)
+        (is (= :no-reason (refused #(lane/reject! p d prop "  "))) "a rejection gives its reason")
+        (lane/reject! p d prop "too broad")
+        (is (empty? (drain/pending-proposals (ws/read-ws p d))))
+        (is (lane/wake-pending? p d *core*) "the rejection is a wake not yet heard")
+        (lane/wakes! p *core*)
+        (lane/wakes! p *core*)
+        (let [ws (filter #(re-find #"rejected" (:id %)) (wakes d))]
+          (is (= 1 (count ws)) "posted once")
+          (is (re-find #"too broad" (:text (first ws))))
+          (is (re-find (re-pattern (str "#" prop)) (:text (first ws)))))
+        (is (re-find #"Rejected proposals: #\d+ — too broad" (lane/coordinator-brief p d)))))))

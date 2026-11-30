@@ -85,6 +85,14 @@
         [p id]   (drain-target opts)]
     (refusing #(drain-lane/approve! p id (int-arg (:proposal opts))))))
 
+(defn reject-cmd
+  "The person rejecting recipe proposal `:proposal <seq>` with `:reason \"…\"`; the drain's
+   coordinator is woken with it."
+  [& args]
+  (let [[_ opts] (task-args/split-args args)
+        [p id]   (drain-target opts)]
+    (refusing #(drain-lane/reject! p id (int-arg (:proposal opts)) (str (:reason opts))))))
+
 (defn land-cmd
   "The person landing slice `:slice <ws-id>` of the drain."
   [& args]
