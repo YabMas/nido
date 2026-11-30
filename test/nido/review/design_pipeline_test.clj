@@ -3551,6 +3551,42 @@
 
 ;; ── A worktree read in place that outgrows its declaration ─────────────────
 
+(deftest an-in-place-design-amender-is-not-launched-once-code-appears-beside-the-declaration
+  ;; The judge read the worktree holding only its declaration; code appeared while it ran. The
+  ;; amender launching next would capture that tree as its starting point, so neither the judge
+  ;; stage's check nor its own trespass reading would ever see the code.
+  (let [prompts (atom [])]
+    (with-redefs [tree/reading (constantly {:rev "abc" :overlay ["canvas"] :ahead 3})]
+      (let [[out appended] (with-amend {:prompts prompts
+                                        :writes (fn [p] (spit p (pr-str {:record (assoc a-design :effort :M)})))}
+                                       (ctx :config {:cwd "/w" :run-id "r1" :in-place-design true}
+                                            :findings [(check :relation-honest :broken)]
+                                            :record (decision :amend)))]
+        (is (= :worktree-outgrew (:status out)))
+        (is (empty? @prompts) "no amender launched")
+        (is (nil? appended))))))
+
+(deftest an-amender-launch-after-the-tree-moved-never-runs
+  ;; The gate is at every launch, a re-ask's included.
+  (let [launches (atom 0)
+        other    (assoc a-design :seq 9)]
+    (with-redefs [stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                  record/surveyed-revision (fn [_ _ _] (if (zero? @launches) "aaa1111" "bbb2222"))
+                  nido.coordinator.agent/launch! (fn [_] (swap! launches inc) {:num-turns 1})]
+      (is (= 1 (do (try (#'record/launch-amender!
+                         (ctx :config {:cwd "/w" :run-id "r1" :read-at {:rev "aaa1111"}})
+                         {:label "a" :first-message "m" :out-path "/tmp/x.edn" :over other})
+                        (catch Exception _ nil))
+                   @launches)))
+      (is (= :tree-switched
+             (try (#'record/launch-amender!
+                   (ctx :config {:cwd "/w" :run-id "r1" :read-at {:rev "aaa1111"}})
+                   {:label "b" :first-message "m" :out-path "/tmp/x.edn" :over other})
+                  nil
+                  (catch clojure.lang.ExceptionInfo e (:status (::record/unbound (ex-data e)))))))
+      (is (= 1 @launches) "the second launch never ran"))))
+
+
 (deftest an-in-place-design-reading-ends-the-run-once-code-appears-beside-the-declaration
   ;; The reading is chosen once per run. A run that started on a worktree holding only its
   ;; declaration kept judging that worktree after code was built into it, so later rounds judged

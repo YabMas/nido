@@ -6523,6 +6523,14 @@
 
 (declare canvas-files tree-switch-refusal switched-reading)
 
+(defn- unless-unbound
+  "`(f)`, or the stopped ctx `launch-amender!` threw when the tree it would launch over was no
+   longer the run's."
+  [f]
+  (try (f)
+       (catch clojure.lang.ExceptionInfo e
+         (or (::unbound (ex-data e)) (throw e)))))
+
 (defn- launch-amender!
   "Launch an amender on `first-message` over the round's code tree, and say what it did: `:trespass`
    is `stages/amender-trespass` over a reading of that tree either side, with `permitted` as the
@@ -6540,8 +6548,16 @@
 
    `first-message` goes beside it as `<label>-prompt.txt`, because the agent's transcript
    does not carry it: without the file, what the amender was told — the rules it then ignored —
-   cannot be read from the run."
-  [ctx {:keys [label first-message permitted out-path check-cmd]}]
+   cannot be read from the run.
+
+   `over` is the record the amender repairs. Before anything launches, the tree is checked to be
+   still the one the run is bound to for it (`switched-reading`); when it is not, this throws
+   ex-info whose data carries the stopped ctx under ::unbound, and no amender runs
+   (`unless-unbound` answers it as the stage's outcome)."
+  [ctx {:keys [label first-message permitted out-path check-cmd over]}]
+  (when-let [stop (switched-reading ctx (if (= :design (:format over)) :design :baseline) over)]
+    (throw (ex-info (str "the tree moved before the amender launched: " (:status stop))
+                    {::unbound stop})))
   (let [{:keys [cwd run-id budget]} (:config ctx)
         code-cwd   (or (:code-cwd (:config ctx)) cwd)
         dir        (cstate/run-dir run-id)
@@ -6634,7 +6650,7 @@
    `:status`), with no re-ask — for a refusal no repair by the amender can lift. `launched`, when
    given, is called with each re-ask's trespass reading, so the round knows every path its
    amender wrote."
-  [ctx {:keys [kind stem record path append permitted check-cmd launched]}]
+  [ctx {:keys [kind stem record path append permitted check-cmd launched over]}]
   (let [dir     (cstate/run-dir (:run-id (:config ctx)))
         invalid (fn [err refusals path]
                   {:status :amend-invalid :amend-error err :refusals refusals :unappended path})]
@@ -6658,7 +6674,7 @@
                 check    (when check-cmd (check-cmd out-path))
                 {:keys [trespass]}
                          (launch-amender!
-                          ctx {:label label :permitted permitted
+                          ctx {:label label :permitted permitted :over over
                                :out-path out-path :check-cmd check
                                :first-message (refusal-prompt {:kind kind :record (:record written)
                                                                :refusal err :out-path out-path
@@ -8472,9 +8488,9 @@
   (let [{:keys [run-id dry-run?]} (:config ctx)]
     (if dry-run?
       (assoc ctx :control :stop :status :dry-run)
-      ;; The tree was produced for one revision before round 1: an amender over a record naming
-      ;; another would repair it reading the wrong tree.
-      (or (switched-reading ctx :baseline (or (judged-entry ctx) (under-repair ctx)))
+      ;; Every amender launch checks its tree is still the run's (`launch-amender!`).
+      (unless-unbound
+       (fn []
       (let [[project ws-id] (ledger-of (:config ctx))
             prev      (or (judged-entry ctx) (under-repair ctx))
             dir       (cstate/run-dir run-id)
@@ -8489,6 +8505,7 @@
         (let [{:keys [trespass launch]}
                        (launch-amender!
                         ctx {:label (str "amend-round-" (:iter ctx))
+                             :over prev
                              :out-path out-path
                              :check-cmd (when check-cmd (check-cmd out-path))
                              :first-message (baseline-amend-message ctx prev out-path)})
@@ -8556,6 +8573,7 @@
                                                 :resolve (fn [n] (ws/entry-at-seq project ws-id n))})
                       written (append-amendment!
                                ctx {:kind :baseline
+                                    :over prev
                                     :stem (str "amend-round-" (:iter ctx))
                                     :record record
                                     :path out-path
@@ -8616,7 +8634,7 @@
                                               (assoc :under-repair stamped :growth (:growth ctx'))
                                               (update :as-authored (fn [x] (or x prev)))))
                           (cond-> (not (baseline-round-worth-running? record))
-                            (assoc :control :stop :status :retreated)))))))))))))))
+                            (assoc :control :stop :status :retreated))))))))))))))))
 
 (def amend-stage
   "Correct the baseline, then measure what the correction cost.
@@ -10179,10 +10197,10 @@
    design against a draft of its own build. `:outgrew` is the reading a run started now would
    take. Nil while the worktree still declares and nothing more, or when jj will not say which
    paths differ — not knowing is no evidence the tree moved."
-  [ctx ledger]
+  [ctx ledger rev]
   (let [{:keys [cwd in-place-design]} (:config ctx)]
     (when in-place-design
-      (let [now (tree/reading :design (first ledger) cwd (surveyed-revision ledger :design nil))]
+      (let [now (tree/reading :design (first ledger) cwd rev)]
         (when (number? (:ahead now))
           (assoc ctx :status :worktree-outgrew :control :stop
                  :outgrew (select-keys now [:rev :overlay :ahead])))))))
@@ -10193,14 +10211,19 @@
   "`ctx` ended :tree-switched when the run chose its tree once for a revision (`:read-at`, absent
    when it was handed a tree) and the `kind` record its judge would read now — `named`, else the
    newest — names another (`surveyed-revision`): a record appended mid-run, by someone other than
-   this run's amender, whose survey is of another tree. `:switched` says both. Nil otherwise."
+   this run's amender, whose survey is of another tree. `:switched` says both. Else, for a run
+   reading its worktree in place, :worktree-outgrew when code has appeared there beside the
+   declaration (`outgrown-reading`). Nil otherwise: the one check that the tree a judge or amender
+   is about to read is still the tree the run is bound to."
   [ctx kind named]
-  (when-let [{:keys [rev]} (:read-at (:config ctx))]
-    (let [ledger (ledger-of (:config ctx))
-          now    (surveyed-revision ledger kind named)]
-      (when (and ledger (not= rev now))
-        (assoc ctx :status :tree-switched :control :stop
-               :switched {:read rev :names now})))))
+  (let [read-at (:read-at (:config ctx))
+        ledger  (ledger-of (:config ctx))
+        now     (when (or read-at (:in-place-design (:config ctx)))
+                  (surveyed-revision ledger kind named))]
+    (or (when (and read-at ledger (not= (:rev read-at) now))
+          (assoc ctx :status :tree-switched :control :stop
+                 :switched {:read (:rev read-at) :names now}))
+        (outgrown-reading ctx ledger (if read-at (:rev read-at) now)))))
 
 (defn- run-design-judge-stage
   [ctx]
@@ -10210,7 +10233,6 @@
         design (when-let [[project ws-id] ledger] (newest-design project ws-id))]
     (or (when-not (ledger-lost ctx ledger)
           (or (stopped-by-person ctx ledger run-id)
-              (outgrown-reading ctx ledger)
               (switched-reading ctx :design design)
               (asked-standing ctx ledger (or code-cwd cwd))))
         (judge-design ctx design))))
@@ -11644,6 +11666,7 @@
     (let [{:keys [trespass launch]}
                    (launch-amender!
                     ctx {:label stem
+                         :over prev
                          :permitted permitted
                          :out-path out-path
                          :check-cmd (when check-cmd (check-cmd out-path))
@@ -11737,6 +11760,7 @@
                                                 :resolve (fn [n] (ws/entry-at-seq project ws-id n))})
                       written (append-amendment!
                                ctx {:kind :design
+                                    :over prev
                                     :stem (str "design-amend-round-" (:iter ctx))
                                     :permitted permitted
                                     :record record
@@ -11896,8 +11920,11 @@
          (reset! settling? true)
          out)))
       (catch Throwable t
-        (when-not @settling? (settle nil))
-        (throw t)))))
+        (if-let [stop (and (not @settling?) (::unbound (ex-data t)))]
+          ;; An amender refused its launch: the round ends on that, with what it put back.
+          (do (reset! settling? true) (settle stop))
+          (do (when-not @settling? (settle nil))
+              (throw t)))))))
 
 (defn- run-design-amend-stage
   [ctx]
@@ -11907,12 +11934,6 @@
     (cond
       dry-run?
       (assoc ctx :control :stop :status :dry-run)
-
-      ;; The design the judge read, against the revision the run's tree was produced for: an
-      ;; amender over a design citing a baseline of another tree would edit and carry back its
-      ;; declaration reading the wrong one.
-      (switched-reading ctx :design (or (judged-entry ctx) (newest-design project ws-id)))
-      (switched-reading ctx :design (or (judged-entry ctx) (newest-design project ws-id)))
 
       (= :resurvey recommend)
       (let [ctx' (resurvey! ctx)]
