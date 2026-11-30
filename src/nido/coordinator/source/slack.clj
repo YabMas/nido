@@ -180,8 +180,10 @@
    Opts may carry :token, :app-token and :retry-ms."
   [source-config deliver {:keys [token app-token retry-ms]}]
   (sources/adopt-state! source-config)
-  ;; Nothing heard before this run counts: until catch-up reaches the present, it is behind.
+  ;; Nothing heard before this run counts: until catch-up reaches the present, it is behind, and
+  ;; the connection a previous run saw — and since when it was open — is not this run's.
   (behind! source-config)
+  (write-state! source-config #(dissoc % :connection :open-since-ts))
   (let [k         (str "slack-channel:" (state-key source-config))
         token     (or token (client/keychain-token))
         app-token (or app-token (socket/app-token))
@@ -202,23 +204,42 @@
                 (future (Thread/sleep (long retry-ms))
                         (reset! retrying false)
                         (when-not @stopped? (catch-up)))))]
-      (slack-events/subscribe!
-       k
-       {:on-event  #(let [ack? (locking lock (on-message! source-config % token deliver))]
-                      (when-not ack? (retry-later!))
-                      ack?)
-        :on-status (fn [c]
-                     ;; The connection changed: what it missed meanwhile is unread until caught up —
-                     ;; written under the lock, so a catch-up already reading cannot clear it.
-                     ;; Since when it is open is what tells a message it never heard live.
-                     (locking lock (write-state! source-config
-                                                 #(assoc % :connection c :caught-up? false
-                                                         :open-since-ts (when (= :open (:state c))
-                                                                          (or (:open-since-ts %) (now-ts))))))
-                     (when (= :open (:state c)) (catch-up)))}
-       app-token)
+      (let [c (slack-events/subscribe!
+               k
+               {:on-event  #(let [ack? (locking lock (on-message! source-config % token deliver))]
+                              (when-not ack? (retry-later!))
+                              ack?)
+                :on-status (fn [c]
+                             ;; The connection changed: what it missed meanwhile is unread until caught up —
+                             ;; written under the lock, so a catch-up already reading cannot clear it.
+                             ;; Since when it is open is what tells a message it never heard live.
+                             (locking lock (write-state! source-config
+                                                         #(assoc % :connection c :caught-up? false
+                                                                 :open-since-ts (when (= :open (:state c))
+                                                                                  (or (:open-since-ts %) (now-ts))))))
+                             (when (= :open (:state c)) (catch-up)))}
+               app-token)]
+        ;; Joining a connection another Slack instance holds hears no status until it next
+        ;; changes, so what subscribe! answers is this run's connection — unless a status already
+        ;; arrived, which is newer. Open now, it is open to this instance from now: a message
+        ;; older than that was never this instance's to hear live.
+        (locking lock
+          (write-state! source-config
+                        #(if (:connection %)
+                           %
+                           (assoc % :connection c
+                                  :open-since-ts (when (= :open (:state c)) (now-ts)))))))
       (catch-up)
-      {:stop! (fn [] (reset! stopped? true) (slack-events/unsubscribe! k))})))
+      {:stop! (fn []
+                (reset! stopped? true)
+                (slack-events/unsubscribe! k)
+                ;; Gone before the connection closes, it hears no :closed: say it stopped listening.
+                (locking lock
+                  (write-state! source-config
+                                #(-> %
+                                     (dissoc :open-since-ts)
+                                     (assoc :connection (merge (select-keys (:connection %) [:last-connected-at])
+                                                               {:state :stopped :since (clock/now-iso)}))))))})))
 
 (def events
   "What this source delivers: one variant, a qualifying top-level message."

@@ -103,3 +103,14 @@
       (is (= :no-app-token (-> st :connection :error)))
       (is (= :open (:breaker st)) "a refused connection shows as an open breaker")
       ((:stop! h)))))
+
+(deftest a-stopped-instance-does-not-read-as-connected
+  ;; It leaves before the connection closes and hears no :closed: its health says it stopped.
+  (with-redefs [se/subscribe!   (fn [_ _ _] {:state :open :since "s" :last-connected-at "s"})
+                se/unsubscribe! (fn [_] nil)]
+    (let [h (se/start-instance! sc (constantly :delivered) {:token "t" :app-token "x"})]
+      (is (= :open (-> (sst/read-state (sources/state-key sc)) :connection :state)))
+      ((:stop! h))
+      (let [c (:connection (sst/read-state (sources/state-key sc)))]
+        (is (= :stopped (:state c)))
+        (is (= "s" (:last-connected-at c)))))))

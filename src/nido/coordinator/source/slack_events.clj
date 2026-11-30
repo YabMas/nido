@@ -161,11 +161,20 @@
         k         (str "slack-events:" (sources/config-hash source-config))
         token     (or token (client/keychain-token))
         app-token (or app-token (socket/app-token))
+        lock      (Object.)
+        heard     (atom nil)
         c         (subscribe! k {:on-event  #(on-reaction! source-config % token deliver opts)
-                                 :on-status #(write-health! source-config %)}
+                                 :on-status #(locking lock (reset! heard %) (write-health! source-config %))}
                               app-token)]
-    (write-health! source-config c)
-    {:stop! (fn [] (unsubscribe! k))}))
+    ;; A status heard since subscribing is newer than what subscribe! answered.
+    (locking lock (when-not @heard (write-health! source-config c)))
+    {:stop! (fn []
+              (unsubscribe! k)
+              ;; Gone before the connection closes, it hears no :closed: say it stopped listening.
+              (locking lock
+                (write-health! source-config
+                               (merge (select-keys (or @heard c) [:last-connected-at])
+                                      {:state :stopped :since (clock/now-iso)}))))}))
 
 (def events
   "What this source delivers: one variant, an owled thread — keyed by its root, its text the

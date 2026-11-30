@@ -190,3 +190,28 @@
                         client/chat-permalink         (fn [_ _ _] "u")]
             (slack-src/catch-up! sc "t" (constantly :delivered))
             (is (nil? (:live-messages-missing (sst/read-state (sources/state-key sc)))))))))))
+
+(deftest an-instance-joining-an-open-connection-counts-it-open-from-its-own-start
+  ;; [one-socket-fans-out]: another Slack instance already holds the connection, so this one hears
+  ;; no :open status — what subscribe! answers is its connection. A previous run's open-since is
+  ;; not this run's: a message posted while this instance was stopped is not one it missed live.
+  (with-tmp
+    (fn [_]
+      (let [now (quot (System/currentTimeMillis) 1000)
+            ts  #(format "%d.000000" (- now %))]
+        (sst/write-state! (sources/state-key sc) {:type :slack-channel :last-seen-ts (ts 900)
+                                                  :caught-up? true :open-since-ts (ts 2000)
+                                                  :connection {:state :open :since "old"}})
+        (with-redefs [slack-events/subscribe!      (fn [_ _ _] {:state :open :since "joined"})
+                      slack-events/unsubscribe!    (fn [_] nil)
+                      client/conversations-history (stub-history [(msg (ts 300) "posted while stopped")])
+                      client/chat-permalink        (fn [_ _ _] "u")]
+          (let [h (slack-src/start-instance! sc (constantly :delivered) {:token "t" :app-token "x"})
+                s (sst/read-state (sources/state-key sc))]
+            (is (= {:state :open :since "joined"} (:connection s)) "the joined connection is its health")
+            (is (some? (:open-since-ts s)) "open from this instance's start")
+            (is (nil? (:live-messages-missing s)) "no false alarm for what was posted while stopped")
+            ((:stop! h))
+            (let [s (sst/read-state (sources/state-key sc))]
+              (is (= :stopped (-> s :connection :state)) "a stopped instance does not read as connected")
+              (is (nil? (:open-since-ts s))))))))))
