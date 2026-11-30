@@ -382,16 +382,18 @@
   (System/getenv lease-env))
 
 (defn- enclosing
-  "The id of the live lease a start made here is nested in: the newest one this thread itself
-   holds, else the one this process inherited through its environment — or nil. Per thread, not
-   per process: a dashboard bringing two sessions up at once holds two leases, and neither
-   bring-up is inside the other."
+  "The id of the live lease a start made here is nested in — a start made from inside a process
+   a live lease holds is nested in it, whichever thread holds it: the newest one this thread
+   itself holds, its innermost, else the newest any thread of this process holds — so work this
+   process runs on another thread, which owns no scope of the lease's (`scope`), still draws on
+   it — else the one this process inherited through its environment — or nil. It follows that two
+   bring-ups one process makes at once nest the later in the earlier, as the process rule says."
   []
-  (let [ids  (set (map :id (filter #(= :leased (:state %)) (read-records))))
-        me   (Thread/currentThread)
-        mine (->> @held (keep (fn [[id {:keys [thread]}]] (when (= me thread) id))) (filter ids) sort last)
-        env  (*inherited-lease*)]
-    (or mine (when (and env (ids env)) env))))
+  (let [ids    (set (map :id (filter #(= :leased (:state %)) (read-records))))
+        me     (Thread/currentThread)
+        newest (fn [pred] (->> @held (keep (fn [[id {:keys [thread]}]] (when (pred thread) id))) (filter ids) sort last))
+        env    (*inherited-lease*)]
+    (or (newest #(= me %)) (newest any?) (when (and env (ids env)) env))))
 
 (defn- nested-claim
   "`id` when it names a live lease that holds or covers this process or one of its ancestors —

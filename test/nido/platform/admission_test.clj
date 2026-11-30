@@ -29,6 +29,13 @@
 
 (def ^:private root (atom nil))
 
+(def ^:private ^:dynamic *elsewhere?*
+  "True on a thread standing in for a start another process makes: every thread of this one is
+   inside whatever lease it holds, so a start this test means as not nested runs with this set."
+  false)
+
+(def ^:private real-enclosing @#'admission/enclosing)
+
 (use-fixtures :each
   (fn [f]
     (let [d (fs/create-temp-dir {:prefix "nido-admission-test"})]
@@ -39,6 +46,7 @@
                          #'admission/*read-host*       (fn [] @reading)
                          #'admission/*read-cost-table* (constantly costs)
                          #'admission/*inherited-lease* (constantly nil)
+                         #'admission/enclosing         (fn [] (when-not *elsewhere?* (real-enclosing)))
                          #'admission/poll-ms           20}
           f)
         (finally
@@ -46,9 +54,10 @@
           (fs/delete-tree d))))))
 
 (defn- admit-async
-  "Start an admission on its own thread; the future answers its lease."
+  "Start an admission on its own thread; the future answers its lease. Unless it names the lease
+   it is nested in, it stands in for a start another process makes, nested in nothing here."
   ([kind] (admit-async kind {}))
-  ([kind opts] (future (admission/admit! kind opts))))
+  ([kind opts] (future (binding [*elsewhere?* (not (:nested-in opts))] (admission/admit! kind opts)))))
 
 (defn- settles?
   "Whether future `f` is realized within `ms`."
@@ -498,3 +507,16 @@
                                     :light {}
                                     (fn [] (locking lk (admission/admitted-start :light {} (constantly :ran)))))))))
           "its own scope takes the lease, not the parent's: no signal reaches a scope on another thread"))))
+
+(deftest a-start-on-another-thread-of-a-leased-process-is-nested-in-its-lease
+  ;; Work on another thread owns no scope of the lease, but it runs inside the process the lease
+  ;; holds: it draws on that lease and waits ahead of starts that are not nested.
+  (let [outer (atom nil)
+        inner (admission/admitted-start
+               :light {}
+               (fn []
+                 (reset! outer (some :id (:leases (admission/status))))
+                 (let [l @(future (admission/admit! :light {}))]
+                   (try (some #(when (= (:id l) (:id %)) %) (:leases (admission/status)))
+                        (finally (admission/release! l))))))]
+    (is (= @outer (:nested-in inner)) "nested in the lease its process holds")))
