@@ -1,0 +1,362 @@
+(ns nido.metrology.store
+  "Keep points and unit lifecycle events on local disk, at a raw resolution and at coarser tiers.
+
+   HIDES the on-disk layout, the segment files and their rotation, how a tier's buckets are
+   aggregated, and when an expired segment is removed. Nothing is rewritten: a pass's points are
+   appended once, and a tier bucket is appended once it has closed — its minute two minutes past
+   and no pass that began in it still being read — one aggregate per unit, metric and bucket
+   (min, max, sum, count, last). Retention removes whole segments, each tier keeping its
+   own span: raw 48 hours, 1 minute 14 days, 1 hour 400 days — and a segment the next tier has
+   not yet aggregated past it, until it has.
+
+   Layout under the root, every segment named by the epoch ms its span begins at:
+     raw/<5-minute start>.tsv  t unit metric v partial        — every point appended
+     1m/<hour start>.tsv       bucket unit metric min max sum count last partial
+     1h/<day start>.tsv        the same, per hour, folded from the 1m tier
+     fast/<day start>.edn      {:at :covered} of each :fast pass
+     events/<day start>.tsv    at unit appeared|vanished
+   Text a person can read with less and grep.
+
+   It stores what the samplers read and knows nothing of work: a unit is a name."
+  (:require
+   [babashka.fs :as fs]
+   [clojure.edn :as edn]
+   [clojure.java.io :as io]
+   [clojure.string :as str]))
+
+(def ^:private minute 60000)
+(def ^:private hour (* 60 minute))
+(def ^:private day (* 24 hour))
+
+(def tiers
+  "Each tier: its bucket width, the span one segment file holds, and how long it is kept."
+  {:raw {:bucket nil    :segment (* 5 minute) :keep (* 48 hour)}
+   :1m  {:bucket minute :segment hour         :keep (* 14 day)}
+   :1h  {:bucket hour   :segment day          :keep (* 400 day)}})
+
+(def ^:private side-logs
+  {:fast   {:segment day :keep (* 14 day)}
+   :events {:segment day :keep (* 400 day)}})
+
+(def ^:private grace
+  "How long after a minute closes before its bucket is aggregated: a pass is stamped when it
+   starts and appended when it ends, so a slow one lands after the minute it began in."
+  (* 2 minute))
+
+(defn- floor-to [t w] (* w (quot t w)))
+
+(defn- dir [root k] (str (fs/path root (name k))))
+
+(defn- seg-path [root k span t ext] (str (fs/path (dir root k) (str (floor-to t span) ext))))
+
+(def ^:private write-lock (Object.))
+
+(defn- append-lines! [path lines]
+  (when (seq lines)
+    (fs/create-dirs (fs/parent path))
+    (with-open [w (java.io.FileWriter. ^String path true)]
+      (doseq [l lines] (.write w ^String l) (.write w "\n")))))
+
+(defn- segments
+  "Segment files of `k` under `root` as [[start path] …], oldest first."
+  [root k]
+  (let [d (dir root k)]
+    (if (fs/directory? d)
+      (->> (fs/list-dir d)
+           (keep (fn [p] (when-let [s (some->> (fs/file-name p) str (re-matches #"(\d+)\.\w+") second parse-long)]
+                           [s (str p)])))
+           (sort-by first)
+           vec)
+      [])))
+
+(defn- overlapping
+  "Segments of `k` whose span (each `span` long) meets [from, to)."
+  [root k span from to]
+  (filter (fn [[s _]] (and (< s to) (> (+ s span) from))) (segments root k)))
+
+(defn- ->num [s] (if (re-find #"[.eE]|NaN|Inf" s) (parse-double s) (parse-long s)))
+
+(def ^:private parsed
+  "The last few parsed segment files, keyed by path, size and mtime: a file only grows, so a reader
+   re-parses only one that moved. Bounded — the collector runs for weeks."
+  (atom {}))
+
+(def ^:private parsed-max 12)
+
+(defn- read-lines [path parse]
+  (let [f (java.io.File. ^String path)
+        k [path (.length f) (.lastModified f)]]
+    (or (get @parsed k)
+        (let [v (if (.exists f)
+                  (with-open [r (io/reader f)]
+                    (into [] (keep #(try (parse %) (catch Exception _ nil))) (line-seq r)))
+                  [])]
+          (swap! parsed (fn [m] (let [m (into {} (remove (fn [[[p]]] (= p path))) m)]
+                                  (assoc (if (>= (count m) parsed-max) {} m) k v))))
+          v))))
+
+;; ── raw points ───────────────────────────────────────────────────────────────
+
+(defn- metric-str [m] (subs (str m) 1))
+
+(defn- point-line [{:keys [t unit metric v partial]}]
+  (str t "\t" unit "\t" (metric-str metric) "\t" v "\t" (if partial 1 0)))
+
+(defn- parse-point [line]
+  (let [[t unit metric v partial] (str/split line #"\t")]
+    (cond-> {:t (parse-long t) :unit unit :metric (keyword metric) :v (->num v)}
+      (= "1" partial) (assoc :partial true))))
+
+(defn- raw-points [root from to]
+  (for [[_ p] (overlapping root :raw (get-in tiers [:raw :segment]) from to)
+        pt (read-lines p parse-point)
+        :when (and (<= from (:t pt)) (< (:t pt) to))]
+    pt))
+
+;; ── buckets ──────────────────────────────────────────────────────────────────
+
+(defn- bucket-line [{:keys [t unit metric min max sum count last partial]}]
+  (str/join "\t" [t unit (metric-str metric) min max sum count last (if partial 1 0)]))
+
+(defn- parse-bucket [line]
+  (let [[t unit metric mn mx sum n last partial] (str/split line #"\t")]
+    (cond-> {:t (parse-long t) :unit unit :metric (keyword metric)
+             :min (->num mn) :max (->num mx) :sum (->num sum) :count (parse-long n) :last (->num last)}
+      (= "1" partial) (assoc :partial true))))
+
+(defn- tier-buckets [root tier from to]
+  (for [[_ p] (overlapping root tier (get-in tiers [tier :segment]) from to)
+        b (read-lines p parse-bucket)
+        :when (and (<= from (:t b)) (< (:t b) to))]
+    b))
+
+(defn- aggregate
+  "One bucket per unit and metric of `width` from `xs`, each either a point ({:t :v}) or a finer
+   bucket ({:t :min :max :sum :count :last}), in time order — :partial true where any of what it
+   folds is, so a partial reading stays marked at every tier."
+  [xs width]
+  (->> xs
+       (group-by (juxt #(floor-to (:t %) width) :unit :metric))
+       (map (fn [[[t unit metric] ys]]
+              (let [ys (sort-by :t ys)
+                    b? (contains? (first ys) :count)]
+                (cond-> {:t t :unit unit :metric metric
+                         :min (apply min (map (if b? :min :v) ys))
+                         :max (apply max (map (if b? :max :v) ys))
+                         :sum (reduce + (map (if b? :sum :v) ys))
+                         :count (reduce + (map (if b? :count (constantly 1)) ys))
+                         :last ((if b? :last :v) (last ys))}
+                  (some :partial ys) (assoc :partial true)))))
+       (sort-by (juxt :t :unit #(metric-str (:metric %))))))
+
+(def ^:private watermarks
+  "The newest bucket each tier has written, per root, once read: {[root tier] bucket-start}."
+  (atom {}))
+
+(defn- written-through
+  "The start of the newest bucket tier `tier` holds under `root`, or nil."
+  [root tier]
+  (let [k [root tier]]
+    (if (contains? @watermarks k)
+      (get @watermarks k)
+      (let [w (some->> (segments root tier) peek second (#(read-lines % parse-bucket)) (map :t) seq (apply max))]
+        (swap! watermarks assoc k w)
+        w))))
+
+(def ^:private catch-up
+  "The most of its source one run of a tier reads, so a store left without a downsample for a day
+   catches up over several runs rather than reading it all at once."
+  {:1m hour :1h day})
+
+(defn- downsample-tier!
+  "Append every `tier` bucket that closed by `until` and is not yet written, aggregated from
+   `source` (raw points or the finer tier's buckets), at most `catch-up` of it per run."
+  [root tier until]
+  (let [width (get-in tiers [tier :bucket])
+        span (get-in tiers [tier :segment])
+        source (if (= tier :1m) :raw :1m)
+        earliest (some-> (segments root source) first first)
+        from (if-let [w (written-through root tier)] (+ w width) (some-> earliest (floor-to width)))
+        to (when from (min (floor-to until width) (+ from (catch-up tier))))]
+    (when (and from (< from to))
+      (let [xs (if (= source :raw) (raw-points root from to) (tier-buckets root :1m from to))
+            bs (aggregate xs width)]
+        (doseq [[seg group] (group-by #(floor-to (:t %) span) bs)]
+          (append-lines! (seg-path root tier span seg ".tsv") (map bucket-line group)))
+        (swap! watermarks assoc [root tier] (- to width))))))
+
+(def ^:private feeds
+  "The coarser tier each tier's segments are aggregated into."
+  {:raw :1m :1m :1h})
+
+(defn- expire!
+  "Remove every whole segment of `k` whose span ended `keep` or more before `now` — and, for a tier
+   that feeds a coarser one, only once every bucket of its span has been written there: a segment
+   the coarser tier's catch-up has not yet reached is kept past its retention until it has, so no
+   point leaves the store unaggregated."
+  [root k span keep now]
+  (let [cut (- now keep)
+        cut (if-let [down (feeds k)]
+              (if-let [w (written-through root down)]
+                (min cut (+ w (get-in tiers [down :bucket])))
+                Long/MIN_VALUE)
+              cut)]
+    (doseq [[s p] (segments root k) :when (<= (+ s span) cut)]
+      (fs/delete-if-exists p))))
+
+(def ^:private open-passes
+  "The start of every pass still being read, per root: {root {token at}}. A minute a pass began in
+   is not closed while it runs, up to `hold-deadline`, since its points are stamped with its start."
+  (atom {}))
+
+(def hold-deadline
+  "How long after it starts a pass may hold its minutes open. A pass still being read past it —
+   a tool that hangs — loses its hold, so the tiers go on closing, and appends nothing."
+  (* 15 minute))
+
+(declare append!)
+
+(defn ^{:malli/schema [:=> [:cat :string :int fn?] :map]}
+  holding-open
+  "Read one pass that starts at `at` with `read-pass` and append what it answers, the minute of
+   `at` and every later one held open meanwhile: no downsample closes a bucket the pass's points can
+   still land in. A pass `read-pass` answers failed appends nothing. One still being read
+   `hold-deadline` after `at` loses its hold to the next downsample, which may then close its
+   minutes; it appends nothing and is answered failed, so it never lands behind a closed bucket.
+   Answers the pass appended, or {:failed kind :at :why}."
+  [root at read-pass]
+  (let [token (Object.)]
+    (swap! open-passes assoc-in [root token] at)
+    (try
+      (let [r (read-pass)]
+        (locking write-lock
+          (cond (:failed r) r
+                (contains? (get @open-passes root) token) (do (append! root r) r)
+                :else {:failed (:kind r) :at (:at r)
+                       :why (str "still being read " (quot hold-deadline minute)
+                                 " minutes after it began; its minutes have closed")})))
+      (finally (swap! open-passes update root dissoc token)))))
+
+(defn ^{:malli/schema [:=> [:cat :string :int] :any]}
+  downsample!
+  "Append every tier bucket that has closed since the last run — a 1-minute bucket from the raw
+   points once its minute is two minutes past and no pass that began in it or before is still being
+   read (`holding-open`) within `hold-deadline`, whose hold it drops, an hour bucket from the
+   1-minute ones once its hour is written there — and remove the segments each tier's retention has
+   passed that the next tier has aggregated (`expire!`)."
+  [root now]
+  (locking write-lock
+    (let [held (get @open-passes root)
+          expired (keep (fn [[token at]] (when (> (- now at) hold-deadline) token)) held)]
+      (swap! open-passes update root #(apply dissoc % expired))
+      (downsample-tier! root :1m (reduce min (- now grace) (vals (apply dissoc held expired)))))
+    (when-let [w1m (written-through root :1m)]
+      (downsample-tier! root :1h (+ w1m minute)))
+    (doseq [[k {:keys [segment keep]}] (concat tiers side-logs)]
+      (expire! root k segment keep now))))
+
+;; ── passes and lifecycle ─────────────────────────────────────────────────────
+
+(def ^:private last-fast
+  "The coverage of the newest :fast pass each root holds, once read: {root #{unit}}."
+  (atom {}))
+
+(defn- newest-fast-covered
+  "What the newest :fast pass the store holds covered — across collector restarts, read back from
+   the fast log — or nil when it holds none."
+  [root]
+  (if (contains? @last-fast root)
+    (get @last-fast root)
+    (let [c (some->> (segments root :fast) rseq
+                     (some (fn [[_ p]] (some-> (read-lines p edn/read-string) peek :covered))))]
+      (swap! last-fast assoc root c)
+      c)))
+
+(defn ^{:malli/schema [:=> [:cat :string [:map [:kind [:enum :fast :jvm :pg :dirs]] [:at :int] [:covered [:set :string]] [:points [:vector :Point]]]] :any]}
+  append!
+  "Append one pass — {:kind :at :covered :points}: its kind (:fast, :jvm, :pg or :dirs), its time,
+   what it covered and the points it read. For a :fast pass the unit lifecycle is derived here,
+   against the newest :fast pass the store holds: each unit it covers that one did not is recorded
+   appeared, each that one covered and it does not vanished, at this pass's :at — every unit, for
+   the first :fast pass the store ever holds. Other passes record no lifecycle. Throws, appending
+   nothing, on a pass without its kind, time or coverage."
+  [root {:keys [kind at covered points] :as pass}]
+  (when-not (and (#{:fast :jvm :pg :dirs} kind) (int? at) (set? covered))
+    (throw (ex-info "A pass carries its kind, time and coverage" {:pass (dissoc pass :points)})))
+  (locking write-lock
+    (doseq [[seg ps] (group-by #(floor-to (:t %) (get-in tiers [:raw :segment])) points)]
+      (append-lines! (seg-path root :raw (get-in tiers [:raw :segment]) seg ".tsv") (map point-line ps)))
+    (when (= :fast kind)
+      (let [before (or (newest-fast-covered root) #{})
+            appeared (sort (remove before covered))
+            vanished (sort (remove covered before))
+            span (get-in side-logs [:events :segment])]
+        (append-lines! (seg-path root :events span at ".tsv")
+                       (concat (map #(str at "\t" (esc %) "\tappeared") appeared)
+                               (map #(str at "\t" (esc %) "\tvanished") vanished)))
+        (append-lines! (seg-path root :fast (get-in side-logs [:fast :segment]) at ".edn")
+                       [(pr-str {:at at :covered (into (sorted-set) covered)})])
+        (swap! last-fast assoc root covered)))
+    nil))
+
+(defn ^{:malli/schema [:=> [:cat :string :int :int] [:vector :map]]}
+  events
+  "Unit lifecycle events in [from, to): {:at :unit :event :appeared|:vanished}, oldest first."
+  [root from to]
+  (vec (for [[_ p] (overlapping root :events (get-in side-logs [:events :segment]) from to)
+             e (read-lines p (fn [l] (let [[at unit ev] (str/split l #"\t")]
+                                       {:at (parse-long at) :unit (unesc unit) :event (keyword ev)})))
+             :when (and (<= from (:at e)) (< (:at e) to))]
+         e)))
+
+;; ── reading ──────────────────────────────────────────────────────────────────
+
+(defn- tier-for
+  "The finest tier whose retention still covers a window beginning at `from`, read at `now`."
+  [from now]
+  (some (fn [t] (when (>= from (- now (get-in tiers [t :keep]))) t)) [:raw :1m :1h]))
+
+(defn ^{:malli/schema [:=> [:cat :string :string :keyword :int :int] :map]}
+  read-window
+  "`unit`'s `metric` over [from, to), from the finest tier whose retention covers the window, saying
+   which: {:tier :raw :points [{:t :v}…]} or {:tier :1m|:1h :points [{:t :min :max :sum :count
+   :last}…]} — bucket aggregates, never presented as raw points."
+  [root unit metric from to]
+  (let [tier (or (tier-for from (System/currentTimeMillis)) :1h)
+        pts (if (= :raw tier)
+              (->> (raw-points root from to) (filter #(and (= unit (:unit %)) (= metric (:metric %))))
+                   (map #(select-keys % [:t :v :partial])))
+              (->> (tier-buckets root tier from to) (filter #(and (= unit (:unit %)) (= metric (:metric %))))
+                   (map #(dissoc % :unit :metric))))]
+    {:tier tier :unit unit :metric metric :from from :to to :points (vec (sort-by :t pts))}))
+
+(defn ^{:malli/schema [:=> [:cat :string :int :int] [:vector :string]]}
+  units
+  "The units the store holds points of in [from, to), from the tier `read-window` would read it
+   from."
+  [root from to]
+  (let [tier (or (tier-for from (System/currentTimeMillis)) :1h)
+        xs (if (= :raw tier) (raw-points root from to) (tier-buckets root tier from to))]
+    (vec (sort (distinct (map :unit xs))))))
+
+(defn ^{:malli/schema [:=> [:cat :string :int] [:map-of :string [:map-of :keyword :map]]]}
+  latest
+  "The newest value the store retains of each unit and metric, from whichever tier still holds it:
+   {unit {metric {:t :v :tier [:partial true]}}} — a raw point where the raw tier holds the metric,
+   else the newest 1-minute bucket, else the newest hour bucket, a bucket's :t its start and :v its
+   last. Every unit any tier retains is in it, whatever pass kind wrote it and however long ago.
+   Each coarse tier is read only over the span the finer one no longer keeps, with an overlap of one
+   of its segments."
+  [root now]
+  (let [newest (fn [m {:keys [unit metric t] :as x}]
+                 (let [o (get-in m [unit metric])]
+                   (if (or (nil? o) (>= t (:t o))) (assoc-in m [unit metric] (dissoc x :unit :metric)) m)))
+        from (fn [tier] (- now (get-in tiers [tier :keep])))
+        bucket-pt (fn [tier b] (cond-> {:unit (:unit b) :metric (:metric b) :t (:t b) :v (:last b) :tier tier}
+                                 (:partial b) (assoc :partial true)))
+        raw (reduce newest {} (map #(assoc % :tier :raw) (raw-points root (from :raw) (inc now))))
+        m1 (reduce newest {} (map #(bucket-pt :1m %)
+                                  (tier-buckets root :1m (from :1m) (+ (from :raw) (get-in tiers [:1m :segment])))))
+        h1 (reduce newest {} (map #(bucket-pt :1h %)
+                                  (tier-buckets root :1h (from :1h) (+ (from :1m) (get-in tiers [:1h :segment])))))]
+    (merge-with merge h1 m1 raw)))

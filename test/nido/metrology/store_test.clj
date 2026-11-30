@@ -1,0 +1,226 @@
+(ns nido.metrology.store-test
+  (:require
+   [babashka.fs :as fs]
+   [clojure.string :as str]
+   [clojure.test :refer [deftest is testing]]
+   [nido.metrology.series :as series]
+   [nido.metrology.store :as sut]))
+
+(def ^:private minute 60000)
+(def ^:private hour (* 60 minute))
+(def ^:private day (* 24 hour))
+
+(defmacro ^:private with-root [[sym] & body]
+  `(let [~sym (str (fs/create-temp-dir))]
+     (try ~@body (finally (fs/delete-tree ~sym)))))
+
+(defn- forget!
+  "Drop what this process remembers of the store, as a restarted collector would have."
+  []
+  (reset! @#'sut/last-fast {})
+  (reset! @#'sut/watermarks {})
+  (reset! @#'sut/parsed {}))
+
+(defn- files [root] (into (sorted-map) (for [f (fs/glob root "**") :when (fs/regular-file? f)]
+                                         [(str (fs/relativize root f)) (slurp (str f))])))
+
+(defn- pt [unit metric t v] {:unit unit :metric metric :t t :v v})
+
+(deftest a-pass-is-appended-and-read-back-raw
+  (with-root [root]
+    (let [now (System/currentTimeMillis)
+          t0 (- now (* 10 minute))]
+      (sut/append! root {:kind :fast :at t0 :covered #{"a.scope"}
+                         :points [(pt "a.scope" :unit/mem-bytes t0 100)
+                                  (assoc (pt "a.scope" :unit/io-read-bytes t0 7) :partial true)
+                                  (pt "host" :host/load1 t0 1.25)]})
+      (sut/append! root {:kind :jvm :at (+ t0 1000) :covered #{"a.scope"}
+                         :points [(pt "a.scope" :jvm/threads (+ t0 1000) 12)]})
+      (sut/append! root {:kind :fast :at (+ t0 15000) :covered #{"a.scope"}
+                         :points [(pt "a.scope" :unit/mem-bytes (+ t0 15000) 300)]})
+      (let [w (sut/read-window root "a.scope" :unit/mem-bytes (- now hour) now)]
+        (is (= :raw (:tier w)) "a recent window is read raw, and says so")
+        (is (= [{:t t0 :v 100} {:t (+ t0 15000) :v 300}] (:points w))))
+      (is (= [{:t t0 :v 7 :partial true}] (:points (sut/read-window root "a.scope" :unit/io-read-bytes (- now hour) now))))
+      (is (= [{:t t0 :v 1.25}] (:points (sut/read-window root "host" :host/load1 (- now hour) now))))
+      (is (= ["a.scope" "host"] (sut/units root (- now hour) now))))))
+
+(deftest the-store-only-appends
+  (with-root [root]
+    (let [t0 (- (System/currentTimeMillis) (* 5 hour))
+          before (do (sut/append! root {:kind :fast :at t0 :covered #{"a"} :points [(pt "a" :unit/pids t0 1)]})
+                     (sut/downsample! root (+ t0 (* 2 hour)))
+                     (files root))
+          _ (sut/append! root {:kind :fast :at (+ t0 1000) :covered #{"a"} :points [(pt "a" :unit/pids (+ t0 1000) 2)]})
+          _ (sut/downsample! root (+ t0 (* 3 hour)))
+          after (files root)]
+      (doseq [[f text] before]
+        (is (str/starts-with? (get after f "") text) (str f " was only appended to"))))
+    (testing "a pass without its kind, time or coverage appends nothing"
+      (with-root [r2]
+        (is (thrown? Exception (sut/append! r2 {:kind :fast :at 1 :points [(pt "a" :unit/pids 1 1)]})))
+        (is (thrown? Exception (sut/append! r2 {:at 1 :covered #{} :points []})))
+        (is (thrown? Exception (sut/append! r2 {:kind :fast :covered #{} :points []})))
+        (is (empty? (files r2)))))))
+
+(deftest units-appear-and-vanish-between-fast-passes-alone
+  (with-root [root]
+    (forget!)
+    (let [t (- (System/currentTimeMillis) hour)
+          pass (fn [kind at covered] (sut/append! root {:kind kind :at at :covered covered :points []}))]
+      (pass :fast t #{"a" "b"})
+      (pass :jvm (+ t 1) #{"z"})
+      (pass :pg (+ t 2) #{})
+      (pass :fast (+ t 15000) #{"b" "c"})
+      (pass :dirs (+ t 16000) #{"/d"})
+      (forget!)                                   ; the collector restarts
+      (pass :fast (+ t 30000) #{"c"})
+      (pass :fast (+ t 45000) #{})
+      (pass :fast (+ t 60000) #{"a"})
+      (is (= [{:at t :unit "a" :event :appeared}
+              {:at t :unit "b" :event :appeared}
+              {:at (+ t 15000) :unit "c" :event :appeared}
+              {:at (+ t 15000) :unit "a" :event :vanished}
+              {:at (+ t 30000) :unit "b" :event :vanished}
+              {:at (+ t 45000) :unit "c" :event :vanished}
+              {:at (+ t 60000) :unit "a" :event :appeared}]
+             (sut/events root t (+ t hour)))
+          "the first :fast pass's units appear; later ones against the :fast pass before, across a restart;
+           :jvm, :pg and :dirs passes record nothing")
+      (is (= [{:at (+ t 15000) :unit "c" :event :appeared} {:at (+ t 15000) :unit "a" :event :vanished}]
+             (sut/events root (+ t 15000) (+ t 15001)))))))
+
+(deftest closed-buckets-are-aggregated-per-tier
+  (with-root [root]
+    (forget!)
+    ;; Three days back: the 1-minute tier still covers it, raw no longer would be read for it.
+    (let [base (* hour (quot (- (System/currentTimeMillis) (* 3 day)) hour))
+          m :unit/mem-bytes]
+      (sut/append! root {:kind :fast :at base :covered #{"u"}
+                         :points [(pt "u" m base 10) (pt "u" m (+ base 30000) 20) (pt "u" m (+ base minute) 30)
+                                  (pt "u" m (+ base hour 5000) 99)]})
+      (sut/downsample! root (+ base (* 3 minute)))
+      (is (= [{:t base :min 10 :max 20 :sum 30 :count 2 :last 20}]
+             (:points (sut/read-window root "u" m base (+ base hour))))
+          "only the minute that closed two minutes before now: min, max, sum, count, last")
+      (sut/downsample! root (+ base (* 2 hour)))
+      (let [w (sut/read-window root "u" m base (+ base (* 2 hour)))]
+        (is (= :1m (:tier w)) "a window three days back is read from the 1-minute tier, and says so")
+        (is (= [{:t base :min 10 :max 20 :sum 30 :count 2 :last 20}
+                {:t (+ base minute) :min 30 :max 30 :sum 30 :count 1 :last 30}
+                {:t (+ base hour) :min 99 :max 99 :sum 99 :count 1 :last 99}]
+               (:points w)))
+        (is (= {:n 3 :over :buckets :p50 30.0 :p95 92.1 :max 99.0 :last 99.0}
+               (series/window-stats (:points w)))
+            "window stats over bucket means (15, 30, 99), the max of maxima, labelled buckets"))
+      (is (= [(str base "\tu\tunit/mem-bytes\t10\t30\t60\t3\t30\t0")]
+             (str/split-lines (slurp (str (fs/path root "1h" (str (* day (quot base day)) ".tsv"))))))
+          "the hour bucket, folded from its minutes once its hour was written there"))))
+
+(deftest a-slow-pass-holds-its-minute-open-until-it-lands
+  (with-root [root]
+    (forget!)
+    (let [base (* hour (quot (- (System/currentTimeMillis) (* 3 day)) hour))
+          m :jvm/threads
+          read-1m #(:points (sut/read-window root "u" m base (+ base hour)))]
+      (sut/append! root {:kind :fast :at base :covered #{"u"} :points [(pt "u" :unit/pids base 1)]})
+      (sut/holding-open root (+ base 5000)
+                        (fn []
+                          ;; The :fast passes go on downsampling while this pass is still read.
+                          (sut/downsample! root (+ base (* 10 minute)))
+                          (is (empty? (read-1m)) "no bucket closes while a pass begun in it is read")
+                          {:kind :jvm :at (+ base 5000) :covered #{"u"}
+                           :points [(pt "u" m (+ base 5000) 40)]}))
+      (sut/downsample! root (+ base (* 10 minute)))
+      (is (= [{:t base :min 40 :max 40 :sum 40 :count 1 :last 40}] (read-1m))
+          "the slow pass's points are in its minute's one aggregate, once it landed"))))
+
+(deftest a-pass-past-its-deadline-loses-its-hold-and-appends-nothing
+  (with-root [root]
+    (forget!)
+    (let [base (* hour (quot (- (System/currentTimeMillis) (* 3 day)) hour))
+          late (+ base sut/hold-deadline minute)
+          read-1m #(:points (sut/read-window root "u" %1 base (+ base hour)))
+          r (sut/holding-open root (+ base 5000)
+                              (fn []
+                                ;; A :fast pass well past the deadline: the tiers go on closing.
+                                (sut/append! root {:kind :fast :at late :covered #{"u"}
+                                                   :points [(pt "u" :unit/pids (+ base 6000) 1)]})
+                                (sut/downsample! root late)
+                                (is (= [1] (map :last (read-1m :unit/pids)))
+                                    "the hung pass's minute closed once its hold passed the deadline")
+                                {:kind :jvm :at (+ base 5000) :covered #{"u"}
+                                 :points [(pt "u" :jvm/threads (+ base 5000) 40)]}))]
+      (is (= :jvm (:failed r)) "the pass is answered failed")
+      (is (empty? (:points (sut/read-window root "u" :jvm/threads base (+ base hour)))))
+      (sut/downsample! root (+ late hour))
+      (is (empty? (read-1m :jvm/threads)) "nothing of it, raw or aggregated, lands behind its closed minute"))))
+
+(deftest partial-readings-stay-marked-in-every-tier
+  (with-root [root]
+    (forget!)
+    (let [base (* day (quot (- (System/currentTimeMillis) (* 20 day)) day))
+          m :unit/io-read-bytes]
+      (sut/append! root {:kind :fast :at base :covered #{"u"}
+                         :points [(assoc (pt "u" m base 10) :partial true) (pt "u" m (+ base 30000) 20)
+                                  (pt "u" :unit/pids base 3)]})
+      (sut/downsample! root (+ base (* 2 hour)))
+      (forget!)
+      (is (= [true] (map :partial (:points (sut/read-window root "u" m (- base hour) (+ base minute))))))
+      (is (= :1h (:tier (sut/read-window root "u" m (- base hour) (+ base minute)))))
+      (is (nil? (:partial (first (:points (sut/read-window root "u" :unit/pids (- base hour) (+ base minute)))))))
+      (is (true? (:partial (series/window-stats (:points (sut/read-window root "u" m (- base hour) (+ base minute))))))
+          "the stats over a partial reading say so")
+      (is (= {"u" {m {:t base :v 20 :tier :1h :partial true} :unit/pids {:t base :v 3 :tier :1h}}}
+             (sut/latest root (System/currentTimeMillis)))
+          "a unit only the hour tier retains is listed, its partial reading marked"))))
+
+(deftest a-segment-past-retention-waits-for-the-next-tier-to-aggregate-it
+  (with-root [root]
+    (forget!)
+    ;; 72 hours of points with no downsample — the :fast passes failed — then catch-up resumes.
+    (let [now (System/currentTimeMillis)
+          base (* hour (quot (- now (* 72 hour)) hour))
+          m :jvm/threads
+          ts (map #(+ base (* % hour)) [0 10 30 60])]
+      (sut/append! root {:kind :jvm :at base :covered #{"u"} :points (mapv #(pt "u" m % 7) ts)})
+      (sut/downsample! root now)
+      (is (seq (filter #(<= (+ base (* 10 hour)) (parse-long (str/replace (str (fs/file-name %)) ".tsv" "")))
+                       (fs/list-dir (str root "/raw"))))
+          "raw past its 48 hours is kept while the 1-minute tier has not reached it")
+      (dotimes [_ 100] (sut/downsample! root now))
+      (is (= (set (take 3 ts))
+             (set (map :t (:points (sut/read-window root "u" m base (+ base (* 40 hour)))))))
+          "every point aggregated into the 1-minute tier before its raw segment went")
+      (is (empty? (filter #(< (parse-long (str/replace (str (fs/file-name %)) ".tsv" "")) (- now (* 49 hour)))
+                          (fs/list-dir (str root "/raw"))))
+          "and once aggregated, retention removes it"))))
+
+(deftest a-window-reads-the-finest-tier-that-covers-it
+  (with-root [root]
+    (let [now (System/currentTimeMillis)]
+      (is (= :raw (:tier (sut/read-window root "u" :unit/pids (- now (* 47 hour)) now))))
+      (is (= :1m (:tier (sut/read-window root "u" :unit/pids (- now (* 49 hour)) now))))
+      (is (= :1m (:tier (sut/read-window root "u" :unit/pids (- now (* 13 day)) now))))
+      (is (= :1h (:tier (sut/read-window root "u" :unit/pids (- now (* 15 day)) now)))))))
+
+(deftest retention-removes-whole-expired-segments
+  (with-root [root]
+    (forget!)
+    (let [now (System/currentTimeMillis)
+          put! (fn [tier t] (let [f (str (fs/path root tier (str t ".tsv")))]
+                              (fs/create-dirs (fs/parent f)) (spit f "") f))
+          floor (fn [t w] (* w (quot t w)))
+          raw-old (put! "raw" (floor (- now (* 49 hour)) (* 5 minute)))
+          raw-new (put! "raw" (floor (- now (* 47 hour)) (* 5 minute)))
+          m-old (put! "1m" (floor (- now (* 15 day)) hour))
+          m-new (put! "1m" (floor (- now (* 13 day)) hour))
+          h-old (put! "1h" (floor (- now (* 401 day)) day))
+          h-new (put! "1h" (floor (- now (* 398 day)) day))]
+      (sut/downsample! root now)
+      (is (not (fs/exists? raw-old)) "raw: 48 hours")
+      (is (fs/exists? raw-new))
+      (is (not (fs/exists? m-old)) "1 minute: 14 days")
+      (is (fs/exists? m-new))
+      (is (not (fs/exists? h-old)) "1 hour: 400 days")
+      (is (fs/exists? h-new)))))
