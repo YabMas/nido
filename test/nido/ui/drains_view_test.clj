@@ -132,7 +132,11 @@
         (is (str/includes? html "generated code"))
         (is (str/includes? html "tag-exempt"))
         (is (str/includes? html "data-bind=\"drFilter\""))
-        (is (str/includes? html "brian.a")) "grouped by area")
+        (is (str/includes? html "class=\"drain-area\" data-show=\"(($drFilter === &apos;&apos; || $drFilter === &apos;exempt&apos;)")
+            "an area shows only while one of its sites passes the filters")
+        (is (str/includes? html "$drFilter !== &apos;&apos; || $drText !== &apos;&apos;")
+            "and opens while a filter is set")
+        (is (str/includes? html "brian.a") "grouped by area"))
       (let [{:keys [d]} (a-drain)]
         (is (str/includes? (frag d :coverage) "exemptions not reported"))))))
 

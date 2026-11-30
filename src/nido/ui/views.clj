@@ -3623,7 +3623,10 @@
      [:p "Slices planning it: " (interpose ", " (for [s (:slices by)] [:a.mono {:href (ws-page-href (:project d) s)} s]))])
    (when (seq (:residue by)) [:p "Residue items: " (str/join ", " (map #(str "#" %) (:residue by)))])])
 
-(defn- coverage-tab [d]
+(defn- coverage-tab
+  "Sites by area. An area shows while any of its sites passes the filters, and opens while a
+   filter is set, so a filter shows the sites it matches without a click per area."
+  [d]
   (let [{:keys [tally sites]} d
         areas (sort-by key (group-by :area sites))]
     [:section.drain-section
@@ -3645,12 +3648,13 @@
        [:div.drain-areas
         (for [[a xs] areas
               :let [f (sig "drArea" a) counts (frequencies (map :status xs))]]
-          [:div.drain-area
+          [:div.drain-area {"data-show" (str/join " || " (for [{:keys [site status]} xs]
+                                                           (str "(" (site-visible status site) ")")))}
            (c/quiet-button {"data-on:click" (str "$" f " = !$" f) "data-attr:aria-pressed" (str "$" f)}
                            [:span.mono a] " "
                            (for [st site-statuses :when (counts st)]
                              (list (state/site-state-tag st) " " (str (counts st)) " ")))
-           [:ul.drain-sites {"data-show" (str "$" f)}
+           [:ul.drain-sites {"data-show" (str "$" f " || $drFilter !== '' || $drText !== ''")}
             (for [{:keys [site status n] :as x} (sort-by :site xs)]
               [:li {"data-show" (site-visible status site)}
                (c/quiet-button {"data-on:click" (str "$drSel = " (js-str site))} [:span.mono site])
