@@ -148,7 +148,7 @@
       (is (= "2026-11-26T09:00:00Z" (-> @out first :payload :updated-at)))
       (is (empty? (:assigned s))))))
 
-(deftest a-failed-assignment-delivery-keeps-the-last-complete-listing
+(deftest a-failed-assignment-delivery-keeps-only-that-issue-at-the-last-complete-listing
   (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
                 gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
                 gh/list-assigned-issues (fn [& _] {:status :ok :issues [{:number 2 :url "u2" :title "b" :updated-at "T2"}
@@ -159,7 +159,23 @@
                                    (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z" :assigned prior}
                                              (fn [_] (let [a (or (first @answers) :delivered)] (swap! answers rest) a))))]
       (is (= {:error :deliver-failed} result))
-      (is (= prior (:assigned state)) "the next pass diffs against the listing it last delivered from whole"))))
+      (is (= {2 {:number 2 :url "u2" :title "b" :updated-at "T2"}} (:assigned state))
+          "#2's assignment and #1's unassignment were delivered and advance; #3's failed and is diffed again")))
+  (testing "a delivered unassignment is kept when a sibling fails, so its reassignment is delivered"
+    (let [a1     {:number 1 :url "u1" :title "a" :updated-at "T1"}
+          listed (atom [{:number 2 :url "u2" :title "b" :updated-at "T2"}])
+          out    (atom [])]
+      (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
+                    gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
+                    gh/list-assigned-issues (fn [& _] {:status :ok :issues @listed})
+                    gh/view-issue           (fn [& _] {:status :ok :issue a1})]
+        (let [{:keys [state]} (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z" :assigned {1 a1}}
+                                        (fn [e] (if (re-find #"assigned:o/r#2" (:event-id e)) :failed :delivered)))
+              a1'             (assoc a1 :updated-at "T9")]
+          (reset! listed [a1' {:number 2 :url "u2" :title "b" :updated-at "T2"}])
+          (src/pass sc state (collecting out :delivered))
+          (is (= #{"issue-assigned:o/r#1@T9" "issue-assigned:o/r#2@T2"} (set (map :event-id @out)))
+              "#1, unassigned and assigned again, is delivered assigned; #2 is delivered again"))))))
 
 (deftest a-failed-delivery-leaves-the-cursor-before-it
   (with-redefs [gh-config/load-config (fn [_] {:repo "o/r"})

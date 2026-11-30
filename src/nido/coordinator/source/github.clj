@@ -31,8 +31,8 @@
    An event's id is a function of the change: a merge is its pull request; an assignment is the
    issue at the instant GitHub last updated it; an unassignment is the issue at the instant its
    view says GitHub last updated it; a queue step is GitHub's id for it. The cursor advances only past what deliver! did not answer :failed for — and
-   not past any merge while a PR's queue steps this pass did not make durable; the listing only
-   once every delivery from it did not fail."
+   not past any merge while a PR's queue steps this pass did not make durable; the listing kept
+   advances issue by issue, each only once its own delivery did not fail."
   (:require
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.source.registry :as sources]
@@ -137,8 +137,10 @@
   "Deliver an assigned event per issue newly assigned and an unassigned one per issue no longer
    assigned, diffing a complete listing — every open issue assigned to `assignee`, read page by
    page until it ends — against `prior` ({number issue}), the last complete listing it delivered
-   from (nil before the first). Answers {:assigned <this listing, once every delivery from it did
-   not fail; else prior> :failed?}, so nothing advances past a failed delivery — or {:error} when
+   from (nil before the first). Answers {:assigned :failed?}: :assigned is the state each issue was
+   last delivered from — this listing's, for every issue whose delivery did not fail, and the
+   prior listing's for one whose delivery failed — so nothing advances past a failed delivery and
+   nothing delivered is forgotten; or {:error} when
    a departed issue is assigned again on a second listing, read after the departures were viewed:
    its view saw the reassignment, not the unassignment, so nothing is delivered from that pass."
   [repo assignee prior deliver]
@@ -173,15 +175,20 @@
                         :else gone)))]
         (if (map? gone)
           gone
-          (let [answers (doall
+          ;; Each issue advances by its own delivery: one delivered moves to this listing, one
+          ;; that failed keeps what the last listing said of it, so the next pass diffs each
+          ;; against the state it was last delivered from.
+          (let [kept    (into {} (map (fn [[n i]] [n (get now n i)])) prior)
+                steps   (doall
                          (concat
                           (for [[n i] now :when (not (contains? prior n))]
-                            (deliver (id "issue-assigned" i) (ev "issue-assigned" i)))
+                            [(deliver (id "issue-assigned" i) (ev "issue-assigned" i)) #(assoc % n i)])
                           (for [i gone]
-                            (deliver (id "issue-unassigned" i) (ev "issue-unassigned" i)))))]
-            (if (some #{:failed} answers)
-              {:assigned prior :failed? true}
-              {:assigned now})))))))
+                            [(deliver (id "issue-unassigned" i) (ev "issue-unassigned" i)) #(dissoc % (:number i))])))
+                failed? (boolean (some (comp #{:failed} first) steps))]
+            (cond-> {:assigned (reduce (fn [acc [answer step]] (if (= :failed answer) acc (step acc)))
+                                       kept steps)}
+              failed? (assoc :failed? true))))))))
 
 (defn- queue-steps!
   "Deliver one event per add to and removal from the merge queue of each pull request `landings`

@@ -511,3 +511,58 @@
         "the ball passing on a linked page is reported, its status unchanged")
     (is (empty? (notion-src/status-events :brian (assoc-in now ["p1" :linked?] false) seen))
         "a page the linked-pages reading does not name is not")))
+
+(deftest a-failed-entry-delivery-holds-back-only-that-page
+  ;; [catch-up-or-say-so]: the rows kept are what each page was last delivered from, so a page
+  ;; that left the view while a sibling's entry failed is seen entering again when it returns.
+  (with-tmp
+    (fn [tmp]
+      (write-views! tmp default-views)
+      (let [seen (atom [])
+            qr   (atom [(stub-page "p0")])
+            sc   {:type :notion-view :project :brian :view :open-bugs :poll "5m"}]
+        (with-redefs [client/resolve-data-source-id (stub-resolve-ds)
+                      client/data-source-query (fn [_ _ _] {:status 200 :results @qr :has_more false})]
+          (let [handle (notion-src/start-instance!
+                        sc (fn [e] (swap! seen conj (:event-id e))
+                             (if (= "p1@t" (:event-id e)) :failed :delivered))
+                        {:token "t" :manual? true})]
+            ((:poll-now! handle))                   ; seeds with p0
+            (reset! qr [(stub-page "p1")])
+            ((:poll-now! handle))                   ; p0 leaves; p1's entry fails
+            (reset! qr [(stub-page "p0" {:last_edited_time "t2"}) (stub-page "p1")])
+            (reset! seen [])
+            ((:poll-now! handle))
+            (is (= #{"p0@t2" "p1@t"} (set @seen))
+                "p0's return is an entry, and p1 is observed entering again")))))))
+
+(deftest a-failed-status-delivery-holds-back-only-that-page
+  ;; [catch-up-or-say-so]: a page whose status was delivered advances though a sibling's failed,
+  ;; so its change back is a difference the next pass delivers.
+  (with-tmp
+    (fn [tmp]
+      (write-views! tmp default-views)
+      (let [seen   (atom [])
+            fail   (atom #{})
+            qr     (atom [])
+            page   (fn [id st ed] {:page-id id :id (str "BR-" id) :status st :edited-time ed})
+            sc     {:type :notion-view :project :brian :view :open-bugs :poll "5m"}
+            linked (fn [_] [{:br "BR-p1" :page-id "p1"} {:br "BR-p2" :page-id "p2"}])]
+        (with-redefs [client/resolve-data-source-id (stub-resolve-ds)
+                      client/normalise-page          identity
+                      client/data-source-query (fn [_ _ _] {:status 200 :results @qr :has_more false})]
+          (let [handle (notion-src/start-instance!
+                        sc (fn [e] (swap! seen conj (:event-id e))
+                             (if (@fail (:event-id e)) :failed :delivered))
+                        {:token "t" :manual? true :linked linked})]
+            (reset! qr [(page "p1" "A" "E1") (page "p2" "A" "E1")])
+            ((:poll-now! handle))
+            (reset! qr [(page "p1" "B" "E2") (page "p2" "B" "E2")])
+            (reset! fail #{"page-status:p2@E2|B"})
+            ((:poll-now! handle))                   ; p1's B delivered, p2's fails
+            (reset! qr [(page "p1" "A" "E3") (page "p2" "B" "E2")])
+            (reset! fail #{})
+            (reset! seen [])
+            ((:poll-now! handle))
+            (is (= #{"page-status:p1@E3|A" "page-status:p2@E2|B"} (set @seen))
+                "p1's change back is delivered, and p2's failed change again")))))))

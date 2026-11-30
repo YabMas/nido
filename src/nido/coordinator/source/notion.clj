@@ -88,8 +88,9 @@
 
    Reads its prior state (the cursor: the rows last seen) from disk and returns the state to
    persist, its :last-poll-result the pass's result — the poller helper's breaker reads it. A
-   delivery answered :failed advances nothing: the prior rows stay the cursor, so the next pass
-   observes the page again."
+   page whose delivery answered :failed is left out of the rows kept as the cursor, so the next
+   pass observes it entering again; every other page — delivered, or leaving the view — advances,
+   so a departure is not forgotten for a sibling's failure."
   [source-config token emit-fn]
   (let [hash        (sources/state-key source-config)
         prior-state (or (sst/read-state hash) {})
@@ -108,11 +109,15 @@
                            (some? prev)              #(not (contains? prev (:page-id %)))
                            (:reconcile? source-config) (constantly true)
                            :else                     (constantly false))
-            answers      (doall
-                          (for [page pages :when (entered? page)]
-                            (emit-fn (entered-payload page (priority-from-page page priority-from)))))]
-        (if (some #{:failed} answers)
-          (assoc base :last-poll-result {:error :deliver-failed})
+            failed       (into #{}
+                               (keep (fn [page]
+                                       (when (= :failed (emit-fn (entered-payload page (priority-from-page page priority-from))))
+                                         (:page-id page))))
+                               (filterv entered? pages))]
+        (if (seq failed)
+          (assoc base
+                 :last-rows        (into #{} (remove failed) current-rows)
+                 :last-poll-result {:error :deliver-failed})
           (assoc base
                  :last-rows        current-rows
                  :pages            (notion-cache/pages-snapshot pages)
@@ -234,10 +239,10 @@
       source-config
       (fn [prior-state]
         ;; The snapshot is the pass's cursor for which pages left the view, so it advances only
-        ;; once their status events are delivered. A failed delivery keeps the pages it started
-        ;; from as :status-baseline, and the next pass asks about the same departures again —
-        ;; what was delivered is a duplicate the queue answers. Pages already outside the view
-        ;; are carried in :departed.
+        ;; once their status events are delivered — page by page: a page whose delivery failed
+        ;; keeps, in :status-baseline, the facts the pass started from, so the next pass asks
+        ;; about it again, while every other page advances to what this pass saw. Pages already
+        ;; outside the view are carried in :departed.
         (let [baseline (merge (:departed prior-state)
                               (or (:status-baseline prior-state) (:pages prior-state)))
               next     (poll-once! source-config token emit)
@@ -246,30 +251,40 @@
                                ;; Which pages are linked decides what is delivered, so a reading
                                ;; that fails fails the status pass: the baseline is kept, never
                                ;; advanced past changes nothing was delivered for.
-                               [lp departed]
-                               (try (let [lp (vec (when linked (linked project)))
-                                          d  (carried (departed-pages baseline (:pages next) token lp) lp)]
-                                     (when (some #{:failed}
-                                                 (doall
-                                                  (for [{:keys [event-id payload]}
-                                                        (status-events project
-                                                                       (merge (carried (:pages next) lp) d)
-                                                                       baseline)]
-                                                    (deliver {:type :notion-view :source-config source-config
-                                                              :event-id event-id :payload payload}))))
-                                       (throw (ex-info "a page-status delivery failed" {})))
-                                     [lp d])
+                               [lp departed failed]
+                               (try (let [lp  (vec (when linked (linked project)))
+                                          d   (carried (departed-pages baseline (:pages next) token lp) lp)
+                                          cur (merge (carried (:pages next) lp) d)]
+                                     [lp d
+                                      (into #{}
+                                            (keep (fn [{:keys [event-id payload]}]
+                                                    (when (= :failed
+                                                             (deliver {:type :notion-view :source-config source-config
+                                                                       :event-id event-id :payload payload}))
+                                                      (:page-id payload))))
+                                            (status-events project cur baseline))])
                                    (catch Exception e
                                      (binding [*out* *err*]
                                        (println "notion source: delivering status changes failed —"
                                                 (ex-message e)))
                                      nil))]
-                           (if departed
+                           (cond
+                             (nil? departed)
+                             (assoc next :status-baseline baseline :departed (:departed prior-state))
                              ;; nil, not dissoc: the poller merges a pass's state over the prior
                              ;; one, so a removed key would keep the failed pass's baseline
+                             (empty? failed)
                              (assoc next :status-baseline nil
                                     :departed departed :pages (carried (:pages next) lp))
-                             (assoc next :status-baseline baseline :departed (:departed prior-state))))
+                             :else
+                             (do (binding [*out* *err*]
+                                   (println "notion source: delivering status changes failed for" (sort failed)))
+                                 (assoc next
+                                        :status-baseline (reduce (fn [m id]
+                                                                   (if-let [b (get baseline id)] (assoc m id b) (dissoc m id)))
+                                                                 (merge (carried (:pages next) lp) departed)
+                                                                 failed)
+                                        :departed departed :pages (carried (:pages next) lp)))))
                          next)]
           {:result (:last-poll-result final) :state final}))
       (dissoc opts :linked)))))
