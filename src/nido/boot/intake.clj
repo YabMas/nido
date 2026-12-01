@@ -5,7 +5,8 @@
    HIDES which sources and triggers run, their limits and breakers, and how an arrival becomes
    commands. A fire whose trigger spawns opens a unit in the core, which provisions its session
    and starts the trigger's skill as the unit's first turn; a queue-mode fire pens a workstream for
-   the person and opens nothing; a merge or a ticket's terminal status settles the workstream in
+   the person and opens nothing; a fire its trigger's breaker holds back is stored for a person to
+   fire or discard, and released by the host once fired; a merge or a ticket's terminal status settles the workstream in
    the core; a GitHub or Notion page event is handed to its project's Lane consumers. It reads no
    external system on a timer — its sources do, inside their adapters — and writes no
    coordination state of its own.
@@ -23,6 +24,7 @@
    [nido.boot.attention :as attention]
    [nido.coordinator.daemon.breakers :as breakers]
    [nido.coordinator.daemon.collector :as collector]
+   [nido.coordinator.daemon.held-fires :as held]
    [nido.coordinator.daemon.halt :as halt]
    [nido.coordinator.daemon.heartbeat :as heartbeat]
    [nido.coordinator.lane.github-issue-intake :as github-issue-intake]
@@ -133,14 +135,33 @@
       (retry/record project (:name trigger) event-id) :replay
       (seq (retry/older project (:name trigger) (:id (work/external-ref payload)) event-id)) :newer)))
 
+(defn- hold-fire!
+  "Store `routed`, a first fire its trigger's breaker holds back, for a person to decide. Answers
+   :held — whether this dispatch wrote the record or an earlier one had."
+  [{:keys [project trigger payload event-id]} label]
+  (if (str/blank? (str event-id))
+    ;; Unreachable from the queue, which stamps every envelope with its identity; a fire with
+    ;; none could not be keyed, held or released under one.
+    (warn "trigger breaker open — no identity to hold " label " by; skipping")
+    (let [answer (held/hold! {:project project :trigger (:name trigger) :identity event-id
+                              :ref (:id (work/external-ref payload)) :payload payload})]
+      (println "nido intake:" label "breaker open —"
+               (if (= :held answer) "held for a person to fire or discard" "already held")
+               event-id)))
+  :held)
+
 (defn- route-fire!
-  "One routed fire, told apart before the breaker or any first-fire guard: for a trigger that opts
-   into retry, a replay starts nothing (`arrival`); a fire whose reaction already exists
-   (`work/own-reaction`) has the rest of its dispatch completed — its outcome answered, its retry
-   armed; and a newer identity takes its item's older retry over. Otherwise: dropped with a word when its breaker is open or it is a dry run, penned when
-   its trigger queues, skipped when its ticket is settled, else started in the core — as a run
-   when its trigger is a `:run?` one, as a workstream's unit otherwise."
-  [routed]
+  "One routed fire. An identity the held-fires store already records starts nothing and stores
+   nothing — unless this is the intake host's release of it (`:release?`, `held-pass!`). Then,
+   before the breaker or any first-fire guard: for a trigger that opts into retry, a replay
+   starts nothing (`arrival`); a fire whose reaction already exists (`work/own-reaction`) has the
+   rest of its dispatch completed — its outcome answered, its retry armed. Any other fire
+   supersedes its item's held fires under the trigger, and a newer identity takes its item's
+   older retry over. Otherwise: held for a person when its breaker is open — answering :held —
+   said when it is a dry run, penned when its trigger queues, skipped when its ticket is
+   settled, else started in the core — as a run when its trigger is a `:run?` one, as a
+   workstream's unit otherwise."
+  [routed & [{:keys [release?]}]]
   (let [tname (-> routed :trigger :name)
         label (str (name (:project routed)) "/" (name tname))
         start! (fn []
@@ -160,6 +181,10 @@
                                       ws-id)))))]
     (cond
       (:error routed) (warn "dropping envelope — " (pr-str routed))
+      ;; A held fire's envelope dispatched again — whatever its record's state, breaker open or
+      ;; not. The one fire that passes is the release of a record a person chose to fire.
+      (and (not release?) (:event-id routed) (held/record (:project routed) tname (:event-id routed)))
+      (println "nido intake:" label "held fire — starts nothing" (:event-id routed))
       ;; Sorted before the breaker too: a newer change it dropped would leave the older retry to
       ;; be attempted after it. Taken over, the newer attempt is what the breaker holds back.
       (= :replay (arrival routed)) (println "nido intake:" label "repeat — starts nothing" (:event-id routed))
@@ -168,16 +193,26 @@
       ;; read its own reaction as another one underway.
       (work/own-reaction routed)
       (do (println "nido intake:" label "replay — completing its dispatch" (:event-id routed)) (start!))
-      (= :newer (arrival routed))
-      (do (retry/supersede! (reaction-of routed (retry/policy (-> routed :trigger :retry))))
-          (println "nido intake:" label "newer change takes over its retry" (:event-id routed)))
-      (breakers/tripped? (:project routed) tname) (warn "trigger breaker open — skipping " label)
-      (-> routed :trigger :dry-run?) (println "nido intake: dry run —" label "would fire")
-      (= :queue (-> routed :trigger :intake)) (work/enqueue-inbox! routed)
-      (and (= :triage-bug (-> routed :trigger :skill))
-           (some->> (-> routed :payload :id) (tickets/gate-decision (:project routed)) (not= :spawn)))
-      (println "nido intake: triage gate skip —" label (-> routed :payload :id))
-      :else (start!))))
+      :else
+      (do
+        ;; A later change to the item, read before the breaker: the operator is offered at most
+        ;; one fire per item and trigger, and an older one is never released after a newer.
+        (when-let [eid (:event-id routed)]
+          (held/supersede! (:project routed) tname (:id (work/external-ref (:payload routed))) eid))
+        (cond
+          (= :newer (arrival routed))
+          (do (retry/supersede! (reaction-of routed (retry/policy (-> routed :trigger :retry))))
+              (println "nido intake:" label "newer change takes over its retry" (:event-id routed)))
+          ;; A dry run's fire is only ever said, held or not.
+          (and (breakers/tripped? (:project routed) tname) (-> routed :trigger :dry-run?))
+          (warn "trigger breaker open — dry run, skipping " label)
+          (breakers/tripped? (:project routed) tname) (hold-fire! routed label)
+          (-> routed :trigger :dry-run?) (println "nido intake: dry run —" label "would fire")
+          (= :queue (-> routed :trigger :intake)) (work/enqueue-inbox! routed)
+          (and (= :triage-bug (-> routed :trigger :skill))
+               (some->> (-> routed :payload :id) (tickets/gate-decision (:project routed)) (not= :spawn)))
+          (println "nido intake: triage gate skip —" label (-> routed :payload :id))
+          :else (start!))))))
 
 (defn- trigger-of [triggers-by-project project tname]
   (some #(when (= (name tname) (name (:name %))) %) (get triggers-by-project (keyword project))))
@@ -304,6 +339,33 @@
       (catch Throwable t
         (warn "retry attempt of " (:trigger record) " / " (:identity record) " — " (ex-message t))))))
 
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  held-pass!
+  "One pass releasing what a person chose to fire: each :firing held record whose trigger is still
+   configured and whose breaker is closed is dispatched as a first fire of its trigger under its
+   original identity and payload — `route-fire!`, past the held-record check that answers its
+   envelope dispatched again — and made :fired once that dispatch returned without the breaker
+   holding it again. A release cut off part-way is dispatched again by the next pass, the core
+   answering what it already committed under the fire's key. Nothing :held is dispatched."
+  [triggers-by-project]
+  (doseq [r (held/awaiting) :when (= :firing (:state r))]
+    (try
+      (let [project (keyword (name (:project r)))
+            trigger (trigger-of triggers-by-project project (:trigger r))]
+        ;; A trigger no longer configured, or open again since the person's Fire: it waits.
+        (when (and trigger (not (breakers/tripped? project (:name trigger))))
+          (let [routed {:project project :trigger trigger :payload (:payload r)
+                        :priority (or (:priority (:payload r)) (:priority trigger) 0)
+                        :session-profile (:session-profile trigger)
+                        :uncapped? (boolean (:uncapped? trigger))
+                        :event-id (:identity r)}]
+            (println "nido intake: releasing held fire" (str (name project) "/" (name (:trigger r)))
+                     (:identity r))
+            (when-not (= :held (route-fire! routed {:release? true}))
+              (held/fired! r)))))
+      (catch Throwable t
+        (warn "release of held fire " (:trigger r) " / " (:identity r) " — " (ex-message t))))))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :map]]}
   linked-pages
   "The linked-pages reading the intake host hands the Notion adapters: for each open workstream of
@@ -419,7 +481,9 @@
   "Route one drained envelope: a drain source's fire to lane-drain, which no trigger names; an
    envelope of the retired run machinery — a ship, a run to submit, a restore's continuation — is
    dropped with a word, since the core runs every turn; everything else is a source event for
-   trigger matching, and — a GitHub or Notion page event — for its project's Lane consumers."
+   trigger matching, and — a GitHub or Notion page event — for its project's Lane consumers. A
+   fire whose identity already holds a held record starts nothing and stores nothing; only
+   `held-pass!` releases one."
   [env triggers-by-project]
   (cond
     (#{:ship :submit-run :execute-run :resume-turn} (:type env))
@@ -593,8 +657,9 @@
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
   tick!
-  "One pass of the loop. A halt stops intake — every source instance is stopped and nothing is
-   dispatched — and nothing else."
+  "One pass of the loop: a dispatch pass, a retry pass and a held pass. A halt stops intake —
+   every source instance is stopped, nothing is dispatched, no retry attempt is made and no held
+   fire is released — and nothing else."
   []
   (let [now-ms (System/currentTimeMillis)
         tbp    (load-all-triggers)]
@@ -604,7 +669,7 @@
     (when (halt/read-halt-info) (doseq [k (keys @!sources)] (stop-source! k)))
     (when-not (halt/read-halt-info)
       (reconcile-sources! tbp)
-      (off-the-loop :dispatch #(do (dispatch-claims! tbp) (retry-pass! tbp)))
+      (off-the-loop :dispatch #(do (dispatch-claims! tbp) (retry-pass! tbp) (held-pass! tbp)))
       (off-the-loop :titles #(when (due? :titles now-ms (:titles-interval-ms defaults))
                                (let [ps (registered-projects)]
                                  (doseq [p ps] (titles/refresh-project! p))
