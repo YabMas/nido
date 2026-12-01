@@ -704,6 +704,16 @@
       (is (= :stop (:control ctx)))
       (is (= :warden-indeterminate (:status ctx))))))
 
+(deftest fix-subject-names-the-run-that-landed-it
+  ;; Two runs over one branch both land an `iter 1` fix; the subject is what
+  ;; tells a later reader of the log which run's round each commit was.
+  (is (= "review-loop 1e160c1b: iter 1 fixes (entity-graph-extraction)"
+         (#'stages/fix-subject "review-1e160c1b-45cc-4ed3-94bd-3dda45b4ed92" 1
+                             "entity-graph-extraction")))
+  (is (not= (#'stages/fix-subject "review-1e160c1b-45cc-4ed3-94bd-3dda45b4ed92" 1 "x")
+            (#'stages/fix-subject "review-7f5c6bf8-0000-0000-0000-000000000000" 1 "x")))
+  (is (= "review-loop r1: iter 2 fixes" (#'stages/fix-subject "r1" 2 nil))))
+
 (deftest fix-stage-commits-when-changed
   (let [commits (atom [])]
     (with-redefs [agent/launch! (fn [_] {:num-turns 4 :result-error? false :result-text "done"})
@@ -715,7 +725,7 @@
                   :findings [{:id "aa11" :title "x" :disposition :fix}]})]
         (is (= 1 (count (:history ctx))))
         (is (some #(= "commit" (first %)) @commits))
-        (is (some #(= ["commit" "-m" "review-loop: iter 2 fixes"] %) @commits))
+        (is (some #(= ["commit" "-m" "review-loop r1: iter 2 fixes"] %) @commits))
         (is (nil? (:control ctx)))))))
 
 (deftest fix-stage-tells-the-report-what-it-is-doing-as-it-goes
@@ -1505,7 +1515,7 @@
                  {:config {:cwd "/w" :run-id "r1" :base "main"} :iter 2
                   :findings [{:id "aa11" :title "x" :disposition :fix}]})
             [f] (:fixes ctx)]
-        (is (some #(= ["commit" "-m" "review-loop: iter 2 fixes"] %) @commits)
+        (is (some #(= ["commit" "-m" "review-loop r1: iter 2 fixes"] %) @commits)
             "the repair is on the branch under a description, which is the whole
              difference between a fix and an orphan commit")
         (is (= ["aa11"] (:handed f)))

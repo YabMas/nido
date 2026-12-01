@@ -6056,6 +6056,17 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
     (when (and pin (not (layers/descends-from? cwd pin)))
       {:now (layers/resolve-rev cwd "@")})))
 
+(defn- fix-subject
+  "The subject of the commit a fixer's repair lands as: `review-loop <run>: iter N fixes (<layer>)`,
+   `<run>` the run id's first eight characters past its `review-` prefix. A branch carries the fix
+   commits of every run that reviewed it, all numbering their rounds from 1, so without the run a
+   reader of the log — a judge among them — takes another run's iter-1 commit for this one's."
+  [run-id iter label]
+  (let [id    (str/replace (str run-id) #"^review-" "")
+        short (subs id 0 (min 8 (count id)))]
+    (str "review-loop " short ": iter " iter " fixes"
+         (when label (str " (" label ")")))))
+
 (defn- save-fixer-patch!
   "Copy what a fixer left on the disk since `from` to its
    `fix-<layer>-round-N.patch` in the run dir, and answer the path — nil when
@@ -6571,8 +6582,7 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                    (if (and ran? (working-copy-dirty? cwd))
                      (let [cid (layers/land-fix!
                                 cwd layer
-                                (str "review-loop: iter " (:iter ctx) " fixes"
-                                     (when label (str " (" label ")"))))
+                                (fix-subject run-id (:iter ctx) label))
                            ;; :account is what the fixer SAID, kept on the
                            ;; branch where it landed something and not only where
                            ;; it refused. A repair and a blocked verification
