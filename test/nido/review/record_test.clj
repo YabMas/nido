@@ -781,9 +781,22 @@
          serving only one of its parts")
     (is (not (str/includes? with-goal "key or claim id"))
         "a claim id alone names no clause, so it cannot say which part of a line it discharges")
+    (is (str/includes? with-goal "is NOT held:\ngoal-served is broken, the finding for_person")
+        "on one record and tree one judge held goal-served while listing the scope questions its
+         discharge waited on, and another broke it for the person")
+    (is (str/includes? with-goal "relax the line (the intent, entry N) or reverse the answer (entry M)")
+        "an answer contradicting a Done-when line was re-asked as a fresh product choice, never
+         naming the intent as what must change for the answer to stand")
     (is (not (str/includes? no-lines "GOAL COVERAGE"))
         "with no Done-when lines there is nothing to cover, and the pass would ask for a mapping
          from nothing")))
+
+(deftest the-decision-prompt-names-the-intent-entry-the-done-when-lines-come-from
+  (is (str/includes? (record/design-prompt {:design (assoc design :intent {:seq 12})
+                                            :intent {:goal "bound the reclaims"
+                                                     :done-when ["a crash-exhausted job is not returned"]}})
+                     "WHAT THE TASK IS FOR — entry 12 — stated before this was designed")
+      "an ask posing relax-the-line-or-reverse-the-answer quotes the intent by its entry"))
 
 (deftest the-decision-prompt-reads-a-mixed-claim-as-owed
   (is (str/includes? (record/design-prompt {:design design})

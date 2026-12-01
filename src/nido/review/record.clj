@@ -2244,7 +2244,13 @@
    the code does not meet yet — and refuted by a third on unchanged text. Owed says the code will
    come to agree with the clause; it cannot also come to agree with a goal the clause denies.
    Coverage is held per ';'-separated part of a line, by clause key: a line named as discharged by
-   a claim id was ticked off whole by a claim serving one of its parts."
+   a claim id was ticked off whole by a claim serving one of its parts.
+
+   A part waiting on a person's answer is not held, or the ruling turns on the judge: on one record
+   and tree, one judge held goal-served while listing the very scope questions its discharge waited
+   on, and another broke it for the person. And an answer contradicting a line is a choice between
+   two of the person's own entries, posed as such — re-asked as a fresh choice, it never names the
+   intent, which no amender may write, as what has to move for the answer to stand."
   (str "GOAL COVERAGE — before you rule on any claim, hold each Done-when line above\n"
        "to the record: for EACH ';'-separated part of the line, name the clause that\n"
        "discharges it by its clause key — <id>#<n>, as the clause rulings list it; a\n"
@@ -2252,7 +2258,14 @@
        "agrees with that part. A claim id alone discharges no part. A clause whose\n"
        "text contradicts a Done-when line is false, never owed and never holds,\n"
        "whatever the code does: report it under goal-served, quoting both. A part no\n"
-       "clause discharges leaves its line under-serving, a goal-served finding too.\n"))
+       "clause discharges leaves its line under-serving, a goal-served finding too.\n"
+       "A part whose discharge waits on a question only a person can answer — one\n"
+       "you list in questions, or one still open from an earlier ask — is NOT held:\n"
+       "goal-served is broken, the finding for_person, and the recommendation ask.\n"
+       "A person's answer that contradicts a Done-when line is not a fresh product\n"
+       "choice to put back to them, and no amender may write the intent. Pose it as\n"
+       "relax the line (the intent, entry N) or reverse the answer (entry M), quoting\n"
+       "both by their entries.\n"))
 
 (defn- fixed-block
   "What the generation's defining elements hide as the design that fixed them states it (`fixed`,
@@ -2294,7 +2307,9 @@
    "cannot be derived — is this worth doing, now, at this cost.\n\n"
    "Read the code where you need to.\n\n"
    (if intent
-     (str "WHAT THE TASK IS FOR — stated before this was designed:\n"
+     (str "WHAT THE TASK IS FOR"
+          (when-let [n (get-in design [:intent :seq])] (str " — entry " n))
+          " — stated before this was designed:\n"
           (:goal intent) "\n"
           (when-let [d (seq (:done-when intent))]
             (str "Done when:\n" (bullets d) "\n" goal-coverage-rule))
