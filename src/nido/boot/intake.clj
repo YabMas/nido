@@ -272,7 +272,8 @@
   "One pass of the retry rule beside dispatch: hear how each awaited reaction ended, put each
    exhausted one to the person, read the person's answers to the blockers it kept, and dispatch
    each attempt now due — through the trigger's breaker, not the triage gate, admitted only while
-   its reaction is idle and unsettled. An attempt held back waits and is not counted. A reaction
+   its reaction is idle and unsettled and its trigger is no dry run. An attempt held back waits
+   and is not counted. A reaction
    whose owner closed or was deactivated is settled, neither attempted nor asked. A superseded
    record's kept blocker still unanswered is answered, as nido."
   [triggers-by-project]
@@ -323,6 +324,8 @@
         (cond
           (nil? (retry/policy (:retry trigger))) nil          ; no longer opted in: waits
           (breakers/tripped? project (:name trigger)) nil
+          ;; A dry run's fire is only ever said: its attempt waits, uncounted, as the breaker's does.
+          (:dry-run? trigger) nil
           (not (:idle? reading)) nil
           (reaction-settled? record reading) (retry/settle! record)
           :else

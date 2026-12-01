@@ -118,6 +118,36 @@
              (is (= :settled (:state (the-record))) "settled meanwhile, it is not attempted")
              (finally (retry/register-settled! :fix nil)))))))
 
+;; A trigger turned to a dry run after its reaction failed: its fire is only ever said, so no
+;; attempt starts a turn — the due attempt waits uncounted, and so does a newer change's takeover.
+(deftest an-attempt-is-not-made-while-its-trigger-is-a-dry-run
+  (with-home
+    (fn [c]
+      (let [t (tbp watched)
+            dry (tbp (assoc watched :dry-run? true))]
+        (deliver! "page-1@E1")
+        (intake/dispatch-claims! t)
+        (let [{:keys [target]} (the-record)
+              k (wcore/ws-key :brian (:ws-id target))]
+          (end-turn! c target :failed)
+          (intake/retry-pass! t)
+          (make-due!)
+          (let [turns (turns-of c k)]
+            (intake/retry-pass! dry)
+            (is (= 0 (:attempts (the-record))) "a dry run's due attempt waits uncounted")
+            (is (= turns (turns-of c k)) "and no turn is started")
+            (sources/emit-broadcast! {:type :test-src :source-config {:type :test-src :view :bugs :project :brian}
+                                      :event-id "page-1@E2" :payload {:id "BR-9" :title "Crash"}})
+            (intake/dispatch-claims! dry)
+            (intake/retry-pass! dry)
+            (is (= :superseded (:state (retry/record "brian" "watch" "page-1@E1"))))
+            (is (= 0 (:ordinal (retry/record "brian" "watch" "page-1@E2")))
+                "the newer change's takeover is not attempted under a dry run either")
+            (is (= turns (turns-of c k)) "still no turn started")
+            (intake/retry-pass! t)
+            (is (= 1 (:ordinal (retry/record "brian" "watch" "page-1@E2")))
+                "and it runs once the trigger is no dry run")))))))
+
 (defn- fail-through-cap! [c t]
   (end-turn! c (:target (the-record)) :failed)
   (intake/retry-pass! t)
