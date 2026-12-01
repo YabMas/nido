@@ -107,13 +107,17 @@
                     shared/resolve-shared-port (constantly port)]
         (try
           ;; A real start, so admitted as `ensure-up!` admits one, before it starts the postmaster.
-          (is (= port (pg/with-start-admission dir #(#'shared/start-existing! "tshared" 1000))))
-          (is (<= 1000 (parse-long
-                        (str/trim (:out (babashka.process/shell
-                                         {:out :string :err :string}
-                                         (pg/pg-cmd bin "psql") "-h" "127.0.0.1" "-p" (str port)
-                                         "-U" "user" "-d" "postgres" "-At"
-                                         "-c" "show max_connections"))))))
+          ;; The admission can wait on the memory gate after `port` was probed, and another
+          ;; process may take that port meanwhile — `pick-shared-port` then moves on, so the
+          ;; cluster is asked on the port it actually started on.
+          (let [started (pg/with-start-admission dir #(#'shared/start-existing! "tshared" 1000))]
+            (is (pos-int? started))
+            (is (<= 1000 (parse-long
+                          (str/trim (:out (babashka.process/shell
+                                           {:out :string :err :string}
+                                           (pg/pg-cmd bin "psql") "-h" "127.0.0.1" "-p" (str started)
+                                           "-U" "user" "-d" "postgres" "-At"
+                                           "-c" "show max_connections")))))))
           (finally
             (pg/pg-ctl-stop! dir)
             (fs/delete-tree tmp)))))))
