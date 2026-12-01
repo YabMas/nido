@@ -396,6 +396,20 @@
           (is (= [["sums-once"]] (mapv :claim-ids (:findings out)))
               "handed in the round that could first repair it, under the claim it is about"))))))
 
+(deftest a-drifted-statement-after-a-refutation-of-its-claim-is-not-that-refutation-repeating
+  ;; Seen live: the round after an amend's only finding was the drift template, keyed on the bare
+  ;; claim id the last refutation of that claim had used; citing nothing, it could not read as
+  ;; moved, and the run ended :no-progress before the amender had its one round of repair.
+  (let [listed  {:status :listed :elements [(claim-row "sums-once" "each line is summed once")]}
+        drift   (assoc (first (record/drifted-statements a-claimed-design listed)) :claim-ids ["sums-once"])
+        refuted {:claim-id "sums-once" :claim-ids ["sums-once"] :claim "summed twice" :cites ["src/a.clj:9"]}]
+    (is (not= (record/design-finding-base-key refuted) (record/design-finding-base-key drift)))
+    (is (true? (record/design-round-changed?
+                {:iter 2 :findings [drift]} [{:iter 1 :amended? true :findings [refuted]}])))
+    (is (false? (record/design-round-changed?
+                 {:iter 2 :findings [drift]} [{:iter 1 :amended? true :findings [drift]}]))
+        "the same drift surviving an amend is still a stall")))
+
 (deftest a-proceed-clears-the-design-and-asks-nobody
   ;; A proceed's asks stops nobody: the design it clears goes on to be built.
   (with-redefs [record/design-decision! (fn [_] (decision :proceed))

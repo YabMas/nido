@@ -3891,7 +3891,8 @@
    until some reading happens to open the declaration. Each finding is the
    amender's to repair in whichever of the two is wrong — the record's own claim, so it names no
    check. A claim the listing does not declare is no drift: an amendment may add one before its
-   declaration, and the landing holds that apart.
+   declaration, and the landing holds that apart. Each is marked :drift, which keys it apart from a
+   refutation of the same claim (`design-finding-base-key`).
 
    A claim of `held` (`grant-held`) is one a person's grant holds at the record's text, so the only
    repair is canvas/'s, and its finding says so: a judge or amender reading the declaration as the
@@ -3911,6 +3912,7 @@
                                    " statement: that is the repair the grant allows, and the record's"
                                    " claim is not the amendment's to change.")
                               "\". Make them one statement, in whichever of the two is wrong."))
+             :drift    true
              :cites    []})))))
 
 (defn- generation-fixed
@@ -8774,11 +8776,17 @@
 
    A subject no reading could rule on (`unsettled-findings`) is marked apart from a refutation of
    it, as `baseline-finding-base-key` keys it: one following the other is the amender's rewording
-   being read, not the same finding repeating."
+   being read, not the same finding repeating.
+
+   So is a claim whose canvas/ declaration states something else (`drifted-statements`): it cites
+   nothing and points at no site, so `record-round-veto` can never read it as moved, and under the
+   claim's id alone it would repeat whatever refuted that claim last round and end the run on its
+   first appearance, before the amender had the one round its repair takes."
   [c]
   (let [ids (vec (sort (distinct (:claim-ids c))))]
     (cond-> [:check (:check c) :claims ids]
       (:unsettled c) (conj :unsettled true)
+      (:drift c) (conj :drift true)
       (and (empty? ids) (seq (:evidence c))) (conj :evidence (vec (sort (distinct (:evidence c)))))
       (and (empty? ids) (empty? (:evidence c)) (seq (:cites c))) (conj :cites (vec (sort (distinct (:cites c))))))))
 (def design-finding-key (dispute-aware design-finding-base-key))
