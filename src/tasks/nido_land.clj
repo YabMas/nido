@@ -558,8 +558,10 @@
                                                      (ex-message e) "); closing anyway"))
                                        nil))
                         outcome (phase/landing-outcome design (:entries (cws/read-ws project ws-id)))]
-                    (cws/close! project ws-id outcome (when (= :between-phases outcome) (:seq design)))
+                    ;; The core hears the merge first: the :between-phases close is what lets the
+                    ;; next phase open a unit, and the core must not take that one for this landing's.
                     (record-merge-in-core! project ws-id tip)
+                    (cws/close! project ws-id outcome (when (= :between-phases outcome) (:seq design)))
                     (println (str "land:record ok · " ws-id " is closed "
                                   (name outcome) ", and its landing at "
                                   (subs tip 0 (min 12 (count tip))) " is "

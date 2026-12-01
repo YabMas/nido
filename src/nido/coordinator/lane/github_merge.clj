@@ -229,8 +229,11 @@
                   outcome (keyword o)
                   d       (some-> ds edn/read-string)]
               (record-merge! project (:id w) id pr d)
-              (ws/close! project (:id w) outcome (when (= :between-phases outcome) d))
+              ;; The core hears the merge before the ledger closes: a :between-phases close is
+              ;; what lets `open-phase!` open the next phase's unit, so the units this merge
+              ;; settles are chosen — and recorded under the write key — while none can be.
               (when core ((:merged! core) project (:id w)))
+              (ws/close! project (:id w) outcome (when (= :between-phases outcome) d))
               (if-let [page-id (when (= :done outcome) (notion-sync/ref-page-id ref))]
                 (ws/outbound-once! (str "nudge/" page-id) #(nudge-notion! page-id on-merge))
                 ;; No :notion ref at all (a GitHub-issue or Slack workstream)

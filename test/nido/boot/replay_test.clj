@@ -71,7 +71,7 @@
         (with-notion nudges
           (with-redefs [work/core-merged! (fn [& _] (throw (ex-info "core away" {})))]
             (is (thrown? Exception (intake/dispatch! merged-pr {}))))
-          (is (= 1 (kinds id :closed)) "the ledger close committed before the throw")
+          (is (= 0 (kinds id :closed)) "the ledger stays open until the core has heard the merge")
           (intake/dispatch! merged-pr {})
           (is (= 1 (kinds id :closed)) "no second close")
           (is (= 1 (kinds id :merged)) "no second :merged")
@@ -113,6 +113,30 @@
           (is (= :open (get-in (core-state c id) [:units "u2" :status]))
               "the next phase's unit is not merged by the replay")
           (is (not (:closed? (core-state c id))) "nor is the workstream closed over it"))))))
+
+;; The ledger's close is what lets the next phase open (`open-phase!` requires it), so a next phase
+;; can open the moment it commits. A dispatch cut off just after that close must not, on replay,
+;; take the next phase's unit for one this merge built.
+(deftest a-merge-cut-off-after-its-close-does-not-merge-the-next-phase-s-unit
+  (with-home
+    (fn [c]
+      (let [id (merge-ws! c ["u1"]) nudges (atom 0)]
+        (with-notion nudges
+          (let [close! ws/close!]
+            (with-redefs [ws/close! (fn [& args]
+                                      (apply close! args)
+                                      ;; the next phase opens on the close, then the dispatch is cut
+                                      (fake-core/seed! c :brian id
+                                                       (cond->> [{:command :open-unit :unit "u2" :project "brian" :goal "g"}]
+                                                         (:closed? (core-state c id)) (cons {:command :reopen-workstream})))
+                                      (throw (ex-info "cut off" {})))]
+              (is (thrown? Exception (intake/dispatch! merged-pr {})))))
+          (intake/dispatch! merged-pr {})
+          (is (= :merged (get-in (core-state c id) [:units "u1" :status])) "the unit this merge built is merged")
+          (is (= :open (get-in (core-state c id) [:units "u2" :status]))
+              "the next phase's unit is not merged by the replay")
+          (is (= 1 (kinds id :closed)) "no second close")
+          (is (= 1 (kinds id :merged)) "no second :merged"))))))
 
 (deftest a-merge-cut-off-between-two-units-records-the-second-and-closes
   (with-home
