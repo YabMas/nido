@@ -776,6 +776,16 @@
   (is (not (str/includes? (:headline (analysis/payload a-run)) "Stack since"))
       "a first run on a workstream has nothing to stand against"))
 
+(deftest a-diff-run-headline-says-how-the-stack-moved-across-the-run-itself
+  ;; ws-20261018-59fd9f: against a dry run's entry, "Stack since" showed only R1's starting
+  ;; hashes; where the run ended was nowhere in the headline.
+  (let [h (:headline (analysis/payload (assoc a-run
+                                              :previous-stack {:seq 30 :line "reverted tab (44d5ee73→ef796d3c)"}
+                                              :run-stack {:line "changed tab (ef796d3c→1ebf8a08)"})))]
+    (is (str/includes? h "Stack since entry 30: reverted tab (44d5ee73→ef796d3c)\nStack across this run: changed tab (ef796d3c→1ebf8a08)")))
+  (is (not (str/includes? (:headline (analysis/payload a-run)) "Stack across"))
+      "a run whose rounds named no layer says nothing about the stack"))
+
 (deftest a-review-of-a-closed-workstream-says-so
   ;; explore/identity: the run appended :review and :design-verdict after entry 62 closed the
   ;; workstream :done, and the headline was silent on it.

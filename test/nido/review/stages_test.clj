@@ -497,6 +497,24 @@
         (is (= "main" (:base-was prev)))
         (is (= "changed a (p1→p2) · base was main" (:line prev)))))))
 
+(deftest the-run-s-own-stack-movement-is-its-first-reading-against-its-last
+  ;; ws-20261018-59fd9f: the headline named only the movement before the run (against a dry
+  ;; run's entry) and none of the run's end state.
+  (let [round (fn [& layers] {:phases [{:phase "review" :layers (vec layers)}
+                                       {:phase "fix"}]})
+        report {:rounds [(round {:label "extraction" :index 0 :patch-hash "7e876ac8aa"}
+                                {:label "tab" :index 1 :patch-hash "ef796d3caa"}
+                                {:label "stack" :stack? true :patch-hash "s1"})
+                         (round {:label "extraction" :index 0 :patch-hash "9e4ccc2710"}
+                                {:label "tab" :index 1 :patch-hash "1ebf8a08eb"}
+                                {:label "stack" :stack? true :patch-hash "s2"})]}]
+    (is (= {:line "changed extraction (7e876ac8→9e4ccc27), tab (ef796d3c→1ebf8a08)"}
+           (stages/stack-across-run report)))
+    (is (= {:line "unchanged"} (stages/stack-across-run {:rounds [(first (:rounds report))]}))
+        "a one-round run read one stack")
+    (is (nil? (stages/stack-across-run {:rounds [{:phases [{:phase "fix"}]}]}))
+        "a run whose rounds named no layer says nothing about the stack")))
+
 (deftest warden-prompt-uses-the-design-record-as-its-yardstick
   (let [captured (atom nil)]
     (with-redefs [agent/launch! (fn [{:keys [first-message]}]

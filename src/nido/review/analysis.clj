@@ -221,7 +221,7 @@
            drift unavailable stood-in base in-flight errored design-verdict verdict-implementation
            verdict-unverified verdict-unraised verdict-advice
            design-carried-from review-entry reviewed-project reviewed-session reviewed-ws-id
-           machinery owed-reading ruled-not-dispatched previous-stack ws-closed targets-paired
+           machinery owed-reading ruled-not-dispatched previous-stack run-stack ws-closed targets-paired
            targets-converged-then-found] :as run}]
   ;; `:in-flight` is the reconciler's reading of an orphan's report and is the
   ;; same value `worth-analysing?` gates on; the phase is the half of it that
@@ -311,6 +311,11 @@
                                         (str "Stack since entry " (:seq previous-stack) ": "
                                              (or (:line previous-stack) "that entry kept no layers")
                                              "\n"))
+                                      ;; The other end: what the stack did between this run's first
+                                      ;; reading and its last, which the line above, read before any
+                                      ;; repair, cannot show.
+                                      (when-let [line (:line run-stack)]
+                                        (str "Stack across this run: " line "\n"))
                                       (reviewed-line run (str " (base " base ")"))
                                       ;; A closed workstream still takes the run's entries, after its
                                       ;; close, so a run that reviewed one says it did.

@@ -1568,22 +1568,38 @@
                 (seq reverted) (conj (str "reverted " (str/join ", " (map arrow reverted)))))]
     (if (seq parts) (str/join " · " parts) "unchanged")))
 
+(defn- round-layers
+  "The `[{:label :patch-hash}]` a report round's last review phase names reviewed or skipped,
+   bottom first, the composition pass out — nil when it names none."
+  [round]
+  (when-let [review (last (filter #(= "review" (:phase %)) (:phases round)))]
+    (not-empty (into [] (comp (remove :stack?)
+                              (filter :label)
+                              (map #(cond-> {:label (:label %)}
+                                      (:patch-hash %) (assoc :patch-hash (:patch-hash %)))))
+                     (sort-by #(or (:index %) 0) (:layers review))))))
+
 (defn- reported-layers
-  "The `[{:label :patch-hash}]` the last round of the loop `entry` names reviewed or skipped,
-   bottom first, the composition pass out, off the report its stream was sealed with — nil when
-   the core holds no such report, or it holds no such rows. What an entry from before entries
-   kept :layers can still be read against."
+  "The layers the last round of the loop `entry` names reviewed or skipped (`round-layers`), off
+   the report its stream was sealed with — nil when the core holds no such report, or it holds no
+   such rows. What an entry from before entries kept :layers can still be read against."
   [project entry]
   (try
     (when-let [r (some->> (records/entry-loop-id entry) (records/sealed-report project))]
-      (let [review (some->> (:rounds r) (keep #(last (filter (fn [ph] (= "review" (:phase ph))) (:phases %))))
-                            last)]
-        (not-empty (into [] (comp (remove :stack?)
-                                  (filter :label)
-                                  (map #(cond-> {:label (:label %)}
-                                          (:patch-hash %) (assoc :patch-hash (:patch-hash %)))))
-                         (sort-by #(or (:index %) 0) (:layers review))))))
+      (last (keep round-layers (:rounds r))))
     (catch Exception _ nil)))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]}
+  stack-across-run
+  "How the stack the `report`'s last round read stands against the one its first round read:
+   `{:line <stack-delta-line>}`, or nil when no round named a layer. The run's own movement —
+   what its repairs did to the stack — which `stack-since-last-review` cannot carry, being read
+   in round 1, before any repair. No cache: content the run moved away from and back to reads
+   unchanged, and anything else it moved is `changed`."
+  [report]
+  (let [read (keep round-layers (:rounds report))]
+    (when (seq read)
+      {:line (stack-delta-line (stack-delta (first read) (last read) {}))})))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :keyword] [:maybe :string] :map :any [:? :any]] [:maybe :map]]}
   stack-since-last-review

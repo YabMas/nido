@@ -795,6 +795,7 @@
        :reviewed-ws-id     ws-id
        :review-entry       (:review-entry report)
        :previous-stack     (get-in report [:target :previous])
+       :run-stack          (stages/stack-across-run report)
        :ws-closed          (ws-closure project ws-id)}
       (cond-> (dissoc stop :standing)
         (seq standing) (assoc :standing standing))

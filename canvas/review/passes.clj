@@ -458,6 +458,10 @@
     {:signature [:=> [:catn [:project [:maybe :keyword]] [:ws-id [:maybe :string]] [:cache :map]
                              [:targets :any] [:base [:? :any]]]
                  [:maybe :map]]})
+  (Operation stack-across-run
+    "How the stack a report's last round read stands against the one its first round read — the
+     run's own movement, as a delta line — or nil when no round named a layer. Pure."
+    {:signature [:=> [:catn [:report :map]] [:maybe :map]]})
   (Operation round-correctness
     "The round's correctness verdict: the worst answer its reviewers gave, or nil when none
      reached one. A round has as many verdicts as it opened targets and the whole-stack pass's
