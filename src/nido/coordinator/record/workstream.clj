@@ -2713,6 +2713,27 @@
                   ids)))
      (mapv (fn [[id st]] (record-of id st)) (read-project project opts)))))
 
+(defn- turns-of
+  "The turns committed core `state` holds, in id order: each its id, its unit (nil for the
+   conductor's) and its status — :running, :asked, or the outcome it ended with."
+  [state]
+  (->> (vals (:turns state))
+       (sort-by :id)
+       (mapv (fn [{:keys [id unit status]}] {:id id :unit unit :status status}))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector [:map [:record :Workstream]
+                                                         [:sessions [:vector :UnitSession]]
+                                                         [:turns [:vector :map]]]]]}
+  project-work
+  "Every workstream of `project` the core holds, in id order, read in one request as
+   `project-records` reads them: each its record, its units' sessions (`sessions`) and its turns
+   — each turn's id, unit (nil for the conductor's) and status, as the core holds it."
+  [project]
+  (into [] (keep (fn [[id st]]
+                   (when-let [r (record-of id st)]
+                     {:record r :sessions (unit-sessions st) :turns (turns-of st)})))
+        (read-project project {})))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName fn?] :any]}
   over-project
   "Call `(f records)` with every workstream record of `project` read in one request

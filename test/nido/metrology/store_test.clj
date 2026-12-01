@@ -110,9 +110,10 @@
                 {:t (+ base minute) :min 30 :max 30 :sum 30 :count 1 :last 30}
                 {:t (+ base hour) :min 99 :max 99 :sum 99 :count 1 :last 99}]
                (:points w)))
-        (is (= {:n 3 :over :buckets :p50 30.0 :p95 92.1 :max 99.0 :last 99.0}
+        (is (= {:n 3 :over :buckets :p50 30.0 :p95 92.1 :max 99.0 :mean 39.75 :last 99.0}
                (series/window-stats (:points w)))
-            "window stats over bucket means (15, 30, 99), the max of maxima, labelled buckets"))
+            "window stats over bucket means (15, 30, 99), the max of maxima, the mean of every point
+             ((30 + 30 + 99) / 4), labelled buckets"))
       (is (= [(str base "\tu\tunit/mem-bytes\t10\t30\t60\t3\t30\t0\t")]
              (str/split-lines (slurp (str (fs/path root "1h" (str (* day (quot base day)) ".tsv"))))))
           "the hour bucket, folded from its minutes once its hour was written there"))))
@@ -309,3 +310,47 @@
                 ["c.scope" :jvm/threads "7"]    [{:t t0 :v 3}]}
                (:series r))
             "every unit's series of each metric asked for, by unit, metric and label; nothing else")))))
+
+(deftest read-span-answers-every-series-of-one-tier
+  (with-root [root]
+    (forget!)
+    (let [now (System/currentTimeMillis)
+          t0 (- now (* 10 minute))
+          lab (fn [p l] (assoc p :label l))]
+      (sut/append! root {:kind :fast :at t0 :covered #{"a.scope"}
+                         :points [(pt "a.scope" :unit/mem-bytes t0 100)
+                                  (assoc (pt "a.scope" :unit/io-read-bytes t0 7) :partial true)
+                                  (pt "host" :host/load1 t0 1.25)]})
+      (sut/append! root {:kind :jvm :at (+ t0 1000) :covered #{"a.scope"}
+                         :points [(lab (pt "a.scope" :jvm/threads (+ t0 1000) 12) "4242")]})
+      (sut/append! root {:kind :fast :at (+ t0 15000) :covered #{"a.scope"}
+                         :points [(pt "a.scope" :unit/mem-bytes (+ t0 15000) 300)]})
+      (let [{:keys [tier series]} (sut/read-span root (- now hour) now)]
+        (is (= :raw tier))
+        (is (= {["a.scope" :unit/mem-bytes nil] [{:t t0 :v 100} {:t (+ t0 15000) :v 300}]
+                ["a.scope" :unit/io-read-bytes nil] [{:t t0 :v 7 :partial true}]
+                ["host" :host/load1 nil] [{:t t0 :v 1.25}]
+                ["a.scope" :jvm/threads "4242"] [{:t (+ t0 1000) :v 12}]}
+               series)
+            "every series of the window keyed by unit, metric and label, and no owner"))
+      (testing "each overlapping segment is parsed once for every series"
+        (let [parses (atom 0)
+              real @#'sut/read-lines]
+          (forget!)
+          (with-redefs [sut/read-lines (fn [path parse] (swap! parses inc) (real path parse))]
+            (sut/read-span root (- now hour) now))
+          (is (= (count (fs/list-dir (fs/path root "raw"))) @parses)))))))
+
+(deftest read-span-reads-the-tier-it-is-asked-for
+  (with-root [root]
+    (forget!)
+    (let [base (* day (quot (- (System/currentTimeMillis) (* 3 day)) day))]
+      (sut/append! root {:kind :fast :at base :covered #{"u"}
+                         :points [(pt "u" :unit/pids base 2) (pt "u" :unit/pids (+ base 30000) 4)]})
+      (sut/downsample! root (+ base (* 3 hour)))
+      (sut/downsample! root (+ base (* 3 hour)))
+      (let [r (sut/read-span root base (+ base hour) {:tier :1h})]
+        (is (= :1h (:tier r)))
+        (is (= {["u" :unit/pids nil] [{:t base :min 2 :max 4 :sum 6 :count 2 :last 4}]} (:series r))))
+      (is (= :1m (:tier (sut/read-span root base (+ base hour))))
+          "unasked, the finest tier whose retention covers the window"))))

@@ -28,6 +28,10 @@
   (Operation runs
     "Every run of a project with its records."
     {:signature [:=> [:catn [:project :any]] [:vector :map]]})
+  (Operation run-work
+    "Every run of a project with its turns and without its records: each its id, identity, status
+     and turns, each turn's id and status. A run's summary carries no turn."
+    {:signature [:=> [:catn [:project :any]] [:vector :map]]})
   (Operation with-request-read
     "Call a function with one request read open across it, so every read of a project's runs inside
      it answers from one read of them."

@@ -160,9 +160,14 @@
    :may-depend [Platform Integration Record Report Metrology]})
 
 (Band View
-  "Pure read models over the records, for the surfaces to render. No writes."
+  "Pure read models over the records, for the surfaces to render. No writes.
+
+   It reaches Metrology for the machine read model: what the machine measured is joined to the
+   work that caused it here, above both, so Metrology keeps knowing nothing of work and the
+   records keep knowing nothing of the machine. A person's page and an agent's verb read the
+   one model this join produces."
   {:prefix ["nido.coordinator.view."]
-   :may-depend [Platform Record Source Daemon Report]})
+   :may-depend [Platform Record Source Daemon Report Metrology]})
 
 (Band Lane
   "The verbs: pickup, promote, spawn, drive, ship, resume, intake, and the housekeeping

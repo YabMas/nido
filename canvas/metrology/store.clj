@@ -15,7 +15,8 @@
 
    Outside, the collector reads each pass through holding-open and then calls downsample!; the
    show task reads read-window, units and latest; the throughput reading reads events and
-   read-series. append! is holding-open's internal step."
+   read-series; the machine read model reads read-span and events. append! is holding-open's
+   internal step."
   (Operation append!
     "Append one pass: its kind, its time, what it covered and the points it read. Unit lifecycle
      events are derived here, from :fast passes alone — what a :fast pass covered compared with
@@ -44,6 +45,13 @@
     "Every series of a set of metrics over a window, whatever its unit and label, read in one pass
      of the finest tier that still covers it, saying which."
     {:signature [:=> [:catn [:root :string] [:metrics [:set :keyword]] [:from :int] [:to :int]] :map]})
+  (Operation read-span
+    "Every series over a window from one tier — the finest that still covers it, unless a coarser
+     one is asked for — each segment of it read once for all series: the points or bucket
+     aggregates of each series keyed by unit, metric and label, saying which tier."
+    {:signature [:=> [:catn [:root :string] [:from :int] [:to :int]
+                      [:opts [:? [:maybe [:map [:tier {:optional true} [:enum :raw :1m :1h]]]]]]]
+                 [:map [:tier [:enum :raw :1m :1h]] [:series :map]]]})
   (Operation events
     "Unit lifecycle events in a window: each unit's appearance and vanishing."
     {:signature [:=> [:catn [:root :string] [:from :int] [:to :int]] [:vector :map]]})

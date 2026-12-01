@@ -1,0 +1,414 @@
+(ns nido.coordinator.view.machine-test
+  "view-machine against a MachineInput written here — points, events and records whose figures are
+   worked out in advance — and gather against a store directory and records written here."
+  (:require
+   [babashka.fs :as fs]
+   [clojure.string :as str]
+   [clojure.test :refer [deftest is testing]]
+   [nido.coordinator.record.records :as records]
+   [nido.coordinator.record.standing :as standing]
+   [nido.coordinator.record.workstream :as workstream]
+   [nido.coordinator.view.machine :as sut]
+   [nido.metrology.store :as store]
+   [nido.platform.process :as process]
+   [nido.platform.project :as project]))
+
+(defn- close? [a b] (and (number? a) (number? b) (< (Math/abs (- (double a) (double b))) 1e-6)))
+
+(def ^:private T 1800000000000)
+(def ^:private step 15000)
+(defn- t [i] (- T (* (- 25 i) step)))
+
+(def service (process/scope-name {:kind :service :parts ["nido--feat" "repl"]}))
+(def run-scope (process/scope-name {:kind :run :parts ["nido/ws-1" "feat-abc" "1"]}))
+(def failed-run (process/scope-name {:kind :run :parts ["nido/ws-1" "feat-bad" "1"]}))
+(def agent-scope (process/scope-name {:kind :agent :parts ["/home/x/.nido/runs/loop-7/round-1.log"]}))
+(def pg-scope (process/scope-name {:kind :pg :parts ["state" "nido--feat"]}))
+(def trigger-scope (process/scope-name {:kind :run :parts ["run:nido/r-1" "r-1 first" "1"]}))
+(def legacy "nido-run-0123456789abcdef.scope")
+
+(defn- series [unit metric pts & [label]]
+  [[unit metric label] (mapv (fn [[i v & [p]]] (cond-> {:t (t i) :v v} p (assoc :partial true))) pts)])
+
+(defn- ramp
+  "25 points of a counter that grows `per` every step from `from`."
+  [from per]
+  (mapv (fn [i] [i (+ from (* per i))]) (range 1 26)))
+
+(defn- flat [v] (mapv (fn [i] [i v]) (range 1 26)))
+
+(def host-series
+  (into {}
+        [(series "host" :host/cpu-user-seconds (ramp 0 30))
+         (series "host" :host/cpu-system-seconds (ramp 0 15))
+         (series "host" :host/cpu-idle-seconds (ramp 0 70))
+         (series "host" :host/cpu-iowait-seconds (ramp 0 5))
+         ;; load1 is 1.0 until the newest pass reads 9.0: a spike.
+         (series "host" :host/load1 (conj (vec (butlast (flat 1.0))) [25 9.0]))
+         (series "host" :host/load5 (flat 2.0))
+         (series "host" :host/load15 (flat 4.0))
+         (series "host" :host/psi-cpu-some-us (ramp 0 1500000))
+         (series "host" :host/psi-memory-some-us (ramp 0 750000))
+         (series "host" :host/psi-memory-full-us (flat 10))
+         (series "host" :host/psi-io-some-us (ramp 0 3000000))
+         (series "host" :host/psi-io-full-us (ramp 0 1500000))
+         (series "host" :host/mem-available-bytes (flat 50e9))
+         (series "host" :host/mem-total-bytes (flat 100e9))
+         (series "host" :host/swap-used-bytes (flat 1e9))
+         (series "nvme0n1" :disk/read-bytes (ramp 0 15e6))
+         (series "dm-0" :disk/read-bytes (ramp 0 15e6))
+         (series "nvme0n1" :disk/write-bytes (ramp 0 30e6))
+         (series "mapper/vg" :disk/free-bytes (flat 200e9))
+         (series "mapper/vg" :disk/size-bytes (flat 500e9))]))
+
+(def unit-series
+  (into {}
+        [(series service :unit/mem-bytes [[11 2e9] [24 2e9] [25 3e9]])
+         (series service :unit/mem-peak-bytes [[11 4e9] [24 4e9] [25 4e9]])
+         (series service :unit/cpu-usec [[11 10e6] [24 18e6] [25 20e6]])
+         (series service :unit/io-read-bytes [[11 100] [24 200] [25 300]])
+         (series service :unit/io-write-bytes [[11 50] [24 70] [25 80]])
+         (series service :jvm/heap-used-bytes [[25 1e8]] "4242")
+         (series service :jvm/heap-capacity-bytes [[25 2e8]] "4242")
+         (series service :jvm/gc-seconds [[25 3.5]] "4242")
+         (series service :jvm/threads [[25 40]] "4242")
+         (series run-scope :unit/mem-bytes [[24 1e9] [25 1e9]])
+         (series run-scope :unit/mem-peak-bytes [[24 1.5e9] [25 1.5e9]])
+         (series run-scope :unit/cpu-usec [[24 5e6] [25 8e6]])
+         (series run-scope :unit/io-read-bytes [[24 10] [25 20]])
+         (series run-scope :unit/io-write-bytes [[24 5] [25 6]])
+         (series failed-run :unit/mem-bytes [[18 1.2e9] [19 1.2e9]])
+         (series failed-run :unit/mem-peak-bytes [[18 1.3e9] [19 1.3e9]])
+         (series failed-run :unit/cpu-usec [[18 4e6] [19 6e6]])
+         (series failed-run :unit/io-read-bytes [[18 5] [19 5]])
+         (series failed-run :unit/io-write-bytes [[18 1] [19 1]])
+         (series agent-scope :unit/mem-bytes [[25 0.5e9]])
+         (series agent-scope :unit/mem-peak-bytes [[25 0.6e9]])
+         (series agent-scope :unit/cpu-usec [[25 2e6]])
+         (series agent-scope :unit/io-read-bytes [[25 9 true]])
+         (series agent-scope :unit/io-write-bytes [[25 2 true]])
+         (series pg-scope :unit/mem-bytes [[24 0.25e9] [25 0.25e9]])
+         (series pg-scope :unit/mem-peak-bytes [[24 0.3e9] [25 0.3e9]])
+         (series pg-scope :unit/cpu-usec [[24 3e6] [25 3e6]])
+         (series pg-scope :unit/io-read-bytes [[24 1] [25 1]])
+         (series pg-scope :unit/io-write-bytes [[24 1] [25 1]])
+         (series pg-scope :pg/connections [[25 12]])
+         (series pg-scope :pg/max-connections [[25 100]])
+         (series pg-scope :pg/db-size-bytes [[25 1e9]] "app")
+         (series trigger-scope :unit/mem-bytes [[10 0.1e9] [11 0.1e9]])
+         (series trigger-scope :unit/mem-peak-bytes [[10 0.2e9] [11 0.2e9]])
+         (series trigger-scope :unit/cpu-usec [[10 1e6] [11 2e6]])
+         (series legacy :unit/mem-bytes [[25 1e8]])
+         (series legacy :unit/cpu-usec [[25 1e6]])]))
+
+(def events
+  [{:at (t 1) :unit service :event :appeared}
+   {:at (t 1) :unit pg-scope :event :appeared}
+   {:at (t 1) :unit legacy :event :appeared}
+   {:at (t 1) :unit failed-run :event :appeared}
+   {:at (t 10) :unit trigger-scope :event :appeared}
+   {:at (t 15) :unit trigger-scope :event :vanished}
+   {:at (t 20) :unit failed-run :event :vanished}
+   {:at (t 22) :unit run-scope :event :appeared}
+   {:at (t 25) :unit agent-scope :event :appeared}])
+
+(def work
+  {:workstreams [{:project "nido" :ws-id "ws-1" :stage :in-progress :title "Feat"
+                  :first-at (- (t 1) 3600000)
+                  :sessions [{:name "feat" :cwd "/w/feat"}]
+                  :turns [{:id "feat-abc" :unit "feat" :status :running}
+                          {:id "feat-bad" :unit "feat" :status :failed}]
+                  :landings [{:at (t 12) :landed-as "abc123" :title "first"}
+                             {:at (t 24) :landed-as "owner/repo#5" :title "second"}]}]
+   :loops [{:run-id "loop-7" :project "nido" :ws-id "ws-1" :kind :design-round :status :interrupted}]
+   :runs [{:id "r-1" :project "nido" :trigger "triage" :status :done :fired-at (t 8)
+           :turns [{:id "r-1 first" :status :completed}]}]
+   :malformed []})
+
+(def fleet
+  {:readable? true
+   :rows [{:instance-id "nido--feat" :project "nido" :session "feat" :bytes 1.5e9 :idle-ms 7200000 :candidate? true}]
+   :malformed []})
+
+(def input
+  (let [s (merge host-series unit-series)]
+    {:now T :window :1h :tier :raw :store-from (t 1)
+     :series s :history s :events events :records work :fleet fleet :gate nil}))
+
+(defn- unit-row [m unit] (some #(when (= unit (:unit %)) %) (:owners m)))
+(defn- trend [m metric] (some #(when (= metric (:metric %)) %) (get-in m [:host :trends])))
+
+(deftest owners-read-from-the-name-alone
+  (is (= {:lane :runtime-service :project "nido" :runtime-key "feat" :service "repl"} (sut/owner-of service)))
+  (is (= {:lane :runtime-service :project "nido" :service "repl"}
+         (sut/owner-of (process/scope-name {:kind :service :parts ["nido" "repl"]})))
+      "a bare project name is that project's own checkout: no runtime key")
+  (is (= {:lane :workstream-turn :project "nido" :ws-id "ws-1" :turn "feat-abc" :run 1} (sut/owner-of run-scope)))
+  (is (= {:lane :trigger-run :project "nido" :trigger-run "r-1" :turn "r-1 first" :run 1} (sut/owner-of trigger-scope)))
+  (is (= {:lane :review-loop :loop "loop-7"} (sut/owner-of agent-scope)) "the loop its log's run directory names")
+  (is (= {:lane :database :home "state" :cluster "nido--feat"} (sut/owner-of pg-scope)))
+  (is (= {:lane :fukan-check :verb "elements" :worktree "/w/feat"}
+         (sut/owner-of (process/scope-name {:kind :fukan :parts ["elements" "/w/feat"]}))))
+  (is (= {:lane :nido-service :service "intake"} (sut/owner-of "nido-intake.service")))
+  (testing "what a name cannot say is unattributed, saying why"
+    (doseq [u [legacy "user@1000.service" "nido-session-0123456789abcdef0123456789abcdef.scope"
+               (process/scope-name {:kind :run :parts ["ws" "t" "1"]})
+               (process/scope-name {:kind :agent :parts ["/tmp/elsewhere.log"]})
+               (process/scope-name {:kind :run :parts [(apply str (repeat 300 "x")) "t" "1"]})]]
+      (let [o (sut/owner-of u)]
+        (is (= :unattributed (:lane o)) u)
+        (is (seq (:why o)) u)))))
+
+(deftest the-host-now-and-over-the-window
+  (let [m (sut/model input)
+        now (get-in m [:host :now])]
+    (is (= 8 (get-in m [:host :cores])) "120 CPU-seconds accrue every 15 s")
+    (is (close? 0.375 (:cpu-busy now)) "user + system over every state: 45 / 120")
+    (is (close? 1.125 (:load1-per-core now)))
+    (is (close? 0.25 (:load5-per-core now)))
+    (is (close? 0.5 (:load15-per-core now)))
+    (is (close? 0.1 (:psi-cpu-some now)))
+    (is (close? 0.05 (:psi-memory-some now)))
+    (is (close? 0.0 (:psi-memory-full now)))
+    (is (close? 0.2 (:psi-io-some now)))
+    (is (close? 0.1 (:psi-io-full now)))
+    (is (close? 50e9 (:mem-available now)))
+    (is (close? 100e9 (:mem-total now)))
+    (is (close? 1e9 (:swap-used now)))
+    (is (close? 1e6 (:disk-read now)) "device-mapper volumes are not counted twice")
+    (is (close? 2e6 (:disk-write now)))
+    (is (= [{:unit "mapper/vg" :free 200e9 :size 500e9}] (get-in m [:host :mounts])))
+    (testing "each trend's p50, p95 and max over the window"
+      (let [l (trend m :load1-per-core)]
+        (is (close? 0.125 (:p50 l)))
+        (is (close? 0.125 (:p95 l)))
+        (is (close? 1.125 (:max l))))
+      (doseq [[k v] {:cpu-busy 0.375 :psi-io-some 0.2 :mem-available 50e9 :disk-write 2e6 :load15-per-core 0.5}]
+        (let [tr (trend m k)]
+          (is (close? v (:p50 tr)) k)
+          (is (close? v (:p95 tr)) k)
+          (is (close? v (:max tr)) k))))
+    (testing "a spike carries the lifecycle events of its own span"
+      (is (= [{:t (t 25) :v 1.125
+               :events [{:at (t 25) :unit agent-scope :event :appeared :owner {:lane :review-loop :loop "loop-7"}}]}]
+             (:spikes (trend m :load1-per-core))))
+      (is (empty? (:spikes (trend m :cpu-busy)))))))
+
+(deftest a-24h-window-says-its-last-hour-is-not-aggregated
+  (let [b (fn [i v] {:t (- T (* i 3600000)) :width 3600000 :min v :max v :sum (* 240 v) :count 240 :last v})
+        s {["host" :host/mem-available-bytes nil] [(b 3 40e9) (b 2 50e9)]}
+        m (sut/model (assoc input :window :24h :tier :1h :series s))
+        tr (trend m :mem-available)]
+    (is (close? 50e9 (:value (:max tr))))
+    (is (str/includes? (:partial (:max tr)) "not yet aggregated into hour buckets"))))
+
+(deftest every-unit-with-its-figures
+  (let [m (sut/model input)]
+    (testing "a runtime service"
+      (let [u (unit-row m service)]
+        (is (= ["nido" "ws-1"] (:workstream u)) "joined by the session its runtime key names")
+        (is (close? 3e9 (:mem-now u)))
+        (is (close? 4e9 (:mem-peak u)))
+        (is (close? 20 (:cpu-seconds u)))
+        (is (close? 300 (:io-read u)))
+        (is (close? 80 (:io-write u)))
+        (is (close? 10 (:cpu-seconds-window u)) "the increase over the window's points: 20 − 10")))
+    (testing "a core run"
+      (let [u (unit-row m run-scope)]
+        (is (close? 1e9 (:mem-now u)))
+        (is (close? 1.5e9 (:mem-peak u)))
+        (is (close? 8 (:cpu-seconds u)))
+        (is (close? 20 (:io-read u)))
+        (is (close? 6 (:io-write u)))))
+    (testing "a review-loop agent, its I/O partial with why"
+      (let [u (unit-row m agent-scope)]
+        (is (= ["nido" "ws-1"] (:workstream u)) "joined through its loop's workstream")
+        (is (close? 0.5e9 (:mem-now u)))
+        (is (close? 0.6e9 (:mem-peak u)))
+        (is (close? 2 (:cpu-seconds u)))
+        (is (close? 9 (:value (:io-read u))))
+        (is (str/includes? (:partial (:io-read u)) "exited members"))))
+    (testing "a vanished unit has no memory now, saying why — never 0"
+      (let [u (unit-row m failed-run)]
+        (is (false? (:live? u)))
+        (is (str/includes? (:unavailable (:mem-now u)) "not running"))
+        (is (close? 6 (:cpu-seconds u)) "its newest reading is 15 s before it vanished: whole")))
+    (testing "a lifetime figure whose series ended long before its unit vanished is partial"
+      (let [u (unit-row m trigger-scope)]
+        (is (close? 2 (:value (:cpu-seconds u))))
+        (is (str/includes? (:partial (:cpu-seconds u)) "before it vanished"))))
+    (testing "a cluster's connections are on the cluster's own row"
+      (let [u (unit-row m pg-scope)]
+        (is (= 12 (:connections u)))
+        (is (= ["nido" "ws-1"] (:workstream u)))))
+    (testing "a figure with no source is unavailable with why"
+      (is (str/includes? (:unavailable (:mem-peak (unit-row m legacy))) "never read")))))
+
+(deftest jvms-and-databases-each-have-a-row-of-their-own
+  (let [m (sut/model input)
+        [jvm] (:jvms m)
+        [db] (:databases m)]
+    (is (= [service "4242"] [(:unit jvm) (:label jvm)]))
+    (is (close? 1e8 (get-in jvm [:figures :heap-used])))
+    (is (close? 2e8 (get-in jvm [:figures :heap-capacity])))
+    (is (close? 3.5 (get-in jvm [:figures :gc-seconds])))
+    (is (= 40 (get-in jvm [:figures :threads])))
+    (is (str/includes? (:unavailable (get-in jvm [:figures :metaspace-used])) "no jvm/metaspace-used-bytes reading")
+        "a metric its series lacks is unavailable, the row kept")
+    (is (= [pg-scope "app"] [(:unit db) (:label db)]))
+    (is (close? 1e9 (get-in db [:figures :size])))
+    (is (not (contains? (:figures db) :connections)) "connections are the cluster's, not a database's")
+    (doseq [row [jvm db] k [:mem-now :mem-peak :cpu-seconds :io-read :io-write]]
+      (is (str/includes? (:unavailable (get-in row [:figures k])) "samples memory, CPU and I/O per unit") k))))
+
+(deftest rollups-per-workstream-lane-and-stage
+  (let [m (sut/model input)
+        [ws] (get-in m [:rollups :workstreams :rows])
+        [stage] (get-in m [:rollups :stages :rows])
+        lanes (into {} (map (juxt :key identity)) (get-in m [:rollups :lanes]))]
+    (doseq [[what r] {"the workstream" ws "its stage" stage}]
+      (testing what
+        (is (= 5 (:units r)) "its service, database, two runs and the loop's agent")
+        (is (close? 4.75e9 (:mem-now r)) "the live units' memory: 3 + 1 + 0.25 + 0.5 GB")
+        (is (close? 4e9 (:largest-unit-peak r)) "the largest unit's peak, never a sum of peaks")
+        (is (close? 39 (:cpu-seconds r)) "20 + 8 + 6 + 3 + 2")
+        (is (close? 335 (:value (:io-read r))) "300 + 20 + 5 + 1 + 9, partial for the agent's")
+        (is (close? 90 (:value (:io-write r))))))
+    (is (= ["nido" "ws-1"] (:key ws)))
+    (is (= "Feat" (:title ws)))
+    (is (= :in-progress (:key stage)))
+    (is (= 1 (:units (lanes :database))))
+    (is (= 2 (:units (lanes :workstream-turn))) "a workstream's runs are one lane")
+    (is (= 1 (:units (lanes :trigger-run))))
+    (is (= #{:runtime-service :workstream-turn :trigger-run :review-loop :database :unattributed} (set (keys lanes))))))
+
+(deftest the-cost-of-each-landed-change
+  (let [m (sut/model input)
+        [second-landing first-landing] (get-in m [:landed :rows])]
+    (is (= "owner/repo#5" (:landed-as second-landing)))
+    (is (close? 10 (:cpu-seconds second-landing))
+        "from the previous landing to this one: the service's 18 − 10 and the failed run's 6 − 4")
+    (is (close? 2e9 (:largest-unit-peak second-landing)) "the most memory one unit held in the span")
+    (is (str/includes? (:unavailable (:disk second-landing)) "measured whole"))
+    (testing "a landing whose span began before the store did is partial, saying so"
+      (is (= "abc123" (:landed-as first-landing)))
+      (is (some? (:value (:cpu-seconds first-landing))))
+      (is (str/includes? (:partial (:cpu-seconds first-landing)) "the store began at")))
+    (testing "one that landed before the store began has no cost"
+      (let [m (sut/model (assoc-in input [:records :workstreams 0 :landings]
+                                   [{:at (- (t 1) 1000) :landed-as "old" :title "old"}]))
+            [row] (get-in m [:landed :rows])]
+        (is (str/includes? (:unavailable (:cpu-seconds row)) "landed before the store began"))))))
+
+(deftest waste-and-saturation
+  (let [m (sut/model input)
+        [idle] (get-in m [:waste :idle :rows])]
+    (testing "an idle-resident session with its service scopes' memory beside the fleet's RSS"
+      (is (= ["nido" "feat"] [(:project idle) (:session idle)]))
+      (is (close? 3e9 (:mem idle)))
+      (is (close? 1.5e9 (:repl-rss idle)))
+      (is (= [service] (:units idle))))
+    (is (close? 8 (get-in m [:waste :failed-or-redone-cpu]))
+        "the failed turn's run scope (6 s) and the interrupted loop's agent (2 s); a running turn's is not")
+    (is (= #{failed-run agent-scope} (set (map :unit (get-in m [:waste :failed-or-redone :rows])))))
+    (testing "a trigger run's wait and run time"
+      (let [[w] (get-in m [:saturation :trigger-waits :rows])]
+        (is (= "r-1" (:id w)))
+        (is (close? 30 (:wait w)) "fired two passes before its scope appeared")
+        (is (close? 75 (:run-time w)))))
+    (is (close? 0.375 (get-in m [:saturation :cpu-busy])))
+    (doseq [k [:turn-queue-wait :admission-wait :slot-occupancy]]
+      (is (string? (get-in m [:saturation k :unavailable])) k))
+    (is (= [[(t 1) 1] [(t 10) 2] [(t 15) 1] [(t 20) 0] [(t 22) 1] [(t 25) 2]]
+           (get-in m [:saturation :concurrency]))
+        "the live run and agent scopes at each fast pass that changed them")
+    (testing "the unattributed total"
+      (is (= 1 (get-in m [:unattributed :units])))
+      (is (close? 1e8 (get-in m [:unattributed :mem-now])))
+      (is (close? 1 (get-in m [:unattributed :cpu-seconds]))))
+    (testing "every live session's service scopes, named"
+      (is (= [{:unit service :mem-now 3e9}]
+             (get-in m [:live-sessions :rows 0 :scopes]))))))
+
+(deftest unreadable-records-cost-only-what-needs-them
+  (let [m (sut/model (assoc input :records {:unreadable "nido's records could not be read: down"}))]
+    (doseq [path [[:rollups :workstreams] [:rollups :stages] [:landed] [:waste :failed-or-redone]
+                  [:saturation :trigger-waits]]]
+      (is (= "nido's records could not be read: down" (:unreadable (get-in m path))) path))
+    (is (close? 0.375 (get-in m [:host :now :cpu-busy])) "the host keeps its figures")
+    (is (close? 3e9 (:mem-now (unit-row m service))) "so does every unit")
+    (is (seq (get-in m [:rollups :lanes])) "and the lane rollups")
+    (is (= 1 (count (get-in m [:waste :idle :rows]))) "and the idle-resident list"))
+  (is (= {:unreadable "gone"} (sut/model {:unreadable "gone"})) "an unreadable store: no figure"))
+
+;; ── gather ───────────────────────────────────────────────────────────────────
+
+(defn- pt [unit metric at v] {:unit unit :metric metric :t at :v v})
+
+(deftest gather-reads-a-store-and-records-written-here
+  (let [root (str (fs/create-temp-dir))
+        now (System/currentTimeMillis)
+        a (- now (* 5 60000))
+        b (+ a 15000)]
+    (try
+      (store/append! root {:kind :fast :at a :covered #{service}
+                           :points [(pt service :unit/mem-bytes a 100) (pt "host" :host/load1 a 1.5)]})
+      (store/append! root {:kind :fast :at b :covered #{service run-scope}
+                           :points [(pt service :unit/mem-bytes b 200) (pt run-scope :unit/cpu-usec b 7)]})
+      (with-redefs [project/list-projects (constantly {:nido {}})
+                    workstream/project-work
+                    (constantly [{:record {:id "ws-1" :project :nido :title {:text "Feat"}
+                                           :created-at "2026-12-01T10:00:00Z"
+                                           :entries [{:kind :activated :seq 1 :at "2026-12-01T10:00:01Z"}
+                                                     {:kind :merged :seq 2 :at "2026-12-01T11:00:00Z"}
+                                                     {:kind :merged :seq 3 :at "2026-12-01T12:00:00Z"}]}
+                                  :sessions [{:name "feat" :unit "feat" :open? true :status :ready :cwd "/w/feat"}]
+                                  :turns [{:id "feat-abc" :unit "feat" :status :running}]}])
+                    workstream/entries-of (constantly [{:seq 2 :at "2026-12-01T11:00:00Z" :format :merged
+                                                        :commit "abc" :title "first" :url "u"}])
+                    workstream/closure (constantly nil)
+                    standing/chosen-stage (constantly nil)
+                    records/loops (constantly {"loop-7" {:loop {:run-id "loop-7" :ws "nido/ws-1" :kind :design-round}
+                                                         :status :interrupted}})
+                    records/run-work (constantly [{:id "r-1" :run {:trigger "triage" :fired-at "2026-12-01T09:00:00Z"}
+                                                   :status :done :turns [{:id "r-1 first" :status :completed}]}])]
+        (let [in (sut/gather root now :1h {:fleet {:readable? true
+                                                   :rows [{:instance-id "nido--feat" :project "nido" :session "feat"
+                                                           :bytes 10 :idle-ms 5 :candidate? true :worktree "/w"}
+                                                          {:project "nido"}]}
+                                           :gate nil})]
+          (is (= :raw (:tier in)))
+          (is (= a (:store-from in)) "the store began at its first fast pass")
+          (is (= [{:t a :v 100} {:t b :v 200}] (get-in in [:series [service :unit/mem-bytes nil]])))
+          (is (= [{:t a :v 100} {:t b :v 200}] (get-in in [:history [service :unit/mem-bytes nil]]))
+              "the last ten minutes of history are raw")
+          (is (= [{:at a :unit service :event :appeared} {:at b :unit run-scope :event :appeared}] (:events in)))
+          (let [[ws] (get-in in [:records :workstreams])]
+            (is (= {:project "nido" :ws-id "ws-1" :stage :in-progress :title "Feat"
+                    :first-at (.toEpochMilli (java.time.Instant/parse "2026-12-01T10:00:01Z"))
+                    :sessions [{:name "feat" :cwd "/w/feat"}]
+                    :turns [{:id "feat-abc" :unit "feat" :status :running}]
+                    :landings [{:at (.toEpochMilli (java.time.Instant/parse "2026-12-01T11:00:00Z"))
+                                :landed-as "abc" :title "first"}]}
+                   ws)))
+          (is (= [{:source "nido/ws-1 entry 3" :why "a :merged entry that does not read"}]
+                 (get-in in [:records :malformed]))
+              "a record that does not parse is left out and listed")
+          (is (= [{:run-id "loop-7" :project "nido" :ws-id "ws-1" :kind :design-round :status :interrupted}]
+                 (get-in in [:records :loops])))
+          (is (= "triage" (get-in in [:records :runs 0 :trigger])))
+          (is (= [{:instance-id "nido--feat" :project "nido" :session "feat" :bytes 10 :idle-ms 5 :candidate? true}]
+                 (get-in in [:fleet :rows])))
+          (is (= 1 (count (get-in in [:fleet :malformed]))) "a fleet row that does not parse is listed")
+          (let [m (sut/model in)]
+            (is (= 2 (count (:malformed m))) "the model carries what gather could not parse")
+            (is (= 200 (:value (:mem-now (unit-row m service))))))))
+      (testing "records that cannot be read are said to be, the store's facts kept"
+        (with-redefs [project/list-projects (constantly {:nido {}})
+                      workstream/project-work (fn [_] (throw (ex-info "core unreachable" {})))]
+          (let [in (sut/gather root now :1h {:fleet nil :gate nil})]
+            (is (str/includes? (get-in in [:records :unreadable]) "core unreachable"))
+            (is (seq (:history in))))))
+      (finally (fs/delete-tree root))))
+  (is (str/includes? (:unreadable (sut/gather "/nonexistent/metrology" 0 :1h {:fleet nil :gate nil}))
+                     "holds nothing yet")))

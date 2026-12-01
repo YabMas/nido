@@ -375,6 +375,30 @@
                   (group-by (juxt :unit :metric :label))
                   (into {} (map (fn [[k ys]] [k (vec (sort-by :t (map #(dissoc % :unit :metric :label) ys)))]))))}))
 
+(defn ^{:malli/schema [:=> [:cat :string :int :int [:? [:maybe [:map [:tier {:optional true} [:enum :raw :1m :1h]]]]]]
+                       [:map [:tier [:enum :raw :1m :1h]] [:series :map]]]}
+  read-span
+  "Every series over [from, to) from one tier, each segment of that tier overlapping the window
+   read once for all of them: {:tier t :series {[unit metric label] [point …]}}, each series in
+   time order — raw points {:t :v} (:partial true where one is) on the raw tier, else that tier's
+   bucket aggregates {:t :min :max :sum :count :last}, a bucket's :t its start. The tier is the
+   finest whose retention still covers the window, unless `opts` asks for one by `:tier`. Like
+   every read of the store it names no owner: a series is a unit name, a metric and a label."
+  ([root from to] (read-span root from to nil))
+  ([root from to opts]
+   (let [tier (or (:tier opts) (tier-for from (System/currentTimeMillis)) :1h)
+         xs (if (= :raw tier) (raw-points root from to) (tier-buckets root tier from to))
+         strip (if (= :raw tier)
+                 #(select-keys % [:t :v :partial])
+                 #(dissoc % :unit :metric :label))]
+     {:tier tier
+      :series (persistent!
+               (reduce (fn [m x]
+                         (let [k [(:unit x) (:metric x) (:label x)]]
+                           (assoc! m k (conj (get m k []) (strip x)))))
+                       (transient {})
+                       (sort-by :t xs)))})))
+
 (defn ^{:malli/schema [:=> [:cat :string :int :int] [:vector :string]]}
   units
   "The units the store holds points of in [from, to), from the tier `read-window` would read it

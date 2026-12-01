@@ -10,6 +10,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.control :as control]
             [canvas.coordinator.view.host :refer [HostModel]]
+            [canvas.coordinator.view.machine :refer [MachineModel]]
             [canvas.coordinator.record.state :refer [SessionName WorkstreamId]]
             [canvas.coordinator.report :as report]
             [canvas.coordinator.work :as work :refer [Screen]]
@@ -438,13 +439,16 @@
     "What holds the improvement sweep, then every proposal the review analyses have made."
     {:signature [:=> [:catn [:ctx :map] [:proposals :any] [:holds [:maybe [:vector :map]]]] :any]
      :delegates [shell sweep-fragment operations-fragment]})
-  (Operation host-fragment
-    "The host page's body: the card's figures, then each kind's processes, heaviest first."
-    {:signature [:=> [:catn [:host HostModel]] :string]})
-  (Operation host-page
-    "The host on its own page: the card's figures, then each kind's processes, heaviest first."
-    {:signature [:=> [:catn [:ctx :map] [:host HostModel]] :any]
-     :delegates [shell host-fragment]})
+  (Operation machine-fragment
+    "The Machine page's body for one window: the host now, its trends with spikes and the events
+     beside them, the top consumers by owner, the rollups, the cost of each landed change, the
+     idle-resident sessions and the gate, waste and saturation — each figure as the model gives
+     it, a partial or unavailable one saying why."
+    {:signature [:=> [:catn [:machine [:maybe MachineModel]]] :string]})
+  (Operation machine-page
+    "The machine on its own page: tabs for the window, kept in the URL, over the model's body."
+    {:signature [:=> [:catn [:ctx :map] [:machine [:maybe MachineModel]]] :any]
+     :delegates [shell machine-fragment]})
   (Operation recovery-page "Session recovery on its own page."
     {:signature [:=> [:catn [:ctx :map] [:recovery [:maybe :map]]] :any]
      :delegates [shell recovery-fragment]})

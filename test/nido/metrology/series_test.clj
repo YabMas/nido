@@ -61,3 +61,36 @@
     (is (= [] (sut/spikes (series [7 7 7 7 7 7]) 5)))
     (is (= [5000] (map :t (sut/spikes (series [7 7 7 7 7 6.9]) 5)))))
   (is (= [] (sut/spikes (series [1 100]) 5)) "no point without a full trailing window"))
+
+(deftest window-stats-answers-the-mean
+  (is (close? 2.5 (:mean (sut/window-stats [1 2 3 4]))))
+  ;; Over buckets, the mean is every point's: the sums over the counts (36 / 10), not the mean of
+  ;; the bucket means (3.5).
+  (is (close? 3.6 (:mean (sut/window-stats [{:min 1 :max 4 :sum 10 :count 4 :last 4}
+                                            {:min 2 :max 9 :sum 20 :count 4 :last 9}
+                                            {:min 0 :max 3 :sum 6 :count 2 :last 1}])))))
+
+(deftest increase-of-a-counter-with-a-reset
+  (testing "the sum of each rise, a fall read as a reset from 0"
+    ;; 10→15 (+5), 15→4 reset (+4), 4→9 (+5) = 14
+    (let [s [{:t 0 :v 10} {:t 1000 :v 15} {:t 2000 :v 4} {:t 3000 :v 9}]
+          r (sut/increase s)]
+      (is (close? 14 (:increase r)))
+      (is (= 4 (:n r)))
+      (is (not (:partial r)))
+      (is (close? (:increase r)
+                  (reduce + (map-indexed (fn [i {:keys [rate]}]
+                                           (* rate (/ (- (:t (nth s (inc i))) (:t (nth s i))) 1000.0)))
+                                         (sut/rates s))))
+          "the sum of rates times their intervals")))
+  (testing "buckets are read at their last value"
+    (is (close? 7 (:increase (sut/increase [{:t 0 :min 1 :max 3 :sum 4 :count 2 :last 3}
+                                             {:t 60000 :min 3 :max 10 :sum 13 :count 2 :last 10}])))))
+  (testing "partial where any point is"
+    (is (:partial (sut/increase [{:t 0 :v 1} {:t 1 :v 2 :partial true}]))))
+  (testing "no points is no figure; one point grew by nothing"
+    (is (= {:n 0 :increase nil} (sut/increase [])))
+    (is (close? 0 (:increase (sut/increase [{:t 0 :v 5}])))))
+  (testing "never negative"
+    (is (every? #(not (neg? (:increase (sut/increase %))))
+                [[{:t 0 :v 9} {:t 1 :v 1}] [{:t 0 :v 1} {:t 0 :v 0}]]))))

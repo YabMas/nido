@@ -21,11 +21,12 @@
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :any]] :map]}
   window-stats
-  "p50, p95, max and last over a window's `values`, and how many there were: {:n :p50 :p95 :max
-   :last :over}. `values` are numbers — raw points' values, :over :points — or a coarse tier's
+  "p50, p95, max, mean and last over a window's `values`, and how many there were: {:n :p50 :p95
+   :max :mean :last :over}. `values` are numbers — raw points' values, :over :points — or a coarse tier's
    bucket aggregates ({:min :max :sum :count :last}), :over :buckets: then p50 and p95 are of the
-   bucket means, max is the largest bucket maximum and last the newest bucket's last, never a
-   figure read as if raw. A raw point may also be given whole ({:t :v}). Where any point or bucket
+   bucket means, max is the largest bucket maximum, the mean the buckets' sums over their counts —
+   exact, as if every point were held — and last the newest bucket's last, never a figure read as
+   if raw. A raw point may also be given whole ({:t :v}). Where any point or bucket
    is :partial (a figure missing what it could not see), so are the stats: :partial true. An
    empty window answers {:n 0 :over …} and nothing else."
   [values]
@@ -44,6 +45,10 @@
                  :p50  (percentile sorted 0.5)
                  :p95  (percentile sorted 0.95)
                  :max  (if buckets? (double (apply max (map :max values))) (peek sorted))
+                 :mean (if buckets?
+                         (/ (reduce + (map #(double (:sum %)) values))
+                            (max 1 (reduce + (map :count values))))
+                         (/ (reduce + central) (count central)))
                  :last (double (if buckets? (:last (peek values)) (v (peek values))))}
           (some #(and (map? %) (:partial %)) values) (assoc :partial true))))))
 
@@ -65,6 +70,24 @@
                              (- (double (:v b)) (double (:v a))))
                            dt)}
            (or (:partial a) (:partial b)) (assoc :partial true)))))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :any]] :map]}
+  increase
+  "How much a counter grew over `series`, in time order: points ({:t :v}) or a coarse tier's
+   buckets ({:t :last …}, each read at its last value). The sum of each step's rise, a value
+   below its predecessor read as a reset from 0 as `rates` reads it, so the answer is never
+   negative and is the sum of `rates` times their intervals; steps sharing a :t add nothing.
+   {:increase x :n n}, :partial true where any point or bucket is; {:increase nil :n 0} over no
+   points — the sum of no rises is no figure — and 0 over one."
+  [series]
+  (let [pts (vec series)
+        v #(double (if (contains? % :last) (:last %) (:v %)))]
+    (cond-> {:n (count pts)
+             :increase (when (seq pts)
+                         (reduce + 0.0 (for [[a b] (partition 2 1 pts)
+                                             :when (> (:t b) (:t a))]
+                                         (if (< (v b) (v a)) (v b) (- (v b) (v a))))))}
+      (some :partial pts) (assoc :partial true))))
 
 (defn- median [xs] (percentile (vec (sort (map double xs))) 0.5))
 

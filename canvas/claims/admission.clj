@@ -6,7 +6,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :about the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.view.host :as host-view]
+            [canvas.coordinator.view.machine :as machine-view]
             [canvas.core.turn :as turn]
             [canvas.design.check :as check]
             [canvas.design.explorer :as explorer]
@@ -50,8 +50,8 @@
   {:about [check/design-check explorer/design-explorer lifecycle/session-lifecycle misc/bench-memory postgres/services-postgresql] :evidence "round"})
 
 (Claim idle-sessions-offered-never-stopped
-  "The dashboard's host page lists the gate's status and every session up and idle past a declared period, with its resident memory, as a candidate to stop; nido never stops one itself."
-  {:about [fleet/session-fleet host-view/view-host] :evidence "round"})
+  "The dashboard's Machine page lists the gate's status and every session up and idle past a declared period, with its service scopes' current memory, as a candidate to stop; nido never stops one itself."
+  {:about [fleet/session-fleet machine-view/view-machine] :evidence "round"})
 
 (Claim nested-starts-draw-on-their-lease
   "A start made from inside a process a live lease holds or covers is nested in that lease: while it waits or holds, the enclosing lease's outstanding amount is reduced by the nested start's cost, and it waits ahead of every start that is not nested, whatever priority either was given."

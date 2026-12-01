@@ -124,6 +124,20 @@
     (once-in a [(client/core-identity) (name project)] #(runs-read project))
     (runs-read project)))
 
+(defn ^{:malli/schema [:=> [:cat :any] [:vector :map]]} run-work
+  "Every run of `project` with its turns, read in two requests and without its records: each its
+   id, its identity (`:run` — the trigger, when it was fired), its `:status` as its summary says,
+   and its `:turns`, each turn's id and status as the core holds it — :running, :asked, or the
+   outcome it ended with. A run's summary carries no turn. Throws when the core is unreachable."
+  [project]
+  (let [prefix (client/run-key project "")
+        summaries (client/value! (client/runs project) :runs)
+        states (client/value! (client/states prefix) :states)]
+    (vec (for [[id sm] (sort-by key summaries)]
+           {:id id :run (:run sm) :status (:status sm)
+            :turns (->> (vals (:turns (get states (str prefix id)))) (sort-by :id)
+                        (mapv (fn [{:keys [id status]}] {:id id :status status})))}))))
+
 (def ^{:doc "What precedes the holder in the name of an archive journal: `archive/<holder>`."}
   archive-name "archive")
 

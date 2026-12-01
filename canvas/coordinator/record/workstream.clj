@@ -151,6 +151,14 @@
      beside it."
     {:signature [:=> [:catn [:project ProjectName] [:opts [:? :map]]] [:vector Workstream]]
      :delegates [client/project-states entry/prime!]})
+  (Operation project-work
+    "Every workstream of a project the core holds, in id order, read in one request: each its
+     record, its units' sessions and its turns, each turn's id, unit and status — the work a
+     read model joins measured use to."
+    {:signature [:=> [:catn [:project ProjectName]] [:vector [:map [:record Workstream]
+                                                              [:sessions [:vector UnitSession]]
+                                                              [:turns [:vector :map]]]]]
+     :delegates [client/project-states entry/prime!]})
   (Operation over-project
     "Call a function with a project's records read in one request, every read-ws of one of them in
      its extent answered from that read outside the append lock."

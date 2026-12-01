@@ -19,9 +19,8 @@
   "The host as the card and its page read it — one of two alternatives. Unreadable: no reading,
    so the model is only that, with no figure, tone or reason. Read: the figures the reading
    held, each nil where the host did not give it (a partial reading); :cpu-share is a fraction
-   of one core, nil while it is being measured; :gate the memory admission gate's status and
-   :idle the sessions up and idle past the fleet's declared period, each nil when it could not be
-   read and absent when not asked for; :need is nil when the card's tone is nil, else the tone
+   of one core, nil while it is being measured; :gate the memory admission gate's status, nil
+   when it could not be read and absent when not asked for; :need is nil when the card's tone is nil, else the tone
    :you with the reasons that set it — a start the gate holds back among them."
   [:or
    [:map {:closed true} [:unreadable [:enum :host]]]
@@ -37,29 +36,24 @@
                               [:processes [:vector [:map [:pid :int] [:command :string]
                                                     [:rss-bytes [:maybe :int]]]]]]]]]
     [:gate {:optional true} [:maybe GateStatus]]
-    [:idle {:optional true} [:maybe [:map {:closed true} [:readable? :boolean]
-                                     [:sessions [:vector [:map [:project :string] [:session :string]
-                                                          [:bytes [:maybe :int]] [:idle-ms [:maybe :int]]]]]]]]
     [:need [:maybe [:map {:closed true} [:tone [:enum :you]]
                     [:reasons [:vector {:min 1} :string]]]]]]])
 
 (Module view-host
-  "The host as a person reads it: load against cores, memory, the volume, the coordinator's CPU
-   share, nido's processes grouped by kind, the memory admission gate with its leases and
-   waiters, and the sessions idle long enough to be candidates to stop — and whether any of it
-   needs a person. It offers candidates; it never stops one.
+  "The host as the Operations card reads it, live: load against cores, memory, the volume, the
+   coordinator's CPU share, nido's processes grouped by kind and the memory admission gate — and
+   whether any of it needs a person. What nido's work used of it, by owner and over time, is
+   view-machine's.
 
    HIDES how a process is told to be a Claude session, an MCP server, a REPL or postgres, and the
    thresholds past which the host asks for someone."
   {:child [ProcessKind HostModel]}
   (Operation host-model
     "The card and page model from the current reading (nil when it could not be read), the one
-     before it (nil on the first), the coordinator's pid (nil when unknown) and, for the page, the
-     gate's status and the fleet's idle sessions."
+     before it (nil on the first), the coordinator's pid (nil when unknown) and the gate's status."
     {:signature [:=> [:catn [:reading [:maybe HostReading]] [:previous [:maybe HostReading]]
                   [:coordinator-pid [:maybe :int]]
-                  [:context [:? [:maybe [:map [:gate {:optional true} [:maybe GateStatus]]
-                                         [:idle {:optional true} [:maybe :map]]]]]]] HostModel]})
+                  [:context [:? [:maybe [:map [:gate {:optional true} [:maybe GateStatus]]]]]]] HostModel]})
   (Operation process-kind
     "The kind one process is counted under: its own, or its nearest classified ancestor's, else
      :other."

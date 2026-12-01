@@ -7,7 +7,7 @@
             [canvas.platform.host :refer [read-host]]
             [canvas.coordinator.view.host :refer [view-host host-model process-kind]]
             [canvas.coordinator.control :refer [coordinator-control coordinator-pid]]
-            [canvas.ui.surface :refer [ui-server operations-home-cards host-page]]))
+            [canvas.ui.surface :refer [ui-server operations-home-cards machine-page]]))
 
 (Claim host-read-without-a-process
   "read-host reads only files and JVM APIs — /proc/loadavg, /proc/meminfo, /proc/<pid>/status, /cmdline and /stat, Runtime.availableProcessors and the volume's total and usable space — and starts no process; it never throws. Load, memory and processes come from /proc alone, so on a host without it they are nil; cores and disk come from the JVM, so they are read there too, and disk is nil only when the volume itself cannot be read."
@@ -34,8 +34,8 @@
   {:about [ui-server read-host] :evidence "round"})
 
 (Claim host-card-opens-its-page
-  "The Host card shows load (1- and 15-minute) against cores; memory used and available, and swap used when any is; the used and total of the volume ~/.nido lives on; the coordinator's CPU share; and per kind the process count and resident memory. It links to /operations/host, which renders the same HostModel — those figures, then each kind's processes, heaviest first."
-  {:about [operations-home-cards host-page] :evidence "round"})
+  "The Host card shows load (1- and 15-minute) against cores; memory used and available, and swap used when any is; the used and total of the volume ~/.nido lives on; the coordinator's CPU share; and per kind the process count and resident memory. It links to /operations/machine, the Machine page."
+  {:about [operations-home-cards machine-page] :evidence "round"})
 
 (Claim coordinator-pid-from-control
   "The surface learns the coordinator's pid only from Control's coordinator-pid, which answers the pid of a live coordinator or nil; no nido.ui namespace reads the pid file."
