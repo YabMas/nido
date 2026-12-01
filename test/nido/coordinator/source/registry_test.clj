@@ -120,3 +120,34 @@
           (is (= [2] (:held (read))) "the last advance wins over the answer")
           (is (= :answered (:other (read))) "a path nothing advanced is the pass's to answer")))
       (finally (babashka.fs/delete-tree tmp)))))
+
+(deftest a-replacement-pass-waits-for-the-stopped-instances-pass-in-flight
+  ;; [catch-up-or-say-so]: :stop! does not wait for a pass in flight, so the instance started in
+  ;; its place on the same state-key must: its pass reads what the stopped one wrote, never runs
+  ;; beside it and is never overwritten by it.
+  (let [tmp (babashka.fs/create-temp-dir)]
+    (try
+      (with-redefs [nido.platform.core/nido-root (constantly (str tmp))]
+        (nido.coordinator.record.state/ensure-dirs!)
+        (let [sc      {:type :github :project :brian :poll "5m"}
+              k       (sources/state-key sc)
+              read    #(nido.coordinator.source.state/read-state k)
+              entered (promise)
+              release (promise)
+              old     (sources/poller sc (fn [_] (deliver entered true) @release
+                                           {:result :ok :state {:cursor :old}})
+                                      {:manual? true})
+              seen    (atom nil)
+              new     (sources/poller sc (fn [s] (reset! seen (:cursor s)) {:result :ok :state {:cursor :new}})
+                                      {:manual? true})
+              in-old  (future ((:poll-now! old)))]
+          @entered
+          ((:stop! old))
+          (let [in-new (future ((:poll-now! new)))]
+            (Thread/sleep 200)
+            (is (nil? @seen) "the replacement's pass waits while the stopped one's is in flight")
+            (deliver release true)
+            @in-old @in-new
+            (is (= :old @seen) "and then reads what the stopped pass wrote")
+            (is (= :new (:cursor (read))) "whose write the replacement's follows, not the other way"))))
+      (finally (babashka.fs/delete-tree tmp)))))

@@ -232,23 +232,17 @@
           (checkpoint! #(-> % (dissoc :pending) (apply-advance advance)))))
     answer))
 
-(defn ^{:malli/schema [:=> [:cat :map :string :any [:? :map]] :any]}
-  poll-pass!
-  "One pass of a poller: read the state kept under `state-key`, skip while its breaker is open and
-   cooling down, else first settle the :pending a stopped pass left (`deliver-advancing!`): it is
-   delivered again through :deliver in `opts` and advanced by once deliver! answers other than
-   :failed. While that answer is :failed the :pending is kept and the adapter's pass does not run —
-   its state would be compared with a baseline behind an event the queue may hold — and the pass
-   is a :deliver-failed error. Otherwise call `pass` with the state and persist what it answers
-   through the breaker rules (`settle`). `pass` answers {:result :ok | {:error <kw> …}, :state <map
-   to merge>} over the state as the pass persisted it meanwhile (`advance!`,
-   `deliver-advancing!`); it advances its cursor only past what deliver! answered other than
-   :failed for. Every path the pass advanced through those two is the helper's: the advances are
-   applied again, in order, over the merge, so a value the adapter answers under such a path —
-   a fallback rebuilt from the state the pass started from among them — never moves it back.
-   A pass that throws is an error like any other, and keeps what it persisted before it threw, a
-   :pending among it. Answers the state written, or nil when skipped."
-  [source-config state-key pass & [{:keys [cooldown-s deliver] :or {cooldown-s default-cooldown-s}}]]
+(defonce ^:private pass-locks
+  ;; One lock per state-key, held for a whole pass: a stopped instance's pass still in flight and
+  ;; its replacement's never run at once on the state they share.
+  (atom {}))
+
+(defn- pass-lock [state-key]
+  (get (swap! pass-locks update state-key #(or % (Object.))) state-key))
+
+(defn- poll-pass-locked!
+  "`poll-pass!`'s pass, run while it holds the state-key's lock."
+  [source-config state-key pass {:keys [cooldown-s deliver] :or {cooldown-s default-cooldown-s}}]
   (let [prior (or (sst/read-state state-key) {})
         typed #(assoc % :type (:type source-config) :source-config source-config)]
     (when-not (and (= :open (:breaker prior)) (not (cooldown-elapsed? prior cooldown-s)))
@@ -269,12 +263,37 @@
               (sst/write-state! state-key next)
               next)))))))
 
+(defn ^{:malli/schema [:=> [:cat :map :string :any [:? :map]] :any]}
+  poll-pass!
+  "One pass of a poller: read the state kept under `state-key`, skip while its breaker is open and
+   cooling down, else first settle the :pending a stopped pass left (`deliver-advancing!`): it is
+   delivered again through :deliver in `opts` and advanced by once deliver! answers other than
+   :failed. While that answer is :failed the :pending is kept and the adapter's pass does not run —
+   its state would be compared with a baseline behind an event the queue may hold — and the pass
+   is a :deliver-failed error. Otherwise call `pass` with the state and persist what it answers
+   through the breaker rules (`settle`). `pass` answers {:result :ok | {:error <kw> …}, :state <map
+   to merge>} over the state as the pass persisted it meanwhile (`advance!`,
+   `deliver-advancing!`); it advances its cursor only past what deliver! answered other than
+   :failed for. Every path the pass advanced through those two is the helper's: the advances are
+   applied again, in order, over the merge, so a value the adapter answers under such a path —
+   a fallback rebuilt from the state the pass started from among them — never moves it back.
+   A pass that throws is an error like any other, and keeps what it persisted before it threw, a
+   :pending among it. One pass at a time runs on a state-key, from its read to its write: a pass
+   that starts while another holds the key — a replacement instance's, while the stopped one's is
+   still in flight — waits for it, and reads what it wrote. Answers the state written, or nil when
+   skipped."
+  [source-config state-key pass & [opts]]
+  (locking (pass-lock state-key)
+    (poll-pass-locked! source-config state-key pass opts)))
+
 (defn ^{:malli/schema [:=> [:cat :map :any [:? :map]] :map]}
   poller
   "An instance handle for a polling adapter: a thread of its own runs `pass` (as `poll-pass!`
    does) at once and then every :poll of `source-config` (`default-poll` when unset, or :poll-ms
    in `opts`), until :stop!. The handle is {:stop! :poll-now!}: the host calls only :stop!; a
-   test drives :poll-now!, and passes :manual? true to start no thread.
+   test drives :poll-now!, and passes :manual? true to start no thread. :stop! starts no further
+   pass and returns at once, without waiting for one in flight: the pass of an instance started in
+   its place on the same state-key waits for it instead (`poll-pass!`).
    `opts` may carry :state-key (default the instance's `state-key`), :cooldown-s, :default-poll,
    and :deliver — the instance's deliver!, which an adapter that delivers through
    `deliver-advancing!` must pass."

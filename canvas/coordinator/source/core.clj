@@ -260,11 +260,14 @@
      owns every path a pass advanced through advance! or deliver-advancing!: what the pass answers
      is merged over its persisted state and those advances are applied again, in order, over the
      merge — so no adapter fallback, whatever state it rebuilds from, can move a delivered cursor
-     back ([catch-up-or-say-so]). An adapter moves such a path again only by another advance!."
+     back ([catch-up-or-say-so]). An adapter moves such a path again only by another advance!.
+     One pass at a time runs on a state-key, from its read to its write: a replacement instance's
+     pass waits for a stopped instance's pass still in flight, and reads what it wrote."
     {:signature [:=> [:catn [:source-config :map] [:state-key :string] [:pass :any] [:opts [:? :map]]] :any]})
   (Operation poller
     "The handle of a polling adapter's instance: a thread of its own runs its pass at once and
-     then every :poll, until stopped. The host calls only :stop!."
+     then every :poll, until stopped. The host calls only :stop!, which starts no further pass and
+     does not wait for one in flight — poll-pass! keeps a replacement's pass from overlapping it."
     {:signature [:=> [:catn [:source-config :map] [:pass :any] [:opts [:? :map]]] :map]
      :delegates [poll-pass! duration-ms adopt-state!]})
   (Operation emit-broadcast!
