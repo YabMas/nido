@@ -873,6 +873,17 @@ layers, it is not yours"))
     (is (not (str/includes? out "read every file this change touched"))
         "reading the whole surface costs the round the repairs were supposed to land in")))
 
+(deftest a-sweep-follows-the-cause-past-the-cited-file
+  ;; A sweep that searched only the cited file repaired the cause's instances
+  ;; there, and the next round named the cause in another namespace still in
+  ;; place: the repair moved where the dependence entered.
+  (let [out (prompts/fix-prompt
+             {:findings [{:priority 1 :title "t" :body "b" :sweep true}]})]
+    (is (str/includes? out "where the finding says the CAUSE is")
+        "the search goes where the cause is, not only where the finding was cited")
+    (is (str/includes? out "UNREPAIRED <id> belongs-in <file>")
+        "a cause beyond the layer's files is reported in the form that keeps the finding open")))
+
 (deftest a-swept-repair-lands-before-the-search-that-follows-it
   ;; A fixer killed on its budget has whatever the tree holds committed as its
   ;; repair, so the phase is incremental only if the edits precede the reading.

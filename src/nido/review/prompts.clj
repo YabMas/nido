@@ -1568,8 +1568,12 @@
    A sweep searches the defect CLASS and not this change's diff. \"Audit this
    layer\" reads as the diff, so the sibling that survives a sweep is the
    pre-existing line beside the one just edited. It searches by SIGNATURE — a
-   token the class shares, grepped over the files the change touched — and the
-   repair it was handed is in the tree before the search starts.
+   token the class shares, grepped over the files the change touched and over
+   wherever the finding places the cause — and the repair it was handed is in
+   the tree before the search starts. A search bounded to the cited file finds
+   the cause's instances there and repairs them in place, which moves where a
+   dependence enters without removing it; a cause beyond the layer's files is
+   therefore answered `belongs-in`, the form that keeps the finding open.
 
    Those two are one remedy and neither holds alone. A whole-file read is a
    prefix every swept finding's search shares, so a fixer holding several
@@ -1727,9 +1731,16 @@
                              "  edited. So SEARCH for it rather than reading for it.\n"
                              "  Name the signature the class shares — the call, the\n"
                              "  identifier, the shape, the guard that is absent —\n"
-                             "  grep the files this change touched for it, and read\n"
-                             "  only around what it hits. Reading those files whole\n"
-                             "  finds the same class and spends the round doing it.\n"
+                             "  grep for it where the finding says the CAUSE is, not\n"
+                             "  only in the file it cites, as well as in the files\n"
+                             "  this change touched, and read only around what it\n"
+                             "  hits. Reading those files whole finds the same class\n"
+                             "  and spends the round doing it. A cause in another\n"
+                             "  namespace is not repaired at the cited site: an edit\n"
+                             "  there only moves where the dependence enters. When\n"
+                             "  the cause lies outside this layer's files, answer the\n"
+                             "  finding `UNREPAIRED <id> belongs-in <file>` naming\n"
+                             "  where it lies, never as repaired.\n"
                              "  Say in your final message what you searched for: a\n"
                              "  signature that hit nothing is an answer, and a class\n"
                              "  that shares a requirement and no token is one too —\n"
