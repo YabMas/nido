@@ -1,13 +1,14 @@
 (ns canvas.ui.side-chat
-  "Self-spec: `nido.ui.side-chat` — the dashboard's side chats: each one nido's operator in a
-   conversation of its own, pinned to the place it was started from unless the person unlinks it,
-   shown on every page the server draws through the shell with the dashboard's context, other than
-   the catalog."
+  "Self-spec: `nido.ui.side-chat` — the dashboard's side chats: each a conversation of its own in
+   the role the person chose for it when it started, pinned to the place it was started from unless
+   the person unlinks it, shown on every page the server draws through the shell with the
+   dashboard's context, other than the catalog."
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.session.chat :as chat]
             [canvas.ui.chat-host :as host]
+            [canvas.ui.chat-change :as change]
             [canvas.ui.place :as place]
             [canvas.libraries.ui :refer [render signal]]
             [fukan.common.typing.malli]))
@@ -15,7 +16,9 @@
 (Kind AnchorEntry
   "One entry of a side chat's anchor log, which only grows: `started` where the chat was begun,
    `unlinked` at the anchor the person took it from, `pinned` at the anchor they pinned it to, or
-   `closed` where they ended it — each with when. An anchor is a workstream by project and id when
+   `closed` where they ended it — each with when. A `started` entry also says the chat's role,
+   `operator` or `ui`; one that says none is an operator, as every chat begun before roles is. An
+   anchor is a workstream by project and id when
    the place has one open, else the page's path. A `pinned` and an `unlinked` entry always name
    one; a `started` entry names one — pinned there — or none, following the person, as a start
    from an unknown place does; a `closed` entry names none when closed from an unknown place. The
@@ -24,13 +27,16 @@
    shows it nowhere. A log is legal when it starts once, first, and goes on after no close.")
 
 (Module ui-side-chat
-  "The dashboard's side chats: each one nido's operator in a conversation of its own, in a side
-   panel on every page the server draws through the shell with the dashboard's context, other than
-   the catalog, which keeps its own chat. A panel shows the chats visible where the person is: those
-   pinned to that place's anchor and those that follow the person.
+  "The dashboard's side chats: each a conversation of its own, in a side panel on every page the
+   server draws through the shell with the dashboard's context, other than the catalog, which keeps
+   its own chat. A panel shows the chats visible where the person is: those pinned to that place's
+   anchor and those that follow the person. A dashboard serving a preview of a session's code shows
+   no panel and answers no request under /_chat.
 
-   HIDES the operator — what its agent is told, where it runs, and that it reaches a workstream's
-   conductor only through nido's tell verb, by its own judgment — each chat's anchor log, where it
+   HIDES the roles — for each, what its agent is told and where it runs: the operator in the nido
+   operator session's home, reaching a workstream's conductor only through nido's tell verb, by its
+   own judgment; a UI specialist in a session of its own, named from its chat, whose change is
+   previewed, published and thrown away through ui-chat-change — each chat's anchor log, where it
    is kept and the one parse through which a stored chat becomes a trusted log or is refused, when
    the person last had each chat open and when each of its permission requests began, the paths a
    chat's actions are served under,
@@ -46,7 +52,7 @@
     "The side panel for the page a request draws, open or closed: the chats visible at that page's
      place, one of them open — the one the person last had open."
     {:signature [:=> [:catn [:req :map] [:open? :boolean]] :any]
-     :delegates [render signal host/router chat/transcript place/page-place]})
+     :delegates [render signal host/router chat/transcript place/page-place change/bar chat/previewing?]})
   (Operation unseen
     "The anchors with a chat pinned to them whose turn ended, or which waits on a permission, since
      the person last had it open."
@@ -55,7 +61,10 @@
   (Operation handle!
     "One request under /_chat: the chats visible at the place a request states, or one request of
      one chat — its stream, a send, a stop, a permission answer, an image, opening, unlinking or
-     pinning it, the panel expanding or collapsing onto it, starting a new one, closing one — or
-     nil for any other path."
+     pinning it, the panel expanding or collapsing onto it, starting a new one in a role, closing
+     one, and for a UI specialist publishing or throwing away its change — or nil for any other
+     path."
     {:signature [:=> [:catn [:req :map]] [:maybe :map]]
-     :delegates [host/host host/handle! place/place place/references]}))
+     :delegates [host/host host/handle! place/place place/references
+                 change/guard change/after-turn! change/publish! change/revert! change/rejoin!
+                 chat/url chat/stop! chat/previewing?]}))

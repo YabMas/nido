@@ -81,7 +81,7 @@
 (deftest a-chat-stays-at-the-workstream-it-was-started-on
   (let [id (new-chat! "/workstreams/nido/ws-1")]
     (is id)
-    (is (= [{:event :started :anchor {:project "nido" :ws-id "ws-1"}}]
+    (is (= [{:event :started :anchor {:project "nido" :ws-id "ws-1"} :role :operator}]
            (map #(dissoc % :at) (log-of id))))
     (testing "it is shown wherever that workstream is open, whatever entry or page shows it"
       (is (= [id] (chats-shown "/workstreams/nido/ws-1")))
@@ -228,7 +228,7 @@
 
 (deftest a-turn-that-ends-while-the-person-is-away-marks-its-workstream
   (let [id (new-chat! "/workstreams/nido/ws-1")
-        c  (#'side-chat/operator id)]
+        c  (#'side-chat/conversation id)]
     (is (empty? (side-chat/unseen)))
     (Thread/sleep 5)
     ((:on-turn-end c) c)
@@ -302,7 +302,7 @@
       (is (str/includes? (body "/development") "id=\"chat:nido-chat:toggle\"")))))
 
 (deftest the-operator-is-told-how-to-reach-a-conductor-and-where-its-chat-belongs
-  (let [i (:instructions (#'side-chat/operator "c-1"))]
+  (let [i (:instructions (#'side-chat/conversation "c-1"))]
     (is (str/includes? i "nido:workstream:tell :project <p> :ws-id <id>"))
     (is (str/includes? i ":images <digest>"))
     (is (str/includes? i ":grants merge"))
@@ -312,7 +312,7 @@
   ;; On project nido the worktree is a copy of nido nothing keeps current: a verb run against its
   ;; bb.edn is that copy's, not the one that runs.
   (let [ups (atom [])
-        c   (#'side-chat/operator "c-1")]
+        c   (#'side-chat/conversation "c-1")]
     (with-redefs [lifecycle/runtime-of  (fn [_ _] nil)
                   lifecycle/up!         (fn [s opts] (swap! ups conj [s opts]))]
       (is (= (state/session-home-dir "nido" "operator") ((:dir c) c)))
@@ -381,7 +381,7 @@
 
 (deftest a-collapsed-panel-is-not-the-person-reading
   (let [id (new-chat! "/workstreams/nido/ws-1")
-        c  (#'side-chat/operator id)]
+        c  (#'side-chat/conversation id)]
     (testing "a stream with the panel collapsed: a turn ending is news"
       (post! (str "/_chat/hidden/" id) "/workstreams/nido/ws-1")
       (with-redefs [nido.ui.chat-host/host (let [h nido.ui.chat-host/host]
@@ -408,3 +408,142 @@
         (post! (str "/_chat/unlink/" id) "/operations")
         (side-chat/handle! {:request-method :post :uri (str "/_chat/pin/" id) :headers {}})
         (is (= [:started :unlinked] (map :event (log-of id))))))))
+
+;; ---------------------------------------------------------------------------
+;; Roles
+
+(require '[nido.session.preview :as preview]
+         '[nido.ui.chat-change :as chat-change])
+
+(defn- new-chat-in!
+  "Start a chat in `role` (\"operator\" or \"ui\") from the page at `path`, as New chat posts it; its id."
+  [path role]
+  (let [before (set (chats-shown path))]
+    (post! "/_chat/new" path (json/generate-string {"chat" {"nido_chat" {"role" role}}}))
+    (first (remove before (chats-shown path)))))
+
+(defn- role-of [id] (#'side-chat/role-of (log-of id)))
+
+(deftest a-chats-role-is-chosen-when-it-starts-and-written-in-its-start
+  (let [op (new-chat-in! "/workstreams/nido/ws-1" "operator")
+        ui (new-chat-in! "/workstreams/nido/ws-1" "ui")]
+    (is (= :operator (role-of op)))
+    (is (= :ui (role-of ui)))
+    (is (= :ui (:role (first (log-of ui)))) "the started entry names it")
+    (testing "no later entry names a role"
+      (post! (str "/_chat/unlink/" ui) "/workstreams/nido/ws-1")
+      (post! (str "/_chat/pin/" ui) "/workstreams/nido/ws-2")
+      (is (every? #(not (contains? % :role)) (rest (log-of ui)))))
+    (testing "New chat posting no role starts an operator"
+      (is (= :operator (role-of (new-chat! "/workstreams/nido/ws-3")))))
+    (testing "a first message from the empty panel starts a chat in the role chosen above it"
+      (post! "/_chat/new/send" "/workstreams/nido/ws-4"
+             (json/generate-string {"chat" {"chat_new" {"text" "drop the strip" "role" "ui"}}}))
+      (is (= [:ui] (map role-of (chats-shown "/workstreams/nido/ws-4")))))
+    (testing "each row names its role, and the panel offers the choice"
+      (let [out (page-panel "/workstreams/nido/ws-1")]
+        (is (str/includes? (page-panel "/workstreams/nido/ws-2") "chat-row-role\">UI specialist</span>"))
+        (is (str/includes? out "chat-row-role\">Operator</span>"))
+        (is (str/includes? out "chat-role"))))))
+
+(deftest a-stored-start-that-names-no-role-is-an-operator
+  (let [parse #'side-chat/parse-log
+        {:keys [log]} (parse (pr-str {:event :started :anchor nil :at 1}))]
+    (is (= :operator (#'side-chat/role-of log))))
+  (is (:refused (#'side-chat/parse-log (pr-str {:event :started :anchor nil :at 1 :role :wizard})))
+      "a role that is neither is refused, not read as one"))
+
+(deftest the-role-alone-decides-the-conversation
+  (let [op  (new-chat-in! "/x" "operator")
+        ui  (new-chat-in! "/x" "ui")
+        ui2 (new-chat-in! "/x" "ui")
+        c   #(#'side-chat/conversation %)]
+    (testing "an operator runs in the nido operator session's home, told the operator's words"
+      (is (= "operator" (:session (c op))))
+      (is (= @#'side-chat/operator-home (:dir (c op))))
+      (is (= @#'side-chat/instructions (:instructions (c op)))))
+    (testing "a UI specialist runs with no :dir in a session named by its chat alone"
+      (is (= ui (:session (c ui))))
+      (is (not (contains? (c ui) :dir)))
+      (is (= @#'side-chat/ui-instructions (:instructions (c ui))))
+      (is (str/includes? (:instructions (c ui)) "ui-principles")))
+    (testing "two UI specialists never share a session"
+      (is (not= (:session (c ui)) (:session (c ui2)))))))
+
+(deftest a-ui-chat-shows-its-own-bar-and-an-operator-none
+  (with-redefs [chat-change/bar (fn [d] {:change {:description "Drop the strip" :files [] :rev (str "r-" (:session d))}
+                                         :publishing {}})]
+    (let [op (new-chat-in! "/y" "operator")
+          _  (post! (str "/_chat/open/" op) "/y")
+          op-out (page-panel "/y")
+          ui (new-chat-in! "/y" "ui")
+          _  (post! (str "/_chat/open/" ui) "/y")
+          ui-out (page-panel "/y")]
+      (is (not (str/includes? op-out "chat-change")) "an operator's open row has no bar")
+      (is (str/includes? ui-out (str "chat-change:chat-" ui ":root")) "a UI chat's bar is its conversation's")
+      (is (str/includes? ui-out (str "/_chat/c/" ui "/publish?rev=r-" ui)) "Publish names its own session's revision"))))
+
+(deftest publish-and-cancel-act-on-the-chats-own-session
+  (let [acted (atom [])
+        ui    (new-chat-in! "/z" "ui")
+        op    (new-chat-in! "/z" "operator")]
+    (with-redefs [chat-change/publish! (fn [d rev] (swap! acted conj [:publish (:session d) rev]) true)
+                  chat-change/revert!  (fn [d] (swap! acted conj [:revert (:session d)]) true)]
+      (is (= 204 (:status (side-chat/handle! {:request-method :post :uri (str "/_chat/c/" ui "/publish")
+                                              :query-string "rev=abc1" :headers (at "/z")}))))
+      (post! (str "/_chat/c/" ui "/revert") "/z")
+      (testing "an operator chat publishes nothing"
+        (is (nil? (side-chat/handle! {:request-method :post :uri (str "/_chat/c/" op "/publish")
+                                      :query-string "rev=abc1" :headers (at "/z")})))))
+    (is (= [[:publish ui "abc1"] [:revert ui]] @acted))))
+
+(deftest a-ui-chat-previews-the-page-its-latest-message-was-sent-from
+  (let [ui (new-chat-in! "/structure/drains/nido/ws-9" "ui")]
+    (post! (str "/_chat/open/" ui) "/structure/drains/nido/ws-9")
+    (is (not (str/includes? (page-panel "/structure/drains/nido/ws-9") "/preview"))
+        "no link before a message has been sent")
+    (with-redefs [chat-change/guard (fn [_ f] (f))]
+      (say! ui "/structure/drains/nido/ws-9?tab=overview" "drop the status strip"))
+    (is (str/includes? (page-panel "/structure/drains/nido/ws-9") (str "/_chat/c/" ui "/preview")))
+    (with-redefs [preview/url (fn [p s] (is (= ["nido" ui] [p s])) "http://127.0.0.1:41234")]
+      (let [r (side-chat/handle! {:request-method :get :uri (str "/_chat/c/" ui "/preview") :headers {}})]
+        (is (= 302 (:status r)))
+        (is (= "http://127.0.0.1:41234/structure/drains/nido/ws-9?tab=overview"
+               (get-in r [:headers "Location"])))))))
+
+(deftest a-preview-drives-no-chat
+  (new-chat-in! "/p" "ui")
+  (with-redefs [preview/previewing? (constantly true)]
+    (is (nil? (side-chat/panel {:uri "/p" :headers {}} true)))
+    (is (nil? (post! "/_chat/new" "/p")))
+    (is (nil? (post! "/_chat/here" "/p")))))
+
+(deftest closing-a-ui-chat-is-refused-while-it-holds-a-change
+  (let [ui      (new-chat-in! "/q" "ui")
+        notes   (atom [])
+        stopped (atom [])]
+    (with-redefs [chat-change/guard   (fn [_ f] (f))
+                  chat/note!          (fn [_ t] (swap! notes conj t))
+                  chat/reset!         (fn [_] true)
+                  preview/stop!       (fn [_ s] (swap! stopped conj [:preview s]))
+                  lifecycle/destroy!  (fn [s _] (swap! stopped conj [:destroy s]))]
+      (with-redefs [chat-change/bar (constantly {:change {:description "x" :files []} :publishing {}})]
+        (post! (str "/_chat/close/" ui) "/q"))
+      (is (not= :closed (:event (peek (log-of ui)))) "the chat stays open")
+      (is (str/includes? (first @notes) "edit main does not have"))
+      (with-redefs [chat-change/bar (constantly {:change nil :publishing {:running? true}})]
+        (post! (str "/_chat/close/" ui) "/q"))
+      (is (not= :closed (:event (peek (log-of ui)))))
+      (with-redefs [chat-change/bar (constantly {:change nil :publishing {}})
+                    chat/reset!     (constantly nil)]
+        (post! (str "/_chat/close/" ui) "/q"))
+      (is (not= :closed (:event (peek (log-of ui)))) "nor while its conversation will not end")
+      (is (empty? @stopped))
+      (testing "a close that is taken ends it, then stops its preview and destroys its session"
+        (with-redefs [chat-change/bar (constantly {:change nil :publishing {}})]
+          (post! (str "/_chat/close/" ui) "/q")
+          (let [deadline (+ (System/currentTimeMillis) 3000)]
+            (while (and (< (count @stopped) 2) (< (System/currentTimeMillis) deadline))
+              (Thread/sleep 10))))
+        (is (= :closed (:event (peek (log-of ui)))))
+        (is (= [[:preview ui] [:destroy ui]] @stopped))))))

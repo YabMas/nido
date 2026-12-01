@@ -1,18 +1,36 @@
 (ns nido.ui.side-chat
-  "The dashboard's side chats: each one nido's operator in a conversation of its own, in a side
-   panel on every page the server draws through the shell with the dashboard's context — the
-   catalog, which keeps its own chat, aside. A chat belongs to the place it was started from: it
-   is shown there, and keeps working while the person is elsewhere, until the person unlinks it,
-   when it follows them from page to page — or pins it again, at the place they are. A panel
-   shows every chat visible where the person is: those pinned to that place and those that follow
-   the person.
+  "The dashboard's side chats: each a conversation of its own, in the role the person chose for it
+   when it started, in a side panel on every page the server draws through the shell with the
+   dashboard's context — the catalog, which keeps its own chat, aside. A chat belongs to the place
+   it was started from: it is shown there, and keeps working while the person is elsewhere, until
+   the person unlinks it, when it follows them from page to page — or pins it again, at the place
+   they are. A panel shows every chat visible where the person is: those pinned to that place and
+   those that follow the person.
 
-   HIDES the operator — what its agent is told, where it runs (its session's home, not its
-   worktree: see `operator-home`), and that it reaches a workstream's conductor only through
-   `bb nido:workstream:tell`, by its own judgment, so nothing the person sends is a core command
-   — each chat's anchor log and where it is kept, when the person last had each chat open, the
-   paths a chat's actions are served under, and that whether the panel is open is kept in a
-   cookie, so the next page renders it the same way rather than flashing it open.
+   HIDES the roles — for each, what its agent is told and where it runs — each chat's anchor log
+   and where it is kept, when the person last had each chat open, the paths a chat's actions are
+   served under, and that whether the panel is open is kept in a cookie, so the next page renders
+   it the same way rather than flashing it open.
+
+   Two roles, chosen when a chat starts — by New chat, or by the first message written in the empty
+   panel — written in its `started` entry and never changed after:
+
+   - The operator operates nido through its own bb verbs and changes no code. It runs in the nido
+     operator session's home, not its worktree (see `operator-home`), and reaches a workstream's
+     conductor only through `bb nido:workstream:tell`, by its own judgment, so nothing the person
+     sends is a core command. A chat whose `started` entry names no role — every chat begun before
+     roles — is an operator.
+   - The UI specialist edits nido's dashboard code in a session of its own, named from its chat id,
+     so no two of them share a worktree. Its change is shown, published and thrown away through
+     `nido.ui.chat-change`: its open row carries the change bar of its own session, and a link that
+     opens the page its latest message was sent from as its session's preview draws it, in a tab of
+     its own on the preview's origin. The dashboard the person browses serves none of its code until
+     Publish lands it. Closing it ends its conversation, stops its preview and destroys its session —
+     refused while it holds a change main does not have, or while a publish or a turn runs.
+
+   Every chat of either role is a `nido.session.chat` conversation, denied, like every chat, the
+   commands that push or land. A dashboard that is itself a preview draws no panel and answers no
+   request under /_chat, so no chat is driven from code that has not landed.
 
    Where a chat belongs is its anchor log, which only grows: `started` at the anchor of the place
    it was begun from, `unlinked` where the person took it from, `pinned` at the anchor of the
@@ -29,10 +47,7 @@
    replacing it as its reading position moves, a step back or forward — has the panel ask the
    server again for the chats visible at the place the request states. Each image a message
    carries is named to the agent by digest and kept in the side chat's own store, so a relay can
-   pass it on.
-
-   The operator operates nido through its own bb verbs and changes no code, and is denied, like
-   every chat, the commands that push or land."
+   pass it on."
   (:require [babashka.fs :as fs]
             [cheshire.core :as json]
             [clojure.edn :as edn]
@@ -45,7 +60,9 @@
             [nido.platform.core :as core]
             [nido.session.chat :as chat]
             [nido.session.lifecycle :as lifecycle]
+            [nido.session.preview :as preview]
             [nido.session.state :as state]
+            [nido.ui.chat-change :as change]
             [nido.ui.chat-host :as host]
             [nido.ui.components.chat :as panel]
             [nido.ui.place :as place]))
@@ -101,6 +118,57 @@ itself looks wrong, say so. Never push, fast-forward or move main, and never rec
 
 Answer briefly, and name workstreams and tickets as the dashboard does.")
 
+(def ^:private ui-instructions
+  "What a UI specialist's agent is told, appended to its system prompt."
+  "You are a UI specialist: the agent of a side chat in nido's dashboard that the person opened to
+change the dashboard itself — how its pages look and read. The person runs nido, the orchestrator
+of their development workstreams, and asks you for small changes to the page they are on.
+
+Each message ends with a <nido-context> block saying where the person was when they sent it, read
+by nido at that moment: the page (\"page · …\") with its path, and on a workstream page the
+workstream and what is open on it. \"This\", \"here\" and the like mean that page and what it shows;
+when the block names no page (\"place · unknown\"), ask which. The block also names each image the
+message carries.
+
+Edit nido's dashboard code in this worktree, which is yours alone: the pages under src/nido/ui,
+drawn from the blocks in nido.ui.components.*. Follow docs/reference/ui-principles.md and the
+\"Dashboard UI — house components only\" rule in CLAUDE.md: build from the house components, write no
+inline style, and put every class rule in src/nido/ui/stylesheet.clj. Run the tests that reach what
+you changed (`bb nido:test :only nido.ui`). When your turn ends, nido syncs this worktree and
+restarts this chat's preview — a dashboard serving this worktree's code — and the person opens it
+from the chat, at the page they last wrote from, to see your change. The dashboard they browse keeps
+serving main until they publish. Keep each turn to the change asked for, and say in a sentence what
+you changed.
+
+Keep the working copy's description current: at the end of every turn that changed code, run
+`jj describe -m '<message>'` so it describes everything this worktree holds that main does not,
+following the commit-message doctrine in CLAUDE.md. The chat shows that description as what Publish
+would land.
+
+Between your turns the person may Publish the change or Cancel it. Publish fixes the change as it
+stood and starts a new, empty change above it for you; while that lands on main through
+`bb nido:land` you may keep working, and between your turns nido brings this worktree onto the new
+main, dropping what landed. If that rebase conflicts with main, the conflicted files are in this
+worktree for you to resolve in your next turn. Cancel throws every unlanded edit away and leaves the
+worktree on main. Check `jj st` and `jj log -r 'main@origin..@'` before building on what you did
+earlier.
+
+You change the dashboard; you do not operate nido's work. Do not change workstreams, tickets,
+sessions, triggers or breakers, and post nothing to Slack, Notion or GitHub. Never push,
+fast-forward or move main, and never record a landing: landing is the person's own deliberate act —
+Publish in the chat, or a terminal — never a consequence of a chat message.")
+
+(def ^:private roles
+  "The roles a chat may start in, as the panel offers them: each its value and its name."
+  [["operator" "Operator"] ["ui" "UI specialist"]])
+
+(defn- role-named
+  "The role a posted value names: the UI specialist for `ui`, else the operator."
+  [v]
+  (if (= "ui" (str v)) :ui :operator))
+
+(defn- role-label [role] (if (= :ui role) "UI specialist" "Operator"))
+
 ;; ---------------------------------------------------------------------------
 ;; Anchors
 
@@ -136,12 +204,15 @@ Answer briefly, and name workstreams and tickets as the dashboard does.")
    id, or a page's path — and when. A `pinned` entry, and an `unlinked` one (where the chat was
    taken from), always name one; a `started` entry names one when the chat was begun at a known
    place, and none when it was begun following the person; a `closed` one names where it was
-   closed, or none for an unknown place."
+   closed, or none for an unknown place. A `started` entry also names the chat's role, `:operator`
+   or `:ui`; one that names none — every chat begun before roles — is an operator. No other entry
+   names one."
   (let [anchor [:or [:map {:closed true} [:project :string] [:ws-id :string]]
                     [:map {:closed true} [:path :string]]]
         entry  (fn [ev a] [:map {:closed true} [:event [:= ev]] [:anchor a] [:at :int]])]
     (m/schema [:multi {:dispatch :event}
-               [:started  (entry :started [:maybe anchor])]
+               [:started  (conj (entry :started [:maybe anchor])
+                                [:role {:optional true} [:enum :operator :ui]])]
                [:pinned   (entry :pinned anchor)]
                [:unlinked (entry :unlinked anchor)]
                [:closed   (entry :closed [:maybe anchor])]])))
@@ -180,15 +251,27 @@ Answer briefly, and name workstreams and tickets as the dashboard does.")
   (:log (stored id)))
 
 (defn- append!
-  "Append one AnchorEntry, `event` at `anchor` (nil for none), to chat `id`'s log. A write that
-   fails throws, failing the action that asked for it; the line is written whole or not at all
-   as far as the parse can tell, since a torn line refuses the log rather than misreading it."
-  [id event anchor]
-  (locking store-lock
-    (fs/create-dirs (fs/parent (log-file id)))
-    (spit (str (log-file id))
-          (str (pr-str {:event event :anchor anchor :at (System/currentTimeMillis)}) "\n")
-          :append true)))
+  "Append one AnchorEntry, `event` at `anchor` (nil for none) — with `more`, a started entry's
+   role — to chat `id`'s log. A write that fails throws, failing the action that asked for it; the
+   line is written whole or not at all as far as the parse can tell, since a torn line refuses the
+   log rather than misreading it."
+  ([id event anchor] (append! id event anchor nil))
+  ([id event anchor more]
+   (locking store-lock
+     (fs/create-dirs (fs/parent (log-file id)))
+     (spit (str (log-file id))
+           (str (pr-str (merge {:event event :anchor anchor :at (System/currentTimeMillis)} more)) "\n")
+           :append true))))
+
+(defn- start!
+  "Begin chat `id` at `anchor` (nil to follow the person) in `role`, the person having it open."
+  [id anchor role]
+  (append! id :started anchor {:role role}))
+
+(defn- role-of
+  "The role a chat's log says it has: what its started entry names, an operator when it names none."
+  [log]
+  (or (:role (first log)) :operator))
 
 (defn- read-state [id]
   (let [f (state-file id)]
@@ -221,7 +304,7 @@ Answer briefly, and name workstreams and tickets as the dashboard does.")
     (when-not (fs/exists? (store-dir))
       (fs/create-dirs (store-dir))
       (when (chat/started? {:project "nido" :session "operator" :name legacy})
-        (append! legacy :started nil)
+        (start! legacy nil :operator)
         (update-state! legacy assoc :label "Earlier conversation")))
     (->> (fs/list-dir (store-dir))
          (map (comp str fs/file-name))
@@ -288,14 +371,14 @@ Answer briefly, and name workstreams and tickets as the dashboard does.")
 (defn- asking? [t]
   (boolean (some #(and (= :permission (:kind %)) (nil? (:answer %))) (:items t))))
 
-(declare operator)
+(declare conversation)
 
 (defn- watch!
   "Keep track of when chat `id` begins waiting on a permission, once per process."
   [id]
   (when-not (contains? @watched id)
     (swap! watched assoc id nil)
-    (chat/subscribe! (operator id)
+    (chat/subscribe! (conversation id)
                      (fn [t]
                        (if (asking? t)
                          (when-not (get @watched id)
@@ -312,25 +395,42 @@ Answer briefly, and name workstreams and tickets as the dashboard does.")
           (> (count line) 60) (str (subs line 0 59) "…")
           :else               line)))
 
-(defn- operator
-  "nido's operator in chat `id`'s conversation: one session of nido's, told `instructions`, run in
-   its home (`operator-home`). A send keeps each image it carries for a relay before the agent
-   hears of it, names it to the agent by digest, and gives a chat its label from its first
-   message with words; a turn's end is when the chat has something the person has not seen, unless a panel
-   has it open."
+(defonce ^:private sent-from
+  ;; chat id -> the page path of the send being accepted now, read by its refs and kept as the
+  ;; chat's :page once the agent took the message. A send's refs and its acceptance run one after
+  ;; the other inside the same guard, so the value read is the send's own.
+  (atom {}))
+
+(declare desk)
+
+(defn- conversation
+  "Chat `id`'s conversation, as its role makes it — a session of nido's, told what its role is told:
+   the operator in the nido operator session, run in its home (`operator-home`); a UI specialist in
+   a session of its own named by the chat's id, run in that session's worktree, which a turn's end
+   hands to `nido.ui.chat-change`. A send keeps each image it carries for a relay before the agent
+   hears of it, names it to the agent by digest, and gives a chat its label from its first message
+   with words; a UI specialist's also keeps the page it was sent from. A turn's end is when the
+   chat has something the person has not seen, unless a panel has it open."
   [id]
-  {:project "nido" :session "operator" :name id :instructions instructions
-   :dir operator-home
-   :on-turn-end (fn [_]
-                  (update-state! id assoc :turn-ended-at (System/currentTimeMillis))
-                  (when (watching? id) (seen! id)))
-   :backend {:send! (fn [c words refs images]
-                      (doseq [img images] (wcore/keep-chat-image! img))
-                      (when-let [sent (chat/send! c words (into (vec refs) (image-refs images)) images)]
-                        (when-let [label (when (str/blank? (:label (read-state id))) (label-of words))]
-                          (update-state! id assoc :label label))
-                        (watch! id)
-                        sent))}})
+  (let [ui?  (= :ui (role-of (read-log id)))
+        ended (fn [_]
+                (update-state! id assoc :turn-ended-at (System/currentTimeMillis))
+                (when (watching? id) (seen! id)))]
+    (merge
+     (if ui?
+       {:project "nido" :session id :name id :instructions ui-instructions
+        :on-turn-end (fn [c] (ended c) (change/after-turn! (desk id)))}
+       {:project "nido" :session "operator" :name id :instructions instructions
+        :dir operator-home :on-turn-end ended})
+     {:backend {:send! (fn [c words refs images]
+                         (doseq [img images] (wcore/keep-chat-image! img))
+                         (when-let [sent (chat/send! c words (into (vec refs) (image-refs images)) images)]
+                           (when-let [label (when (str/blank? (:label (read-state id))) (label-of words))]
+                             (update-state! id assoc :label label))
+                           (when-let [page (and ui? (get @sent-from id))]
+                             (update-state! id assoc :page page))
+                           (watch! id)
+                           sent))}})))
 
 (defn- anchor-refs
   "Chat `id`'s anchor as the reference a message carries: where the chat belongs at the send."
@@ -365,11 +465,40 @@ Answer briefly, and name workstreams and tickets as the dashboard does.")
   (host/host draft-chat {:id draft-id :router (host/router "/_chat/new") :attach? true}
              ["_chat" "new"] (constantly [])))
 
-(defn- chat-host
-  "The host serving chat `id`'s conversation under /_chat/c/<id>."
+(defn- bar
+  "Chat `id`'s change bar — a UI specialist's unlanded change and how its last publish went — on
+   its conversation's panel instance, whose busy signal holds it back while a turn runs."
   [id]
-  (host/host (operator id) (view-of id) ["_chat" "c" id]
-             (fn [req] (concat (place/references (place/place req)) (anchor-refs id)))))
+  (let [{vid :id router :router} (view-of id)]
+    (block/render panel/change-bar vid (select-keys (change/bar (desk id)) [:change :publishing])
+                  {} router)))
+
+(defn- bar-event [id] (wire/patch-elements-event (host/html (bar id))))
+
+(defn- chat-host
+  "The host serving chat `id`'s conversation under /_chat/c/<id>. A UI specialist's send is
+   accepted inside its session's worktree lock, and a stream opening on it rejoins main — a
+   dashboard restarted after a landing does that when the chat is opened — and draws its bar."
+  [id]
+  (let [p   (fn [req] (place/place req))
+        ui? (= :ui (role-of (read-log id)))
+        h   (host/host (conversation id) (view-of id) ["_chat" "c" id]
+                       (fn [req]
+                         (let [pl (p req)]
+                           (when ui? (swap! sent-from assoc id (get-in pl [:page :path])))
+                           (concat (place/references pl) (anchor-refs id)))))]
+    (cond-> h
+      ui? (assoc :guard   (fn [f] (change/guard (desk id) f))
+                 :opening (fn [] (change/rejoin! (desk id)) [(bar-event id)])))))
+
+(defn- desk
+  "A UI specialist's session as `nido.ui.chat-change` holds it: its conversation takes the notes,
+   and every open panel's bar is redrawn when the change moves."
+  [id]
+  {:project   "nido"
+   :session   id
+   :chat      (conversation id)
+   :on-change (fn [] (host/broadcast! (chat-host id) (bar-event id)))})
 
 ;; ---------------------------------------------------------------------------
 ;; What a place shows
@@ -436,30 +565,39 @@ Answer briefly, and name workstreams and tickets as the dashboard does.")
               "data-signals__ifmissing"
               (json/generate-string
                (assoc-in {} (conj (names/signal-root (:id panel/panel) busy-of) "busy")
-                         (boolean (:busy? (chat/transcript (operator open-id))))))}])
+                         (boolean (:busy? (chat/transcript (conversation open-id))))))}])
      (block/render
      panel/panel panel-id
      {:transcript {:items []}
       :open?      open?
       :heading    "nido"
       :busy-of    busy-of
+      :roles      roles
       :chats      (vec (for [id ordered
-                             :let [t  (chat/transcript (operator id))
-                                   o? (= id open-id)]]
+                             :let [t    (chat/transcript (conversation id))
+                                   o?   (= id open-id)
+                                   role (role-of (logs id))
+                                   ui?  (= :ui role)]]
                          {:id      id
                           :label   (or (not-empty (get-in states [id :label])) "New chat")
                           :where   (when-not (pinned? id) "follows you")
-                          :role    "Operator"
+                          :role    (role-label role)
                           :pinned? (boolean (pinned? id))
                           :status  (status-of id t)
                           :open?   o?
                           :body    (when o?
                                      (let [{vid :id router :router} (view-of id)]
                                        (block/render panel/panel vid
-                                                     {:transcript t :bare? true :attach? true :live? true}
+                                                     (cond-> {:transcript t :bare? true :attach? true :live? true}
+                                                       ui? (assoc :bar (bar id))
+                                                       ;; Once a message was sent from a page, the
+                                                       ;; preview opens at that page.
+                                                       (and ui? (get-in states [id :page]))
+                                                       (assoc :preview (str "/_chat/c/" id "/preview")))
                                                      {} router)))}))
       :empty      (block/render panel/panel draft-id
-                                {:transcript {:items []} :bare? true :attach? true :live? true}
+                                {:transcript {:items []} :bare? true :attach? true :live? true
+                                 :roles roles}
                                 {} (host/router "/_chat/new"))
       :extra      [[:span {:hidden true
                            "data-effect" (str "document.cookie = '" cookie "=' + ($" open " ? 1 : 0)"
@@ -497,9 +635,11 @@ Answer briefly, and name workstreams and tickets as the dashboard does.")
   panel
   "The side panel for the page `req` draws, open or closed as `open?` says: the chats visible at
    that page's own place, with what keeps it honest across pages — the cookie that remembers it
-   open or closed, ⌘I/Ctrl+I to open and close it, and its following the location as it changes."
+   open or closed, ⌘I/Ctrl+I to open and close it, and its following the location as it changes.
+   nil in a dashboard that is itself a preview, which drives no chat."
   [req open?]
-  (render-panel (anchor-of (place/page-place req)) open?))
+  (when-not (preview/previewing?)
+    (render-panel (anchor-of (place/page-place req)) open?)))
 
 (defn ^{:malli/schema [:=> [:cat] [:set :map]]}
   unseen
@@ -525,7 +665,7 @@ Answer briefly, and name workstreams and tickets as the dashboard does.")
 
 (defn- start-from-draft!
   "A first message written where no chat was visible: a chat pinned to the place it was sent from,
-   started with it. Nothing starts when the draft has neither words nor staged images, or when the
+   in the role chosen above it, started with it. Nothing starts when the draft has neither words nor staged images, or when the
    panel's decoder refused the body."
   [req]
   (let [bs     (body-bytes req)
@@ -535,7 +675,7 @@ Answer briefly, and name workstreams and tickets as the dashboard does.")
       (host/sse)
       (let [id     (new-id)
             p      (place/place req)]
-        (append! id :started (anchor-of p))
+        (start! id (anchor-of p) (role-named (:role fields)))
         (seen! id)
         ;; The images staged in the empty panel go with the message that starts the chat.
         (host/take-staged! (draft-host) (chat-host id))
@@ -544,26 +684,93 @@ Answer briefly, and name workstreams and tickets as the dashboard does.")
                              :on-sent (fn [] [(panel-patch req)]))
                       (with-body (assoc req :uri (str "/_chat/c/" id "/send")) bs))))))
 
+(defn- new-role
+  "The role a New chat posted, read through the panel's decoder; the operator when it posted none."
+  [req]
+  (role-named (:role (:ok (host/decode :new-chat panel-id req)))))
+
+(defn- preview-redirect
+  "To the page chat `id`'s latest message was sent from, as its session's preview serves it: a
+   redirect to the preview's own origin, so the page and every request it makes are the
+   preview's. A preview that will not start says why."
+  [id]
+  (try
+    (if-let [base (preview/url "nido" id)]
+      {:status 302 :headers {"Location" (str base (or (:page (read-state id)) "/"))} :body ""}
+      {:status 404 :body ""})
+    (catch Exception e
+      {:status 502 :headers {"Content-Type" "text/plain; charset=utf-8"}
+       :body (str "The preview did not start: " (ex-message e))})))
+
+(defn- worktree-of [id]
+  (:wt-path (lifecycle/session-coords id {:project "nido"})))
+
+(defn- close-ui!
+  "Close the UI specialist chat `id` at `at`, deciding inside its session's worktree lock, so no
+   send is accepted meanwhile: refused — said in the conversation, the chat left open — while its
+   session holds a change main does not have, a publish of it runs, its worktree exists but cannot
+   be read, or a turn runs or a send has not begun its turn (its conversation will not end). A
+   close that is taken has ended the conversation; its preview is then stopped and its session
+   destroyed, worktree included, off the request."
+  [id at]
+  (let [d (desk id)
+        c (:chat d)
+        refuse (fn [why] (chat/note! c (str "The chat was not closed: " why)) false)
+        closed (change/guard
+                d
+                (fn []
+                  (let [{:keys [change publishing unreadable]} (change/bar d)]
+                    (cond
+                      change               (refuse (str "it holds an edit main does not have. Publish it "
+                                                        "or throw it away, then close the chat."))
+                      (:running? publishing) (refuse "its change is being published.")
+                      (and unreadable (some-> (worktree-of id) fs/exists?))
+                      (refuse (str "its worktree cannot be read, so whether it holds an edit is not "
+                                   "known: " unreadable))
+                      (not (chat/reset! c)) (refuse "a turn is running; stop it first.")
+                      :else (do (append! id :closed at) true)))))]
+    (when closed
+      (future
+        (try (preview/stop! "nido" id)
+             (catch Exception e (binding [*out* *err*] (println "side chat" id "· preview not stopped:" (ex-message e)))))
+        (try (lifecycle/destroy! id {:project "nido"})
+             (catch Exception e (binding [*out* *err*] (println "side chat" id "· session not destroyed:" (ex-message e)))))))
+    closed))
+
+(defn- ui-request
+  "One request of a UI specialist chat's own beyond its conversation's: publishing the change its
+   bar showed (`publish?rev=`), throwing it away (`revert`), or opening its preview (`preview`);
+   nil for any other."
+  [id {:keys [request-method query-string]} verb]
+  (case [request-method verb]
+    [:post "publish"] (do (change/publish! (desk id) (some->> query-string (re-find #"(?:^|&)rev=([0-9a-f]+)") second))
+                          {:status 204})
+    [:post "revert"]  (do (change/revert! (desk id)) {:status 204})
+    [:get "preview"]  (preview-redirect id)
+    nil))
+
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]}
   handle!
   "One request under /_chat: the chats visible at the place the request states (`here`), a new
-   chat pinned there (`new`, or a first message sent from the empty panel, `new/send`, taking the
-   images staged there — `new/attach`, `new/unattach`, `new/image`, over `new/stream`), opening,
-   pinning, unlinking or closing one (`open`, `pin`, `unlink`, `close`, each `/<id>`), the panel
-   saying it shows one expanded or collapsed (`shown`, `hidden`), or one
-   request of one chat's conversation (`c/<id>/…`) — or nil for any other path."
+   chat pinned there in the role it posts (`new`, or a first message sent from the empty panel,
+   `new/send`, taking the images staged there — `new/attach`, `new/unattach`, `new/image`, over
+   `new/stream`), opening, pinning, unlinking or closing one (`open`, `pin`, `unlink`, `close`,
+   each `/<id>`), the panel saying it shows one expanded or collapsed (`shown`, `hidden`), or one
+   request of one chat's conversation (`c/<id>/…`) — for a UI specialist also `c/<id>/publish`,
+   `c/<id>/revert` and `c/<id>/preview` — or nil for any other path, and for every path in a
+   dashboard that is itself a preview."
   [{:keys [uri request-method] :as req}]
   (let [[root verb id & more] (vec (remove str/blank? (str/split (str uri) #"/")))
         now-at (fn [] (anchor-of (place/place req)))
         redraw (fn [] (host/sse (panel-patch req)))]
-    (when (= "_chat" root)
+    (when (and (= "_chat" root) (not (preview/previewing?)))
       (if (and (= "new" verb) (#{"stream" "attach" "unattach" "image"} id))
         (host/handle! (draft-host) req)
         (case [request-method verb]
           [:post "here"]   (redraw)
           [:post "new"]    (if (= "send" id)
                              (start-from-draft! req)
-                             (let [nid (new-id)] (append! nid :started (now-at)) (seen! nid) (redraw)))
+                             (let [nid (new-id)] (start! nid (now-at) (new-role req)) (seen! nid) (redraw)))
           [:post "open"]   (when (live-chat? id) (swap! shown assoc id true) (seen! id) (redraw))
           [:post "shown"]  (when (live-chat? id) (swap! shown assoc id true) (seen! id) {:status 204})
           [:post "hidden"] (when (live-chat? id) (swap! shown assoc id false) {:status 204})
@@ -573,6 +780,17 @@ Answer briefly, and name workstreams and tickets as the dashboard does.")
           [:post "unlink"] (when (live-chat? id)
                              (when-let [a (:anchor (where (read-log id)))] (append! id :unlinked a))
                              (redraw))
-          [:post "close"]  (when (live-chat? id) (append! id :closed (now-at)) (redraw))
+          [:post "close"]  (when (live-chat? id)
+                             (if (= :ui (role-of (read-log id)))
+                               (close-ui! id (now-at))
+                               (append! id :closed (now-at)))
+                             (redraw))
           (when (and (= "c" verb) (live-chat? id) (seq more))
-            (host/handle! (chat-host id) req)))))))
+            (let [ui? (= :ui (role-of (read-log id)))
+                  h   (cond-> (chat-host id)
+                        ;; A UI specialist's first message from a row redraws the panel, which
+                        ;; then offers the preview at the page it was sent from.
+                        (and ui? (nil? (:page (read-state id))))
+                        (assoc :on-sent (fn [] [(panel-patch req)])))]
+              (or (host/handle! h req)
+                  (when ui? (ui-request id req (first more)))))))))))
