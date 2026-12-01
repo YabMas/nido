@@ -927,7 +927,7 @@
           targets)))
 
 ;; Defined below, with the other readings taken off the workstream's ledger.
-(declare standing-needs prior-open prior-standing discover-design-record discover-baseline
+(declare standing-needs prior-open with-layer-moves prior-standing discover-design-record discover-baseline
          off-yardstick)
 
 (defn ^{:malli/schema [:=> [:cat :any :any] :any]}
@@ -2054,6 +2054,9 @@
                                                                         targets))
                                                              inherit))
                          (with-prior-open (get-in ctx [:carry :inherited-open]))))
+        inherit (with-layer-moves inherit all)
+        ctx     (cond-> ctx
+                  (seq inherit) (assoc-in [:carry :inherited-open] inherit))
         all     (with-rulings-against all ctx cached toc)
         {:keys [review skipped]} (to-review cached all)
         {review :review held :held} (answered-by-park (get-in ctx [:carry :park-held]) review)
@@ -2801,16 +2804,45 @@
 
    Rows are returned as the ledger holds them — the writer already trimmed them
    to what a reader outside the run needs — so the two consumers that put them
-   back into a ledger entry can do it without a translation."
+   back into a ledger entry can do it without a translation. The one addition is
+   `:raised`, on a row that does not carry one yet: that entry, and its layer's
+   patch hash there — see `with-layer-moves`."
   [cwd]
   (when-let [[project ws-id] (project+ws-from-cwd cwd)]
-    (let [entry (last-review project ws-id)]
+    (let [entry  (last-review project ws-id)
+          hashes (into {} (map (juxt :label :patch-hash)) (:layers entry))]
       (into []
-            (remove (if (answered-by-a-person? project ws-id (:seq entry))
-                      #(or (:inherited %) (= :park (:disposition %)))
-                      #(and (:inherited %) (not= :park (:disposition %))
-                            (str/blank? (str (:belongs-in %))))))
+            (comp (remove (if (answered-by-a-person? project ws-id (:seq entry))
+                            #(or (:inherited %) (= :park (:disposition %)))
+                            #(and (:inherited %) (not= :park (:disposition %))
+                                  (str/blank? (str (:belongs-in %))))))
+                  (map (fn [r]
+                         (if (or (:raised r) (not (:seq entry)))
+                           r
+                           (let [h (get hashes (:layer r))]
+                             (assoc r :raised (cond-> {:seq (:seq entry)}
+                                                h (assoc :patch-hash h))))))))
             (:open entry)))))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :map] [:sequential :map]] [:vector :map]]}
+  with-layer-moves
+  "Each inherited row marked `:moved` — whether the patch of the layer it is
+   placed on differs from the one `:raised` recorded — against this round's
+   hashed `targets`. A row either hash is unknown for carries no `:moved`.
+
+   A park's `:because` and a recurrence count are readings of the code that run
+   read. Undated, a park whose premise a later verdict refuted was printed at the
+   gate as though it were current, and a warden counted findings about code
+   every layer had since replaced toward a claim's recurrence."
+  [rows targets]
+  (let [now (into {} (comp (remove :stack?) (map (juxt :label :patch-hash))) targets)]
+    (mapv (fn [r]
+            (let [was (get-in r [:raised :patch-hash])
+                  is  (get now (:layer r))]
+              (if (and was is)
+                (assoc r :moved (not= was is))
+                (dissoc r :moved))))
+          rows)))
 
 (defn ^{:malli/schema [:=> [:cat :Path] [:vector :map]]}
   prior-standing

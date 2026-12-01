@@ -1248,7 +1248,7 @@
    `ReviewFinding` keys. The carry adds what the run used it for, and none of
    that is a fact about the branch."
   [:id :aka :title :where :disposition :because :same-as :layer :attempts :inherited
-   :belongs-in])
+   :belongs-in :raised :moved])
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   owed-rows

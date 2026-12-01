@@ -2155,9 +2155,10 @@
                                   (when (and class-of (not= class-of id))
                                     (str "  [class of " class-of "]"))))
                            seen)
-                      (map (fn [{:keys [id title disposition]}]
+                      (map (fn [{:keys [id title disposition] :as row}]
                              (str "  last run " id "  " title
-                                  (when disposition (str "  (ruled " (name disposition) ")"))))
+                                  (when disposition (str "  (ruled " (name disposition) ")"))
+                                  (when-let [m (report/raised-mark row)] (str "  [" m "]"))))
                            inherited))
               (str/join "\n"))
          "\n\n")))
@@ -2766,7 +2767,9 @@
    "or a defect a repair wrote while repairing a defect a repair wrote, is\n"
    "a history the design keeps producing rather than one finding: decide\n"
    "`escalate`, naming the invariant, instead of parking it as one more\n"
-   "decision. Say the count in your reason.\n\n"
+   "decision. Say the count in your reason. A `last run` row whose layer has\n"
+   "changed since it was raised is a reading of code that may be gone: count\n"
+   "it only where this round's code still holds the defect.\n\n"
    (disposition-block)
    "Each finding carries a reach the reviewer assigned, and the reviewer was\n"
    "holding the same design record you are: local (the design settles it and the\n"

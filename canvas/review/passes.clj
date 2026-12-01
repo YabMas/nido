@@ -607,6 +607,12 @@
      reviewer."
     {:signature [:=> [:catn [:cwd Path] [:toc :any] [:rows :any]] :map]
      :delegates [placed-on]})
+  (Operation with-layer-moves
+    "Each inherited row marked whether the patch of the layer it is placed on differs from the
+     one its `:raised` date recorded, against this round's hashed targets; no mark where either
+     hash is unknown. Undated, a park's reason read as current after its code was replaced, and
+     a warden counted findings about replaced code toward a recurrence."
+    {:signature [:=> [:catn [:rows [:sequential :map]] [:targets [:sequential :map]]] [:vector :map]]})
   (Operation with-prior-open
     "Each layer's reviewer told what the last run left owed against THAT layer, matched by
      label: a repair moves the patch a hash is taken over, so a hash cannot carry an

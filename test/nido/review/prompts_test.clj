@@ -48,6 +48,18 @@
                           "LEFT STANDING BY THE LAST RUN"))
       "nothing carried, no block"))
 
+(deftest an-inherited-row-in-already-raised-says-whether-its-layer-moved
+  ;; ws-20261017-2af6e4/1.1: a warden counted last run's parks toward a claim's
+  ;; recurrence though every layer's patch had changed since they were raised.
+  (let [out (prompts/warden-prompt
+             {:findings findings :history [] :design design
+              :inherited [{:id "8cfda403" :title "parse rejects new rows" :disposition :park
+                           :raised {:seq 71 :patch-hash "h1"} :moved true}
+                          {:id "b752eb64" :title "declare the fragment" :disposition :park
+                           :raised {:seq 71 :patch-hash "h2"} :moved false}]})]
+    (is (str/includes? out "last run 8cfda403  parse rejects new rows  (ruled park)  [raised by the run at entry 71; its layer has changed since]"))
+    (is (str/includes? out "[raised by the run at entry 71; its layer is unchanged since]"))))
+
 (deftest warden-prompt-carries-rejected-alternatives-as-answered
   (let [out (prompts/warden-prompt {:findings findings :history [] :design design})]
     (is (str/includes? out "round at render time"))

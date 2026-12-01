@@ -355,6 +355,18 @@
     (is (= ev (report/validate-event :review ev))
         "a closed enum and a closed map: an entry they refuse silently never exists")))
 
+(deftest the-ledger-entry-keeps-an-inherited-rows-date
+  ;; The date has to survive the entry: the next run reads it back off :open, and a
+  ;; park carried for several runs is dated by the first.
+  (let [row {:id "a" :title "t" :disposition :park :layer "core" :inherited true
+             :raised {:seq 71 :patch-hash "h1"} :moved true}
+        ev  (t/review-event {:status :unresolved
+                             :carry {:inherited-open [(assoc row :answered nil :question :unruled)]}}
+                            {:target {:base "main" :base-rev nil}}
+                            "/runs/r/report.json")]
+    (is (= [row] (:open ev)))
+    (is (= ev (report/validate-event :review ev)))))
+
 (deftest the-ledger-entry-names-the-operation-that-staled-the-copy
   (let [drift {:now nil :stale? true :since-op "77aa00"
                :moved-by [{:op "198003fe241d" :at "2026-10-05T19:04:00+00:00"
@@ -1756,6 +1768,20 @@
     (is (= 2 (count (:options b))))
     (is (every? :consequence (:options b))
         "a gate answered on a name alone is how the wrong branch gets clicked")))
+
+(deftest an-inherited-park-is-dated-at-the-gate
+  ;; ws-20261017-2af6e4/1.0: a park's :because, frozen from the run that raised it,
+  ;; reached the gate after the current verdict refuted its premise, read as current.
+  (let [b (t/parked-blocker
+           [{:disposition :park :title "parse rejects new rows" :inherited true
+             :because "parse already accepts row keys"
+             :raised {:seq 71 :patch-hash "h1"} :moved true}
+            {:disposition :park :title "this run's own" :because "the seam is open"}]
+           nil)]
+    (is (str/includes? (:summary b)
+                       "**parse rejects new rows** _(raised by the run at entry 71; its layer has changed since)_ — parse already accepts row keys"))
+    (is (str/includes? (:summary b) "**this run's own** — the seam is open")
+        "a park this run raised is current, and carries no date")))
 
 (deftest the-halt-validates-against-the-ledger
   ;; Written by an agent, so it goes through the same write boundary every other

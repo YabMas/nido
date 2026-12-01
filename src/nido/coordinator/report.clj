@@ -2310,7 +2310,31 @@
    ;; `:inherited` says: the layer that reads the defect is not the one that may
    ;; repair it, so a quiet run answers nothing, and only a repair, a ruling or
    ;; a person does.
-   [:belongs-in  {:optional true} [:maybe string?]]])
+   [:belongs-in  {:optional true} [:maybe string?]]
+   ;; An inherited row's date: the :review entry of the run that first left it
+   ;; owed, and its layer's patch hash in that entry. Kept as it is across every
+   ;; hop after, so a park carried for five runs is still dated by the first.
+   [:raised      {:optional true} [:map {:closed true}
+                                   [:seq int?]
+                                   [:patch-hash {:optional true} string?]]]
+   ;; Whether that layer's patch differs from `:raised`'s, as the run writing the
+   ;; entry last read it; absent when either hash is unknown.
+   [:moved       {:optional true} boolean?]])
+
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :string]]}
+  raised-mark
+  "An inherited row's date as a reader is shown it — the run that left it owed,
+   and whether its layer's patch moved since — or nil for a row `:raised` does
+   not date. A park's `:because` and a recurrence count both rest on the code
+   that run read, so a row whose layer has moved since is a reading of code that
+   may be gone."
+  [{:keys [raised moved]}]
+  (when-let [n (:seq raised)]
+    (str "raised by the run at entry " n
+         (case moved
+           true  "; its layer has changed since"
+           false "; its layer is unchanged since"
+           nil))))
 
 (def ReviewerAnswer
   "A row the last run left owed that a reviewer of this run answered repaired: the row's id, the

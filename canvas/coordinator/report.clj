@@ -160,6 +160,11 @@
      first one's context. The one reading of what a blocker asks."
     {:signature [:=> [:catn [:blocker [:maybe :map]]] [:vector :map]]
      :delegates [blocker-parts]})
+  (Operation raised-mark
+    "An inherited review row's date as a reader is shown it — the run that left it owed, and
+     whether its layer's patch moved since — or nil for a row its `:raised` does not date. A
+     park's reason and a recurrence count are readings of the code that run read."
+    {:signature [:=> [:catn [:row :map]] [:maybe :string]]})
   (Operation asked-questions
     "The words of each question a blocker or an :escalate body asks, trimmed, in order — what two
      asks are compared by; a blocker written before its parts were separated is asked by its :needs."

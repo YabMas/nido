@@ -415,11 +415,16 @@
    `because` is the only text in the run that says what is actually being
    decided; a title says which defect. It reaches report.json and the `:review`
    entry, and both of those are read by someone who already went looking — this
-   artifact is the one that arrives."
+   artifact is the one that arrives.
+
+   An inherited park is dated by `creport/raised-mark`: its `because` is the
+   reading of the run that raised it, kept as it was, and a person shown it
+   undated took a premise a later verdict had refuted as current."
   [parked]
   (str/join "\n"
-            (for [{:keys [title because]} parked]
+            (for [{:keys [title because] :as p} parked]
               (str "- **" (or title "(untitled finding)") "**"
+                   (when-let [m (creport/raised-mark p)] (str " _(" m ")_"))
                    (when-not (str/blank? because) (str " — " because))))))
 
 (defn- gate-question

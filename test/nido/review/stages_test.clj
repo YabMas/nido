@@ -5542,6 +5542,33 @@
                   ws/latest-entry (fn [& _] nil)]
       (is (empty? (stages/prior-open "/w"))))))
 
+;; ── An inherited row is dated by the patch it was raised on ─────────────────
+
+(deftest an-inherited-row-is-dated-by-the-run-and-patch-it-was-raised-on
+  ;; ws-20261017-2af6e4: a park's :because was printed after a verdict refuted it,
+  ;; and a warden counted parks about replaced code toward recurrence.
+  (testing "a row the last run raised takes that entry and its layer's hash there"
+    (with-redefs [stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                  stages/last-review (fn [_ _] {:seq 71 :layers [{:label "core" :patch-hash "h1"}]
+                                                :open [{:id "a" :layer "core" :title "t"
+                                                        :disposition :park}]})]
+      (is (= {:seq 71 :patch-hash "h1"} (:raised (first (stages/prior-open "/w")))))))
+  (testing "a row carried from an earlier run keeps the date it was raised on"
+    (with-redefs [stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                  stages/last-review (fn [_ _] {:seq 75 :layers [{:label "core" :patch-hash "h2"}]
+                                                :open [{:id "a" :layer "core" :title "t"
+                                                        :disposition :park :inherited true
+                                                        :raised {:seq 71 :patch-hash "h1"}}]})]
+      (is (= {:seq 71 :patch-hash "h1"} (:raised (first (stages/prior-open "/w")))))))
+  (testing "against this round's layers, a row says whether its layer moved"
+    (let [rows    [{:id "a" :layer "core" :raised {:seq 71 :patch-hash "h1"}}
+                   {:id "b" :layer "wiring" :raised {:seq 71 :patch-hash "w1"}}
+                   {:id "c" :layer "core" :raised {:seq 71} :moved true}]
+          targets [{:label "core" :patch-hash "h2"} {:label "wiring" :patch-hash "w1"}
+                   {:label "stack" :stack? true :patch-hash "s"}]]
+      (is (= [true false nil] (mapv :moved (stages/with-layer-moves rows targets)))
+          "a hash unknown on either side says nothing, and drops what an earlier round said"))))
+
 (deftest an-inherited-obligation-reaches-the-reviewer-of-its-own-layer
   (let [[core wiring stack]
         (stages/with-prior-open
