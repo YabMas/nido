@@ -132,3 +132,14 @@
             (Thread/sleep 10))))
       (is (not (:running? (state "ui-c"))))))
   (forget! "ui-c"))
+
+(deftest a-turns-end-inside-a-held-guard-does-not-wait-on-itself
+  (forget! "ui-r")
+  (quietly [_]
+    (let [moved (atom [])
+          d     (desk "ui-r" moved)
+          run   (future (chat-change/guard d #(do (chat-change/after-turn! d) :done)))]
+      (is (= :done (deref run 3000 :deadlocked)))
+      (is (= [[:preview "ui-r"] [:change "ui-r"]] @moved))
+      (testing "and the lock is free again after"
+        (is (= :again (deref (future (chat-change/guard d (constantly :again))) 3000 :deadlocked)))))))

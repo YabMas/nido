@@ -3,8 +3,9 @@
    change is shown, published or thrown away, kept per session so every chat that edits a worktree
    of its own — the catalog's design chat, each UI-specialist side chat — runs the same one.
 
-   HIDES, per session: the worktree lock that orders a send's acceptance, a close, a seal and a
-   rejoin; the sealed revision a publish holds from its seal until the worktree is back on main;
+   HIDES, per session: the worktree lock that orders a send's acceptance, a close, a seal, a
+   rejoin and a preview's refresh, and which thread holds it, so a guard on that thread runs inside
+   the hold rather than waiting on itself; the sealed revision a publish holds from its seal until the worktree is back on main;
    that a rejoin found the lock held and is owed to whoever releases it; and which conflicted paths
    were last said in the conversation. Across sessions: that a publish runs, so publishes run one at
    a time and no two of them set and push main at once. And when things follow: a turn's end
@@ -55,6 +56,29 @@
   (let [k (k-of desk)]
     (get (swap! locks update k #(or % (java.util.concurrent.Semaphore. 1))) k)))
 
+(defonce ^:private holders
+  ;; [project session] -> the thread that took the worktree lock, until it is released — from
+  ;; whichever thread releases it.
+  (atom {}))
+
+(defn- acquire!
+  "Take the session's worktree lock, waiting for it, as the current thread's."
+  [desk]
+  (.acquire (lock-of desk))
+  (swap! holders assoc (k-of desk) (Thread/currentThread)))
+
+(defn- try-acquire!
+  "Take the session's worktree lock as the current thread's if it is free; true when taken."
+  [desk]
+  (when (.tryAcquire (lock-of desk))
+    (swap! holders assoc (k-of desk) (Thread/currentThread))
+    true))
+
+(defn- holding?
+  "Whether the current thread took the session's worktree lock and has not released it."
+  [desk]
+  (identical? (Thread/currentThread) (get @holders (k-of desk))))
+
 (defn- state-of [desk] (get @publishing (k-of desk) {}))
 (defn- set-state! [desk v] (swap! publishing assoc (k-of desk) v))
 
@@ -80,6 +104,7 @@
 (defn- release-worktree!
   "Release the session's worktree lock, then make a rejoin that found it held."
   [desk]
+  (swap! holders dissoc (k-of desk))
   (.release (lock-of desk))
   (let [k (k-of desk)
         [before] (swap-vals! rejoin-deferred assoc k false)]
@@ -90,10 +115,14 @@
   "Run `f` holding the session's worktree lock, waiting for it: what a send's acceptance, a UI
    chat's close and a preview's start or refresh run inside, so none falls between a seal and its
    landing or inside a rejoin.
-   Nil, `f` not run, when the desk's `:open?` says its caller no longer acts on the session."
+   Nil, `f` not run, when the desk's `:open?` says its caller no longer acts on the session. A
+   thread that already holds the lock — a guard, a rejoin or a seal on it — runs `f` inside that
+   hold rather than waiting on itself."
   [desk f]
-  (.acquire (lock-of desk))
-  (try (when (open? desk) (f)) (finally (release-worktree! desk))))
+  (if (holding? desk)
+    (when (open? desk) (f))
+    (do (acquire! desk)
+        (try (when (open? desk) (f)) (finally (release-worktree! desk))))))
 
 (defn- onto-main!
   "Holding the worktree lock, with no turn running: bring the worktree onto origin's main if it is
@@ -117,7 +146,7 @@
   (let [k (k-of desk)]
     ;; Owed before the attempt: a holder releasing between a failed attempt and the mark would miss it.
     (swap! rejoin-deferred assoc k true)
-    (when (.tryAcquire (lock-of desk))
+    (when (try-acquire! desk)
       (swap! rejoin-deferred assoc k false)
       (try (when-not (or (busy? desk) (:running? (state-of desk)))
              (onto-main! desk))
@@ -127,7 +156,7 @@
   "Bring the session's preview to what its worktree holds now and tell the caller; a refresh that
    fails is said in the conversation, prefixed by `why`, and the preview is left as it was. Under
    the worktree lock, and only while the caller still acts on the session, so no preview is
-   started after a close decided under it. Never called holding the lock."
+   started after a close decided under it."
   [{:keys [project session on-preview] c :chat :as desk} why]
   (guard desk
          #(try (preview/refresh! project session)
@@ -226,7 +255,7 @@
           nil)
       (do
         (future
-          (.acquire (lock-of desk))
+          (acquire! desk)
           (let [{:keys [project session] c :chat} desk
                 sealed (try (when (and (open? desk) (not (busy? desk)))
                               (onto-main! desk)
