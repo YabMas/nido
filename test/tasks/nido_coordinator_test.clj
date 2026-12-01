@@ -50,3 +50,19 @@
                              :count 1 :refusal "boom" :at "t"}])]
         (is (str/includes? row "→ nido/sweep"))
         (is (str/includes? row "k-1"))))))
+
+(deftest held-fire-lines-test
+  ;; [held-fire-decided]: intake status lists each fire a breaker held back that awaits a
+  ;; decision, with its trigger, ref, identity, held time and breaker state.
+  (let [lines #'sut/held-fire-lines]
+    (testing "none held: nothing is said"
+      (is (nil? (lines []))))
+    (testing "an unreadable store is said, never read as none held"
+      (is (= ["Held fires: the store could not be read"] (lines nil))))
+    (testing "a held fire names what a person decides it by"
+      (with-redefs [nido.coordinator.daemon.breakers/tripped? (fn [_ _] true)]
+        (let [[head row] (lines [{:project :brian :trigger :watch :ref "BR-1" :identity "page-1@E1"
+                                  :held-at "2026-12-01T10:00:00Z" :state :held}])]
+          (is (str/includes? head "Held fires (1)"))
+          (doseq [part ["brian/watch" "BR-1" "page-1@E1" "2026-12-01T10:00:00Z" "held" "breaker OPEN"]]
+            (is (str/includes? row part) part)))))))

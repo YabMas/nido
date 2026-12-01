@@ -605,6 +605,21 @@
    :doc "Manually disable a trigger: :project <p> <trigger> [:note <str>]"
    :task (apply nido-trigger/disable *command-line-args*)}
 
+  nido:trigger:held
+  {:requires ([tasks.nido-trigger :as nido-trigger])
+   :doc "List the fires an open breaker held back that await a person's Fire or Discard"
+   :task (apply nido-trigger/held *command-line-args*)}
+
+  nido:trigger:held:fire
+  {:requires ([tasks.nido-trigger :as nido-trigger])
+   :doc "Fire one held fire — the intake host releases it on its next pass: :project <p> <trigger> :identity <id>"
+   :task (apply nido-trigger/held-fire *command-line-args*)}
+
+  nido:trigger:held:discard
+  {:requires ([tasks.nido-trigger :as nido-trigger])
+   :doc "Discard one held fire, which then never fires: :project <p> <trigger> :identity <id>"
+   :task (apply nido-trigger/held-discard *command-line-args*)}
+
   nido:runs:clean
   {:requires ([tasks.nido-runs-clean :as nido-runs-clean])
    :doc "Clean the run directories of terminal-state runs the core holds. Dry-run by default. :state, :older-than, :project, :dry-run? options."

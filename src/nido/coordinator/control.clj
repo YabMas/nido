@@ -1,6 +1,6 @@
 (ns nido.coordinator.control
   "Daemon control, as a surface may ask for it: is the coordinator healthy, will this envelope
-   run, pause it, resume it, clear a breaker.
+   run, pause it, resume it, clear a breaker, fire or discard what a breaker held back.
 
    The work plane's SECOND facade, and it exists because the first one is about the wrong
    subject. `nido.coordinator.work` is the vocabulary of workstreams, tickets and runs; nothing
@@ -21,6 +21,7 @@
   (:require
    [nido.coordinator.daemon.breakers :as breakers]
    [nido.coordinator.daemon.halt :as halt]
+   [nido.coordinator.daemon.held-fires :as held]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.triggers :as triggers]
    [nido.coordinator.source.queue :as queue]
@@ -200,3 +201,44 @@
    (queue/enqueue! {:target {:project project :trigger trigger} :payload payload}))
   ([project trigger payload key]
    (queue/enqueue-keyed! key {:target {:project project :trigger trigger} :payload payload})))
+
+;; ── held fires ───────────────────────────────────────────────────────────────
+;;
+;; A breaker is decided here, so what it held back is decided here too: a person fires or discards
+;; each fire it held, and nothing fires on its own when the breaker clears.
+
+(defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
+  held-fires
+  "Every fire a breaker held back that awaits a person's decision or its release — :held, and
+   :firing until the intake host released it — oldest first, each with :breaker-open? saying
+   whether its trigger's breaker is open now."
+  []
+  (mapv #(assoc % :breaker-open? (boolean (breakers/tripped? (:project %) (:trigger %))))
+        (held/awaiting)))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword :string] :map]}
+  fire-held!
+  "A person's Fire on the fire `trigger` of `project` held under `identity`. Refused — writing
+   nothing, {:refused why} — on a record that is not :held, while the trigger's breaker is open,
+   or when the trigger is no longer configured for its project; else the record, now :firing,
+   for the intake host to release."
+  [project trigger identity]
+  (let [project (keyword (name project))
+        trigger (keyword (name trigger))
+        r       (held/record project trigger identity)]
+    (cond
+      (nil? r) {:refused "no fire is held under that identity"}
+      (not= :held (:state r)) {:refused (str "the fire is " (name (:state r)) ", not awaiting a decision")}
+      (breakers/tripped? project trigger)
+      {:refused (str "the breaker of " (name project) "/" (name trigger)
+                     " is open — clear or resume it first")}
+      (not (triggers/find-by-name (triggers/load-for-project project) trigger))
+      {:refused (str "no trigger " (name trigger) " is configured for " (name project) " any more")}
+      :else (held/decide! project trigger identity :fire))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword :string] :map]}
+  discard-held!
+  "A person's Discard on the fire `trigger` of `project` held under `identity`: :discarded, never
+   dispatched. Refused — writing nothing, {:refused why} — only on a record that is not :held."
+  [project trigger identity]
+  (held/decide! (keyword (name project)) (keyword (name trigger)) identity :discard))

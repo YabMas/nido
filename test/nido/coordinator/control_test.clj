@@ -1,9 +1,10 @@
 ;; test/nido/coordinator/control_test.clj
 (ns nido.coordinator.control-test
   (:require [babashka.fs :as fs]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is testing]]
             [nido.coordinator.control :as control]
             [nido.coordinator.daemon.breakers :as breakers]
+            [nido.coordinator.daemon.held-fires :as held]
             [nido.coordinator.record.state :as cstate]
             [nido.platform.core :as core]))
 
@@ -90,3 +91,42 @@
         (spit (cstate/status-path) (pr-str {:pid 999999999 :status :running}))
         (is (nil? (control/coordinator-pid)) "a heartbeat left by a dead host is no coordinator"))
       (finally (fs/delete-tree tmp)))))
+
+;; ── held fires ([held-fire-decided]) ─────────────────────────────────────────
+
+(defn- with-held-home [f]
+  (let [tmp (fs/create-temp-dir)]
+    (try
+      (with-redefs [core/nido-root (constantly (str tmp))]
+        (cstate/ensure-dirs!)
+        (fs/create-dirs (fs/parent (cstate/triggers-path :brian)))
+        (spit (cstate/triggers-path :brian)
+              (pr-str {:triggers [{:name :watch :skill :fix :payload "{{event/id}}"
+                                   :source {:type :manual} :limits {:budget "1h"}}]}))
+        (f))
+      (finally (fs/delete-tree tmp)))))
+
+(defn- hold! [trigger identity]
+  (held/hold! {:project :brian :trigger trigger :identity identity :ref "BR-1" :payload {:id "BR-1"}}))
+
+(deftest a-held-fire-is-fired-only-while-its-breaker-is-closed-and-its-trigger-configured
+  (with-held-home
+    (fn []
+      (hold! :watch "E1")
+      (breakers/disable-by-user! :brian :watch "paused")
+      (is (= [true] (map :breaker-open? (control/held-fires))) "listed with its breaker open")
+      (is (re-find #"breaker .* is open" (:refused (control/fire-held! :brian :watch "E1"))))
+      (is (= :held (:state (held/record :brian :watch "E1"))) "a refusal writes nothing")
+      (testing "discard is not held back by the breaker"
+        (hold! :watch "E2")
+        (is (= :discarded (:state (control/discard-held! :brian :watch "E2")))))
+      (breakers/enable! :brian :watch)
+      (is (= [false] (map :breaker-open? (control/held-fires))))
+      (is (= :firing (:state (control/fire-held! :brian :watch "E1"))))
+      (is (= [:firing] (map :state (control/held-fires))) ":firing is listed until released")
+      (is (re-find #"firing" (:refused (control/fire-held! :brian :watch "E1"))) "not :held any more")
+      (is (:refused (control/discard-held! :brian :watch "E1")))
+      (testing "a trigger no longer configured is refused"
+        (hold! :gone "E3")
+        (is (re-find #"no trigger gone" (:refused (control/fire-held! :brian :gone "E3"))))
+        (is (= :held (:state (held/record :brian :gone "E3"))))))))

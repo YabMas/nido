@@ -6,7 +6,9 @@
      bb nido:coordinator:status
      bb nido:halt [:note \"...\"] / bb nido:coordinator:resume"
   (:require
+   [nido.coordinator.daemon.breakers :as breakers]
    [nido.coordinator.daemon.halt :as halt]
+   [nido.coordinator.daemon.held-fires :as held]
    [nido.coordinator.daemon.supervisor :as sup]
    [nido.coordinator.source.queue :as queue]
    [nido.coordinator.source.state :as sst]
@@ -81,6 +83,23 @@
                            (or (:id envelope) (:queue/claim envelope)) count at refusal))))
           refused)))
 
+(defn- held-fire-lines
+  "The lines intake status prints for each fire a breaker held back that awaits a person's
+   decision — :held, or :firing until the intake host released it — with its project and trigger,
+   the item's ref, its identity, when it was held and whether its breaker is open. Nobody is
+   asked about one; it is decided with bb nido:trigger:held:fire / :discard or on the ops panel.
+   nil (the store could not be read) is said, not read as none held."
+  [rs]
+  (cond
+    (nil? rs) ["Held fires: the store could not be read"]
+    (seq rs)
+    (into [(format "Held fires (%d) — an open breaker held them back; each waits for a person's Fire or Discard (bb nido:trigger:held):" (count rs))]
+          (map (fn [{:keys [project trigger ref identity held-at state]}]
+                 (format "  %s/%s  %s  %s  held %s  %s  breaker %s"
+                         (name project) (name trigger) (or ref "-") identity held-at (name state)
+                         (if (breakers/tripped? project trigger) "OPEN" "closed"))))
+          rs)))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   status [& _args]
   (doseq [k [:core :intake :dashboard]]
@@ -107,6 +126,7 @@
         (println (format "  %s %s  (%s, %s)" (name (or (:type s) :unknown)) h (source-health s)
                          (or (:last-polled-at s) "never polled"))))))
   (run! println (refused-dispatch-lines (try (queue/refused) (catch Exception _ nil))))
+  (run! println (held-fire-lines (try (held/awaiting) (catch Exception _ nil))))
   (run! println (sweep-hold-lines (try (work/improvement-holds) (catch Exception _ nil)))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
