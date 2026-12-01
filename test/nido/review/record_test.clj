@@ -766,6 +766,12 @@
     (is (str/includes? p "ALREADY REJECTED")
         "without the answer key the round re-proposes what was already rejected")
     (is (str/includes? p "round at render time"))
+    (is (str/includes? p "a claim that adopts an alternative the record")
+        "shown the rejected list only to dismiss re-proposals, judges let a claim carrying a
+         rejected alternative pass for three rounds")
+    (is (not (str/includes? (record/design-prompt {:design design :baseline baseline})
+                            "a claim that adopts an alternative the record"))
+        "a record that rejected nothing has no list to read its claims against")
     (is (str/includes? p "stop the checkout being off by a cent"))
     (is (str/includes? p "Done when:"))
     (is (str/includes? p "You do not make the decision"))

@@ -2434,6 +2434,14 @@
    "                      individually defensible. Check whether a strictly\n"
    "                      smaller design would do, including one already\n"
    "                      rejected for a reason that no longer holds.\n"
+   ;; ALREADY REJECTED reads as a key for dismissing findings, so judges let a claim carrying
+   ;; a rejected alternative's substance pass round after round.
+   (when (seq (:rejected design))
+     (str "                      Read every claim against ALREADY REJECTED as well:\n"
+          "                      a claim that adopts an alternative the record\n"
+          "                      rejected, under any wording, is goal-served broken\n"
+          "                      — quote the claim and the alternative, for_person\n"
+          "                      false, since the record already decided it.\n"))
    (if (strata-era? design) stratified-check decomposable-check)
    "  routing-coherent  — do the routed health observations keep this ONE story?\n"
    "                      Observations routed to fix-here that belong to a\n"
