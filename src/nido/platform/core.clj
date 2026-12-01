@@ -1,6 +1,7 @@
 (ns nido.platform.core
   (:require [babashka.fs :as fs]
-            [clojure.java.io :as io]))
+            [clojure.java.io :as io]
+            [clojure.string :as str]))
 
 (defn ^{:malli/schema [:=> [:cat] :string]}
   nido-home
@@ -27,6 +28,24 @@
         .getParentFile      ; src/
         .getParentFile      ; project root
         .getAbsolutePath)))
+
+(defn ^{:malli/schema [:=> [:cat [:? :string]] :string]}
+  lasting-source-dir
+  "The nido tree a process meant to outlive this one should run from: the source checkout of the
+   jj workspace `dir` (default `nido-source-dir`) is, when it is one and that checkout holds a
+   bb.edn, else `dir` itself. A run's or session's worktree is destroyed when its work ends, and a
+   process still loading from it then finds no source and no resources — a session's front, which
+   reads the admission cost table at every on-demand start, refused every one as unmeasured."
+  [& [dir]]
+  ;; A workspace's `.jj/repo` is a file naming the source's `.jj/repo`; the source's own is a dir.
+  (let [dir     (or dir (nido-source-dir))
+        pointer (fs/path dir ".jj" "repo")
+        source  (when (fs/regular-file? pointer)
+                  (some-> (fs/path (fs/parent pointer) (str/trim (slurp (str pointer))))
+                          fs/canonicalize fs/parent fs/parent))]
+    (if (and source (fs/exists? (fs/path source "bb.edn")))
+      (str source)
+      (str dir))))
 
 (defn ^{:malli/schema [:=> [:cat] :string]}
   nido-root

@@ -15,6 +15,11 @@
     "The directory holding nido's bb.edn, derived from where this namespace was loaded so it is
      right regardless of the caller's cwd."
     {:signature [:=> [:catn] :string]})
+  (Operation lasting-source-dir
+    "The nido tree a process meant to outlive its caller runs from: the source checkout of the jj
+     workspace nido was loaded from, else that tree — a run's worktree goes when its run does."
+    {:signature [:=> [:catn [:dir [:? :string]]] :string]
+     :delegates [nido-source-dir]})
   (Operation nido-root
     "The nido home as the single redirect seam. Deliberately distinct from nido-home: the
      session band addresses nido-home directly and is NOT redirected by it, so a test that
