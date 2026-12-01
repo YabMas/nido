@@ -453,12 +453,18 @@
         asked {:claim-id "hl" :cites ["x"] :claim "q" :for-person true}]
     (is (nil? (:clause-readings (#'record/held-to-clauses {:findings [asked] :clause-rulings noted} owed)))
         "with only an open note and a question behind it, a false ruling has no counterexample to compare a holding with")
+    ;; 1c763c: a clause ruled false citing the very filter it describes, with a scope question as
+    ;; its subject's only finding, read as contradicting the clause the run had held.
+    (is (nil? (:clause-readings (#'record/held-to-clauses
+                                 {:findings [asked]
+                                  :clause-rulings (assoc-in noted ["hl#1" :evidence] ["src/files.clj:72"])}
+                                 owed)))
+        "a false ruling whose subject's only finding is a person's question carries the question, whatever it cites")
     (is (= {"hl#1" {:ruling :false :text "Rows carry page ranges." :field :statement}}
            (:clause-readings (#'record/held-to-clauses
-                              {:findings [asked]
-                               :clause-rulings (assoc-in noted ["hl#1" :evidence] ["src/files.clj:72"])}
+                              {:clause-rulings (assoc-in noted ["hl#1" :evidence] ["src/files.clj:72"])}
                               owed)))
-        "a false ruling citing code is a reading whatever finding sits beside it")
+        "a false ruling citing code with no question beside it is a reading")
     (is (= {"hl#1" {:ruling :false :text "Rows carry page ranges." :field :statement}}
            (:clause-readings (#'record/held-to-clauses
                               {:findings [(dissoc asked :for-person)] :clause-rulings noted} owed)))

@@ -1938,6 +1938,20 @@
     (is (= {:goal-served {:held->broken 1}} (:check-flips f))
         "the judge's variance must be told from a defect an amendment introduced")))
 
+(deftest a-check-broken-only-to-ask-a-person-is-no-flip
+  ;; 5d4084: round 1 filed its person question under goal-served, round 2 filed the same question
+  ;; under no check and derived goal-served held, and the figures read a broken->held flip.
+  (let [d (fn [seq status findings] {:format :design-decision :seq seq :design-seq 53 :code-identity "t"
+                                     :recommend :ask :checks [(check :goal-served status)] :findings findings})
+        q {:claim-id "edges" :claim "may edges be read whole?" :for-person true}]
+    (is (nil? (:check-flips (record/run-figures [(d 1 :broken [(assoc q :check :goal-served)])
+                                                  (d 2 :held [q])])))
+        "one question asked twice is not the judge changing its mind about the check")
+    (is (= {:goal-served {:broken->held 1}}
+           (:check-flips (record/run-figures [(d 1 :broken [{:check :goal-served :claim-id "edges" :claim "x"}])
+                                              (d 2 :held [])])))
+        "a check broken on a defect and then held is still a flip")))
+
 (deftest a-claim-refuted-under-a-check-the-decision-held-is-counted
   (let [d (fn [findings & checks] {:format :design-decision :checks (vec checks) :findings findings})
         f (record/run-figures [(d [{:check :stratified :claim-id "c1"}]

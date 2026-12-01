@@ -2768,7 +2768,7 @@
       (seq unchecked)  (assoc :unchecked unchecked)
       (seq clause)     (assoc :clause-rulings clause))))
 
-(declare refuted-ids named-ids site-spans premise-rulings refuted-premise-ids)
+(declare refuted-ids asked-ids named-ids site-spans premise-rulings refuted-premise-ids)
 
 (defn- rule
   "A parsed judgement, its ruling held to what the round asked: `checks` are the subjects put to the
@@ -2856,7 +2856,11 @@
    with no counterexample anywhere — no file:line of its own, and no finding refuting its subject
    (`refuted-ids`) — is not one: all it can rest on is the record, its open notes or a person's
    question beside it, and read as a reading it contradicts every holding of the same words
-   (`:contradicts-held-clause`). A clause held citing anything that is no file:line — a command's
+   (`:contradicts-held-clause`). Nor is one whose subject's only finding is a person's question
+   (`asked-ids`), whatever file:line it cites: the judge ruled it false to carry the question
+   (most often whether the clause's scope is right), and the line it cites is usually the code
+   the clause describes. Kept as a reading, a scope question would count as a held clause
+   refuted, in the contradictions and in the clause flip rate. A clause held citing anything that is no file:line — a command's
    exit, what a socket answered — carries :observed: its holding rests on the host's behaviour,
    which no reading of the tree shows (`observed?`).
 
@@ -2886,13 +2890,14 @@
                                       (assoc :unchecked-over-held (vec (sort held-all)))))
         result   (cond-> result (nil? (:unchecked result)) (dissoc :unchecked))
         refuted  (into #{} (mapcat refuted-ids) (:findings result))
+        asked    (into #{} (mapcat asked-ids) (:findings result))
         readings (into (sorted-map)
                        (for [[id cs] owed
                              {:keys [key text field]} cs
                              :let  [{r :ruling :keys [evidence]} (get rulings key)]
                              :when (and r (not (open-any key))
-                                        (not (and (= :false r) (empty? (site-spans evidence))
-                                                  (not (refuted id)))))]
+                                        (not (and (= :false r) (not (refuted id))
+                                                  (or (empty? (site-spans evidence)) (asked id)))))]
                          [key (cond-> {:ruling r :text text}
                                 field                (assoc :field field)
                                 (and (= :held r) (observed? evidence)) (assoc :observed true))]))
@@ -9186,9 +9191,16 @@
    decision before it of the same record at the same tree (`ruled-otherwise`):
    `{check {:held->broken n :broken->held n …}}`. A check held three times and broken on the fourth
    reading of one record at one tree is the judge's variance, which a bare :broken 1 cannot tell
-   from a defect an amendment introduced."
+   from a defect an amendment introduced.
+
+   A check broken only to carry a person's question (`for-person?`) is no ruling here. The next
+   round can file the same question under no check and derive the check held, and counting that
+   as broken->held would make one question, asked twice, look like the judge changing its mind."
   [decisions]
-  (ruled-otherwise check-statuses decisions))
+  (ruled-otherwise (fn [d]
+                     (into {} (remove (fn [[c s]] (and (= :broken s) (for-person? d {:status s :check c}))))
+                           (check-statuses d)))
+                   decisions))
 
 (defn- readings-of
   "Each subject `judgement` ruled on, with how: `[[id ruling] ...]`, ruling :confirmed, :owed,
