@@ -1463,9 +1463,9 @@
        "  VERIFIED nothing — why nothing could be run\n"
        "A missing VERIFIED line is read as nothing run.\n"))
 
-(def ^:private verification-block
-  "What a fixer must run before it reports done, and what it must not take for
-   evidence.
+(defn- verification-block
+  "What a fixer must run before it reports done, how cheaply, where it writes
+   what is not the repair, and what it must not take for evidence.
 
    Fixers asked nothing about tests ran none: four in a row landed untested
    repairs on the belief that the covering tests were all integration tests,
@@ -1482,7 +1482,18 @@
    Red is proved off the tree because a budget kill commits whatever the tree
    holds at that moment: one fixer copied a red version over a source file to
    watch its test fail, the kill landed the copy, and the next round found the
-   mutation as a defect the loop's own repair had made."
+   mutation as a defect the loop's own repair had made.
+
+   \"Focused, not a whole suite\" alone did not bound the cost: a fixer ran one
+   CI shard at least six times, about ten minutes a run, and was killed on its
+   budget; another was mid-poll on a shard when its run died. So the focused run
+   is named as the REPL's, and the shard is capped at one.
+
+   `scratch` is this fixer's own directory beside its logs in the run dir. With
+   none named, a fixer whose REPL client hung wrote probe namespaces and a
+   hand-built nREPL client into shared /tmp, where no reader of the run finds
+   them and another fixer can collide with them. Nil renders no SCRATCH clause."
+  [scratch]
   (str "VERIFY — before you report done.\n"
        "Run the tests covering every namespace you changed and every caller you\n"
        "re-routed, and the test namespaces this layer adds or touches — its own\n"
@@ -1497,6 +1508,20 @@
        "If a test namespace will not reload in the REPL (\"Alias already\n"
        "exists\"), `(remove-ns 'that.ns)` and require it again rather than\n"
        "falling back to a whole shard.\n"
+       "Red and green are each a run of the FOCUSED test namespaces, in the\n"
+       "session's running REPL (its nREPL, through `clj-nrepl-eval`) where it\n"
+       "has one: seconds a run, against a CI shard's ten minutes. Run a CI shard\n"
+       "at most ONCE, after the focused runs are green, and only for what\n"
+       "nothing narrower covers. Never poll one shard after another: a kill on\n"
+       "your budget lands mid-wait just as it lands mid-edit.\n"
+       (when scratch
+         (str "SCRATCH — whatever you write that is not the repair (a scratch\n"
+              "namespace, a probe script, captured output) goes under\n"
+              "  " scratch "\n"
+              "— create it — never in /tmp and never in this working directory.\n"
+              "If the REPL client stops answering, say so in your account and\n"
+              "run the focused namespaces once from the shell instead; do not\n"
+              "build a client of your own.\n"))
        "INERT HERE: this working directory is a jj workspace, not a git checkout.\n"
        "A project gate that reads `git diff`, `git status` or `git merge-base` —\n"
        "a self-review or changed-files sweep such as `bb agent:self-review` — sees\n"
@@ -1606,7 +1631,8 @@
 
    Each finding carries the id the fix stage knows it by, because a finding the
    fixer does not fully repair is answered by that id — see `answers-block`.
-   `verification-block` says what it runs before it answers.
+   `verification-block` says what it runs before it answers, and `:scratch` is
+   the directory it names for whatever the fixer writes that is not the repair.
 
    The SCOPES clause is unconditional because nothing before the fixer runs can
    tell a repair that restructures a resource's lifetime from one that does not.
@@ -1622,7 +1648,7 @@
    repairs that created a later round's defect were, run after run, ones that
    satisfied the cited clause and contradicted an uncited one in the same
    files, which the fixer had never been shown."
-  [{:keys [findings layer stack settled handoffs design]}]
+  [{:keys [findings layer stack settled handoffs design scratch]}]
   (str
    "Fix the following code-review findings in this working directory. Make the\n"
    "MINIMAL change that resolves each. Do NOT commit — the orchestrator commits.\n\n"
@@ -1729,7 +1755,7 @@
                     "  " (:body f))))
         (str/join "\n\n"))
    "\n\n"
-   verification-block
+   (verification-block scratch)
    (answers-block (some :sweep findings))))
 
 (defn- bullets [xs] (str/join "\n" (map #(str "- " %) xs)))

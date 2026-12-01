@@ -6464,6 +6464,7 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                                           ;; where its own sits.
                                           :stack (:toc ctx)
                                           :design (:design ctx)
+                                          :scratch (fixer-log run-id label (:iter ctx) "-scratch")
                                           :settled (get decided label)
                                           :handoffs (accounts-naming
                                                      @!said

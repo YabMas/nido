@@ -729,6 +729,24 @@ layers, it is not yours"))
     (is (str/includes? out "a throw from a release itself")
         "a throwing close skipping the cleanup after it is the exit a reorder most often opens")))
 
+(deftest a-fixer-verifies-in-the-repl-with-at-most-one-shard
+  ;; One fixer ran the same CI shard six times, ten minutes each, and was killed
+  ;; on its budget with "focused, not a whole suite" already in its prompt.
+  (let [out (prompts/fix-prompt {:findings [{:priority 1 :title "t" :body "b"}]})]
+    (is (str/includes? out "session's running REPL"))
+    (is (str/includes? out "Run a CI shard\nat most ONCE"))))
+
+(deftest a-fixer-is-handed-its-own-scratch-directory
+  ;; With none named, a fixer whose REPL client hung wrote probes and a
+  ;; hand-built client into shared /tmp, out of reach of every reader of the run.
+  (let [out (prompts/fix-prompt {:findings [{:priority 1 :title "t" :body "b"}]
+                                 :scratch "/runs/r1/fix-core-round-2-scratch"})]
+    (is (str/includes? out "  /runs/r1/fix-core-round-2-scratch\n"))
+    (is (str/includes? out "never in /tmp")))
+  (is (not (str/includes? (prompts/fix-prompt {:findings [{:priority 1 :title "t" :body "b"}]})
+                          "SCRATCH"))
+      "a prompt with no directory to name names none"))
+
 (deftest the-warden-is-asked-which-round-made-a-new-defect
   ;; Without the question and the current round the warden has nothing to put
   ;; in the field, and the settled count cannot separate the loop's own defects.
