@@ -4381,8 +4381,9 @@
 (def QaPlan
   "What a reviewer of the change is to do and see, in `docs/reference/qa-brief.md`'s sections, as
    the change's author records it — before or after the build, owed once its implementation review
-   passes. :design cites the design it plans; the QA reading reads only the plans citing the
-   governing design, newest first.
+   passes. It cites exactly one yardstick: {:design {:seq N}}, the design it plans, or — on a drain
+   slice, which holds no design of its own — {:recipe {:seq V}}, the recipe version the slice runs
+   under. The QA reading reads only the plans citing the workstream's QA yardstick, newest first.
 
    :surface :product is a change a user sees, and carries its steps and the :roles they are
    performed as — each step naming one by :role, so who performs a step is data a walk is held to
@@ -4392,7 +4393,8 @@
   [:and
    [:map {:closed true}
     [:format           [:= :qa-plan]]
-    [:design           [:map {:closed true} [:seq int?]]]
+    [:design           {:optional true} [:map {:closed true} [:seq int?]]]
+    [:recipe           {:optional true} [:map {:closed true} [:seq int?]]]
     [:surface          [:enum :product :none]]
     [:reason           {:optional true} [:string {:min 1}]]
     [:what-changed     {:optional true} [:string {:min 1}]]
@@ -4401,6 +4403,8 @@
     [:steps            {:optional true} [:vector QaStep]]
     [:also-check       {:optional true} [:vector [:string {:min 1}]]]
     [:not-in-change    {:optional true} [:vector [:string {:min 1}]]]]
+   [:fn {:error/message "a QA plan cites exactly one of {:design {:seq N}} and {:recipe {:seq V}}"}
+    (fn [plan] (= 1 (count (select-keys plan [:design :recipe]))))]
    [:fn {:error/message "a :product plan carries at least one step"}
     (fn [{:keys [surface steps]}] (or (not= :product surface) (seq steps)))]
    [:fn {:error/message "a :none plan carries the :reason nothing a user sees changes"}
@@ -4409,6 +4413,14 @@
     (fn [{:keys [steps]}] (= (count steps) (count (distinct (map :id steps)))))]
    [:fn {:error/message "a :product plan declares its roles, and every step names one of them"}
     (fn [plan] (empty? (qa-plan-role-problems plan)))]])
+
+(defn- qa-plan-citation
+  "What QA plan `plan` plans, as its renderings print it: \"design N\" for a plan citing a design,
+   \"recipe version V\" for a slice's plan citing the recipe version it runs under."
+  [{:keys [design recipe]}]
+  (if recipe
+    (str "recipe version " (:seq recipe))
+    (str "design " (:seq design))))
 
 (def QaPlanAny
   "Every :qa-plan that was writable when it was written: today's, or one from before roles."
@@ -6586,12 +6598,12 @@
       (seq not-in-change) (conj ["Not in this change" (map #(str "- " %) not-in-change)]))))
 
 (defn- qa-plan->markdown
-  [{:keys [surface reason steps design] :as plan}]
+  [{:keys [surface reason steps] :as plan}]
   (str/join "\n"
     (concat
       [(str "# QA plan — " (if (= :product surface) "a change a user sees" "nothing a user sees changes"))
        ""
-       (str "Plans design " (:seq design) ".")
+       (str "Plans " (qa-plan-citation plan) ".")
        ""]
       (if (= :none surface)
         [(str "Nothing a user sees changes: " reason)]

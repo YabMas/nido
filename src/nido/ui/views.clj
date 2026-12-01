@@ -1515,12 +1515,14 @@
   "A :qa-plan entry: its sections in `docs/reference/qa-brief.md`'s order and its numbered steps,
    each one action then what should happen — or, for a :none plan, the one line saying why
    nothing a user sees changes."
-  [{:keys [surface reason design what-changed before-you-start steps also-check not-in-change]}]
+  [{:keys [surface reason design recipe what-changed before-you-start steps also-check not-in-change]}]
   [:div.md
    [:h2 "QA plan"]
    [:div.report-meta
     [:span.chip (if (= :product surface) "a change a user sees" "nothing a user sees changes")]
-    [:span.meta "plans design " (:seq design)]]
+    [:span.meta (if recipe
+                  (str "plans recipe version " (:seq recipe))
+                  (str "plans design " (:seq design)))]]
    (if (= :none surface)
      [:p "Nothing a user sees changes: " reason]
      (list
