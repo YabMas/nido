@@ -1070,6 +1070,52 @@
                   f)))
             findings))))
 
+(defn- already-rewritten-above
+  "`findings` with every `:fix` owned ABOVE the layer that reported it ruled a
+   broken-intermediate `deviation` instead, when an earlier round of this run
+   closed a finding from below that same owner, on the same file, as
+   `absent-at-head`. `toc` is the stack bottom→top, `history` each earlier
+   round's findings.
+
+   The warden cannot read the owner's head, and that close is the evidence that
+   the owner rewrote the code the lower layer saw: in review-82abf881 two later
+   findings on the file were sent up as `fix` anyway, and the fixer found
+   nothing either time. The reporting layer's tip still holds the defect by the
+   stack's cut — the deviation `broken-intermediates` would derive from the fix,
+   made without a fixer launch. A reviewer on the owner who finds it at its head
+   raises it from that layer, which this never touches."
+  [cwd toc history findings]
+  (let [at   (into {} (map-indexed (fn [i {:keys [label]}] [label i])) toc)
+        path #(when-not (str/blank? (str %)) (str (fs/normalize (fs/path cwd (str %)))))
+        above? (fn [{:keys [from-layer owner-layer]}]
+                 (and (at from-layer) (at owner-layer) (> (at owner-layer) (at from-layer))))
+        gone (into #{}
+                   (comp cat
+                         (filter #(and (above? %) (= :closed (:disposition %))
+                                       (= "absent-at-head" (some-> (:authority %) name))))
+                         (keep #(when-let [p (path (:file %))] [(:owner-layer %) p])))
+                   history)
+        claims (into {} (map (juxt :label :claim)) toc)]
+    (if (empty? gone)
+      findings
+      (mapv (fn [{:keys [disposition from-layer owner-layer file] :as f}]
+              (if (and (= :fix disposition) (above? f)
+                       (contains? gone [owner-layer (path file)]))
+                (assoc f
+                       :disposition :deviation :kind :broken-intermediate
+                       :owner-layer from-layer
+                       :of (or (get claims from-layer) from-layer)
+                       :because (str/join
+                                 " — "
+                                 (remove str/blank?
+                                         [(:because f)
+                                          (str "not sent to " owner-layer "'s fixer: it already found a"
+                                               " finding from below on " file " absent at its head"
+                                               " this run, so " from-layer "'s tip holds this by the"
+                                               " stack's cut and " owner-layer " rewrote it")])))
+                f))
+            findings))))
+
 (defn- of-a-claim
   "`ruled` with every `deviation` whose `of` is a layer's LABEL demoted to
    `:fix`, the way `ruling` demotes a disposition missing its field.
@@ -4450,6 +4496,7 @@
                            (into residuals))
                        (of-a-claim (:toc ctx))
                        (within-the-fence cwd (:toc ctx))
+                       (already-rewritten-above cwd (:toc ctx) (mapv :findings (:history ctx)))
                        ;; Last, so it sees the disposition every rule above settled on.
                        (mapv (partial designless-ruling design)))
             parks (carried-parks (get-in ctx [:carry :parks] {}) ruled (:iter ctx))

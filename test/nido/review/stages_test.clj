@@ -6808,6 +6808,38 @@
                          :from-layer "figure-store" :owner-layer "figure-store"}]]))
           "the reporter's own tip is being repaired, so it no longer holds the defect"))))
 
+(deftest a-fix-sent-up-to-an-owner-that-found-its-file-already-rewritten-is-a-broken-intermediate
+  ;; review-82abf881: source-link findings on core.clj were moved up to
+  ;; source-markers as `fix` in rounds 2 and 3; its fixer found the code already
+  ;; rewritten in its parent and closed each absent-at-head, two launches spent.
+  (let [toc     [{:label "source-link" :claim "links render from the source"}
+                 {:label "source-markers"}]
+        closed  {:id "16d8" :file "/w/src/core.clj" :from-layer "source-link"
+                 :owner-layer "source-markers" :disposition :closed
+                 :authority "absent-at-head"}
+        f       {:id "5f55" :file "/w/src/core.clj" :disposition :fix :because "the render"
+                 :from-layer "source-link" :owner-layer "source-markers"}
+        [g]     (#'stages/already-rewritten-above "/w" toc [[closed]] [f])]
+    (is (= :deviation (:disposition g)) "no fixer is sent to code its own head no longer holds")
+    (is (= "source-link" (:owner-layer g)) "owned by the layer whose tip keeps the defect")
+    (is (= "links render from the source" (:of g)) "it qualifies the reporter's claim")
+    (is (stages/settled? g))
+    (is (str/starts-with? (:because g) "the render — not sent to source-markers"))
+    (testing "a relative path names the same file"
+      (is (= :deviation (:disposition (first (#'stages/already-rewritten-above
+                                              "/w" toc [[closed]]
+                                              [(assoc f :file "src/core.clj")]))))))
+    (testing "the rule needs every part of that evidence"
+      (doseq [[why hist g] [["no absent close this run" [] f]
+                            ["a close on another file" [[(assoc closed :file "/w/src/other.clj")]] f]
+                            ["a close on another authority" [[(assoc closed :authority "duplicate")]] f]
+                            ["a close the owner's own reviewer raised"
+                             [[(assoc closed :from-layer "source-markers")]] f]
+                            ["a fix on the reporting layer itself" [[closed]]
+                             (assoc f :owner-layer "source-link")]
+                            ["a ruling that is not a fix" [[closed]] (assoc f :disposition :park)]]]
+        (is (= [g] (#'stages/already-rewritten-above "/w" toc hist [g])) why)))))
+
 (deftest the-warden-is-told-every-cited-files-layers-uncapped
   ;; Each layer's file list stops at twelve. A warden owning a finding whose
   ;; file sat past `+16 more` guessed, and said so in its standing list.
