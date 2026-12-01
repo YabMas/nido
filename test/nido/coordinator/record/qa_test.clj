@@ -736,7 +736,7 @@
             d   (designed! add!)
             out #(with-out-str (tw/show* {:project "brian" :ws-id id}))]
         (with-redefs [project/qa (constantly :browser)]
-          (is (str/includes? (out) "none — QA reads owed, and no QA plan cites the governing design"))
+          (is (str/includes? (out) "none — QA reads owed, and no QA plan cites its QA yardstick"))
           (add! :qa-plan (none-plan d))
           (is (str/includes? (out) "── landing QA brief ──\nQA instructions\n\nNothing a user sees changes")))))))
 

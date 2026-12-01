@@ -407,7 +407,7 @@
       (let [{:keys [reading plan]} (apply work/workstream-qa (here opts))]
         (binding [*out* *err*]
           (println (str "none — QA reads " (name (:state reading))
-                        (when-not plan ", and no QA plan cites the governing design")
+                        (when-not plan ", and no QA plan cites its QA yardstick")
                         "; /land writes no brief")))
         (System/exit 2)))))
 
@@ -448,7 +448,7 @@
           (println "── landing QA brief ──")
           (println (or (brief-text wqa)
                        (str "none — QA reads " (name (:state qa))
-                            (when-not plan ", and no QA plan cites the governing design")
+                            (when-not plan ", and no QA plan cites its QA yardstick")
                             "; /land writes no brief"))))
         (when-let [idx (:entries w)]
           (println "ledger:")

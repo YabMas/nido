@@ -1319,7 +1319,8 @@
           decision (when design (standing/proceeding-decision project ws-id (:seq design)))
           ;; The one QA reading, told whether the project declares :qa — read here beside the
           ;; landing declaration.
-          qa     (standing/qa* project ws-id w design (qa-declared? project))
+          qa     (standing/qa* project ws-id w (standing/qa-yardstick project ws-id whole)
+                               (qa-declared? project))
           trail  (trail-records w design re)
           facts  {:class-position (class-position project whole)
                   ;; The drain records its own positions read: the proposal pending approval and

@@ -5,7 +5,9 @@
    pass still shows in the QA report and the landing brief as a finding on the way. It restates
    qa-has-one-reading (from canvas.claims.qa-stage) and report-is-derived, brief-carries-report and
    notion-report-layout (from canvas.claims.qa-walk-report), and replaces
-   failure-returns-through-build. Each Claim's name is the claim's id, its docstring the
+   failure-returns-through-build. qa-has-one-reading is restated by the slice-qa-yardstick design
+   (ws-20261201-a8ea7a): the plans it reads are those citing the QA yardstick, which is a slice's
+   recipe version rather than a governing design. Each Claim's name is the claim's id, its docstring the
    statement, and its :about the elements it is about."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.lane.drive :refer [lane-pipeline]]
@@ -15,7 +17,7 @@
             [canvas.tasks.nido-workstream :refer [nido-workstream]]))
 
 (Claim qa-has-one-reading
-  "A workstream's QA is answered by one reading in record-standing from the ledger — the plans citing the governing design, their walks, and the newest build — and from whether the project declares :qa, which its caller passes in: lane-pipeline reads platform-project's `qa` beside the landing declaration it already reads. Which kinds are a build is a per-kind fact of coordinator-report's registry; record-standing reads the newest build by it, and implementation-review-passed? asks record-standing for that newest build instead of naming the kinds itself. The reading is a value carrying its state, the seq of the plan it stands on and that plan's surface, :product or :none; in every state the plan it stands on is the newest plan citing the governing design, and there is none when no plan cites it. Its state is exactly one of :off, :not-applicable, :owed, :failed or :passed: :off without the declaration; :not-applicable while the newest such plan is :none, whatever earlier plans or walks say; :failed while the newest walk of the newest plan recorded after the newest build has a step not :pass; :passed while that walk passes every step; :owed when no such walk exists. The fold, the arc, show and the brief all ask that reading, and take the plan from it."
+  "A workstream's QA is answered by one reading in record-standing from the ledger — the plans citing its QA yardstick [qa-yardstick-per-class], their walks, and the newest build — and from whether the project declares :qa, which its caller passes in: lane-pipeline reads platform-project's `qa` beside the landing declaration it already reads. Which kinds are a build is a per-kind fact of coordinator-report's registry; record-standing reads the newest build by it, and implementation-review-passed? asks record-standing for that newest build instead of naming the kinds itself. The reading is a value carrying its state, the seq of the plan it stands on and that plan's surface, :product or :none; in every state the plan it stands on is the newest plan citing that yardstick, and there is none when no plan cites it. Its state is exactly one of :off, :not-applicable, :owed, :failed or :passed: :off without the declaration; :not-applicable while the newest such plan is :none, whatever earlier plans or walks say; :failed while the newest walk of the newest plan recorded after the newest build has a step not :pass; :passed while that walk passes every step; :owed when no such walk exists. The fold, the arc, show and the brief all ask that reading, and take the plan from it."
   {:about [record-standing lane-pipeline coordinator-report] :evidence "round"})
 
 (Claim newest-walk-decides

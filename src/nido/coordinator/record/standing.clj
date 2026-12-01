@@ -52,6 +52,7 @@
   (:require
    [nido.coordinator.report :as report]
    [nido.coordinator.report.model :as model]
+   [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.session :as session]
    [nido.coordinator.record.workstream :as ws]))
@@ -753,14 +754,27 @@
   [w]
   (last (filter #(contains? report/build-kinds (:kind %)) (:entries w))))
 
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] [:maybe :map]]}
+  qa-yardstick
+  "What workstream `ws-id`'s QA plans cite and its QA reading counts them by, given its whole
+   ledger `w`: for a drain slice the recipe version it runs under on its drain, {:recipe {:seq v}}
+   (`drain/slice-version`) — whatever its own ledger holds, so a newer recipe the drain approved
+   counts only once the slice is rebased onto it; for every other workstream its governing design,
+   {:design {:seq n}}; nil when it has neither. A slice's yardstick is never a :design, and nothing
+   is written on its ledger to make one: `governing-design` still reads its own ledger alone."
+  [project ws-id w]
+  (if (drain/slice? w)
+    (some->> (drain/slice-version w) (hash-map :seq) (hash-map :recipe))
+    (some->> (governing-design project ws-id) :seq (hash-map :seq) (hash-map :design))))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any [:maybe :map] :any] :map]}
   qa*
-  "The QA reading of workstream `ws-id`, given its current span `w`, its governing design `design`
-   (stamped, or nil) and whether its project declares :qa — `declared?`, which the caller reads
-   off the registry, because standing reads no registry.
+  "The QA reading of workstream `ws-id`, given its current span `w`, its QA yardstick `yardstick`
+   (`qa-yardstick`, or nil) and whether its project declares :qa — `declared?`, which the caller
+   reads off the registry, because standing reads no registry.
 
    {:state s :plan <seq> :surface :product|:none :walks [<seq> …] :earlier [<seq> …]}. The plan
-   it stands on is the newest :qa-plan citing the governing design, in every state, and there is
+   it stands on is the newest :qa-plan citing that yardstick, in every state, and there is
    none when no plan cites it — then :plan and :surface are absent. :walks are that plan's walks
    recorded after the newest build (`newest-build`): a walk observes the build it follows, so one
    recorded before a later build says nothing about the change as it stands. Of those, the NEWEST
@@ -783,11 +797,10 @@
    Derived on every read from the plans, the walks and the builds, and stored nowhere. Every
    reader of a workstream's QA — the fold, the arc, show, the brief — asks this, and takes the
    plan from it."
-  [project ws-id w design declared?]
-  (let [dseq  (:seq design)
-        plans (readable project ws-id w :qa-plan)
-        plan  (when (and dseq (not= ::unreadable plans))
-                (->> plans (filter #(= dseq (get-in % [:design :seq]))) last))
+  [project ws-id w yardstick declared?]
+  (let [plans (readable project ws-id w :qa-plan)
+        plan  (when (and yardstick (not= ::unreadable plans))
+                (->> plans (filter #(= yardstick (select-keys % [:design :recipe]))) last))
         built (or (:seq (newest-build w)) 0)
         all   (when (= :product (:surface plan))
                 (let [ws* (readable project ws-id w :qa-walk)]
@@ -816,7 +829,8 @@
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :map]}
   qa
   "The QA reading of workstream `ws-id` as `qa*` answers it, reading the workstream's current
-   span and governing design itself; `declared?` is whether its project declares :qa."
+   span and QA yardstick itself; `declared?` is whether its project declares :qa."
   [project ws-id declared?]
-  (let [w (some-> (ws/read-ws project ws-id) (update :entries generation/current-span))]
-    (qa* project ws-id (or w {:entries []}) (governing-design project ws-id) declared?)))
+  (let [whole (ws/read-ws project ws-id)
+        w     (some-> whole (update :entries generation/current-span))]
+    (qa* project ws-id (or w {:entries []}) (when whole (qa-yardstick project ws-id whole)) declared?)))

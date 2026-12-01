@@ -3,6 +3,7 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.record.drain :as drain]
             [canvas.coordinator.record.generation :as generation]
             [canvas.coordinator.report.model :as model]
             [canvas.coordinator.record.state :refer [WorkstreamId]]
@@ -123,15 +124,22 @@
     "The index row of the newest record of the change being built — a kind the registry's
      build-kinds names — or nil: what a review is judged after and a QA walk observes."
     {:signature [:=> [:catn [:w :any]] [:maybe :map]]})
+  (Operation qa-yardstick
+    "What a workstream's QA plan cites and the QA reading counts plans by: for a slice, the recipe
+     version it runs under on its drain, as {:recipe {:seq v}}; for every other workstream its
+     governing design, as {:design {:seq n}} — or nil when it has neither. A slice's yardstick is
+     never a :design, and nothing is written on its ledger to make one."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:w :any]] [:maybe :map]]
+     :delegates [drain/slice? drain/slice-version governing-design]})
   (Operation qa*
-    "The QA reading over a workstream's current span and governing design, told by its caller
+    "The QA reading over a workstream's current span and QA yardstick, told by its caller
      whether the project declares :qa: its state — :off, :not-applicable, :owed, :failed or :passed
-     — the newest plan citing the governing design it stands on, with that plan's surface, the
+     — the newest plan citing that yardstick it stands on, with that plan's surface, the
      plan's walks recorded after the newest build, and, as :earlier, those recorded before it."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:w :any] [:design [:maybe :map]]
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:w :any] [:yardstick [:maybe :map]]
                         [:declared? :any]] :map]
      :delegates [workstream/entries-of newest-build]})
   (Operation qa
-    "The QA reading, reading the workstream's current span and governing design itself."
+    "The QA reading, reading the workstream's current span and QA yardstick itself."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:declared? :any]] :map]
-     :delegates [qa* governing-design generation/current-span]}))
+     :delegates [qa* qa-yardstick generation/current-span]}))
