@@ -1536,6 +1536,18 @@ layers, it is not yours"))
     (is (str/includes? out "say nothing")
         "out of range is the commonest answer and it is a silence, not a miss")))
 
+(deftest a-set-aside-the-verdict-dismissed-reaches-the-next-runs-reviewer-with-why
+  ;; A set-aside is ruled only by the verdict. A reviewer never told of the
+  ;; dismissal raised the same observation again as a fresh finding.
+  (let [out (prompts/standing-needs-block
+             {:round 3 :verdict :sound
+              :dismissed [{:observation "does not forward Range requests"
+                           :evidence "viewer.clj:40 — the proxy streams whole files only"}]})]
+    (is (str/includes? out "does not forward Range requests\n  dismissed: viewer.clj:40"))
+    (is (str/includes? out "disagrees with a recorded call"))
+    (is (not (str/includes? out "LEFT THIS OUTSTANDING"))
+        "a verdict that left only dismissals asks the reviewer about nothing else")))
+
 (deftest a-run-with-no-standing-item-tells-the-reviewer-nothing
   (is (nil? (prompts/standing-needs-block nil)))
   (is (nil? (prompts/standing-needs-block {:round 1 :verdict :sound}))

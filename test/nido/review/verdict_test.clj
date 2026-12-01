@@ -413,17 +413,21 @@
    "standing_answered"   [{"index" 0 "answer" "the suite ran green"}]
    "inherited_answered"  [{"id" "row-1" "evidence" "invoice.clj:52 — the guard is there"}]
    "contested_closes"    [{"id" "h-closed" "reason" "the reader still re-rounds"}]
+   "set_aside_ruled"     [{"index" 0 "ruling" "dismissed"
+                           "evidence" "invoice.clj:12 — the guard rounds once"}]
    "unmet_lifted"        [{"invariant" "a total is rounded exactly once"
                            "changed"   "invoice.clj:40 — the reader no longer sums"}]
    "pressure"            "the aggregate boundary carries the invoice's summing too"
-   "needs"               "move the sum back behind the aggregate"})
+   "needs"               "move the sum back behind the aggregate"
+   "advice_kept"         [0]})
 
 (def ^:private a-run-holding-what-the-template-names
   "A terminal ctx holding an inherited row and a closed finding under the ids
    `template-answer` names, so neither answer is dropped as naming nothing."
   {:findings [{:handle "h-closed" :title "re-rounds" :disposition :closed}]
    :history  []
-   :carry    {:inherited-open [{:id "row-1" :title "unguarded" :disposition :fix}]}})
+   :carry    {:inherited-open [{:id "row-1" :title "unguarded" :disposition :fix}]
+              :set-aside [{:layer "invoice" :round 1 :observation "rounds twice?" :why "unsure"}]}})
 
 (defn- template-fields
   "The fields verdict.clj's JSON template asks a judge to fill, read off a built
@@ -452,12 +456,14 @@
                           (fenced (json/generate-string (assoc template-answer "verdict" v)))
                           2 3)
                          (verdict/against-the-run a-run-holding-what-the-template-names
-                                                  ["confirm the suite passes"] nil))]
+                                                  ["confirm the suite passes"] nil)
+                         (#'verdict/with-advice [{:text "reconcile the badge" :since-seq 12}]))]
           (is (= #{:format :verdict :round :design-seq :reason
                    :invariants-held :invariants-unverified :invariants-broken
                    :load-bearing-held :load-bearing-broken
                    :findings-classified :unraised :standing-answered
-                   :inherited-answered :contested-closes :pressure :needs}
+                   :inherited-answered :contested-closes :set-aside-ruled :pressure :needs
+                   :advice}
                  (set (keys parsed)))
               "parse keeps every field the template asked for, whatever the
                verdict — it is not the place a branch's vocabulary is applied")
@@ -1609,13 +1615,66 @@
                  (str/includes? p "The tree is the one")))
         "a verdict that recorded no tree supports no claim about movement either way")))
 
-(deftest a-judge-that-finds-nothing-moved-carries-the-advice-word-for-word
-  ;; Told not to restate the advice, a judge dropped it and moved its facts into
-  ;; `unraised`, so the decision it asked a person for left the ledger.
+(deftest earlier-advice-is-offered-by-index-with-the-entry-it-was-first-given-in
+  ;; Asked to copy earlier advice into `needs` word for word, a judge prefixed it
+  ;; `Copied from the earlier verdict, still owed.` once per verdict, so the label
+  ;; piled up and nothing said how old the advice was.
   (let [p (verdict/build-prompt {:design design :prior standing
                                  :findings [] :history [] :rounds 2})]
-    (is (str/includes? p "advice into `needs` WORD FOR WORD"))
-    (is (str/includes? p "do NOT restate it, drop it, or move it into\n  `unraised`"))))
+    (is (str/includes? p "0: (owed since entry 12) reconcile the indicator with the header badge"))
+    (is (str/includes? p "Keep each\n  piece of its advice by index in `advice_kept`"))
+    (is (not (str/includes? p "WORD FOR WORD")))))
+
+(deftest advice-items-age-from-the-entry-that-first-gave-them
+  (is (= [{:text "reconcile the indicator with the header badge, or say why both" :since-seq 12}]
+         (#'verdict/advice-items standing))
+      "a verdict recorded before advice was itemised offers its :needs as one item")
+  (is (= [{:text "old" :since-seq 4} {:text "new" :since-seq 9}]
+         (#'verdict/advice-items {:seq 20 :carried-from 9
+                                :advice [{:text "old" :since-seq 4} {:text "new"}]}))
+      "an item with no age is the entry's own, and a carried entry's own is the one it was carried from")
+  (is (= [] (#'verdict/advice-items {:seq 3 :needs "  "}))))
+
+(deftest kept-advice-is-carried-with-its-age-and-new-advice-comes-first
+  (let [offered [{:text "say why both badges" :since-seq 12} {:text "rename the flag" :since-seq 30}]
+        v (#'verdict/with-advice {:verdict :strained :needs " amend the record "
+                                ::verdict/advice-kept [1 1 7]}
+                               offered)]
+    (is (= [{:text "amend the record"} {:text "rename the flag" :since-seq 30}] (:advice v))
+        "a kept index is carried once; one outside what was offered names nothing")
+    (is (= "amend the record\n\n(owed since entry 30) rename the flag" (:needs v))
+        ":needs stays the one string every reader of advice reads, its age from the data")
+    (is (not (contains? v ::verdict/advice-kept))))
+  (is (= {:verdict :sound}
+         (#'verdict/with-advice {:verdict :sound} [{:text "x" :since-seq 1}]))
+      "advice the judge did not keep is let go"))
+
+(deftest each-set-aside-is-ruled-by-index-and-recorded-in-its-own-words
+  ;; With no slot for a dismissal, dismissed set-asides left no record and came
+  ;; back in a later run as fresh findings.
+  (let [final {:findings [] :history []
+               :carry {:set-aside [{:layer "route" :round 1 :observation "reads twice" :why "cheap"}
+                                   {:layer "view" :round 2 :observation "label drifts" :why "style"}]}}
+        v (verdict/against-the-run
+           {:format :design-verdict :verdict :sound :round 2 :design-seq 3 :reason "r"
+            ::verdict/set-aside-ruled [{:index 1 :ruling :dismissed :evidence "view.clj:4 — one label"}
+                                       {:index 1 :ruling :confirmed :evidence "view.clj:9 — again"}
+                                       {:index 5 :ruling :dismissed :evidence "x.clj:1 — nothing"}
+                                       {:index 0 :ruling :confirmed :evidence "route.clj:7 — reads twice"}]}
+           final [] nil)]
+    (is (= [{:observation "reads twice" :layer "route" :round 1 :ruling :confirmed
+             :evidence "route.clj:7 — reads twice"}
+            {:observation "label drifts" :layer "view" :round 2 :ruling :dismissed
+             :evidence "view.clj:4 — one label"}]
+           (:set-aside-ruled v)))
+    (is (= v (report/validate-event :design-verdict v)))))
+
+(deftest the-set-aside-list-is-numbered-and-kept-out-of-the-findings
+  (let [p (verdict/build-prompt {:design design :findings [] :history [] :rounds 1
+                                 :set-aside [{:layer "route" :round 1 :observation "reads twice" :why "cheap"}]})]
+    (is (str/includes? p "0: route, round 1: reads twice — set aside: cheap"))
+    (is (str/includes? p "a fresh reading, even where an earlier verdict's advice covers the same"))
+    (is (str/includes? p "never name one in findings_classified"))))
 
 (def ^:private unmet-prior
   (assoc standing :invariants-unmet [{:invariant "a total is rounded exactly once"
@@ -1793,7 +1852,7 @@
     (is (str/includes? p "layer-4: admin and jobs' direct Persistence calls")
         "a gap a brief deferred must not read as reviewer blindness")
     (is (not (str/includes? p "layer-1:")) "a layer that declared nothing has no row")
-    (is (str/includes? p "materials, round 1: read_passage marks a page")
+    (is (str/includes? p "0: materials, round 1: read_passage marks a page")
         "a mismatch a reviewer already read is confirmed or dismissed, not re-derived")
     (is (str/includes? p "Decide whether this round is phase 1's boundary")
         "advice survives an amendment instead of being re-spent per record")

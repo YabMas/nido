@@ -432,7 +432,7 @@
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :string]]}
   standing-needs-block
   "The item an earlier run's design verdict left outstanding, put to the one
-   reader that can turn it into work.
+   reader that can turn it into work, and the set-asides that verdict dismissed.
 
    A verdict is written after the loop has returned, so it has no reader inside a
    run at all: it names a defect at a file and a line, and the next run's
@@ -451,22 +451,30 @@
    Stated as one round's judgment with its verdict, not as a standing truth, for
    the reason `prior-fixes-block` states an account as a claim: a reviewer told
    something authoritative stops reading the diff."
-  [{:keys [round verdict needs]}]
-  (when needs
+  [{:keys [round verdict needs dismissed]}]
+  (when (or needs (seq dismissed))
     (str
-     "AN EARLIER RUN'S DESIGN VERDICT LEFT THIS OUTSTANDING.\n\n"
-     "After round " round " of an earlier run the design was judged "
-     (name verdict) ", and\n"
-     "this was left open:\n\n"
-     needs "\n\n"
-     "That judgment read a different tree than the one below, so whether it is\n"
-     "still true is a question, not a fact. Check it against the range:\n"
-     "- Still true, and inside what you are reviewing: report it as a finding\n"
-     "  like any other, at the lines you found it. That is the only way it\n"
-     "  becomes work — nothing downstream of a verdict can act on one.\n"
-     "- Already answered by the code, or outside this range: say nothing. Do\n"
-     "  NOT report it back on the strength of this text; a finding nobody\n"
-     "  verified costs the next round exactly what a real one does.\n\n")))
+     (when needs
+       (str
+        "AN EARLIER RUN'S DESIGN VERDICT LEFT THIS OUTSTANDING.\n\n"
+        "After round " round " of an earlier run the design was judged "
+        (name verdict) ", and\n"
+        "this was left open:\n\n"
+        needs "\n\n"
+        "That judgment read a different tree than the one below, so whether it is\n"
+        "still true is a question, not a fact. Check it against the range:\n"
+        "- Still true, and inside what you are reviewing: report it as a finding\n"
+        "  like any other, at the lines you found it. That is the only way it\n"
+        "  becomes work — nothing downstream of a verdict can act on one.\n"
+        "- Already answered by the code, or outside this range: say nothing. Do\n"
+        "  NOT report it back on the strength of this text; a finding nobody\n"
+        "  verified costs the next round exactly what a real one does.\n\n"))
+     (when (seq dismissed)
+       (str
+        "AN EARLIER RUN'S DESIGN VERDICT DISMISSED THESE, which a reviewer had set aside:\n"
+        (str/join "\n" (map #(str "- " (:observation %) "\n  dismissed: " (:evidence %)) dismissed))
+        "\n\nRaising one as a finding disagrees with a recorded call: do it only where\n"
+        "the code shows what that evidence missed, and say what it missed.\n\n")))))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :string]]}
   prior-open-block

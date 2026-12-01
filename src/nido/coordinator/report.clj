@@ -2854,6 +2854,25 @@
      [:why-no-finding {:optional true} [:maybe string?]]]]
    [:answer string?]])
 
+(def SetAsideRuling
+  "A reviewer's set-aside of the run, ruled by the design judge: `:confirmed`
+   (it is also a row in `:unraised` or in `:needs`) or `:dismissed`, with the
+   file:line that shows it. `:observation` is the reviewer's own words, so the
+   next run's reviewers can be shown a dismissal and know what it was about."
+  [:map {:closed true}
+   [:observation string?]
+   [:layer {:optional true} [:maybe string?]]
+   [:round {:optional true} [:maybe int?]]
+   [:ruling [:enum :confirmed :dismissed]]
+   [:evidence string?]])
+
+(def AdviceItem
+  "One piece of a verdict's advice to a person. `:since-seq` is the verdict
+   entry it was first given in; absent, it is the entry that holds it."
+  [:map {:closed true}
+   [:text string?]
+   [:since-seq {:optional true} int?]])
+
 (def InheritedAnswer
   "A row the last run left owed that the judge found settled in the code, by the
    row's id, with the evidence. The verdict is the only reader a row placed on no
@@ -2913,11 +2932,15 @@
    [:standing-answered {:optional true} [:vector StandingAnswer]]
    [:inherited-answered {:optional true} [:vector InheritedAnswer]]
    [:contested-closes {:optional true} [:vector ContestedClose]]
+   [:set-aside-ruled {:optional true} [:vector SetAsideRuling]]
    [:off-record {:optional true} [:vector OffRecordId]]
    ;; Where a boundary is under structural pressure, found with or without a
    ;; finding — its own field, so it is not advice beside a landing chore.
    [:pressure {:optional true} string?]
-   [:needs {:optional true} string?]])
+   [:needs {:optional true} string?]
+   ;; :needs as items, each with the entry it was first given in. :needs is
+   ;; their rendering, the newest first, and what every reader of advice reads.
+   [:advice {:optional true} [:vector AdviceItem]]])
 
 (defn- design-verdict-branch
   "One verdict's branch of `DesignVerdict`: every field, with `required` naming
@@ -6258,7 +6281,8 @@
 (defn- design-verdict->markdown
   [{:keys [verdict round reason invariants-held invariants-broken invariants-unmet
            invariants-unverified invariants-pending load-bearing-held load-bearing-broken
-           findings-classified unraised standing-answered pressure off-record needs carried-from]}]
+           findings-classified unraised standing-answered set-aside-ruled pressure off-record needs
+           carried-from]}]
   (str/join
    "\n"
    (remove nil?
@@ -6306,6 +6330,10 @@
         (cons "\n## Standing items the verdict answered"
               (for [{:keys [item answer]} standing-answered]
                 (str "- " item "\n  - " answer))))
+      (when (seq set-aside-ruled)
+        (cons "\n## What reviewers set aside, ruled"
+              (for [{:keys [observation ruling evidence]} set-aside-ruled]
+                (str "- [" (name ruling) "] " observation "\n  - " evidence))))
       (when pressure ["\n## Where the design is under pressure" pressure])
       (when needs [(str "\n## " (verdict-needs-heading verdict)) needs])
       (when (seq off-record)

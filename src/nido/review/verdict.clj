@@ -128,6 +128,28 @@
          "Invariants marked \"holds always\" are the ones that must be true at\n"
          "EVERY phase boundary, including this one; judge those normally.\n")))
 
+(defn- advice-items
+  "`v`'s advice to a person as items, each stamped with the verdict entry it was
+   first given in: its `:advice`, or for a verdict recorded before advice was
+   itemised its whole `:needs` as one item. An item with no `:since-seq` was
+   given in `v` itself, the entry a carried verdict was carried from."
+  [v]
+  (let [here (or (:carried-from v) (:seq v))]
+    (into []
+          (map (fn [item] (cond-> item (and here (nil? (:since-seq item))) (assoc :since-seq here))))
+          (or (:advice v)
+              (when-not (str/blank? (str (:needs v))) [{:text (str/trim (str (:needs v)))}])))))
+
+(defn- advice-line
+  "An advice item as a person reads it: its age from the entry it was first given in."
+  [{:keys [text since-seq]}]
+  (str (when since-seq (str "(owed since entry " since-seq ") ")) text))
+
+(defn- advice-list
+  "`items` numbered, for a judge to keep by index in `advice_kept`."
+  [items]
+  (str/join "\n" (map-indexed (fn [i item] (str i ": " (advice-line item))) items)))
+
 (defn- prior-verdict-section
   "The standing answer — what this pass last concluded about this same design
    record — and what a fresh pass owes it.
@@ -172,8 +194,8 @@
          (when-let [u (seq (:unraised prior))]
            (str "It found these defects in the code that no round raised:\n"
                 (bullets (map #(str (:where %) " — " (:what %)) u)) "\n"))
-         (when-let [n (:needs prior)]
-           (str "And it advised:\n" n "\n"))
+         (when-let [items (seq (advice-items prior))]
+           (str "And it advised a person:\n" (advice-list items) "\n"))
          "Round numbers in it are that run's. Cite it by its entry, never as `round N`.\n"
          (cond
            (seq (:labels moved))
@@ -198,40 +220,43 @@
          "\n"
          "That verdict STANDS unless something moved it, and your job is to say\n"
          "which:\n"
-         "- Nothing moved: reach the same verdict and say so in a line. Copy its\n"
-         "  advice into `needs` WORD FOR WORD — it is addressed to a person who may\n"
-         "  not have acted on it yet, so do NOT restate it, drop it, or move it into\n"
-         "  `unraised`. And do NOT answer `unchanged` — copy every defect above\n"
-         "  that is still in the code into `unraised` as it stands. A pointer to an\n"
-         "  earlier verdict is lost the moment the earlier verdict stops being shown.\n"
+         "- Nothing moved: reach the same verdict and say so in a line. Keep each\n"
+         "  piece of its advice by index in `advice_kept` — it is addressed to a\n"
+         "  person who may not have acted on it yet, and it is carried in its own\n"
+         "  words with its age, so do NOT copy or restate it in `needs`.\n"
+         "  And do NOT answer `unchanged` — copy every defect above that is still\n"
+         "  in the code into `unraised` as it stands. A pointer to an earlier\n"
+         "  verdict is lost the moment the earlier verdict stops being shown.\n"
          "- Something moved: name WHAT — a layer that changed, a finding that\n"
          "  contradicts it, an invariant this round confirmed, a boundary since\n"
-         "  repaired — and reach the verdict that follows from it.\n"
+         "  repaired — and reach the verdict that follows from it. Keep in\n"
+         "  `advice_kept` the advice that still stands; leave out what it answered.\n"
          "Overturning it is allowed. Re-deriving it from scratch is not.\n")))
 
 (defn- amended-section
   "What a verdict against the record this one superseded left for later, put to
    the judge to carry or let go — `amended` is `stages/across-amendment`: its
-   `:unraised` rows and its `:needs`. Its verdict is not offered, since it judged
+   `:unraised` rows and its advice, see `advice-items`. Its verdict is not offered, since it judged
    another record; these are, because the judge is the one reader that writes
    `unraised` and `needs`, and what it is never shown is lost after the first run
    on the new record — one question about the phase boundary was answered from
    scratch three times, in three wordings, across two amendments."
-  [{rows :unraised needs :needs}]
-  (when (or (seq rows) (not (str/blank? (str needs))))
-    (str "\nBEFORE THE DESIGN RECORD WAS LAST AMENDED, the verdict against the record\n"
-         "it replaced left these. That verdict judged another record, so do not weigh\n"
-         "its conclusion.\n"
-         (when (seq rows)
-           (str "It found these defects in the code that no round raised, and the\n"
-                "amendment does not name them:\n"
-                (bullets (map #(str (:where %) " — " (:what %)) rows)) "\n"
-                "Read each defect where it stands now, and copy every one still in the\n"
-                "code into `unraised` under the bar below.\n"))
-         (when-not (str/blank? (str needs))
-           (str "It advised a person:\n" needs "\n"
-                "Re-check each piece against what the amendment changed. Copy what still\n"
-                "stands into `needs` as it is worded; drop what the amendment answered.\n")))))
+  [{rows :unraised :as amended}]
+  (let [items (when amended (advice-items amended))]
+    (when (or (seq rows) (seq items))
+      (str "\nBEFORE THE DESIGN RECORD WAS LAST AMENDED, the verdict against the record\n"
+           "it replaced left these. That verdict judged another record, so do not weigh\n"
+           "its conclusion.\n"
+           (when (seq rows)
+             (str "It found these defects in the code that no round raised, and the\n"
+                  "amendment does not name them:\n"
+                  (bullets (map #(str (:where %) " — " (:what %)) rows)) "\n"
+                  "Read each defect where it stands now, and copy every one still in the\n"
+                  "code into `unraised` under the bar below.\n"))
+           (when (seq items)
+             (str "It advised a person:\n" (advice-list items) "\n"
+                  "Re-check each piece against what the amendment changed. Keep what still\n"
+                  "stands by index in `advice_kept`; leave out what the amendment answered.\n"))))))
 
 (defn- out-of-scope-section
   "What each layer's brief declared out of scope — `toc`, `stages/build-toc`'s
@@ -252,20 +277,29 @@
 
 (defn- set-aside-section
   "What reviewers of this run saw and judged below the bar for a finding —
-   `rows`, the carry's `:set-aside` — or nil when there is none. Each is a
-   reading somebody already paid for: a judge not shown one re-derived a
+   `rows`, the carry's `:set-aside` — numbered, or nil when there is none. Each
+   is a reading somebody already paid for: a judge not shown one re-derived a
    record/code mismatch a round-1 reviewer had named and set aside, at the cost
-   of a whole pass."
+   of a whole pass.
+
+   Ruled one by one, by index, in `set_aside_ruled`. Asked only to confirm or
+   dismiss them, a judge recorded no dismissal anywhere — the next run raised the
+   same observation as a fresh finding — or let an earlier verdict's advice on a
+   neighbouring subject stand in for the ruling."
   [rows]
   (when (seq rows)
-    (str "\nSEEN AND SET ASIDE BY A REVIEWER — below the bar for a finding, with why:\n"
-         (bullets (map (fn [{:keys [layer round observation why]}]
-                         (str (or layer "the branch") (when round (str ", round " round)) ": "
-                              observation (when-not (str/blank? (str why)) (str " — set aside: " why))))
-                       rows))
-         "\nConfirm or dismiss each against the code before you re-derive anything:\n"
-         "one that is a defect goes in `unraised`, one where the record and the code\n"
-         "disagree goes in `needs`.\n")))
+    (str "\nSEEN AND SET ASIDE BY A REVIEWER OF THIS RUN — below the bar for a finding:\n"
+         (->> rows
+              (map-indexed (fn [i {:keys [layer round observation why]}]
+                             (str i ": " (or layer "the branch") (when round (str ", round " round)) ": "
+                                  observation
+                                  (when-not (str/blank? (str why)) (str " — set aside: " why)))))
+              (str/join "\n"))
+         "\nRule EACH in set_aside_ruled, by its index, against the code as it is now —\n"
+         "a fresh reading, even where an earlier verdict's advice covers the same\n"
+         "subject. Confirmed: it is also a row in `unraised` (a defect) or in `needs`\n"
+         "(the record and the code disagree). Dismissed: the evidence says why it is\n"
+         "not one. These are not findings: never name one in findings_classified.\n")))
 
 (defn- standing-section
   "The terminal warden's standing items — `report/stopped-on`'s `:standing` —
@@ -627,11 +661,14 @@
    " \"standing_answered\": [{\"index\": 0, \"answer\": \"...\"}],\n"
    " \"inherited_answered\": [{\"id\": \"...\", \"evidence\": \"file:line — ...\"}],\n"
    " \"contested_closes\": [{\"id\": \"...\", \"reason\": \"...\"}],\n"
+   " \"set_aside_ruled\": [{\"index\": 0, \"ruling\": \"confirmed|dismissed\", \"evidence\": \"file:line — ...\"}],\n"
    " \"unmet_lifted\": [{\"invariant\": \"...\", \"changed\": \"file:line — ...\"}],\n"
    " \"pressure\": \"...\",\n"
-   " \"needs\": \"...\"}\n\n"
+   " \"needs\": \"...\",\n"
+   " \"advice_kept\": [0]}\n\n"
    "- findings_classified: name each finding by the handle shown before its\n"
-   "  title, then say what it is.\n"
+   "  title, then say what it is. Only findings: a set-aside is ruled in\n"
+   "  set_aside_ruled.\n"
    "- unraised: every DEFECT you found in the code that no round raised,\n"
    "  one row each, located at a file and line — whatever the verdict. It is\n"
    "  the only way such a defect reaches the next run's reviewers, and they\n"
@@ -658,12 +695,17 @@
    "  a-repair list above, each with the evidence in the code. Leave it empty\n"
    "  when there is neither list.\n"
    "- contested_closes: only handles from the closed-by-the-warden list.\n"
+   "- set_aside_ruled: one row for EVERY index in the set-aside list, each\n"
+   "  with the file:line its ruling rests on. Empty when there is no list.\n"
    "- unmet_lifted: only invariants your last verdict named unmet, each with\n"
    "  what changed in the code since. Leave it empty otherwise.\n"
    "- needs: what a PERSON should do or decide — advice, a record to amend,\n"
    "  a chore before landing. Never a defect in the code; those go in\n"
-   "  unraised. Never a structural pressure; that goes in pressure. Leave it\n"
-   "  empty when there is nothing to say.\n"
+   "  unraised. Never a structural pressure; that goes in pressure. Only NEW\n"
+   "  advice: what an earlier verdict advised is kept by index in advice_kept,\n"
+   "  never copied here. Leave it empty when there is nothing new to say.\n"
+   "- advice_kept: the indexes of the earlier verdict's advice that still\n"
+   "  stands. Empty when it showed none, or none still stands.\n"
    "- pressure: where a boundary of the design is under structural pressure,\n"
    "  whether findings clustered on it or you found it reading the code with\n"
    "  no finding at all. Empty when there is none.\n"
@@ -783,6 +825,20 @@
 
             (not (str/blank? (str (:pressure m))))
             (assoc :pressure (str/trim (str (:pressure m))))
+
+            (seq (:set_aside_ruled m))
+            (assoc ::set-aside-ruled
+                   (into []
+                         (keep (fn [{:keys [index ruling evidence]}]
+                                 (let [r (keyword (str/trim (str ruling)))
+                                       e (str/trim (str evidence))]
+                                   (when (and (integer? index) (#{:confirmed :dismissed} r)
+                                              (not (str/blank? e)))
+                                     {:index index :ruling r :evidence e}))))
+                         (:set_aside_ruled m)))
+
+            (seq (:advice_kept m))
+            (assoc ::advice-kept (into [] (filter integer?) (:advice_kept m)))
 
             (not (str/blank? (str (:needs m))))
             (assoc :needs (str (:needs m))))))
@@ -1517,6 +1573,9 @@
      index outside it names nothing and is dropped. The item, not its text,
      because `answers-standing?` retires it by value — recorded as the printed
      map, the answer matched no item and every answered one was republished.
+   - A set-aside ruling names a reviewer's set-aside of this run by index, and
+     is recorded with that set-aside's own words; an index outside them names
+     nothing and is dropped, and so is a second ruling of one index.
    - An inherited answer or a contested close naming an id this run is not
      holding — no unanswered inherited row, no finding a warden closed — names
      nothing it could settle or reopen, and is dropped.
@@ -1563,15 +1622,28 @@
                                        (cond-> {:item (standing-text s) :answer answer}
                                          (map? s) (assoc :standing s))))))
                         (::standing-answers v))
+        asides    (vec (get-in final [:carry :set-aside]))
+        ruled     (->> (::set-aside-ruled v)
+                       (filter #(< -1 (:index %) (count asides)))
+                       (reduce (fn [m r] (cond-> m (not (contains? m (:index r))) (assoc (:index r) r)))
+                               (sorted-map))
+                       vals
+                       (mapv (fn [{:keys [index ruling evidence]}]
+                               (let [{:keys [observation layer round]} (nth asides index)]
+                                 (cond-> {:observation (str observation) :ruling ruling :evidence evidence}
+                                   layer (assoc :layer (str layer))
+                                   (integer? round) (assoc :round round))))))
         closed    (into #{} (map finding-key) (closed-across-run final))
         contested (into [] (filter #(contains? closed (:id %))) (::contested-closes v))
         hashes    (sort (map str (:patch-hashes final)))]
     (cond-> (-> (dissoc v ::standing-answers ::inherited-answers ::contested-closes
-                        ::unmet-lifted :unraised :invariants-held :invariants-unverified)
+                        ::unmet-lifted ::set-aside-ruled :unraised :invariants-held
+                        :invariants-unverified)
                 (update :reason lifted-reason prior (::unmet-lifted v)))
       (seq unraised) (assoc :unraised unraised)
       (seq inherited) (assoc :inherited-answered inherited)
       (seq contested) (assoc :contested-closes contested)
+      (seq ruled)    (assoc :set-aside-ruled ruled)
       (seq held)     (assoc :invariants-held held)
       (seq unver)    (assoc :invariants-unverified unver)
       (seq unmet)    (assoc :invariants-unmet unmet)
@@ -1789,6 +1861,25 @@
         (phase/progress (standing/governing-design project ws-id) (:entries w))))
     (catch Exception _ nil)))
 
+(defn- with-advice
+  "`v` with its advice as items: its own `:needs`, new in this entry, then each of
+   `offered` — `advice-items` of the verdict the judge was shown — that it kept
+   by index, with the entry it was first given in. `:needs` becomes their
+   rendering, each kept item headed by its age, so every reader of advice reads
+   it unchanged.
+
+   Kept by index, because asked to copy earlier advice into `needs` word for word
+   a judge prefixed it `Copied from the earlier verdict, still owed.` — once per
+   verdict, so the label piled up and said nothing of how old the advice was."
+  [v offered]
+  (let [kept  (into [] (comp (filter #(< -1 % (count offered))) (distinct) (map offered))
+                    (::advice-kept v))
+        fresh (some-> (:needs v) str/trim not-empty)
+        items (cond->> kept fresh (into [{:text fresh}]))]
+    (cond-> (dissoc v ::advice-kept :needs :advice)
+      (seq items) (assoc :advice items
+                         :needs (str/join "\n\n" (map advice-line items))))))
+
 (defn- amended-carry
   "`stages/across-amendment`, or nil when the ledger could not be read — for
    `plan-progress`'s reason: an unread carry is a prompt the pass can still
@@ -1830,6 +1921,7 @@
         (carried-forward prior)
         (let [baseline (stages/discover-baseline cwd design)
               progress (plan-progress cwd)
+              amended (when-not prior (amended-carry cwd design))
               prompt (build-prompt
                       {:design design
                        :baseline baseline
@@ -1847,7 +1939,7 @@
                        :parks (open-parks final #{})
                        :progress progress
                        :standing standing
-                       :amended (when-not prior (amended-carry cwd design))
+                       :amended amended
                        :drift (:drift final)
                        :toc (:toc final)
                        :set-aside (get-in final [:carry :set-aside])})
@@ -1876,6 +1968,7 @@
                                     (pending-claims design progress))
                     (against-the-run final standing prior)
                     (outside-the-change (get-in report [:target :files]))
+                    (with-advice (advice-items (or prior amended)))
                     (as-> v (cond-> v (seq (:unraised v))
                               (update :unraised #(stages/written-by cwd final %))))
                     (cond-> run-id (assoc :run-id run-id)))))))))

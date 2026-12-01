@@ -2729,8 +2729,9 @@
                 needs (when-not (report/verdict-invalidates (:verdict v))
                         (not-empty (str/trim (str (:needs v)))))]
             (when (or (seq rows) needs)
-              (cond-> (assoc (dissoc v :needs) :unraised rows)
-                needs (assoc :needs needs)))))))))
+              (cond-> (assoc (dissoc v :needs :advice) :unraised rows)
+                needs (assoc :needs needs)
+                (and needs (seq (:advice v))) (assoc :advice (:advice v))))))))))
 
 (defn ^{:malli/schema [:=> [:cat :Path :any] [:maybe :map]]}
   standing-needs
@@ -2764,16 +2765,24 @@
    :standing-challenged put their :needs to a person — that is what makes them
    decisions — and `tasks.nido-review/parked-blocker` already carries one to the
    gate. Seeding it here as well would have a reviewer raise, and a fixer patch,
-   the very question a human was asked to answer."
+   the very question a human was asked to answer.
+
+   `:dismissed` is each reviewer set-aside that verdict dismissed, with its
+   evidence. A set-aside is ruled only by the verdict, so a reviewer never told
+   of the dismissal raised the same observation again as a fresh finding."
   [cwd files]
   (when-let [design (discover-design-record cwd)]
     (when-let [v (or (discover-prior-verdict cwd design) (across-amendment cwd design))]
-      (let [rows (cond->> (:unraised v)
-                   (seq files) (filter #(in-files? files (:where %))))]
+      (let [rows      (cond->> (:unraised v)
+                        (seq files) (filter #(in-files? files (:where %))))
+            dismissed (filterv #(= :dismissed (:ruling %)) (:set-aside-ruled v))]
         (when (and (not (report/verdict-invalidates (:verdict v)))
-                   (seq rows))
-          {:round (:round v) :verdict (:verdict v)
-           :needs (str/join "\n" (map #(str "- " (:where %) " — " (:what %)) rows))})))))
+                   (or (seq rows) (seq dismissed)))
+          (cond-> {:round (:round v) :verdict (:verdict v)}
+            (seq rows)
+            (assoc :needs (str/join "\n" (map #(str "- " (:where %) " — " (:what %)) rows)))
+            (seq dismissed)
+            (assoc :dismissed (mapv #(select-keys % [:observation :evidence]) dismissed))))))))
 
 (def ^:private person-answers
   "The entry kinds that are a person answering the workstream's open questions:
