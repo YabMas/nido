@@ -1876,20 +1876,55 @@
                                   "person, and the walk is not recorded")))
                       {:seq n :uncast (vec uncast) :twice (vec twice) :extra (vec extra)})))))
 
+(defn- check-qa-plan-yardstick!
+  "A QA plan cites exactly the yardstick the QA reading will count it by, and nothing else: on a
+   drain slice the recipe version it runs under, {:recipe {:seq V}} — a :recipe entry on its
+   drain's ledger, read through `slice-version-here` because this stratum sits below the drain's
+   own readings — and on any other workstream a :design on its own ledger, {:design {:seq N}}. An
+   accepted plan the reading never counts would be a trap, so each refusal names the citation this
+   workstream's plan must carry."
+  [project w r]
+  (let [cited (select-keys r [:design :recipe])
+        birth (some->> (first (filter #(= :slice (:kind %)) (:entries w))) :seq (read-entry-at w))]
+    (when-not (= 1 (count cited))
+      (throw (ex-info (str "A QA plan cites exactly one of {:design {:seq N}} and {:recipe {:seq V}}"
+                           (if birth
+                             " — on this slice, the recipe version it runs under, as {:recipe {:seq V}}"
+                             " — here, the design it plans, as {:design {:seq N}}"))
+                      {:cited cited})))
+    (if birth
+      (let [v (slice-version-here w birth)
+            d (some->> (:drain birth) (read-ws project))
+            e (when (and d v) (->> (:entries d) (filter #(= v (:seq %))) first))
+            want (str "{:recipe {:seq " v "}}, the recipe version slice " (:id w) " runs under")]
+        (when-not (= v (get-in r [:recipe :seq]))
+          (throw (ex-info (str "A QA plan on a slice cites the recipe version the slice runs under, as " want
+                               (if (:design r)
+                                 " — a slice holds no design of its own, so a plan citing one is never counted"
+                                  (str " — not recipe version " (get-in r [:recipe :seq]))))
+                          {:cited cited :required {:recipe {:seq v}}})))
+        (when-not (= :recipe (:kind e))
+          (throw (ex-info (str "QA plan :recipe cites entry " v " on drain " (:drain birth) ", which is "
+                               (if e (str "a " (:kind e)) "not on that drain") " — expected a :recipe")
+                          {:seq v :kind (:kind e) :drain (:drain birth)}))))
+      (do (when-not (:design r)
+            (throw (ex-info (str "A QA plan here cites the design it plans, as {:design {:seq N}} — "
+                                 "only a drain slice's plan cites a recipe version")
+                            {:cited cited :required :design})))
+          (cites! w r [:design :seq] #{:design} "QA plan :design")))))
+
 (defn- check-qa-citations!
-  "A QA plan cites the :design it plans, and a QA walk the :qa-plan it walks — a :product plan,
+  "A QA plan cites its yardstick (`check-qa-plan-yardstick!`), and a QA walk the :qa-plan it walks — a :product plan,
    with exactly one result for every step id of it. A plan with no product surface has no steps to
    walk, and a walk missing a step, or naming one twice or one the plan lacks, did not walk the
    plan it cites; nor did one that does not cast the plan's roles (`check-qa-cast!`). Whether a
    walk's screenshots are kept is the writing verb's to check: their bytes
    are no ledger's."
-  [w kind payload]
+  [project w kind payload]
   (when (#{:qa-plan :qa-walk} kind)
     (let [r (edn/read-string payload)]
       (case kind
-        :qa-plan (do (when-not (get-in r [:design :seq])
-                       (throw (ex-info "A QA plan cites the design it plans, as {:design {:seq N}}" {})))
-                     (cites! w r [:design :seq] #{:design} "QA plan :design"))
+        :qa-plan (check-qa-plan-yardstick! project w r)
         :qa-walk (let [n    (get-in r [:plan :seq])
                        _    (cites! w r [:plan :seq] #{:qa-plan} "QA walk :plan")
                        plan (read-entry-at w n)]
@@ -1921,7 +1956,7 @@
   (refuse-design-between-phases! w kind)
   (check-baseline-citation! w kind payload)
   (check-standing-citations! w kind payload)
-  (check-qa-citations! w kind payload)
+  (check-qa-citations! project w kind payload)
   (check-fork-citation! project w kind payload)
   (check-merge-citation! project w kind payload)
   (check-intent-says-its-goal! w kind payload)
@@ -2109,7 +2144,7 @@
                 _     (refuse-design-between-phases! w (:kind entry))
                 _     (check-baseline-citation! w (:kind entry) payload)
                 _     (check-standing-citations! w (:kind entry) payload)
-                _     (check-qa-citations! w (:kind entry) payload)
+                _     (check-qa-citations! project w (:kind entry) payload)
                 _     (check-fork-citation! project w (:kind entry) payload)
                 _     (check-merge-citation! project w (:kind entry) payload)
                 _     (check-clearance-owed! w (:kind entry) payload)
