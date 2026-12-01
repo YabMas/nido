@@ -382,6 +382,16 @@
                       (if model? (str "[" id "] " statement) (str statement)))))
             (claim-model/claims design)))))
 
+(defn- appeals-to-invariant?
+  "Whether `text` uses the citation cue as a word of its prose. A token holding
+   `/` or `.clj` is a path, and a file named for an invariant is no appeal to
+   one."
+  [text]
+  (let [prose (->> (str/split text #" ")
+                   (remove #(or (str/includes? % "/") (str/includes? % ".clj")))
+                   (str/join " "))]
+    (boolean (re-find (re-pattern (str "\\b" prompts/invariant-citation-cue "s?\\b")) prose))))
+
 (defn- uncited-invariant
   "Why this `because` does not establish the design invariant it appeals to, as
    a sentence for the fixer, or nil when it appeals to none.
@@ -407,7 +417,7 @@
   [because invariants]
   (when (string? because)
     (let [text (citation-text because)]
-      (when (str/includes? text prompts/invariant-citation-cue)
+      (when (appeals-to-invariant? text)
         (cond
           (empty? (or (:ids invariants) (:clauses invariants)))
           "the warden leaned on a design invariant and this workstream records none"

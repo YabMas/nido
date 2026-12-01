@@ -1804,6 +1804,23 @@
                                                   :because "the invariant `own form` holds"}))
                        "without quoting one the record contains"))))
 
+(deftest a-file-named-for-an-invariant-is-no-appeal-to-one
+  ;; A warden pointed at a test file by its path, the cue matched inside the
+  ;; file name, and the ledger's Still-open list carried "leaned on a design
+  ;; invariant" for a ruling that leaned on none (ws-20261018-346cf0/1.2).
+  (doseq [because ["the assertion at src/test/brian/database/course_freshness_invariant_test.clj:480 is off by one"
+                   "see `course_freshness_invariant_test.clj` line 480"
+                   "the guard is invariantly off by one"]]
+    (is (= because (:because (ruling-against one-invariant-design
+                                             {:disposition "fix" :because because})))
+        because))
+  (doseq [because ["the repair breaks the namespace invariant"
+                   "both design invariants still hold"]]
+    (is (str/includes? (:because (ruling-against one-invariant-design
+                                                 {:disposition "fix" :because because}))
+                       "without quoting one the record contains")
+        (str "the word in prose still triggers: " because))))
+
 (def ^:private one-claim-design
   "The clause `one-invariant-design` states, as a claim in the shared model."
   {:shape "..."
