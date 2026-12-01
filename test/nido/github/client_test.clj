@@ -67,48 +67,99 @@
   (with-redefs [gh/sh! (fn [_] {:exit 1 :out "" :err "gh auth required"})]
     (is (= :auth (:error (gh/view-issue "o/r" 42))))))
 
+(def ^:private stacked-refusal
+  "What GitHub answers any merge, auto-merge or enqueue request on a pull request in an open stack."
+  {:exit 1 :out "" :err "This pull request is part of a stack and must be enqueued using the asynchronous merge REST API"})
+
+(defn- named
+  "A gh call named by what it does."
+  [args]
+  (let [s (str/join " " args)]
+    (cond (str/includes? s "/unstack")             :unstack
+          (str/includes? s "/stacks?")             :stack
+          (str/includes? s "/compare/")            :compare
+          (re-find #"repos/[^ ]+/pulls/\d+$" s)    :pull
+          (some #{"--auto"} args)                  :auto
+          (str/includes? s "enqueuePullRequest")   :enqueue
+          (str/includes? s "isMergeQueueEnabled")  :route
+          (some #{"--squash"} args)                :squash
+          (some #{"--base"} args)                  :retarget
+          (str/includes? s "merge-async")          :merge-async
+          (str/includes? s "/merge")               :rest-merge
+          :else                                    (keyword (nth args 2)))))
+
+(def ^:private merge-requests
+  "Every call that asks GitHub for a merge, an auto-merge or an enqueue."
+  #{:auto :enqueue :squash :merge :merge-async :rest-merge})
+
+(defn- gh-stub
+  "A gh that answers each call by `answers` (name → answer, or a fn of the call's PR number), each
+   PR of the stack `stack` ({:number :base :prs}) stacked until an unstack —
+   refusing any merge request on a stacked PR as GitHub does, and recording [name pr stacked?]
+   for every call in `calls`."
+  [calls {:keys [stack answers draft?]}]
+  (let [live (atom stack)
+        last (atom nil)]
+    (fn [args]
+      (let [c   (named args)
+            s   (str/join " " args)
+            ;; a call naming no PR (the route read, the enqueue by node id) is about the last named
+            pr  (or (some->> (or (re-find #"pull_request=(\d+)" s) (re-find #"pr \w+ (\d+)" s)
+                                 (re-find #"pulls/(\d+)" s))
+                             second parse-long)
+                    (when-not (= :unstack c) @last))
+            _   (when pr (reset! last pr))
+            in? (boolean (and @live pr (some #{pr} (:prs @live))))]
+        (swap! calls conj [c pr in?])
+        (cond
+          (and in? (merge-requests c)) stacked-refusal
+          (contains? answers c) (let [a (get answers c)] (if (fn? a) (a pr) a))
+          :else
+          (case c
+            :stack   {:exit 0 :out (json/generate-string
+                                    (if (and @live in?)
+                                      [{:number (:number @live) :open true :base {:ref (:base @live)}
+                                        :pull_requests (mapv (fn [n] {:number n}) (:prs @live))}]
+                                      []))}
+            :unstack (do (reset! live nil) {:exit 0 :out ""})
+            :view    {:exit 0 :out (if draft? "true" "false")}
+            :route   {:exit 0 :out (json/generate-string {:data {:repository {:autoMergeAllowed false :squashMergeAllowed true
+                                                                              :pullRequest {:id "PR_1" :isMergeQueueEnabled true}}}})}
+            {:exit 0 :out ""}))))))
+
+(defn- run-gh
+  "Run `f` against `gh-stub` configured by `opts`; answer [result calls]."
+  [opts f]
+  (let [calls (atom [])]
+    (with-redefs [gh/sh! (gh-stub calls opts)]
+      [(f) @calls])))
+
 (deftest squash-pr-readies-a-draft-once-then-squash-merges
-  (let [calls (atom [])]
-    (with-redefs [gh/sh! (fn [args] (swap! calls conj (vec (take 3 args)))
-                           (if (= "view" (nth args 2)) {:exit 0 :out "true\n"} {:exit 0 :out ""}))]
-      (is (= {:status :ok :via :squash} (gh/squash-pr! "o/r" 5)))
-      (is (= [["gh" "pr" "view"] ["gh" "pr" "ready"] ["gh" "pr" "merge"]] @calls))))
-  (let [calls (atom [])]
-    (with-redefs [gh/sh! (fn [args] (swap! calls conj (nth args 2))
-                           (case (nth args 2) "view" {:exit 0 :out "false"} {:exit 1 :err "not mergeable"}))]
-      (is (= {:error :gh :detail "not mergeable"} (gh/squash-pr! "o/r" 5)) "gh's refusal in its own words")
-      (is (= ["view" "merge"] @calls) "a ready PR is not readied"))))
+  (let [[r calls] (run-gh {:draft? true} #(gh/squash-pr! "o/r" 5))]
+    (is (= {:status :ok :via :squash} r))
+    (is (= [:stack :view :ready :squash] (mapv first calls))))
+  (let [[r calls] (run-gh {:answers {:squash {:exit 1 :err "not mergeable"}}} #(gh/squash-pr! "o/r" 5))]
+    (is (= {:error :gh :reason :merge :detail "not mergeable"} r) "gh's refusal in its own words")
+    (is (= [:stack :view :squash] (mapv first calls)) "a ready PR is not readied")))
 
 (defn- land-pr-with
-  "Run land-pr! against a gh whose `--auto` answers `auto`, whose route read answers `route` (the
-   repository map) and whose every other call succeeds; answer [result calls], each call named by
-   what it does."
+  "Run land-pr! on PR 7, in no stack and not a draft, against a gh whose `--auto` answers `auto`,
+   whose route read answers `route` (the repository map) and whose every other call succeeds;
+   answer [result calls], each call named by what it does."
   [auto route]
-  (let [calls (atom [])
-        named (fn [args]
-                (cond (some #{"--auto"} args)                                  :auto
-                      (some #(str/includes? (str %) "enqueuePullRequest") args) :enqueue
-                      (some #(str/includes? (str %) "isMergeQueueEnabled") args) :route
-                      (some #{"--squash"} args)                                :squash
-                      :else                                                   (keyword (nth args 2))))]
-    (with-redefs [gh/sh! (fn [args]
-                           (let [c (named args)]
-                             (swap! calls conj c)
-                             (case c
-                               :auto  auto
-                               :route {:exit 0 :out (json/generate-string {:data {:repository route}})}
-                               :view  {:exit 0 :out "false"}
-                               {:exit 0 :out ""})))]
-      [(gh/land-pr! "o/r" 7) @calls])))
+  (let [[r calls] (run-gh {:answers {:auto  auto
+                                     :route {:exit 0 :out (json/generate-string {:data {:repository route}})}}}
+                          #(gh/land-pr! "o/r" 7))]
+    [r (mapv first calls)]))
 
 (def ^:private method-required
   {:exit 1 :out "" :err "--merge, --rebase, or --squash required when not running interactively"})
 
 (deftest land-pr-puts-a-pr-on-auto-merge-where-the-repository-allows-it
-  (is (= [{:status :ok :via :auto} [:auto]] (land-pr-with {:exit 0 :out ""} nil))))
+  (is (= [{:status :ok :via :auto} [:stack :view :auto]] (land-pr-with {:exit 0 :out ""} nil))))
 
 (deftest land-pr-enqueues-on-a-merge-queue-where-auto-merge-is-refused
-  (is (= [{:status :ok :via :queue} [:auto :route :enqueue]]
+  (is (= [{:status :ok :via :queue} [:stack :view :auto :route :enqueue]]
          (land-pr-with {:exit 1 :err "Pull request Auto merge is not allowed for this repository"}
                        {:autoMergeAllowed false :squashMergeAllowed true
                         :pullRequest {:id "PR_1" :isMergeQueueEnabled true}}))))
@@ -116,14 +167,14 @@
 (deftest land-pr-squash-merges-where-the-repository-has-neither-queue-nor-auto-merge
   ;; brian-study/babel: auto-merge off, no merge queue — gh demands a method, and nothing would
   ;; ever merge a PR left waiting, so the landing is the squash-merge its PRs were merged by.
-  (is (= [{:status :ok :via :squash} [:auto :route :view :squash]]
+  (is (= [{:status :ok :via :squash} [:stack :view :auto :route :squash]]
          (land-pr-with method-required
                        {:autoMergeAllowed false :squashMergeAllowed true
                         :pullRequest {:id "PR_1" :isMergeQueueEnabled false}}))))
 
 (deftest land-pr-runs-no-merge-the-repository-has-not-allowed
   (testing "auto-merge allowed but no queue: gh's own refusal, and no direct merge"
-    (is (= [{:error :gh :detail (:err method-required)} [:auto :route]]
+    (is (= [{:error :gh :reason :merge :detail (:err method-required)} [:stack :view :auto :route]]
            (land-pr-with method-required
                          {:autoMergeAllowed true :squashMergeAllowed true
                           :pullRequest {:id "PR_1" :isMergeQueueEnabled false}}))))
@@ -131,16 +182,101 @@
     (let [[r calls] (land-pr-with method-required
                                   {:autoMergeAllowed false :squashMergeAllowed false
                                    :pullRequest {:id "PR_1" :isMergeQueueEnabled false}})]
-      (is (= :gh (:error r)))
+      (is (= [:gh :no-route] [(:error r) (:reason r)]))
       (is (re-find #"disallows squash" (:detail r)))
-      (is (= [:auto :route] calls))))
+      (is (= [:stack :view :auto :route] calls))))
   (testing "a refusal that is not about the route is answered as it is"
-    (is (= [{:error :gh :detail "required checks are failing"} [:auto]]
+    (is (= [{:error :gh :reason :merge :detail "required checks are failing"} [:stack :view :auto]]
            (land-pr-with {:exit 1 :err "required checks are failing"} nil))))
   (testing "a route read that answers no pull request is refused, never merged"
     (let [[r calls] (land-pr-with method-required {:autoMergeAllowed false :squashMergeAllowed true})]
       (is (= :gh (:error r)))
-      (is (= [:auto :route] calls)))))
+      (is (= [:stack :view :auto :route] calls)))))
+
+(def ^:private stack-6658
+  "The shape ws-20261120-d22b85 left: seven layers, one open stack based on main."
+  {:number 6658 :base "main" :prs [6652 6653 6654 6655 6656 6657 6743]})
+
+(defn- no-merge-while-stacked [calls]
+  (not-any? (fn [[c _ in?]] (and in? (merge-requests c))) calls))
+
+(deftest land-pr-collapses-the-stack-it-tops-into-one-merge
+  (doseq [[route answers]
+          [[:queue {:auto {:exit 1 :err "Pull request Auto merge is not allowed for this repository"}}]
+           [:auto  {}]]]
+    (let [[r calls] (run-gh {:stack stack-6658 :draft? true :answers answers} #(gh/land-pr! "o/r" 6743))]
+      (is (= {:status :ok :via route :collapsed 6658} r))
+      (is (= [:stack :unstack :retarget :view :ready] (mapv first (take 5 calls)))
+          "the stack is read first, removed, the base moved, the draft readied — and only then a merge")
+      (is (no-merge-while-stacked calls) "no merge request on a PR GitHub still holds stacked")
+      (is (every? #(= 6743 (second %)) (filter (comp merge-requests first) calls))
+          "and none on any PR but the top"))))
+
+(deftest land-pr-moves-the-top-onto-the-stacks-base
+  (let [seen  (atom nil)
+        calls (atom [])
+        stub  (gh-stub calls {:stack stack-6658})]
+    (with-redefs [gh/sh! (fn [args] (when (= :retarget (named args)) (reset! seen args)) (stub args))]
+      (gh/land-pr! "o/r" 6743))
+    (is (= ["gh" "pr" "edit" "6743" "--repo" "o/r" "--base" "main"] @seen))))
+
+(deftest land-pr-refuses-a-layer-that-is-not-its-stacks-top
+  (doseq [f [#(gh/land-pr! "o/r" 6654) #(gh/squash-pr! "o/r" 6654)]]
+    (let [[r calls] (run-gh {:stack stack-6658} f)]
+      (is (= [:gh :not-top 6743 6658] ((juxt :error :reason :top :stack) r)))
+      (is (= [:stack] (mapv first calls)) "nothing is unstacked, retargeted, readied or merged"))))
+
+(deftest a-stack-read-decides-whether-the-landing-may-go-on
+  (testing "a failed stack read refuses before any write"
+    (doseq [f [#(gh/land-pr! "o/r" 6743) #(gh/squash-pr! "o/r" 6743)]]
+      (let [[r calls] (run-gh {:stack stack-6658 :answers {:stack {:exit 1 :err "gh: Server Error (HTTP 502)"}}} f)]
+        (is (= [:gh :stack-read] ((juxt :error :reason) r)))
+        (is (= [:stack] (mapv first calls))))))
+  (testing "GitHub's 404 — stacks not enabled — is no stack"
+    (let [[r calls] (run-gh {:answers {:stack {:exit 1 :err "gh: Not Found (HTTP 404)"}}} #(gh/land-pr! "o/r" 7))]
+      (is (= {:status :ok :via :auto} r))
+      (is (= [:stack :view :auto] (mapv first calls)))))
+  (testing "a failed unstack or retarget stops there, asking no merge"
+    (doseq [[step answers] [[:unstack {:unstack {:exit 1 :err "a PR in the stack is queued"}}]
+                            [:retarget {:retarget {:exit 1 :err "Cannot change the base branch"}}]]
+            f [#(gh/land-pr! "o/r" 6743) #(gh/squash-pr! "o/r" 6743)]]
+      (let [[r calls] (run-gh {:stack stack-6658 :answers answers} f)]
+        (is (= [:gh step] ((juxt :error :reason) r)))
+        (is (not-any? (comp merge-requests first) calls))
+        (is (= step (first (peek calls))) "the failed step is the last call")))))
+
+(deftest squash-pr-collapses-the-stack-it-tops-first
+  (let [[r calls] (run-gh {:stack stack-6658} #(gh/squash-pr! "o/r" 6743))]
+    (is (= {:status :ok :via :squash :collapsed 6658} r))
+    (is (= [:stack :unstack :retarget :view :squash] (mapv first calls)))
+    (is (no-merge-while-stacked calls))))
+
+(deftest the-stack-and-branch-reads-shape-what-github-answers
+  (testing "a stack no longer open is no stack"
+    (with-redefs [gh/sh! (fn [_] {:exit 0 :out (json/generate-string [{:number 3 :open false :base {:ref "main"}
+                                                                       :pull_requests [{:number 7}]}])})]
+      (is (= {:status :ok :stack nil} (gh/pr-stack "o/r" 7)))))
+  (testing "an open stack, bottom to top"
+    (with-redefs [gh/sh! (fn [_] {:exit 0 :out (json/generate-string [{:number 3 :open true :base {:ref "main"}
+                                                                       :pull_requests [{:number 5} {:number 7}]}])})]
+      (is (= {:status :ok :stack {:number 3 :base "main" :prs [5 7]}} (gh/pr-stack "o/r" 5)))))
+  (testing "a pull request's branches"
+    (with-redefs [gh/sh! (fn [_] {:exit 0 :out (json/generate-string {:state "open" :draft true
+                                                                      :base {:ref "s--a" :repo {:default_branch "main" :full_name "O/R"}}
+                                                                      :head {:ref "s--b" :sha "bbb" :repo {:full_name "Fork/R"}}})})]
+      (is (= {:status :ok :state "open" :draft? true :base "s--a" :base-repo "o/r" :head "s--b" :head-repo "fork/r"
+              :head-sha "bbb" :default-branch "main"}
+             (gh/pr-branches "o/r" 7)))))
+  (testing "head containment is a compare of the two heads"
+    (let [seen (atom [])]
+      (with-redefs [gh/sh! (fn [args]
+                             (swap! seen conj args)
+                             (if (str/includes? (str/join " " args) "/compare/")
+                               {:exit 0 :out "ahead\n"}
+                               {:exit 0 :out (json/generate-string {:state "open" :base {:ref "main"}
+                                                                    :head {:ref "h" :sha (if (str/ends-with? (nth args 2) "/7") "aaa" "bbb")}})}))]
+        (is (= {:status :ok :contains? true} (gh/head-contains? "o/r" 7 5)))
+        (is (= "repos/o/r/compare/bbb...aaa" (nth (peek @seen) 2)) "base is b's head, head is a's")))))
 
 (deftest merge-queue-timeline-reads-the-merged-flag-and-queue-events-in-one-read
   (let [calls (atom [])]

@@ -30,10 +30,35 @@
   (Operation view-issue "One issue's metadata, body, state, assignees and update time."
     {:signature [:=> [:catn [:repo :string] [:number :any]] :map] :delegates [sh!]})
   (Operation land-pr!
-    "Put one pull request on its way to the base branch: auto-merge, or — where the repository
-     refuses auto-merge — an enqueue on its merge queue by the node id it reads itself.
-     {:status :ok :via :auto|:queue} or {:error :auth|:gh :detail}, gh's refusal in :detail."
+    "Put one pull request on its way to its base branch as ONE merge. A PR in an open GitHub stack
+     is collapsed first — only when it is the stack's top: the stack record removed (unstack!), its
+     base moved to the stack's base (retarget-pr!) — and no merge, auto-merge or enqueue is asked
+     for while it is stacked, nor for any other PR. A draft is marked ready. Then: auto-merge, or —
+     where the repository refuses auto-merge — an enqueue on its merge queue, or a squash-merge now
+     where it has neither. {:status :ok :via :auto|:queue|:squash (:collapsed n)} or
+     {:error :auth|:gh :reason … :detail}, gh's refusal in :detail."
+    {:signature [:=> [:catn [:repo :string] [:number :int]] :map]
+     :delegates [sh! pr-stack unstack! retarget-pr! squash-pr!]})
+  (Operation pr-stack
+    "The open GitHub stack pull request `number` belongs to — {:status :ok :stack {:number :base
+     :prs [bottom … top]}}, {:status :ok :stack nil} for none, or {:error :auth|:gh :detail}."
     {:signature [:=> [:catn [:repo :string] [:number :int]] :map] :delegates [sh!]})
+  (Operation pr-branches
+    "Pull request `number`'s state, its base and head branch names, and its repository's default
+     branch — {:status :ok :state :base :base-repo :head :head-repo :default-branch} or {:error :auth|:gh :detail}."
+    {:signature [:=> [:catn [:repo :string] [:number :int]] :map] :delegates [sh!]})
+  (Operation head-contains?
+    "Whether pull request `a`'s head contains pull request `b`'s head commit — read as a compare of
+     the two heads. {:status :ok :contains? bool} or {:error :auth|:gh :detail}."
+    {:signature [:=> [:catn [:repo :string] [:a :int] [:b :int]] :map] :delegates [sh!]})
+  (Operation unstack!
+    "Remove GitHub stack `stack` — its record only; every pull request stays open as it was.
+     {:status :ok} or {:error :auth|:gh :detail}."
+    {:signature [:=> [:catn [:repo :string] [:stack :int]] :map] :delegates [sh!]})
+  (Operation retarget-pr!
+    "Move pull request `number`'s base to `base`, leaving its head commit where it is.
+     {:status :ok} or {:error :auth|:gh :detail}."
+    {:signature [:=> [:catn [:repo :string] [:number :int] [:base :string]] :map] :delegates [sh!]})
   (Operation merge-queue-timeline
     "One pull request: whether it is merged, and every add to and removal from its merge queue
      with the event's id and time (and a removal's reason), oldest first, read page by page from
@@ -41,9 +66,12 @@
      {:status :ok :merged? :events} or {:error :auth|:gh :detail}."
     {:signature [:=> [:catn [:repo :string] [:number :int]] :map] :delegates [sh!]})
   (Operation squash-pr!
-    "Squash-merge one pull request into its base branch now, marking a draft ready first:
+    "Squash-merge one pull request into its base branch now, marking a draft ready first. A PR in
+     an open GitHub stack is collapsed first as land-pr! collapses it — only when it is the
+     stack's top — and no merge is asked for while it is stacked:
      {:status :ok :via :squash} or {:error :auth|:gh :detail}, gh's refusal in :detail."
-    {:signature [:=> [:catn [:repo :string] [:number :int]] :map] :delegates [sh!]}))
+    {:signature [:=> [:catn [:repo :string] [:number :int]] :map]
+     :delegates [sh! pr-stack unstack! retarget-pr!]}))
 
 (Module github-config
   "Per-project GitHub configuration. Absent means the merge poller is simply off for that

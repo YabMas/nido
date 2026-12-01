@@ -93,24 +93,167 @@
                    (:updatedAt m) (assoc :updated-at (:updatedAt m))))}
       {:error (if (auth-error? err) :auth :gh) :detail (str/trim (or err ""))})))
 
+(defn- fail
+  "A gh call that exited non-zero, as the adapter's error: :auth when gh says it is not
+   authenticated, else :gh — :reason naming the step that failed, :detail gh's own words."
+  [reason {:keys [err out]}]
+  (let [msg (str/trim (str err (when (str/blank? err) out)))]
+    {:error (if (auth-error? msg) :auth :gh) :reason reason :detail msg}))
+
+(defn- not-found?
+  "Whether gh's answer to a REST call is GitHub's 404."
+  [{:keys [err out]}]
+  (boolean (re-find #"HTTP 404" (str err out))))
+
+(defn- read-json [s] (try (json/parse-string s true) (catch Exception _ nil)))
+
+(defn ^{:malli/schema [:=> [:cat :string :int] :map]}
+  pr-stack
+  "The open GitHub stack pull request `number` of `repo` belongs to: {:status :ok :stack {:number
+   :base :prs [bottom … top]}}, {:status :ok :stack nil} when it is in none, or {:error :auth|:gh
+   :reason :stack-read :detail}. Read from the Stacks REST API, filtered to the PR. An empty list
+   and GitHub's 404 — what the API answers where stacked PRs are not enabled — both read as no
+   stack, and so does a stack no longer open (every PR merged or closed), which GitHub keeps
+   listing for ever. Any other answer is a failure, never read as no stack."
+  [repo number]
+  (let [r (sh! ["gh" "api" (str "repos/" repo "/stacks?pull_request=" number)])]
+    (cond
+      (and (not (zero? (:exit r))) (not-found? r)) {:status :ok :stack nil}
+      (not (zero? (:exit r)))                      (fail :stack-read r)
+      :else
+      (let [stacks (read-json (:out r))]
+        (if-not (sequential? stacks)
+          {:error :gh :reason :stack-read
+           :detail (str "an unreadable stack list: " (str/trim (str (:out r))))}
+          {:status :ok
+           :stack  (some (fn [s]
+                           (let [prs (mapv :number (:pull_requests s))]
+                             (when (and (:open s) (some #{number} prs))
+                               {:number (:number s) :base (get-in s [:base :ref]) :prs prs})))
+                         stacks)})))))
+
+(defn ^{:malli/schema [:=> [:cat :string :int] :map]}
+  pr-branches
+  "Pull request `number` of `repo`: its state, whether it is a draft, its base and head branch
+   names with the repositories they live in (lower-cased `owner/repo`, nil where GitHub names none
+   — a deleted fork's head), its head commit and its repository's default branch, in one REST read —
+   {:status :ok :state \"open\"|\"closed\" :draft? :base :base-repo :head :head-repo :head-sha
+   :default-branch} or
+   {:error :auth|:gh :reason :pr-read :detail}."
+  [repo number]
+  (let [r (sh! ["gh" "api" (str "repos/" repo "/pulls/" number)])]
+    (if-not (zero? (:exit r))
+      (fail :pr-read r)
+      (let [m (read-json (:out r))]
+        (if-not (and (map? m) (get-in m [:base :ref]) (get-in m [:head :ref]))
+          {:error :gh :reason :pr-read
+           :detail (str "an unreadable pull request: " (str/trim (str (:out r))))}
+          {:status         :ok
+           :state          (:state m)
+           :draft?         (boolean (:draft m))
+           :base           (get-in m [:base :ref])
+           :base-repo      (some-> (get-in m [:base :repo :full_name]) str/lower-case)
+           :head           (get-in m [:head :ref])
+           :head-repo      (some-> (get-in m [:head :repo :full_name]) str/lower-case)
+           :head-sha       (get-in m [:head :sha])
+           :default-branch (get-in m [:base :repo :default_branch])})))))
+
+(defn ^{:malli/schema [:=> [:cat :string :int :int] :map]}
+  head-contains?
+  "Whether pull request `a`'s head contains pull request `b`'s head commit: both heads read, then
+   compared — `a` contains `b` when it is ahead of it or the same commit.
+   {:status :ok :contains? bool} or {:error :auth|:gh :reason :compare :detail}."
+  [repo a b]
+  (let [ra (pr-branches repo a)
+        rb (when (= :ok (:status ra)) (pr-branches repo b))]
+    (cond
+      (not= :ok (:status ra)) ra
+      (not= :ok (:status rb)) rb
+      :else
+      (let [r (sh! ["gh" "api" (str "repos/" repo "/compare/" (:head-sha rb) "..." (:head-sha ra))
+                    "--jq" ".status"])]
+        (if (zero? (:exit r))
+          {:status :ok :contains? (contains? #{"ahead" "identical"} (str/trim (str (:out r))))}
+          (fail :compare r))))))
+
+(defn ^{:malli/schema [:=> [:cat :string :int] :map]}
+  unstack!
+  "Remove GitHub stack `stack` of `repo` — its record only: every pull request stays open on the
+   base it had. {:status :ok} or {:error :auth|:gh :reason :unstack :detail}."
+  [repo stack]
+  (let [r (sh! ["gh" "api" "--method" "POST" (str "repos/" repo "/stacks/" stack "/unstack")])]
+    (if (zero? (:exit r)) {:status :ok} (fail :unstack r))))
+
+(defn ^{:malli/schema [:=> [:cat :string :int :string] :map]}
+  retarget-pr!
+  "Move pull request `number` of `repo` onto base branch `base`, its head commit left where it is.
+   {:status :ok} or {:error :auth|:gh :reason :retarget :detail}."
+  [repo number base]
+  (let [r (sh! ["gh" "pr" "edit" (str number) "--repo" repo "--base" base])]
+    (if (zero? (:exit r)) {:status :ok} (fail :retarget r))))
+
+(defn- collapse!
+  "Make pull request `number` of `repo` one PR on its stack's base, if it is in an open stack:
+   read its stack first — a failed read refuses — and, when it tops one, unstack it, then move its
+   base to the stack's base. A PR in a stack it does not top is refused before anything is
+   written, naming the top. {:status :ok :collapsed <stack-number>|nil} or the refusal, which
+   stops the landing before any merge is asked for."
+  [repo number]
+  (let [{:keys [stack] :as read} (pr-stack repo number)]
+    (cond
+      (not= :ok (:status read)) read
+      (nil? stack)              {:status :ok :collapsed nil}
+      (not= number (peek (:prs stack)))
+      {:error :gh :reason :not-top :stack (:number stack) :top (peek (:prs stack))
+       :detail (str "pull request " number " is in stack " (:number stack) ", whose top is "
+                    (peek (:prs stack)))}
+      :else
+      (let [u (unstack! repo (:number stack))]
+        (if (not= :ok (:status u))
+          (assoc u :stack (:number stack))
+          (let [t (retarget-pr! repo number (:base stack))]
+            (if (= :ok (:status t))
+              {:status :ok :collapsed (:number stack)}
+              (assoc t :stack (:number stack) :base (:base stack)))))))))
+
+(defn- ready!
+  "Mark pull request `number` of `repo` ready when it is a draft — gh refuses to merge a draft, and
+   GitHub enqueues none. {:status :ok} or {:error :auth|:gh :reason :ready :detail}."
+  [repo number]
+  (let [draft (sh! ["gh" "pr" "view" (str number) "--repo" repo "--json" "isDraft" "--jq" ".isDraft"])]
+    (cond
+      (not (zero? (:exit draft)))                        (fail :ready draft)
+      (not= "true" (str/trim (str (:out draft))))        {:status :ok}
+      :else (let [r (sh! ["gh" "pr" "ready" (str number) "--repo" repo])]
+              (if (zero? (:exit r)) {:status :ok} (fail :ready r))))))
+
+(defn- squash-now!
+  "Squash-merge pull request `number` of `repo` now. {:status :ok :via :squash} or the refusal."
+  [repo number]
+  (let [m (sh! ["gh" "pr" "merge" (str number) "--repo" repo "--squash"])]
+    (if (zero? (:exit m)) {:status :ok :via :squash} (fail :merge m))))
+
+(defn- with-collapse
+  "Run `merge` on pull request `number` of `repo` once it is one PR on its base and not a draft:
+   the stack it is in collapsed (`collapse!`), then readied (`ready!`). The first refusal stops it,
+   so no merge is asked for while the PR is stacked, a draft, or after a collapse that failed. A
+   collapse made is answered as :collapsed, on the merge's answer or the refusal after it."
+  [repo number merge]
+  (let [c (collapse! repo number)]
+    (if (not= :ok (:status c))
+      c
+      (let [r (ready! repo number)
+            m (if (= :ok (:status r)) (merge) r)]
+        (cond-> m (:collapsed c) (assoc :collapsed (:collapsed c)))))))
+
 (defn ^{:malli/schema [:=> [:cat :string :int] :map]}
   squash-pr!
-  "Squash-merge pull request `number` of `repo` into its base branch now, marking it ready first
-   when it is a draft — gh refuses to merge a draft. {:status :ok :via :squash} or
-   {:error :auth|:gh :detail}, :detail carrying gh's refusal in its own words."
+  "Squash-merge pull request `number` of `repo` into its base branch now, as ONE merge: a stack it
+   tops collapsed first and a draft marked ready, as land-pr! does. {:status :ok :via :squash
+   (:collapsed n)} or {:error :auth|:gh :reason … :detail}, :detail carrying gh's refusal in its
+   own words."
   [repo number]
-  (let [fail  (fn [{:keys [err out]}]
-                (let [msg (str/trim (str err (when (str/blank? err) out)))]
-                  {:error (if (auth-error? msg) :auth :gh) :detail msg}))
-        draft (sh! ["gh" "pr" "view" (str number) "--repo" repo "--json" "isDraft" "--jq" ".isDraft"])
-        ready (when (and (zero? (:exit draft)) (= "true" (str/trim (str (:out draft)))))
-                (sh! ["gh" "pr" "ready" (str number) "--repo" repo]))]
-    (cond
-      (not (zero? (:exit draft)))           (fail draft)
-      (and ready (not (zero? (:exit ready)))) (fail ready)
-      :else
-      (let [m (sh! ["gh" "pr" "merge" (str number) "--repo" repo "--squash"])]
-        (if (zero? (:exit m)) {:status :ok :via :squash} (fail m))))))
+  (with-collapse repo number #(squash-now! repo number)))
 
 (def ^:private auto-merge-refused
   "What `gh pr merge --auto` answers where it cannot put a PR on auto-merge: GitHub's refusal on a
@@ -124,58 +267,69 @@
   (str "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){"
        "autoMergeAllowed squashMergeAllowed pullRequest(number:$number){id isMergeQueueEnabled}}}"))
 
-(defn ^{:malli/schema [:=> [:cat :string :int] :map]}
-  land-pr!
-  "Put pull request `number` of `repo` on its way to its base branch: `gh pr merge --auto`, which
-   on a merge-queue branch enqueues it once its checks allow. Where gh refuses that, the
-   repository's setup picks the route: a base with a merge queue gets an `enqueuePullRequest`, and
-   a repository with neither a queue nor auto-merge is squash-merged now (squash-pr!) — nothing
-   else would ever merge it. No merge strategy is passed to the queue: its own decides and refuses
-   one. {:status :ok :via :auto|:queue|:squash} or {:error :auth|:gh :detail}, :detail carrying
-   gh's refusal in its own words, since a queue's refusal names the protection to satisfy."
+(defn- merge-by-route!
+  "Put pull request `number` of `repo` — one PR, on its base, not a draft — on its way:
+   `gh pr merge --auto`, which on a merge-queue branch enqueues it once its checks allow. Where gh
+   refuses that, the repository's setup picks the route: a base with a merge queue gets an
+   `enqueuePullRequest`, and a repository with neither a queue nor auto-merge is squash-merged
+   now — nothing else would ever merge it. No merge strategy is passed to the queue: its own
+   decides and refuses one."
   [repo number]
-  (let [fail (fn [{:keys [err out]}]
-               (let [msg (str/trim (str err (when (str/blank? err) out)))]
-                 {:error (if (auth-error? msg) :auth :gh) :detail msg}))
-        auto (sh! ["gh" "pr" "merge" (str number) "--repo" repo "--auto"])]
+  (let [auto (sh! ["gh" "pr" "merge" (str number) "--repo" repo "--auto"])]
     (cond
       (zero? (:exit auto))
       {:status :ok :via :auto}
 
       (not (re-find auto-merge-refused (str (:err auto) (:out auto))))
-      (fail auto)
+      (fail :merge auto)
 
       :else
       (let [[owner nm] (str/split repo #"/" 2)
             view  (sh! ["gh" "api" "graphql" "-f" (str "query=" merge-route-query)
                         "-f" (str "owner=" owner) "-f" (str "name=" nm) "-F" (str "number=" number)])
             route (when (zero? (:exit view))
-                    (some-> (try (json/parse-string (:out view) true) (catch Exception _ nil))
-                            :data :repository))
+                    (some-> (read-json (:out view)) :data :repository))
             {:keys [id isMergeQueueEnabled]} (:pullRequest route)]
         (cond
           (or (nil? route) (str/blank? (str id)))
           (if (zero? (:exit view))
-            {:error :gh :detail (str "could not read how " repo " merges pull request " number ": "
-                                     (str/trim (str (:out view))))}
-            (fail view))
+            {:error :gh :reason :route-read
+             :detail (str "could not read how " repo " merges pull request " number ": "
+                          (str/trim (str (:out view))))}
+            (fail :route-read view))
 
           isMergeQueueEnabled
           (let [q (sh! ["gh" "api" "graphql"
                         "-f" "query=mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){mergeQueueEntry{position state}}}"
                         "-f" (str "id=" id)])]
-            (if (zero? (:exit q)) {:status :ok :via :queue} (fail q)))
+            (if (zero? (:exit q)) {:status :ok :via :queue} (fail :merge q)))
 
           (:autoMergeAllowed route)
-          (fail auto)
+          (fail :merge auto)
 
           (:squashMergeAllowed route)
-          (squash-pr! repo number)
+          (squash-now! repo number)
 
           :else
-          {:error :gh
+          {:error :gh :reason :no-route
            :detail (str repo " has no merge queue, disables auto-merge and disallows squash merges, "
                         "so nido has no merge it can run for pull request " number)})))))
+
+(defn ^{:malli/schema [:=> [:cat :string :int] :map]}
+  land-pr!
+  "Put pull request `number` of `repo` on its way to its base branch as ONE merge. Its GitHub
+   stack is read before anything else: a PR in an open stack is collapsed first — only when it is
+   the stack's top, the stack's record removed (unstack!) and its base moved to the stack's base
+   (retarget-pr!) — so no merge, auto-merge or enqueue is asked for while it is stacked, nor for
+   any PR but this one; a stacked PR that is not the top is refused untouched. A draft is then
+   marked ready, and the merge goes by the repository's route: auto-merge, its merge queue where
+   it refuses that, or a squash-merge now where it has neither.
+   {:status :ok :via :auto|:queue|:squash (:collapsed n)} or {:error :auth|:gh :reason … :detail},
+   :reason the step that refused (:stack-read :not-top :unstack :retarget :ready :merge
+   :route-read :no-route) and :detail gh's refusal in its own words, since a queue's refusal
+   names the protection to satisfy."
+  [repo number]
+  (with-collapse repo number #(merge-by-route! repo number)))
 
 (def ^:private queue-timeline-query
   "A pull request's merged flag and one page of its merge-queue adds and removals, oldest first,
