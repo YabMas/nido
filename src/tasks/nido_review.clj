@@ -2413,16 +2413,21 @@
 
 (defn- judge-variance
   "How often the run's judges disagreed with themselves on one record at one tree, as the analysis
-   headline counts it: `:splits`, refutations after a sound reading of the same record and tree,
-   and `:reading-flips`, holds/owed reversals — or nil when neither happened or the entries cannot
-   be read. Beside weakenings and disputes because a reading that flips on an unchanged record is
-   what a reader weighs an ask against, and the run's last ruling hides it."
+   headline counts it: `:splits`, refutations after a sound reading of the same record and tree;
+   `:reading-flips`, holds/owed reversals; `:check-flips`, derived checks ruled held then broken or
+   the reverse; and `:relation-flips`, baseline relations ruled stands then breaks or the reverse —
+   or nil when none happened or the entries cannot be read. Beside weakenings and disputes because
+   a reading that flips on an unchanged record is what a reader weighs an ask against, and the
+   run's last ruling hides it."
   [ledger run-id]
-  (let [f      (figures-of-run ledger run-id)
-        splits (reduce + 0 (vals (:splits f)))
-        flips  (reduce + 0 (mapcat vals (vals (:reading-flips f))))]
-    (when (pos? (+ splits flips))
-      {:splits splits :reading-flips flips})))
+  (let [f       (figures-of-run ledger run-id)
+        flips   (fn [k] (reduce + 0 (mapcat vals (vals (get f k)))))
+        counts  {:splits         (reduce + 0 (vals (:splits f)))
+                 :reading-flips  (flips :reading-flips)
+                 :check-flips    (flips :check-flips)
+                 :relation-flips (flips :relation-flips)}]
+    (when (pos? (reduce + (vals counts)))
+      counts)))
 
 (defn- record-loop-body
   "One record round, from the engine to the last printed line. Split out of

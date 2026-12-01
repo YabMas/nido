@@ -512,8 +512,17 @@
   ;; agentic-rag: one split and two flips on an unchanged record, and the headline said
   ;; `0 weakenings · 0 disputed`.
   (is (str/includes? (:headline (analysis/payload (assoc a-design-run :variance {:splits 1 :reading-flips 2})))
-                     "0 disputed · 1 split · 2 reading flips"))
+                     "0 disputed · 1 split · 2 holds/owed flips"))
   (is (not (str/includes? (:headline (analysis/payload a-design-run)) "split"))))
+
+(deftest every-flip-series-is-named-by-what-it-flips
+  ;; a0bb2d: a run whose story was a held->broken check flip read `0 reading flips`, beside figures
+  ;; counting claim and clause flips under near-identical names.
+  (let [h (:headline (analysis/payload (assoc a-design-run :variance {:splits 0 :reading-flips 0
+                                                                      :check-flips 1 :relation-flips 1})))]
+    (is (str/includes? h "0 disputed · 1 check flip · 1 relation flip"))
+    (is (not (str/includes? h "0 holds/owed")) "a series that did not flip says nothing")
+    (is (not (str/includes? h "reading flip")) "no series is named for what every series reads")))
 
 (deftest an-identity-a-later-round-read-retires-the-until-then
   ;; agentic-rag: round 1's `until then no round can settle` was quoted at the end of a run whose

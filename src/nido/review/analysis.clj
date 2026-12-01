@@ -426,8 +426,9 @@
    reading refuted an owed claim with, which the reading after it — whose `asks` is the closing
    one — does not carry.
 
-   `variance` is the run's `{:splits n :reading-flips n}` — its judges disagreeing with themselves
-   on one record at one tree — said beside weakenings and disputes. `readable-from` is the round
+   `variance` is the run's `{:splits n :reading-flips n :check-flips n :relation-flips n}` — its
+   judges disagreeing with themselves on one record at one tree — each nonzero count said beside
+   weakenings and disputes. `readable-from` is the round
    after the unreadable ones that read a tree identity, which retires their `until then`.
 
    `moved-rounds` is each round whose tree moved while its judge read it (`nido.review.record/
@@ -470,9 +471,15 @@
                                                   {:unasked (or unasked weakened 0)
                                                    :requested (if unasked (- (or weakened 0) unasked) 0)}))
                                " · " (or disputed 0) " disputed"
-                               (when-let [{:keys [splits reading-flips]} variance]
-                                 (str " · " splits " split" (when (not= 1 splits) "s")
-                                      " · " reading-flips " reading flip" (when (not= 1 reading-flips) "s")))
+                               ;; Each flip series named by what it flips: the figures also count
+                               ;; claim and clause flips, and a bare "reading flips" reads as theirs.
+                               (apply str (for [[k label] [[:splits "split"]
+                                                           [:reading-flips "holds/owed flip"]
+                                                           [:check-flips "check flip"]
+                                                           [:relation-flips "relation flip"]]
+                                                :let [n (get variance k 0)]
+                                                :when (pos? n)]
+                                            (str " · " n " " label (when (not= 1 n) "s"))))
                                "\n"
                                (when unappended (str "Refused amendment, not appended: " unappended "\n"))
                                (apply str (for [{:keys [round why]} judge-unappended]
