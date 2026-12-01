@@ -7,9 +7,16 @@
             [nido.session.chat :as chat]
             [nido.session.preview :as preview]
             [nido.ui.catalog.chat :as catalog-chat]
+            [nido.ui.chat-change :as chat-change]
             [nido.ui.chat-host :as host]
             [nido.ui.components.chat :as panel]
             [org.httpkit.server :as http]))
+
+(def ^:private design-key ["nido" "catalog-design"])
+(defn- desk [] @#'catalog-chat/desk)
+(defn- publishing [] (get @@#'chat-change/publishing design-key {}))
+(defn- set-publishing! [v] (swap! @#'chat-change/publishing assoc design-key v))
+(defn- turn-ended! [] ((:on-turn-end @#'catalog-chat/design-chat) nil))
 
 (defn- changed-events [old new] (host/changed-events @#'catalog-chat/view old new))
 
@@ -111,7 +118,7 @@
     (fn [sent]
       (with-redefs [preview/refresh! (constantly nil)
                     change/pending   (constantly nil)]
-        (#'catalog-chat/refresh-frame! nil))
+        (turn-ended!))
       (is (= 2 (count @sent)))
       (is (str/includes? (first @sent) "datastar-patch-signals"))
       (is (str/includes? (first @sent) "catcFrame"))
@@ -126,7 +133,7 @@
       (require 'nido.ui.catalog.chat :reload)
       (with-redefs [preview/refresh! (constantly nil)
                     change/pending   (constantly nil)]
-        (#'catalog-chat/refresh-frame! nil))
+        (turn-ended!))
       (is (some #(str/includes? % "catcFrame") @sent) "the frame opened before the reload is reloaded"))))
 
 (deftest a-refused-sync-is-said-in-the-conversation-and-the-frame-stays
@@ -136,7 +143,7 @@
         (with-redefs [preview/refresh! (fn [& _] (throw (ex-info "the working copies conflict" {})))
                       change/pending   (constantly nil)
                       chat/note-error! (fn [c text] (reset! noted [(:session c) text]))]
-          (#'catalog-chat/refresh-frame! nil))
+          (turn-ended!))
         (is (not-any? #(str/includes? % "catcFrame") @sent) "no frame is reloaded")
         (is (= "catalog-design" (first @noted)) "the note goes to the catalog's conversation")
         (is (str/includes? (second @noted) "the working copies conflict"))))))
@@ -159,7 +166,7 @@
 
 (defn- settle-publish []
   (let [deadline (+ (System/currentTimeMillis) 5000)]
-    (while (and (:running? @@#'catalog-chat/publishing) (< (System/currentTimeMillis) deadline))
+    (while (and (:running? (publishing)) (< (System/currentTimeMillis) deadline))
       (Thread/sleep 10))))
 
 (defn- publish-req [rev]
@@ -169,8 +176,8 @@
   "A quiet catalog: no turn running, the worktree already on main, notes collected in `notes`."
   [[notes] & body]
   `(let [~notes (atom [])]
-     (reset! @#'catalog-chat/publishing {})
-     (reset! @#'catalog-chat/noted-conflicts nil)
+     (set-publishing! {})
+     (swap! @#'chat-change/noted-conflicts dissoc design-key)
      (with-redefs [chat/transcript   (constantly {:items [] :busy? false})
                    chat/note!        (fn [_# text#] (swap! ~notes conj text#))
                    change/pending    (constantly nil)
@@ -195,7 +202,7 @@
             (is (= 204 (:status (catalog-chat/handle! (publish-req "abc1")))))
             (settle-publish))
           (is (= "s1" @landed-rev) "the verb is told the sealed revision")
-          (is (= {:landed "0123456789ab"} @@#'catalog-chat/publishing) "back on main, the seal is forgotten")
+          (is (= {:landed "0123456789ab"} (publishing)) "back on main, the seal is forgotten")
           (is (some #(str/includes? % "running bb nido:test") @sent) "each step reaches the bar as it starts")
           (is (= ["Published to main as 0123456789ab."] @notes)))))))
 
@@ -209,7 +216,7 @@
             (catalog-chat/handle! (publish-req "dead"))
             (settle-publish))
           (is (zero? @published))
-          (is (not (:running? @@#'catalog-chat/publishing)))
+          (is (not (:running? (publishing))))
           (testing "a press that names no revision publishes nothing"
             (with-redefs [change/seal! (fn [& _] (swap! published inc) "s")]
               (catalog-chat/handle! {:request-method :post :uri "/_catalog/chat/publish"})
@@ -220,7 +227,7 @@
   (with-open-panel
     (fn [_]
       (with-catalog [_]
-        (let [lock     @#'catalog-chat/worktree-lock
+        (let [lock     (#'chat-change/lock-of (desk))
               accepted (atom [])
               guard    (:guard @#'catalog-chat/chat-host)]
           (with-redefs [change/seal!    (constantly "s1")
@@ -245,7 +252,7 @@
                                         (on-line "land REFUSED · bb nido:test is red at the tip") 1)]
           (catalog-chat/handle! (publish-req "abc1"))
           (settle-publish))
-        (is (= {:refused "bb nido:test is red at the tip"} @@#'catalog-chat/publishing))
+        (is (= {:refused "bb nido:test is red at the tip"} (publishing)))
         (is (str/includes? (first @notes) "Nothing was pushed"))
         (is (str/includes? (first @notes) "the ones made since Publish included"))))))
 
@@ -259,7 +266,7 @@
                                         (on-line "land:record REFUSED · the design no longer stands") 1)]
           (catalog-chat/handle! (publish-req "abc1"))
           (settle-publish))
-        (is (= "0123456789ab" (:landed @@#'catalog-chat/publishing)))
+        (is (= "0123456789ab" (:landed (publishing))))
         (is (str/includes? (first @notes) "Published to main as 0123456789ab."))
         (is (str/includes? (first @notes) "the design no longer stands"))))))
 
@@ -268,10 +275,10 @@
     (with-redefs [change/landing          (fn [_ _ sealed] {:description (str "landing " sealed) :files []})
                   control/latest-landing  (constantly nil)]
       (doseq [p [{:running? true :step "pushing main" :sealed "s1"} {:landed "0123456789ab" :sealed "s1"}]]
-        (reset! @#'catalog-chat/publishing p)
-        (is (= {:description "landing s1" :files []} (:landing (#'catalog-chat/bar-value))) (pr-str p)))
-      (reset! @#'catalog-chat/publishing {:landed "0123456789ab"})
-      (is (nil? (:landing (#'catalog-chat/bar-value))) "back on main, nothing is shown as landing"))))
+        (set-publishing! p)
+        (is (= {:description "landing s1" :files []} (:landing (:publishing (chat-change/bar (desk))))) (pr-str p)))
+      (set-publishing! {:landed "0123456789ab"})
+      (is (nil? (:landing (:publishing (chat-change/bar (desk))))) "back on main, nothing is shown as landing"))))
 
 (deftest a-rejoin-waits-for-the-turn-and-says-its-conflicts-once
   (with-open-panel
@@ -281,18 +288,18 @@
           (with-redefs [change/onto-main! (fn [& _] (swap! rebased inc) ["a.clj"])]
             (testing "not while a turn runs"
               (with-redefs [chat/transcript (constantly {:items [] :busy? true})]
-                (#'catalog-chat/rejoin!))
+                (chat-change/rejoin! (desk)))
               (is (zero? @rebased)))
             (testing "not while a publish runs"
-              (swap! @#'catalog-chat/publishing assoc :running? true)
-              (#'catalog-chat/rejoin!)
-              (swap! @#'catalog-chat/publishing dissoc :running?)
+              (set-publishing! (assoc (publishing) :running? true))
+              (chat-change/rejoin! (desk))
+              (set-publishing! (dissoc (publishing) :running?))
               (is (zero? @rebased)))
-            (swap! @#'catalog-chat/publishing assoc :sealed "s1")
-            (#'catalog-chat/refresh-frame! nil)
-            (#'catalog-chat/refresh-frame! nil)
+            (set-publishing! (assoc (publishing) :sealed "s1"))
+            (turn-ended!)
+            (turn-ended!)
             (is (= 2 @rebased) "every turn's end asks")
-            (is (nil? (:sealed @@#'catalog-chat/publishing)))
+            (is (nil? (:sealed (publishing))))
             (is (= 1 (count @notes)) "the same conflicts are said once")
             (is (str/includes? (first @notes) "a.clj"))))))))
 
@@ -303,15 +310,16 @@
         (let [rebased (atom 0)]
           (with-redefs [change/onto-main! (fn [& _] (swap! rebased inc) [])]
             ;; A send holds the worktree while a turn ends, then starts no turn of its own.
-            (#'catalog-chat/with-worktree-lock
+            (chat-change/guard
+             (desk)
              (fn []
-               (#'catalog-chat/refresh-frame! nil)
+               (turn-ended!)
                (is (zero? @rebased) "not while the send holds the worktree")))
             (is (= 1 @rebased) "the turn's rejoin is made once the send releases it")))))))
 
 (deftest nothing-is-published-or-thrown-away-while-a-turn-runs
   (let [touched (atom [])]
-    (reset! @#'catalog-chat/publishing {})
+    (set-publishing! {})
     (with-redefs [chat/transcript (constantly {:items [] :busy? true})
                   change/seal!    (fn [& _] (swap! touched conj :seal) "s")
                   change/publish! (fn [& _] (swap! touched conj :publish) 0)
@@ -324,7 +332,7 @@
   (let [notes (atom []) reverted (atom 0)]
     (with-open-panel
       (fn [_]
-        (reset! @#'catalog-chat/publishing {})
+        (set-publishing! {})
         (with-redefs [chat/transcript  (constantly {:items [] :busy? false})
                       chat/note!       (fn [_ text] (swap! notes conj text))
                       change/pending   (constantly nil)
@@ -332,9 +340,9 @@
                       change/revert!   (fn [& _] (swap! reverted inc))]
           (catalog-chat/handle! {:request-method :post :uri "/_catalog/chat/revert"}))))
     (is (= 1 @reverted))
-    (is (= {:reverted? true} @@#'catalog-chat/publishing))
+    (is (= {:reverted? true} (publishing)))
     (is (= 1 (count @notes)))
-    (reset! @#'catalog-chat/publishing {})))
+    (set-publishing! {})))
 
 (deftest a-conversation-started-over-redraws-the-whole-log
   (let [t0 {:items [{:id "i0" :kind :user :text "hi"} {:id "i1" :kind :agent :text "done"}] :busy? false}
