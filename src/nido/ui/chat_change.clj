@@ -12,11 +12,13 @@
    turn runs (the turn's own end will); and every move of the change redraws the bar. How a
    landing's printed lines become the bar's step, its landing or its refusal is here too.
 
-   A caller names its session in a desk — `{:project :session :chat :on-change :on-preview}`: the
+   A caller names its session in a desk — `{:project :session :chat :on-change :on-preview :open?}`: the
    conversation (`:chat`, a `nido.session.chat` chat) notes go to and whose turn is read as running,
    what to call whenever the change or how its publish went moved (`:on-change`, no arguments —
-   redraw the bar), and what to call once the preview was refreshed (`:on-preview`, optional). The
-   page around the bar is the caller's own.
+   redraw the bar), and what to call once the preview was refreshed (`:on-preview`, optional), and
+   whether the caller still acts on the session (`:open?`, no arguments, optional — open without
+   it), asked under the worktree lock, so nothing is accepted, sealed or thrown away there once a
+   close decided under it was taken. The page around the bar is the caller's own.
 
    The lock is a semaphore, not a monitor: a Publish takes it on one thread and its landing
    releases it from another, as soon as the landing verb has loaded its code from the sealed tree.
@@ -56,6 +58,19 @@
 (defn- state-of [desk] (get @publishing (k-of desk) {}))
 (defn- set-state! [desk v] (swap! publishing assoc (k-of desk) v))
 
+(defn- settle!
+  "Say `v` beside the session's change unless a publish of it is reserved or runs — decided in the
+   one swap that writes it, so no publish claimed meanwhile is erased. True when it was said."
+  [desk v]
+  (let [k (k-of desk)
+        [before] (swap-vals! publishing (fn [m] (if (get-in m [k :running?]) m (assoc m k v))))]
+    (not (get-in before [k :running?]))))
+
+(defn- open?
+  "Whether the desk's caller still acts on its session: what its `:open?` says, open without one."
+  [{f :open?}]
+  (if f (boolean (f)) true))
+
 (defn- busy? [{c :chat}] (boolean (:busy? (chat/transcript c))))
 
 (defn- changed! [{:keys [on-change]}] (when on-change (on-change)))
@@ -72,11 +87,13 @@
 
 (defn ^{:malli/schema [:=> [:cat :map :any] :any]}
   guard
-  "Run `f` holding the session's worktree lock, waiting for it: what a send's acceptance and a UI
-   chat's close run inside, so neither falls between a seal and its landing or inside a rejoin."
+  "Run `f` holding the session's worktree lock, waiting for it: what a send's acceptance, a UI
+   chat's close and a preview's start or refresh run inside, so none falls between a seal and its
+   landing or inside a rejoin.
+   Nil, `f` not run, when the desk's `:open?` says its caller no longer acts on the session."
   [desk f]
   (.acquire (lock-of desk))
-  (try (f) (finally (release-worktree! desk))))
+  (try (when (open? desk) (f)) (finally (release-worktree! desk))))
 
 (defn- onto-main!
   "Holding the worktree lock, with no turn running: bring the worktree onto origin's main if it is
@@ -108,12 +125,15 @@
 
 (defn- refresh-preview!
   "Bring the session's preview to what its worktree holds now and tell the caller; a refresh that
-   fails is said in the conversation, prefixed by `why`, and the preview is left as it was."
-  [{:keys [project session on-preview] c :chat} why]
-  (try (preview/refresh! project session)
-       (when on-preview (on-preview))
-       (catch Exception e
-         (chat/note-error! c (str why (ex-message e))))))
+   fails is said in the conversation, prefixed by `why`, and the preview is left as it was. Under
+   the worktree lock, and only while the caller still acts on the session, so no preview is
+   started after a close decided under it. Never called holding the lock."
+  [{:keys [project session on-preview] c :chat :as desk} why]
+  (guard desk
+         #(try (preview/refresh! project session)
+               (when on-preview (on-preview))
+               (catch Exception e
+                 (chat/note-error! c (str why (ex-message e)))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   after-turn!
@@ -200,16 +220,15 @@
   [desk rev]
   (when (and rev (not (busy? desk)))
     (if-not (claim-publish! desk)
-      (do (when-not (:running? (state-of desk))
-            (set-state! desk {:refused (str "another chat's change is being published; publish this "
-                                            "one once that has ended — nothing here was touched")})
+      (do (when (settle! desk {:refused (str "another chat's change is being published; publish this "
+                                             "one once that has ended — nothing here was touched")})
             (changed! desk))
           nil)
       (do
         (future
           (.acquire (lock-of desk))
           (let [{:keys [project session] c :chat} desk
-                sealed (try (when-not (busy? desk)
+                sealed (try (when (and (open? desk) (not (busy? desk)))
                               (onto-main! desk)
                               (change/seal! project session rev))
                             (catch Exception e
@@ -232,10 +251,10 @@
   (when (guard desk
                #(when-not (or (busy? desk) (:running? (state-of desk)))
                   (try (change/revert! project session)
-                       (set-state! desk {:reverted? true})
+                       (settle! desk {:reverted? true})
                        (chat/note! c "The person threw away every unlanded edit; the worktree is on main.")
                        (catch Exception e
-                         (set-state! desk {:refused (str "the edits could not be thrown away: " (ex-message e))})))
+                         (settle! desk {:refused (str "the edits could not be thrown away: " (ex-message e))})))
                   true))
     (after-change! desk)
     true))

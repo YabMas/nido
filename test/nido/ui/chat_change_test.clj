@@ -101,3 +101,34 @@
         (chat-change/after-turn! (desk "ui-t" moved)))
       (is (= [[:change "ui-t"]] @moved) "a refused refresh tells no one the preview moved")
       (is (str/includes? (second (last @notes)) "still shows the code before this turn")))))
+
+(deftest a-refusal-never-erases-a-publish-claimed-meanwhile
+  (forget! "ui-a" "ui-b")
+  (quietly [_]
+    (let [moved (atom [])
+          b     (desk "ui-b" moved)]
+      ;; Another session publishes, and ui-b's own Publish was claimed after this request read it
+      ;; as idle: the read is stale by the time the refusal is written.
+      (swap! @#'chat-change/publishing assoc ["nido" "ui-a"] {:running? true}
+             ["nido" "ui-b"] {:running? true})
+      (with-redefs-fn {#'chat-change/state-of (constantly {})}
+        #(is (nil? (chat-change/publish! b "r2"))))
+      (is (= {:running? true} (state "ui-b")) "ui-b's reservation stands")
+      (is (empty? @moved) "and the bar is not redrawn for a refusal never said")))
+  (forget! "ui-a" "ui-b"))
+
+(deftest a-closed-desk-guards-seals-and-reverts-nothing
+  (forget! "ui-c")
+  (quietly [_]
+    (let [moved (atom [])
+          d     (assoc (desk "ui-c" moved) :open? (constantly false))]
+      (is (nil? (chat-change/guard d (constantly :ran))))
+      (with-redefs [change/revert! (fn [& _] (is false "nothing is thrown away"))]
+        (is (nil? (chat-change/revert! d))))
+      (with-redefs [change/seal! (fn [& _] (is false "nothing is sealed"))]
+        (is (chat-change/publish! d "r1"))
+        (let [deadline (+ (System/currentTimeMillis) 3000)]
+          (while (and (:running? (state "ui-c")) (< (System/currentTimeMillis) deadline))
+            (Thread/sleep 10))))
+      (is (not (:running? (state "ui-c"))))))
+  (forget! "ui-c"))

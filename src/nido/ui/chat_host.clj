@@ -22,7 +22,8 @@
    through the panel's own decoder, and nothing here spells a field it posts. A caller may assoc three
    more: `:on-sent`, events to send after a message is accepted; `:guard`, a function of one
    thunk that runs the send's acceptance inside whatever exclusion the caller needs and returns
-   what it returned — a guard that waits delays a send, it never refuses one; `:opening`, events a
+   what it returned — a guard that waits delays a send, and one that returns nil without running
+   it refuses the send; `:opening`, events a
    new stream gets after the log, status and busy signal. What
    the page around the panel is, and any request beyond the five it answers, stay its caller's."
   (:require [cheshire.core :as json]

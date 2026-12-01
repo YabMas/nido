@@ -547,3 +547,27 @@
               (Thread/sleep 10))))
         (is (= :closed (:event (peek (log-of ui)))))
         (is (= [[:preview ui] [:destroy ui]] @stopped))))))
+
+(deftest a-send-that-waited-out-a-close-is-not-accepted
+  (let [ui   (new-chat-in! "/s" "ui")
+        lock (#'chat-change/lock-of {:project "nido" :session ui})]
+    ;; A close holds the session's lock while the send, already past the request's own liveness
+    ;; check, waits for it; the close is written, and only then is the lock let go.
+    (.acquire lock)
+    (let [send (future (say! ui "/s" "one more edit"))
+          deadline (+ (System/currentTimeMillis) 3000)]
+      (while (and (not (.hasQueuedThreads lock)) (< (System/currentTimeMillis) deadline))
+        (Thread/sleep 5))
+      (is (.hasQueuedThreads lock) "the send waits on the close")
+      (#'side-chat/append! ui :closed nil)
+      (#'chat-change/release-worktree! {:project "nido" :session ui})
+      @send)
+    (is (empty? @sent) "the conversation of a closed chat accepts nothing")))
+
+(deftest nothing-is-written-after-a-close
+  (let [id (new-chat-in! "/t" "operator")]
+    (#'side-chat/append! id :closed nil)
+    ;; A pin that found the chat live before the close was written.
+    (#'side-chat/append! id :pinned {:path "/t"})
+    (is (= :closed (:event (peek (log-of id)))))
+    (is (some? (log-of id)) "the log still parses")))

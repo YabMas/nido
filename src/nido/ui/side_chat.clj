@@ -250,18 +250,23 @@ Publish in the chat, or a terminal — never a consequence of a chat message.")
   [id]
   (:log (stored id)))
 
+(declare live-chat?)
+
 (defn- append!
   "Append one AnchorEntry, `event` at `anchor` (nil for none) — with `more`, a started entry's
    role — to chat `id`'s log. A write that fails throws, failing the action that asked for it; the
    line is written whole or not at all as far as the parse can tell, since a torn line refuses the
-   log rather than misreading it."
+   log rather than misreading it. Any entry but a start is written only while the chat is live,
+   decided under the store's lock — a request that found it live before a close was written writes
+   nothing after it."
   ([id event anchor] (append! id event anchor nil))
   ([id event anchor more]
    (locking store-lock
-     (fs/create-dirs (fs/parent (log-file id)))
-     (spit (str (log-file id))
-           (str (pr-str (merge {:event event :anchor anchor :at (System/currentTimeMillis)} more)) "\n")
-           :append true))))
+     (when (or (= :started event) (live-chat? id))
+       (fs/create-dirs (fs/parent (log-file id)))
+       (spit (str (log-file id))
+             (str (pr-str (merge {:event event :anchor anchor :at (System/currentTimeMillis)} more)) "\n")
+             :append true)))))
 
 (defn- start!
   "Begin chat `id` at `anchor` (nil to follow the person) in `role`, the person having it open."
@@ -498,7 +503,8 @@ Publish in the chat, or a terminal — never a consequence of a chat message.")
   {:project   "nido"
    :session   id
    :chat      (conversation id)
-   :on-change (fn [] (host/broadcast! (chat-host id) (bar-event id)))})
+   :on-change (fn [] (host/broadcast! (chat-host id) (bar-event id)))
+   :open?     (fn [] (live-chat? id))})
 
 ;; ---------------------------------------------------------------------------
 ;; What a place shows
@@ -692,10 +698,11 @@ Publish in the chat, or a terminal — never a consequence of a chat message.")
 (defn- preview-redirect
   "To the page chat `id`'s latest message was sent from, as its session's preview serves it: a
    redirect to the preview's own origin, so the page and every request it makes are the
-   preview's. A preview that will not start says why."
+   preview's. A preview that will not start says why. Asked under its session's worktree lock,
+   so no preview is started for a chat a close has been decided for."
   [id]
   (try
-    (if-let [base (preview/url "nido" id)]
+    (if-let [base (change/guard (desk id) #(preview/url "nido" id))]
       {:status 302 :headers {"Location" (str base (or (:page (read-state id)) "/"))} :body ""}
       {:status 404 :body ""})
     (catch Exception e
