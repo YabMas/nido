@@ -16,6 +16,7 @@
    [babashka.fs :as fs]
    [clojure.edn :as edn]
    [clojure.string :as str]
+   [nido.coordinator.control :as control]
    [nido.coordinator.daemon.pid :as daemon-pid]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.activity :as activity]
@@ -24,6 +25,7 @@
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.workstream :as ws]
+   [nido.coordinator.source.queue :as queue]
    [nido.coordinator.report :as creport]
    [nido.coordinator.report.model :as claim-model]
    [nido.design.check :as design-check]
@@ -47,6 +49,7 @@
    [nido.core.client :as client]
    [nido.session.lifecycle :as lifecycle]
    [nido.platform.config :as config]
+   [nido.platform.core :as pcore]
    [nido.platform.process :as nprocess]
    [nido.platform.task-args :as task-args])
   (:import
@@ -2117,11 +2120,16 @@
                     :pipeline     stages/diff-pipeline
                     :finding-key  stages/default-finding-key
                     :terminal-reasons stages/terminal-reasons}
-        report-atom (frontend/report-atom (report/init {:run-id run-id :cwd cwd :base base
-                                        :started-at (str (clock))
-                                        :context context
-                                        :machinery (provenance/loaded-from cwd)
-                                        :host (host cwd)}))
+        report-atom (frontend/report-atom (report/init (cond-> {:run-id run-id :cwd cwd :base base
+                                                                :started-at (str (clock))
+                                                                :context context
+                                                                :machinery (provenance/loaded-from cwd)
+                                                                :host (host cwd)}
+                                                         ;; So a reader of the report alone — the
+                                                         ;; analysis backfill — refuses a dry run as
+                                                         ;; the run's own exit did, whatever status
+                                                         ;; it ended on.
+                                                         dry-run? (assoc :launch {:dry-run? true}))))
         _ (some-> (provenance/warning (:machinery @report-atom)) println)
         _ (some-> (diff-cap-warning max-iters) println)
         _ (some-> (missing-line context) println)
@@ -3235,3 +3243,385 @@
   [& args]
   (let [[_ opts] (task-args/split-args args)]
     (System/exit (amend-check* opts))))
+
+;; ── the analysis backfill ────────────────────────────────────────────────────
+;;
+;; A fire lost before the intake kept what the core did not answer, and an analysis run that ended
+;; without recording, each left a terminated loop analysed nowhere: a finished run takes no record.
+;; The backfill offers such a loop again through the one gate, under a queue key of its own per
+;; attempt — a start of its own, since a start is keyed by the envelope's identity — and accounts
+;; for every loop it considered. Two attempts that end unrecorded are the most it spends on one
+;; loop: most of the failures were a usage limit, and a retry is budget spent against it.
+
+(def ^:private backfill-attempts
+  "How many backfill runs of one loop may end without a record before the backfill stops offering
+   it and lists it as skipped — the person's answer (ws-20261130-77d50f, entry 29)."
+  2)
+
+(defn- backfill-loop-kind
+  "The kind of loop run `run-id` names — :diff, :baseline or :design — or nil for a run that is no
+   review loop's (an analysis run's, a review-queue run's)."
+  [run-id]
+  (let [id (str run-id)]
+    (cond (str/starts-with? id "design-loop-")   :design
+          (str/starts-with? id "baseline-loop-") :baseline
+          (re-matches #"review-[0-9a-f]{8}-[0-9a-f]{4}-.*" id) :diff)))
+
+(defn- instant-ms [s]
+  (when s (try (.toEpochMilli (Instant/parse (str s))) (catch Exception _ nil))))
+
+(defn- died-in
+  "The phase a settled run's report says it stopped in — its last round's last phase, stamped
+   orphaned or interrupted when the run was settled — as the reconciler's `:in-flight` reads it."
+  [report]
+  (let [ph (last (:phases (last (:rounds report))))]
+    (when (#{"orphaned" "interrupted"} (some-> (:status ph) name))
+      {:phase (some-> (:phase ph) name)})))
+
+(defn- report-run
+  "The run map the gate and the payload read, as far as `report` — the one the loop was sealed
+   with — alone can say it: what a loop's exit or the reconciler would have offered, less what only
+   its final state held."
+  [run-id report]
+  (let [kind    (backfill-loop-kind run-id)
+        session (get-in report [:host :session])
+        base    {:run-id           (str run-id)
+                 :status           (some-> (:status report) name keyword)
+                 ;; Both loops record a dry run under :launch; an older diff loop's says so only
+                 ;; by ending `dry-run`, which every dry run that reached its fix stage did.
+                 :dry-run?         (boolean (or (get-in report [:launch :dry-run?])
+                                                (= "dry-run" (some-> (:status report) name))))
+                 :rounds           (or (get-in report [:summary :rounds]) 0)
+                 :machinery        (:machinery report)
+                 :reviewed-project (some-> (:project session) name)
+                 :reviewed-session (:session session)}]
+    (if (#{:baseline :design} kind)
+      (assoc base :loop kind
+             :launched (record/judges-launched report)
+             :judged   (record/rounds-judged report))
+      (let [cover (report/coverage report)]
+        (merge base
+               {:fix-attempts     (or (get-in report [:summary :fix-attempts]) 0)
+                :targets-reviewed (:reviewed cover)
+                :targets-skipped  (:skipped cover)
+                :errored          (report/errored report)
+                :in-flight        (died-in report)
+                :review-entry     (:review-entry report)}
+               (report/verdict-summary report #{}))))))
+
+(def ^:private backfill-key-prefix "review-analysis-backfill-")
+
+(defn- backfill-key
+  "The queue key backfill attempt `attempt` of `run-id`'s analysis is fired under — the envelope's
+   identity, which the analysis run's start is keyed by."
+  [run-id attempt]
+  (str backfill-key-prefix run-id "-" attempt))
+
+(def ^:private backfill-settle-ms
+  "How long after a loop's termination the backfill leaves it to the live offer: the reconciler
+   offers a settled orphan only after ending its stream, under no lock the backfill takes, so a loop
+   it ended more recently may still be offered — and a backfill fire beside it would be a second
+   run. (The two loop exits offer their run before their stream ends.) A reconciler stalled longer
+   than this can still race the backfill; that rare duplicate run is accepted."
+  (* 10 60 1000))
+
+(defn- backfill-now-ms
+  "When this invocation of the backfill began, as the plan's `:now-ms` reads it."
+  []
+  (System/currentTimeMillis))
+
+(defn- backfill-plan
+  "Pure: what the backfill does with each loop it considered, one decision per loop, oldest
+   termination first. `facts`:
+
+   - `:loops` — run id → `{:ended-ms n :report r}`, every loop that terminated since the instant,
+     `:report` the one it was sealed with, nil when the core holds none;
+   - `:held` — run id → where a :review-analysis record naming it is held (a run, an archived
+     holder, a workstream ledger);
+   - `:runs-of` — run id → its analysis runs, each `{:id :open? :recorded? :attempt :status
+     :detail}`;
+   - `:keys` — each backfill key the queue has taken → :pending, :claimed or :retired;
+   - `:waiting` — run id → the identity of an analysis envelope naming it still pending or claimed
+     in the queue, whatever its key or attempt (the live fire's among them, which a backfill fire
+     would not be answered by, and an earlier attempt's still claimed);
+   - `:held-fires` — run id → the identity of a :review-analysis fire naming it that a breaker
+     held and that awaits a person's decision or its release;
+   - `:now-ms` — when the invocation began.
+
+   A decision is `{:run-id … :state s}`: `:analysed` with `:by`; `:in-flight` with `:run`, or with
+   `:key` and `:queued` (:pending or :claimed) for a fire the intake has not finished dispatching,
+   or with `:envelope` for another analysis envelope of it not yet dispatched, or with `:held-fire`
+   for a fire of it a breaker holds for a person, or with `:settling` when it terminated less than
+   `backfill-settle-ms` before `:now-ms`;
+   `:skipped` with `:reason` — `:report-gone`, `[:gate clause]`, `:attempts-spent` with
+   `:attempts`, or `:retired-no-run` with `:key` (the attempt's fire was dispatched and never
+   became a run: the attempt is spent, and the loop is not fired again); or `:fire` with
+   `:attempt` and `:key`."
+  [{:keys [loops held runs-of keys waiting held-fires now-ms]}]
+  (vec
+   (for [[run-id {:keys [report ended-ms]}] (sort-by (juxt (comp :ended-ms val) key) loops)
+         :let [runs    (get runs-of run-id)
+               open    (first (filter :open? runs))
+               spent   (filterv #(and (:attempt %) (not (:open? %)) (not (:recorded? %))) runs)
+               clause  (when report (analysis/refusal (report-run run-id report) true))
+               attempt (inc (count spent))
+               k       (backfill-key run-id attempt)]]
+     (merge
+      {:run-id run-id :ended-ms ended-ms}
+      (cond
+        ;; The order is the account's: analysed is final whatever still waits, since an
+        ;; envelope dispatched again is answered by the run its identity started; anything still
+        ;; pending or claimed is in flight, never skipped (the person's ruling, entries 40 and 80).
+        (contains? held run-id) {:state :analysed :by (get held run-id)}
+        open                    {:state :in-flight :run (:id open)}
+        (#{:pending :claimed} (get keys k)) {:state :in-flight :queued (get keys k) :key k}
+        (contains? waiting run-id) {:state :in-flight :envelope (get waiting run-id)}
+        (contains? held-fires run-id) {:state :in-flight :held-fire (get held-fires run-id)}
+        (and now-ms ended-ms (< (- now-ms ended-ms) backfill-settle-ms)) {:state :in-flight :settling true}
+        (nil? report)           {:state :skipped :reason :report-gone}
+        clause                  {:state :skipped :reason [:gate clause]}
+        (>= (count spent) backfill-attempts)
+        {:state :skipped :reason :attempts-spent :attempts spent}
+        (= :retired (get keys k)) {:state :skipped :reason :retired-no-run :key k}
+        :else {:state :fire :attempt attempt :key k :offer (report-run run-id report)})))))
+
+;; ── the facts it reads ───────────────────────────────────────────────────────
+
+(def ^:private naming-kinds
+  "The ledger entries that name the loop run they record — :review-settled being what the
+   reconciler leaves for an orphan it settled."
+  #{:review :review-settled :baseline-review :design-decision})
+
+(defn- core-projects
+  "Every project the core holds a workstream of, read off its keys rather than the project
+   registry — so a project removed from the registry still has its ledgers read. Throws when the
+   core does not answer."
+  []
+  (->> (client/value! (client/workstreams) :workstreams)
+       (remove client/loop-key?)
+       (keep #(first (client/split-key %)))
+       distinct sort))
+
+(defn- ledger-facts
+  "What the workstream ledgers of every project the core holds say: `:named` — each loop run a
+   :review, :review-settled, :baseline-review or :design-decision entry written since `since-ms`
+   names, with when — and `:held` — run id → the ledger entry holding a :review-analysis naming it,
+   whenever written."
+  [since-ms]
+  (reduce
+   (fn [acc p]
+     (let [states (client/value! (client/project-states p {}) :states)]
+       (reduce-kv
+        (fn [acc k st]
+          (let [rows (filterv (fn [{:keys [kind at]}]
+                                (let [kind (keyword (name kind))]
+                                  (or (= :review-analysis kind)
+                                      (and (naming-kinds kind) (>= (or (instant-ms at) 0) since-ms)))))
+                              (:ledger st))
+                texts (when (seq rows) (client/value! (client/entry-contents k (mapv :seq rows)) :entries))]
+            (reduce (fn [acc {:keys [seq kind at]}]
+                      (let [kind (keyword (name kind))
+                            e    (try (edn/read-string (get texts seq)) (catch Exception _ nil))
+                            rid  (when (map? e) (records/entry-loop-id e))]
+                        (cond
+                          (nil? rid) acc
+                          (= :review-analysis kind)
+                          (update acc :held #(if (contains? % rid) % (assoc % rid (str "ledger " k " entry " seq))))
+                          :else (update acc :named conj {:run-id rid :ended-ms (instant-ms at)}))))
+                    acc rows)))
+        acc states)))
+   {:named [] :held {}}
+   (core-projects)))
+
+(defn- held-by-holders
+  "Run id → the holder of a :review-analysis record naming it: a run, or an archived holder."
+  []
+  (into {}
+        (for [h   (reverse (records/holders :nido))
+              rec (:records h)
+              :when (= :review-analysis (:kind rec))
+              :when (:run-id rec)]
+          [(str (:run-id rec)) (str (if (:archived? h) "archived holder " "run ") (:id h))])))
+
+(defn- analysis-runs
+  "Every :review-analysis run of nido, as `backfill-plan` reads one, with the run it analyses and
+   when it was fired — read whole when called, so it is a snapshot of that instant."
+  []
+  (vec
+   (for [r (records/runs :nido)
+         :when (= (name (:trigger analysis/target)) (str (get-in r [:run :trigger])))
+         :let [pl (get-in r [:run :payload])]]
+     {:id        (:id r)
+      :analysed  (str (or (:run-id pl) (:id pl)))
+      :fired-ms  (instant-ms (get-in r [:run :fired-at]))
+      :attempt   (:attempt pl)
+      :open?     (not (:closed? r))
+      :recorded? (boolean (some #(= :review-analysis (:kind %)) (:records r)))
+      :status    (:status r)
+      :detail    (:detail r)})))
+
+(defn- loop-streams
+  "Run id → `{:project :closed? :ended-ms}` for every review loop stream the core holds."
+  []
+  (into {}
+        (for [[_ sm] (records/all-loops)
+              :let [id (get-in sm [:loop :run-id])]
+              :when (backfill-loop-kind id)]
+          [id {:project  (or (get-in sm [:loop :project]) (:project sm))
+               :closed?  (boolean (:closed? sm))
+               :ended-ms (instant-ms (:ended-at sm))}])))
+
+(defn- backfill-facts
+  "Every loop the backfill can learn of that terminated since `since-ms` — from the core's loop
+   streams, from the run each analysis run analyses, from the run each naming ledger entry names —
+   with the report it was sealed with, what holds an analysis of it, its analysis runs and where
+   each backfill key stands in the queue. A loop with an ended stream is dated by its stream; one
+   with no stream by the analysis run or entry naming it; one whose stream is still open has not
+   terminated and is left out."
+  [since-ms]
+  ;; Each state is read before the one it moves into, so a concurrent dispatch or record cannot
+  ;; fall between two reads: the queue (an envelope is pending, then claimed, then retired only
+  ;; once its run is committed) before the runs, and the runs (a run is opened, then recorded)
+  ;; before what holds a record.
+  (let [now-ms  (backfill-now-ms)
+        streams (loop-streams)
+        keys-st (queue/key-states backfill-key-prefix)
+        waiting (into {}
+                      (for [e (queue/waiting)
+                            :when (= analysis/target (:target e))
+                            :let [pl (:payload e)]
+                            :when pl]
+                        [(str (or (:run-id pl) (:id pl))) (:id e)]))
+        ;; A held fire is read before the runs too: releasing one is what makes it a run.
+        hfires  (into {}
+                      (for [h (control/held-fires)
+                            :when (= (name (:trigger analysis/target)) (name (:trigger h)))
+                            :when (= (name (:project analysis/target)) (name (:project h)))
+                            :let [pl (:payload h)]
+                            :when (map? pl)]
+                        [(str (or (:run-id pl) (:id pl))) (:identity h)]))
+        runs    (analysis-runs)
+        ledger  (ledger-facts since-ms)
+        held    (merge (:held ledger) (held-by-holders))
+        named   (concat (for [[id {:keys [closed? ended-ms]}] streams :when closed?]
+                          {:run-id id :ended-ms ended-ms :stream? true})
+                        (map (fn [r] {:run-id (:analysed r) :ended-ms (:fired-ms r)}) runs)
+                        (:named ledger))
+        loops   (reduce
+                 (fn [acc {:keys [run-id ended-ms]}]
+                   (let [s (get streams run-id)]
+                     (cond
+                       (or (contains? acc run-id) (not (backfill-loop-kind run-id))) acc
+                       (and s (not (:closed? s))) acc
+                       :else
+                       (let [ended (if s (:ended-ms s) ended-ms)]
+                         (if (and ended (>= ended since-ms))
+                           (assoc acc run-id {:ended-ms ended :project (:project s)})
+                           acc)))))
+                 {} named)]
+    {:loops   (into {}
+                    (map (fn [[id {:keys [project] :as l}]]
+                           [id (cond-> (dissoc l :project)
+                                 ;; Read only where the plan can reach the gate: a loop already
+                                 ;; held analysed needs no report, and each read is a core request.
+                                 (and project (not (contains? held id)))
+                                 (assoc :report (records/sealed-report project id)))]))
+                    loops)
+     :held    held
+     :runs-of (group-by :analysed runs)
+     :keys       keys-st
+     :waiting    waiting
+     :held-fires hfires
+     :now-ms     now-ms}))
+
+;; ── the account ──────────────────────────────────────────────────────────────
+
+(defn- account-line
+  "One loop's line of the account."
+  [{:keys [run-id state by run reason attempts key queued envelope held-fire settling]}]
+  (str (case state
+         :analysed  "analysed   "
+         :in-flight "in flight  "
+         :skipped   "skipped    "
+         :fire      "would fire ")
+       run-id "  "
+       (case state
+         :analysed  (str "held by " by)
+         :in-flight (case queued
+                      nil              (cond
+                                         run      (str "analysis run " run " is open")
+                                         envelope (str "an analysis envelope of it, " envelope
+                                                       ", waits in the queue to be dispatched")
+                                         held-fire (str "a breaker holds a fire of it, " held-fire
+                                                        ", for a person to fire or discard")
+                                         settling "it terminated under ten minutes ago — its live analysis may not be queued yet"
+                                         :else    (str "fired under key " key))
+                      :pending         (str "its fire waits in the queue under key " key)
+                      :claimed         (str "its fire under key " key " is claimed, its dispatch not yet returned")
+                      :already-queued  (str "already queued under key " key)
+                      (str "fired under key " key))
+         :skipped   (cond
+                      (= :report-gone reason) "the core holds no report of it"
+                      (= :retired-no-run reason)
+                      (str "its backfill fire under key " key " was dispatched and never became an analysis run")
+                      (vector? reason) (str "the gate refuses it: " (name (second reason)))
+                      :else (str "two backfill runs ended without a record: "
+                                 (str/join ", " (for [a attempts]
+                                                  (str (:id a) " (" (some-> (:status a) name)
+                                                       (some->> (:detail a) (str ": ")) ")")))))
+         :fire      (str "under key " key))))
+
+(defn- cut-over-at
+  "When the core took over, as `~/.nido/core/cut-over.edn` records it, or nil."
+  []
+  (try (:at (edn/read-string (slurp (str (fs/path (pcore/nido-root) "core" "cut-over.edn")))))
+       (catch Exception _ nil)))
+
+(defn- fire-attempt!
+  "Fire decision `d`'s attempt at nido's :review-analysis trigger under its key: in flight under
+   that key — fired, or `:already-queued` when the key was taken since the plan read the queue."
+  [{:keys [offer attempt key] :as d}]
+  (let [r (control/fire! (:project analysis/target) (:trigger analysis/target)
+                         (analysis/payload offer attempt) key)]
+    (cond-> (assoc (dissoc d :offer) :state :in-flight)
+      (not (:queued r)) (assoc :queued :already-queued))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  analysis-backfill*
+  "Offer for analysis, again, every loop that terminated since `:since` (an ISO instant; default the
+   core's cut-over) and is held analysed nowhere — each through the one gate, under a backfill key
+   of its own per attempt — and print, for every loop it considered, whether it is analysed, in
+   flight, or skipped and why. `:dry-run? true` fires nothing and prints what it would fire.
+   Answers the decisions.
+
+   Re-runnable: a loop it already fired is in flight while its fire is pending or claimed in the
+   queue and while its run is open, and so is a loop whose live analysis envelope still waits, one
+   a breaker holds a fire of for a person, and one that terminated under ten minutes ago; a loop whose two backfill runs ended without a record is
+   skipped, and so is one whose fire the intake dispatched without making a run of it. An account
+   with no in-flight line is the one to keep as the backfill's record."
+  [{:keys [since dry-run?]}]
+  (let [since    (or since (cut-over-at))
+        since-ms (or (instant-ms since)
+                     (throw (ex-info "the backfill needs :since <ISO instant> — no core cut-over to default to"
+                                     {:since since})))
+        plan     (backfill-plan (backfill-facts since-ms))
+        done     (if dry-run?
+                   plan
+                   (do (cstate/ensure-dirs!)
+                       (mapv #(if (= :fire (:state %)) (fire-attempt! %) %) plan)))
+        tally    (frequencies (map :state done))]
+    (println (str "analysis backfill since " since (when dry-run? " (dry run — nothing fired)")))
+    (run! (comp println account-line) done)
+    (println (str (count done) " loop(s): "
+                  (str/join ", " (for [[st n] (sort-by key tally)]
+                                   (str n " " (case st :fire "would fire" (name st)))))))
+    done))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  analysis-backfill-cmd
+  "bb nido:review:analysis:backfill — the entry point for `analysis-backfill*`."
+  [& args]
+  (let [[_ opts] (task-args/split-args args #{:since})]
+    (if-let [why (task-args/unknown-opts-refusal opts #{:since :dry-run?})]
+      (do (println why) (System/exit 2))
+      (do (analysis-backfill* opts) nil))))

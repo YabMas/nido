@@ -270,6 +270,38 @@
                         :at       (:at r)}))))))
        vec))
 
+(defn ^{:malli/schema [:=> [:cat] [:vector :Envelope]]}
+  waiting
+  "Every envelope pending or claimed — not yet retired — each with its identity, read without
+   claiming or moving anything. A file that does not read as an envelope is passed over, left for
+   the drain that quarantines it."
+  []
+  (vec (for [dir [(cstate/queue-dir) (claimed-dir)]
+             f   (envelope-files dir)
+             :let [[envelope err] (read-envelope-file f)]
+             :when (and envelope (not err))]
+         (with-identity f envelope))))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:map-of :string [:enum :pending :claimed :retired]]]}
+  key-states
+  "Each taken key starting with `prefix`, and where its envelope stands: :pending while it waits,
+   :claimed from its drain until it retires, :retired once its dispatch returned. Read under the
+   lock that orders drain! and retire!, so a key is reported in one state; a key never taken is
+   absent."
+  [prefix]
+  (let [in (fn [dir strip]
+             (when (fs/exists? dir)
+               (for [f (fs/list-dir dir)
+                     :let [n (str (fs/file-name f))]
+                     :when (and (str/ends-with? n ".edn") (str/starts-with? n (str strip prefix)))]
+                 (subs n (count strip) (- (count n) (count ".edn"))))))]
+    (ensure-dirs!)
+    (io/with-file-lock (keys-lock)
+      (fn []
+        (merge (zipmap (in (cstate/queue-dir) keyed-prefix) (repeat :pending))
+               (zipmap (in (claimed-dir) keyed-prefix) (repeat :claimed))
+               (zipmap (in (cstate/fired-keys-dir) "") (repeat :retired)))))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   retire!
   "Retire a claimed envelope once its dispatch returned: a keyed one is moved to fired-keys under

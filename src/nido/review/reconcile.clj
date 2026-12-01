@@ -218,10 +218,8 @@
    folded, as a finished run's own entry does. A count it could not derive is
    passed as nil and published as unknown — see `analysis/payload`.
 
-   `:dry-run?` is not passed because the report does not record the flag. It
-   costs nothing: a dry run stops at the fix stage without launching anybody, so
-   the only orphaned dry run is one killed mid-review, and analysing it says
-   what any killed run's analysis says.
+   `:dry-run?` is read off the report's `:launch`, where a dry run records it, so a settled
+   dry run is refused here as the analysis backfill refuses it reading the same report.
 
    `:in-flight` answers two questions with one value. It tells `worth-analysing?`
    the one orphan it must never refuse — the one that died in `fix`, which left
@@ -232,6 +230,7 @@
   (let [cover (report/coverage report)]
     (merge {:run-id             run-id
             :status             (:status report)
+            :dry-run?           (boolean (get-in report [:launch :dry-run?]))
             :base               (get-in report [:target :base])
             :rounds             (or (get-in report [:summary :rounds]) 0)
             :fix-attempts       (:fix-attempts entry)

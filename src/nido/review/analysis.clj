@@ -39,7 +39,7 @@
 
 (declare record-payload diff-payload)
 
-(defn ^{:malli/schema [:=> [:cat :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :map [:? :int]] :map]}
   payload
   "Pure: the envelope payload for one terminated run — a diff run's, described below, or a baseline
    or design run's (`record-payload`). Every envelope carries a :headline, rendered here for its
@@ -47,9 +47,12 @@
    fields; a diff envelope still carries each field below, so a template that names them renders a
    diff run as it always did.
 
-   `:id` is the analysed run's id, which keys the analysis run's start, so a re-fire of the
-   same run is answered rather than run twice. It names no `:adapter`: the fire is a run, which
-   mints no workstream and so claims no ref.
+   `:id` is the analysed run's id. It names no `:adapter`: the fire is a run, which mints no
+   workstream and so claims no ref. The analysis run's start is keyed by the envelope's identity,
+   not by `:id`, so an envelope dispatched again is answered rather than run twice.
+
+   Given an `attempt`, the payload is the analysis backfill's: `:attempt` carries it, and the
+   headline says the figures were read off the sealed report alone.
 
    The counts are duplicated out of the report on purpose. They are the whole
    story of the run if the run dir has been reclaimed by the time the analysis
@@ -188,10 +191,15 @@
    run the loop closed on a throw names its own, as the report's errored phase
    (`report/errored`) — without which a run whose `fix` phase threw under three
    fixers is titled like one that ended on a judgement."
-  [{:keys [loop] :as run}]
-  (if (#{:baseline :design} loop)
-    (record-payload run)
-    (diff-payload run)))
+  ([{:keys [loop] :as run}]
+   (if (#{:baseline :design} loop)
+     (record-payload run)
+     (diff-payload run)))
+  ([run attempt]
+   (-> (payload run)
+       (assoc :attempt attempt)
+       (update :headline #(str "Backfill attempt " attempt " of this run's analysis — its figures are"
+                               " read off its sealed report alone; open the report for the rest.\n" %)))))
 
 (defn- reviewed-line
   [{:keys [reviewed-project reviewed-session]} tail]
@@ -637,6 +645,42 @@
   (or (= "fix" (:phase in-flight))
       (pos? (long (or targets-reviewed 0)))))
 
+(defn ^{:malli/schema [:=> [:cat :map :boolean] [:maybe :keyword]]}
+  refusal
+  "Pure: the clause of `worth-analysing?` that refuses `run`, or nil when none does — so a reader
+   that has to say WHY a run was not analysed (the analysis backfill's account) names the gate's
+   own reason rather than keeping a second copy of the list. The clauses, in the order they are
+   asked:
+
+   `:no-status`, `:nothing-to-read` (nothing to review, a conflicted stack, an undeclared
+   stratum), `:dry-run`, `:no-report`, `:settled-having-read-nothing` (an orphan or interrupted
+   run that read no target and did not die in fix), `:reviewer-unavailable-having-read-nothing`,
+   `:clean-on-a-carried-verdict` and `:no-judge-launched` (a record run none of whose rounds
+   launched a judge). Each is argued in `worth-analysing?`."
+  [{:keys [status dry-run? loop launched targets-reviewed design-carried-from] :as run} report?]
+  (cond
+    (not status) :no-status
+    (#{:nothing-to-review :stack-conflicted :stratum-undeclared} (keyword status)) :nothing-to-read
+    dry-run? :dry-run
+    (not report?) :no-report
+    (and (contains? settled-statuses (name status))
+         (not (orphan-worth-reading? run)))
+    :settled-having-read-nothing
+    (and (= :reviewer-unavailable (keyword status))
+         (not (#{:baseline :design} loop))
+         (not (pos? (long (or targets-reviewed 0)))))
+    :reviewer-unavailable-having-read-nothing
+    (and (= :clean (keyword status))
+         design-carried-from
+         (zero? (long (or targets-reviewed 0))))
+    :clean-on-a-carried-verdict
+    ;; A record run that launched no judge has nothing a loop did to read. Its count decides,
+    ;; never its status: :premise-unverified ends runs that judged and runs that never started
+    ;; alike.
+    (and (#{:baseline :design} loop)
+         (not (pos? (long (or launched 0)))))
+    :no-judge-launched))
+
 (defn ^{:malli/schema [:=> [:cat :map :boolean] :boolean]}
   worth-analysing?
   "Pure. Every terminal outcome is worth a look EXCEPT a dry run, a run that
@@ -706,24 +750,8 @@
    `reconcile/settle-one!` and a finished one through `tasks.nido-review`, and a
    second gate at either call site is a second place for the list above to be
    incomplete."
-  [{:keys [status dry-run? loop launched targets-reviewed design-carried-from] :as run} report?]
-  (boolean (and status
-                (not (#{:nothing-to-review :stack-conflicted :stratum-undeclared} (keyword status)))
-                (not dry-run?)
-                report?
-                (or (not (contains? settled-statuses (name status)))
-                    (orphan-worth-reading? run))
-                (or (not= :reviewer-unavailable (keyword status))
-                    (#{:baseline :design} loop)
-                    (pos? (long (or targets-reviewed 0))))
-                (not (and (= :clean (keyword status))
-                          design-carried-from
-                          (zero? (long (or targets-reviewed 0)))))
-                ;; A record run that launched no judge has nothing a loop did to read. Its count
-                ;; decides, never its status: :premise-unverified ends runs that judged and runs
-                ;; that never started alike.
-                (or (not (#{:baseline :design} loop))
-                    (pos? (long (or launched 0)))))))
+  [run report?]
+  (nil? (refusal run report?)))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :any]]}
   enqueue!

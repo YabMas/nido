@@ -30,15 +30,23 @@
    exit and the reconciler that settles a run whose process died. A second gate at either call
    site is a second place for the exclusion list to be incomplete, which is how an orphan that
    read nothing came to buy a worktree and an hour of budget."
-  (Operation payload "The envelope payload for one run's analysis. Pure."
-    {:signature [:=> [:catn [:run :map]] :map]})
+  (Operation payload
+    "The envelope payload for one run's analysis, or for a backfill attempt of it, which then
+     carries the attempt. Pure."
+    {:signature [:=> [:catn [:run :map] [:attempt [:? :int]]] :map]})
   (Operation worth-analysing?
     "Whether a terminated run is worth an analysis session at all. Pure.
 
      Takes the run rather than its status alone, because three of the exclusions are facts about
      what the run DID: a dry run, an orphan that stopped before a reviewer answered for any
      target, and a record run none of whose rounds launched a judge."
-    {:signature [:=> [:catn [:run :map] [:report? :boolean]] :boolean]})
+    {:signature [:=> [:catn [:run :map] [:report? :boolean]] :boolean]
+     :delegates [refusal]})
+  (Operation refusal
+    "The clause of the gate that refuses a run, or nil when none does — the gate itself, naming
+     its reason, so a reader saying why a run went unanalysed keeps no second copy of the list.
+     Pure."
+    {:signature [:=> [:catn [:run :map] [:report? :boolean]] [:maybe :keyword]]})
   (Operation enqueue! "Queue one run's analysis."
     {:signature [:=> [:catn [:run :map]] [:maybe :any]]
      :delegates [worth-analysing? payload control/fire!]}))

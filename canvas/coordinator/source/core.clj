@@ -155,7 +155,8 @@
    dispatches are kept — how often, the last refusal and when — until it retires, for intake
    status to list ([refused-dispatch-shown]). A keyed envelope — every broadcast, and a
    direct-target one queued under a key — is admitted once per key: the key stays taken while it
-   waits, while it is claimed and once it is retired. An envelope is retired only once its
+   waits, while it is claimed and once it is retired, and where a key's envelope stands is read
+   by prefix, and what waits is read without claiming it. An envelope is retired only once its
    dispatch returned; until then every dispatch pass takes it back, as [dispatch-at-least-once]
    states."
   {:child [Envelope]}
@@ -186,6 +187,15 @@
     "Each claimed envelope whose dispatch has thrown, with how often, the last refusal and when —
      read by intake status whether or not the intake host runs ([refused-dispatch-shown])."
     {:signature [:=> [:catn] [:vector [:map [:envelope Envelope] [:count :int] [:refusal :string] [:at :string]]]]})
+  (Operation waiting
+    "Every envelope pending or claimed, each with its identity, read without claiming or moving
+     anything."
+    {:signature [:=> [:catn] [:vector Envelope]] :delegates [cstate/queue-dir]})
+  (Operation key-states
+    "Each taken key with a prefix, and whether its envelope is pending, claimed or retired — read
+     under the lock that orders drain and retire, so a key is reported in one state."
+    {:signature [:=> [:catn [:prefix :string]] [:map-of :string [:enum :pending :claimed :retired]]]
+     :delegates [cstate/queue-dir cstate/fired-keys-dir]})
   (Operation retire!
     "Retire a claimed envelope once its dispatch returned: a keyed one moves to fired-keys, which
      keeps its key taken; an unkeyed one is deleted. What was recorded of its thrown dispatches is

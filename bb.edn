@@ -843,6 +843,11 @@
    :doc "Append the answer an amend-touched-code stop left unappended, verbatim — the loop's citation and ledger checks, its weakenings printed — then run the round again from it. Refuses when the ledger already holds a newer record of the kind. :run <run-id> [:max-iters <n>] [:budget 30m] [:reviewer codex|claude]"
    :task (apply nido-review/amend-append-cmd *command-line-args*)}
 
+  nido:review:analysis:backfill
+  {:requires ([tasks.nido-review :as nido-review])
+   :doc "Offer for analysis, again, every review loop that terminated since :since (ISO instant; default the core's cut-over) and is held analysed nowhere — through the analysis gate, under a backfill key per attempt, at most two attempts that end unrecorded per loop — and print an account of every loop considered: analysed, in flight, or skipped and why. [:since <iso>] [:dry-run? true] fires nothing."
+   :task (apply nido-review/analysis-backfill-cmd *command-line-args*)}
+
   nido:review:design
   {:requires ([tasks.nido-review :as nido-review])
    :doc "Loop the decision round over the latest design record: derive, amend, re-survey if the premise is wrong, escalate only the ask. The design is judged at the revision its cited baseline was surveyed at (main's fork point, with a warning, when it names none) under the worktree's canvas/, and refused when jj cannot produce it, unless :code-cwd names another tree. [:cwd <dir>] [:code-cwd <dir>] [:max-iters <n>] [:budget 30m] [:dry-run? true] [:reviewer codex|claude]"

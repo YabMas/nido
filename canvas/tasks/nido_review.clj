@@ -44,6 +44,11 @@
     "Queue a finished baseline or design run for analysis through the gate a diff run passes, with
      how many of its rounds launched a judge and what it amended, gave up and argued."
     {:signature [:=> [:catn [:opts [:* :any]]] :any]})
+  (Operation analysis-backfill*
+    "Offer for analysis, again, every loop that terminated since an instant and is held analysed
+     nowhere: each through the one gate, under a queue key of its own per attempt, printing for
+     every loop it considered whether it is analysed, in flight, or skipped and why."
+    {:signature [:=> [:catn [:opts [:* :any]]] :any]})
   (Operation verdict-worth-running?
     "Whether the verdict pass has anything to judge."
     {:signature [:=> [:catn [:opts [:* :any]]] :any]})
@@ -139,6 +144,9 @@
      Taken before the run id, the report and the activity claim, so a refusal leaves nothing on
      disk for `reconcile` to mistake for a run that died."
     {:signature [:=> [:catn [:cwd :any]] [:maybe :map]]})
+  (Operation analysis-backfill-cmd
+    "bb nido:review:analysis:backfill — the entry point for `analysis-backfill*`."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation loop-cmd*
     "The `loop-cmd*` entry point."
     {:signature [:=> [:catn [:opts [:* :any]]] :any]})
