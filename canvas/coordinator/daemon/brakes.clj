@@ -121,3 +121,51 @@
      a fault, and must not be able to mask a genuine new one."
     {:signature [:=> [:catn] [:vector :map]]
      :delegates [read-all]}))
+
+(Kind HeldFire
+  "A first fire a trigger's breaker held back, kept for a person to decide: its project, trigger
+   and envelope identity — the record's key — the item's ref, the payload, when it was held, and
+   one state of :held, :firing, :fired, :discarded or :superseded."
+  [:map [:project :keyword]
+        [:trigger :keyword]
+        [:identity :string]
+        [:ref {:optional true} [:maybe :string]]
+        [:payload :map]
+        [:held-at :string]
+        [:state [:enum :held :firing :fired :discarded :superseded]]])
+
+(Module daemon-held-fires
+  "What an open breaker held back, waiting for a person: one record per (project, trigger,
+   envelope identity) under the coordinator's home, apart from the source queue, the retry store
+   and every adapter's state ([breaker-holds-first-fire]).
+
+   Nothing here fires anything. A person's Fire marks a record :firing, and the intake host
+   releases it ([held-fire-decided]); a newer identity for the same item supersedes it
+   ([held-fire-superseded])."
+  {:child [HeldFire]}
+  (Operation hold!
+    "Store a fire the breaker held back. Answers :held, or :repeat — writing nothing — when its
+     identity already holds a record in any state."
+    {:signature [:=> [:catn [:fire :map]] [:enum :held :repeat]]
+     :delegates [state/coordinator-dir io/update-edn! clock/now-iso]})
+  (Operation record
+    "The held record of one (project, trigger, identity), or nil."
+    {:signature [:=> [:catn [:project :any] [:trigger :any] [:identity :string]] [:maybe HeldFire]]})
+  (Operation awaiting
+    "Every record awaiting a decision or its release — :held and :firing — oldest held first."
+    {:signature [:=> [:catn] [:vector HeldFire]]})
+  (Operation supersede!
+    "Make every :held and :firing record of an item under a trigger, other than the newer
+     identity's own, :superseded by that identity. An item with no ref supersedes nothing."
+    {:signature [:=> [:catn [:project :any] [:trigger :any] [:ref [:maybe :string]] [:identity :string]] :any]
+     :delegates [io/update-edn!]})
+  (Operation decide!
+    "A person's decision on a :held record: :fire makes it :firing, :discard makes it :discarded.
+     Answers the record written, or {:refused why} — writing nothing — on a record not :held."
+    {:signature [:=> [:catn [:project :any] [:trigger :any] [:identity :string] [:decision [:enum :fire :discard]]] :map]
+     :delegates [io/update-edn! clock/now-iso]})
+  (Operation fired!
+    "Make a :firing record :fired, once the intake host's dispatch of it returned without the
+     breaker holding it again."
+    {:signature [:=> [:catn [:record HeldFire]] :any]
+     :delegates [io/update-edn! clock/now-iso]}))

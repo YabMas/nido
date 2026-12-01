@@ -5,6 +5,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.typing.malli]
             [canvas.coordinator.source.core :as queue]
+            [canvas.coordinator.daemon.brakes :as brakes]
             [canvas.platform.project :refer [ProjectName]]))
 
 (Module boot-intake
@@ -16,7 +17,8 @@
 
    HIDES which source instances run — for the enabled triggers, the board views, and each project
    whose GitHub or notion-sync config is on — and how a routed envelope becomes core commands and
-   Lane consumer calls, how a due retry attempt is dispatched, and its applied store: the applied
+   Lane consumer calls, how a due retry attempt is dispatched, how a fire its trigger's breaker
+   holds back is stored and a person's Fire of one released, and its applied store: the applied
    mark for each Lane consumer and event id, how often a dispatch threw the refusal of each refused
    core command key, the units or asks a core-settlement function chose under a write key, and
    each outbound write marked under a write key."
@@ -25,7 +27,9 @@
      machinery dropped with a word, anything else a source event for trigger matching — and a
      GitHub or Notion page event, whether or not a trigger matches it, for its project's Lane
      consumers. An event whose payload is marked :lane-only? (the :notion-view source's
-     page-status) goes to its project's Lane consumers alone, never to trigger matching."
+     page-status) goes to its project's Lane consumers alone, never to trigger matching. A fire
+     whose identity already holds a held record starts nothing and stores nothing
+     ([breaker-holds-first-fire]); only held-pass! releases one."
     {:signature [:=> [:catn [:envelope :map] [:triggers-by-project :map]] :any]})
   (Operation dispatch-claims!
     "One dispatch pass: claim what the queue holds and dispatch, whole and independently, every
@@ -47,8 +51,16 @@
      dispatch each attempt due — through the trigger's breaker, not the triage gate, only while
      its reaction is idle and unsettled. A closed or deactivated owner settles its reaction."
     {:signature [:=> [:catn [:triggers-by-project :map]] :any]})
+  (Operation held-pass!
+    "One pass releasing what a person chose to fire: each :firing held record whose trigger's
+     breaker is closed is dispatched as a first fire under its original identity, past the
+     held-record check that answers a re-dispatched envelope — the one fire that passes it — and made :fired
+     once that dispatch returned without the breaker holding it again ([held-fire-decided]).
+     Nothing :held is dispatched."
+    {:signature [:=> [:catn [:triggers-by-project :map]] :any]
+     :delegates [brakes/awaiting brakes/fired!]})
   (Operation tick!
-    "One pass of the loop: a dispatch pass and a retry pass. A halt holds back both — no envelope
+    "One pass of the loop: a dispatch pass, a retry pass and a held pass. A halt holds back all three — no envelope
      is dispatched and no retry attempt is made; the host calls into no adapter
      to make it observe anything ([contract-is-push])."
     {:signature [:=> [:catn] :any]})

@@ -88,6 +88,22 @@
     "The fields a fire form has to collect for this trigger."
     {:signature [:=> [:catn [:payload :string]] [:vector :keyword]]
      :delegates [triggers/placeholder-keys]})
+  (Operation held-fires
+    "Every fire a breaker held back that awaits a person's decision or its release, each with
+     whether its trigger's breaker is open now ([held-fire-decided])."
+    {:signature [:=> [:catn] [:vector :map]]
+     :delegates [brakes/awaiting brakes/tripped?]})
+  (Operation fire-held!
+    "A person's Fire on one held fire: refused, writing nothing, while its trigger's breaker is
+     open, when the trigger is no longer configured, or on a record not :held; else :firing, for
+     the intake host to release ([held-fire-decided])."
+    {:signature [:=> [:catn [:project ProjectName] [:trigger :keyword] [:identity :string]] :map]
+     :delegates [brakes/decide! brakes/tripped? triggers/load-for-project]})
+  (Operation discard-held!
+    "A person's Discard on one held fire: :discarded, never dispatched; refused only on a record
+     not :held ([held-fire-decided])."
+    {:signature [:=> [:catn [:project ProjectName] [:trigger :keyword] [:identity :string]] :map]
+     :delegates [brakes/decide!]})
   (Operation fire!
     "Queue an envelope at a trigger. Takes the three things a caller HAS rather than the envelope
      map four call sites were each building by hand — the queue's wire shape was leaking into
