@@ -32,6 +32,7 @@
    [nido.review.frontend :as frontend]
    [nido.review.layers :as layers]
    [nido.review.pass :as pass]
+   [nido.review.prompts :as prompts]
    [nido.review.record :as record]
    [nido.review.loop :as rloop]
    [nido.review.provenance :as provenance]
@@ -429,6 +430,19 @@
                    (when-let [m (creport/raised-mark p)] (str " _(" m ")_"))
                    (when-not (str/blank? because) (str " — " because))))))
 
+(defn- returned-repairs
+  "How many landed repairs the recurrence parks in `parked` came back from, in
+   words — their `:attempts`, which `verdict/still-owed` counts off the fix rows'
+   `:repaired`, so a partial or residual hand-off is no repair here. A park whose
+   only repair is still unread (`:handed`, no `:attempts`) came back from none
+   yet that anyone read, and is said as `a repair`."
+  [parked]
+  (let [ns (distinct (keep :attempts parked))]
+    (cond
+      (empty? ns)      "a repair"
+      (= 1 (count ns)) (prompts/repairs-phrase (first ns))
+      :else            (str "up to " (prompts/repairs-phrase (apply max ns))))))
+
 (defn- gate-question
   "The `:needs` — what the human is being asked, in one paragraph.
 
@@ -477,12 +491,12 @@
                              "superseded?"))))
 
     :recurrence
-    (str "Each of these was fixed in an earlier round and came back, so the loop "
-         "stopped rather than making a third attempt at it. Is the remedy a "
-         "decision rather than another patch?"
+    (str "Each of these was fixed in an earlier round and came back after "
+         (returned-repairs parked) ", so the loop stopped rather than making "
+         "another attempt at it. Is the remedy a decision rather than another patch?"
          (case supports
            :repair    (str " This run's design verdict — " (name (:verdict verdict))
-                           " — names a repair neither attempt made.")
+                           " — names a repair no attempt made.")
            :amend     (str " This run's design verdict — " (name (:verdict verdict))
                            " — classifies one as more than implementation: what it"
                            " names is a decision on the record.")
@@ -514,7 +528,7 @@
    the record, which is the second branch's move, so it is that branch —
    recommended, carrying the verdict's words — rather than a repair promising
    the record stays untouched."
-  [ground supports verdict]
+  [ground supports verdict parked]
   (cond-> (case ground
             :design
             [(recommend
@@ -537,10 +551,12 @@
             :recurrence
             [{:label "It is still a repair"
               :summary (str "Hand it back with the reason above and let a fixer make "
-                            "the third attempt.")
-              :consequence (str "Two repairs have already come back. A third differs "
-                                "from them only by what the reason above says they "
-                                "both missed.")}
+                            "another attempt.")
+              :consequence (let [n (returned-repairs parked)]
+                             (str (str/upper-case (subs n 0 1)) (subs n 1)
+                                  " already came back. Another attempt differs from "
+                                  "what came back only by what the reason above says "
+                                  "it missed."))}
              (recommend
               {:label "It is a decision, not a patch"
                :summary (str "Settle what the code should do here, then re-run the "
@@ -556,8 +572,8 @@
                           :design     (str "The design record is untouched, so nothing "
                                            "already fixed is judged again — but the "
                                            "findings stay open until the repair lands.")
-                          :recurrence (str "It is the one move neither attempt made, so "
-                                           "it is a third attempt with something behind "
+                          :recurrence (str "It is the one move no attempt made, so "
+                                           "it is another attempt with something behind "
                                            "it — but the findings stay open until it "
                                            "lands."))
            :recommended? true})))
@@ -580,7 +596,7 @@
 
    WHICH decision is `park-ground`'s answer, and the gate is a different question
    on each. A finding raised against a named invariant asks whether the design
-   stands; one that two repairs did not settle asks whether the remedy is a
+   stands; one that its repairs did not settle asks whether the remedy is a
    decision at all, on a run that may well have no design record to stand or
    fall. Asking the first question about the second is how a gate offers to
    supersede a record the run itself recorded as missing.
@@ -615,7 +631,7 @@
      (let [supports          (verdict-supports verdict parked)
            ground            (park-ground parked)
            ids               (into (sorted-set) (keep #(some-> (:id %) str)) parked)
-           options           (gate-options ground supports verdict)
+           options           (gate-options ground supports verdict parked)
            [question reason] (split-question (gate-question ground supports verdict parked))
            recommended       (first (filter :recommended? options))]
        (cond-> {:format  :blocker

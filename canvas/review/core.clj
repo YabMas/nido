@@ -615,6 +615,10 @@
                  [:=> [:catn [:design [:maybe :map]] [:swept [:maybe [:sequential :string]]]] [:maybe :string]]]})
   (Operation layer-brief-block "The bounding brief for one layer."
     {:signature [:=> [:catn [:brief :map]] :string]})
+  (Operation repairs-phrase
+    "A count of repairs in words — one phrasing for the warden's recurrence ground and the gate
+     a recurrence park raises, so both say the count the loop's repair budget is spent against."
+    {:signature [:=> [:catn [:n :int]] :string]})
   (Operation manifest-block
     "The files a range-bounded review works from, and the mandate to open every one."
     {:signature [:=> [:catn [:manifest :string]] :string]})

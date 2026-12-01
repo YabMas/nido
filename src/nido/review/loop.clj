@@ -89,16 +89,29 @@
        (= (set (map finding-key curr-findings))
           (set (map finding-key prev-findings)))))
 
-(def ^:private unfixable-after
-  "How many rounds a finding may be raised in before the run gives up on it.
+(def repair-budget
+  "How many repairs one defect is given before the run stops repairing it — the
+   one retry policy of the review loops.
 
-   Four, so that THREE repairs are attempted and every one of them is judged.
-   It was three, which bought two tested repairs — and twice in one day the
-   third attempt was the one that worked: a baseline's reading corrected on the
-   third try was reported as never resolved, and a re-run found it clean. A
-   convergence loop must not stop while it is still making progress, and the
-   evidence says the third attempt is often where progress is."
-  4)
+   Three, and every one of them judged. Two was the budget once, and twice in one
+   day the third attempt was the one that worked: a baseline's reading corrected
+   on the third try was reported as never resolved, and a re-run found it clean.
+   A convergence loop must not stop while it is still making progress, and the
+   evidence says the third attempt is often where progress is.
+
+   Two readers spend it, and each counts the repairs its own way. The give-up
+   counter below counts rounds a fixer ran on the finding, and ends the run.
+   The warden's recurrence park (`nido.review.prompts/disposition-vocabulary`,
+   ground (b)) counts repairs that LANDED, off the fix rows' `:repaired`, and
+   puts the defect to a person instead — so a warden that parks on the budget
+   spends it in the round the counter would have ended the run in, and the
+   person hears the question rather than reading a status."
+  3)
+
+(def ^:private unfixable-after
+  "How many rounds a finding may be raised in before the run gives up on it: the
+   raising that follows `repair-budget` judged repairs."
+  (inc repair-budget))
 
 (defn- unfixable
   "Findings raised in `unfixable-after` consecutive rounds and never resolved.

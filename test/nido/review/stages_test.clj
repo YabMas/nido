@@ -2336,6 +2336,31 @@
           [{:iter 1 :findings [{:id "aa11" :title "t"}]}
            {:iter 2 :findings [{:id "aa11" :title "t"} {:id "bb22" :title "u"}]}]))))
 
+(deftest seen-findings-counts-landed-repairs-and-carries-the-last-ruling
+  ;; A warden read a PARTIAL hand-off as a failed repair and a finding a fixer
+  ;; closed as absent-at-head as a live member of its class. The count is the fix
+  ;; rows' `:repaired`, by handle, and the ruling is the newest answer to the row.
+  (let [rows (stages/seen-findings
+              [{:iter 1
+                :findings [{:id "aa11" :handle "aa11" :title "t" :disposition :fix}
+                           {:id "cc33" :handle "cc33" :title "v" :disposition :fix}]
+                :fixes [{:layer "a" :handed ["aa11" "cc33"] :repaired ["aa11"]
+                         :partial [{:id "cc33"}]}]}
+               {:iter 2
+                :findings [{:id "bb22" :handle "aa11" :same-as "aa11" :title "t again"
+                            :disposition :fix}
+                           {:id "dd44" :handle "dd44" :title "w" :disposition :fix}]
+                :fixes [{:layer "a" :handed ["aa11" "dd44"] :repaired ["aa11"]
+                         :absent [{:id "dd44"}]}]}])
+        by   (into {} (map (juxt :id identity)) rows)]
+    (is (= 2 (:repaired (get by "aa11"))))
+    (is (= 2 (:repaired (get by "bb22"))) "a restatement shares its handle's repairs")
+    (is (nil? (:repaired (get by "cc33"))) "a partial hand-off is no landed repair")
+    (is (= {:disposition :closed :authority "absent-at-head"} (:last (get by "dd44")))
+        "the fixer's answer after the warden's fix ruling is the newer one")
+    (is (= {:disposition :fix} (:last (get by "aa11"))))
+    (is (not-any? :handle rows))))
+
 (deftest fix-plan-groups-by-owner-and-orders-bottom-to-top
   (let [stack [{:bookmark "s--a" :slug "a"} {:bookmark "s--b" :slug "b"}]
         fs    [{:id "1" :disposition :fix :owner-layer "b"}

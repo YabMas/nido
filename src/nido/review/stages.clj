@@ -2992,7 +2992,7 @@
   "Whether a standing park is something the branch is really waiting on.
 
    A park with no kind is an ordinary finding the warden put to a human — it
-   contradicts a named invariant, or it is a defect two fixes did not settle —
+   contradicts a named invariant, or it is a defect its repairs did not settle —
    and it blocks, as it always has. A park on a composition finding blocks only
    when the defect reaches the merged tree.
 
@@ -4081,12 +4081,42 @@
                                            (str ": " evidence)))))))
           unruled)))
 
+;; Defined beside the fix stage that writes the rows it reads.
+(declare repaired-ids)
+
+(defn- last-rulings
+  "Each finding id or handle in `history` mapped to how the newest round that
+   answered it left it, as `{:disposition :authority :at}` — the warden's ruling
+   under the finding's id, or a landed fixer's own answer that the defect is
+   absent or refuted at head under the handle-or-id its fix row names it by,
+   which closes it as not real whatever the warden ruled before the fixer ran.
+   `:at` orders the two, so a reader holding both an id and a handle takes the
+   newer."
+  [history]
+  (let [answers (for [h history
+                      a (concat (for [f (:findings h) :when (:disposition f)]
+                                  [(:id f) (cond-> {:disposition (:disposition f)}
+                                             (:authority f) (assoc :authority (:authority f)))])
+                                (for [[k authority] [[:absent "absent-at-head"] [:refuted "false-positive"]]
+                                      r (mapcat k (:fixes h))]
+                                  [(:id r) {:disposition :closed :authority authority}]))]
+                  a)]
+    (into {} (map-indexed (fn [i [k v]] [k (assoc v :at i)])) answers)))
+
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   seen-findings
   "Every finding an earlier round raised, oldest first, as {:round :id :title},
    with `:swept`, `:made-by` (the round whose repair made it) and `:class-of`
    where the round's ruling gave them — the repair history the warden counts
-   before it parks.
+   before it parks — and `:repaired` and `:last` where there is one.
+
+   `:repaired` is how many rounds landed a repair that reached the row's handle:
+   `repaired-ids` of each round's fix rows, so a partial or residual hand-off,
+   or an answer that the defect was absent or refuted, is no repair. It is the
+   count `nido.review.loop/repair-budget` is spent against.
+   `:last` is how the newest round that answered the row left it — see
+   `last-rulings` — so a row closed as not real reads as closed rather than as
+   one more member of its class.
 
    This is the pool the warden's `same_as` points into, and it cannot come from
    the round history beside it in the prompt: that carries what each round
@@ -4095,25 +4125,34 @@
    First raising wins on a repeated id, so a finding that survived three rounds
    unchanged appears once, at the round it arrived."
   [history]
-  (:out (reduce (fn [acc h]
-                  (reduce (fn [{:keys [seen] :as a} f]
-                            (if (contains? seen (:id f))
-                              a
-                              {:seen (conj seen (:id f))
-                               :out  (conj (:out a)
-                                           (cond-> {:round (:iter h)
-                                                    :id    (:id f)
-                                                    :title (:title f)}
-                                             (and (:sweep f) (= :fix (:disposition f)))
-                                             (assoc :swept true)
-                                             (:introduced-by-round f)
-                                             (assoc :made-by (:introduced-by-round f))
-                                             (:class-of f)
-                                             (assoc :class-of (:class-of f))))}))
-                          acc
-                          (:findings h)))
-                {:seen #{} :out []}
-                history)))
+  (let [repaired (map #(into #{} (mapcat repaired-ids) (:fixes %)) history)
+        lasts    (last-rulings history)]
+    (mapv (fn [{:keys [id handle] :as row}]
+            (let [n     (count (filter #(contains? % (or handle id)) repaired))
+                  ruled (last (sort-by :at (keep lasts (distinct (remove nil? [id handle])))))]
+              (cond-> (dissoc row :handle)
+                (pos? n) (assoc :repaired n)
+                ruled    (assoc :last (dissoc ruled :at)))))
+          (:out (reduce (fn [acc h]
+                          (reduce (fn [{:keys [seen] :as a} f]
+                                    (if (contains? seen (:id f))
+                                      a
+                                      {:seen (conj seen (:id f))
+                                       :out  (conj (:out a)
+                                                   (cond-> {:round  (:iter h)
+                                                            :id     (:id f)
+                                                            :title  (:title f)
+                                                            :handle (:handle f)}
+                                                     (and (:sweep f) (= :fix (:disposition f)))
+                                                     (assoc :swept true)
+                                                     (:introduced-by-round f)
+                                                     (assoc :made-by (:introduced-by-round f))
+                                                     (:class-of f)
+                                                     (assoc :class-of (:class-of f))))}))
+                                  acc
+                                  (:findings h)))
+                        {:seen #{} :out []}
+                        history)))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] [:maybe :map]]}
   usage-limited

@@ -1858,13 +1858,28 @@
              :because "two repairs each narrowed the window and left a smaller one"}]
            nil)]
     (is (not (str/includes? (:summary b) "design")))
-    (is (str/includes? (:summary b) "third attempt")
+    (is (str/includes? (:summary b) "came back after two repairs")
         "the question a recurrence park asks is whether the remedy is a decision,
          and the human has to be able to tell which question they answered")
     (is (not-any? #(str/includes? (:summary %) "Supersede") (:options b))
         "no branch may offer to supersede a record this run never had")
     (is (= 2 (count (:options b))))
     (is (= b (report/validate-event :blocker b)))))
+
+(deftest a-recurrence-gate-counts-the-repairs-the-rows-carry
+  ;; The gate said "two repairs have already come back" over a park whose one
+  ;; repair had come back once. The count is the rows' own `:attempts`, so the
+  ;; person is told what the run did rather than what the policy once assumed.
+  (let [once (t/parked-blocker [{:disposition :park :title "t" :same-as "a1" :attempts 1}] nil)
+        mixed (t/parked-blocker [{:disposition :park :title "t" :same-as "a1" :attempts 1}
+                                 {:disposition :park :title "u" :same-as "b2" :attempts 3}]
+                                nil)
+        unread (t/parked-blocker [{:disposition :park :title "t" :same-as "a1" :handed true}] nil)]
+    (is (str/includes? (:summary once) "came back after one repair,"))
+    (is (str/includes? (:consequence (first (:options once))) "One repair already came back"))
+    (is (not (re-find #"(?i)two repairs|third" (pr-str once))))
+    (is (str/includes? (:summary mixed) "came back after up to three repairs"))
+    (is (str/includes? (:summary unread) "came back after a repair,"))))
 
 (deftest one-park-raised-against-an-invariant-keeps-the-design-question
   ;; The grounds are per finding and the gate is one artifact, so the ground has
@@ -1877,7 +1892,7 @@
     (is (str/includes? (:needs b) "Does the design stand?"))))
 
 (deftest a-recurrence-gate-carries-a-verdicts-repair-as-the-third-branch
-  ;; A repair the verdict names is the one move neither attempt made, which is a
+  ;; A repair the verdict names is the one move no attempt made, which is a
   ;; direct answer to "is the remedy another patch?" — and the two ground
   ;; branches can only say "try again" and "stop trying".
   (let [b (t/parked-blocker
@@ -2750,7 +2765,7 @@
         blocker (t/parked-blocker rows {:verdict :sound})]
     (is (= ["f94e0553"] (mapv :same-as rows))
         "the ledger row is the only thing the gate and the next run read the mark from")
-    (is (str/includes? (:summary blocker) "third attempt")
+    (is (str/includes? (:summary blocker) "came back after one repair")
         "a park on recurrence asks whether the remedy is a decision")
     (is (not (str/includes? (:needs blocker) "Does the design stand?")))
     (is (= blocker (report/validate-event :blocker blocker))))
@@ -2758,7 +2773,7 @@
                    :carry {:inherited-open [{:id "ip" :title "t" :same-as "aeee857f" :attempts 1
                                              :disposition :park :inherited true}]}}
         blocker   (t/parked-blocker (verdict/owed-rows inherited) nil)]
-    (is (str/includes? (:summary blocker) "third attempt")
+    (is (str/includes? (:summary blocker) "came back after one repair")
         "a park carried to the next run is still the same recurrence")))
 
 (deftest a-stop-over-a-remainder-the-round-does-not-hold-is-unresolved

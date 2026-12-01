@@ -8,7 +8,18 @@
    ;; second `case` would drop a fourth closure kind silently on whichever side
    ;; was not edited.
    [nido.coordinator.report :as report]
-   [nido.coordinator.report.model :as claim-model]))
+   [nido.coordinator.report.model :as claim-model]
+   [nido.review.loop :as loop]))
+
+(defn ^{:malli/schema [:=> [:cat :int] :string]}
+  repairs-phrase
+  "`n` repairs in words, as the warden and the gate both say a count of them."
+  [n]
+  (case n
+    1 "one repair"
+    2 "two repairs"
+    3 "three repairs"
+    (str n " repairs")))
 
 (def review-prompt
   "codex review-guidelines prompt (lifted from codex's review template)."
@@ -683,11 +694,15 @@
                 "  a repair, and it is for the human. Three grounds, and only\n"
                 "  three.\n"
                 "  (a) The finding contradicts a named invariant of the design.\n"
-                "  (b) RECURRENCE: you have already had this defect fixed in an\n"
-                "  earlier round — you set `same_as` on it — and it is back. A\n"
-                "  third attempt at something two fixes did not settle is not a\n"
-                "  repair the loop knows how to make, whatever the fix prompt is\n"
-                "  told.\n"
+                "  (b) RECURRENCE: this defect is back — you set `same_as` on it\n"
+                "  — after " (repairs-phrase loop/repair-budget) " landed in earlier rounds:\n"
+                "  its row under ALREADY RAISED reads `repaired " loop/repair-budget "×` or\n"
+                "  more, or a LEFT OWED row's `attempts` with this run's repairs\n"
+                "  reaches it. A further attempt at something that many fixes did\n"
+                "  not settle is not a repair the loop knows how to make. Below\n"
+                "  that count a defect that came back is `fix` again, with the\n"
+                "  reason the last repair missed it in `because`. A partial or\n"
+                "  residual hand-off is not a landed repair and is not counted.\n"
                 "  (c) NO MOVE: it is a composition finding — it carries a\n"
                 "  `kind` — whose answer is where a boundary belongs rather than\n"
                 "  a line to change, and no move under RECUT below is the move\n"
@@ -2148,7 +2163,12 @@
    a park has a history behind it — are about what earlier rounds DID to a
    finding, which the titles do not carry. Without them a warden judged one
    class sibling, sibling, same across three rounds, and parked a sixth
-   finding from one design gap as though it were the first."
+   finding from one design gap as though it were the first.
+
+   `repaired N×` is the count of landed repairs recurrence spends its budget
+   against, and `last ruled` is how the row was left — so the count the warden
+   is asked to make is read off the rows rather than reconstructed, and a row
+   closed as not real is not counted as one more member of its class."
   [seen inherited]
   (when (or (seq seen) (seq inherited))
     (str "ALREADY RAISED IN AN EARLIER ROUND — the pool `same_as` and\n"
@@ -2156,12 +2176,18 @@
          "A finding here was seen before; whether it is the same DEFECT as one\n"
          "below is what you are being asked. `last run` rows are the ones under\n"
          "LEFT OWED BY THE LAST RUN: naming one in `same_as` answers it.\n"
-         (->> (concat (map (fn [{:keys [round id title swept made-by class-of]}]
+         (->> (concat (map (fn [{:keys [round id title swept made-by class-of repaired]
+                                 {:keys [disposition authority]} :last}]
                              (str "  r" round " " id "  " title
                                   (when swept "  [swept]")
                                   (when made-by (str "  [made by r" made-by "'s repair]"))
                                   (when (and class-of (not= class-of id))
-                                    (str "  [class of " class-of "]"))))
+                                    (str "  [class of " class-of "]"))
+                                  (when (and repaired (pos? repaired))
+                                    (str "  [repaired " repaired "×]"))
+                                  (when disposition
+                                    (str "  (last ruled " (name disposition)
+                                         (when authority (str ": " authority)) ")"))))
                            seen)
                       (map (fn [{:keys [id title disposition] :as row}]
                              (str "  last run " id "  " title
@@ -2770,8 +2796,13 @@
    "right, not remembered.\n\n"
    "A REPAIR HISTORY — when a park is not enough\n"
    "ALREADY RAISED below marks each earlier finding that was swept, that a\n"
-   "repair made, and the class it belongs to. Before you `park`, count the\n"
-   "findings there on the same invariant or class as this one. Two or more,\n"
+   "repair made, the class it belongs to, how many repairs landed on it and how\n"
+   "it was last ruled. Before you `park`, count the findings there on the same\n"
+   "invariant or class as this one. Leave out a row last ruled `closed` as\n"
+   "false-positive, absent-at-head or duplicate: it is not a defect of this\n"
+   "code. Leave out a SIBLING a fixer named inside the finding it had just\n"
+   "repaired — same defect, a file that repair edited: it is that finding's\n"
+   "residual, not one more member of its class. Two or more,\n"
    "or a defect a repair wrote while repairing a defect a repair wrote, is\n"
    "a history the design keeps producing rather than one finding: decide\n"
    "`escalate`, naming the invariant, instead of parking it as one more\n"

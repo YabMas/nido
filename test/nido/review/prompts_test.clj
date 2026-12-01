@@ -2,6 +2,7 @@
   (:require
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [nido.review.loop :as rloop]
    [nido.review.prompts :as prompts]))
 
 (def ^:private findings [{:priority 1 :title "t" :body "b"}])
@@ -1771,6 +1772,31 @@ layers, it is not yours"))
     (is (str/includes? out "r2 aa11  one  [swept]"))
     (is (str/includes? out "[made by r2's repair]  [class of aa11]")
         "without the markers a warden cannot count the history it is told to count")))
+
+(deftest the-warden-counts-landed-repairs-and-last-rulings-off-the-rows
+  ;; A warden counted a PARTIAL hand-off and a fixer-named residual as failed
+  ;; repairs, and a closed false positive as one more member of a class, because
+  ;; the rows gave it titles to reconstruct a history from. The rows carry the
+  ;; count and the ruling, and the rule says which rows are left out.
+  (let [out (prompts/warden-prompt
+             {:findings findings :history [] :design design
+              :seen [{:round 1 :id "aa11" :title "one" :repaired 2
+                      :last {:disposition :fix}}
+                     {:round 2 :id "bb22" :title "two" :class-of "aa11"
+                      :last {:disposition :closed :authority "false-positive"}}]})]
+    (is (str/includes? out "r1 aa11  one  [repaired 2×]  (last ruled fix)"))
+    (is (str/includes? out "[class of aa11]  (last ruled closed: false-positive)"))
+    (is (str/includes? out "Leave out a row last ruled `closed` as\nfalse-positive"))
+    (is (str/includes? out "residual, not one more member of its class"))))
+
+(deftest recurrence-parks-on-the-loops-own-repair-budget
+  ;; Ground (b) parked after one returned repair while saying "two fixes", and
+  ;; the give-up counter budgets three: the warden is now told the one budget.
+  (let [b (some #(when (= :park (:disposition %)) (:means %)) prompts/disposition-vocabulary)]
+    (is (= 3 rloop/repair-budget))
+    (is (str/includes? b "after three repairs landed in earlier rounds"))
+    (is (str/includes? b "`repaired 3×`"))
+    (is (not (str/includes? b "two fixes")))))
 
 (deftest a-brief-deferring-an-always-claim-is-raised-for-a-person
   (let [with-toc (prompts/warden-prompt {:findings findings :history [] :design design
