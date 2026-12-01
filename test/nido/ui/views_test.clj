@@ -2301,3 +2301,32 @@
     (is (re-find #"entry=9" html) "each walk opens as its entry")
     (is (str/includes? (render (land {:state :owed})) "owed"))
     (is (not (str/includes? (render (land {:state :off})) "arc-qa")) "no QA line where QA is off")))
+
+(deftest ops-panel-shows-held-fires-for-a-persons-decision
+  ;; [held-fire-decided]: each held fire with its trigger, ref, identity, held time and breaker;
+  ;; Fire only while the breaker is closed, Discard on every :held one; an open breaker's row
+  ;; says how many it holds.
+  (let [held [{:project :brian :trigger :watch :ref "BR-1" :identity "o/r#7@E1"
+               :held-at "2026-12-01T10:00:00Z" :state :held :breaker-open? true}
+              {:project :brian :trigger :other :ref "BR-2" :identity "page-2@E1"
+               :held-at "2026-12-01T10:01:00Z" :state :held :breaker-open? false}
+              {:project :brian :trigger :other :ref "BR-3" :identity "page-3@E1"
+               :held-at "2026-12-01T10:02:00Z" :state :firing :breaker-open? false}]
+        html (views/ops-panel-fragment
+              {:daemon {:state :up} :halt nil :triggers {} :held held
+               :breakers [{:project :brian :trigger :watch :info {:tripped? true}}]})]
+    (is (str/includes? html "Held fires"))
+    (is (str/includes? html "holds 1 fire"))
+    (doseq [part ["BR-1" "o/r#7@E1" "2026-12-01T10:00:00Z" "breaker open" "breaker closed" "firing…"]]
+      (is (str/includes? html part) part))
+    (is (str/includes? html "/ops/held/brian/watch/o%2Fr%237%40E1/discard"))
+    (is (not (str/includes? html "/ops/held/brian/watch/o%2Fr%237%40E1/fire")) "no Fire while its breaker is open")
+    (is (str/includes? html "/ops/held/brian/other/page-2%40E1/fire"))
+    (is (not (str/includes? html "/ops/held/brian/other/page-3%40E1/")) "a :firing record takes no decision")
+    (testing "a refused decision is said"
+      (is (str/includes? (views/ops-panel-fragment {:daemon {:state :up} :triggers {} :breakers []
+                                                    :held [] :held-refusal "the fire is firing, not awaiting a decision"})
+                         "not awaiting a decision")))
+    (testing "nothing held, no card"
+      (is (not (str/includes? (views/ops-panel-fragment {:daemon {:state :up} :triggers {} :breakers [] :held []})
+                              "Held fires"))))))

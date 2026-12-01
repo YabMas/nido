@@ -335,6 +335,7 @@
    :halt     (control/halt-info)
    :fleet    (fleet-context)
    :breakers (control/tripped-triggers)
+   :held     (try (control/held-fires) (catch Throwable _ []))
    :triggers (into {}
                    (for [[pname _] (project/list-projects)]
                      [(keyword pname)
@@ -509,13 +510,15 @@
 
 (defn- ops-fragment-response
   "The ops panel, with the top bar's live bits for the project `req` is focused on — the poll that
-   keeps them live on a page that polls no list."
-  [req]
+   keeps them live on a page that polls no list. `held-refusal`, the reason a person's decision on
+   a held fire was refused, is said on the panel."
+  [req & [held-refusal]]
   (work/with-request-read
    #(sse-response
      (sse-fragment
       (let [scope (:scope (view-state req))]
-        (str (views/ops-panel-fragment (ops-context scope))
+        (str (views/ops-panel-fragment (cond-> (ops-context scope)
+                                         held-refusal (assoc :held-refusal held-refusal)))
              (rail-status scope (read-tally))))))))
 
 ;; ---------------------------------------------------------------------------
@@ -954,6 +957,18 @@
               (work/drain-act! project ws-id (keyword act) arg))]
         (work/with-request-read
          #(sse-response (drain-tab-events project ws-id tab refused))))
+
+      ;; POST /ops/held/:project/:trigger/:identity/fire|discard — a person's decision on a fire a
+      ;; breaker held back. The identity is URL-encoded: an envelope id may carry slashes.
+      (and (= 6 (count segs)) (= "ops" (first segs)) (= "held" (nth segs 1))
+           (#{"fire" "discard"} (nth segs 5)))
+      (let [project  (keyword (nth segs 2))
+            trigger  (keyword (nth segs 3))
+            identity (java.net.URLDecoder/decode ^String (nth segs 4) "UTF-8")
+            {:keys [refused]} (if (= "fire" (nth segs 5))
+                                (control/fire-held! project trigger identity)
+                                (control/discard-held! project trigger identity))]
+        (ops-fragment-response req refused))
 
       ;; POST /ops/... — ambient ops levers (halt/resume, breaker clear, fire).
       ;; Every lever responds with the refreshed ops fragment + rail status.

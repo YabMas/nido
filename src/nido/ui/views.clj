@@ -294,11 +294,14 @@
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   ops-panel-fragment
   "The ambient ops chrome: daemon state, halt/resume, open breakers with why
-   each is open — clear for a trip, resume for a person's pause — and a fire form per manual trigger (placeholder-less →
+   each is open — clear for a trip, resume for a person's pause — and how many fires each holds,
+   the held fires awaiting a person's decision (`:held`, from control/held-fires) — Fire while
+   its breaker is closed, Discard on every one not yet fired — with `:held-refusal` the reason the
+   last decision was refused, and a fire form per manual trigger (placeholder-less →
    one click; placeholder-carrying → one input per {{event/*}} key, signals
    fire_<trigger>_<key>). No route of its own — lives behind the rail dot. `:scope` is the
    focused project of the page it is drawn on, which every action it posts carries."
-  [{:keys [daemon halt breakers triggers fleet scope]}]
+  [{:keys [daemon halt breakers held held-refusal triggers fleet scope]}]
   (str
    (h/html
     [:div {:id "ops-panel" :class "ops-panel"}
@@ -327,9 +330,36 @@
           [:div.actions
            [:span.mono (str (name project) "/" (name trigger))]
            [:span.meta (str " — " (runs-view/breaker-reason info))]
+           (let [n (count (filter #(and (= (name project) (name (:project %)))
+                                        (= (name trigger) (name (:trigger %))))
+                                  held))]
+             (when (pos? n)
+               [:span.meta (str " · holds " n " fire" (when (not= 1 n) "s"))]))
            (when (:tripped? info) (lever "clear" "clear"))
            (when (:disabled-by-user? info) (lever "resume" "resume"))])
         [:span.meta "none tripped"])]
+     ;; What an open breaker held back. Clearing or resuming the breaker fires none of it: a
+     ;; person decides each one here, or with bb nido:trigger:held:fire / :discard.
+     (when (or (seq held) held-refusal)
+       [:div.card
+        [:strong "Held fires"]
+        (when held-refusal [:div.meta.meta-failed held-refusal])
+        (for [{:keys [project trigger ref identity held-at state breaker-open?]} held
+              :let [lever (fn [verb label]
+                            (c/button {"data-on:click"
+                                       (ops-post scope (str "/ops/held/" (name project) "/" (name trigger) "/"
+                                                            (java.net.URLEncoder/encode (str identity) "UTF-8")
+                                                            "/" verb))}
+                                      label))]]
+          [:div.actions
+           [:span.mono (str (name project) "/" (name trigger))]
+           [:span (str " " (or ref "—"))]
+           [:span.meta (str " · " identity " · held " held-at
+                            " · breaker " (if breaker-open? "open" "closed"))]
+           (if (= :firing state)
+             [:span.meta " · firing…"]
+             (list (when-not breaker-open? (lever "fire" "Fire"))
+                   (lever "discard" "Discard")))])])
      [:div.card
       [:strong "Fire trigger"]
       (for [[project ts] triggers
