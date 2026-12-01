@@ -182,6 +182,8 @@
         true))))
 
 
+(declare on-its-workstream)
+
 (defn- up*
   "Bring `session` up and print where it lives. Returns {:home}, or nil when the person declined
    at the budget question."
@@ -213,6 +215,9 @@
 
    The session is a person's own and no workstream's: it records nothing as work. A workstream's
    session is the core's to provision, so `:ws-id` is refused with the activation that does it.
+   A session a workstream already holds comes up on that workstream's runtime, as every other
+   starting verb brings it: under its own name it would be a fresh runtime, without the database
+   the workstream's was isolated onto.
 
    Reports what the live fleet already costs before starting anything, and asks
    first when this session is projected to push the machine past the budget.
@@ -225,7 +230,7 @@
       (println (str "Refused — a workstream's session is the core's to provision: bb nido:activate :project "
                     project " :ws " ws-id))
       (exit! 1))
-    (up* project session (update opts :wait #(if (nil? %) false %)))
+    (up* project session (on-its-workstream project session (update opts :wait #(if (nil? %) false %))))
     nil))
 
 ;; ── revive: bring back what died with the host ──────────────────────────────
@@ -342,8 +347,6 @@
 
     :else
     (println (str "    " session ": cd " (:cwd conversation) " && " (resume-command (:id conversation))))))
-
-(declare on-its-workstream)
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   revive

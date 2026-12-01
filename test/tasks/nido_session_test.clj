@@ -48,6 +48,19 @@
       (is (= [[:up "refshot" {:project "brian" :wait false}]] @calls)
           "up! alone: no workstream, no runtime key but the one it is up under or its own name"))))
 
+(deftest up-brings-a-held-session-up-on-its-workstreams-runtime
+  ;; Under its own name a held session would come up on a fresh runtime, off the database its
+  ;; workstream's runtime was isolated onto — the migration guard then refused it on the shared one.
+  (let [seen (atom [])]
+    (with-redefs [lifecycle/up!          (fn [s o] (swap! seen conj [s (:runtime-key o)]))
+                  state/session-home-dir (fn [_ _] "/tmp/home")
+                  nido.coordinator.record.workstream/of-session
+                  (fn [p s] (when (= [:brian "held"] [p s]) "ws-7"))]
+      (binding [*out* (java.io.StringWriter.)]
+        (task/up ":project" "brian" "held")
+        (task/up ":project" "brian" "loose"))
+      (is (= [["held" "ws-7"] ["loose" nil]] @seen)))))
+
 (deftest up-refuses-a-workstream-and-names-the-activation
   (let [calls (atom [])]
     (with-redefs [lifecycle/up! (fn [s o] (swap! calls conj [:up s o]))]
