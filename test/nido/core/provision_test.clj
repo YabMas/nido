@@ -8,6 +8,14 @@
            (argv {})))
     (is (= [":profile" "lite"] (take-last 2 (argv {:profile :lite}))))))
 
+;; A held session brought up under its own name lands on a fresh runtime, off the database its
+;; workstream's runtime was isolated onto, and the migration guard refuses it on the shared cluster.
+(deftest a-workstreams-session-is-brought-up-on-the-workstreams-runtime
+  (let [argv (fn [a] (provision/verb-argv {:nido-dir "/n"} (merge {:unit "u" :project "brian"} a)))]
+    (is (= [":runtime-key" "ws-1"] (take-last 2 (argv {:want :up :ws "brian/ws-1"}))))
+    (is (not-any? #{":runtime-key"} (argv {:want :up :ws "run:brian/recover-1"})) "a run's on its own")
+    (is (not-any? #{":runtime-key"} (argv {:want :stopped :ws "brian/ws-1"})) "only a start names it")))
+
 (def ^:private refusal-out
   (str "Refusing to destroy session nido: /src/nido is not its own to remove\n"
        (pr-str {:error "Refusing to destroy session nido: /src/nido is not its own to remove"

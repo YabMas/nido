@@ -35,12 +35,18 @@
     (or (some-> cwd io/file .getName not-empty) unit)))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :string]]} verb-argv
-  "The argv of the session verb for attempt `a` ({:unit :want :project :cwd :profile})."
-  [{:keys [bb-bin nido-dir]} {:keys [want project cwd profile] :as a}]
-  (cond-> [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn") "nido:session:provision"
-           ":project" (str project) ":want" (name want) (session-name a)]
-    cwd     (into [":path" cwd])
-    profile (into [":profile" (name profile)])))
+  "The argv of the session verb for attempt `a` ({:unit :want :project :cwd :profile :ws}). A
+   workstream's session is brought up on the workstream's runtime, `:ws` being the core's name
+   for it; a run's comes up on its own."
+  [{:keys [bb-bin nido-dir]} {:keys [want project cwd profile ws] :as a}]
+  (let [prefix (str project "/")
+        ws-id  (when (and (= :up want) (string? ws) (str/starts-with? ws prefix))
+                 (not-empty (subs ws (count prefix))))]
+    (cond-> [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn") "nido:session:provision"
+             ":project" (str project) ":want" (name want) (session-name a)]
+      cwd     (into [":path" cwd])
+      profile (into [":profile" (name profile)])
+      ws-id   (into [":runtime-key" ws-id]))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :map]]} parse-result
   "The verb's result: the last line of its output that reads as an EDN map, or nil."
@@ -96,7 +102,7 @@
                   (Thread/startVirtualThread
                    (fn []
                      (try
-                       (let [r (try (run-verb (verb-argv opts a) timeout-ms)
+                       (let [r (try (run-verb (verb-argv opts (assoc a :ws ws)) timeout-ms)
                                     (catch Throwable t {:exit nil :out (str (.getMessage t))}))]
                          ;; Waited for, so a commit landing meanwhile still finds it in flight.
                          (deref (submit (outcome-command (assoc a :ws ws) r)) 60000 nil))

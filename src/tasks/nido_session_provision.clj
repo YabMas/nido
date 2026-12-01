@@ -6,10 +6,15 @@
    agent is started. Idempotent, so an attempt made twice does the work once.
 
      bb nido:session:provision :project <p> :want up|stopped|destroyed <session> [:path <worktree>]
-                               [:profile <session-profile>]
+                               [:profile <session-profile>] [:runtime-key <ws-id>]
      bb nido:session:provision :check true
 
    `:profile` names the session profile to bring the session up with (default :full).
+
+   A session an open workstream holds comes up on that workstream's runtime, as every other
+   starting verb brings it: under its own name it would be a fresh runtime, without the database
+   the workstream's was isolated onto. The core names the workstream as `:runtime-key`; a call
+   made by hand, which names none, asks the core which workstream holds the session.
 
    Its last line of output is an EDN map: {:cwd <worktree>} for up — with `:writable`, the
    absolute dirs of the project's design declaration in that worktree, when it declares one: what a
@@ -18,6 +23,7 @@
    `:refused :not-owned` and the `:path` kept when session-lifecycle refused to remove a directory
    that is not the session's own."
   (:require [babashka.fs :as fs]
+            [nido.coordinator.record.workstream :as cws]
             [nido.design.check :as design-check]
             [nido.platform.task-args :as task-args]
             [nido.session.lifecycle :as lifecycle]))
@@ -30,6 +36,18 @@
   [project worktree]
   (when-let [{:keys [spec-dirs]} (and project (design-check/design-of project worktree))]
     (not-empty (vec (for [d spec-dirs] (str (fs/canonicalize (fs/path worktree d))))))))
+
+(defn- on-its-workstream
+  "`lopts` naming the runtime `session` comes up on: `runtime-key` when the caller gave one, else
+   the open workstream that holds the session. Unchanged when none does, or when the core does
+   not answer — the start then goes ahead under the session's own name, as it did before it
+   asked."
+  [lopts session runtime-key]
+  (if-let [k (or (some-> runtime-key str not-empty)
+                 (try (cws/of-session (keyword (:project lopts)) session)
+                      (catch Exception _ nil)))]
+    (assoc lopts :runtime-key k)
+    lopts))
 
 (defn- result! [m code]
   (prn m)
@@ -51,7 +69,7 @@
         (nil? session) (result! {:error "a session name is required"} 1)
         :else
         (case (some-> (:want opts) name)
-          "up"        (do (lifecycle/up! session lopts)
+          "up"        (do (lifecycle/up! session (on-its-workstream lopts session (:runtime-key opts)))
                           (let [cwd      (str (:wt-path (lifecycle/session-coords session lopts)))
                                 writable (try (writable-dirs (:project lopts) cwd)
                                               (catch Throwable _ nil))]
