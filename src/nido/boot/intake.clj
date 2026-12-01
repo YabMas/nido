@@ -548,16 +548,18 @@
    trigger's own before the default — and, for each project whose github.edn names a repo or
    whose notion-sync is on, its :github or :notion-pages adapter."
   [triggers-by-project]
-  (let [polled (into #{} (for [[p ts] triggers-by-project, t ts
-                               :when (= :notion-view (:type (:source t)))]
-                           [p (:view (:source t))]))
+  (let [trigger-sources (for [[p ts] triggers-by-project, t ts
+                              :let [src (assoc (:source t) :project p)]
+                              :when (and (not= :manual (:type src)) (not (false? (:enabled? t)))
+                                         (sources/lookup (:type src)))]
+                          src)
+        ;; A view counts as polled only by an instance this host starts — the same sources as
+        ;; `trigger-sources` — so a disabled trigger's view still gets its board poll.
+        polled (into #{} (for [src trigger-sources :when (= :notion-view (:type src))]
+                           [(:project src) (:view src)]))
         configs (distinct
                  (concat
-                  (for [[p ts] triggers-by-project, t ts
-                        :let [src (assoc (:source t) :project p)]
-                        :when (and (not= :manual (:type src)) (not (false? (:enabled? t)))
-                                   (sources/lookup (:type src)))]
-                    src)
+                  trigger-sources
                   (for [p (keys triggers-by-project), v (sort (views/board-views p))
                         :when (not (polled [p v]))]
                     {:type :notion-view :view v :project p :poll (views/board-poll p)})

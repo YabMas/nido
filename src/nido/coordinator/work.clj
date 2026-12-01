@@ -3995,10 +3995,12 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :boolean]}
   core-open?
-  "Whether the core holds workstream `ws-id` open: it has heard of it, and has not closed it."
+  "Whether the core holds workstream `ws-id` open: it has heard of it — created it, or opened a
+   unit on it — and has neither closed nor discarded it. A workstream queued at intake, no unit
+   opened yet, is open."
   [project ws-id]
   (let [s (wcore/state project ws-id)]
-    (boolean (and (seq (:units s)) (not (:closed? s))))))
+    (boolean (and (or (:identity s) (seq (:units s))) (not (:closed? s)) (not (:discarded? s))))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :boolean]}
   core-landing?

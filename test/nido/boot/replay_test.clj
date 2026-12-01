@@ -304,6 +304,24 @@
           (is (= 1 (kinds id :stage-set)) "no second advance")
           (is (= 1 (kinds id :note)) "the note the cut left undone is written"))))))
 
+(deftest a-status-of-a-queued-workstream-is-recorded-before-any-unit-opens
+  ;; Queued at intake, its page linked and no unit opened in the core yet: notion-sync is the only
+  ;; recorder of the page's status, so a report it skipped would be lost once its event is marked.
+  (with-home
+    (fn [c]
+      (with-sync
+        (let [refs [{:adapter :notion :id "BR-5" :page-id "pg"}]
+              id   (:id (ws/create! :brian {:external-refs refs}))]
+          ;; The fake core is apart from the store the record was created in: it hears the
+          ;; creation the daemon's one core would hold, and no unit.
+          (fake-core/seed! c :brian id [{:command :create-workstream
+                                         :identity {:project :brian :external-refs refs
+                                                    :created-at "2026-11-27T10:00:00Z"}}])
+          (intake/dispatch! (page-status "page-status:pg@t2|In progress" id "In progress" "2026-11-27T10:02:00Z") {})
+          (intake/dispatch! (page-changed "page:pg@t3|Blocked|" "Blocked" "2026-11-27T10:03:00Z") {})
+          (is (= ["In progress" "Blocked"] (mapv :status (ws/entries-of :brian id :notion-status)))
+              "both reports recorded on the unit-less workstream"))))))
+
 (deftest a-status-older-than-one-another-watcher-recorded-changes-nothing
   (with-home
     (fn [c]

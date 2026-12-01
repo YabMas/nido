@@ -331,6 +331,19 @@
     (is (= "o/a" (:repo a)))
     (is (not= (sources/state-key a) (sources/state-key b)))))
 
+(deftest a-board-view-covered-only-by-a-disabled-trigger-is-still-polled
+  ;; A disabled trigger starts no instance, so its view is no trigger's poll: the board's own
+  ;; poll of it must still run, or the view's snapshot stops updating.
+  (let [configs (with-redefs [nido.github.config/load-config (fn [_] nil)
+                              nido.coordinator.lane.notion-sync/load-config (fn [_] nil)
+                              nido.notion.views/board-views (fn [_] ["Bugs"])
+                              nido.notion.views/board-poll (fn [_] "5m")
+                              sources/lookup (fn [t] (when (= :notion-view t) {:start! identity}))]
+                  (#'intake/source-configs
+                   {:brian [{:name :t :enabled? false :source {:type :notion-view :view "Bugs" :poll "1m"}}]}))]
+    (is (= [{:type :notion-view :view "Bugs" :project :brian :poll "5m"}]
+           (filter #(= :notion-view (:type %)) configs)))))
+
 ;; ── a drain fire ─────────────────────────────────────────────────────────────
 
 (deftest a-drain-fire-cut-off-before-its-slice-is-recorded-makes-no-second-slice
