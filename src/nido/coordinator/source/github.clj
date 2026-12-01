@@ -251,11 +251,15 @@
             issues? (and issues (not (false? (:enabled issues))))
             a      (when (and issues? (not (:error m)))
                      (assignments! repo (or (:assignee issues) "@me") (:assigned prior) emit))
-            err    (or (:error m) (:error a))]
+            err    (or (:error m) (:error a))
+            held   (vec (sort (:held q)))]
+        ;; :held-queues was advanced as each hold was taken, so it is the poller's for the rest of
+        ;; the pass: only another advance releases the queues this pass read whole.
+        (sources/advance! [[[:held-queues] held]])
         {:result (cond err {:error err}
                        (or (:failed? q) (:failed? m) (:failed? a)) {:error :deliver-failed}
                        :else :ok)
-         :state  (cond-> {:held-queues (vec (sort (:held q)))}
+         :state  (cond-> {:held-queues held}
                    (:cursor m)       (assoc :merged-cursor (:cursor m))
                    (:assigned a)     (assoc :assigned (:assigned a))
                    (not issues?)     (assoc :assigned nil))}))))

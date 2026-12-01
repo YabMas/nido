@@ -181,7 +181,8 @@
           (assoc :breaker :open :breaker-opened-at now))))))
 
 (def ^:private ^:dynamic *pass*
-  "The pass running on this thread: {:key the state-key, :state an atom of the state as persisted}."
+  "The pass running on this thread: {:key the state-key, :state an atom of the state as persisted,
+   :advanced an atom of every advance the pass applied, in order}."
   nil)
 
 (defn- apply-advance
@@ -205,8 +206,12 @@
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   advance!
   "Persist `advance` ([[path value] or [path] …]) into the running pass's state at once — for a
-   cursor that must be durable before anything later in the pass can happen."
+   cursor that must be durable before anything later in the pass can happen. Every path it names
+   is the helper's from then on, for the rest of the pass: the state the pass answers cannot move
+   it (`poll-pass!`); a later advance! can. It is the pass's once applied, before the write that
+   persists it, so a write that throws has still moved what the pass settles."
   [advance]
+  (when-let [{:keys [advanced]} *pass*] (swap! advanced conj advance))
   (checkpoint! #(apply-advance % advance)))
 
 (defn ^{:malli/schema [:=> [:cat :any :map :any] [:enum :delivered :duplicate :rejected :failed]]}
@@ -216,11 +221,15 @@
    observation with is never behind an event the queue holds. The event and its advance are
    persisted as :pending before it is delivered: a stop between the delivery and the advance
    leaves them for the next pass, which delivers the event again before anything else (`poll-pass!`)
-   — answered :duplicate when the first delivery was durable — and advances by it."
+   — answered :duplicate when the first delivery was durable — and advances by it. The paths it
+   advances are the helper's for the rest of the pass, as `advance!`'s are."
   [deliver event advance]
   (checkpoint! #(assoc % :pending {:event event :advance advance}))
   (let [answer (deliver event)]
-    (checkpoint! #(cond-> (dissoc % :pending) (not= :failed answer) (apply-advance advance)))
+    (if (= :failed answer)
+      (checkpoint! #(dissoc % :pending))
+      (do (when-let [{:keys [advanced]} *pass*] (swap! advanced conj advance))
+          (checkpoint! #(-> % (dissoc :pending) (apply-advance advance)))))
     answer))
 
 (defn ^{:malli/schema [:=> [:cat :map :string :any [:? :map]] :any]}
@@ -234,8 +243,11 @@
    through the breaker rules (`settle`). `pass` answers {:result :ok | {:error <kw> …}, :state <map
    to merge>} over the state as the pass persisted it meanwhile (`advance!`,
    `deliver-advancing!`); it advances its cursor only past what deliver! answered other than
-   :failed for. A pass that throws is an error like any other, and keeps what it persisted before
-   it threw, a :pending among it. Answers the state written, or nil when skipped."
+   :failed for. Every path the pass advanced through those two is the helper's: the advances are
+   applied again, in order, over the merge, so a value the adapter answers under such a path —
+   a fallback rebuilt from the state the pass started from among them — never moves it back.
+   A pass that throws is an error like any other, and keeps what it persisted before it threw, a
+   :pending among it. Answers the state written, or nil when skipped."
   [source-config state-key pass & [{:keys [cooldown-s deliver] :or {cooldown-s default-cooldown-s}}]]
   (let [prior (or (sst/read-state state-key) {})
         typed #(assoc % :type (:type source-config) :source-config source-config)]
@@ -246,12 +258,14 @@
           (let [next (settle (typed prior) {:result {:error :deliver-failed}} (clock/now-iso))]
             (sst/write-state! state-key next)
             next)
-          (let [state (atom (cond-> prior pending (-> (dissoc :pending) (apply-advance advance))))]
+          (let [state    (atom (cond-> prior pending (-> (dissoc :pending) (apply-advance advance))))
+                advanced (atom [])]
             (when pending (sst/write-state! state-key @state))
-            (let [r    (binding [*pass* {:key state-key :state state}]
+            (let [r    (binding [*pass* {:key state-key :state state :advanced advanced}]
                          (try (pass @state)
                               (catch Throwable t {:result {:error :threw :detail (ex-message t)}})))
-                  next (settle (typed @state) r (clock/now-iso))]
+                  kept (reduce apply-advance (merge @state (:state r)) @advanced)
+                  next (settle (typed kept) (dissoc r :state) (clock/now-iso))]
               (sst/write-state! state-key next)
               next)))))))
 

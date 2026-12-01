@@ -197,7 +197,7 @@
                 "the baseline the pass started from is kept, not cleared")
             (reset! lookup? true)
             ((:poll-now! handle))
-            (is (nil? (:status-baseline (state))) "a pass whose lookup reads advances it")))))))
+            (is (contains? (:status-baseline (state)) "p1") "a pass whose lookup reads advances it")))))))
 
 (deftest breaker-opens-after-3-consecutive-failures
   (with-tmp
@@ -623,3 +623,43 @@
             (reset! seen [])
             ((:poll-now! handle))
             (is (some #{"page-status:p1@E3|A"} @seen) "the change back to A is delivered")))))))
+
+(deftest a-checkpoint-that-throws-after-a-delivery-keeps-the-advance
+  ;; [catch-up-or-say-so]: the save that persists a delivered status throws, and the pass's
+  ;; fallback answers the baseline it started from. The advance is the poller's, so it stands: the
+  ;; page's change back is still a difference the next pass delivers.
+  (with-tmp
+    (fn [tmp]
+      (write-views! tmp default-views)
+      (let [seen   (atom [])
+            throw? (atom false)
+            write  sst/write-state!
+            qr     (atom [])
+            page   (fn [id st ed] {:page-id id :id (str "BR-" id) :status st :edited-time ed})
+            sc     {:type :notion-view :project :brian :view :open-bugs :poll "5m"}
+            state  #(sst/read-state (sources/state-key sc))]
+        (with-redefs [client/resolve-data-source-id (stub-resolve-ds)
+                      client/normalise-page          identity
+                      client/data-source-query (fn [_ _ _] {:status 200 :results @qr :has_more false})
+                      sst/write-state! (fn [k s]
+                                         (if (and @throw? (not (:pending s)))
+                                           (do (reset! throw? false)
+                                               (throw (ex-info "the checkpoint save failed" {})))
+                                           (write k s)))]
+          (let [handle (notion-src/start-instance!
+                        sc (fn [e] (swap! seen conj (:event-id e))
+                             (when (= "page-status:p1@E2|B" (:event-id e)) (reset! throw? true))
+                             :delivered)
+                        {:token "t" :manual? true :linked (fn [_] [{:br "BR-p1" :page-id "p1"}])})]
+            (reset! qr [(page "p1" "A" "E1")])
+            ((:poll-now! handle))
+            (reset! qr [(page "p1" "B" "E2")])
+            ((:poll-now! handle))                   ; B delivered; its checkpoint save throws
+            (is (false? @throw?) "the checkpoint save after the delivery threw")
+            (is (= "B" (get-in (state) [:status-baseline "p1" :status]))
+                "the pass persisted B, the status it delivered, not the A it started from")
+            (is (nil? (:pending (state))))
+            (reset! qr [(page "p1" "A" "E3")])
+            (reset! seen [])
+            ((:poll-now! handle))
+            (is (= ["page-status:p1@E3|A"] @seen) "the change back to A is delivered")))))))

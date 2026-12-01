@@ -240,13 +240,15 @@
     {:signature [:=> [:catn [:s [:maybe :string]]] [:maybe :int]]})
   (Operation advance!
     "Persist a step of the running pass's state at once — a cursor that must be durable before
-     anything later in the pass can happen, such as a merge-queue hold."
+     anything later in the pass can happen, such as a merge-queue hold. Each path it names is the
+     poller helper's for the rest of the pass, as poll-pass! states."
     {:signature [:=> [:catn [:advance :any]] :any]})
   (Operation deliver-advancing!
     "Deliver an event and advance the running pass's persisted state with it once deliver!
      answered other than :failed, the event and its advance persisted as pending before the
      delivery — so the state an adapter compares its next observation with is never behind an
-     event the queue holds, as [catch-up-or-say-so] needs of every poller cursor."
+     event the queue holds, as [catch-up-or-say-so] needs of every poller cursor. Each path it
+     advances is the poller helper's for the rest of the pass, as poll-pass! states."
     {:signature [:=> [:catn [:deliver :any] [:event :map] [:advance :any]] [:enum :delivered :duplicate :rejected :failed]]})
   (Operation poll-pass!
     "One pass of a poller: skip while its breaker is open and cooling down, else first deliver
@@ -254,7 +256,11 @@
      :failed the pending is kept and the adapter's pass does not run — then run the adapter's pass
      on its persisted state and persist what it answers through the one set of breaker rules —
      success closes, connectivity and rate limits never trip, auth opens at once, other errors
-     open at the threshold — over what the pass persisted as it ran."
+     open at the threshold — over what the pass persisted as it ran. The helper, not the adapter,
+     owns every path a pass advanced through advance! or deliver-advancing!: what the pass answers
+     is merged over its persisted state and those advances are applied again, in order, over the
+     merge — so no adapter fallback, whatever state it rebuilds from, can move a delivered cursor
+     back ([catch-up-or-say-so]). An adapter moves such a path again only by another advance!."
     {:signature [:=> [:catn [:source-config :map] [:state-key :string] [:pass :any] [:opts [:? :map]]] :any]})
   (Operation poller
     "The handle of a polling adapter's instance: a thread of its own runs its pass at once and

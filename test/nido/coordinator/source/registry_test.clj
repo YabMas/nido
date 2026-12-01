@@ -93,3 +93,30 @@
           (is (= {} (:assigned (read))) "advanced once the event is known durable")
           (is (= 1 @passes))))
       (finally (babashka.fs/delete-tree tmp)))))
+
+(deftest a-pass-cannot-answer-an-advanced-path-back
+  ;; [catch-up-or-say-so]: a path a pass advanced through deliver-advancing! or advance! is the
+  ;; poller's. A state the pass answers under it — a fallback rebuilt from the state the pass
+  ;; started from — never moves it back; only a later advance! moves it, and the other keys the
+  ;; pass answers are taken as answered.
+  (let [tmp (babashka.fs/create-temp-dir)]
+    (try
+      (with-redefs [nido.platform.core/nido-root (constantly (str tmp))]
+        (nido.coordinator.record.state/ensure-dirs!)
+        (let [sc   {:type :github :project :brian :poll "5m"}
+              k    (sources/state-key sc)
+              read #(nido.coordinator.source.state/read-state k)
+              p    (sources/poller
+                    sc
+                    (fn [prior]
+                      (sources/deliver-advancing! (constantly :delivered) {:event-id "e1"} [[[:cursor :a] 2]])
+                      (sources/advance! [[[:held] [1 2]]])
+                      (sources/advance! [[[:held] [2]]])
+                      {:result :ok :state {:cursor (:cursor prior) :held [1 2 3] :other :answered}})
+                    {:manual? true :deliver (constantly :delivered)})]
+          (nido.coordinator.source.state/write-state! k {:cursor {:a 1 :b 1}})
+          ((:poll-now! p))
+          (is (= {:a 2 :b 1} (:cursor (read))) "the delivered advance stands over the answered baseline")
+          (is (= [2] (:held (read))) "the last advance wins over the answer")
+          (is (= :answered (:other (read))) "a path nothing advanced is the pass's to answer")))
+      (finally (babashka.fs/delete-tree tmp)))))
