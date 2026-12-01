@@ -374,6 +374,12 @@
     :note "A choice among fixed values, in the same look as a text field."
     :scenes [{:title "projects"
               :render #(c/select {} [["nido" "nido"] ["brian" "brian"]])}]}
+   {:name "dropdown"
+    :note "A compact choice for chrome: as wide as its longest option, beside the actions it sits with."
+    :scenes [{:title "a chat's role, beside New chat"
+              :render #(into [:div.scene-rail]
+                             [(c/dropdown {:aria-label "Role"} [["operator" "Operator"] ["ui" "UI specialist"]])
+                              (c/button {} "New chat")])}]}
    {:name "labelled"
     :note "A field with its label above it."
     :scenes [{:title "a labelled field"

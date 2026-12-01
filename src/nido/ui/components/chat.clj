@@ -269,7 +269,7 @@
   "The choice of role for a chat about to start, among `roles` (`[value label]` each), bound to the
    panel's role signal."
   [{:keys [signal]} roles]
-  (c/select {:class "chat-role" "data-bind" (signal :role) :aria-label "Role of the chat to start"
+  (c/dropdown {:class "chat-role" "data-bind" (signal :role) :aria-label "Role of the chat to start"
              :title "What the agent of the chat you start is: what it is told, and where it works"}
             roles))
 

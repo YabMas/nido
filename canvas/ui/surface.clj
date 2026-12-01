@@ -66,7 +66,7 @@
    HIDES how each kind of control is drawn: its element, its class, its variants and the one rule
    that styles it. The kinds are the button (default, primary, danger), the quiet and icon-only
    button, the link drawn as a button, the selectable choice card, the sunken text input,
-   textarea and select at one size, the labelled field, the form section with its heading, the
+   textarea and select at one size, the compact dropdown for chrome, the labelled field, the form section with its heading, the
    meter that shows a fraction (the fleet bar's fill), the sparkline that draws a series (a
    drain's census trend), the tabs that link a page's views, the stat that shows one key figure,
    the steps that show a sequence and where it stands, the chart that draws readings over time with marks (a drain's
@@ -93,6 +93,8 @@
   (Operation textarea "A multi-line field in the same look and size."
     {:signature [:=> [:catn [:attrs :map] [:content [:* :any]]] :any]})
   (Operation select "A choice among fixed values, in the same look and size."
+    {:signature [:=> [:catn [:attrs :map] [:options [:sequential :any]]] :any]})
+  (Operation dropdown "A compact choice among fixed values for chrome, as wide as its longest option."
     {:signature [:=> [:catn [:attrs :map] [:options [:sequential :any]]] :any]})
   (Operation labelled "A field with its label above it."
     {:signature [:=> [:catn [:label :any] [:control :any]] :any]})

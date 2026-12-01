@@ -5,7 +5,7 @@
    HIDES how each kind of control is drawn — its element, its class, its variants and the rule
    that styles it. The kinds are the button (default, primary, danger), the quiet button and its
    icon-only form, the link drawn as a button, the selectable choice card, the sunken text input,
-   textarea and select at one size, the labelled field, the form section with its heading, the
+   textarea and select at one size, the compact dropdown for chrome, the labelled field, the form section with its heading, the
    meter that shows a fraction, the sparkline that draws a series, the tabs that link a page's
    views, the stat that shows one key figure, the steps that show a sequence and where it stands,
    the chart that draws readings over time with marks, and the hidden and file inputs.
@@ -123,6 +123,17 @@
    a value, or `[value label]`."
   [attrs options]
   (into [:select (with-class attrs "field")]
+        (for [o options
+              :let [[v l] (if (sequential? o) o [o o])]]
+          [:option {:value (str v)} (str l)])))
+
+(defn ^{:malli/schema [:=> [:cat :map [:sequential :any]] :any]}
+  dropdown
+  "A compact choice among fixed values, for chrome — a bar, a header, beside an action — where a
+   full-width field would take the row. As wide as its longest option, in the button's size,
+   with a chevron saying it opens. Each of `options` is a value, or `[value label]`."
+  [attrs options]
+  (into [:select (with-class attrs "dropdown")]
         (for [o options
               :let [[v l] (if (sequential? o) o [o o])]]
           [:option {:value (str v)} (str l)])))
@@ -355,6 +366,17 @@
         .field::placeholder { color:var(--text-muted); }
         .field:focus { outline:none; border-color:var(--accent-border); }
         textarea.field { resize:vertical; min-height:62px; }
+        .dropdown { appearance:none; display:inline-block; width:auto; max-width:100%; flex:none;
+                    background-color:var(--control-bg); color:var(--text); border:1px solid var(--control-bg-hover);
+                    border-radius:var(--radius-3); font:inherit; font-size:var(--fs-xs); line-height:1.5;
+                    padding:var(--space-4) var(--space-18) var(--space-4) var(--space-8); cursor:pointer;
+                    background-image:linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
+                                     linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
+                    background-position:calc(100% - 12px) 55%, calc(100% - 8px) 55%;
+                    background-size:4px 4px; background-repeat:no-repeat; }
+        .dropdown:hover { background-color:var(--control-bg-hover); }
+        .dropdown:focus { outline:none; border-color:var(--accent-border); }
+        .dropdown option { background:var(--surface-sunken); color:var(--text-strong); }
         .labelled { display:flex; flex-direction:column; gap:var(--space-4); }
         .labelled-l { color:var(--text-muted); font-size:var(--fs-xs); }
         .form-section { display:flex; flex-direction:column; gap:var(--space-6); }

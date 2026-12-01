@@ -202,8 +202,8 @@
                                    {} router))]
     (testing "each row names its chat's role"
       (is (str/includes? listed "class=\"chat-row-role\">UI specialist<")))
-    (testing "New chat has the choice beside it, bound to the panel's role signal, through the house select"
-      (is (str/includes? listed "class=\"field chat-role\""))
+    (testing "New chat has the choice beside it, bound to the panel's role signal, through the house dropdown"
+      (is (str/includes? listed "class=\"dropdown chat-role\""))
       (is (str/includes? listed "data-bind=\"chat.p.role\""))
       (is (str/includes? listed ">UI specialist</option>")))
     (testing "and so does the composer whose first message starts one"
