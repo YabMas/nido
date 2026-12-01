@@ -449,6 +449,7 @@ Answer briefly, and name workstreams and tickets as the dashboard does.")
                          {:id      id
                           :label   (or (not-empty (get-in states [id :label])) "New chat")
                           :where   (when-not (pinned? id) "follows you")
+                          :role    "Operator"
                           :pinned? (boolean (pinned? id))
                           :status  (status-of id t)
                           :open?   o?

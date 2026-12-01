@@ -29,11 +29,16 @@
    patched in by the stream. Images, staged or sent, are only ever `<img>`s naming the router's
    `:image` of their digest: no image's bytes are in the panel's markup.
 
+   A panel given `:roles` offers them as a choice wherever a chat starts: beside New chat, and in
+   the composer of a panel whose first message starts one. The chosen role travels with New chat
+   and with that first message; each listed chat's row names its role. What a role is, and what it
+   does, is its host's — the block only shows the roles it is given and carries the choice.
+
    The composer's page state is the panel's signals — the draft (`:text`), the picks (`:picks`, a
    JSON array, each pick `{block scene path label}` and whatever else its host keeps), whether a
-   turn is running (`:busy`), whether the side panel is open (`:open`) and whether New
-   conversation is asking (`:reset`) — seeded by the panel's morph contract, so a patch never
-   resets them. Send and Stop switch on the busy signal, so a turn starting or ending never
+   turn is running (`:busy`), whether the side panel is open (`:open`), whether New
+   conversation is asking (`:reset`) and the role chosen for a chat to start (`:role`) — seeded by
+   the panel's morph contract, so a patch never resets them. Send and Stop switch on the busy signal, so a turn starting or ending never
    re-renders the composer and never loses a draft or a pick."
   (:require [clojure.string :as str]
             [nido.libraries.ui.block :as block]
@@ -48,7 +53,9 @@
 
 (def ^:private panel-actions
   {:send       [:post :send {:text  [:signal :text :string]
-                             :picks [:signal :picks :string {:optional true}]}]
+                             :picks [:signal :picks :string {:optional true}]
+                             ;; The role a chat this message starts is in; read only there.
+                             :role  [:signal :role :string {:optional true}]}]
    :cancel     [:post :cancel {}]
    :reset      [:post :reset {}]
    :stream     [:get :stream {}]
@@ -61,7 +68,7 @@
    :pin        [:post :pin {}]
    :unlink     [:post :unlink {}]
    :close      [:post :close {}]
-   :new-chat   [:post :new {}]})
+   :new-chat   [:post :new {:role [:signal :role :string {:optional true}]}]})
 
 ;; ---------------------------------------------------------------------------
 ;; Items
@@ -258,14 +265,24 @@
 })(el)")
 
 
+(defn- role-choice
+  "The choice of role for a chat about to start, among `roles` (`[value label]` each), bound to the
+   panel's role signal."
+  [{:keys [signal]} roles]
+  (c/select {:class "chat-role" "data-bind" (signal :role) :aria-label "Role of the chat to start"
+             :title "What the agent of the chat you start is: what it is told, and where it works"}
+            roles))
+
 (defn- render-composer [{:keys [props part signal action router] :as kit}]
-  (let [{:keys [attach? picks staged]} props
+  (let [{:keys [attach? picks staged roles]} props
         busy (signal :busy)]
     [:div.chat-compose (cond-> (part :compose)
                          attach? (assoc "data-attach-url" (router :attach nil)
                                         "data-attach-max" (str attach-max-bytes)
                                         "data-attach-types" (str/join " " attach-types)
                                         "data-init" attach-js))
+     (when (seq roles)
+       [:div.chat-start [:span.chat-start-l "Start a chat as"] (role-choice kit roles)])
      (render-picks kit (or picks []))
      (when attach?
        (list (render-attachments kit (or staged []))
@@ -373,10 +390,10 @@
    :unseen ["chat-dot" "Finished since you last looked"]})
 
 (defn- render-row
-  "One conversation of several: a full-width row naming it, its mark, and its pin control — a pin
+  "One conversation of several: a full-width row naming it and its role, its mark, and its pin control — a pin
    on one pinned here, which unlinks it, a struck pin on one that follows the person, which pins
    it here — then, when it is the open one, its conversation beneath."
-  [{:keys [action]} {:keys [id label where pinned? status open? body]}]
+  [{:keys [action]} {:keys [id label role where pinned? status open? body]}]
   (let [[mark words] (row-status status)]
     [:div.chat-row {:class (when open? "open") :data-chat id}
      [:div.chat-row-head
@@ -384,6 +401,7 @@
                        "data-on:click" (action :open-chat {:params {:chat id}})}
                       (when mark [:span {:class mark :title words :aria-label words}])
                       [:span.chat-row-label label]
+                      [:span.chat-row-role role]
                       (when where [:span.chat-row-where where]))
       (c/icon-button {:class "chat-pin"
                       :aria-pressed (str (boolean pinned?))
@@ -398,12 +416,19 @@
      (when open? body)]))
 
 (defn- render-section
-  "The conversation alone — its log, the turn's status and the composer — as the instance's root,
-   for a panel listing several to set beneath a row."
+  "The conversation alone — the bar its host gives it and a link to its preview when it has one,
+   then its log, the turn's status and the composer — as the instance's root, for a panel listing
+   several to set beneath a row."
   [{:keys [props part action] :as kit}]
-  (let [{:keys [transcript extra]} props]
+  (let [{:keys [transcript extra bar preview]} props]
     (into [:section.chat (cond-> (part :root)
                            (:live? props) (assoc "data-init" (action :stream {:cleanup? true})))
+           bar
+           (when preview
+             [:p.chat-preview
+              (c/link-button {:href preview :target "_blank" :rel "noopener"
+                              :title "The pages as this chat's code draws them, in a tab of their own"}
+                             "Open the preview ↗")])
            (render-log kit (:items transcript))
            (render-status kit transcript)
            (render-composer kit)]
@@ -411,7 +436,7 @@
 
 (defn- render-side
   [{:keys [props part signal action] :as kit}]
-  (let [{:keys [transcript open? heading reset? bar top extra chats busy-of]} props
+  (let [{:keys [transcript open? heading reset? bar top extra chats busy-of roles]} props
         open    (signal :open)
         busy    (if busy-of (names/signal scope busy-of :busy) (signal :busy))
         confirm (signal :reset)
@@ -443,6 +468,8 @@
                    (c/button {"data-on:click" (str "$" confirm " = false")} "Back")
                    (c/button {:emphasis :danger "data-on:click" (str "$" confirm " = false; " (action :reset))}
                              "Start over")])
+                (when (and chats (seq roles))
+                  (role-choice kit roles))
                 (when chats
                   (c/button {:class "chat-new" :title "Start another chat, pinned to this place"
                              "data-on:click" (action :new-chat)}
@@ -541,7 +568,7 @@
        [:p.chat-change-refused {:role "alert"} "Not published: " refused]
 
        reverted?
-       [:p.chat-change-done {:role "status"} "Edits thrown away. The frame shows main."])
+       [:p.chat-change-done {:role "status"} "Edits thrown away. The preview shows main."])
      (landing-line restart)
      (when change
        (list
@@ -648,7 +675,10 @@ for the text and keep the tint, so it still reads as **yours** without competing
               each a full-width row stacked under the last — its mark, its label, and a pin control
               that unlinks one pinned here or pins one that follows — the open one with its
               conversation beneath its row; `:bare?` renders one conversation alone, as that row's
-              body."
+              body, under the `:bar` its host gives it and, given `:preview`, a link opening that
+              href in a tab of its own. Each listed chat's row names its `:role`; given `:roles`
+              (`[value label]` each), the panel offers them as a choice beside New chat and in the
+              composer, and New chat and a sent message carry the chosen one."
     :render  render-panel
     :props   [:map
               [:transcript [:map [:items [:sequential :map]]]]
@@ -666,9 +696,12 @@ for the text and keep the tint, so it still reads as **yours** without competing
               [:part {:optional true} [:enum :log :item :status :picks :attachments]]
               [:item {:optional true} :map]
               [:bare? {:optional true} :boolean]
+              [:roles {:optional true} [:sequential [:tuple :string :string]]]
+              [:preview {:optional true} [:maybe :string]]
               [:chats {:optional true} [:sequential [:map
                                                      [:id :string]
                                                      [:label :string]
+                                                     [:role :string]
                                                      [:where {:optional true} [:maybe :string]]
                                                      [:pinned? :boolean]
                                                      [:status [:maybe [:enum :busy :asking :unseen]]]
@@ -678,9 +711,9 @@ for the text and keep the tint, so it still reads as **yours** without competing
               [:empty {:optional true} :any]]
     :css     ""
     :actions panel-actions
-    :morph   {:signals (fn [{:keys [transcript open?]}]
+    :morph   {:signals (fn [{:keys [transcript open? roles]}]
                          {:text "" :picks "[]" :busy (boolean (:busy? transcript))
-                          :open (boolean open?) :reset false})}
+                          :open (boolean open?) :reset false :role (or (ffirst roles) "")})}
     :scenes
     [{:title "empty"
       :note  "Nothing said yet: only the composer, waiting for the first message."
@@ -740,18 +773,39 @@ for the text and keep the tint, so it still reads as **yours** without competing
               (struck pin: click pins it here) and is working; the others are pinned here (pin:
               click unlinks it), one finished since it was last looked at."
       :props (open-panel (transcript false)
+                         :roles [["operator" "Operator"] ["ui" "UI specialist"]]
                          :chats [{:id "c1" :label "Why did the review round stall?" :where "follows you"
-                                  :pinned? false :status :busy :open? false}
+                                  :role "Operator" :pinned? false :status :busy :open? false}
                                  {:id "c2" :label "Land this once the tests pass" :pinned? true
-                                  :status nil :open? true
+                                  :role "Operator" :status nil :open? true
                                   :body [:section.chat [:div.chat-log [:p.meta "The open chat's conversation."]]]}
                                  {:id "c3" :label "What does the design round still ask?" :pinned? true
-                                  :status :unseen :open? false}])}
+                                  :role "Operator" :status :unseen :open? false}])}
+     {:title "a UI specialist's chat among them"
+      :note  "Each row names its chat's role. The open one is a UI specialist's, whose agent edits
+              the dashboard's code; New chat starts one in the role chosen beside it."
+      :props (open-panel (transcript false)
+                         :roles [["operator" "Operator"] ["ui" "UI specialist"]]
+                         :chats [{:id "c4" :label "Drop the drain overview's status strip" :role "UI specialist"
+                                  :pinned? true :status nil :open? true
+                                  :body [:section.chat [:div.chat-log [:p.meta "The open chat's conversation."]]]}
+                                 {:id "c5" :label "What is this drain waiting on?" :role "Operator"
+                                  :pinned? true :status nil :open? false}])}
+     {:title "a UI specialist's conversation"
+      :note  "Beneath its row: the bar its host gives it (its unlanded change — see the change bar's
+              scenes), then the link opening the page its last message was sent from as its preview
+              draws it, in a tab of its own."
+      :props {:transcript (transcript false you edit-call reply) :bare? true :preview "#"}}
      {:title "no chat here yet"
       :note  "Nothing pinned here and nothing following: the composer a first message starts a chat
-              pinned here from."
+              pinned here from, in the role chosen above it."
       :props (open-panel (transcript false) :chats []
+                         :roles [["operator" "Operator"] ["ui" "UI specialist"]]
                          :empty [:section.chat [:p.meta "Message the agent to start a chat here."]])}
+     {:title "the composer that starts a chat"
+      :note  "A first message starts a chat in the role chosen above the text box."
+      :props {:transcript {:items []} :bare? true
+              :roles [["operator" "Operator"] ["ui" "UI specialist"]]}}
      {:title "images attached"
       :note  "A panel that offers attaching: a sent image as a thumbnail that opens it, two staged
               for the next message above the text box, and the + attach control leading the text

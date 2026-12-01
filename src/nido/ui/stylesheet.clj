@@ -695,6 +695,13 @@
         .chat-row.open .chat-row-label { color:var(--text-strong); font-weight:600; }
         .chat-row-label { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
         .chat-row-where { flex:none; color:var(--text-faint); font-size:var(--fs-xs); }
+        /* The role a chat's agent is in, named on its row; and the choice of it where a chat starts. */
+        .chat-row-role { flex:none; color:var(--text-muted); font-size:var(--fs-xs); }
+        .chat-role { flex:none; width:auto; }
+        .chat-start { display:flex; gap:var(--space-6); align-items:center; font-size:var(--fs-xs); }
+        .chat-start-l { color:var(--text-muted); }
+        /* The link opening a UI chat's preview, above its log. */
+        .chat-preview { margin:0; display:flex; justify-content:flex-end; }
         .chat-pin, .chat-close { flex:none; }
         .chat-dot { width:8px; height:8px; border-radius:50%; background:var(--accent, var(--working)); flex:none; }
         /* A needs kind's mark (state/kind-mark): every kind is a move the person owes. Sized by

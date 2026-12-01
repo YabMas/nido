@@ -191,3 +191,40 @@
                  (filter #(.isFile %)) (map str) (filter #(str/ends-with? % ".clj")))]
     (testing f
       (is (not (re-find #"@(post|get)\(" (slurp f)))))))
+
+(def ^:private roles [["operator" "Operator"] ["ui" "UI specialist"]])
+
+(deftest roles-are-offered-where-a-chat-starts-and-named-on-each-row
+  (let [listed (side {:roles roles
+                      :chats [{:id "c1" :label "Tidy the strip" :role "UI specialist"
+                               :pinned? true :status nil :open? false}]})
+        draft  (html (block/render chat/panel "d" {:transcript {:items []} :bare? true :roles roles}
+                                   {} router))]
+    (testing "each row names its chat's role"
+      (is (str/includes? listed "class=\"chat-row-role\">UI specialist<")))
+    (testing "New chat has the choice beside it, bound to the panel's role signal, through the house select"
+      (is (str/includes? listed "class=\"field chat-role\""))
+      (is (str/includes? listed "data-bind=\"chat.p.role\""))
+      (is (str/includes? listed ">UI specialist</option>")))
+    (testing "and so does the composer whose first message starts one"
+      (is (str/includes? draft "Start a chat as"))
+      (is (str/includes? draft "data-bind=\"chat.d.role\"")))
+    (testing "the role is seeded to the first one offered"
+      (is (re-find #"&quot;role&quot;:&quot;operator&quot;" listed)))
+    (testing "a panel offered no roles shows no choice"
+      (is (not (str/includes? (side {:chats []}) "chat-role"))))))
+
+(deftest new-chat-and-a-first-message-carry-the-chosen-role
+  (is (= {:ok {:role "ui"}}
+         (block/decode-action chat/panel :new-chat "{\"chat\":{\"p\":{\"role\":\"ui\"}}}" "p")))
+  (is (= {:ok {:text "hi" :role "ui"}}
+         (block/decode-action chat/panel :send "{\"chat\":{\"d\":{\"text\":\"hi\",\"role\":\"ui\"}}}" "d"))))
+
+(deftest a-conversation-with-a-preview-links-to-it-in-a-tab-of-its-own
+  (let [out (html (block/render chat/panel "p" {:transcript {:items []} :bare? true
+                                                :preview "/_chat/c/x/preview" :bar [:div.bar "the bar"]}
+                                {} router))]
+    (is (str/includes? out "href=\"/_chat/c/x/preview\""))
+    (is (str/includes? out "target=\"_blank\""))
+    (is (str/includes? out "the bar"))
+    (is (< (str/index-of out "the bar") (str/index-of out "chat-log")) "the bar sits above the log")))
