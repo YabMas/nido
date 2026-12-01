@@ -190,12 +190,13 @@
 
 (def ^:private typed-line
   "A line of a fixer's account written in one of the forms `answers-block` asks
-   for — an UNREPAIRED answer, a SIBLING, a SWEPT, the VERIFIED line. All but
-   SWEPT are parsed by `nido.review.stages` into the fix row; SWEPT is read by
-   no parser, only by the next reader, and is typed so that a sweep that found
-   nothing keeps the places it dismissed. Bullets and backticks around it are
-   tolerated, as the parser tolerates them."
-  #"^[^\S\n]*(?:[-*>•][^\S\n]*)?`?(?:UNREPAIRED|SIBLING|SWEPT|VERIFIED)`?[^\S\n]")
+   for — an UNREPAIRED answer, a SIBLING, an ALSO-FIXED, a SWEPT, a PRESSURE,
+   the VERIFIED line. SWEPT and PRESSURE are read by no parser, only by the next
+   reader, and are typed so that the cut keeps them: a sweep that found nothing
+   keeps the places it dismissed, and a structural remark stays beside the
+   repair it was made about. Bullets and backticks around a line are tolerated,
+   as the parser tolerates them."
+  #"^[^\S\n]*(?:[-*>•][^\S\n]*)?`?(?:UNREPAIRED|SIBLING|ALSO-FIXED|SWEPT|PRESSURE|VERIFIED)`?[^\S\n]")
 
 (def ^:private section-lead-re
   "The words of a section's opening line once its heading, numbering or bold
@@ -287,10 +288,13 @@
 (defn- handed-line
   "One finding a fixer was handed. On a landed row, `answer` is what the fixer
    said instead of repairing it — see `nido.review.stages/fix-outcomes` — and is
-   marked, because a commit beside the id otherwise reads as its repair."
-  [{:keys [title sweep answer]}]
+   marked, because a commit beside the id otherwise reads as its repair. A
+   repair nobody ran a check of is marked `unverified`, because that reader is
+   the first to check it."
+  [{:keys [title sweep answer unverified]}]
   (str "    · " title (when sweep "  [SWEEP]")
        (when answer (str "  [" (str/upper-case (name answer)) " — not repaired]"))
+       (when unverified "  [UNVERIFIED — its fixer ran nothing to check it]")
        "\n"))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :string]]}
@@ -379,6 +383,11 @@
               "fixer instead: absent or refuted (it says the defect is not there),\n"
               "partial or residual (it says part of the remedy is still owed),\n"
               "rerouted or disputed. The commit beside it is not its repair.\n\n"))
+       (when (some :unverified (mapcat :findings prior-fixes))
+         (str "A finding marked UNVERIFIED is one its fixer counts as repaired and\n"
+              "ran nothing to check — killed first, or nothing could be run. Nobody\n"
+              "has checked it: read its lines and decide. Still true is a finding,\n"
+              "reported at the lines where you saw it.\n\n"))
        (->> prior-fixes
             (map (fn [{:keys [outcome round commit findings account conflicted layer above]}]
                    (str "- round " round
@@ -1324,8 +1333,9 @@
          "\n")))
 
 (defn- answers-block
-  "How a fixer reports what it did NOT finish, parsed by
-   `nido.review.stages/fixer-answers`, `fixer-siblings` and `fixer-verified`.
+  "How a fixer reports what it did NOT finish, and what else it fixed, parsed
+   by `nido.review.stages/fixer-answers`, `fixer-siblings`, `fixer-also-fixed`
+   and `fixer-verified`.
 
    Typed lines rather than prose because the fix stage acts on each kind
    differently, and on prose it acted on none: settles an absent or refuted
@@ -1343,8 +1353,24 @@
    in an edited file that names a handed invariant as that finding's residual
    (`nido.review.stages/own-regressions`).
 
-   Silence means repaired where an edit landed, and disputed where none did —
-   so the one answer a fixer may leave unwritten is the one its edit shows.
+   Silence about one id means repaired where an edit landed, and disputed where
+   none did — so the one answer a fixer may leave unwritten is the one its edit
+   shows. Silence about EVERY id is not that answer: an account with no
+   UNREPAIRED line at all keeps what it was handed open, so `UNREPAIRED none`
+   is how a fixer says it finished. Read the other way, a fixer that described
+   a narrower remedy in prose and wrote no line had its finding counted
+   repaired, and the reviewer found the limit again two rounds later.
+
+   `partial` is measured against the warden's `because`, the remedy that was
+   ordered. A fixer that made all of it and remarked that nothing in the code
+   structurally enforces the rule filed the remark as partial and kept a
+   repaired finding owed; PRESSURE is where that remark goes, and it owes
+   nothing.
+
+   ALSO-FIXED is a defect the fixer repaired that it was not handed. Unsaid,
+   one a repair earlier in the run made and a later fixer quietly repaired
+   reaches no finding, no ruling and no count; its `repair` form is counted
+   with the defects the loop made (`nido.review.verdict/settled-the-loop-made`).
 
    SWEPT is the negative result of a sweep: where it looked and what it
    dismissed. Nothing parses it — the warden reads it, and in prose it sat in
@@ -1371,11 +1397,27 @@
        "is hardening, and it is not counted as a repair. Both settle the finding\n"
        "until a reviewer reads that line again. `belongs-in` is for a repair in a\n"
        "file you may not edit. `partial` is a narrower remedy than the one asked\n"
-       "for, `residual` work you could not finish: both keep the finding open\n"
-       "for the next reviewer of the whole stack to rule on, so never write a\n"
-       "narrower remedy up as done. `disputes` is everything else.\n"
-       "A finding you give no line is taken as REPAIRED if you changed the code,\n"
-       "and as DISPUTED if you changed nothing.\n"
+       "for — narrower than the warden's `because`, not than some ideal — and\n"
+       "`residual` work you could not finish: both keep the finding open for\n"
+       "the next reviewer of the whole stack to rule on, so never write a\n"
+       "narrower remedy up as done, in prose or anywhere else. `disputes` is\n"
+       "everything else.\n"
+       "If you repaired every finding in full, write exactly:\n"
+       "  UNREPAIRED none\n"
+       "Once you have written any UNREPAIRED line, a finding you give no line is\n"
+       "taken as REPAIRED if you changed the code, and as DISPUTED if you changed\n"
+       "nothing. An account with no UNREPAIRED line at all leaves every finding\n"
+       "you were handed open.\n"
+       "A remark about the code's structure, made after you carried out the\n"
+       "whole remedy asked for — nothing enforces the rule in one place, the\n"
+       "boundary invites the defect back — is not `partial`. Write it as\n"
+       "  PRESSURE — what in the structure invites the defect, and where\n"
+       "which keeps nothing open.\n"
+       "Then one line for each defect you repaired that you were NOT handed —\n"
+       "`repair` when an edit made earlier in this run caused it, `branch` when\n"
+       "it arrived with the branch:\n"
+       "  ALSO-FIXED <file>:<line> repair — what was wrong\n"
+       "  ALSO-FIXED <file>:<line> branch — what was wrong\n"
        "Then one line for each piece of open work you found and did not repair\n"
        "that is not a finding above — a sibling of the class in a file you may\n"
        "not touch, a failure outside this change:\n"
@@ -1412,7 +1454,12 @@
    nested in a colocated repo: a gate that reads `git diff` or `git merge-base`
    binds to the parent repo, sees an empty diff, and passes. Fixers ran one and
    cited `:empty-diff` as a clean self-review, or skipped it and the verdict
-   asked a person for it every run."
+   asked a person for it every run.
+
+   Red is proved off the tree because a budget kill commits whatever the tree
+   holds at that moment: one fixer copied a red version over a source file to
+   watch its test fail, the kill landed the copy, and the next round found the
+   mutation as a defect the loop's own repair had made."
   (str "VERIFY — before you report done.\n"
        "Run the tests covering every namespace you changed and every caller you\n"
        "re-routed, and the test namespaces this layer adds or touches — its own\n"
@@ -1420,7 +1467,11 @@
        "what this project forbids running here. Do not assume they are all\n"
        "integration tests — look. A regression test you add must be shown FAILING on the code\n"
        "before your repair, then passing after it; say in your account that it\n"
-       "was. If a test namespace will not reload in the REPL (\"Alias already\n"
+       "was. Prove the red without changing a tracked file: evaluate the old\n"
+       "definition in the REPL, or copy it into a scratch namespace — never\n"
+       "copy or edit a red version over a file the branch tracks, since a kill\n"
+       "commits whatever the tree holds at that moment.\n"
+       "If a test namespace will not reload in the REPL (\"Alias already\n"
        "exists\"), `(remove-ns 'that.ns)` and require it again rather than\n"
        "falling back to a whole shard.\n"
        "INERT HERE: this working directory is a jj workspace, not a git checkout.\n"

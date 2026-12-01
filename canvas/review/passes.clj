@@ -159,8 +159,9 @@
      ones nobody has read, which is what `handed-to-a-fixer` is for."
     {:signature [:=> [:catn [:final :map]] :any]})
   (Operation settled-the-loop-made
-    "The part of `settled-by-fixing` the loop's own repairs had put on the branch, on the
-     warden's `:introduced-by-round` attribution.
+    "The defects the loop's own repairs had put on the branch and took off it again: the part
+     of `settled-by-fixing` the warden attributed with `:introduced-by-round`, and each defect a
+     fixer repaired unhanded and named, on an ALSO-FIXED line, as made by an earlier repair.
 
      A defect a fixer creates and the next round removes is settled like any other, so a run
      whose repairs kept breaking what they touched read as a run that found and fixed more.
@@ -770,9 +771,21 @@
      that may make it, keeps partial and residual owed for the next warden to rule on, and stops
      for a person only on a dispute over an unchanged tree. Read on the unchanged tree alone, a
      fixer that landed anything had its answers dropped and every handed finding counted
-     repaired. Silence is a dispute on an unchanged tree and a repair beside a landed edit:
-     nothing is settled or moved on nobody's word."
-    {:signature [:=> [:catn [:text :any] [:ids :any] [:silent [:? :keyword]]] :map]})
+     repaired. Silence is a dispute on an unchanged tree, and beside a landed edit whatever
+     `landed-silence` says: nothing is settled or moved on nobody's word."
+    {:signature [:=> [:catn [:text :any] [:ids :any] [:silent [:? [:or :keyword :map]]]] :map]})
+  (Operation landed-silence
+    "The answer for a handed id a fixer whose edit landed gave no line for: repaired only from
+     an account that answered at all — any UNREPAIRED line, `UNREPAIRED none` being the one for
+     nothing left — and residual otherwise, and always residual from a fixer killed on its
+     budget, whose tree was landed mid-repair. Silence read as done counted a narrower remedy
+     described in prose as a full repair, and a killed fixer's every finding repaired."
+    {:signature [:=> [:catn [:text :any] [:timed-out? :any]] :map]})
+  (Operation fixer-also-fixed
+    "The defects a fixer repaired that it was not handed, from its ALSO-FIXED lines, each with
+     the fixer's word on whether an edit earlier in the run made it. A defect the loop made and
+     a later fixer quietly repaired otherwise reaches no finding and no count."
+    {:signature [:=> [:catn [:text :any]] :any]})
   (Operation fixer-siblings
     "The open work a fixer named outside what it was handed — a sibling of the class in a file
      it may not touch, a failure outside the change — as data. Prose is what an account excerpt
@@ -813,7 +826,8 @@
     {:signature [:=> [:catn [:targets :any] [:history :any]] :any]})
   (Operation fix-outcomes
     "What the fix stage has recorded of its fixers this run, one row per outcome — a repair
-     that landed (marking each handed finding its fixer answered rather than repaired), one the
+     that landed (marking each handed finding its fixer answered rather than repaired, and each
+     it counts repaired but ran nothing to check as unverified), one the
      stack refused and put back, what a fixer left open with its words — beside a landed edit or
      as its argument for writing nothing — and a launch that never started — each with its layer, its round, the findings it was handed
      and what the fixer said. Off the history for what landed and the carry for the rest,

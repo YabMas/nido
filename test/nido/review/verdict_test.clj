@@ -614,6 +614,24 @@
         "a run whose repairs broke what they touched must not read as one that
          simply found and fixed more")))
 
+(deftest the-loop-made-counts-what-a-fixer-repaired-unhanded-and-blamed-on-a-repair
+  ;; Round 2's fixer repaired, besides what it was handed, a defect round 1's
+  ;; repair made and one the branch arrived with. No reviewer ever raised either.
+  (let [final {:status :converged
+               :history [{:iter 1 :fixes [{:layer "core" :commit "c1" :handed ["a"]}]
+                          :findings [{:handle "a" :title "arrived" :disposition :fix}]}
+                         {:iter 2 :fixes [{:layer "core" :commit "c2" :handed []
+                                           :also-fixed [{:where "src/a.clj:4" :made-by-repair? true
+                                                         :evidence "memberships dropped"}
+                                                        {:where "src/b.clj:9" :made-by-repair? false
+                                                         :evidence "old typo"}]}]
+                          :findings []}]
+               :findings []}]
+    (is (= [{:title "memberships dropped" :file "src/a.clj:4" :also-fixed? true}]
+           (verdict/settled-the-loop-made final))
+        "a defect the loop made and quietly unmade is still one the loop made;
+         one the branch arrived with is not")))
+
 (deftest a-repair-that-did-not-take-settles-nothing
   ;; The fixer reported success and the next round raised the finding again. The
   ;; later report is the one that survives the fold, so the finding is owed and

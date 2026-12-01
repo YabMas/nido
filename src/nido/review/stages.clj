@@ -786,7 +786,10 @@
    `:verified` where it has one — see `fixer-verified`. On a landed row, a finding the fixer
    answered rather than repaired carries `:answer` — :absent, :refuted,
    :rerouted, :partial, :residual or :disputed — because a commit beside a
-   handed id is not a repair of it. `:account` is what the fixer said, where it
+   handed id is not a repair of it; one it left as repaired carries
+   `:unverified` where the fixer ran nothing to check the repair, since the
+   next reviewer of those lines is then the first reader to check it at all.
+   `:account` is what the fixer said, where it
    said anything. An unstarted row's findings have ids only: the launch record
    holds nothing else.
 
@@ -816,14 +819,18 @@
                                           (for [k [:absent :refuted :rerouted :partial :residual]
                                                 {:keys [id]} (get fix k)]
                                             [id k]))
-                             answer (into answer (map (fn [id] [id :disputed])) (:disputed fix))]]
+                             answer (into answer (map (fn [id] [id :disputed])) (:disputed fix))
+                             unverified? (and (map? (:verified fix))
+                                              (not (:ran? (:verified fix))))]]
                    (cond-> {:outcome :landed :layer layer :round iter
                             :findings (mapv (fn [h]
                                               (let [f (get by-id h)]
                                                 (cond-> {:id h
                                                          :title (or (:title f) h)
                                                          :sweep (boolean (:sweep f))}
-                                                  (answer h) (assoc :answer (answer h)))))
+                                                  (answer h) (assoc :answer (answer h))
+                                                  (and unverified? (not (answer h)))
+                                                  (assoc :unverified true))))
                                             handed)}
                      commit                             (assoc :commit commit)
                      (:verified fix)                    (assoc :verified (:verified fix))
@@ -5289,7 +5296,7 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
 
       {:kind :disputes :evidence evidence})))
 
-(defn ^{:malli/schema [:=> [:cat :any :any [:? :keyword]] :map]}
+(defn ^{:malli/schema [:=> [:cat :any :any [:? [:or :keyword :map]]] :map]}
   fixer-answers
   "What a fixer said about each finding it was handed, keyed by the handed id:
 
@@ -5308,19 +5315,70 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
    warden to rule on, and only a dispute on an untouched tree is a decision a
    person reads.
 
-   Every handed id gets an answer. One the fixer gave no line for is `silent`:
-   `:disputes` (the default) on a tree the fixer left unchanged, where an
-   unexplained refusal is exactly what that status is for and reading silence
-   as anything else would settle or move a finding on nobody's word; `:repaired`
-   where its edit landed, because a fixer is told to answer only what it left.
-   The first line naming an id wins."
+   Every handed id gets an answer. One the fixer gave no line for is `silent`,
+   a kind or a whole answer: `:disputes` (the default) on a tree the fixer left
+   unchanged, where an unexplained refusal is exactly what that status is for
+   and reading silence as anything else would settle or move a finding on
+   nobody's word; where its edit landed, whatever `landed-silence` says. The
+   first line naming an id wins."
   ([text ids] (fixer-answers text ids :disputes))
   ([text ids silent]
    (let [parsed (reduce (fn [m [_ id kind rest]]
                           (if (contains? m id) m (assoc m id (answer kind rest))))
                         {}
-                        (re-seq unrepaired-re (str text)))]
-     (into {} (map (fn [id] [id (get parsed id {:kind silent})])) ids))))
+                        (re-seq unrepaired-re (str text)))
+         silent (if (map? silent) silent {:kind silent})]
+     (into {} (map (fn [id] [id (get parsed id silent)])) ids))))
+
+(def ^:private unrepaired-any-re
+  "Any UNREPAIRED line, `UNREPAIRED none` included: the mark of an account that
+   answered the question at all."
+  #"(?m)^[^\S\n]*(?:[-*>•][^\S\n]*)?`?UNREPAIRED`?[^\S\n]+\S")
+
+(defn ^{:malli/schema [:=> [:cat :any :any] :map]}
+  landed-silence
+  "The answer for a handed id a fixer whose edit landed gave no line for.
+
+   `:repaired` only from an account that answered the question — one with an
+   UNREPAIRED line, `UNREPAIRED none` being the line for nothing left. A fixer
+   is told to answer only what it left, and silence everywhere is
+   indistinguishable from a fixer that never read the instruction: one wrote a
+   narrower remedy up in prose, wrote no line, and had the finding counted
+   repaired until a reviewer found the limit two rounds later. Such an account
+   leaves the finding `:residual`, owed to the next warden, who reads the
+   account.
+
+   A fixer killed on its budget is `:residual` whatever it wrote: the kill
+   commits the tree mid-repair, with whatever the fixer was doing to it at that
+   moment, and nobody has said which of its findings that tree repairs."
+  [text timed-out?]
+  (cond
+    timed-out?
+    {:kind :residual
+     :evidence "the fixer was killed on its budget before it answered; its tree was landed as it stood"}
+
+    (re-find unrepaired-any-re (str text))
+    {:kind :repaired}
+
+    :else
+    {:kind :residual
+     :evidence "the fixer's account has no UNREPAIRED line, not even `UNREPAIRED none`, so it never said this was finished"}))
+
+(def ^:private also-fixed-re
+  #"(?m)^[^\S\n]*(?:[-*>•][^\S\n]*)?`?ALSO-FIXED`?[^\S\n]+`?([^\s`]+?)`?[^\S\n]+`?(repair|branch)`?\b(.*)$")
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  fixer-also-fixed
+  "The ALSO-FIXED lines of a fixer's final message — defects it repaired that it
+   was not handed — as `{:where :made-by-repair? :evidence}` in the order
+   written. `:made-by-repair?` is the fixer's word that an edit earlier in this
+   run caused it, which is what `verdict/settled-the-loop-made` counts."
+  [text]
+  (mapv (fn [[_ where cause rest]]
+          {:where where
+           :made-by-repair? (= "repair" cause)
+           :evidence (str/trim (str/replace (str rest) #"^[\s:—–-]+" ""))})
+        (re-seq also-fixed-re (str text))))
 
 (def ^:private sibling-re
   "A SIBLING line of a fixer's final message: open work at a place it was not
@@ -6370,7 +6428,8 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                            ;; What it said is also what it DID, per finding: an
                            ;; id it answered is not one its edit repaired, so
                            ;; `:repaired` and `:fixed-count` hold only the ids it
-                           ;; left unanswered. A fixer that ended on an error
+                           ;; left unanswered, and only where `landed-silence`
+                           ;; reads that silence as done. A fixer that ended on an error
                            ;; result said nothing it finished — its text is the
                            ;; error — so none of what it was handed counts, and
                            ;; every finding stays owed for the next round to read.
@@ -6378,7 +6437,8 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                                      (zipmap handed (repeat {:kind :residual
                                                              :evidence "the fixer ended on an error"}))
                                      (own-regressions
-                                      (fixer-answers result-text handed :repaired)
+                                      (fixer-answers result-text handed
+                                                     (landed-silence result-text timed-out?))
                                       (fixer-siblings result-text)
                                       (pass/changed-files cwd (str cid "-") cid)
                                       findings (:design ctx)))
@@ -6395,6 +6455,8 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                                            (answer-fields answers ans))
                                  (seq (fixer-siblings result-text))
                                  (assoc :siblings (fixer-siblings result-text))
+                                 (seq (fixer-also-fixed result-text))
+                                 (assoc :also-fixed (fixer-also-fixed result-text))
                                  (not (str/blank? (str result-text)))
                                  (assoc :account (str result-text))
                                  result-error? (assoc :result-error? true)

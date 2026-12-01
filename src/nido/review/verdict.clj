@@ -989,17 +989,26 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   settled-the-loop-made
-  "The part of `settled-by-fixing` the loop itself put on the branch: findings
-   the warden ruled were introduced by an earlier round's repair, as against
-   defects the branch arrived with.
+  "The defects the loop itself put on the branch and took off it again: the
+   part of `settled-by-fixing` the warden ruled was introduced by an earlier
+   round's repair, and every defect a fixer repaired unhanded and said an
+   earlier repair of this run made — its `ALSO-FIXED … repair` line (see
+   `nido.review.stages/fixer-also-fixed`), as `{:title :file :also-fixed? true}`.
 
    A defect a fixer creates and the next round removes counts as settled like
    any other, so without this split a run whose repairs kept breaking what they
-   touched reads as a run that found and fixed more. The attribution is the
-   warden's judgement, not a diff — it is the one reader holding every round —
-   so a nil here means no one said so, not that the loop is innocent."
+   touched reads as a run that found and fixed more. One a later fixer repairs
+   before any reviewer raises it has no finding to carry the attribution, so the
+   fixer's own line is the only record of it. Both attributions are judgements,
+   not a diff, so a nil here means no one said so, not that the loop is
+   innocent."
   [final]
-  (filterv :introduced-by-round (settled-by-fixing final)))
+  (into (filterv :introduced-by-round (settled-by-fixing final))
+        (for [{:keys [fixes]} (:history final)
+              {:keys [also-fixed]} fixes
+              {:keys [where evidence made-by-repair?]} also-fixed
+              :when made-by-repair?]
+          {:title evidence :file where :also-fixed? true})))
 
 (defn- finding-key
   "The id a finding is named by to the verdict pass and back: the warden's

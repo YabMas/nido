@@ -1326,6 +1326,25 @@ layers, it is not yours"))
     (doseq [form ["absent <file>:<line>" "belongs-in <file>" "disputes"]]
       (is (str/includes? out (str "UNREPAIRED <id> " form))))))
 
+(deftest the-fixer-says-it-finished-and-what-else-it-fixed
+  ;; Silence was read as done, a structural remark as a partial remedy, and an
+  ;; unhanded repair as nothing at all.
+  (let [out (prompts/fix-prompt {:findings [{:priority 1 :title "t" :body "b" :id "h1"}]})]
+    (is (str/includes? out "  UNREPAIRED none\n") "finishing is a line, not a silence")
+    (is (str/includes? out "narrower than the warden's `because`")
+        "partial is measured against the remedy ordered")
+    (is (str/includes? out "  PRESSURE — ") "a structural remark has a line that owes nothing")
+    (is (str/includes? out "  ALSO-FIXED <file>:<line> repair — "))
+    (is (str/includes? out "never\ncopy or edit a red version over a file the branch tracks")
+        "a kill commits whatever the tree holds")))
+
+(deftest an-unverified-repair-is-put-to-the-next-reviewer
+  (let [out (prompts/prior-fixes-block
+             [{:outcome :landed :layer "core" :round 1 :commit "c1"
+               :findings [{:id "e0" :title "extraction" :unverified true}]}])]
+    (is (str/includes? out "extraction  [UNVERIFIED"))
+    (is (str/includes? out "Nobody\nhas checked it"))))
+
 (deftest the-fixer-reports-what-it-did-not-finish-and-what-it-ran
   ;; Fixers asked nothing about verification ran nothing, and a narrowed remedy
   ;; or an admitted leftover written as prose beside a landed edit was counted as

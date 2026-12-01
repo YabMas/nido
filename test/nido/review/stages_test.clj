@@ -1019,6 +1019,35 @@
     (is (= :repaired (:kind (a "ee55")))
         "beside a landed edit, silence is the one answer the edit itself shows")))
 
+(deftest beside-a-landed-edit-silence-is-done-only-in-an-account-that-answered
+  ;; A fixer described a narrower remedy in prose and wrote no UNREPAIRED line;
+  ;; the finding was counted repaired and came back two rounds later.
+  (let [ids ["aa11" "bb22"]
+        answers (fn [text timed-out?]
+                  (stages/fixer-answers text ids (stages/landed-silence text timed-out?)))]
+    (is (= {"aa11" {:kind :repaired} "bb22" {:kind :repaired}}
+           (answers "Fixed both.\nUNREPAIRED none\nVERIFIED ran — tests" false))
+        "`UNREPAIRED none` is how a fixer says it finished")
+    (is (= [:residual :repaired]
+           (mapv (comp :kind (answers "UNREPAIRED aa11 residual — the build job\n" false)) ids))
+        "an account that answered one id answered the question; the rest it left done")
+    (is (= [:residual :residual]
+           (mapv (comp :kind (answers "**Limit.** code spans still lose the scheme." false)) ids))
+        "an account with no UNREPAIRED line never said anything was finished")
+    (is (= [:residual :residual]
+           (mapv (comp :kind (answers "UNREPAIRED none" true)) ids))
+        "a kill lands the tree mid-repair; nobody has said what it repairs")))
+
+(deftest a-fixers-also-fixed-lines-say-who-made-the-defect
+  (is (= [{:where "src/groups.clj:88" :made-by-repair? true
+           :evidence "memberships dropped when the search hid every group"}
+          {:where "src/a.clj:3" :made-by-repair? false :evidence "a stale docstring"}]
+         (stages/fixer-also-fixed
+          (str "Done.\n"
+               "- ALSO-FIXED `src/groups.clj:88` repair — memberships dropped when the search hid every group\n"
+               "ALSO-FIXED src/a.clj:3 branch — a stale docstring\n"
+               "UNREPAIRED none\n")))))
+
 (deftest a-fixers-siblings-and-verification-are-read-as-data
   (let [text (str "Fixed it.\n"
                   "- SIBLING `src/login_codes.clj:190` — same unscoped read, auth layer's\n"
@@ -4663,6 +4692,18 @@
         "the words the fixer saw, from the round it saw them in")
     (is (= "fixed the enum check; V243 is untouched" (:account prior)))
     (is (nil? (:prior-fixes wiring)) "a layer no fixer touched is told nothing")))
+
+(deftest a-repair-its-fixer-never-checked-is-marked-for-the-next-reviewer
+  (let [history [{:iter 1
+                  :fixes [{:layer "core" :commit "c1" :handed ["h1" "h2"]
+                           :verified {:ran? false :stated? false}
+                           :residual [{:id "h2" :evidence "left"}]}]
+                  :findings [{:handle "h1" :title "one"} {:handle "h2" :title "two"}]}]
+        [row] (stages/fix-outcomes history nil)]
+    (is (= [{:id "h1" :title "one" :sweep false :unverified true}
+            {:id "h2" :title "two" :sweep false :answer :residual}]
+           (:findings row))
+        "only what the fixer counts as repaired is unverified; a residual is owed already")))
 
 (deftest the-warden-is-shown-the-accounts-of-every-layer-not-just-one
   ;; with-fix-memory keys accounts by the layer the fix landed on, so the
