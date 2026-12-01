@@ -2308,7 +2308,8 @@
                                                         []))]
                 (record/answered :nido "ws-1" current))]
         (is (= [{:seq 20 :kind :design :why "w"}] (get-in a [:grant :since])))))
-    (is (= {} (ledger [] [])) "nothing granted and nothing asked")))
+    (is (= {:authored #{"a"}} (ledger [] []))
+        "nothing granted and nothing asked; only the claim still as the person wrote it at 16 is theirs")))
 
 ;; ── An answer a person wrote into the record ──────────────────────────────
 
@@ -3905,6 +3906,22 @@
     (is (nil? (:authored? (answered-over ledger 30 :amended #{30})))
         "an amender's record is no person's")))
 
+(deftest a-claim-a-person-wrote-stays-theirs-through-an-amenders-record
+  ;; Watched (ws-20261018-d14cab): a round put a person's claim back on the record it appended, and
+  ;; the next amender narrowed it unheld, the guard reading authorship off that record's stamp.
+  (let [mine    {:id "versioned" :statement "Every read of the graph is versioned." :read-at ["a.clj:1"]}
+        theirs  {:id "cached" :statement "Reads are cached."}
+        ledger  {20 {:format :design :seq 20 :model {:claims [mine theirs]}}
+                 24 {:format :design :seq 24 :supersedes {:seq 20 :why "the person's scope"}
+                     :model {:claims [mine theirs]}}
+                 30 {:format :design :seq 30 :supersedes {:seq 24}
+                     :model {:claims [(assoc mine :read-at ["a.clj:9"])
+                                      (assoc theirs :statement "Reads are cached per session.")]}}}]
+    (is (= #{"versioned"} (:authored (answered-over ledger 30 :amended #{30})))
+        "a claim committing to what the person wrote is theirs whatever record carries it; one the amender reworded is not")
+    (is (nil? (:authored (answered-over ledger 30 :amended #{20 24 30})))
+        "with no person in the chain, nothing is theirs")))
+
 (deftest a-repair-widening-an-enumerated-scope-is-the-person-s
   ;; Watched (ws-20261013-607fd9): an either/or repair's wider side broke the intent's named list,
   ;; and the amender took it; four rounds circled on it.
@@ -3921,7 +3938,7 @@
   (update-in d [:model :claims] (fn [cs] (mapv #(if (= id (:id %)) (assoc % :statement text) %) cs))))
 
 (deftest an-amendment-is-held-to-what-a-person-granted-or-wrote
-  (let [moves #(#'record/person-moves %1 %2 %3 person-design %4)]
+  (let [moves #(#'record/person-moves %1 %2 %3 person-design %4 nil)]
     (testing "a claim the grant covers, changed where the note does not name it"
       (let [r (restated person-design "paired" "Old and new fields ship side by side. On per-course routes, /analytics and /progress-goals.")]
         (is (= [{:id "paired" :held :granted}]
@@ -3933,13 +3950,14 @@
             "nothing moved, nothing held")))
     (testing "restoring the granted text is no move"
       (let [prev (restated person-design "keyed" "A goal is keyed on its course.")]
-        (is (nil? (#'record/person-moves {:grant {:seq 48}} person-design nil prev person-design)))))
+        (is (nil? (#'record/person-moves {:grant {:seq 48}} person-design nil prev person-design nil)))))
     (testing "a claim of a person-written record, narrowed"
       (let [r (restated person-design "keyed" "Every goal is keyed on its course, except a draft goal.")]
         (is (= [{:id "keyed" :held :authored}]
-               (map #(select-keys % [:id :held]) (moves {:authored? true} nil nil r)))
+               (map #(select-keys % [:id :held]) (moves {:authored #{"paired" "keyed"}} nil nil r)))
             "an exception added to what a person wrote is their scope, whoever ordered it")
-        (is (nil? (moves {} nil nil r)) "an amender's record narrowed is a retreat, reported elsewhere")))
+        (is (nil? (moves {} nil nil r)) "an amender's record narrowed is a retreat, reported elsewhere")
+        (is (nil? (moves {:authored #{"paired"}} nil nil r)) "a claim an amender wrote, narrowed, is no person's")))
     (testing "a scope the intent lists by name, widened"
       (let [intent {:goal "Pair the fields on per-course routes and /analytics."}
             r      (restated person-design "paired" "Old and new fields ship side by side. On per-course routes, /analytics and /progress-goals.")]
@@ -3948,6 +3966,30 @@
         (is (str/includes? (:why (first (moves {} nil intent r))) "/progress-goals"))
         (is (nil? (moves {} nil {:goal "Pair the fields."} r))
             "an intent naming nothing lists no scope to widen")))))
+
+(deftest a-narrowing-back-to-the-records-own-rejection-is-not-held
+  ;; Watched (ws-20261018-253ace): the judge ordered a person's claim amended back to the record's
+  ;; own :rejected, as its prompt says to, and the guard refused the amendment it ordered.
+  (let [prev    (assoc person-design
+                       :rejected [{:alternative "Keep the rank as an order within each bucket" :why-not "the bucket is the order"}])
+        r       (restated prev "keyed" "Every goal is keyed on its course, except a goal ranked within its bucket.")
+        finding {:claim-id "keyed" :cites ["rejected"] :claim "[keyed] contradicts the rejected `keep the rank as an order  within each bucket`"}
+        moves   #(#'record/person-moves {:authored #{"keyed"}} nil nil prev r %)]
+    (is (some? (moves nil)) "the narrowing is held when nothing ordered it back")
+    (is (nil? (moves [finding])) "a finding quoting the record's own rejection orders the person's decision back")
+    (is (some? (moves [(assoc finding :for-person true)])) "one the judge left for the person is theirs")
+    (is (some? (moves [(assoc finding :claim "[keyed] is too broad")])) "a finding citing no rejection orders nothing back")))
+
+(deftest an-asked-claim-moves-by-what-it-commits-to
+  ;; Watched (ws-20261018-244b77): a stale :read-at quote on an asked claim could not be corrected,
+  ;; the guard counting the correction as an answer to the person's question.
+  (let [c      {:id "registers" :statement "Tabs register, never edit." :read-at ["(= [:dissection] (tabs/registered))"]}
+        prev   {:format :design :model {:claims [c]}}
+        scope  {:held ["registers"] :repaired [] :clauses {}}
+        moved  #(#'record/asked-moves prev {:format :design :model {:claims [%]}} scope #{})]
+    (is (nil? (moved (assoc c :read-at ["(= [:breakdown] (tabs/registered))"]))) "a corrected citation answers no question")
+    (is (= [{:id "registers"}] (moved (assoc c :statement "Tabs register."))) "a changed statement does")
+    (is (= [{:id "registers"}] (moved (assoc c :falsified-by "a tab edited"))) "so does a changed falsifier")))
 
 (deftest a-round-leaves-open-what-it-read-once-and-left-unruled
   ;; Each judge's round of design-loop-7d596499 read exactly like the last one that judge ran,

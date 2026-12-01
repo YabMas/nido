@@ -1679,6 +1679,13 @@
   [project ws-id entry]
   (when entry (first (in-span project ws-id [entry]))))
 
+(defn- commitment
+  "What claim `c` commits to: its statement and what would falsify it. Its :read-at and the rest
+   say where the code shows it, which a judge re-reads, so a guard holding a person's claim or the
+   person's question compares this and nothing else."
+  [c]
+  (select-keys c [:statement :falsified-by]))
+
 (defn- written-by-person?
   "Whether the design `d` was written by somebody other than a review loop's amender — a person, or
    a session acting for one. `amended` is `ws/amended-seqs` of its ledger.
@@ -1810,6 +1817,10 @@
              the chain's root, when nothing was granted), oldest first — {:seq :round :note :items}
      :authored?  true when `design` itself is on the ledger and a person wrote it: narrowing any of
              its claims is then their scope, whoever orders it
+     :authored   the ids of the claims of `design` a person wrote: each whose `commitment` equals
+             that of the same id in a design of its chain a person wrote. Read per claim, so a
+             claim an amender's record carries as the person wrote it — a put-back among them —
+             is still theirs
      :asked-of  per claim `design` carries, each earlier :ask decision in its lineage that filed a
              finding under it, oldest first — {id [{:seq :asks :questions :granted {:seq :note}
              :answered {:seq :why}}]}, :granted the first approval written after that ask and
@@ -1938,6 +1949,12 @@
                                     (map #(select-keys % [:seq :round :note :items])))
                            (this-gen (ws/entries-of project ws-id :findings))))
          carried   (set (keys (settled/subjects design)))
+         authored  (let [wrote (into #{} (comp (filter #(and (:seq %) (person? %)))
+                                               (mapcat model/claims)
+                                               (map (juxt :id commitment)))
+                                     chain)]
+                     (into (sorted-set) (comp (filter #(wrote [(:id %) (commitment %)])) (map :id))
+                           (model/claims design)))
          asked-of  (reduce (fn [acc {n :seq :as d}]
                              (let [grant (some #(when (> (long (or (:seq %) 0)) (long n)) %) approvals)
                                    reply (when-not grant (answering d))
@@ -1954,6 +1971,7 @@
                                    (lineage-of project ws-id :design-decision :design-seq design)))]
      (cond-> {}
        (and (:seq design) (person? design)) (assoc :authored? true)
+       (seq authored) (assoc :authored authored)
        (seq asked-of) (assoc :asked-of asked-of)
        granted (assoc :grant (cond-> {:seq (:seq granted) :self? (= (:seq granted) (:seq design))}
                                note (assoc :note note)
@@ -10784,9 +10802,13 @@
    named, word for word — its other clauses are the repair's. And a :repaired claim the question
    names whole, changed without the amender saying under :standing-ask how the change bears on the
    question: nido cannot tell the repair's clause from the question's, and one whose repair can
-   only answer the question is left as it stands, its line under :out-of-reach."
+   only answer the question is left as it stands, its line under :out-of-reach.
+
+   A claim moves by its `commitment`: a corrected :read-at is the judge's to re-read, not an
+   answer to the question."
   [prev record {:keys [held repaired clauses]} standing]
-  (let [{:keys [changed dropped]} (subject-delta prev record)
+  (let [committed #(cond-> % (:model %) (update-in [:model :claims] (partial mapv (fn [c] (assoc (commitment c) :id (:id c))))))
+        {:keys [changed dropped]} (subject-delta (committed prev) (committed record))
         moved (into #{} (map slug) (concat changed dropped))
         now   #(into #{} (map :text) (subject-clauses (get (settled/subjects record) %)))]
     (not-empty
@@ -10857,19 +10879,40 @@
        :why (if rc "a claim the grant covers, changed where its note does not order it"
                    "a claim the grant covers, dropped where its note does not order it")})))
 
+(defn- restoring-rejected
+  "The claim ids `findings` order brought back to `prev`'s own :rejected: each a finding not for the
+   person is keyed to, whose text quotes one of those alternatives. The judge's prompt orders a
+   design contradicting its own rejection amended back as derivable, and the person decided it
+   when they rejected it."
+  [prev findings]
+  (let [norm #(str/lower-case (str/replace (str/trim (str %)) #"\s+" " "))
+        alts (into [] (comp (map (comp norm :alternative)) (remove str/blank?)) (:rejected prev))
+        text #(norm (str/join " " (concat (:cites %) [(:claim %)] (:evidence %))))]
+    (into #{} (comp (remove :for-person)
+                    (filter (fn [f] (let [t (text f)] (some #(str/includes? t %) alts))))
+                    (mapcat #(cons (:claim-id %) (:claim-ids %)))
+                    (keep (comp not-empty str)))
+          (when (seq alts) findings))))
+
 (defn- person-narrowed
-  "The claims of `prev`, a record a person wrote, that `record` drops or makes claim less of
+  "The claims of `prev` a person wrote (`authored`, ids) that `record` drops or makes claim less of
    (`retreat/design-retreats`'s :narrowed on a statement or :falsified-by, other than one still
    stated in what the record parks or newly cites), each a move. Whoever ordered it — a judge's
-   repair included — narrowing what a person wrote is their scope."
-  [prev record]
-  (let [ids  #(into #{} (keep :id) (model/claims %))
-        gone (sort (remove (ids record) (ids prev)))]
+   repair included — narrowing what a person wrote is their scope; a narrowing `findings` ordered
+   back to the record's own :rejected (`restoring-rejected`) is the decision they already made.
+
+   Only claims: the record's :shape prose and its :baseline :relation are outside it. A softened
+   relation is a retreat `retreat/design-retreats` reports, and relation-honest judges it."
+  [authored findings prev record]
+  (let [ids     #(into #{} (keep :id) (model/claims %))
+        mine    (set authored)
+        gone    (sort (filter mine (remove (ids record) (ids prev))))
+        decided (restoring-rejected prev findings)]
     (concat
      (for [id gone] {:id id :held :authored :why "a claim of a record a person wrote, dropped"})
      (for [{:keys [id field signals relocated]} (retreat/design-retreats prev record)
            :when (and id (#{:statement :falsified-by} field) (not relocated)
-                      (contains? (ids prev) id))]
+                      (mine id) (not (decided id)))]
        {:id id :held :authored
         :why (str "a claim of a record a person wrote, narrowed ("
                   (str/join ", " (map name signals)) ")")}))))
@@ -10906,18 +10949,19 @@
   "What the amendment `record` changes against `prev` that is a person's to decide, not a repair:
    one `{:id :held :why}` per claim, the first reason for each, nil when it moves none. `answers`
    is `answered` of `prev` and `granted` the design its grant names; `intent` is the goal `prev`
-   cites.
+   cites; `findings` the round's, which can order a person's claim back to their own rejection.
 
      :granted     a claim the grant covers, changed unless the grant's note names it (`grant-covered`)
-     :authored    a claim of `prev` written by a person, narrowed or dropped (`person-narrowed`)
+     :authored    a claim of `prev` a person wrote (`answered`'s :authored), narrowed or dropped
+                  (`person-narrowed`)
      :enumerated  a claim widened past the members the intent names (`enumerated-widened`)
 
    Read off the text, as `retreat` reads it: a move worded so that none of these sees it is missed,
    and the judge's prompt is what asks for it then. Held whoever ordered it, a judge's repair
    included, because which judge drew the round decided whether that repair was filed the person's."
-  [answers granted intent prev record]
+  [answers granted intent prev record findings]
   (let [moves (concat (when granted (grant-covered granted (get-in answers [:grant :note]) prev record))
-                      (when (:authored? answers) (person-narrowed prev record))
+                      (when (seq (:authored answers)) (person-narrowed (:authored answers) findings prev record))
                       (enumerated-widened intent prev record))]
     (not-empty (vec (vals (reduce (fn [m mv] (cond-> m (not (m (:id mv))) (assoc (:id mv) mv)))
                                   (sorted-map) moves))))))
@@ -10981,7 +11025,7 @@
   [prev record {:keys [scope standing answers granted intent findings]}]
   (into {} (filter (comp seq val))
         {:asked    (asked-moves prev record scope standing)
-         :person   (person-moves answers granted intent prev record)
+         :person   (person-moves answers granted intent prev record findings)
          :accepted (accepted-moves prev record findings)}))
 
 (defn- guard-refusal
