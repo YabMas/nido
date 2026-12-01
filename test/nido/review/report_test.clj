@@ -1373,6 +1373,42 @@
         ph (-> r :rounds first :phases (nth 1))]
     (is (= [{:layer "core" :ran? true :reason "spans two layers"}] (:declined ph)))))
 
+(deftest a-round-whose-fixers-all-declined-under-continue-reads-declined
+  ;; It landed nothing and the run went on to another round; `ended` said the
+  ;; run stopped there.
+  (let [r (drive
+           [{:event :run-started :run-id "r" :cwd "/w" :base "main" :at "t0"}
+            {:event :phase-started :iter 1 :phase :review :at "t1"}
+            {:event :phase-finished :iter 1 :phase :review :at "t2"
+             :ctx {:findings [{:title "b"}] :base-rev "B" :manifest "a"}}
+            {:event :phase-started :iter 1 :phase :warden :at "t3"}
+            {:event :phase-finished :iter 1 :phase :warden :at "t4"
+             :ctx {:warden {:decision :continue :reason "real"}
+                   :findings [{:id "aa11" :title "b" :owner-layer "a"
+                               :disposition :fix :handle "aa11" :sweep false}]}}
+            {:event :phase-started :iter 1 :phase :fix :at "t5"}
+            {:event :phase-finished :iter 1 :phase :fix :at "t6"
+             :ctx {:iter 1 :history []
+                   :declined [{:layer "a" :ran? true :handed ["aa11"]
+                               :absent [{:id "aa11"}]}]}}
+            {:event :phase-started :iter 2 :phase :review :at "t7"}])]
+    (is (= "declined" (:status (first (:rounds r)))))))
+
+(deftest a-fix-phase-counts-the-partials-it-landed
+  ;; `:fixed-count` leaves a partial out, so a round whose only landed repair
+  ;; was partial read as a round that repaired nothing.
+  (let [r (drive
+           [{:event :run-started :run-id "r" :cwd "/w" :base "main" :at "t0"}
+            {:event :phase-started :iter 1 :phase :fix :at "t1"}
+            {:event :phase-finished :iter 1 :phase :fix :at "t2"
+             :ctx {:iter 1
+                   :history [{:iter 1 :fixes [{:layer "a" :commit "c1" :fixed-count 0
+                                               :partial-landed 1}]
+                              :fixed-count 0 :partial-landed 1}]}}])
+        ph (-> r :rounds first :phases first)]
+    (is (= 0 (:fixed-count ph)))
+    (is (= 1 (:partial-landed ph)))))
+
 (deftest a-repair-the-stack-refused-is-named-in-the-fix-phase
   ;; It is the one outcome with no other trace: the commit was rolled back, the
   ;; fixer's own log says it succeeded, and the findings return next round

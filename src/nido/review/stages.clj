@@ -6032,6 +6032,7 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
             {:iter (:iter ctx)
              :fixes (:fixes ctx)
              :fixed-count (reduce + 0 (map :fixed-count (:fixes ctx)))
+             :partial-landed (reduce + 0 (keep :partial-landed (:fixes ctx)))
              :findings (:findings ctx)
              ;; What the reviewers of THIS round read, so the next round can ask
              ;; whether these fixes reached the code. See `round-changed?`.
@@ -6453,6 +6454,11 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                                             :fixed-count (count repaired)
                                             :verified (fixer-verified result-text)}
                                            (answer-fields answers ans))
+                                 ;; A partial is a repair in the branch that did
+                                 ;; not finish its finding: `:fixed-count` leaves
+                                 ;; it out, and this is where it is counted.
+                                 (seq (:partial (:by-fate ans)))
+                                 (assoc :partial-landed (count (:partial (:by-fate ans))))
                                  (seq (fixer-siblings result-text))
                                  (assoc :siblings (fixer-siblings result-text))
                                  (seq (fixer-also-fixed result-text))

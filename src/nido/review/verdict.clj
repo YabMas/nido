@@ -443,9 +443,10 @@
                                            "\n")))
                                (apply str))
                           (when-not (str/blank? (str account))
-                            (str (if (= :declined outcome)
-                                   "  the fixer's argument for changing nothing: "
-                                   "  the fixer said of the edit that was put back: ")
+                            (str (cond
+                                   (not= :declined outcome) "  the fixer said of the edit that was put back: "
+                                   commit "  the fixer's account of the edit it landed: "
+                                   :else  "  the fixer's argument for changing nothing: ")
                                  account "\n")))))
               (apply str)))))
 
@@ -912,6 +913,12 @@
    owed. In the FINAL round there is no round after it either way, so nothing
    raised there is ever `:repaired`.
 
+   A repair its fixer answered `:partial` landed but did not finish the finding,
+   so it is no repair of it on its own. It becomes one when a later round closes
+   the finding as a duplicate of ANOTHER: what the partial left is then owned by
+   the finding it was closed into, and the landed part is this one's repair —
+   otherwise a repair whose residual moved to a new handle is credited nowhere.
+
    That last condition is exactly the evidence a defect was removed, which is
    why the two halves come out of one fold rather than two: `:standing` is what
    the run is still holding and `:repaired` is what it settled, and a finding
@@ -946,15 +953,24 @@
                               {}
                               (map-indexed vector rounds))
                       (update-vals #(vec (sort-by (juxt ::round (complement duplicate-close?)) %))))
-        repaired? (fn [f] (and (= :fix (:disposition f))
-                               (< (::round f) last-idx)
-                               (contains? (get repaired (::round f) #{})
-                                          (or (:handle f) (:id f)))))
+        partials  (mapv (fn [h] (into #{} (comp (mapcat :partial) (keep :id)) (:fixes h))) history)
+        carried?  (fn [f latest k]
+                    (and (contains? (get partials (::round f) #{}) k)
+                         (duplicate-close? latest)
+                         (> (::round latest) (::round f))
+                         (some? (:duplicate-of latest))
+                         (not= (str (:duplicate-of latest)) (str k))))
+        repaired? (fn [f latest]
+                    (let [k (or (:handle f) (:id f))]
+                      (and (= :fix (:disposition f))
+                           (< (::round f) last-idx)
+                           (or (contains? (get repaired (::round f) #{}) k)
+                               (carried? f latest k)))))
         fates     (map (fn [rs]
                          (let [latest (peek rs)
                                defect (last (remove #(beside-a-repair (:disposition %)) rs))]
                            (cond
-                             (not (and defect (repaired? defect))) {:standing latest}
+                             (not (and defect (repaired? defect latest))) {:standing latest}
                              (identical? defect latest)          {:repaired defect}
                              :else {:repaired defect :standing (beside defect latest)})))
                        (vals rulings))

@@ -355,6 +355,9 @@
       ;; and the fixers above the conflict were never launched.
       (seq (:conflicted fix))                                      "fix-conflicted"
       (and fix (seq (:fixes fix)))                                "continued"
+      ;; A round whose fixers all answered instead of repairing, under a warden
+      ;; that sent the run on: it landed nothing, and the run did not end here.
+      (and fix (seq (:declined fix)) (= "continue" (:decision warden))) "declined"
 
       ;; Before "stopped", which is what the warden said and not what became of
       ;; it: a stop over a layer on its first reading ends the round and sends
@@ -569,7 +572,7 @@
   "Every key `fix-account` writes, so a re-fold replaces the account rather than
    layering a later one over rows an earlier one held — a `:stranded` row the
    next step landed must leave the phase when it lands."
-  [:fixes :fixed-count :declined :launch-failed :rolled-back :stranded
+  [:fixes :fixed-count :partial-landed :declined :launch-failed :rolled-back :stranded
    :conflicted :unattempted :fixing])
 
 (defn- fix-account
@@ -583,6 +586,7 @@
   (let [h (last (filter #(= (:iter ctx) (:iter %)) (:history ctx)))]
     (cond-> (assoc (apply dissoc ph fix-account-keys)
                    :fixes (vec (:fixes h)) :fixed-count (:fixed-count h))
+      (pos? (long (or (:partial-landed h) 0))) (assoc :partial-landed (:partial-landed h))
       (seq (:declined ctx))    (assoc :declined (vec (:declined ctx)))
       (seq (:launch-failed ctx)) (assoc :launch-failed (vec (:launch-failed ctx)))
       (seq (:rolled-back ctx)) (assoc :rolled-back (vec (:rolled-back ctx)))

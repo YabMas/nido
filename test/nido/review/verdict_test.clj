@@ -301,6 +301,20 @@
     (is (str/includes? p "core, round 1, LEFT OPEN beside the edit it landed at c1"))
     (is (str/includes? p "h2 u — RESIDUAL: the build job is still missing"))))
 
+(deftest a-decline-beside-a-landed-edit-is-not-labelled-an-argument-for-no-edit
+  ;; With a commit the fixer's words describe the edit it landed; only without
+  ;; one are they its case for writing nothing.
+  (let [p (fn [row] (verdict/build-prompt
+                     {:design design :findings [] :history [] :rounds 2 :status :converged
+                      :fix-outcomes [(merge {:outcome :declined :layer "core" :round 1
+                                             :findings [{:id "h2" :title "u" :answer :partial
+                                                         :evidence "one site left"}]
+                                             :account "I fixed the finding at seven sites"}
+                                            row)]}))]
+    (is (str/includes? (p {:commit "c1"}) "the fixer's account of the edit it landed: I fixed"))
+    (is (not (str/includes? (p {:commit "c1"}) "argument for changing nothing")))
+    (is (str/includes? (p {}) "the fixer's argument for changing nothing: I fixed"))))
+
 (deftest a-judge-is-told-what-was-argued-and-what-nobody-tried
   ;; One judge read a defect ruled `fix` three rounds running with no commit on
   ;; its layer as pressure on the design. One repair had been written and put
@@ -537,6 +551,27 @@
                                  {:iter 2 :findings []}]
                        :findings []})))
         "and once it lands and the next round is silent, the fix is what it settled")))
+
+(deftest a-landed-partial-closed-into-its-residual-is-a-repair
+  ;; The partial landed most of the repair; the next round raised what it left
+  ;; under a new handle and closed this one as its duplicate. Uncounted, the
+  ;; landed part was credited nowhere.
+  (let [run (fn [close]
+              {:status :converged
+               :history [{:iter 1
+                          :fixes [{:layer "core" :commit "c1" :handed ["h"] :repaired []
+                                   :partial [{:id "h" :evidence "one site left"}]}]
+                          :findings [{:handle "h" :title "t" :disposition :fix}]}
+                         {:iter 2 :findings [close
+                                             {:handle "r" :title "residual" :disposition :fix}]}
+                         {:iter 3 :findings []}]
+               :findings []})]
+    (is (= ["t"] (mapv :title (verdict/settled-by-fixing
+                               (run {:handle "h" :title "t" :disposition :closed
+                                     :authority "duplicate" :duplicate-of "r"})))))
+    (is (empty? (verdict/settled-by-fixing
+                 (run {:handle "h" :title "t" :disposition :closed :authority "out-of-scope"})))
+        "a close on any other ground says nothing about where the residual went")))
 
 (deftest a-fix-is-owed-only-in-the-final-round
   ;; A repair that LANDED in an earlier round was checked by the round after it.
