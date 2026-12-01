@@ -220,9 +220,9 @@
                              (let [child (fork/fork! :brian p goal)]
                                (mapv :id (get-in (ws/latest-entry :brian (:id child) :baseline)
                                                  [:model :claims])))))]
-        (amend! (breaking ["c1 — summing moves" "c2"]))
+        (amend! (breaking ["c2 — rounding moves"]))
         (is (= ["c1" "c3"] (derived))
-            "c2 is removed either way; c1, which the design states, stands as the design states it")
+            "c2 is removed either way; c1, which the design states and does not break, stands")
         (amend! (-> (breaking ["c1"]) (update-in [:model :claims] (comp vec rest))))
         (is (= ["c3"] (derived)) "c1, declared broken and left unsaid, is not carried")))))
 

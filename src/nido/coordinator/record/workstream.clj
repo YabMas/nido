@@ -713,6 +713,20 @@
                            " it is after the change, or list it under :model :removed")
                       {:seq (:seq baseline) :unrestated (vec kept)})))))
 
+(defn- check-broken-ids-unclaimed!
+  "A design states no claim under an id it lists under :baseline :breaks. Under that id the
+   ledger holds the baseline's property, and the round reading the design then confirms the
+   property the change makes false on purpose; a replacement gets a name of its own. Records from
+   before the shared model carry no claim ids."
+  [record]
+  (when (contains? record :model)
+    (let [broken (set (report/broken-ids record))]
+      (when-let [reused (seq (distinct (filter broken (map :id (get-in record [:model :claims])))))]
+        (throw (ex-info (str "Design states " (str/join ", " reused) " as a claim and lists each under"
+                             " :baseline :breaks — name the claim that replaces a broken property"
+                             " apart from it")
+                        {:reused (vec reused)}))))))
+
 (defn- check-baseline-citation!
   "A :design record's :baseline names the entry it was judged against, its
    :routes answer that entry's health observations, and its :intent names what
@@ -747,7 +761,8 @@
         (let [baseline (read-entry-at w n)]
           (check-routes-total! baseline record)
           (check-modules-described! baseline record)
-          (check-breaks-restated! baseline record)))
+          (check-breaks-restated! baseline record)
+          (check-broken-ids-unclaimed! record)))
       (when-let [n (get-in record [:intent :seq])]
         (let [e (->> (:entries w) (filter #(= n (:seq %))) first)]
           (when-not (= :intent (:kind e))

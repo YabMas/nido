@@ -2843,10 +2843,15 @@
    state — `:listed-as` is the list it was in. Dropped from that list and kept
    here, so a judge filing design invariants as baseline properties, or owing a
    verification of an id no record carries, is visible as drift rather than
-   banked as a confirmation or counted as debt."
+   banked as a confirmation or counted as debt.
+
+   `:reason :declared-broken` marks a baseline property the judge listed as held
+   that the design names under :baseline :breaks: the record states it, and the
+   design says the change makes it false."
   [:map {:closed true}
    [:id        string?]
-   [:listed-as [:enum :invariants-held :invariants-unverified :load-bearing-held]]])
+   [:listed-as [:enum :invariants-held :invariants-unverified :load-bearing-held]]
+   [:reason    {:optional true} [:enum :declared-broken]]])
 
 (def StandingAnswer
   "One of the terminal warden's standing items the judge answered from the code.
@@ -6390,9 +6395,12 @@
                 (str "- [" (name ruling) "] " observation "\n  - " evidence))))
       (when pressure ["\n## Where the design is under pressure" pressure])
       (when needs [(str "\n## " (verdict-needs-heading verdict)) needs])
-      (when (seq off-record)
+      (when-let [off (seq (remove :reason off-record))]
         (cons "\n## Named by the judge, stated by no record — dropped"
-              (for [{:keys [id listed-as]} off-record] (str "- " id " (as " (name listed-as) ")"))))))))
+              (for [{:keys [id listed-as]} off] (str "- " id " (as " (name listed-as) ")"))))
+      (when-let [off (seq (filter :reason off-record))]
+        (cons "\n## Held by the judge, declared broken by the design — dropped"
+              (for [{:keys [id listed-as]} off] (str "- " id " (as " (name listed-as) ")"))))))))
 
 (defn- findings->markdown [{:keys [round staging-ref note items]}]
   (str/join "\n"

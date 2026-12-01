@@ -464,6 +464,26 @@
                                                 :interface "an order's total and its lines"})))
             "stated anew it is answered — and the composition claim, declared broken, needs nothing more")))))
 
+(deftest a-design-names-a-replacement-claim-apart-from-the-property-it-breaks
+  ;; Under a broken id the ledger holds the baseline's property, so a round reading the design
+  ;; would confirm what the change makes false on purpose.
+  (with-tmp
+    (fn [_]
+      (let [w        (ws/create! :brian {:external-refs []})
+            _        (seed-baseline! w)
+            breaking (fn [claim-id]
+                       (pr-str (-> (design-citing 2)
+                                   (assoc-in [:model :claims 0 :id] claim-id)
+                                   (assoc :baseline {:seq 2 :relation :revisit
+                                                     :breaks ["composition — lines leave the aggregate"]
+                                                     :note "the store reads lines"}))))]
+        (is (thrown-with-msg?
+             clojure.lang.ExceptionInfo
+             #"Design states composition as a claim and lists each under :baseline :breaks"
+             (ws/append-entry! :brian (:id w) {:kind :design} (breaking "composition"))))
+        (is (some? (ws/append-entry! :brian (:id w) {:kind :design} (breaking "store-sums-lines")))
+            "a replacement under its own name is taken")))))
+
 (deftest a-baseline-cites-the-intent-it-was-scoped-for
   (with-tmp
     (fn [_]

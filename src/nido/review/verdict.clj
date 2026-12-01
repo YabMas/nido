@@ -1445,6 +1445,9 @@
      confirmation or counted as debt — a judge filed the design's own invariants as baseline
      properties, and another owed a verification of an id no record carries, moving the owed
      count with no change to the code.
+   - A load-bearing held id the design lists under :baseline :breaks (`declared-broken`) is a
+     property the change makes false on purpose; confirming it banks the opposite of what the
+     design says. It is dropped to `:off-record` too, marked `:declared-broken`.
    - A broken id the design does not state makes the whole answer a non-answer, because
      dropping it could turn an accusation into a clean verdict.
    - An unverified invariant in `pending` moves to `:invariants-pending`. The prompt tells the
@@ -1452,7 +1455,7 @@
      on a phase that had not started.
 
    Ids are compared bare — see `bare-claim`."
-  [verdict claim-ids baseline-ids pending]
+  [verdict claim-ids baseline-ids declared-broken pending]
   (let [states?  (fn [ids x] (or (nil? ids) (contains? ids (bare-claim x))))
         bare     (fn [x] (if claim-ids (bare-claim x) (str x)))
         broken   (mapv #(update % :invariant bare) (:invariants-broken verdict))
@@ -1460,12 +1463,16 @@
         [unver unver-off] ((juxt filter remove) #(states? claim-ids (:invariant %))
                            (:invariants-unverified verdict))
         [lb lb-off]       ((juxt filter remove) #(states? baseline-ids %) (:load-bearing-held verdict))
+        [lb-broken lb]    ((juxt filter remove) #(contains? declared-broken (bare-claim %)) lb)
         {wait true unver false} (group-by #(contains? pending (bare-claim (:invariant %)))
                                           (map #(update % :invariant bare) unver))
         off      (into [] cat [(map (fn [x] {:id (bare-claim x) :listed-as :invariants-held}) held-off)
                                (map (fn [r] {:id (bare-claim (:invariant r)) :listed-as :invariants-unverified})
                                     unver-off)
-                               (map (fn [x] {:id (bare-claim x) :listed-as :load-bearing-held}) lb-off)])]
+                               (map (fn [x] {:id (bare-claim x) :listed-as :load-bearing-held}) lb-off)
+                               (map (fn [x] {:id (bare-claim x) :listed-as :load-bearing-held
+                                             :reason :declared-broken})
+                                    lb-broken)])]
     (when (every? #(states? claim-ids (:invariant %)) broken)
       (cond-> (dissoc verdict :invariants-held :invariants-broken :invariants-unverified
                       :load-bearing-held)
@@ -1965,6 +1972,7 @@
                                       (into #{} (map :id) (claim-model/claims design)))
                                     (when (contains? baseline :model)
                                       (into #{} (keep :id) (claim-model/claims baseline)))
+                                    (set (report/broken-ids design))
                                     (pending-claims design progress))
                     (against-the-run final standing prior)
                     (outside-the-change (get-in report [:target :files]))

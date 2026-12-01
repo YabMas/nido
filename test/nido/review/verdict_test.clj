@@ -31,29 +31,42 @@
       (is (= {:verdict :sound :invariants-held ["rounded-once"]
               :off-record [{:id "a total is rounded" :listed-as :invariants-held}]}
              (held-to-record {:verdict :sound :invariants-held ["[rounded-once]" "a total is rounded"]}
-                             ids nil #{}))
+                             ids nil #{} #{}))
           "a confirmation of nothing is drift, and drift kept silent is banked as confirmation"))
     (testing "a broken id the design does not state makes the answer a non-answer"
       (is (nil? (held-to-record {:verdict :invalidated :needs "n"
                                  :invariants-broken [{:invariant "not-a-claim" :finding "f"}]}
-                                ids nil #{})))
+                                ids nil #{} #{})))
       (is (= [{:invariant "one-summing-path" :finding "f"}]
              (:invariants-broken (held-to-record {:verdict :invalidated :needs "n"
                                                   :invariants-broken [{:invariant "[one-summing-path]"
                                                                        :finding "f"}]}
-                                                 ids nil #{})))))
+                                                 ids nil #{} #{})))))
     (testing "a design from before the shared model has no ids to hold a verdict to"
       (let [v {:verdict :sound :invariants-held ["a total is rounded exactly once"]}]
-        (is (= v (held-to-record v nil nil #{})))))))
+        (is (= v (held-to-record v nil nil #{} #{})))))))
 
 (deftest a-load-bearing-id-is-held-to-the-cited-baseline
   (let [v ((var verdict/held-to-record)
            {:verdict :sound :load-bearing-held ["[headings-shape-every-row]" "rounded-once"]}
-           #{"rounded-once"} #{"headings-shape-every-row"} #{})]
+           #{"rounded-once"} #{"headings-shape-every-row"} #{} #{})]
     (is (= ["headings-shape-every-row"] (:load-bearing-held v))
         "a design invariant listed as a baseline property confirms no property of the baseline")
     (is (= [{:id "rounded-once" :listed-as :load-bearing-held}] (:off-record v))
         "what was dropped stays visible, so the judge's drift can be seen")
+    (let [e (assoc v :format :design-verdict :round 1 :reason "r")]
+      (is (= e (report/validate-event :design-verdict e))
+          "the ledger takes what the boundary records"))))
+
+(deftest a-load-bearing-id-the-design-declares-broken-is-not-recorded-as-held
+  (let [v ((var verdict/held-to-record)
+           {:verdict :sound :load-bearing-held ["[calls-block-their-turn]" "headings-shape-every-row"]}
+           #{"calls-block-their-turn"} #{"calls-block-their-turn" "headings-shape-every-row"}
+           #{"calls-block-their-turn"} #{})]
+    (is (= ["headings-shape-every-row"] (:load-bearing-held v))
+        "a property the change makes false on purpose is not confirmed, even when the design reuses its id")
+    (is (= [{:id "calls-block-their-turn" :listed-as :load-bearing-held :reason :declared-broken}]
+           (:off-record v)))
     (let [e (assoc v :format :design-verdict :round 1 :reason "r")]
       (is (= e (report/validate-event :design-verdict e))
           "the ledger takes what the boundary records"))))
@@ -68,7 +81,7 @@
                  {:verdict :sound
                   :invariants-unverified [{:invariant "one-writer" :missing "phase 2"}
                                           {:invariant "rounded-once" :missing "a live run"}]}
-                 #{"one-writer" "rounded-once"} nil pending)]
+                 #{"one-writer" "rounded-once"} nil #{} pending)]
     (is (= #{"one-writer"} pending))
     (is (= [{:invariant "rounded-once" :missing "a live run"}] (:invariants-unverified v))
         "only what is owed now is counted as owed")
@@ -1371,7 +1384,7 @@
            {:verdict :sound
             :invariants-unverified [{:invariant "[rounded-once]" :missing "m"}
                                     {:invariant "not-a-claim" :missing "m"}]}
-           #{"rounded-once"} nil #{})]
+           #{"rounded-once"} nil #{} #{})]
     (is (= [{:invariant "rounded-once" :missing "m"}] (:invariants-unverified v))
         "an id no record carries is owed by nobody, and counted it moved the owed figure over an unmoved tree")
     (is (= [{:id "not-a-claim" :listed-as :invariants-unverified}] (:off-record v)))))
