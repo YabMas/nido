@@ -847,7 +847,10 @@
     (is (str/includes? p "a deferral\nit states openly included")
         "a deferral the record states is scope the person grants, not settled by being written")
     (is (str/includes? p "names how many dependencies it keeps\nand every cycle they form")
-        "a recorded violation is granted at its size, never as \"accounted for\"")))
+        "a recorded violation is granted at its size, never as \"accounted for\"")
+    (is (str/includes? p "offer the\nleast repair their own words allow")
+        "a person's loose wording admits a wording-only repair, and an ask offering only
+         restructurings makes them pay for the record's reading of what they said")))
 
 (deftest the-decision-prompt-shows-the-baseline-it-derives-against
   ;; The defect this is aimed at: the prompt named the baseline's modules,

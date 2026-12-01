@@ -2558,6 +2558,13 @@
    "answers one they did not understand.\n"
    "List each question asks poses, and each alternative it offers, apart in\n"
    "questions: they are what the next reading is held to, one by one.\n"
+   ;; A grant asked for a label "more about setting out the path … or something like that"; the
+   ;; ask that followed offered splitting the tool or a per-call label, and no label that said so.
+   "A question that turns on wording a person gave loosely — a note or answer naming\n"
+   "an aim (\"something like …\", \"more about …\") rather than exact text — rests on\n"
+   "the record's reading of it, not on theirs. Among its alternatives, offer the\n"
+   "least repair their own words allow (other wording for the same thing) before any\n"
+   "restructuring, quoting the words it rests on.\n"
    "Gather EVERY goal or scope gap the record raises into this one asks, a deferral\n"
    "it states openly included: a part of the goal the record says it leaves for\n"
    "later is scope a person grants now. A gap you leave out is a second interruption\n"
