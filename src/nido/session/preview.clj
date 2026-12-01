@@ -5,8 +5,11 @@
    HIDES how a preview is built and kept: its classpath — the `src` and `resources` of the
    session's runtime checkout, then the dependency jars of the process asking — the port it holds
    for as long as this process lives, and that a refresh is a sync of the checkout followed by a
-   restart of the process. Nothing outside learns the port: a request reaches the preview by being
-   forwarded, so whoever shows it keeps one origin.
+   restart of the process. A caller that frames the preview inside a page of its own reaches it by
+   `forward!`, so that page keeps one origin; a caller that opens a whole page of the preview asks
+   for its loopback `url`, so the page and every request it makes — its stream, its links — are
+   the preview's own. A preview's own process is a dashboard that drives no side chat
+   (`previewing?`).
 
    A restart rather than a reload: a fresh process reads the checkout as it is, so what the preview
    shows never depends on what an earlier version of the code left loaded. It costs under a second,
@@ -14,7 +17,7 @@
    in `nido.session.chat`, in the long-lived process, for exactly that reason.
 
    Only nido can be previewed this way: the process runs nido's own dashboard task out of the
-   checkout. A preview whose process dies is started again by the next `preview-url`. Its pid and
+   checkout. A preview whose process dies is started again by the next `forward!` or `url`. Its pid and
    port are written under nido's home, so a process left by a dashboard that has since restarted is
    stopped, and its port reused, rather than leaked."
   (:require [babashka.classpath :as cp]
@@ -99,12 +102,19 @@
     (spit (pid-file k) (pr-str {:pid (.pid ^java.lang.Process (:proc proc)) :port port}))
     (str "http://localhost:" port)))
 
-(defn- stop! [k]
+(defn- stop-running! [k]
   (when-let [{:keys [proc]} (get @previews k)]
     (p/destroy-tree proc)
     (deref proc 5000 nil)))
 
-(defn- url
+(defn ^{:malli/schema [:=> [:cat] :boolean]}
+  previewing?
+  "Whether this process is a preview: a dashboard serving a session's code, which drives no side
+   chat and forwards to no preview of its own."
+  []
+  (boolean (System/getenv preview-env)))
+
+(defn- running-url
   "The URL `session`'s preview answers on, starting it — after a sync of its runtime checkout —
    when it is not running."
   [project session]
@@ -126,10 +136,10 @@
    start, or does not answer, is a 502 saying why — never the caller's own answer, which would show
    the dashboard's code as if it were the session's."
   [project session {:keys [request-method uri query-string headers body]}]
-  (when-not (System/getenv preview-env)
+  (when-not (previewing?)
     (try
       (let [resp @(http/request {:method  request-method
-                                 :url     (str (url project session) uri
+                                 :url     (str (running-url project session) uri
                                                (when query-string (str "?" query-string)))
                                  :headers (select-keys headers forwarded-headers)
                                  :body    (some-> body slurp)
@@ -158,6 +168,28 @@
     (locking previews
       (let [dir  (code-dir project session)
             port (or (:port (get @previews k)) (free-port))]
-        (stop! k)
+        (stop-running! k)
         (start! k dir port)
         nil))))
+
+(defn ^{:malli/schema [:=> [:cat :any :string] [:maybe :string]]}
+  url
+  "The loopback URL `session`'s preview answers on, for a page opened whole in a tab of its own —
+   its every request then the preview's — starting the preview when it is not running. nil in a
+   preview's own process. Throws when the preview will not start."
+  [project session]
+  (when-not (previewing?)
+    (let [port (some->> (running-url project session) (re-find #":(\d+)$") second)]
+      (str "http://127.0.0.1:" port))))
+
+(defn ^{:malli/schema [:=> [:cat :any :string] :any]}
+  stop!
+  "Stop `session`'s preview — the process this dashboard started, or one an earlier dashboard
+   left recorded — so none serves it until the next `forward!` or `url` starts one."
+  [project session]
+  (let [k [(name project) session]]
+    (locking previews
+      (stop-running! k)
+      (swap! previews dissoc k)
+      (stop-recorded! k)
+      nil)))

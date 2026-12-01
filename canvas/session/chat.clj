@@ -67,8 +67,10 @@
 
    HIDES how a preview is built — its classpath from the session's runtime checkout and the
    serving process's dependency jars, its port — and that a refresh is a sync of that checkout
-   followed by a restart. No caller learns the port: a request reaches the preview by being
-   forwarded, so whoever shows it keeps one origin.
+   followed by a restart. A caller that frames a preview inside its own page reaches it by
+   forwarding, so the page keeps one origin; a caller that opens a whole page of the preview asks
+   for its loopback URL, so the page and every request it makes are the preview's own. A preview
+   process is a dashboard that hosts no side chat.
 
    A refresh whose sync refuses (the members' working copies conflict) throws and leaves the
    running preview as it was; one whose new process fails to start throws and leaves none, and
@@ -77,8 +79,19 @@
     "Answer a ring request as the session's preview answers it, starting the preview when it is not
      running; a 502 saying why when it will not start or answer, and nil in a preview's own process."
     {:signature [:=> [:catn [:project :any] [:session :string] [:req :map]] [:maybe :map]]})
+  (Operation url
+    "The loopback URL the session's preview answers on, starting it when it is not running; nil in
+     a preview's own process."
+    {:signature [:=> [:catn [:project :any] [:session :string]] [:maybe :string]]})
   (Operation refresh! "Sync the session's runtime checkout and restart its preview."
-    {:signature [:=> [:catn [:project :any] [:session :string]] :any]}))
+    {:signature [:=> [:catn [:project :any] [:session :string]] :any]})
+  (Operation stop!
+    "Stop the session's preview, so no process serves it until the next forward or URL starts one."
+    {:signature [:=> [:catn [:project :any] [:session :string]] :any]})
+  (Operation previewing?
+    "Whether this process is itself a preview — a dashboard serving a session's code, which drives
+     no side chat and forwards to no preview of its own."
+    {:signature [:=> [:catn] :boolean]}))
 
 (Module session-change
   "A session's unlanded change: what it is, sealing and landing it, bringing the worktree onto
