@@ -5170,13 +5170,27 @@
           (:findings record))))
 
 (defn- awaiting-person
-  "The ids of `spent` that `findings` hold only as a person's question: asked about under a
-   :for-person finding and refuted by none (`run-keys`). Such a subject's count stopped when the
-   question was asked and stands until someone answers it, so it says nothing about rewording."
-  [spent statuses findings]
-  (let [asked   (into #{} (mapcat asked-ids) findings)
-        refuted (into #{} (mapcat #(run-keys statuses %)) findings)]
-    (filterv #(and (asked %) (not (refuted %))) (keys spent))))
+  "The ids of `spent` that `findings` hold only as a person's question — asked about under a
+   :for-person finding and refuted by none (`run-keys`) — and those `ledger-held`, the claims an
+   :ask on the ledger still holds for a person (`ledger-asked`), as a guard's put-back asks one.
+   Such a subject's count stopped when the question was asked and stands until someone answers
+   it, so it says nothing about rewording."
+  ([spent statuses findings] (awaiting-person spent statuses findings nil))
+  ([spent statuses findings ledger-held]
+   (let [asked   (into #{} (mapcat asked-ids) findings)
+         refuted (into #{} (mapcat #(run-keys statuses %)) findings)
+         held    (set ledger-held)]
+     (filterv #(or (held %) (and (asked %) (not (refuted %)))) (keys spent)))))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe [:vector :string]]]}
+  awaiting-at-end
+  "The :spent subjects a record run ends with awaiting a person: its last judgement's
+   :spent-awaiting, and every claim its last amend stage held for one (:held-for-person), whose
+   question the run stopped to ask. nil with none."
+  [final]
+  (let [held (into #{} (map :id) (:held-for-person final))]
+    (not-empty (vec (distinct (concat (:spent-awaiting final)
+                                      (filter held (keys (:spent final)))))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe [:sequential :string]]]}
   spent-at-cap
@@ -5208,16 +5222,20 @@
    judgement ruled broken (or underivable) counts against that check, keyed as the check keyword's
    string — `\":goal-served\"`, which no slug can be — and not against the claim id the judge
    anchored it to: one check broken over several scope questions is not one claim refuted that many
-   times. Any other finding counts against the claims it refutes (`refuted-ids`). A :for-person
-   finding is a question for a person, not a falsification, and counts against nothing."
+   times. Any other finding counts against the one claim it refutes (`refuted-ids`). A :for-person
+   finding is a question for a person, not a falsification, and counts against nothing; neither
+   does a finding naming several claims — a contradiction between them — which says one of them
+   is wrong and not which, and its judge most often says to keep one."
   [statuses f]
   (cond
     (:for-person f)                  []
     (or (:blocks f) (:unsettled f))  []
-    (claim-finding? statuses f)      (refuted-ids f)
+    (claim-finding? statuses f)      (let [ids (refuted-ids f)] (if (next ids) [] ids))
     :else                            [(str (:check f))]))
 
-(defn ^{:malli/schema [:=> [:cat [:maybe :map] [:sequential :map]] [:map-of :string :int]]}
+(defn ^{:malli/schema [:function
+                      [:=> [:cat [:maybe :map] [:sequential :map]] [:map-of :string :int]]
+                      [:=> [:cat [:maybe :map] [:sequential :map] ifn?] [:map-of :string :int]]]}
   refuted-running
   "How many readings in a row have refuted each subject of `subject` — the record being judged —
    counting back from its newest: `{id n}` for every id `subject` carries (its claims, modules,
@@ -5241,35 +5259,56 @@
      member the next judge found, and an inventory refuted member by member would otherwise never
      count past one.
    A check's run is ended by the check ruled :held. A gap (:blocks), an :unsettled subject and a
-   :for-person question refute nothing (`run-keys`)."
-  [subject reviews]
-  (let [broken     (into #{} (map slug) (get-in subject [:baseline :breaks]))
-        enumerated (if subject (enumerated-ids nil subject) #{})
-        step       (fn [{:keys [runs held]} {:keys [confirmed owed read-once first-reading findings relation-rulings] :as r}]
-                     (let [statuses (check-statuses r)
-                           refuted  (into #{} (mapcat #(run-keys statuses %)) findings)
-                           ended    (remove refuted
-                                            (concat (remove (into (set read-once) first-reading) confirmed)
-                                                    (remove broken owed)
-                                                    (map :id relation-rulings)
-                                                    (keep (fn [[c s]] (when (= :held s) (str c))) statuses)))
-                           split    (into #{} (map :id) (concat (:splits r) (:contradicts-read-once r)))
-                           ;; What a confirmation ended, kept until the next reading says whether
-                           ;; it held: a second confirmation drops it, a split restores it.
-                           held     (reduce (fn [h id] (if-let [n (and (enumerated id) (get runs id))]
-                                                         (assoc h id n)
-                                                         (dissoc h id)))
-                                            held ended)
-                           runs     (apply dissoc runs ended)]
-                       {:runs (reduce (fn [rs id]
-                                        (assoc rs id (inc (or (get rs id) (when (split id) (get held id)) 0))))
-                                      runs refuted)
-                        :held (apply dissoc held refuted)}))
-        runs       (:runs (reduce step {:runs {} :held {}} reviews))]
-    (if subject
-      (select-keys runs (concat (keys (settled/subjects subject))
-                                (map str (report/derivations-of subject))))
-      runs)))
+   :for-person question refute nothing (`run-keys`).
+
+   `texts`, when given, is what each review's judged record said of each subject — `(texts review)`
+   is `{id content}` (`judged-texts`). A refutation of the very text the subject's last counted
+   refutation read neither extends nor ends its run: a paired second reading of one entry, or a
+   rewording the guard put back or the amender never made, is no rewording refuted again. A
+   subject whose text either side cannot give counts as reworded."
+  ([subject reviews] (refuted-running subject reviews (constantly nil)))
+  ([subject reviews texts]
+   (let [broken     (into #{} (map slug) (get-in subject [:baseline :breaks]))
+         enumerated (if subject (enumerated-ids nil subject) #{})
+         step       (fn [{:keys [runs held read]} {:keys [confirmed owed read-once first-reading findings relation-rulings] :as r}]
+                      (let [statuses (check-statuses r)
+                            text     (or (texts r) {})
+                            refuted  (into #{} (mapcat #(run-keys statuses %)) findings)
+                            ended    (remove refuted
+                                             (concat (remove (into (set read-once) first-reading) confirmed)
+                                                     (remove broken owed)
+                                                     (map :id relation-rulings)
+                                                     (keep (fn [[c s]] (when (= :held s) (str c))) statuses)))
+                            split    (into #{} (map :id) (concat (:splits r) (:contradicts-read-once r)))
+                            ;; What a confirmation ended, kept until the next reading says whether
+                            ;; it held: a second confirmation drops it, a split restores it.
+                            held     (reduce (fn [h id] (if-let [n (and (enumerated id) (get runs id))]
+                                                          (assoc h id n)
+                                                          (dissoc h id)))
+                                             held ended)
+                            runs     (apply dissoc runs ended)
+                            ;; The same text its last counted refutation read: the run stands.
+                            same?    (fn [id] (let [t (get text id)] (and (some? t) (= t (get read id)))))]
+                        {:runs (reduce (fn [rs id]
+                                         (let [n (or (get rs id) (when (split id) (get held id)))]
+                                           (assoc rs id (if (and n (same? id)) n (inc (or n 0))))))
+                                       runs refuted)
+                         :held (apply dissoc held refuted)
+                         :read (reduce #(assoc %1 %2 (get text %2)) read refuted)}))
+         runs       (:runs (reduce step {:runs {} :held {} :read {}} reviews))]
+     (if subject
+       (select-keys runs (concat (keys (settled/subjects subject))
+                                 (map str (report/derivations-of subject))))
+       runs))))
+
+(defn- judged-texts
+  "What the record each judgement on `ws-id` judged said of each of its subjects, for
+   `refuted-running`: `(fn [review] {id content})`, the entry named by the review's `seq-key`
+   read through `settled/subjects`, nil where the ledger gives none."
+  [project ws-id seq-key]
+  (let [at (memoize (fn [n] (try (some-> (ws/entry-at-seq project ws-id n) settled/subjects)
+                                 (catch Exception _ nil))))]
+    (fn [r] (when (and project (int? (seq-key r))) (at (seq-key r))))))
 
 (defn- interface-running
   "`refuted-running` of the :interface of each element of `subject` stating one: `{id n}`, counting
@@ -5277,9 +5316,10 @@
    element's readings neither extends nor ends the run, so an element whose level reading is
    refuted between two refutations of its interface still reads as an enumeration refuted twice,
    and one refuted only on its readings reads as none."
-  [subject reviews]
+  [subject reviews & [texts]]
   (select-keys (refuted-running subject (mapv #(update % :findings (partial filterv :refutes-interface))
-                                              reviews))
+                                              reviews)
+                                (or texts (constantly nil)))
                (enumerated-ids nil subject)))
 
 (defn- lineage-of
@@ -8367,6 +8407,7 @@
         lineage (if (and project subject)
                   (lineage-of project ws-id :baseline-review :baseline-seq subject)
                   [])
+        texts   (judged-texts project ws-id :baseline-seq)
         judged  (when-not (or lost reused)
                   (baseline-review!
                    {:cwd cwd :ledger ledger :code-cwd code-cwd :run-id run-id
@@ -8377,7 +8418,7 @@
                     :excluded excluded
                     :prior prior
                     :stale (merge inherited (stale-questions ctx))
-                    :running (refuted-running subject lineage)
+                    :running (refuted-running subject lineage texts)
                     :refuted-with (refutations lineage)
                     :listing listing
                     :code-identity (:code-identity reading)
@@ -8401,8 +8442,8 @@
         mine      (when-not reused [record])
         reviews   (when (:format record)
                     (into (if project (vec (ws/entries-of project ws-id :baseline-review)) []) mine))
-        running   (when reviews (refuted-running subject (into lineage mine)))
-        ifaces    (when reviews (interface-running subject (into lineage mine)))
+        running   (when reviews (refuted-running subject (into lineage mine) texts))
+        ifaces    (when reviews (interface-running subject (into lineage mine) texts))
         unsettled (if reviews (unsettled-findings record (unchecked-running reviews)) [])
         ;; An element is spent on its :interface's own run: its readings' refutations are no
         ;; enumeration an amender is offered a restatement for (`interface-spent`).
@@ -10327,7 +10368,7 @@
           (assoc ctx :status :worktree-outgrew :control :stop
                  :outgrew (select-keys now [:rev :overlay :ahead])))))))
 
-(declare judge-design)
+(declare judge-design ledger-asked)
 
 (defn- switched-reading
   "`ctx` ended :tree-switched when the run chose its tree once for a revision (`:read-at`, absent
@@ -10413,7 +10454,8 @@
                   (lineage-of project ws-id :design-decision :design-seq design)
                   [])
         running (when-not (:outcome record)
-                  (refuted-running design (into lineage (when-not reused [record]))))
+                  (refuted-running design (into lineage (when-not reused [record]))
+                                   (judged-texts project ws-id :design-seq)))
         ;; As the baseline round hands them over: a subject no reading could rule on is the
         ;; amender's, before a proceed or a second reading can end the run over it unruled.
         ;; A claim whose declaration states something else is the amender's too, found here
@@ -10434,7 +10476,8 @@
         ;; A derivation check is never spent: no amender can weaken one (`spent`).
         spent-now (spent running (every-pred (complement (into #{} (map str) (report/design-checks design)))
                                              (judged-subjects record)))
-        awaiting  (awaiting-person spent-now (check-statuses record) (:findings record))
+        awaiting  (awaiting-person spent-now (check-statuses record) (:findings record)
+                                   (ledger-asked project ws-id design))
         record (cond-> record
                  (seq spent-now) (assoc :spent spent-now)
                  (seq awaiting)  (assoc :spent-awaiting awaiting))

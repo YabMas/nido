@@ -2360,7 +2360,7 @@
                           (not-empty (mapv #(select-keys % [:claim :because]) (:out-of-reach final))))
       :split-ask        (record/owed-split-ask final)
       :spent            (:spent final)
-      :spent-awaiting   (:spent-awaiting final)
+      :spent-awaiting   (record/awaiting-at-end final)
       :cap              (record/cap-account final)
       :unreadable       (record/unreadable-rounds report)
       :readable-from    (record/readable-from report)

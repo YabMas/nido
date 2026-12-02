@@ -864,18 +864,28 @@
                                :finding-key record/baseline-finding-key})]
       (is (= :no-progress (:status out))))))
 
+(defn- reworded-from
+  "`baseline` at entry 5, superseding an entry 4 that worded c1 otherwise, and an `entry-at-seq`
+   giving both: two refutations count running only when the second read a rewording of c1."
+  [baseline]
+  (let [now     (assoc baseline :seq 5 :supersedes {:seq 4})
+        earlier (-> baseline
+                    (assoc :seq 4)
+                    (assoc-in [:load-bearing 0 :property] "the aggregate sums every line"))]
+    [now (fn [_ _ n] (case n 5 now 4 earlier nil))]))
+
 (deftest a-capped-round-owing-a-repair-on-a-spent-claim-ends-unfixable-and-records-it
   ;; Seven capped runs on one workstream each ended :max-iters on the same claim and were amended
   ;; by hand between them: the withdrawal offer lives in the amend stage, which a cap never reaches.
-  (let [baseline (assoc a-baseline :seq 5)
-        refuted  {:format :baseline-review :baseline-seq 5 :verdict :falsified :seq 6
+  (let [[baseline at] (reworded-from a-baseline)
+        refuted  {:format :baseline-review :baseline-seq 4 :verdict :falsified :seq 6
                   :findings [(assoc a-finding :claim-id "c1")]}
         appended (atom [])]
-    (with-redefs [record/baseline-review! (fn [_] (dissoc refuted :seq))
+    (with-redefs [record/baseline-review! (fn [_] (assoc (dissoc refuted :seq) :baseline-seq 5))
                   record/append! (fn [_ r] (swap! appended conj r) nil)
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                   ws/latest-entry (fn [_ _ _] baseline)
-                  ws/entry-at-seq (fn [_ _ n] (when (= 5 n) baseline))
+                  ws/entry-at-seq at
                   ws/entries-of (fn [_ _ k] (case k :baseline-review [refuted] :baseline [baseline] []))
                   stages/working-copy-state (fn [_] "")]
       (let [out (rloop/run-loop {:run-id "r-spent" :cwd "/w" :max-iters 1 :judged-after :judge
@@ -899,8 +909,8 @@
   ;; A run capped over m-facade/m-variations ended at its judgement, and the round's two fresh
   ;; refutations — neither spent — reached no amender: the amend prompt holding their repairs was
   ;; never run, and a person reapplied it by hand between runs.
-  (let [baseline (assoc two-claims :seq 5)
-        refuted  {:format :baseline-review :baseline-seq 5 :verdict :falsified :seq 6
+  (let [[baseline at] (reworded-from two-claims)
+        refuted  {:format :baseline-review :baseline-seq 4 :verdict :falsified :seq 6
                   :findings [(assoc a-finding :claim-id "c1")]}
         prompt   (atom nil)]
     (with-redefs [record/baseline-review! (fn [_] {:format :baseline-review :baseline-seq 5
@@ -909,7 +919,7 @@
                   record/append! (fn [_ _] nil)
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                   ws/latest-entry (fn [_ _ _] baseline)
-                  ws/entry-at-seq (fn [_ _ n] (when (= 5 n) baseline))
+                  ws/entry-at-seq at
                   ws/entries-of (fn [_ _ k] (case k :baseline-review [refuted] :baseline [baseline] []))
                   ws/append-entry! (fn [_ _ _ _] 7)
                   stages/working-copy-state (fn [_] "")
@@ -938,8 +948,8 @@
   ;; Two runs ended :unfixable naming claims the final judge had just confirmed, and the headline
   ;; told the person rewording had not settled them: a first-reading confirmation does not end a
   ;; refutation run, so the running count still read 2 over a claim that currently holds.
-  (let [baseline (assoc two-claims :seq 5)
-        prior    [{:format :baseline-review :baseline-seq 5 :verdict :falsified :seq 6
+  (let [[baseline at] (reworded-from two-claims)
+        prior    [{:format :baseline-review :baseline-seq 4 :verdict :falsified :seq 6
                    :findings [(assoc a-finding :claim-id "c1")]}
                   {:format :baseline-review :baseline-seq 5 :verdict :falsified :seq 7
                    :findings [(assoc a-finding :claim-id "c1" :evidence ["src/order/invoice.clj:91"])]}]]
@@ -950,7 +960,7 @@
                   record/append! (fn [_ _] nil)
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                   ws/latest-entry (fn [_ _ _] baseline)
-                  ws/entry-at-seq (fn [_ _ n] (when (= 5 n) baseline))
+                  ws/entry-at-seq at
                   ws/entries-of (fn [_ _ k] (case k :baseline-review prior :baseline [baseline] []))
                   stages/working-copy-state (fn [_] "")]
       (let [out (run record/judge-stage (ctx :config {:cwd "/w" :run-id "r-confirmed"}))]
@@ -2711,6 +2721,41 @@
       "a claim whose newest reading held has no run at all")
   (is (= {"c1" 1} (record/refuted-running nil [(review :gaps ["c1"]) (review :refuted ["c1"])]))
       "a gap refutes nothing"))
+
+(deftest a-refutation-of-the-text-the-last-one-read-does-not-extend-the-run
+  ;; design-loop-8c788e50 and -bf1b7630: claims the grant guard put back verbatim, and a paired
+  ;; second reading of one entry, read "refuted 2 readings running — not reword again" though no
+  ;; rewording was ever refuted.
+  (let [at     (fn [n] (assoc (review :refuted ["c1"]) :design-seq n))
+        texts  (fn [words] (fn [r] {"c1" [{:id "c1" :statement (get words (:design-seq r))}]}))
+        same   (texts {1 "a" 2 "a" 3 "a"})
+        moved  (texts {1 "a" 2 "b" 3 "a"})]
+    (is (= {"c1" 1} (record/refuted-running nil [(at 1) (at 1)] same))
+        "a paired second reading of one entry")
+    (is (= {"c1" 1} (record/refuted-running nil [(at 1) (at 2) (at 3)] same))
+        "a claim put back to the text its last refutation read")
+    (is (= {"c1" 3} (record/refuted-running nil [(at 1) (at 2) (at 3)] moved))
+        "each reading of a new wording refuted extends it")
+    (is (= {"c1" 2} (record/refuted-running nil [(at 1) (at 2) (at 2)] moved))
+        "a held reading neither extends the run nor resets it")
+    (is (= {"c1" 2} (record/refuted-running nil [(at 1) (at 1)] (constantly nil)))
+        "a text no ledger gives counts as reworded")))
+
+(deftest a-finding-naming-several-claims-counts-against-none-of-them
+  ;; design-loop-fdb891b0: a contradiction charged to both halves read use-case-start-shape spent
+  ;; at 3 while every judge said to keep it.
+  (let [pair {:format :design-decision :findings [{:claim-ids ["keep" "fix"] :claim "they contradict"}]}]
+    (is (= {} (record/refuted-running nil [pair pair pair])))
+    (is (= {"fix" 2} (record/refuted-running nil [pair (review :refuted ["fix"]) (review :refuted ["fix"])])))))
+
+(deftest a-claim-held-for-a-person-awaits-them-rather-than-a-rewording
+  (testing "an :ask on the ledger holding the claim, as a guard's put-back writes one"
+    (is (= ["c1"] (#'record/awaiting-person {"c1" 2 "c2" 2} {} [{:claim-id "c1" :claim "y"}] ["c1"]))))
+  (testing "a claim the run's own amend stage held"
+    (is (= ["c2" "c1"] (record/awaiting-at-end {:spent {"c1" 2 "c2" 3} :spent-awaiting ["c2"]
+                                                :held-for-person [{:id "c1" :held :granted}]})))
+    (is (nil? (record/awaiting-at-end {:spent {"c1" 2} :held-for-person [{:id "c3" :held :granted}]}))
+        "a held claim that is not spent is not named spent")))
 
 (deftest a-run-counts-only-subjects-the-judged-record-carries
   (is (= {"c1" 2} (record/refuted-running a-baseline [(review :refuted ["c1" "gone"])

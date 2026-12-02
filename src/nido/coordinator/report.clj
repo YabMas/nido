@@ -3221,7 +3221,7 @@
    amender is offered a weakening, withdrawal or restatement for (`nido.review.record/spent`) —
    reworded and refuted again, recorded where a hand amender reads
    before writing the next rewording. :spent-awaiting is those of them this judgement held only as
-   a person's question: their count stopped when it was asked and is owed an answer, not a
+   a person's question, or an :ask on the ledger still holds for one: their count stopped when it was asked and is owed an answer, not a
    rewording. Derived by the round.
    :incomplete-clauses names, per subject, the clauses its prompt listed to be ruled one by one
    that the judgement left open — no ruling, held citing nothing, held with no whole-tree search

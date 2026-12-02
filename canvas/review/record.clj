@@ -154,8 +154,13 @@
   (Operation refuted-running
     "How many readings in a row have refuted each subject of the judged record, counting back from
      its newest, over that record's own lineage. What decides whether an amender may remove a
-     refuted claim with a reason rather than reword it."
-    {:signature [:=> [:catn [:subject [:maybe :map]] [:reviews [:sequential :map]]] [:map-of :string :int]]})
+     refuted claim with a reason rather than reword it. Given what each reading's judged record said
+     of each subject, a refutation of the text the last counted one read extends nothing: only a
+     rewording refuted again is. A finding naming several claims counts against none of them."
+    {:signature [:function
+                 [:=> [:catn [:subject [:maybe :map]] [:reviews [:sequential :map]]] [:map-of :string :int]]
+                 [:=> [:catn [:subject [:maybe :map]] [:reviews [:sequential :map]] [:texts ifn?]]
+                  [:map-of :string :int]]]})
   (Operation spent
     "The subjects a refutation run has reached the count at which rewording is no longer a repair —
      reworded once and refuted again — among those an amender is offered a weakening or withdrawal
@@ -200,6 +205,11 @@
     "What a record run reaching its cap ends :unfixable on instead of :max-iters: the spent subjects
      of a round that still owes an amendment, less those held only as a person's question."
     {:signature [:=> [:catn [:ctx :map]] [:maybe [:sequential :string]]]})
+  (Operation awaiting-at-end
+    "The spent subjects a record run ends with awaiting a person rather than a rewording: those its
+     last judgement held only as a question, an :ask on the ledger holds, or its last amend stage
+     held for a person."
+    {:signature [:=> [:catn [:final :map]] [:maybe [:vector :string]]]})
   (Operation unspent-at-cap
     "What a capped round over a spent subject still repairs before it ends :unfixable: its findings
      against anything not spent, with those against only spent subjects withheld for the person."

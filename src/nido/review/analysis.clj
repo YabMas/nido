@@ -398,7 +398,8 @@
    refuted, rewording after rewording, counted across runs. Named in the headline because it is the
    one figure no single run's counts show — a capped run reports `1 round, 0 amended` over a claim
    refuted for the eleventh time, and the hand amender reads this before writing the twelfth.
-   `spent-awaiting` is those of them the last judgement held only as a person's question: their count
+   `spent-awaiting` is those of them the last judgement held only as a person's question, an :ask on
+   the ledger still holds, or the run's amend stage held for a person: their count
    stopped when it was asked, so they are named as awaiting a person, never as a rewording to stop.
 
    `repair` is `nido.coordinator.report/repair-before-asking` of that judgement, and `repaired?`

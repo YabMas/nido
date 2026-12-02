@@ -757,7 +757,8 @@
       ;; (`nido.review.record/record-round-veto`): per repeated identity whether it moved, the sites
       ;; both rounds share and the anchors taken out first, and which spent subjects made it yield.
       ;; A :no-progress round is otherwise one whose veto failed for a reason nobody can recompute.
-      ;; :spent-awaiting is the spent subjects the judgement held only as a person's question.
+      ;; :spent-awaiting is the spent subjects the judgement held only as a person's question, or
+      ;; an :ask on the ledger still holds for one.
       ;; :disputes-ended is how this round ended each dispute the round before raised — re-reported,
       ;; unchecked or withdrawn (`nido.review.record/dispute-endings`): a withdrawal is otherwise only
       ;; a finding's absence, and an unchecked ruling hides that the judge agreed with the amender.
