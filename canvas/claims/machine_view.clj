@@ -75,7 +75,7 @@
   {:about [vm/gather vm/model vm/MachineInput] :evidence "round"})
 
 (Claim host-now-and-window
-  "The model's host section gives the newest value of CPU busy fraction, load per core (1, 5 and 15 minute), PSI some for cpu, memory and io and full for memory and io as fractions of time, memory available and total, swap used, free space per mount and disk read and write rates, and window-stats' p50, p95 and max of each over the selected window, each partial, saying the rest is not yet aggregated, where the window is read from hour buckets and ends after its newest one."
+  "The model's host section gives the newest value of CPU busy fraction, load per core (1, 5 and 15 minute), PSI some for cpu, memory and io and full for memory and io as fractions of time, memory available and total, swap used, free space per mount and disk read and write rates, and window-stats' p50, p95 and max of each over the selected window, each partial, saying the rest is not yet aggregated, where the window is read from hour buckets and ends after its newest one; over hour buckets the max of a rate taken over a counter — CPU busy, PSI and disk read and write — is unavailable, saying the per-reading maximum is not retained."
   {:about [vm/model series/window-stats] :evidence "round"})
 
 (Claim tested-on-fixtures

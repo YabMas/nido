@@ -443,6 +443,24 @@
     (is (close? 2.0 (:value (:max tr))) "the largest load measured, 16, over 8 cores — not the hourly mean")
     (is (close? 0.5 (:value (:p50 tr))))))
 
+(defn- fig-v [f] (if (map? f) (:value f) f))
+
+(deftest a-rate-s-maximum-over-hour-buckets-is-not-retained
+  (let [b (fn [i v] {:t (- T (* i 3600000)) :width 3600000 :min v :max v :sum (* 240 v) :count 240 :last v})
+        s {["host" :host/psi-io-some-us nil] [(b 4 0.0) (b 3 3.6e8) (b 2 1.08e9)]
+           ["host" :host/load1 nil] [(b 3 8.0) (b 2 8.0)]}
+        m (sut/model (assoc input :window :24h :tier :1h :series s))
+        psi (trend m :psi-io-some)]
+    (is (number? (fig-v (:p50 psi))) "p50 is still given")
+    (is (nil? (:value (:max psi))))
+    (is (str/includes? (:unavailable (:max psi)) "not retained")
+        "an hour bucket keeps its average rate, not the peak any reading saw")
+    (is (number? (fig-v (:max (trend m :load1-per-core)))) "a gauge keeps its bucket maximum")
+    (testing "over raw points the max is the largest rate taken"
+      (let [r (sut/model (assoc input :series {["host" :host/psi-io-some-us nil]
+                                               [{:t (t 1) :v 0.0} {:t (t 2) :v 1.5e7} {:t (t 3) :v 1.5e7}]}))]
+        (is (number? (fig-v (:max (trend r :psi-io-some)))))))))
+
 (deftest concurrency-counts-scopes-live-since-before-the-window
   (let [m (sut/model (assoc input :events [{:at (- (t 1) 7200000) :unit failed-run :event :appeared}]))]
     (is (= [[(t 1) 1] [(t 25) 1]] (get-in m [:saturation :concurrency]))

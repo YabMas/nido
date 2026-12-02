@@ -540,19 +540,30 @@
       (if (seq whys) (partial-fig (pv p) (str/join "; " whys)) (pv p)))
     (unavailable why)))
 
+(def ^:private rate-trends
+  "The host trends that are a rate taken over a counter. An hour bucket of a counter keeps the
+   hour's growth, never the highest rate any one pass saw, so over hour buckets their max is not
+   retained."
+  #{:cpu-busy :psi-cpu-some :psi-memory-some :psi-memory-full :psi-io-some :psi-io-full
+    :disk-read :disk-write})
+
+(def ^:private rate-max-why
+  "hour buckets keep each hour's average rate, not the highest rate any reading saw, so the window's maximum is not retained")
+
 (defn- stats-figures
   "p50, p95 and max of a window's trend as Figures, from `series/window-stats` over `values` —
    the trend's values, or a gauge's own buckets, so a max is the largest bucket maximum:
-   unavailable with no reading; partial, saying why, where a reading is or the window outruns
-   its newest hour bucket."
-  [pts values tier now]
+   unavailable with no reading, and the max unavailable where `max-why` says it is not retained;
+   partial, saying why, where a reading is or the window outruns its newest hour bucket."
+  [pts values tier now max-why]
   (let [st (series/window-stats values)
         whys (remove nil? [(when (some :partial pts) "some readings missed part of what they count")
                            (unaggregated-why tier now (some->> (seq pts) (map p-end) (apply max)))])
         f (fn [k] (cond (zero? (:n st)) (unavailable "no reading in this window")
                         (seq whys) (partial-fig (k st) (str/join "; " whys))
                         :else (k st)))]
-    {:p50 (f :p50) :p95 (f :p95) :max (f :max)}))
+    {:p50 (f :p50) :p95 (f :p95)
+     :max (if (and max-why (pos? (:n st))) (unavailable max-why) (f :max))}))
 
 (defn- spikes-of
   "The points of a trend `series/spikes` flags against its trailing `spike-window` points, each
@@ -604,7 +615,8 @@
                             :points (mapv #(select-keys % [:t :v]) pts)
                             :spikes (spikes-of pts events)}
                            (when (vector? k) {:unit (second k)})
-                           (stats-figures pts (stat-values k pts) tier now))))}))
+                           (stats-figures pts (stat-values k pts) tier now
+                                         (when (and (= :1h tier) (rate-trends k)) rate-max-why)))))}))
 
 ;; ── units ────────────────────────────────────────────────────────────────────
 
