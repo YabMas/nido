@@ -1742,12 +1742,17 @@
         (nth-of "open" (:open record))
         (nth-of "phase" (:phases record)))))
 
+(defn- ask-ids
+  "The ids the ask `ask` is about: its :asks-about and its :for-person findings' claims."
+  [ask]
+  (distinct (concat (:asks-about ask)
+                    (keep #(when (:for-person %) (some-> (:claim-id %) str)) (:findings ask)))))
+
 (defn- asked-text-moved?
-  "Whether `is` says something else than `was` under an id the ask `ask` is about — its :asks-about
-   and its :for-person findings' claims. An ask that names none is moved by any other record."
+  "Whether `is` says something else than `was` under an id the ask `ask` is about (`ask-ids`). An
+   ask that names none is moved by any other record."
   [ask was is]
-  (let [ids (distinct (concat (:asks-about ask)
-                              (keep #(when (:for-person %) (some-> (:claim-id %) str)) (:findings ask))))]
+  (let [ids (ask-ids ask)]
     (if (empty? ids)
       (not= (:seq was) (:seq is))
       (boolean (some #(not= (text-under was %) (text-under is %)) ids)))))
@@ -1782,6 +1787,39 @@
                             (str (get asked question-id question-id) " → " said)))
                 (str summary))]
     (when-not (str/blank? words) words)))
+
+(declare names-id?)
+
+(defn- grant-holds
+  "What the grants `grants` (nearest first) hold against an amender: {claim id → the clauses of its
+   statement it is held at}. A design a person approved holds each claim its approval's note does
+   not name, at the text approved — a claim the note names is one it ordered changed. A grant a
+   person's record gives itself holds only what that record decided: the claims its note names,
+   the claims it added or changed against the design it supersedes (`superseded`), and the claims
+   the asks it answered are about (`asked`, the decisions; `ask-ids`, or named in their words). A
+   claim it merely carried is held by whatever grant further up held it. A nearer grant's text
+   wins.
+
+   A claim is held only while it reads as held: changed since by anyone, it is no longer the text a
+   person decided, and the amender's to repair."
+  [grants approved note-of superseded asked]
+  (reduce
+   (fn [acc g]
+     (let [note   (note-of g)
+           claims (model/claims g)
+           holds? (if (approved (:seq g))
+                    #(not (names-id? note %))
+                    (let [{:keys [added changed]} (some-> (superseded g) (claim-delta g))
+                          asks (asked g)
+                          ids  (into (set (concat added changed)) (mapcat ask-ids) asks)]
+                      #(or (contains? ids %) (names-id? note %)
+                           (some (fn [d] (names-id? (:asks d) %)) asks))))]
+       (into acc (keep (fn [{:keys [id statement]}]
+                         (when (and id (not (contains? acc id)) (holds? id))
+                           [id (clauses statement)])))
+             claims)))
+   {}
+   grants))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map [:? [:maybe :string]]] :map]}
   answered
@@ -1827,6 +1865,8 @@
              finding under it, oldest first — {id [{:seq :asks :questions :granted {:seq :note}
              :answered {:seq :why}}]}, :granted the first approval written after that ask and
              :answered, when there is none, the first reply that answers it
+     :grant-holds  `grant-holds` of the grants on the chain: {claim id → clauses}, what an
+             amendment may not change without a person (`grant-held`, `grant-covered`)
 
    The grant chain stops at the first record citing another intent or baseline than `design` does:
    a grant decided a change against one premise, and a change against the next is not the one it
@@ -1885,6 +1925,10 @@
          decisions (this-gen every-decision)
          asks?     #(not (str/blank? (:asks %)))
          answers   (fn [g] (grant-answered g (approved (:seq g)) every-decision))
+         decision-at (into {} (map (juxt :seq identity)) every-decision)
+         holds     (grant-holds grants approved note-of
+                                #(some->> (get-in % [:supersedes :seq]) (ws/entry-at-seq project ws-id))
+                                #(keep (comp decision-at :seq) (answers %)))
          earlier   (mapv #(cond-> {:seq (:seq %)}
                             (note-of %) (assoc :note (note-of %))
                             (not (approved (:seq %))) (assoc :carried? true)
@@ -1972,6 +2016,7 @@
                            (filter #(and (= :ask (:recommend %)) (:seq %) (not (own-read? %)))
                                    (lineage-of project ws-id :design-decision :design-seq design)))]
      (cond-> {}
+       (seq holds) (assoc :grant-holds holds)
        (and (:seq design) (person? design)) (assoc :authored? true)
        (seq authored) (assoc :authored authored)
        (seq asked-of) (assoc :asked-of asked-of)
@@ -2122,9 +2167,6 @@
                                     (when note (str " — \"" note "\"")) "\n"
                                     (str/join (for [{a :seq q :asks} answered]
                                                 (str "    answering entry " a ": " q "\n"))))))))
-            (when (:self? grant)
-              (str "This record IS what the person granted: every claim's text above is granted\n"
-                   "text, though nothing is listed as changed.\n"))
             "A grant also bounds what a repair may settle without a person. Before you file\n"
             "a finding derivable, or write that a repair needs no new human decision, set\n"
             "what the repair commits to against this grant: its scope, its cost, what it\n"
@@ -10081,11 +10123,9 @@
 (declare grant-held)
 
 (defn- design-grant-held
-  "`grant-held` of the grant `design` stands on, or empty when the ledger names none."
+  "`grant-held` of `design` by the grants it stands on, or empty when the ledger names none."
   [project ws-id design]
-  (try (let [answers (answered project ws-id design)]
-         (grant-held (some->> (get-in answers [:grant :seq]) (ws/entry-at-seq project ws-id))
-                     (get-in answers [:grant :note])))
+  (try (grant-held (:grant-holds (answered project ws-id design)) design)
        (catch Exception _ #{})))
 
 (defn- person-entry-since?
@@ -10920,24 +10960,22 @@
                     (str text))))
 
 (defn- grant-held
-  "The claim ids the design `granted` holds at its own text against an amender: each it states
-   that the grant's `note` does not order changed. Empty without a grant."
-  [granted note]
-  (into #{} (comp (map :id) (remove #(names-id? note %))) (when granted (model/claims granted))))
+  "The claim ids of `record` a grant holds at their text: each `holds` (`answered`'s :grant-holds)
+   names that `record` states as held."
+  [holds record]
+  (into #{} (keep (fn [{:keys [id statement]}]
+                    (when (and (contains? holds id) (= (get holds id) (clauses statement))) id)))
+        (model/claims record)))
 
 (defn- grant-covered
-  "The claims of `granted` whose text `record` changes or drops against `prev`, each a move: one
-   whose statement in `record` is neither `prev`'s nor the granted one, or that `record` drops. A
-   claim `note` names by id is one the grant's note orders changed, and is not a move. Restoring
-   the granted text is not one either."
-  [granted note prev record]
-  (let [text    (fn [d] (into {} (map (juxt :id #(clauses (:statement %)))) (model/claims d)))
-        [g p r] (map text [granted prev record])]
-    (for [[id gc] (sort-by key g)
-          :let [pc (get p id) rc (get r id)]
-          :when (and pc (not= pc rc) (not= gc rc) (not (names-id? note id)))]
+  "The claims `prev` states as a grant holds them (`grant-held` over `holds`) whose text `record`
+   changes or drops, each a move."
+  [holds prev record]
+  (let [r (into {} (map (juxt :id #(clauses (:statement %)))) (model/claims record))]
+    (for [id (sort (grant-held holds prev))
+          :when (not= (get holds id) (get r id))]
       {:id id :held :granted
-       :why (if rc "a claim the grant covers, changed where its note does not order it"
+       :why (if (get r id) "a claim the grant covers, changed where its note does not order it"
                    "a claim the grant covers, dropped where its note does not order it")})))
 
 (defn- restoring-rejected
@@ -11009,10 +11047,9 @@
 (defn- person-moves
   "What the amendment `record` changes against `prev` that is a person's to decide, not a repair:
    one `{:id :held :why}` per claim, the first reason for each, nil when it moves none. `answers`
-   is `answered` of `prev` and `granted` the design its grant names; `intent` is the goal `prev`
-   cites; `findings` the round's, which can order a person's claim back to their own rejection.
+   is `answered` of `prev`; `intent` is the goal `prev` cites; `findings` the round's, which can order a person's claim back to their own rejection.
 
-     :granted     a claim the grant covers, changed unless the grant's note names it (`grant-covered`)
+     :granted     a claim a grant holds at its text, changed (`grant-covered`)
      :authored    a claim of `prev` a person wrote (`answered`'s :authored), narrowed or dropped
                   (`person-narrowed`)
      :enumerated  a claim widened past the members the intent names (`enumerated-widened`)
@@ -11020,8 +11057,8 @@
    Read off the text, as `retreat` reads it: a move worded so that none of these sees it is missed,
    and the judge's prompt is what asks for it then. Held whoever ordered it, a judge's repair
    included, because which judge drew the round decided whether that repair was filed the person's."
-  [answers granted intent prev record findings]
-  (let [moves (concat (when granted (grant-covered granted (get-in answers [:grant :note]) prev record))
+  [answers intent prev record findings]
+  (let [moves (concat (grant-covered (:grant-holds answers) prev record)
                       (when (seq (:authored answers)) (person-narrowed (:authored answers) findings prev record))
                       (enumerated-widened intent prev record))]
     (not-empty (vec (vals (reduce (fn [m mv] (cond-> m (not (m (:id mv))) (assoc (:id mv) mv)))
@@ -11081,12 +11118,11 @@
    `{:asked :person :accepted}` — `asked-moves`, `person-moves` and `accepted-moves` — only the
    non-empty keys. `guard` carries what they read beside the two records: `:scope`
    (`asked-scope`), `:standing` (the ids the amender named under :standing-ask), `:answers`
-   (`answered` of `prev`), `:granted` (the design its grant names), `:intent` and the round's
-   `:findings`."
-  [prev record {:keys [scope standing answers granted intent findings]}]
+   (`answered` of `prev`), `:intent` and the round's `:findings`."
+  [prev record {:keys [scope standing answers intent findings]}]
   (into {} (filter (comp seq val))
         {:asked    (asked-moves prev record scope standing)
-         :person   (person-moves answers granted intent prev record findings)
+         :person   (person-moves answers intent prev record findings)
          :accepted (accepted-moves prev record findings)}))
 
 (defn- guard-refusal
@@ -11261,11 +11297,10 @@
    to learn before it answers what the round would put back."
   [project ws-id record {:keys [scope findings standing]}]
   (let [prev    (newest-design project ws-id)
-        answers (try (answered project ws-id prev) (catch Exception _ nil))
-        granted (some->> (get-in answers [:grant :seq]) (ws/entry-at-seq project ws-id))]
+        answers (try (answered project ws-id prev) (catch Exception _ nil))]
     (when prev
       (guard-refusal (guard-moves prev record {:scope scope :standing (set standing) :answers answers
-                                               :granted granted :findings findings
+                                               :findings findings
                                                :intent (discover-intent [project ws-id] prev)})
                      scope))))
 
@@ -11279,11 +11314,10 @@
   [project ws-id record listing declared-before now]
   (let [prev    (newest-design project ws-id)
         answers (try (answered project ws-id prev) (catch Exception _ nil))
-        granted (some->> (get-in answers [:grant :seq]) (ws/entry-at-seq project ws-id))
         touched (into #{} (filter #(not= (get declared-before %) (get now %)))
                       (into (set (keys declared-before)) (keys now)))]
     (when prev
-      (drift-refusal prev record listing touched (grant-held granted (get-in answers [:grant :note]))))))
+      (drift-refusal prev record listing touched (grant-held (:grant-holds answers) prev)))))
 
 (defn ^{:malli/schema [:=> [:cat :string [:vector :string]] [:map-of :string :string]]}
   declared-claim-statements
@@ -11805,15 +11839,14 @@
               scope  (asked-scope ctx)
               standing (into #{} (keep :id) (:standing-ask answer))
               answers (when (and project ws-id) (try (answered project ws-id prev) (catch Exception _ nil)))
-              granted (some->> (get-in answers [:grant :seq]) (ws/entry-at-seq project ws-id))
               intent  (discover-intent [project ws-id] prev)
               ;; Every move a refusal held this round, by id: put back by the amender or not, each
               ;; is a decision the person was not asked for, and the round stops to ask it.
               held    (atom (sorted-map))
               hold!   (fn [moves] (swap! held into (map (juxt :id identity)) moves) moves)
-              guard   {:scope scope :standing standing :answers answers :granted granted
+              guard   {:scope scope :standing standing :answers answers
                        :intent intent :findings (:findings ctx)}
-              grant-ids (grant-held granted (get-in answers [:grant :note]))
+              grant-ids (grant-held (:grant-holds answers) prev)
               ;; What the round put back itself, for the report: `held-footprint` plus the
               ;; declaration paths whose held Claim forms it restored.
               put-back (atom nil)

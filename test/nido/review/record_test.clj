@@ -3980,34 +3980,68 @@
   (update-in d [:model :claims] (fn [cs] (mapv #(if (= id (:id %)) (assoc % :statement text) %) cs))))
 
 (deftest an-amendment-is-held-to-what-a-person-granted-or-wrote
-  (let [moves #(#'record/person-moves %1 %2 %3 person-design %4 nil)]
-    (testing "a claim the grant covers, changed where the note does not name it"
+  (let [moves  #(#'record/person-moves %1 %2 person-design %3 nil)
+        holds  (fn [& ids] {:grant-holds (into {} (for [{:keys [id statement]} (get-in person-design [:model :claims])
+                                                        :when (some #{id} ids)]
+                                                    [id (#'record/clauses statement)]))})]
+    (testing "a claim a grant holds at its text, changed"
       (let [r (restated person-design "paired" "Old and new fields ship side by side. On per-course routes, /analytics and /progress-goals.")]
         (is (= [{:id "paired" :held :granted}]
-               (map #(select-keys % [:id :held]) (moves {:grant {:seq 48 :note "additive shape"}} person-design nil r)))
+               (map #(select-keys % [:id :held]) (moves (holds "paired" "keyed") nil r)))
             "which reader drew the round no longer decides whether the widening is asked")
-        (is (nil? (moves {:grant {:seq 48 :note "make [paired] cover the dashboard"}} person-design nil r))
-            "a change the grant's note orders by the claim's id is the person's own")
-        (is (nil? (moves {:grant {:seq 48}} person-design nil person-design))
+        (is (nil? (moves (holds "keyed") nil r))
+            "a claim the grant does not hold is the amender's to repair")
+        (is (nil? (moves (holds "paired" "keyed") nil person-design))
             "nothing moved, nothing held")))
-    (testing "restoring the granted text is no move"
-      (let [prev (restated person-design "keyed" "A goal is keyed on its course.")]
-        (is (nil? (#'record/person-moves {:grant {:seq 48}} person-design nil prev person-design nil)))))
+    (testing "a claim changed since the grant is no longer held at the granted text"
+      (let [prev (restated person-design "keyed" "A goal is keyed on its course.")
+            r    (restated person-design "keyed" "A goal is keyed on its course and its term.")]
+        (is (nil? (#'record/person-moves (holds "keyed") nil prev person-design nil))
+            "restoring the granted text is no move")
+        (is (nil? (#'record/person-moves (holds "keyed") nil prev r nil))
+            "repairing text nobody granted is no move")))
     (testing "a claim of a person-written record, narrowed"
       (let [r (restated person-design "keyed" "Every goal is keyed on its course, except a draft goal.")]
         (is (= [{:id "keyed" :held :authored}]
-               (map #(select-keys % [:id :held]) (moves {:authored #{"paired" "keyed"}} nil nil r)))
+               (map #(select-keys % [:id :held]) (moves {:authored #{"paired" "keyed"}} nil r)))
             "an exception added to what a person wrote is their scope, whoever ordered it")
-        (is (nil? (moves {} nil nil r)) "an amender's record narrowed is a retreat, reported elsewhere")
-        (is (nil? (moves {:authored #{"paired"}} nil nil r)) "a claim an amender wrote, narrowed, is no person's")))
+        (is (nil? (moves {} nil r)) "an amender's record narrowed is a retreat, reported elsewhere")
+        (is (nil? (moves {:authored #{"paired"}} nil r)) "a claim an amender wrote, narrowed, is no person's")))
     (testing "a scope the intent lists by name, widened"
       (let [intent {:goal "Pair the fields on per-course routes and /analytics."}
             r      (restated person-design "paired" "Old and new fields ship side by side. On per-course routes, /analytics and /progress-goals.")]
         (is (= [{:id "paired" :held :enumerated}]
-               (map #(select-keys % [:id :held]) (moves {} nil intent r))))
-        (is (str/includes? (:why (first (moves {} nil intent r))) "/progress-goals"))
-        (is (nil? (moves {} nil {:goal "Pair the fields."} r))
+               (map #(select-keys % [:id :held]) (moves {} intent r))))
+        (is (str/includes? (:why (first (moves {} intent r))) "/progress-goals"))
+        (is (nil? (moves {} {:goal "Pair the fields."} r))
             "an intent naming nothing lists no scope to widen")))))
+
+(deftest a-grant-holds-only-what-it-decided
+  ;; ~30 design runs stopped asked on a derivable repair to a claim a session's own record carried
+  ;; under its :granted, and the session wrote the refused repair itself within a minute.
+  (let [claim  (fn [id text] {:id id :statement text})
+        base   {:format :design :model {:claims [(claim "a" "A holds.") (claim "b" "B holds.") (claim "c" "C holds.")]}}
+        ledger {10 (assoc base :seq 10)
+                12 {:format :design-decision :seq 12 :design-seq 10 :recommend :ask
+                    :asks "Should [c] cover drafts?" :asks-about ["c"]}
+                14 (-> base (assoc :seq 14 :supersedes {:seq 10 :why "answered the scope" :granted "drafts too"})
+                       (update-in [:model :claims] assoc 1 (claim "b" "B holds, by hand.")))}
+        holds  #(set (keys (:grant-holds (answered-over %1 %2))))]
+    (is (= #{"b" "c"} (holds ledger 14))
+        "a carried grant holds the claim it changed by hand and the one the question it answered is about, never what it only carried")
+    (is (= #{"a" "b" "c"} (holds (assoc-in ledger [14 :supersedes :granted] "a stands; drafts too") 14))
+        "a claim its note names is one it decided")
+    (let [approved (assoc ledger 16 {:format :design-approved :seq 16 :design {:seq 10} :note "fine, but reword b"})
+          carried  (assoc approved 18 (assoc (get ledger 14) :seq 18 :supersedes {:seq 10 :why "w" :granted "drafts too"}))]
+      (is (= #{"a" "c"} (holds approved 10))
+          "an approval holds every claim its note does not order changed")
+      (is (= {"a" ["A holds."] "b" ["B holds, by hand."] "c" ["C holds."]}
+             (:grant-holds (answered-over carried 18)))
+          "a claim the carried grant did not decide is held by the approval above it, at the approved text")
+      (is (= #{"c"} (#'record/grant-held (:grant-holds (answered-over approved 10))
+                                         (-> (get ledger 10) (update-in [:model :claims] assoc 0 (claim "a" "A holds, since."))
+                                             (update-in [:model :claims] assoc 1 (claim "b" "B holds, since.")))))
+          "a claim no longer at the text a grant decided is not held"))))
 
 (deftest a-narrowing-back-to-the-records-own-rejection-is-not-held
   ;; Watched (ws-20261018-253ace): the judge ordered a person's claim amended back to the record's
@@ -4016,7 +4050,7 @@
                        :rejected [{:alternative "Keep the rank as an order within each bucket" :why-not "the bucket is the order"}])
         r       (restated prev "keyed" "Every goal is keyed on its course, except a goal ranked within its bucket.")
         finding {:claim-id "keyed" :cites ["rejected"] :claim "[keyed] contradicts the rejected `keep the rank as an order  within each bucket`"}
-        moves   #(#'record/person-moves {:authored #{"keyed"}} nil nil prev r %)]
+        moves   #(#'record/person-moves {:authored #{"keyed"}} nil prev r %)]
     (is (some? (moves nil)) "the narrowing is held when nothing ordered it back")
     (is (nil? (moves [finding])) "a finding quoting the record's own rejection orders the person's decision back")
     (is (some? (moves [(assoc finding :for-person true)])) "one the judge left for the person is theirs")

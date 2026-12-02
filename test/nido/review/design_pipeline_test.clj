@@ -3188,19 +3188,24 @@
         (is (= other (read-string appended))
             "a repair of the claim's other clause is the amender's, and lands")))))
 
+;; `ws/entries-of` of a ledger whose one entry of its kind is a person's approval of the design at
+;; `n`, with `note`.
+(defn- approving [n note]
+  (fn [_ _ k] (if (= :design-approved k) [{:format :design-approved :seq (inc n) :design {:seq n} :note note}] [])))
+
 ;; Watched (ws-20261013-0dca52): a judge filed a grant-widening repair for_person false and the
 ;; amender carried it into the granted claim; whether it was asked depended on which reader drew
 ;; the round.
 (deftest an-amendment-changing-a-granted-claim-is-refused-and-asked
   (let [granted  (-> asked-design
-                     (assoc :seq 4 :supersedes {:seq 2 :why "the person's rewrite" :granted "additive shape"}))
+                     (assoc :seq 4 :supersedes {:seq 2 :why "the person's rewrite"}))
         widened  (restating granted "sent-upright" "a sent image is upright, and so is a received one")
         prompts  (atom [])
         n        (atom 0)
         [out appended]
         (with-redefs [ws/amended-seqs (constantly #{})
                       ws/entry-at-seq (fn [_ _ k] (when (= 4 k) granted))
-                      ws/entries-of   (constantly [])]
+                      ws/entries-of   (approving 4 "additive shape")]
           (with-amend {:prev granted :prompts prompts
                        :writes (fn [p] (spit p (pr-str {:record (if (= 1 (swap! n inc)) widened granted)})))}
                       (ctx :findings [(assoc (check :goal-served :broken) :claim-ids ["sent-upright"])]
@@ -3215,6 +3220,24 @@
     (is (some #(= "[sent-upright]" (:claim %)) (:out-of-reach out))
         "the person is told which claim the run stopped over, though the amender named no line")))
 
+;; Watched (design-loop-f647dfd9, -6ab2ccf5, -5042826d, -4cff9202): a session's record carried a
+;; grant under its :supersedes, every claim it only carried was held at its text, and the session
+;; wrote the refused repair itself within a minute.
+(deftest a-repair-to-a-claim-a-carried-grant-only-carried-lands
+  (let [before  (assoc asked-design :seq 2)
+        carried (assoc asked-design :seq 4 :supersedes {:seq 2 :why "the person's answer" :granted "additive shape"})
+        widened (restating carried "sent-upright" "a sent image is upright, and so is a received one")
+        [out appended]
+        (with-redefs [ws/amended-seqs (constantly #{})
+                      ws/entry-at-seq (fn [_ _ k] ({2 before 4 carried} k))
+                      ws/entries-of   (constantly [])]
+          (with-amend {:prev carried :writes (fn [p] (spit p (pr-str {:record widened})))}
+                      (ctx :findings [(assoc (check :goal-served :broken) :claim-ids ["sent-upright"])]
+                           :record (decision :amend :checks [(check :goal-served :broken)]))))]
+    (is (empty? (:held-for-person out)) "a claim the grant neither changed, named nor answered for is the amender's")
+    (is (= "a sent image is upright, and so is a received one"
+           (:statement (second (get-in (read-string appended) [:model :claims])))))))
+
 ;; Watched (ws-20261018-1eb888, 0bbaaf, 878e54, fa81cc): the refusal put the held claim back and kept
 ;; the shape, element and route edits made for the same finding, so the appended record stated both
 ;; the claim the person had and the repair they were asked about.
@@ -3225,7 +3248,7 @@
                                     {:id "m-other" :sort :module :hides ["the rest"]}])))
 
 (deftest a-held-claim-is-put-back-with-its-finding-s-whole-repair
-  (let [granted (assoc swept-design :seq 4 :supersedes {:seq 2 :why "the person's rewrite" :granted "keyed-on-medium is yours to repair"})
+  (let [granted (assoc swept-design :seq 4 :supersedes {:seq 2 :why "the person's rewrite"})
         answer  (-> granted
                     (dissoc :seq :supersedes)
                     (restating "sent-upright" "a sent image is upright, and so is a received one")
@@ -3238,7 +3261,7 @@
         go (fn [swept]
              (with-redefs [ws/amended-seqs (constantly #{})
                            ws/entry-at-seq (fn [_ _ k] (when (= 4 k) granted))
-                           ws/entries-of   (constantly [])]
+                           ws/entries-of   (approving 4 "keyed-on-medium is yours to repair")]
                (with-amend {:prev granted
                             :writes (fn [p] (spit p (pr-str {:record answer :swept swept})))}
                            (ctx :findings findings
