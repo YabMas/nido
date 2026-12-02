@@ -195,8 +195,27 @@
                     {:core :unreachable :socket (get-in reply [:unavailable :socket])}))
     (get reply k)))
 
-(defn ^{:malli/schema [:=> [:cat CoreRequest] [:or CommandOutcome ReadReply]]} request!
-  "Send `req` to the core and answer its reply, or `Unavailable` when the daemon does not answer."
+(def ^:dynamic *restart-wait-ms*
+  "How long a request that finds no core keeps asking before it answers `Unavailable`, in ms; nil
+   asks once. Bound by a caller that would rather pause through a core restart than fail on it
+   (`awaiting-restart`). Asking again is safe for every request: a read changes nothing, and a
+   command is keyed, so one the core committed before it went away commits nothing the second
+   time."
+  nil)
+
+(def ^:private restart-poll-ms 500)
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]} awaiting-restart
+  "Call `f` with every request made inside it — on this thread or one it conveys its bindings to —
+   waiting out a core restart: a request that finds no core asks again until the core serves or
+   as long as `nido.core.release/upgrade!` gives a new release to bind the socket has passed.
+   Past that it answers `Unavailable`, as it would have at once."
+  [f]
+  (binding [*restart-wait-ms* release/upgrade-timeout-ms]
+    (f)))
+
+(defn- ask!
+  "One attempt at `req`: its reply, or `Unavailable` when the daemon does not answer."
   [req]
   (if-not (daemon-answers?)
     (local/answer req)
@@ -207,6 +226,20 @@
         (try (or (api/request c req) (unavailable s))
              (catch Exception _ (unavailable s))
              (finally (api/disconnect c)))))))
+
+(defn ^{:malli/schema [:=> [:cat CoreRequest] [:or CommandOutcome ReadReply]]} request!
+  "Send `req` to the core and answer its reply, or `Unavailable` when the daemon does not answer —
+   at once, or once `*restart-wait-ms*` has passed without it answering."
+  [req]
+  (let [r (ask! req)]
+    (if-let [wait (and (unavailable? r) *restart-wait-ms*)]
+      (let [end (+ (System/currentTimeMillis) wait)]
+        (loop [r r]
+          (if (or (not (unavailable? r)) (>= (System/currentTimeMillis) end))
+            r
+            (do (Thread/sleep (long restart-poll-ms))
+                (recur (ask! req))))))
+      r)))
 
 ;; ── reads and commands ───────────────────────────────────────────────────────
 

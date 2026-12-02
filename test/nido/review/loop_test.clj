@@ -4,6 +4,7 @@
    [clojure.test :refer [deftest is]]
    [nido.coordinator.agent]
    [nido.coordinator.record.activity]
+   [nido.coordinator.record.records :as records]
    [nido.review.loop :as rloop]))
 
 (defn- stage [name f] {:name name :run f})
@@ -909,3 +910,17 @@
     (reset! seen :unset)
     (run-loop {:run-id "r1" :pipeline pipe})
     (is (nil? @seen) "no wall clock binds no deadline")))
+
+(deftest every-stage-of-a-run-waits-out-a-core-restart
+  ;; A concurrent landing restarts the core under a running loop; a stage's read in that gap
+  ;; must pause, not throw the run out from under its round.
+  (let [awaiting (atom false)
+        seen (atom [])
+        pipe [(stage :review (fn [ctx]
+                               (swap! seen conj @awaiting)
+                               (assoc ctx :control :stop)))]]
+    (with-redefs [records/awaiting-core-restart (fn [f]
+                                                  (reset! awaiting true)
+                                                  (try (f) (finally (reset! awaiting false))))]
+      (is (= :converged (:status (run-loop {:run-id "r1" :pipeline pipe}))))
+      (is (= [true] @seen)))))

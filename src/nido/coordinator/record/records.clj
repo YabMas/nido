@@ -57,6 +57,12 @@
   [project jname]
   (client/journal-key project jname))
 
+(defn ^{:malli/schema [:=> [:cat :any] :any]} awaiting-core-restart
+  "Call `f` with every core read and append made inside it waiting out a core restart rather than
+   throwing on it (`nido.core.client/awaiting-restart`)."
+  [f]
+  (client/awaiting-restart f))
+
 (defn ^{:malli/schema [:=> [:cat :string] [:vector :map]]} of
   "The records of the run or journal `k`, in append order, each parsed (`parse`); those that do not
    read are left out. Throws when the core is unreachable."

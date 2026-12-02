@@ -6,7 +6,8 @@
    never prints and never builds the report — it only emits."
   (:require
    [nido.coordinator.agent :as agent]
-   [nido.coordinator.record.activity :as activity])
+   [nido.coordinator.record.activity :as activity]
+   [nido.coordinator.record.records :as records])
   (:import
    [java.time Instant]))
 
@@ -441,7 +442,12 @@
    round as far as it got: the ctx it puts on the ex-data as `:ctx`, if it has
    an account of its own partial work to give — see `run-pipeline`. Any other
    throw crashes the run, because finalizing on it would publish a verdict
-   nobody reached."
+   nobody reached.
+
+   Every core read and append the run makes waits out a core restart
+   (`records/awaiting-core-restart`): a landing elsewhere upgrades the core
+   under a running loop, and the loop pauses through it rather than crashing
+   on it. A core gone for longer than that window still crashes the run."
   [{:keys [run-id max-iters pipeline emit clock finding-key attempt-key
            attempted? judged-after owed changed? spent unspent owes-reading repair-at-cap?
            repair-before-escalate? open] :as config
@@ -454,120 +460,122 @@
            unspent (constantly nil)
            owes-reading (constantly nil)
            open (constantly nil)}}]
-  (let [pipeline (or pipeline
-                     (throw (ex-info "run-loop needs a :pipeline — the engine runs what its caller passes and names no program of its own" {})))
-        finding-key (or finding-key
-                        (throw (ex-info "run-loop needs a :finding-key — only the program knows what makes two of its findings one" {})))
-        ends-run? (into terminal-reasons (:terminal-reasons config))
-        ;; Defaults to the identity itself, which is what a pipeline with no
-        ;; notion of routing wants: every appearance is an attempt.
-        attempt-key (or attempt-key finding-key)
-        held (if (:owed config)
-               (fn [ctx]
-                 (let [owing (into #{} (map finding-key) (owed ctx))]
-                   (filterv #(contains? owing (finding-key %)) (:findings ctx))))
-               :findings)
-        impl-session-id (str (random-uuid))
-        deadline (when-let [ms (:wall-clock-ms config)] (+ (System/currentTimeMillis) ms))]
-    (emit {:event :run-started :run-id run-id
-           :cwd (:cwd config) :base (:base config) :at (str (clock))})
-    (loop [iter 1, counted 1, rereading? false, history [], prev-findings nil, carry nil, opens []
-           shortest nil]
-      (if-let [stop (let [now (System/currentTimeMillis)]
-                      (cond
-                        (activity/lapsed?)
-                        (str "the run's review claim lapsed unrenewed before round " iter)
+  (records/awaiting-core-restart
+   (fn []
+     (let [pipeline (or pipeline
+                        (throw (ex-info "run-loop needs a :pipeline — the engine runs what its caller passes and names no program of its own" {})))
+           finding-key (or finding-key
+                           (throw (ex-info "run-loop needs a :finding-key — only the program knows what makes two of its findings one" {})))
+           ends-run? (into terminal-reasons (:terminal-reasons config))
+           ;; Defaults to the identity itself, which is what a pipeline with no
+           ;; notion of routing wants: every appearance is an attempt.
+           attempt-key (or attempt-key finding-key)
+           held (if (:owed config)
+                  (fn [ctx]
+                    (let [owing (into #{} (map finding-key) (owed ctx))]
+                      (filterv #(contains? owing (finding-key %)) (:findings ctx))))
+                  :findings)
+           impl-session-id (str (random-uuid))
+           deadline (when-let [ms (:wall-clock-ms config)] (+ (System/currentTimeMillis) ms))]
+       (emit {:event :run-started :run-id run-id
+              :cwd (:cwd config) :base (:base config) :at (str (clock))})
+       (loop [iter 1, counted 1, rereading? false, history [], prev-findings nil, carry nil, opens []
+              shortest nil]
+         (if-let [stop (let [now (System/currentTimeMillis)]
+                         (cond
+                           (activity/lapsed?)
+                           (str "the run's review claim lapsed unrenewed before round " iter)
 
-                        (and deadline (>= now deadline))
-                        (str "the run reached its wall clock of " (:wall-clock-ms config)
-                             "ms before round " iter)
+                           (and deadline (>= now deadline))
+                           (str "the run reached its wall clock of " (:wall-clock-ms config)
+                                "ms before round " iter)
 
-                        (and deadline shortest (< (- deadline now) shortest))
-                        (str "the run's wall clock of " (:wall-clock-ms config) "ms leaves "
-                             (- deadline now) "ms, less than the " shortest
-                             "ms its shortest round took, so round " iter " did not start")))]
-        (let [final {:config config :iter iter :history history :carry carry
-                     :findings (or prev-findings []) :status :timed-out
-                     :error stop}
-              final (assoc final :owed (vec (owed final)))]
-          (emit {:event :run-finalized :status :timed-out :ctx final :at (str (clock))})
-          final)
-      (let [started (System/currentTimeMillis)
-            ctx0 {:config (assoc config :impl-session-id impl-session-id)
-                  :iter iter :history history :control :continue
-                  ;; The one thing a round may hand to the next one. Everything
-                  ;; else a stage puts on the ctx is scratch for that round: the
-                  ;; ctx is rebuilt here from :config, :iter, :history and
-                  ;; nothing more, so a stage that stores a value for later and
-                  ;; does not put it here is storing it nowhere.
-                  ;;
-                  ;; Watched: the record pipelines kept "the record this run is
-                  ;; repairing" on the bare ctx. It was dropped every round, so
-                  ;; each judge fell through to its "or the latest entry" default
-                  ;; — the exact re-read that key exists to prevent. The loop
-                  ;; still converged, because on a workstream with one baseline the
-                  ;; latest entry IS the amended one, which is why nothing showed
-                  ;; it. The fix belongs here rather than in either pipeline:
-                  ;; there was no seam to put it through.
-                  :carry carry}
-            cfg  {:finding-key finding-key :attempt-key attempt-key
-                  :attempted? attempted?
-                  :prev-findings prev-findings :changed? changed? :spent spent
-                  :unspent unspent :owes-reading owes-reading :repair-at-cap? repair-at-cap?
-                  :rereading? rereading? :held held
-                  :iter iter :counted counted :max-iters max-iters}
-            end? (fn [c prior judged?] (terminal cfg c prior judged?))
-            ctx  (try
-                   (binding [agent/*deadline-ms* (or deadline agent/*deadline-ms*)]
-                     (run-pipeline ctx0 pipeline emit clock judged-after end? owed ends-run?
-                                   repair-before-escalate?))
-                   (catch clojure.lang.ExceptionInfo e
-                     (let [{:keys [reason] :as data} (ex-data e)]
-                       (if (ends-run? reason)
-                         ;; On the round the throw came out of, not on ctx0.
-                         ;; ctx0 is this round before any stage ran: finalized
-                         ;; on it, a fix stage that throws after three fixers
-                         ;; have reported success ends the run holding none of
-                         ;; the round's findings, rulings, repairs or standing,
-                         ;; and publishes `fix-attempts 0` over a branch they
-                         ;; rewrote.
-                         ;;
-                         ;; `:unavailable` rides across opaque. The engine is
-                         ;; told what stopped the run and carries the words
-                         ;; without reading them, which is what keeps it shared
-                         ;; with pipelines that have no reviewer at all.
-                         (merge (assoc (or (:ctx data) ctx0)
-                                       :status reason :error (ex-message e))
-                                (select-keys data [:unavailable]))
-                         (throw e)))))
-            opens (conj opens (when (and (not (:status ctx)) (empty? (:findings ctx)))
-                                (open ctx)))
-            final (or (when (:status ctx) (dissoc ctx ::escalating))
-                      ;; An escalating round whose repairs ran out the pipeline — see
-                      ;; `run-pipeline`. Before the terminal check, which the escalation outranks.
-                      (when (::escalating ctx)
-                        (assoc (dissoc ctx ::escalating) :status :escalated))
-                      ;; The whole pipeline ran without ending. `butlast`
-                      ;; because a stage after the judgement has since appended
-                      ;; this round to the history. A pipeline that named a
-                      ;; judged-after stage has already asked and been told no,
-                      ;; on the same findings and the same prior — so this
-                      ;; cannot contradict it.
-                      (terminal cfg ctx (butlast (:history ctx)) false)
-                      (when (stalled? opens)
-                        (assoc ctx :status :stalled :stalled-on (peek opens))))]
-        (if final
-          ;; What the run still owes rides on the terminal ctx, read once by
-          ;; the reading that decided the status, so the report states the
-          ;; remainder the status was decided on rather than deriving its own.
-          (let [final (assoc final :owed (vec (owed final)))]
-            (emit {:event :run-finalized :status (:status final)
-                   :ctx final :at (str (clock))})
-            final)
-          (let [reread-next? (and (not rereading?)
-                                  (= :next-round (:control ctx))
-                                  (boolean (owes-reading ctx)))]
-            (recur (inc iter) (if reread-next? counted (inc counted)) reread-next?
-                   (:history ctx) (held ctx) (:carry ctx) opens
-                   (let [took (- (System/currentTimeMillis) started)]
-                     (if shortest (min shortest took) took))))))))))
+                           (and deadline shortest (< (- deadline now) shortest))
+                           (str "the run's wall clock of " (:wall-clock-ms config) "ms leaves "
+                                (- deadline now) "ms, less than the " shortest
+                                "ms its shortest round took, so round " iter " did not start")))]
+           (let [final {:config config :iter iter :history history :carry carry
+                        :findings (or prev-findings []) :status :timed-out
+                        :error stop}
+                 final (assoc final :owed (vec (owed final)))]
+             (emit {:event :run-finalized :status :timed-out :ctx final :at (str (clock))})
+             final)
+         (let [started (System/currentTimeMillis)
+               ctx0 {:config (assoc config :impl-session-id impl-session-id)
+                     :iter iter :history history :control :continue
+                     ;; The one thing a round may hand to the next one. Everything
+                     ;; else a stage puts on the ctx is scratch for that round: the
+                     ;; ctx is rebuilt here from :config, :iter, :history and
+                     ;; nothing more, so a stage that stores a value for later and
+                     ;; does not put it here is storing it nowhere.
+                     ;;
+                     ;; Watched: the record pipelines kept "the record this run is
+                     ;; repairing" on the bare ctx. It was dropped every round, so
+                     ;; each judge fell through to its "or the latest entry" default
+                     ;; — the exact re-read that key exists to prevent. The loop
+                     ;; still converged, because on a workstream with one baseline the
+                     ;; latest entry IS the amended one, which is why nothing showed
+                     ;; it. The fix belongs here rather than in either pipeline:
+                     ;; there was no seam to put it through.
+                     :carry carry}
+               cfg  {:finding-key finding-key :attempt-key attempt-key
+                     :attempted? attempted?
+                     :prev-findings prev-findings :changed? changed? :spent spent
+                     :unspent unspent :owes-reading owes-reading :repair-at-cap? repair-at-cap?
+                     :rereading? rereading? :held held
+                     :iter iter :counted counted :max-iters max-iters}
+               end? (fn [c prior judged?] (terminal cfg c prior judged?))
+               ctx  (try
+                      (binding [agent/*deadline-ms* (or deadline agent/*deadline-ms*)]
+                        (run-pipeline ctx0 pipeline emit clock judged-after end? owed ends-run?
+                                      repair-before-escalate?))
+                      (catch clojure.lang.ExceptionInfo e
+                        (let [{:keys [reason] :as data} (ex-data e)]
+                          (if (ends-run? reason)
+                            ;; On the round the throw came out of, not on ctx0.
+                            ;; ctx0 is this round before any stage ran: finalized
+                            ;; on it, a fix stage that throws after three fixers
+                            ;; have reported success ends the run holding none of
+                            ;; the round's findings, rulings, repairs or standing,
+                            ;; and publishes `fix-attempts 0` over a branch they
+                            ;; rewrote.
+                            ;;
+                            ;; `:unavailable` rides across opaque. The engine is
+                            ;; told what stopped the run and carries the words
+                            ;; without reading them, which is what keeps it shared
+                            ;; with pipelines that have no reviewer at all.
+                            (merge (assoc (or (:ctx data) ctx0)
+                                          :status reason :error (ex-message e))
+                                   (select-keys data [:unavailable]))
+                            (throw e)))))
+               opens (conj opens (when (and (not (:status ctx)) (empty? (:findings ctx)))
+                                   (open ctx)))
+               final (or (when (:status ctx) (dissoc ctx ::escalating))
+                         ;; An escalating round whose repairs ran out the pipeline — see
+                         ;; `run-pipeline`. Before the terminal check, which the escalation outranks.
+                         (when (::escalating ctx)
+                           (assoc (dissoc ctx ::escalating) :status :escalated))
+                         ;; The whole pipeline ran without ending. `butlast`
+                         ;; because a stage after the judgement has since appended
+                         ;; this round to the history. A pipeline that named a
+                         ;; judged-after stage has already asked and been told no,
+                         ;; on the same findings and the same prior — so this
+                         ;; cannot contradict it.
+                         (terminal cfg ctx (butlast (:history ctx)) false)
+                         (when (stalled? opens)
+                           (assoc ctx :status :stalled :stalled-on (peek opens))))]
+           (if final
+             ;; What the run still owes rides on the terminal ctx, read once by
+             ;; the reading that decided the status, so the report states the
+             ;; remainder the status was decided on rather than deriving its own.
+             (let [final (assoc final :owed (vec (owed final)))]
+               (emit {:event :run-finalized :status (:status final)
+                      :ctx final :at (str (clock))})
+               final)
+             (let [reread-next? (and (not rereading?)
+                                     (= :next-round (:control ctx))
+                                     (boolean (owes-reading ctx)))]
+               (recur (inc iter) (if reread-next? counted (inc counted)) reread-next?
+                      (:history ctx) (held ctx) (:carry ctx) opens
+                      (let [took (- (System/currentTimeMillis) started)]
+                        (if shortest (min shortest took) took))))))))))))

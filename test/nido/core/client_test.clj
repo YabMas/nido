@@ -3,6 +3,7 @@
    `Unavailable`, naming the socket, and only a caller's `value!` turns it into an error."
   (:require [clojure.test :refer [deftest is]]
             [nido.core.client :as client]
+            [nido.core.release :as release]
             [nido.platform.core :as core]))
 
 (defn- without-a-daemon [f]
@@ -101,3 +102,26 @@
         (is (= [1 3] (map :seq (:records (client/records k {:kinds [:decision]})))))
         (is (= [k] (keys (:streams (client/prefix-records "journal:nido/")))))
         (is (= {} (:streams (client/prefix-records "journal:brian/"))))))))
+
+(deftest a-request-awaiting-a-restart-asks-again-until-the-core-serves
+  ;; A landing elsewhere restarts the core under a running review loop; the loop's reads pause
+  ;; through the gap rather than throwing out of it.
+  (let [asked (atom 0)
+        served {:state {:closed? false}}]
+    (with-redefs [client/ask! (fn [_] (if (< (swap! asked inc) 3)
+                                        (client/unavailable "/gone.sock")
+                                        served))]
+      (is (client/unavailable? (client/state "p/ws-1")) "outside the window: one ask, Unavailable")
+      (reset! asked 0)
+      (is (= served (binding [client/*restart-wait-ms* 10000] (client/state "p/ws-1")))
+          "inside the window: asked again until the core answered")
+      (is (= 3 @asked)))))
+
+(deftest a-request-awaiting-a-restart-gives-up-once-the-window-passes
+  (with-redefs [client/ask! (fn [_] (client/unavailable "/gone.sock"))]
+    (let [r (binding [client/*restart-wait-ms* 600] (client/state "p/ws-1"))]
+      (is (client/unavailable? r) "a core still gone past the window is Unavailable, as before"))))
+
+(deftest awaiting-restart-waits-as-long-as-an-upgrade-gives-a-release
+  (is (= release/upgrade-timeout-ms
+         (client/awaiting-restart (fn [] client/*restart-wait-ms*)))))

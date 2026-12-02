@@ -18,6 +18,10 @@
   (Operation journal
     "The core key of a project's named journal."
     {:signature [:=> [:catn [:project :any] [:jname :string]] :string]})
+  (Operation awaiting-core-restart
+    "Call a function with every core read and append made inside it waiting out a core restart
+     rather than failing on it."
+    {:signature [:=> [:catn [:f :any]] :any]})
   (Operation of
     "A stream's records in append order, each parsed against its kind."
     {:signature [:=> [:catn [:k :string]] [:vector :map]]})

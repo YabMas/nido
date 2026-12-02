@@ -189,6 +189,11 @@
      the same key, which answers what was committed rather than deciding twice."
     {:signature [:=> [:catn [:k :string] [:key :string] [:command :map]] CommandOutcome]
      :delegates [request!]})
+  (Operation awaiting-restart
+    "Call a function with every request made inside it waiting out a core restart: one that finds
+     no core asks again until the core serves, for as long as an upgrade gives a new release to
+     bind the socket, and answers Unavailable past that."
+    {:signature [:=> [:catn [:f :any]] :any]})
   (Operation unavailable?
     "Whether an answer says no core answered."
     {:signature [:=> [:catn [:answer :any]] :boolean]})

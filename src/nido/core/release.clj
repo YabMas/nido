@@ -363,15 +363,19 @@
               (< (System/currentTimeMillis) end) (do (Thread/sleep 500) (recur))
               :else false)))))
 
+(def upgrade-timeout-ms
+  "How long `upgrade!` gives a new release to bind the socket before it restores the one that ran."
+  180000)
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]} upgrade!
   "Make release `rev` of checkout `from-dir` live, or restore the one that ran. Options:
      :home :from-dir :rev
      :stop!       (fn []) stop the supervised daemon and wait for it to exit
      :start!      (fn []) start it again; it runs whatever `current` points at
      :rebuild!    (fn [release-dir]) rebuild the stored state under that release's fold
-     :timeout-ms  how long the new release has to bind the socket (default 3 minutes)
+     :timeout-ms  how long the new release has to bind the socket (default `upgrade-timeout-ms`)
    Answers {:live rev} or {:restored previous-rev :why ...}."
-  [{:keys [home from-dir rev stop! start! rebuild! timeout-ms] :or {timeout-ms 180000}}]
+  [{:keys [home from-dir rev stop! start! rebuild! timeout-ms] :or {timeout-ms upgrade-timeout-ms}}]
   (let [ps (paths (or home (nido-home)))
         old (current-release ps)
         new (install-release! ps from-dir rev)
