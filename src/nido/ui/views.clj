@@ -3249,7 +3249,9 @@
        (list
         [:div.meta (str "Computed " (clock-time (:at machine)) " · read from "
                         (case (:tier machine) :raw "raw points" :1m "1-minute buckets" :1h "hour buckets")
-                        (when-let [f (:store-from machine)] (str " · measured since " (clock-time f))))]
+                        (when-let [f (:store-from machine)]
+                          (str " · measured since " (clock-time f)
+                               (when (not= f (:store-begun-by machine)) (str "–" (clock-time (:store-begun-by machine)))))))]
         [:div.meta "≈ marks a partial figure and — an unavailable one; each says why on hover."]
         (host-section machine)
         (trends-section machine)

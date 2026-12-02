@@ -279,7 +279,9 @@
     (do
       (println (str "Machine · window " (name (:window m)) " · computed " (clock (:at m)) " · read from "
                     (case (:tier m) :raw "raw points" :1m "1-minute buckets" :1h "hour buckets")
-                    (when-let [f (:store-from m)] (str " · measured since " (clock f)))))
+                    (when-let [f (:store-from m)]
+                      (str " · measured since " (clock f)
+                           (when (not= f (:store-begun-by m)) (str "–" (clock (:store-begun-by m))))))))
       (println "≈ marks a partial figure and — an unavailable one; the notes under each section say why.")
       (doseq [f [print-host print-trends print-owners print-live-sessions print-rollups print-members
                  print-landed print-waste print-saturation print-unattributed]]

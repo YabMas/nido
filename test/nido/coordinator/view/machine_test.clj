@@ -132,7 +132,7 @@
 
 (def input
   (let [s (merge host-series unit-series)]
-    {:now T :window :1h :tier :raw :store-from (t 1)
+    {:now T :window :1h :tier :raw :store-from (t 1) :store-begun-by (t 1)
      :series s :history s :events events :records work :fleet fleet :gate nil}))
 
 (defn- unit-row [m unit] (some #(when (= unit (:unit %)) %) (:owners m)))
@@ -473,7 +473,7 @@
       (store/append! root {:kind :fast :at a :covered #{service}
                            :points [(pt service :unit/mem-bytes a 100) (pt "host" :host/load1 a 1.5)]})
       (with-redefs [project/list-projects (constantly {})]
-        (is (= a0 (:store-from (sut/gather root now :1h {:fleet nil :gate nil})))
+        (is (= [a0 a0] ((juxt :store-from :store-begun-by) (sut/gather root now :1h {:fleet nil :gate nil})))
             "a pass that covered no unit recorded no event, and still began the store"))
       (finally (fs/delete-tree root)))))
 
@@ -496,3 +496,33 @@
         [second-landing] (get-in m [:landed :rows])]
     (is (close? 10 (:value (:cpu-seconds second-landing))))
     (is (str/includes? (:partial (:cpu-seconds second-landing)) "hold no reading of it"))))
+
+(def ^:private unread-scope (process/scope-name {:kind :run :parts ["nido/ws-1" "feat-unread" "1"]}))
+
+(deftest a-scope-known-only-by-its-appearance-is-a-contributor
+  (let [m (sut/model (update input :events conj {:at (t 20) :unit unread-scope :event :appeared}))
+        [second-landing] (get-in m [:landed :rows])]
+    (is (some #(= unread-scope (:unit %)) (:owners m)) "a unit of its own, with no figure")
+    (is (close? 10 (:value (:cpu-seconds second-landing))))
+    (is (str/includes? (:partial (:cpu-seconds second-landing)) "hold no reading of it"))))
+
+(deftest a-store-start-known-only-to-its-bucket-is-said-so
+  (let [m (sut/model (-> input
+                         (assoc :store-from (t 1) :store-begun-by (t 13))
+                         (assoc-in [:records :workstreams 0 :first-at] (t 2))
+                         (assoc-in [:records :workstreams 0 :landings] [{:at (t 12) :landed-as "abc" :title "a"}])))
+        [row] (get-in m [:landed :rows])]
+    (is (str/includes? (:partial (:cpu-seconds row)) "may end before its first pass")
+        "a span ending inside the bucket the first pass is known only to")
+    (is (= [(t 13) 2] (first (get-in m [:saturation :concurrency])))
+        "concurrency begins where a pass is known to have been read, never at a bucket's start")))
+
+(deftest the-store-s-first-pass-from-a-bucket-is-a-range
+  (let [cov #'sut/store-coverage
+        b {:t (t 1) :width 60000 :min 1.0 :max 1.0 :sum 4.0 :count 4 :last 1.0}]
+    (is (= {:store-from (t 1) :store-begun-by (+ (t 1) 60000)}
+           (cov {["host" :host/load1 nil] [b]} [])))
+    (is (= {:store-from (t 1) :store-begun-by (+ (t 1) 30000)}
+           (cov {["host" :host/load1 nil] [b]} [{:at (+ (t 1) 30000) :unit service :event :appeared}]))
+        "an event inside the bucket gives an exact pass")
+    (is (= {:store-from (t 1) :store-begun-by (t 1)} (cov {["host" :host/load1 nil] [{:t (t 1) :v 1.0}]} [])))))

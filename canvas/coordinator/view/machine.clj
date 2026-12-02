@@ -93,7 +93,7 @@
    parsed: gather is where untrusted shape becomes trusted."
   [:or Unreadable
    [:map {:closed true}
-    [:now :int] [:window MachineWindow] [:tier [:enum :raw :1m :1h]] [:store-from [:maybe :int]]
+    [:now :int] [:window MachineWindow] [:tier [:enum :raw :1m :1h]] [:store-from [:maybe :int]] [:store-begun-by [:maybe :int]]
     [:series [:map-of [:tuple :string :keyword [:maybe :string]] [:vector SeriesPoint]]]
     [:history [:map-of [:tuple :string :keyword [:maybe :string]] [:vector SeriesPoint]]]
     [:events [:vector [:map {:closed true} [:at :int] [:unit :string] [:event [:enum :appeared :vanished]]]]]
@@ -134,7 +134,7 @@
    source."
   [:or Unreadable
    [:map
-    [:at :int] [:window MachineWindow] [:tier [:enum :raw :1m :1h]] [:store-from [:maybe :int]]
+    [:at :int] [:window MachineWindow] [:tier [:enum :raw :1m :1h]] [:store-from [:maybe :int]] [:store-begun-by [:maybe :int]]
     [:host [:map [:now [:map-of :keyword Figure]]
             [:trends [:vector [:map [:metric :keyword] [:points [:vector :any]]
                                [:p50 Figure] [:p95 Figure] [:max Figure]

@@ -246,11 +246,30 @@
    never by its unit."
   #{"host" "disk" "unit"})
 
-(defn- fast-pass-times
-  "The times the fast passes `history` holds were read at: the readings of every series whose
-   metric only a :fast pass writes, a bucket's being its start, the grain the history holds it at."
+(defn- fast-pass-spans
+  "Where the fast passes `history` holds were read, each as [earliest latest]: a raw point's at
+   its time, exactly; a bucket's somewhere from its start to its end — the grain the history holds
+   it at, never a pass time. Every series whose metric only a :fast pass writes."
   [history]
-  (for [[[_ m] pts] history :when (fast-metric-namespaces (namespace m)), p pts] (:t p)))
+  (for [[[_ m] pts] history :when (fast-metric-namespaces (namespace m)), p pts]
+    [(:t p) (if (contains? p :width) (+ (:t p) (:width p)) (:t p))]))
+
+(defn- fast-pass-times
+  "The earliest each fast pass `history` holds can have been read at — so the newest of them is a
+   time some pass is known to have been read by, never past it."
+  [history]
+  (map first (fast-pass-spans history)))
+
+(defn- store-coverage
+  "When the store's first fast pass was read, as {:store-from :store-begun-by}: no earlier than
+   the one, and by the other — equal where a raw point or a lifecycle event (each stamped with its
+   pass's time) gives it exactly, a bucket's width apart where only a bucket holds it. Both nil
+   where the store holds no fast pass."
+  [history events]
+  (let [spans (concat (fast-pass-spans history) (map (fn [{:keys [at]}] [at at]) events))]
+    (if (seq spans)
+      {:store-from (apply min (map first spans)) :store-begun-by (apply min (map second spans))}
+      {:store-from nil :store-begun-by nil})))
 
 (defn- parse-events [evs]
   (into [] (keep (fn [{:keys [at unit event]}]
@@ -364,14 +383,15 @@
             w (store/read-span root (- now span) (inc now) {:tier tier})
             events (parse-events (store/events root 0 (inc now)))
             history (read-history root now)]
-        {:now now :window window :tier (:tier w)
-         :store-from (some->> (concat (fast-pass-times history) (map :at events)) seq (apply min))
-         :series (parse-points (:series w) (:tier w))
-         :history history
-         :events events
-         :records (read-records)
-         :fleet (parse-fleet fleet)
-         :gate gate})
+        (merge
+         {:now now :window window :tier (:tier w)
+          :series (parse-points (:series w) (:tier w))
+          :history history
+          :events events
+          :records (read-records)
+          :fleet (parse-fleet fleet)
+          :gate gate}
+         (store-coverage history events)))
       (catch Exception e
         {:unreadable (str "the Metrology store at " root " could not be read: "
                           (or (ex-message e) (.getName (class e))))}))))
@@ -748,7 +768,14 @@
   (let [[before in] (span-split pts from to)]
     (if before (into [before] in) in)))
 
-(defn- landed-rows [{:keys [history store-from]} wss units-of]
+(defn- began-words
+  "When the store began, as exactly as `store-coverage` knows it."
+  [store-from store-begun-by]
+  (if (= store-from store-begun-by)
+    (str "at " (iso store-from))
+    (str "between " (iso store-from) " and " (iso store-begun-by))))
+
+(defn- landed-rows [{:keys [history store-from store-begun-by]} wss units-of]
   (let [series-of (group-by first (keys history))]
   (vec
    (for [{:keys [project ws-id title landings first-at]} wss
@@ -758,7 +785,7 @@
                ufs (units-of [project ws-id])
                within (fn [u m] (span-points (get history [u m nil] []) from to))
                inside (fn [u m] (second (span-split (get history [u m nil] []) from to)))
-               begun? (and store-from (< from store-from))
+               begun? (and store-begun-by (< from store-begun-by))
                base {:project project :ws-id ws-id :title title :landed-as landed-as
                      :landing-title (:title l) :at at :from from :units (count ufs)
                      :disk (unavailable "directories are measured whole, not by owner")}]]
@@ -769,10 +796,15 @@
 
        (< to store-from)
        (merge base (zipmap [:cpu-seconds :io-read :io-write :largest-unit-peak :mean-mem]
-                           (repeat (unavailable (str "it landed before the store began at " (iso store-from))))))
+                           (repeat (unavailable (str "it landed before the store began " (began-words store-from store-begun-by))))))
 
        :else
-       (let [why (when begun? (str "the store began at " (iso store-from) ", after this span began; use before it is not counted"))
+       (let [why (cond (< to store-begun-by)
+                       (str "the store began " (began-words store-from store-begun-by)
+                            ", and this span may end before its first pass; what it holds of the span is counted")
+                       begun?
+                       (str "the store began " (began-words store-from store-begun-by)
+                            ", after this span began; use before it is not counted"))
              mark (fn [f] (if (and why (some? (figure-value f)))
                             (let [v (figure-value f) w (figure-why f)]
                               (partial-fig v (if w (str why "; " w) why)))
@@ -850,12 +882,12 @@
 (defn- concurrency
   "The live run and agent scopes at each fast pass, as a step function of the lifecycle events —
    which change only at a fast pass, so the count at every pass is the count at the step before
-   it: [time count] at the start of the window's coverage — the window's start, or the store's
-   first pass where that is later — at each event that changes the count, and at the newest fast
+   it: [time count] at the start of the window's coverage — the window's start, or the time the
+   store's first pass is known to have been read by (`store-coverage`) where that is later — at each event that changes the count, and at the newest fast
    pass the history or the events hold. A scope that appeared before the window counts from its start. Empty
    where the store holds no pass in the window."
-  [events store-from newest-pass window-from run-unit?]
-  (let [start (when store-from (max window-from store-from))]
+  [events store-begun-by newest-pass window-from run-unit?]
+  (let [start (when store-begun-by (max window-from store-begun-by))]
     (if (or (nil? start) (nil? newest-pass) (< newest-pass start))
       []
       (let [step (fn [live {:keys [unit event]}]
@@ -873,7 +905,7 @@
           out
           (conj out [newest-pass (second (peek out))]))))))
 
-(defn- trigger-waits [runs events window-from store-from]
+(defn- trigger-waits [runs events window-from store-from store-begun-by]
   ;; A run has a scope per turn run — a resumed turn starts another — so each run's scopes are
   ;; read in order, each by its own events: the run began at its first scope's appearance and
   ;; ended at its last one's vanishing, once none is live.
@@ -905,7 +937,10 @@
                    :wait (cond appeared (/ (- appeared fired-at) 1000.0)
                                (nil? store-from) (unavailable "the store holds no fast pass yet")
                                (< fired-at store-from)
-                               (unavailable (str "it fired before the store began at " (iso store-from)))
+                               (unavailable (str "it fired before the store began " (began-words store-from store-begun-by)))
+                               (< fired-at store-begun-by)
+                               (unavailable (str "it fired as the store began, " (began-words store-from store-begun-by)
+                                                 ": its scope may have appeared before the store's first pass"))
                                :else (unavailable "no scope of this run is in the store: it ran without one, or is still waiting"))
                    :run-time (cond (and appeared vanished (> vanished appeared)) (/ (- vanished appeared) 1000.0)
                                    live? (unavailable "its scope is still running")
@@ -923,7 +958,7 @@
    work; saturation; what could not be parsed; and the unattributed total. A section that needs
    nido's records is {:unreadable why} when they could not be read; the whole model is, when the
    store could not."
-  [{:keys [now window tier store-from history series events records fleet gate] :as input}]
+  [{:keys [now window tier store-from store-begun-by history series events records fleet gate] :as input}]
   (if (:unreadable input)
     {:unreadable (:unreadable input)}
     (let [records-ok? (not (:unreadable records))
@@ -932,8 +967,11 @@
           lcs (lifecycles events)
           ctx {:history history :series series :tier tier :now now :events-of #(get lcs % {})
                :window-span (get-in windows [window :span])}
-          units (sort (distinct (concat (filter cgroup-unit? (map first (keys history)))
-                                        (filter cgroup-unit? (map first (keys series))))))
+          ;; Every unit the store knows existed: any series of it, or a lifecycle event — a pass
+          ;; that found a scope and could not read it records its appearance and no series.
+          units (sort (distinct (filter cgroup-unit? (concat (map first (keys history))
+                                                             (map first (keys series))
+                                                             (keys lcs)))))
           ufs (mapv (fn [u] (let [uf (unit-figures u ctx)]
                               (assoc uf :workstream (when records-ok? (ws-of (:owner uf) idx)))))
                     units)
@@ -943,7 +981,7 @@
           window-from (- now (get-in windows [window :span]))
           host (host-model input)
           unattributed-ufs (filter #(= :unattributed (:lane (:owner %))) ufs)]
-      {:at now :window window :tier tier :store-from store-from
+      {:at now :window window :tier tier :store-from store-from :store-begun-by store-begun-by
        :host host
        :owners (vec (sort-by (juxt #(- (or (figure-value (:mem-now %)) -1))
                                    #(- (or (figure-value (:cpu-seconds-window %)) 0)))
@@ -979,10 +1017,10 @@
                     :load-per-core (get-in host [:now :load1-per-core])
                     :psi (select-keys (:now host) [:psi-cpu-some :psi-memory-some :psi-memory-full
                                                    :psi-io-some :psi-io-full])
-                    :concurrency (concurrency events store-from
+                    :concurrency (concurrency events store-begun-by
                                               (some->> (seq (concat (fast-pass-times history) (map :at events))) (apply max))
                                               window-from #(contains? run-lanes (:lane (owner-of %))))
-                    :trigger-waits (if records-ok? (trigger-waits (:runs records) events window-from store-from) rec-unreadable)
+                    :trigger-waits (if records-ok? (trigger-waits (:runs records) events window-from store-from store-begun-by) rec-unreadable)
                     :turn-queue-wait (unavailable "no turn records when it was asked for: the core stamps when a run starts, not when its turn was queued")
                     :admission-wait (unavailable "the memory admission gate keeps no history of who waited, or for how long")
                     :slot-occupancy (unavailable "nido declares no host-wide cap on concurrent runs, so there are no slots to occupy")}
