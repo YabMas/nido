@@ -2099,6 +2099,18 @@
              :when (#{:partial :residual} answer)]
          {:id id :layer label :answer answer :evidence evidence})))
 
+(defn ^{:malli/schema [:=> [:cat :any] [:sequential :map]]}
+  unshown-siblings
+  "The SIBLING lines in `carried`, a `:fixer-siblings` carry, that no warden
+   has been shown yet, as `{:layer :where :evidence}`. A sibling is open work
+   only a warden can place, so it is owed until one has read it; the warden
+   stage marks every entry it carries on `:shown`."
+  [carried]
+  (vec (for [[label {:keys [shown siblings]}] carried
+             :when (not shown)
+             {:keys [where evidence]} siblings]
+         {:layer label :where where :evidence evidence})))
+
 (defn- fan-out-reviews
   [ctx]
   (let [{:keys [cwd base]} (:config ctx)
@@ -2232,12 +2244,13 @@
         ;; for being shown none of it. See `placed-on`.
         unplaced (mapv unplaced-standing (unanswered-of unplaced-rows rounds))
         ;; A quiet round holding a fixer's partial or residual no warden has
-        ;; ruled on goes on to the warden with no findings: the residual is
-        ;; open work only the warden can settle or hand on, and a review
-        ;; pass's silence answers neither.
+        ;; ruled on, or a SIBLING no warden has been shown, goes on to the
+        ;; warden with no findings: each is open work only the warden can
+        ;; settle, place or hand on, and a review pass's silence answers none.
         residual? (and (seq results)
                        (not-every? #(= :nothing-to-review (:status %)) results)
-                       (seq (unruled-residuals (get-in ctx [:carry :fixer-declines]))))]
+                       (or (seq (unruled-residuals (get-in ctx [:carry :fixer-declines])))
+                           (seq (unshown-siblings (get-in ctx [:carry :fixer-siblings])))))]
     (if (and (empty? findings) (not residual?))
       ;; Two different terminal rounds arrive here, and only one of them is a
       ;; review that found nothing.
@@ -4650,6 +4663,9 @@
                                                                  (:skipped ctx))))
                                       ;; Every entry this warden was shown; see `unruled-residuals`.
                                       :fixer-declines (update-vals declines #(assoc % :shown (:iter ctx)))
+                                      ;; Shown in WHAT THE FIXERS SAID; see `unshown-siblings`.
+                                      :fixer-siblings (update-vals (get-in ctx [:carry :fixer-siblings])
+                                                                   #(update % :shown (fnil identity (:iter ctx))))
                                       :rolled-back refused
                                       ;; Shown the last run's standing list, this
                                       ;; warden restated what still holds in its
@@ -6724,7 +6740,11 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                                                       :argued? (and (not result-error?)
                                                                     (not (str/blank? (str result-text))))
                                                       :reason (str result-text) :commit cid}
-                                                     ans)))
+                                                     ans)
+                                 (cond-> (seq (:siblings fix))
+                                   (assoc-in [:carry :fixer-siblings label]
+                                             {:layer label :since (:iter ctx) :commit cid
+                                              :siblings (:siblings fix)}))))
                          ;; The stack refusing ONE repair is not the round refusing
                          ;; the rest. Rolling this layer's fix back by operation id
                          ;; — the shape `layers/attempt-reshape!` already treats a

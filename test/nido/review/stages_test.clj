@@ -1253,6 +1253,9 @@
       (is (= :fix (:disposition (by-id "cc33"))) "a residual keeps its finding owed")
       (is (= [{:id "cc33" :evidence "the build job is still missing"}] (:residual fix)))
       (is (= [{:where "src/e.clj:40" :evidence "same class, outside this change"}] (:siblings fix)))
+      (is (= [{:layer nil :where "src/e.clj:40" :evidence "same class, outside this change"}]
+             (stages/unshown-siblings (get-in ctx [:carry :fixer-siblings])))
+          "the sibling is owed to the next warden, whether or not the next round finds anything")
       (is (= false (get-in fix [:verified :ran?])))
       (let [carried (get-in ctx [:carry :fixer-declines nil])]
         (is (= [{:id "cc33" :title "cc33" :answer :residual
@@ -5824,6 +5827,39 @@
     (is (empty? (stages/unruled-residuals
                  (update a-landed-partial nil dissoc :commit)))
         "an argument for writing nothing is the warden's to answer, not open work")))
+
+(def ^:private a-named-sibling
+  {"core" {:layer "core" :since 1 :commit "c1"
+           :siblings [{:where "src/ui/view.clj:42"
+                       :evidence "the same unguarded read, in the ui layer"}]}})
+
+(deftest a-quiet-round-holding-an-unshown-sibling-goes-to-the-warden
+  ;; review-6e11524e, review-d3d19a5b, review-9c3bdadf: the last fix round named
+  ;; a SIBLING in another layer, every round after it was quiet, so no warden
+  ;; was shown the sibling and the run ended clean over open work.
+  (let [ctx {:config {:cwd "/w" :base "main" :run-id "r1"} :iter 2
+             :carry {:quiet-reads #{"h"} :fixer-siblings a-named-sibling}}]
+    (with-redefs [layers/patch-hash (fn [& _] "h")
+                  pass/merge-base  (fn [& _] "FORK")
+                  cache/read-cache  (fn [& _] {})
+                  cache/write!      (fn [& _] true)
+                  conformance/reading (fn [& _] {:findings []})
+                  stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                  stages/layer-briefs (fn [_ _] [])
+                  ws/latest-entry (review-ledger [])
+                  pass/review! (fn [_] {:status nil :findings []})]
+      (let [out ((:run stages/review-stage) ctx)]
+        (is (= [] (:findings out)))
+        (is (nil? (:control out)) "the round goes on to its warden")
+        (is (nil? (:status out)) "and may not publish clean over the sibling"))
+      (testing "and once a warden has been shown it, the quiet round ends as before"
+        (is (= :stop (:control ((:run stages/review-stage)
+                                (assoc-in ctx [:carry :fixer-siblings "core" :shown] 2))))))))
+  (is (= [{:layer "core" :where "src/ui/view.clj:42"
+           :evidence "the same unguarded read, in the ui layer"}]
+         (stages/unshown-siblings a-named-sibling)))
+  (is (empty? (stages/unshown-siblings (assoc-in a-named-sibling ["core" :shown] 2)))
+      "a sibling a warden was shown is the warden's to have placed or let stand"))
 
 (deftest a-partial-the-warden-leaves-unruled-is-handed-to-the-next-fixer
   ;; review-f5fc8c57: three rounds running, a reviewer re-found what the fixer
