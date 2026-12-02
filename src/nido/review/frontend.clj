@@ -17,7 +17,6 @@
    [babashka.process :as process]
    [cheshire.core :as json]
    [clojure.string :as str]
-   [clojure.walk :as walk]
    [nido.coordinator.record.records :as records]
    [nido.platform.process :as nprocess]
    [nido.review.report :as report]
@@ -32,18 +31,6 @@
   (or (= "1" (System/getenv "NIDO_REVIEW_PLAIN"))
       (nil? (System/console))))
 
-(defn- data
-  "`x` as EDN data the core can keep: keywords, strings, numbers, booleans, nil and collections
-   of them pass; anything else — an Instant, a Throwable — is kept as its string."
-  [x]
-  (walk/postwalk
-   (fn [v]
-     (cond
-       (or (nil? v) (keyword? v) (string? v) (number? v) (boolean? v) (symbol? v)
-           (map? v) (vector? v) (set? v) (seq? v) (map-entry? v)) v
-       :else (str v)))
-   x))
-
 (defn- ^{:malli/schema [:=> [:cat] :any]}
   sink
   "Where a loop's records go once its stream is open: records sent before then are held and
@@ -53,8 +40,7 @@
 
 (defn- sink-append! [sink r]
   (when sink
-    (let [r (data r)
-          [old _] (swap-vals! sink (fn [{:keys [append] :as st}]
+    (let [[old _] (swap-vals! sink (fn [{:keys [append] :as st}]
                                      (if append st (update st :pending conj r))))]
       (when-let [a (:append old)] (a r)))))
 

@@ -18,6 +18,8 @@
    written with `:from {:holder <that workstream> :seq <its seq there> :ref <the ref the fire
    minted it by>}`. A holder is a run or such a workstream, and `holders` reads both as one shape."
   (:require
+   [clojure.edn :as edn]
+   [clojure.walk :as walk]
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.report :as report]
    [nido.core.client :as client]))
@@ -373,6 +375,29 @@
       (#{:stream-not-empty :not-a-loop-command} (get-in o [:refused :reason])) :present
       :else (do (refused! "loop import" k o) :imported))))
 
+(defn- ^{:malli/schema [:=> [:cat :any] :boolean]} reads-back?
+  [x]
+  (try (= x (edn/read-string (pr-str x))) (catch Exception _ false)))
+
+(defn- ^{:malli/schema [:=> [:cat :any] :any]} wire-safe
+  "`x` as EDN the core can read back: collections, strings, numbers, booleans and nil pass, a
+   record becomes the map it holds, and anything else is kept as its string — an Instant, a
+   Throwable, and a keyword or symbol whose printed form does not read back as itself, a keyword
+   without its colon: `(keyword \"a b\")`, or the key JSON keywordizes from \":goal-served\",
+   which prints as `::goal-served`. The core refuses a request line it cannot read, and refuses it
+   the same way on every resend."
+  [x]
+  (walk/postwalk
+   (fn [v]
+     (cond
+       (record? v) (into {} v)
+       (or (nil? v) (string? v) (number? v) (boolean? v)
+           (coll? v) (map-entry? v)) v
+       (and (or (keyword? v) (symbol? v)) (reads-back? v)) v
+       (keyword? v) (subs (str v) 1)
+       :else (str v)))
+   x))
+
 (def ^:dynamic *append-retry-ms*
   "How long a loop's appender keeps retrying one record the core does not answer — long enough to
    outlast the core's restart onto a landing."
@@ -382,7 +407,8 @@
   "An ordered appender for loop stream `k`, which this process alone writes:
    `{:append! (fn [record]) :flush! (fn [timeout-ms]) :close! (fn [])}`. `append!` queues and
    returns; one thread commits the records in order, each after the seq the last one was given,
-   and retries one the core cannot answer for up to `*append-retry-ms*`, under the key and seq it
+   and retries one the core cannot answer — no core, or no outcome in time — for up to
+   `*append-retry-ms*`, under the key and seq it
    was first sent with — a key the record was given when it was queued, shared with no other
    record however many writers the stream has — so a commit whose reply was lost is answered, not
    made twice — a loop outlives the
@@ -390,8 +416,10 @@
    waits until every queued record is committed or the timeout passes, answering whether every
    record appended so far is committed — false when the queue did not drain in time or any record
    was not kept. That answer is what a stream may be ended on: an end sent on a false one could
-   commit ahead of a record still queued, or close a stream missing one. A record the core refused
-   is reported once on stderr and skipped."
+   commit ahead of a record still queued, or close a stream missing one. Each record is queued
+   `wire-safe`. A record the core refused, or answered any other error, is reported once on stderr
+   and skipped at once: the worker is the stream's only one, so a refusal retried until the
+   deadline holds back every record queued after it."
   [k]
   (let [q       (java.util.concurrent.LinkedBlockingQueue.)
         pending (atom 0)
@@ -414,7 +442,7 @@
                         (cond
                           (:events o) (swap! n inc)
                           (= :stale (get-in o [:refused :reason])) (do (reset! n nil) (swap! attempt inc) (recur))
-                          (and (or (nil? o) (client/unavailable? o) (:error o))
+                          (and (or (nil? o) (client/unavailable? o) (= :timeout (:error o)))
                                (< (System/currentTimeMillis) deadline))
                           ;; Resent under the key and seq it was first sent with: a commit whose
                           ;; reply was lost answers its outcome again, rather than the record
@@ -442,7 +470,7 @@
                                (recur))))))
                   (.setDaemon true)
                   (.start))]
-    {:append! (fn [r] (swap! pending inc) (.put q [(str (random-uuid)) r]) nil)
+    {:append! (fn [r] (swap! pending inc) (.put q [(str (random-uuid)) (wire-safe r)]) nil)
      :flush!  (fn [timeout-ms]
                 (let [until (+ (System/currentTimeMillis) timeout-ms)]
                   (loop []

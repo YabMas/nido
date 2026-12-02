@@ -4,6 +4,7 @@
    before streams imported once."
   (:require
    [babashka.fs :as fs]
+   [clojure.edn]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.record.records :as records]
    [nido.core.client :as client]
@@ -99,3 +100,33 @@
         (is (true? (records/append-loop! k [{:kind :fix-progress :i 1}])))))
     (is (= [0 1] (map :i (records/loop-records k)))
         "the second record is kept, not answered with the first one's outcome")))
+
+(deftest a-record-is-queued-as-edn-that-reads-back
+  (let [r (#'records/wire-safe {:kind :phase-finished
+                              :report {(keyword ":goal-served") true
+                                       :lane (keyword "a b")
+                                       :sym (symbol "x y")
+                                       :at (java.time.Instant/parse "2026-12-01T10:00:00Z")
+                                       :ok [:a/b 'c 1 "s" nil]}})]
+    (is (= r (clojure.edn/read-string (pr-str r))) "the core can read the record it is sent")
+    (is (= {":goal-served" true :lane "a b" :sym "x y" :at "2026-12-01T10:00:00Z" :ok [:a/b 'c 1 "s" nil]}
+           (:report r))
+        "only what does not read back is kept as its string")))
+
+(deftest a-record-the-core-cannot-read-holds-back-no-record-after-it
+  (let [k    (records/open-loop! :nido "review-6" {:ws "nido/ws-1" :kind :diff-review :target {:base "main"}
+                                                   :started-at "t0"})
+        real client/command!
+        err  (java.io.StringWriter.)]
+    (binding [records/*append-retry-ms* 60000]
+      (with-redefs [client/command! (fn [k' key c]
+                                      (if (= 0 (get-in c [:record :i])) {:error :malformed} (real k' key c)))]
+        (let [{:keys [append! flush! close!]} (binding [*err* err] (records/loop-appender k))
+              t0 (System/currentTimeMillis)]
+          (binding [*err* err]
+            (append! {:kind :fix-progress :i 0})
+            (append! {:kind :fix-progress :i 1})
+            (is (false? (flush! 10000)) "the refused record is missing, and the flush says so")
+            (is (< (- (System/currentTimeMillis) t0) 10000) "without waiting out the retry deadline"))
+          (close!))))
+    (is (= [1] (map :i (records/loop-records k))) "the record after it is committed")))

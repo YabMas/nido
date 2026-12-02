@@ -1425,7 +1425,7 @@
                                               ;; whether to end it: the lease is the liveness.
                                               :pid (.pid (java.lang.ProcessHandle/current))})
         {:keys [append! flush! close!]} (records/loop-appender k)]
-    (append! (#'frontend/data {:kind :report-opened :report @report-atom}))
+    (append! {:kind :report-opened :report @report-atom})
     (when sink (frontend/open-sink! sink append! flush!))
     (try
       (f)
