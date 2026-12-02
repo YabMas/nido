@@ -428,6 +428,16 @@
                               (c/stat {:value 44 :label "remaining" :changes [{:delta 3 :label "since last"}]})
                               (c/stat {:value 12 :label "drained" :good :up :changes [{:delta 0 :label "since last"}]})
                               (c/stat {:value "exemptions not reported" :label "exempt"})])}]}
+   {:name "figure"
+    :note "One measured number, saying whether its source measured it whole: a partial one is marked
+           and a missing one is a dash, never a zero — each with why as its title."
+    :scenes [{:title "measured, partial, unavailable"
+              :render #(into [:div.scene-rail]
+                             [(c/figure {:text "3.2 GB"})
+                              (c/figure {:text "1.7 GB" :state :partial
+                                         :why "read from its live members' /proc/<pid>/io"})
+                              (c/figure {:state :unavailable
+                                         :why "the gate keeps no history of who waited"})])}]}
    {:name "steps"
     :note "A sequence in a row, each step done, current or ahead; the current one is the page's
            current step to assistive technology."

@@ -8,7 +8,8 @@
    textarea and select at one size, the compact dropdown for chrome, the labelled field, the form section with its heading, the
    meter that shows a fraction, the sparkline that draws a series, the tabs that link a page's
    views, the stat that shows one key figure, the steps that show a sequence and where it stands,
-   the chart that draws readings over time with marks, and the hidden and file inputs.
+   the chart that draws readings over time with marks, the figure that shows one measured number
+   and whether it is whole, partial or unavailable, and the hidden and file inputs.
 
    This is the only namespace that writes a button, input, textarea, select or meter element in
    the dashboard's markup; pages and blocks call these functions and own only the layout of the
@@ -241,6 +242,25 @@
                                  :else "stat-bad"))}
         (signed delta) (when label (str " " label))])]))
 
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  figure
+  "One measured number in a line or a table cell, saying whether its source measured it whole:
+   `:text` the number as written, `:state` :measured (the default), :partial — the number, marked,
+   with `:why` its source missed part — or :unavailable — no number, a dash, with `:why` there is
+   no source. The reason is the figure's title and part of its accessible name, so a partial or
+   missing figure never reads as a whole one, nor a missing one as zero."
+  [{:keys [text state why] :as attrs}]
+  (let [state (or state :measured)
+        attrs (dissoc attrs :text :state :why)]
+    (case state
+      :measured [:span (with-class attrs "figure") text]
+      :partial [:span (merge (with-class attrs "figure figure-partial")
+                             {:title (str "partial: " why) :aria-label (str text ", partial: " why)})
+                text [:span.figure-mark {:aria-hidden "true"} "≈"]]
+      :unavailable [:span (merge (with-class attrs "figure figure-unavailable")
+                                 {:title (str "unavailable: " why) :aria-label (str "unavailable: " why)})
+                    "—"])))
+
 (def ^:private step-glyph {:done "✓" :current "●" :ahead "○"})
 
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :any]] :any]}
@@ -417,4 +437,8 @@
         .chart-line2 { stroke:var(--accent-strong); stroke-width:1.25; stroke-dasharray:4 2; }
         .chart-line2-pt { fill:var(--accent-strong); }
         .chart-gap { fill:none; stroke:var(--text-faint); stroke-width:1; }
+        .figure { font-variant-numeric:tabular-nums; color:var(--text); white-space:nowrap; }
+        .figure-partial { color:var(--warning); cursor:help; }
+        .figure-mark { font-size:var(--fs-xs); margin-left:var(--space-2); }
+        .figure-unavailable { color:var(--text-faint); cursor:help; }
 ")

@@ -1,11 +1,13 @@
 (ns nido.ui.server
   "HTTP server for the nido dashboard."
-  (:require [cheshire.core :as json]
+  (:require [babashka.fs :as fs]
+            [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.notion.client :as client]
             [nido.coordinator.view.host :as host-view]
+            [nido.coordinator.view.machine :as machine-view]
             [nido.platform.admission :as admission]
             [nido.platform.core :as core]
             [nido.platform.host :as host]
@@ -436,58 +438,77 @@
   ;; coordinator's tick.
   (atom nil))
 
-(def ^:private idle-max-age-ms
-  "How old the fleet's idle sessions may be when the host page is answered from them. A fleet
-   snapshot runs lsof over every process, so it is read at most this often, whatever the poll."
-  30000)
-
-(defonce ^:private idle-reading
-  ;; {:read-ns <System/nanoTime> :idle <{:readable? :sessions} or nil>} — the last fleet read.
-  (atom nil))
-
-(defn- idle-sessions
-  "The sessions up and idle past the fleet's declared period, from a read no older than
-   `idle-max-age-ms`; nil when the fleet could not be read."
-  []
-  (locking idle-reading
-    (let [{:keys [read-ns idle] :as held} @idle-reading
-          now-ns (System/nanoTime)]
-      (if (and read-ns (< (quot (- now-ns read-ns) 1000000) idle-max-age-ms))
-        idle
-        (:idle (reset! idle-reading
-                       {:read-ns now-ns
-                        :idle    (try (let [rows (fleet/snapshot)]
-                                        {:readable? (fleet/signals-ok? rows)
-                                         :sessions  (mapv #(select-keys % [:project :session :bytes :idle-ms])
-                                                          (fleet/candidates rows))})
-                                      (catch Throwable _ nil))}))))))
-
 (defn- host-model
   "The host card's model, from a read attempted no more than `host-max-age-ms` before — the
    memory gate's status read with it. A read that throws costs the card its figures, never the
-   page. `page?` adds the fleet's idle sessions, which only the host page shows."
-  ([] (host-model false))
-  ([page?]
-   (let [pid (try (control/coordinator-pid) (catch Throwable _ nil))
-         {:keys [current previous gate]}
-         (locking host-readings
-           (let [{:keys [read-ns current] :as held} @host-readings
-                 now-ns (System/nanoTime)
-                 age-ms (when read-ns (quot (- now-ns read-ns) 1000000))]
-             (if (and age-ms (< age-ms host-max-age-ms))
-               held
-               (let [r (try (host/read-host {:path (core/nido-home) :cpu-pids (if pid #{pid} #{})})
-                            (catch Throwable _ nil))]
-                 (reset! host-readings
-                         {:read-ns  now-ns
-                          :current  r
-                          :gate     (try (admission/status) (catch Throwable _ nil))
-                          :previous (when (and current (< age-ms host-rate-window-ms))
-                                      current)})))))]
-     (try (host-view/host-model current previous pid
-                                (cond-> {:gate gate}
-                                  page? (assoc :idle (idle-sessions))))
-          (catch Throwable _ {:unreadable :host})))))
+   page."
+  []
+  (let [pid (try (control/coordinator-pid) (catch Throwable _ nil))
+        {:keys [current previous gate]}
+        (locking host-readings
+          (let [{:keys [read-ns current] :as held} @host-readings
+                now-ns (System/nanoTime)
+                age-ms (when read-ns (quot (- now-ns read-ns) 1000000))]
+            (if (and age-ms (< age-ms host-max-age-ms))
+              held
+              (let [r (try (host/read-host {:path (core/nido-home) :cpu-pids (if pid #{pid} #{})})
+                           (catch Throwable _ nil))]
+                (reset! host-readings
+                        {:read-ns  now-ns
+                         :current  r
+                         :gate     (try (admission/status) (catch Throwable _ nil))
+                         :previous (when (and current (< age-ms host-rate-window-ms))
+                                     current)})))))]
+    (try (host-view/host-model current previous pid {:gate gate})
+         (catch Throwable _ {:unreadable :host}))))
+
+;; ── the machine ──────────────────────────────────────────────────────────────
+
+(def ^:private machine-max-age-ms
+  "How old a window's machine model may be before a request asks for a newer one. Computing one
+   reads an hour of raw points, every series' history and every project's records, so it is
+   done at most this often per window, never on the request path."
+  60000)
+
+(defonce ^:private machine-models
+  ;; {window {:model <MachineModel> :at <epoch ms it was asked for> :computing? bool}} — the newest
+  ;; model of each window, and whether one is being computed.
+  (atom {}))
+
+(defn- machine-window
+  "The window a request names in ?window=, the hour when it names none it knows."
+  [req]
+  (or (some-> (re-find #"(?:^|&)window=(1h|24h|7d)(?:&|$)" (str (:query-string req))) second keyword)
+      :1h))
+
+(defn- compute-machine
+  "One window's model, now: the fleet's snapshot and the gate's status handed to the read model,
+   which View may not read itself. Neither read throwing costs more than its own section."
+  [window]
+  (let [fleet (try (let [rows (fleet/snapshot)] {:readable? (fleet/signals-ok? rows) :rows rows})
+                   (catch Throwable _ nil))
+        gate (try (admission/status) (catch Throwable _ nil))
+        root (str (fs/path (core/nido-home) "metrology"))]
+    (try (machine-view/model (machine-view/gather root (System/currentTimeMillis) window {:fleet fleet :gate gate}))
+         (catch Throwable t {:unreadable (str "the model could not be computed: " (or (ex-message t) (.getName (class t))))}))))
+
+(defn- machine-model
+  "The newest model computed for `window`, nil before its first; asking for one older than
+   `machine-max-age-ms` starts a newer one off the request path, unless one is being computed —
+   so a window's model is computed at most once a minute, whoever asks."
+  [window]
+  (let [now (System/currentTimeMillis)
+        [before _] (swap-vals! machine-models
+                               (fn [m] (let [{:keys [at computing?]} (get m window)]
+                                         (if (or computing? (and at (< (- now at) machine-max-age-ms)))
+                                           m
+                                           (update m window assoc :at now :computing? true)))))
+        {:keys [at computing?]} (get before window)]
+    (when-not (or computing? (and at (< (- now at) machine-max-age-ms)))
+      (future
+        (let [model (compute-machine window)]
+          (swap! machine-models update window assoc :model model :computing? false))))
+    (get-in @machine-models [window :model])))
 
 (defn- operations-home-cards []
   ;; Notices are no workstream's question, so they are here rather than in the needs-you list. An
@@ -1067,7 +1088,7 @@
     {:path "/operations" :title "Operations"}
     {:path "/operations/improvements" :title "Improvements"}
     {:path "/operations/recovery" :title "Session recovery"}
-    {:path "/operations/host" :title "Host"}
+    {:path "/operations/machine" :title "Machine"}
     {:path "/operations/review-queue" :title "Review queue"}
     {:path "/structure" :title "Structure"}
     {:path "/structure/establish" :title "Establish"}
@@ -1218,14 +1239,16 @@
       ["_fragment" "operations" "improvements"]
       (improvements-fragment-response)
 
-      ;; GET /operations/host — the host card's page, down to each process
-      ["operations" "host"]
-      (html-response 200 (views/host-page
-                          (let [vs (view-state req)] (rail-ctx req :operations (:scope vs) (needs-screen vs)))
-                          (host-model true)))
+      ;; GET /operations/machine?window=1h|24h|7d — what nido's work used of the machine
+      ["operations" "machine"]
+      (let [w (machine-window req)]
+        (html-response 200 (views/machine-page
+                            (let [vs (view-state req)]
+                              (assoc (rail-ctx req :operations (:scope vs) (needs-screen vs)) :window w))
+                            (machine-model w))))
 
-      ["_fragment" "operations" "host"]
-      (sse-response (sse-fragment (views/host-fragment (host-model true))))
+      ["_fragment" "operations" "machine"]
+      (sse-response (sse-fragment (views/machine-fragment (machine-model (machine-window req)))))
 
       ;; GET /operations/recovery — session recovery and its activity feed
       ["operations" "recovery"]

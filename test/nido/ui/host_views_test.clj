@@ -21,14 +21,14 @@
   "The Host card alone, out of the home's grid — the other cards carry tones of their own."
   [host]
   (let [grid (str (views/operations-home-fragment (views/operations-home-cards [] nil [] [] {} host)))]
-    (re-find #"<a class=\"ops-card\" href=\"/operations/host\">.*?</a>" grid)))
+    (re-find #"<a class=\"ops-card\" href=\"/operations/machine\">.*?</a>" grid)))
 
 (deftest host-card-shows-the-figures
   (let [m    (host-view/host-model (assoc reading :at-ms 15000
                                           :processes (assoc-in (:processes reading) [0 :cpu-seconds] 104.15))
                                    reading 10)
         card (home m)]
-    (is (str/includes? card "href=\"/operations/host\"") "the card opens its page")
+    (is (str/includes? card "href=\"/operations/machine\"") "the card opens the Machine page")
     (is (str/includes? card "load 2.1 / 32 cores"))
     (is (str/includes? card "58.0 GB available"))
     (is (not (str/includes? card "swap")) "no swap line when none is in use")
@@ -53,32 +53,3 @@
       (is (str/includes? card "cannot be read on this host"))
       (is (str/includes? card "disk 81.0 GB"))
       (is (str/includes? card "coordinator CPU: measuring…")))))
-
-(deftest host-page-lists-each-kinds-processes
-  (let [page (views/host-fragment (host-view/host-model reading nil 10))]
-    (is (str/includes? page "Claude sessions — 1"))
-    (is (str/includes? page "MCP servers (node/npm) — 1"))
-    (is (str/includes? page "npm exec chiasmus"))
-    (is (str/includes? page "coordinator pid 10"))
-    (is (< (str/index-of page "Claude sessions") (str/index-of page "MCP servers")))))
-
-(deftest host-page-shows-the-gate-and-offers-idle-sessions-without-stopping-them
-  (let [gate {:measured? false :unmeasured #{:pressure} :pressure nil :available-bytes 1
-              :leases  [{:id "1-1-1" :kind :session-start :cost-bytes 2400000000 :holder 70 :covers #{} :nested-in nil}]
-              :waiters [{:kind :fukan :priority 0 :arrival 5 :holder 80 :nested-in "1-1-1"}]}
-        page (views/host-fragment
-              (host-view/host-model reading nil 10
-                                    {:gate gate
-                                     :idle {:readable? true
-                                            :sessions [{:project "brian" :session "quiz"
-                                                        :bytes 4000000000 :idle-ms 10800000}]}}))]
-    (is (str/includes? page "memory gate unmeasured — cannot read pressure, which holds no start back"))
-    (is (not (str/includes? page "anyway")) "the reading that was taken still refuses")
-    (is (str/includes? page "session-start"))
-    (is (str/includes? page "Waiting, in the order they will start"))
-    (is (str/includes? page "brian/quiz"))
-    (is (str/includes? page "3 h"))
-    (is (not (str/includes? page "<button")) "offered, never stopped from here"))
-  (testing "a blind fleet offers nothing rather than reading as nothing idle"
-    (let [page (views/host-fragment (host-view/host-model reading nil 10 {:idle {:readable? false :sessions []}}))]
-      (is (str/includes? page "Not every activity probe answered")))))

@@ -2758,13 +2758,6 @@
                    (str (:approved counts) " approved · " (:skipped counts) " skipped"))
                  more]})))
 
-(def ^:private host-kind-label
-  {:claude   "Claude sessions"
-   :mcp      "MCP servers (node/npm)"
-   :repl     "REPLs and app servers"
-   :postgres "postgres"
-   :other    "other processes"})
-
 (defn- gate-line
   "The memory admission gate in one line: whether it measured, what it holds and what waits. Absent
    when the model was not asked for it; said when it could not be read. Unmeasured names the
@@ -2790,7 +2783,7 @@
         :else                    (str (quot ms 86400000) " days")))
 
 (defn- gate-section
-  "The gate on the host page: each lease and each waiter, the waiters in the order they will be
+  "The gate on the Machine page: each lease and each waiter, the waiters in the order they will be
    admitted."
   [{:keys [gate] :as host}]
   (when (contains? host :gate)
@@ -2817,33 +2810,6 @@
             (for [{:keys [kind priority holder nested-in]} (:waiters gate)]
               [:tr [:td (name kind)] [:td priority] [:td holder] [:td.mono (or nested-in "—")]])])))))))
 
-(defn- idle-section
-  "The sessions up and idle past the fleet's declared period, dearest first — the ones a person
-   could stop to make room. Offered, never stopped: stopping one is the person's act, on the
-   Operations panel."
-  [{:keys [idle] :as host}]
-  (when (contains? host :idle)
-    (list
-     [:h3 "Idle sessions"]
-     (cond
-       (nil? idle)
-       [:p.ops-empty "The fleet could not be read."]
-
-       (not (:readable? idle))
-       [:p.ops-empty "Not every activity probe answered, so nothing is offered as idle."]
-
-       (empty? (:sessions idle))
-       [:p.ops-empty "No session is idle past the declared period."]
-
-       :else
-       (list
-        [:div.meta "Up, and nobody has driven them for a while — candidates to stop to make room:"]
-        [:table
-         [:tr [:th "session"] [:th "memory"] [:th "idle"]]
-         (for [{:keys [project session bytes idle-ms]} (:sessions idle)]
-           [:tr [:td (str project "/" session)] [:td (process/human-bytes bytes)]
-            [:td (duration-words idle-ms)]])])))))
-
 (defn- host-figures
   "The host's figures as lines, shared by the card and its page so the two cannot disagree. A
    figure the host did not give says so rather than reading as zero."
@@ -2868,11 +2834,12 @@
      (gate-line host)]))
 
 (defn- host-card
-  "The host card: what the machine nido runs on has left, and what nido's processes cost. Toned
-   only when a threshold in `nido.coordinator.view.host` is crossed; the reasons are its headline."
+  "The host card: what the machine nido runs on has left, and what nido's processes cost — a live
+   glance that opens the Machine page. Toned only when a threshold in `nido.coordinator.view.host`
+   is crossed; the reasons are its headline."
   [{:keys [unreadable need] :as host}]
   (ops-card
-   {:href     "/operations/host"
+   {:href     "/operations/machine"
     :title    "Host"
     :headline (cond unreadable  "could not be read"
                     need        (str/join " · " (:reasons need))
@@ -3018,50 +2985,296 @@
     (h/raw (sweep-fragment holds))
     (h/raw (operations-fragment proposals))]))
 
-(defn ^{:malli/schema [:=> [:cat :HostModel] :string]}
-  host-fragment
-  "The host page's body, patched under #host by its poll: the card's figures, the memory gate's
-   leases and waiters, the sessions idle long enough to stop, then each kind's processes,
-   heaviest first."
-  [{:keys [unreadable need kinds coordinator] :as host}]
+;; ── the Machine page ─────────────────────────────────────────────────────────
+
+(defn- clock-time
+  "Epoch ms as the host's local date and minute."
+  [ms]
+  (when ms
+    (.format (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm")
+             (java.time.LocalDateTime/ofInstant (java.time.Instant/ofEpochMilli ms) (java.time.ZoneId/systemDefault)))))
+
+(defn- fmt-bytes [v] (process/human-bytes (long v)))
+(defn- fmt-rate [v] (str (process/human-bytes (long v)) "/s"))
+(defn- fmt-pct [v] (format "%.1f%%" (* 100.0 v)))
+(defn- fmt-ratio [v] (format "%.2f" (double v)))
+(defn- fmt-secs [v]
+  (let [v (double v)]
+    (cond (< v 120) (format "%.1f s" v)
+          (< v 7200) (format "%.1f min" (/ v 60))
+          :else (format "%.1f h" (/ v 3600)))))
+
+(defn- fig
+  "A model Figure through the house figure control, its number written by `fmt`."
+  [f fmt]
+  (cond (number? f) (c/figure {:text (fmt f)})
+        (contains? f :value) (c/figure {:text (fmt (:value f)) :state :partial :why (:partial f)})
+        :else (c/figure {:state :unavailable :why (:unavailable f)})))
+
+(defn- owner-label
+  "Whose a unit is, as a person reads it."
+  [{:keys [lane project ws-id turn trigger-run loop runtime-key service home cluster verb worktree why]}]
+  (case lane
+    :workstream-turn (str "turn " turn " · " project "/" ws-id)
+    :trigger-run     (str "trigger run " project "/" trigger-run)
+    :review-loop     (str "review loop " loop)
+    :runtime-service (str service " · " project (when runtime-key (str "--" runtime-key)))
+    :database        (str "postgres " home "/" cluster)
+    :fukan-check     (str "fukan " verb " · " worktree)
+    :nido-service    (str "nido " service)
+    :unattributed    (str "unattributed — " why)
+    (str lane)))
+
+(defn- section-of
+  "A model section's rows through `f`, or why they could not be read."
+  [sec f]
+  (if-let [why (:unreadable sec)]
+    [:p.ops-empty (str "Could not be read: " why)]
+    (f (:rows sec))))
+
+(def ^:private host-now-figures
+  [[:cpu-busy "CPU busy" fmt-pct] [:load1-per-core "load per core 1m" fmt-ratio]
+   [:load5-per-core "5m" fmt-ratio] [:load15-per-core "15m" fmt-ratio]
+   [:psi-cpu-some "PSI cpu some" fmt-pct] [:psi-memory-some "memory some" fmt-pct]
+   [:psi-memory-full "memory full" fmt-pct] [:psi-io-some "io some" fmt-pct]
+   [:psi-io-full "io full" fmt-pct] [:mem-available "memory available" fmt-bytes]
+   [:mem-total "of" fmt-bytes] [:swap-used "swap used" fmt-bytes]
+   [:disk-read "disk read" fmt-rate] [:disk-write "write" fmt-rate]])
+
+(def ^:private trend-format
+  {:cpu-busy fmt-pct :load1-per-core fmt-ratio :load5-per-core fmt-ratio :load15-per-core fmt-ratio
+   :psi-cpu-some fmt-pct :psi-memory-some fmt-pct :psi-memory-full fmt-pct :psi-io-some fmt-pct
+   :psi-io-full fmt-pct :mem-available fmt-bytes :mem-total fmt-bytes :swap-used fmt-bytes
+   :disk-read fmt-rate :disk-write fmt-rate :disk-free fmt-bytes})
+
+(def ^:private charted
+  "The trends drawn as charts; every trend's p50, p95 and max is in the table beneath."
+  [:cpu-busy :load1-per-core :psi-cpu-some :psi-memory-some :psi-io-some :mem-available :swap-used
+   :disk-read :disk-write])
+
+(defn- trend-name [{:keys [metric unit]}] (str (name metric) (when unit (str " " unit))))
+
+(defn- host-section [{:keys [host]}]
+  (list
+   [:h3 "The host now"]
+   [:div.meta "cores " (fig (:cores host) str)]
+   (for [[k label fmt] host-now-figures]
+     [:span.meta (str label " ") (fig (get-in host [:now k]) fmt) " · "])
+   (when (seq (:mounts host))
+     [:table
+      [:tr [:th "mount"] [:th "free"] [:th "size"]]
+      (for [{:keys [unit free size]} (:mounts host)]
+        [:tr [:td.mono unit] [:td (fig free fmt-bytes)] [:td (fig size fmt-bytes)]])])))
+
+(defn- spike-events [{:keys [events]}]
+  (if (empty? events)
+    "no session or run started or stopped in its span"
+    (str/join ", " (for [{:keys [event owner]} events] (str (name event) " " (owner-label owner))))))
+
+(defn- trends-section [{:keys [host]}]
+  (let [by (into {} (map (juxt :metric identity)) (remove :unit (:trends host)))]
+    (list
+     [:h3 "Over the window"]
+     (for [k charted :let [{:keys [points spikes]} (by k)] :when (seq points)]
+       (list
+        [:div.meta (name k)]
+        (c/chart {:label (name k)
+                  :series [{:label (name k) :points (mapv (juxt :t :v) points)}]
+                  :marks (for [sp spikes] {:x (:t sp) :label (str "spike at " (clock-time (:t sp)) ": " (spike-events sp))})})
+        (for [sp spikes]
+          [:div.meta (str "spike " (clock-time (:t sp)) " · " ((trend-format k fmt-ratio) (:v sp)) " — " (spike-events sp))])))
+     [:table
+      [:tr [:th "trend"] [:th "p50"] [:th "p95"] [:th "max"] [:th "spikes"]]
+      (for [{:keys [metric p50 p95 max spikes] :as tr} (:trends host)
+            :let [fmt (trend-format metric fmt-ratio)]]
+        [:tr [:td (trend-name tr)] [:td (fig p50 fmt)] [:td (fig p95 fmt)] [:td (fig max fmt)]
+         [:td (count spikes)]])])))
+
+(def ^:private top-consumers 25)
+
+(defn- owners-section [{:keys [owners]}]
+  (list
+   [:h3 "Top consumers by owner"]
+   [:div.meta (str (count owners) " units; the " (min top-consumers (count owners)) " holding the most memory now:")]
+   [:table
+    [:tr [:th "owner"] [:th "workstream"] [:th "memory now"] [:th "peak"] [:th "CPU in window"]
+     [:th "CPU lifetime"] [:th "read"] [:th "written"]]
+    (for [{:keys [unit owner workstream mem-now mem-peak cpu-seconds-window cpu-seconds io-read io-write]}
+          (take top-consumers owners)]
+      [:tr [:td {:title unit} (owner-label owner)]
+       [:td.mono (when workstream (str/join "/" workstream))]
+       [:td (fig mem-now fmt-bytes)] [:td (fig mem-peak fmt-bytes)]
+       [:td (fig cpu-seconds-window fmt-secs)] [:td (fig cpu-seconds fmt-secs)]
+       [:td (fig io-read fmt-bytes)] [:td (fig io-write fmt-bytes)]])]))
+
+(defn- rollup-table [label rows key-label]
+  [:table
+   [:tr [:th label] [:th "units"] [:th "memory now"] [:th "largest unit's peak"] [:th "CPU"]
+    [:th "read"] [:th "written"] [:th "mean memory in window"]]
+   (for [{:keys [units mem-now largest-unit-peak cpu-seconds io-read io-write mean-mem] :as r} rows]
+     [:tr [:td (key-label r)] [:td units]
+      [:td (fig mem-now fmt-bytes)] [:td (fig largest-unit-peak fmt-bytes)] [:td (fig cpu-seconds fmt-secs)]
+      [:td (fig io-read fmt-bytes)] [:td (fig io-write fmt-bytes)] [:td (fig mean-mem fmt-bytes)]])])
+
+(defn- rollups-section [{:keys [rollups]}]
+  (list
+   [:h3 "By workstream"]
+   (section-of (:workstreams rollups)
+               #(rollup-table "workstream" % (fn [{:keys [key title stage]}]
+                                               (str (or title (str/join "/" key)) " · " (some-> stage name)))))
+   [:h3 "By lane"]
+   (rollup-table "lane" (:lanes rollups) (comp name :key))
+   [:h3 "By stage"]
+   (section-of (:stages rollups) #(rollup-table "stage" % (comp name :key)))))
+
+(defn- members-section [{:keys [jvms databases]}]
+  (list
+   [:h3 "JVMs"]
+   (if (empty? jvms)
+     [:p.ops-empty "No JVM was read."]
+     [:table
+      [:tr [:th "unit owner"] [:th "pid"] [:th "heap used"] [:th "heap capacity"] [:th "GC"] [:th "threads"]
+       [:th "metaspace"] [:th "memory"]]
+      (for [{:keys [unit owner label figures]} jvms]
+        [:tr [:td {:title unit} (owner-label owner)] [:td label]
+         [:td (fig (:heap-used figures) fmt-bytes)] [:td (fig (:heap-capacity figures) fmt-bytes)]
+         [:td (fig (:gc-seconds figures) fmt-secs)] [:td (fig (:threads figures) str)]
+         [:td (fig (:metaspace-used figures) fmt-bytes)] [:td (fig (:mem-now figures) fmt-bytes)]])])
+   [:h3 "Databases"]
+   (if (empty? databases)
+     [:p.ops-empty "No database was read."]
+     [:table
+      [:tr [:th "cluster"] [:th "database"] [:th "size"] [:th "memory"]]
+      (for [{:keys [unit owner label figures]} databases]
+        [:tr [:td {:title unit} (owner-label owner)] [:td label]
+         [:td (fig (:size figures) fmt-bytes)] [:td (fig (:mem-now figures) fmt-bytes)]])])))
+
+(defn- landed-section [{:keys [landed]}]
+  (list
+   [:h3 "The cost of each landed change"]
+   (section-of landed
+               (fn [rows]
+                 (if (empty? rows)
+                   [:p.ops-empty "Nothing has landed."]
+                   [:table
+                    [:tr [:th "landed"] [:th "change"] [:th "workstream"] [:th "CPU"] [:th "read"] [:th "written"]
+                     [:th "largest unit's peak"] [:th "mean memory"] [:th "disk"]]
+                    (for [{:keys [at landed-as landing-title title project ws-id cpu-seconds io-read io-write
+                                  largest-unit-peak mean-mem disk grain]} rows]
+                      [:tr [:td (clock-time at)] [:td.mono {:title (or landing-title "")} landed-as]
+                       [:td {:title (str project "/" ws-id)} (or title ws-id)]
+                       [:td (fig cpu-seconds fmt-secs) (when grain [:span.meta {:title grain} " ·"])]
+                       [:td (fig io-read fmt-bytes)] [:td (fig io-write fmt-bytes)]
+                       [:td (fig largest-unit-peak fmt-bytes)] [:td (fig mean-mem fmt-bytes)]
+                       [:td (fig disk fmt-bytes)]])])))))
+
+(defn- waste-section [{:keys [waste] :as m}]
+  (list
+   [:h3 "Idle and resident"]
+   (section-of (:idle waste)
+               (fn [rows]
+                 (if (empty? rows)
+                   [:p.ops-empty "No session is idle past the declared period."]
+                   (list
+                    [:div.meta "Up, and nobody has driven them for a while — candidates to stop to make room. Offered, never stopped from here:"]
+                    [:table
+                     [:tr [:th "session"] [:th "its service scopes now"] [:th "repl RSS (the fleet's measure)"] [:th "idle"]]
+                     (for [{:keys [project session mem repl-rss idle-ms units]} rows]
+                       [:tr [:td {:title (str/join ", " units)} (str project "/" session)]
+                        [:td (fig mem fmt-bytes)] [:td (fig repl-rss fmt-bytes)] [:td (duration-words idle-ms)]])]))))
+   (gate-section m)
+   [:h3 "Spent on failed or redone work"]
+   [:div.meta "CPU of run scopes whose turn failed or was cancelled, and of agents of review loops that ended interrupted or failed: "
+    (fig (:failed-or-redone-cpu waste) fmt-secs)]
+   (section-of (:failed-or-redone waste)
+               (fn [rows]
+                 (when (seq rows)
+                   [:table
+                    [:tr [:th "owner"] [:th "why"] [:th "CPU"]]
+                    (for [{:keys [unit owner why cpu-seconds]} rows]
+                      [:tr [:td {:title unit} (owner-label owner)] [:td why] [:td (fig cpu-seconds fmt-secs)]])])))))
+
+(defn- saturation-section [{:keys [saturation]}]
+  (list
+   [:h3 "Saturation"]
+   [:div.meta "CPU busy " (fig (:cpu-busy saturation) fmt-pct)
+    " · load per core " (fig (:load-per-core saturation) fmt-ratio)
+    (for [[k f] (sort-by key (:psi saturation))] (list " · " (name k) " " (fig f fmt-pct)))]
+   [:div.meta "turn queue wait " (fig (:turn-queue-wait saturation) fmt-secs)
+    " · admission wait " (fig (:admission-wait saturation) fmt-secs)
+    " · slot occupancy " (fig (:slot-occupancy saturation) fmt-pct)]
+   (when (seq (:concurrency saturation))
+     (list [:div.meta "Runs and review agents live at each pass that changed them"]
+           (c/chart {:label "live run and agent scopes"
+                     :series [{:label "live" :points (mapv vec (:concurrency saturation))}]})))
+   [:h3 "Trigger runs in the window"]
+   (section-of (:trigger-waits saturation)
+               (fn [rows]
+                 (if (empty? rows)
+                   [:p.ops-empty "No trigger fired in this window."]
+                   [:table
+                    [:tr [:th "run"] [:th "trigger"] [:th "fired"] [:th "wait for its scope"] [:th "run time"]]
+                    (for [{:keys [project id trigger fired-at wait run-time]} rows]
+                      [:tr [:td.mono (str project "/" id)] [:td trigger] [:td (clock-time fired-at)]
+                       [:td (fig wait fmt-secs)] [:td (fig run-time fmt-secs)]])])))))
+
+(defn- unattributed-section [{:keys [unattributed malformed]}]
+  (list
+   [:h3 "Unattributed"]
+   [:div.meta (str (:units unattributed) " units whose name says no owner: memory now ")
+    (fig (:mem-now unattributed) fmt-bytes) " · CPU " (fig (:cpu-seconds unattributed) fmt-secs)]
+   (when (seq malformed)
+     (list [:h3 "Left out"]
+           (for [{:keys [source why]} malformed] [:div.meta (str source " — " why)])))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :MachineModel]] :string]}
+  machine-fragment
+  "The Machine page's body for one window, patched under #machine by its poll: the host now, its
+   trends with spikes and the events beside them, the top consumers by owner, the rollups, JVMs
+   and databases, the cost of each landed change, the idle-resident sessions and the gate, waste
+   and saturation — each figure as the model gives it, a partial or unavailable one saying why.
+   `machine` is nil until the window's first model is computed."
+  [machine]
   (str
    (h/html
-    [:div {:id "host"}
-     (if unreadable
-       [:p.ops-empty "The host could not be read."]
-       (list
-        (when need
-          [:div.ops-head [:strong.host-needs (str "Needs you: " (str/join " · " (:reasons need)))]])
-        (for [l (host-figures host) :when l] [:div.meta l])
-        (when coordinator
-          [:div.meta (str "coordinator pid " (:pid coordinator)
-                          (when-let [r (:rss-bytes coordinator)] (str " · " (process/human-bytes r))))])
-        (gate-section host)
-        (idle-section host)
-        [:p.meta.host-note
-         "Grouped from every process your account runs, by command and parent: a process that is "
-         "none of these counts as the kind of its nearest parent that is. Claude Code's own "
-         "spare sessions count as Claude sessions; what no kind claims is listed under other."]
-        (for [{:keys [kind rss-bytes processes] n :count} kinds]
-          (list
-           [:h3 (str (host-kind-label kind) " — " n " · " (process/human-bytes rss-bytes))]
-           (when (seq processes)
-             [:table
-              [:tr [:th "pid"] [:th "memory"] [:th "command"]]
-              (for [{:keys [pid rss-bytes command]} processes]
-                [:tr [:td pid] [:td (process/human-bytes rss-bytes)]
-                 [:td.mono {:title command}
-                  (if (> (count command) 140) (str (subs command 0 140) "…") command)]])])))))])))
+    [:div {:id "machine"}
+     (cond
+       (nil? machine)
+       [:p.ops-empty "This window's model is being computed; it appears within a minute."]
 
-(defn ^{:malli/schema [:=> [:cat :map :HostModel] :any]}
-  host-page
-  "The host on its own page — what the Host card summarises, down to each process."
-  [ctx host]
-  (shell
-   (assoc ctx :active :operations :title "Host")
-   [:div.ops-col {:data-on-interval__duration.5s (when-visible "@get('/_fragment/operations/host')")}
-    (ops-crumb "Host")
-    (h/raw (host-fragment host))]))
+       (:unreadable machine)
+       [:p.ops-empty (str "The machine could not be read: " (:unreadable machine))]
+
+       :else
+       (list
+        [:div.meta (str "Computed " (clock-time (:at machine)) " · read from "
+                        (case (:tier machine) :raw "raw points" :1m "1-minute buckets" :1h "hour buckets")
+                        (when-let [f (:store-from machine)] (str " · measured since " (clock-time f))))]
+        [:div.meta "≈ marks a partial figure and — an unavailable one; each says why on hover."]
+        (host-section machine)
+        (trends-section machine)
+        (owners-section machine)
+        (rollups-section machine)
+        (members-section machine)
+        (landed-section machine)
+        (waste-section machine)
+        (saturation-section machine)
+        (unattributed-section machine)))])))
+
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :MachineModel]] :any]}
+  machine-page
+  "The machine on its own page: tabs for the window — 1h, 24h, 7d — kept in the URL, over the
+   model's body. `ctx` carries the window under `:window`."
+  [ctx machine]
+  (let [w (name (or (:window ctx) (:window machine) :1h))]
+    (shell
+     (assoc ctx :active :operations :title "Machine")
+     [:div.ops-col {:data-on-interval__duration.15s
+                    (when-visible (str "@get('/_fragment/operations/machine?window=" w "')"))}
+      (ops-crumb "Machine")
+      (c/tabs {} (for [k ["1h" "24h" "7d"]]
+                   {:label k :href (str "/operations/machine?window=" k) :current? (= k w)}))
+      (h/raw (machine-fragment machine))])))
 
 (defn ^{:malli/schema [:=> [:cat :map [:maybe :map]] :any]}
   recovery-page

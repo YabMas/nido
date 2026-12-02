@@ -1,17 +1,17 @@
 (ns nido.coordinator.view.host
-  "The host as the Operations card and its page read it: load against cores, memory, the volume
-   ~/.nido lives on, the coordinator's CPU share, and the processes grouped the way a person thinks
-   of them — and whether any of it needs a person.
+  "The host as the Operations card reads it, live: load against cores, memory, the volume ~/.nido
+   lives on, the coordinator's CPU share, and the processes grouped the way a person thinks of
+   them — and whether any of it needs a person. What nido's work used of the machine, by owner and
+   over time, is `nido.coordinator.view.machine`'s.
 
    A pure read model: handed two host readings (`nido.platform.host/read-host`), the
-   coordinator's pid and — for the page — the memory gate's status and the fleet's idle sessions,
-   it derives. It reads nothing and keeps nothing; the server holds the two
-   readings, because a CPU share is a rate and a rate needs the reading before.
+   coordinator's pid and the memory gate's status, it derives. It reads nothing and keeps nothing;
+   the server holds the two readings, because a CPU share is a rate and a rate needs the reading
+   before.
 
-   The groups are the reading user's processes, not provably nido's: session REPLs and postgres
-   are reparented to init, and Claude Code's own daemon keeps spare claude processes nido never
-   started, so ownership cannot be read cheaply. What no kind claims lands in :other, which is
-   where a pile-up of stray shells shows."
+   The groups are the reading user's processes by kind — a glance at what is resident, not who it
+   is for: that is read from the scopes' names, by the machine model. What no kind claims lands
+   in :other, which is where a pile-up of stray shells shows."
   (:require [clojure.string :as str]))
 
 (def memory-available-floor
@@ -118,33 +118,19 @@
                           (str n (if (= 1 n) " start" " starts") " waiting for memory"))))]
     (when (seq reasons) {:tone :you :reasons reasons})))
 
-(defn- idle-model
-  "The sessions up and idle past the fleet's declared period, dearest first, as a person reads
-   them; `:readable? false` when the fleet's activity probes did not all answer, so that an empty
-   list is never read as nothing being idle."
-  [{:keys [readable? sessions]}]
-  {:readable? (boolean readable?)
-   :sessions  (vec (for [{:keys [project session bytes idle-ms]} sessions]
-                     {:project (str project) :session (str session)
-                      :bytes bytes :idle-ms idle-ms}))})
-
 (defn ^{:malli/schema [:=> [:cat [:maybe :HostReading] [:maybe :HostReading] [:maybe :int]
-                            [:? [:maybe [:map [:gate {:optional true} [:maybe :GateStatus]]
-                                         [:idle {:optional true} [:maybe :map]]]]]]
+                            [:? [:maybe [:map [:gate {:optional true} [:maybe :GateStatus]]]]]]
                        :HostModel]}
   host-model
-  "The card and page model: `{:unreadable :host}` when there is no reading, else the figures the
+  "The card's model: `{:unreadable :host}` when there is no reading, else the figures the
    reading held — each nil where the host did not give it — with `:need` nil, or `{:tone :you
    :reasons [..]}` past a threshold. `previous` is the reading before (nil on the first);
    `coordinator-pid` nil when no coordinator runs.
 
-   `context` carries what the host page shows besides the reading: `:gate`, the memory admission
-   gate's status (nil when it could not be read), and `:idle`, the sessions up and idle past the
-   fleet's declared period — `{:readable? :sessions [{:project :session :bytes :idle-ms}]}`, nil
-   when the fleet could not be read. Each is the model's own key of that name, absent with no
-   context; nothing here stops a session."
+   `context` carries `:gate`, the memory admission gate's status (nil when it could not be read),
+   the model's own key of that name, absent with no context."
   ([reading previous coordinator-pid] (host-model reading previous coordinator-pid nil))
-  ([reading previous coordinator-pid {:keys [gate idle] :as context}]
+  ([reading previous coordinator-pid {:keys [gate] :as context}]
    (if (nil? reading)
      {:unreadable :host}
      (let [{:keys [cores load memory disk processes]} reading
@@ -154,6 +140,5 @@
                       :disk        (some-> disk disk-model)
                       :coordinator (coordinator-model reading previous coordinator-pid)
                       :kinds       (some-> processes (kinds-model coordinator-pid))}
-               (contains? context :gate) (assoc :gate gate)
-               (contains? context :idle) (assoc :idle (some-> idle idle-model)))]
+               (contains? context :gate) (assoc :gate gate))]
        (assoc m :need (need m))))))

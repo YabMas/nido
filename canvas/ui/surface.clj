@@ -71,7 +71,8 @@
    meter that shows a fraction (the fleet bar's fill), the sparkline that draws a series (a
    drain's census trend), the tabs that link a page's views, the stat that shows one key figure,
    the steps that show a sequence and where it stands, the chart that draws readings over time with marks (a drain's
-   burndown), and the hidden and file inputs.
+   burndown), the figure that shows one measured number, partial or unavailable with why, and the
+   hidden and file inputs.
 
    Its interface is one public function per kind, returning that control's hiccup over the
    caller's own attributes (data-bind, data-on:*, placeholder, label, title) and a closed set of
@@ -123,6 +124,10 @@
     "A series of readings over time as a line, with labelled marks at given times — a landing, a
      change of recipe — and breaks where the series restarts: its points computed into the SVG's
      own geometry, no style attribute, and the readings and marks in its accessible name."
+    {:signature [:=> [:catn [:attrs :map]] :any]})
+  (Operation figure
+    "One measured number as text: whole, partial (marked, with why) or unavailable (a dash, with
+     why) — so a partial figure never reads as a whole one, nor a missing one as zero."
     {:signature [:=> [:catn [:attrs :map]] :any]})
   (Operation hidden-input "A value the page's script writes and a signal reads."
     {:signature [:=> [:catn [:attrs :map]] :any]})

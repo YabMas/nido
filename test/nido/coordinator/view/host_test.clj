@@ -109,16 +109,14 @@
     (is (= {:total-bytes 100 :used-bytes 40 :available-bytes 60 :swap-used-bytes 1} (:memory m)))
     (is (= (* 81 gib) (get-in m [:disk :used-bytes])))))
 
-(deftest the-page-model-carries-the-gate-and-the-idle-sessions
+(deftest the-model-carries-the-gate
   (let [gate {:measured? true :pressure 0.0 :available-bytes (* 58 gib)
               :leases  [{:id "1-1-1" :kind :fukan :cost-bytes (* 3 gib) :holder 70 :covers #{71} :nested-in nil}]
               :waiters [{:kind :agent-run :priority 0 :arrival 5 :holder 80 :nested-in nil}]}
-        idle {:readable? true
-              :sessions  [{:project "brian" :session "quiz" :bytes (* 4 gib) :idle-ms 7200000}]}
-        m    (sut/host-model (reading) nil 10 {:gate gate :idle idle})]
+        m    (sut/host-model (reading) nil 10 {:gate gate})]
     (is (= gate (:gate m)))
-    (is (= [{:project "brian" :session "quiz" :bytes (* 4 gib) :idle-ms 7200000}] (:sessions (:idle m))))
-    (testing "a start the gate holds back needs a person, who can stop an idle session for it"
+    (is (not (contains? m :idle)) "the idle sessions are the Machine page's, not the card's")
+    (testing "a start the gate holds back needs a person"
       (is (= ["1 start waiting for memory"] (:reasons (:need m)))))
     (testing "absent when not asked for; nil when it could not be read"
       (is (not (contains? (sut/host-model (reading) nil 10) :gate)))
