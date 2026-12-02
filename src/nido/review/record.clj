@@ -5816,9 +5816,9 @@
    because the judge cannot and would be asked again every round while the record is called
    sufficient over it.
 
-   None for an id in `accepted`, the claims a person accepted as unchecked (the design's
-   :accepted-unchecked): that the code cannot settle it is what they accepted, and an amender
-   ruling on it — rewording it, moving it to :open, dropping it — would undo their decision.
+   None for an id in `accepted`, the claims a person decided (`person-decided`): accepted as
+   unchecked, or held by their grant. Every repair the finding offers — rewording
+   it, moving it to :open, dropping it — changes what they decided, which the amend guard refuses.
 
    :unsettled is the run's length and :reasons each reading's; :cites is empty, since what the
    finding points at is the subject's absence of evidence, which no site holds."
@@ -7868,10 +7868,10 @@
    who reads next, does not share its tools — so one standing on a single confirmation (`single`
    of `standing`, or an `owed` or carried reading marked :first-reading) is still owed its second.
 
-   An id in `accepted` — a claim a person accepted as unchecked, its evidence owed to the build or
-   the landing (the design's :accepted-unchecked) — that this reading declared unchecked is not
-   :read-once on that account: no further reading of the code can pair it, and the person has
-   already said the design goes on without one.
+   An id in `accepted` — a claim a person decided (`person-decided`): accepted as unchecked, its
+   evidence owed to the build or the landing, or held by their grant — that this
+   reading declared unchecked is not :read-once on that account: no further reading of the code can
+   pair it, and no amendment may change it without them.
 
    `asked` is the ids the round owes a ruling on. :read-once holds no other, because the reading
    after it pairs them only by reading them again, and an id it was not asked about can go
@@ -10119,11 +10119,21 @@
    "next judge reads as provenance must not credit a person with what a judge asked.\n"
    (level-reminder :commitment))))
 
-(defn- design-grant-held
-  "`grant-held` of `design` by the grants it stands on, or empty when the ledger names none."
+(defn- person-decided
+  "The claim ids of `design` a person decided, as {:granted :decided}: :granted those a grant holds
+   at their text (`grant-held`), and :decided those together with the ones they accepted as
+   unchecked (:accepted-unchecked). No amendment may change a decided claim without them, so one
+   the code cannot settle is no defect an amender can repair.
+
+   `answered`'s :authored is not among them: it counts a session's records as a person's, and a
+   claim the session wrote that the code cannot settle is still the amender's to restate."
   [project ws-id design]
-  (try (grant-held (:grant-holds (answered project ws-id design)) design)
-       (catch Exception _ #{})))
+  (let [granted (if (and project design)
+                  (try (grant-held (:grant-holds (answered project ws-id design)) design)
+                       (catch Exception _ #{}))
+                  #{})]
+    {:granted granted
+     :decided (into (report/accepted-unchecked-ids design) granted)}))
 
 (defn- person-entry-since?
   "Whether anything a person writes is on the ledger after entry `n`: a design they wrote, an
@@ -10367,6 +10377,7 @@
         ;; the person it asks.
         stands? (complement report/proceeds?)
         lost    (ledger-lost ctx ledger)
+        decided (person-decided project ws-id design)
         reused  (standing-judgement ctx ledger :design-decision :design-seq design reading stands?)
         newest  (newest-judgement ledger :design-decision :design-seq design)
         again   (rejudged ctx ledger design reading newest stands?)
@@ -10393,7 +10404,7 @@
                                        :carried (carried-readings ctx design)
                                        :ask (carried-ask ctx design)
                                        :held (run-held-clauses project ws-id :design-decision run-id)
-                                       :accepted (report/accepted-unchecked-ids design)
+                                       :accepted (:decided decided)
                                        :asked asked
                                        :unread-amendment? (unread-amendment? ctx)})))
         ;; As the baseline round counts it, over the design's own lineage and this decision — which,
@@ -10414,9 +10425,9 @@
                                                       (unchecked-running
                                                        (conj (in-span project ws-id (ws/entries-of project ws-id :design-decision))
                                                              record))
-                                                      (report/accepted-unchecked-ids design))
+                                                      (:decided decided))
                                   (when listing
-                                    (drifted-statements design listing (design-grant-held project ws-id design)))))
+                                    (drifted-statements design listing (:granted decided)))))
                     [])
         ;; Every append below writes `record`; a reused one is on the ledger already.
         put!    (fn [ledger record] (if reused (reused-answer reused) (append! ledger record)))

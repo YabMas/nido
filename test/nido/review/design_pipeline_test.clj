@@ -2770,6 +2770,35 @@
            (is (= :cleared (:status out)) "and does not by itself hold the design back from clearing")
            (is (nil? (:read-once (last @appended))))))))))
 
+;; Watched (design-loop-ed08ed5a, -8b219fe3, -37c5f8ed): a claim a person's grant held came back
+;; unchecked twice and was handed to the amender, whose every repair — reword, move to :open, drop —
+;; the grant guard refused; the run then asked the person about what they had already granted.
+(deftest a-subject-a-person-granted-is-not-handed-to-the-amender
+  (let [shrug   {:id "rounded-once" :reason "only the landing run shows it"}
+        earlier (assoc (decision :proceed :checks [(check :relation-honest :held)])
+                       :seq 5 :unchecked [shrug])
+        read    (assoc (decision :proceed :checks [(check :relation-honest :held)]) :unchecked [shrug])
+        judge   (fn [answers]
+                  (let [appended (atom [])
+                        out      (atom nil)]
+                    (judging-a-model-design
+                     read appended
+                     (fn []
+                       (with-redefs [ws/entries-of   (fn [_ _ kind] (if (= :design-decision kind) [earlier] []))
+                                     record/answered (fn [& _] answers)]
+                         (reset! out (run record/design-judge-stage (ctx))))))
+                    [@out (last @appended)]))]
+    (let [[out appended] (judge {:grant-holds {"rounded-once" (#'record/clauses "a total is rounded exactly once")}})]
+      (is (empty? (:findings out)) "what the person granted is no defect for an amender")
+      (is (= :cleared (:status out)) "nor does it hold the design back from clearing")
+      (is (nil? (:read-once appended))))
+    (let [[out] (judge {:grant-holds {"rounded-once" (#'record/clauses "a total is rounded at checkout")}})]
+      (is (= [["rounded-once"]] (map :claim-ids (:findings out)))
+          "a grant of other words holds nothing the record now states"))
+    (let [[out] (judge {:authored #{"rounded-once"}})]
+      (is (= [["rounded-once"]] (map :claim-ids (:findings out)))
+          ":authored counts a session's own records too, so a claim it names is still the amender's"))))
+
 (deftest an-accepted-subject-read-once-and-then-unchecked-does-not-hold-the-run
   (let [appended  (atom [])
         holds     (assoc (decision :proceed :checks [(check :relation-honest :held)])
