@@ -2592,17 +2592,6 @@
     (is (str/includes? p "Ask the person only what the amended record still leaves\n             open")
         "the person is asked only once the amendment has made the claim say one thing")))
 
-(deftest a-grant-bounds-what-a-derivable-repair-may-settle
-  ;; A judge filed a re-keying of stored summaries as derivable because "the grants already cover
-  ;; the scope and cost decisions", and the amender widened what the person had granted unasked.
-  (let [p (record/design-prompt {:design design :answers {:grant {:seq 4 :self? true}}})]
-    (is (str/includes? p "its scope, its cost, what it\nstores and how that is keyed")
-        "the judge sets a repair against the grant before calling it no new human decision")
-    (is (str/includes? p "changes what the\ngrant covers, the repair is a choice the grant never made — for_person")
-        "a repair that widens a grant is the person's to choose")
-    (is (not (str/includes? (record/design-prompt {:design design}) "A grant also bounds"))
-        "with no grant there is nothing a repair can widen")))
-
 (deftest the-judge-reads-why-a-person-last-rewrote-the-record
   ;; A mid-build amendment said "noticed while building", and the judge, shown none of it, asked
   ;; whether the whole change was worth executing at XL.
@@ -3932,21 +3921,24 @@
 
 ;; ── Holding an amendment to what a person granted or wrote ─────────────────
 
-(deftest a-person-written-record-is-flagged-and-its-why-is-not-amend-authority
+(deftest a-person-written-record-names-its-claims-and-its-why-is-not-amend-authority
   ;; Watched (ws-20261013-9d71b9): on the person's own record the judge read "what changed since it:
   ;; none" and narrowed it as a derivable repair. (0dca52): a carried :why saying "every mobile
   ;; response" was cited as authority to widen a claim the same record scoped to two routes.
-  (let [ledger {24 (assoc design :seq 24)
-                30 (assoc design :seq 30 :supersedes {:seq 24 :why "every mobile response"})}
+  (let [mine   (assoc design :model {:claims [{:id "routes" :statement "Two routes respond."}
+                                                  {:id "paired" :statement "The fields are paired."}]})
+        ledger {24 (assoc mine :seq 24)
+                30 (assoc mine :seq 30 :supersedes {:seq 24 :why "every mobile response"})}
         a      (answered-over ledger 30)
-        p      (record/design-prompt {:design (get ledger 30) :answers a})]
-    (is (true? (:authored? a)) "a record a person wrote says so")
-    (is (str/includes? p "A PERSON WROTE THIS RECORD. Narrowing any of its claims")
-        "the judge is told narrowing it is the person's scope, not a derivable repair")
+        p      (record/design-prompt {:design (get ledger 30) :answers a})
+        ids    ["routes" "paired"]]
+    (is (= (set ids) (set (:authored a))) "every claim of a record a person wrote is theirs")
+    (is (str/includes? p (str "WRITTEN BY A PERSON: " (str/join ", " (map #(str "[" % "]") (sort ids)))))
+        "the judge is told by id which claims narrowing is the person's scope")
     (is (str/includes? p "The disagreement goes to asks, never to amend")
         "a :why disagreeing with its own record's claims is a question, not an order")
-    (is (nil? (:authored? (answered-over ledger 30 :amended #{30})))
-        "an amender's record is no person's")))
+    (is (not (str/includes? (record/design-prompt {:design (get ledger 30)}) "WRITTEN BY A PERSON"))
+        "with no claim a person wrote, nothing is named")))
 
 (deftest a-claim-a-person-wrote-stays-theirs-through-an-amenders-record
   ;; Watched (ws-20261018-d14cab): a round put a person's claim back on the record it appended, and
@@ -4042,6 +4034,55 @@
                                          (-> (get ledger 10) (update-in [:model :claims] assoc 0 (claim "a" "A holds, since."))
                                              (update-in [:model :claims] assoc 1 (claim "b" "B holds, since.")))))
           "a claim no longer at the text a grant decided is not held"))))
+
+(def ^:private granted-ledger
+  "Design 10 approved at 16 with a note ordering [b] changed: [a] and [c] are held at their text."
+  (let [claim (fn [id text] {:id id :statement text})]
+    {10 (assoc design :seq 10 :model {:claims [(claim "a" "A holds.") (claim "b" "B holds.") (claim "c" "C holds.")]})
+     16 {:format :design-approved :seq 16 :design {:seq 10} :note "fine, but reword b"}}))
+
+(deftest the-judge-is-told-by-id-what-a-grant-holds
+  ;; Judges skipped a paragraph saying in the abstract that a grant bounds a repair, filed repairs
+  ;; of granted claims for the amender, and the guard refused each one after the launch.
+  (let [p (record/design-prompt {:design (get granted-ledger 10) :answers (answered-over granted-ledger 10)})]
+    (is (str/includes? p "HELD BY A GRANT, at their text: [a], [c].")
+        "the held claims are named, and the one the note orders changed is not")
+    (is (not (str/includes? p "A grant also bounds")) "the abstract rule is gone")
+    (is (not (str/includes? (record/design-prompt {:design (get granted-ledger 10)}) "HELD BY A GRANT"))
+        "with no grant nothing is held")))
+
+(deftest a-finding-only-a-granted-claim-could-repair-is-the-persons-before-any-launch
+  ;; design-loop-b4854195, -8e1593b3: amenders spent 4–7 minutes on edits to granted claims that the
+  ;; guard was certain to refuse, and the round asked the person only afterwards.
+  (let [design  (get granted-ledger 10)
+        answers (answered-over granted-ledger 10)
+        held    {:check :goal-served :claim-ids ["a"] :claim "A misses drafts." :needs "A holds for drafts too." :cites ["x"]}
+        mixed   {:claim-id "a" :claim-ids ["a" "b"] :claim "A and B disagree." :cites ["x"]}
+        drift   {:claim-id "c" :claim-ids ["c"] :drift true :claim "canvas/ says otherwise" :cites []}
+        loose   {:check :stratified :claim-ids [] :claim "A cycle." :cites ["x"]}
+        ctx     (#'record/route-granted {:findings [held mixed drift loose]} design answers)
+        [line]  (:granted-held ctx)]
+    (is (= [mixed drift loose] (:findings ctx))
+        "a finding naming an ungranted claim, a drift or no claim stays with the amender")
+    (is (= [held] (:asked-findings ctx)) "the routed finding is the person's, held off the amender")
+    (is (= ["a"] (:claim-ids line)))
+    (is (str/includes? (:because line) "the repair it proposes: A holds for drafts too.")
+        "the judge's repair is the change the person is offered")
+    (is (= {:findings [loose]} (#'record/route-granted {:findings [loose]} design answers))
+        "nothing held, nothing moves")
+    (testing "nothing left for the amender: the round asks without launching it"
+      (let [out (with-redefs-fn {#'ws/amended-seqs (constantly #{})
+                                 #'ws/entry-at-seq (fn [_ _ n] (get granted-ledger n))
+                                 #'ws/entries-of   (fn [_ _ k] (->> (vals granted-ledger) (filter #(= k (:format %))) (sort-by :seq) vec))
+                                 #'record/amend-design!   (fn [& _] (throw (ex-info "launched" {})))
+                                 #'record/asked-on-ledger (fn [out & _] out)}
+                  #(#'record/run-design-amend-stage
+                    {:iter 2 :judged-seq 10 :findings [held]
+                     :record {:recommend :amend}
+                     :config {:ledger [:nido "ws-1"] :run-id "r"}}))]
+        (is (= [:asked :escalate] [(:status out) (:control out)]))
+        (is (= ["a"] (:claim-ids (first (:out-of-reach out)))))
+        (is (false? (:amended? (last (:history out)))))))))
 
 (deftest a-narrowing-back-to-the-records-own-rejection-is-not-held
   ;; Watched (ws-20261018-253ace): the judge ordered a person's claim amended back to the record's
@@ -4739,7 +4780,7 @@
 ;; judge's prompt three times, once per claim.
 (deftest an-ask-filed-under-several-claims-is-shown-the-judge-once
   (let [ask  {:seq 40 :asks "which form stands?" :answered {:seq 41 :why "the first"}}
-        text (#'record/answered-block 50 nil {:asked-of {"admitted" [ask] "one-address" [ask]
+        text (#'record/answered-block 50 nil nil {:asked-of {"admitted" [ask] "one-address" [ask]
                                                           "points"   [{:seq 44 :asks "and points?"}]}})]
     (is (= 1 (count (re-seq #"which form stands\?" text))) "one question, put once")
     (is (str/includes? text "  [admitted, one-address] entry 40: which form stands?\n      answered at entry 41"))

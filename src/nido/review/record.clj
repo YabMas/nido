@@ -1855,8 +1855,6 @@
              the design it replaced was approved
      :asked-for  the :findings entries a person filed after the design they last granted (after
              the chain's root, when nothing was granted), oldest first — {:seq :round :note :items}
-     :authored?  true when `design` itself is on the ledger and a person wrote it: narrowing any of
-             its claims is then their scope, whoever orders it
      :authored   the ids of the claims of `design` a person wrote: each whose `commitment` equals
              that of the same id in a design of its chain a person wrote. Read per claim, so a
              claim an amender's record carries as the person wrote it — a put-back among them —
@@ -2017,7 +2015,6 @@
                                    (lineage-of project ws-id :design-decision :design-seq design)))]
      (cond-> {}
        (seq holds) (assoc :grant-holds holds)
-       (and (:seq design) (person? design)) (assoc :authored? true)
        (seq authored) (assoc :authored authored)
        (seq asked-of) (assoc :asked-of asked-of)
        granted (assoc :grant (cond-> {:seq (:seq granted) :self? (= (:seq granted) (:seq design))}
@@ -2070,12 +2067,15 @@
        "the person wrote both. The disagreement goes to asks, never to amend, and no\n"
        "repair cites the :why as its authority over a claim.\n"))
 
+(declare grant-held)
+
 (defn- answered-block
   "Who reads `asks`, and what is already off the table for it: the design's :open notes, a grant a
    person gave, a reply they wrote into the record, what they asked for, a question already put to
-   one. `judged` is the design's :seq — nil on a record not
+   one, and the claims the amend guard holds — `granted`, held by a grant at their text, and the
+   ones a person wrote (:authored). `judged` is the design's :seq — nil on a record not
    yet on the ledger, which no earlier ask can have been of."
-  [judged open {:keys [grant asked answered-since rewritten asked-for asked-of authored?] :as answers}]
+  [judged open granted {:keys [grant asked answered-since rewritten asked-for asked-of authored] :as answers}]
   (str
      (str "\nWHO READS asks: NOBODY, on a proceed. A proceed clears the design and the build\n"
           "starts; asks is recorded and no one is stopped to read it. A question the build\n"
@@ -2166,20 +2166,15 @@
                                (str "  entry " n (when carried? " (written by a person, carrying a grant)")
                                     (when note (str " — \"" note "\"")) "\n"
                                     (str/join (for [{a :seq q :asks} answered]
-                                                (str "    answering entry " a ": " q "\n"))))))))
-            "A grant also bounds what a repair may settle without a person. Before you file\n"
-            "a finding derivable, or write that a repair needs no new human decision, set\n"
-            "what the repair commits to against this grant: its scope, its cost, what it\n"
-            "stores and how that is keyed. When one way of repairing it changes what the\n"
-            "grant covers, the repair is a choice the grant never made — for_person, and\n"
-            "asks poses it. An amender handed it widens the grant by guessing, and an\n"
-            "amendment changing a claim the grant covers, unless the grant's note names\n"
-            "that claim, is refused and asked whoever filed it.\n"))
-     (when (and authored? (not (:self? grant)))
-       (str "\nA PERSON WROTE THIS RECORD. Narrowing any of its claims — a clause, a disjunct\n"
-            "or a quantifier lost, an exception or a scope condition added — or dropping\n"
-            "one changes the scope they wrote: for_person, and asks poses it, whatever your\n"
-            "repair would make true. An amendment that narrows one is refused and asked.\n"))
+                                                (str "    answering entry " a ": " q "\n"))))))))))
+     (when (seq granted)
+       (str "\nHELD BY A GRANT, at their text: " (str/join ", " (map #(str "[" % "]") granted)) ".\n"
+            "No amender may change these. A finding only a change to them repairs goes to the\n"
+            "person, with your needs as the change proposed: say in needs what it would be.\n"))
+     (when (seq authored)
+       (str "\nWRITTEN BY A PERSON: " (str/join ", " (map #(str "[" % "]") authored)) ".\n"
+            "Narrowing one — a clause, a disjunct or a quantifier lost, an exception or a\n"
+            "scope condition added — or dropping it is their scope: for_person.\n"))
      (when answered-since
        (str "\nANSWERED SINCE. What a person has answered in their own words — a record they\n"
             "wrote, or their answer to a blocker — each with the question it answers, where it\n"
@@ -2631,7 +2626,7 @@
    "asks already. Pose the scope or worth question so it stands whatever the repair\n"
    "writes — a person can grant that now, and need not wait for a record that is\n"
    "still changing. Name a correction in asks only when the question depends on it.\n"
-   (answered-block (:seq design) (:open design) answers)
+   (answered-block (:seq design) (:open design) (sort (grant-held (:grant-holds answers) design)) answers)
    (prior-findings-block (apply dissoc prior (keys settled)))
    (hot-area-section hot checked)
    (stale-block (apply dissoc stale (keys settled)))
@@ -9879,10 +9874,11 @@
    :standing-ask on it (`asked-moves`). `:by-hand` is the :seq of the design under repair when a
    person wrote it, superseding another (`interface-block`). `:secrets-moved` is the decision's: on a
    :recut naming a fixed element's moved secret the amender is told no amendment may move it, not
-   that the decomposition is wrong."
+   that the decomposition is wrong. `:held` is what the amend guard holds of the design, by id:
+   :granted a grant holds at their text (`grant-held`), :authored a person wrote (`answered`)."
   [{:keys [design baseline recommend reason asks asks-about asks-repaired raised findings rulings out-path declared?
            check-cmd settled refuted-running resurvey-outcome intent refuted-with by-hand restated secrets-moved
-           inherited-stale]}]
+           inherited-stale held]}]
   (let [in-area (into #{} (mapcat #(cons (:area %) (:claims %))) restated)
         spent   (design-spent raised refuted-running)]
   (str
@@ -9951,10 +9947,13 @@
           "a narrowed scope — is a scope decision, not a repair: it goes under :out-of-reach.\n\n"))
    "WHAT A PERSON GRANTED OR WROTE IS THEIRS. A repair that widens what the change\n"
    "touches beyond what its line names — a place written, a route, a population the\n"
-   "claim did not cover — or that changes a claim a person granted, narrows a claim\n"
-   "of a record a person wrote, or reaches past what the intent lists by name, is a\n"
+   "claim did not cover — or reaches past what the intent lists by name, is a\n"
    "decision for them, whoever ordered it: leave the claim as it stands and put the\n"
-   "line under :out-of-reach. An amendment seen making one is refused.\n\n"
+   "line under :out-of-reach. So is one that changes "
+   (if-let [g (seq (:granted held))] (str/join ", " (map #(str "[" % "]") g)) "no claim")
+   ", which a grant\nholds at its text, or narrows or drops "
+   (if-let [a (seq (:authored held))] (str/join ", " (map #(str "[" % "]") a)) "no claim")
+   ", which a person wrote.\nAn amendment seen making one is refused.\n\n"
    (when-let [accepted (seq (:accepted-unchecked design))]
      (str "WHAT A PERSON ACCEPTED AS UNCHECKED. "
           (str/join ", " (map #(str "[" (:id %) "]") accepted))
@@ -10119,8 +10118,6 @@
    "answered: what this amendment answers is the round's to say, and a :why the\n"
    "next judge reads as provenance must not credit a person with what a judge asked.\n"
    (level-reminder :commitment))))
-
-(declare grant-held)
 
 (defn- design-grant-held
   "`grant-held` of `design` by the grants it stands on, or empty when the ledger names none."
@@ -11354,8 +11351,17 @@
       ;; and the prompt tells the amender that is not its to answer. So are the
       ;; prose findings behind a line withheld at the cap (`unspent-at-cap`).
       :findings (let [spent (when (seq (:spent-findings ctx)) (set (spent-at-cap ctx)))
-                      withheld? #(let [ids (refuted-ids %)] (and spent (seq ids) (every? spent ids)))]
-                  (vec (remove #(or (:for-person %) (withheld? %)) (get-in ctx [:record :findings]))))
+                      withheld? #(let [ids (refuted-ids %)] (and spent (seq ids) (every? spent ids)))
+                      ;; What `route-granted` put to the person, unless a line still handed over names it.
+                      ids     #(cons (:claim-id %) (:claim-ids %))
+                      granted (apply disj (into #{} (comp (mapcat :claim-ids) (map str)) (:granted-held ctx))
+                                     (map str (mapcat ids (:findings ctx))))]
+                  (vec (remove #(or (:for-person %) (withheld? %) (granted (str (:claim-id %))))
+                               (get-in ctx [:record :findings]))))
+      :held (let [answers (when (and project ws-id)
+                            (try (answered project ws-id prev) (catch Exception _ nil)))]
+              {:granted (sort (grant-held (:grant-holds answers) prev))
+               :authored (seq (:authored answers))})
       :rulings (get-in ctx [:record :relation-rulings])
       :secrets-moved (get-in ctx [:record :secrets-moved])
       :out-path out-path
@@ -12011,7 +12017,8 @@
                                                   (:seq written) (assoc :appended-seq (:seq written)))))
                           (update :carry #(-> (or % {})
                                               (assoc :growth growth)
-                                              (update :as-authored (fn [x] (or x prev))))))))))]
+                                              (update :as-authored (fn [x] (or x prev))))))))))
+              out-of-reach (into (vec (:granted-held ctx)) out-of-reach)]
           (-> (cond-> out
             ;; A line the amender says only a record it may not write repairs is the person's.
             ;; Asked now, with the line attached, rather than after a judge round re-derives what
@@ -12064,6 +12071,51 @@
           (do (when-not @settling? (settle nil))
               (throw t)))))))
 
+(defn- route-granted
+  "`ctx` with each finding the amend guard would refuse every repair of taken from the amender and
+   put to the person: one whose claims are all held by a grant at their text (`grant-held` of
+   `prev` over `answers`' :grant-holds) — any change to such a claim is a `grant-covered` move. Each
+   becomes a line of :granted-held, shaped as an amender's :out-of-reach line with the judge's
+   repair as the change it proposes, and joins :asked-findings, so the amender is held off its
+   claims as off a question's. Whatever the judge marked for_person: the hold is the grant's.
+
+   A :drift finding stays: its repair is canvas/'s, which the grant leaves the amender. So does one
+   naming any claim the grant does not hold, or none. A claim a person wrote (:authored) is held
+   only against narrowing, which no finding shows before the edit, so it is named to the amender
+   rather than routed."
+  [ctx prev answers]
+  (let [held   (if prev (grant-held (:grant-holds answers) prev) #{})
+        ids    #(into [] (comp (map str) (remove str/blank?) (distinct)) (cons (:claim-id %) (:claim-ids %)))
+        held?  #(let [is (ids %)] (and (not (:drift %)) (seq is) (every? held is)))
+        routed (filterv held? (:findings ctx))]
+    (if (empty? routed)
+      ctx
+      (-> ctx
+          (assoc :findings (filterv (complement held?) (:findings ctx))
+                 :granted-held (vec (for [f routed
+                                          :let [is (ids f)
+                                                found (str/trim (str (or (not-empty (str (:claim f)))
+                                                                         (some-> (:check f) name))))]]
+                                      {:claim     (str "[" (str/join "] [" is) "]")
+                                       :claim-ids is
+                                       :finding   f
+                                       :because   (str "a person's grant holds it at its text, and the judge found: "
+                                                       found
+                                                       (when-let [n (not-empty (str/trim (str (:needs f))))]
+                                                         (str " — the repair it proposes: " n))
+                                                       " — may it change so?")})))
+          (update :asked-findings #(into (vec %) routed))))))
+
+(defn- granted-stop
+  "The amend stage's outcome when `route-granted` left the amender nothing: no launch, and the
+   round stops :asked over its :granted-held lines, for `asked-on-ledger` to write."
+  [ctx]
+  (assoc ctx :out-of-reach (:granted-held ctx) :disputes [] :retreats []
+         :control :escalate :status :asked
+         :history (conj (vec (:history ctx))
+                        (cond-> {:iter (:iter ctx) :findings [] :retreats [] :disputes [] :amended? false}
+                          (seq (:asked-findings ctx)) (assoc :asked (:asked-findings ctx))))))
+
 (defn- run-design-amend-stage
   [ctx]
   (let [{:keys [dry-run?]} (:config ctx)
@@ -12080,9 +12132,12 @@
           (amend-design! ctx' :resurvey (:resurveyed-baseline ctx'))))
 
       :else
-      (amend-design! ctx recommend
-                     (stages/cited-baseline
-                      ledger (or (judged-entry ctx) (newest-design project ws-id)))))))
+      (let [prev    (or (judged-entry ctx) (newest-design project ws-id))
+            answers (when (and project ws-id prev) (try (answered project ws-id prev) (catch Exception _ nil)))
+            ctx     (route-granted ctx prev answers)]
+        (if (and (seq (:granted-held ctx)) (empty? (:findings ctx)))
+          (asked-on-ledger (granted-stop ctx) ledger prev answers (get-in ctx [:config :run-id]))
+          (amend-design! ctx recommend (stages/cited-baseline ledger prev)))))))
 
 (def design-amend-stage
   "Repair whatever the recommendation named — the record, the cut, or the

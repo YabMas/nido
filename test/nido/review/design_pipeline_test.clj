@@ -3210,15 +3210,12 @@
                        :writes (fn [p] (spit p (pr-str {:record (if (= 1 (swap! n inc)) widened granted)})))}
                       (ctx :findings [(assoc (check :goal-served :broken) :claim-ids ["sent-upright"])]
                            :record (decision :amend :checks [(check :goal-served :broken)]))))]
-    (is (= 1 (count @prompts)) "the round puts the granted claim back itself, without a re-ask")
-    (is (nil? appended) "the claim put back, the amendment holds nothing to append")
+    (is (empty? @prompts) "no amender is launched over a finding only a granted claim could repair")
+    (is (nil? appended) "nothing is amended")
     (is (= :asked (:status out)) "the round asks the person instead of going on to a proceed")
     (is (= :escalate (:control out)))
-    (is (= [{:id "sent-upright" :held :granted}]
-           (map #(select-keys % [:id :held]) (:held-for-person out)))
-        "the held claim is stamped beside the amend delta, not only in the refusal's prose")
     (is (some #(= "[sent-upright]" (:claim %)) (:out-of-reach out))
-        "the person is told which claim the run stopped over, though the amender named no line")))
+        "the person is told which claim the run stopped over")))
 
 ;; Watched (design-loop-f647dfd9, -6ab2ccf5, -5042826d, -4cff9202): a session's record carried a
 ;; grant under its :supersedes, every claim it only carried was held at its text, and the session
@@ -3258,14 +3255,17 @@
                     (assoc-in [:model :elements 1 :hides] ["the rest, read once"]))
         findings [(assoc (check :goal-served :broken) :claim-ids ["sent-upright"])
                   (assoc (check :relation-honest :broken) :claim-ids ["keyed-on-medium"])]
+        ;; The guard behind the routing: a finding on a granted claim reaches no amender
+        ;; (`route-granted`), so it is handed one here as an amender reaching that claim anyway is.
         go (fn [swept]
              (with-redefs [ws/amended-seqs (constantly #{})
                            ws/entry-at-seq (fn [_ _ k] (when (= 4 k) granted))
                            ws/entries-of   (approving 4 "keyed-on-medium is yours to repair")]
-               (with-amend {:prev granted
-                            :writes (fn [p] (spit p (pr-str {:record answer :swept swept})))}
-                           (ctx :findings findings
-                                :record (decision :amend :checks [(check :goal-served :broken)])))))]
+               (with-redefs-fn {#'record/route-granted (fn [c _ _] c)}
+                 #(with-amend {:prev granted
+                               :writes (fn [p] (spit p (pr-str {:record answer :swept swept})))}
+                              (ctx :findings findings
+                                   :record (decision :amend :checks [(check :goal-served :broken)]))))))]
     (testing "what the sweep attributes to the held claim's finding goes back with it"
       (let [[out appended] (go [{:finding 1 :amended ["sent-upright" "shape" "m-send"]}
                                 {:finding 2 :amended ["keyed-on-medium" "m-other"]}])
