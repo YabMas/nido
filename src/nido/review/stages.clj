@@ -4229,8 +4229,12 @@
    A usage limit is asked next, ahead of the error it also is: the account
    refused the agent, so the answer is missing for a reason no relaunch can
    change — see `usage-limited`."
-  [{:keys [num-turns result-error? result-text timed-out?] :as launch} decision]
+  [{:keys [num-turns result-error? result-text timed-out? lapsed?] :as launch} decision]
   (cond
+    lapsed?
+    {:cause  :claim-lapsed
+     :reason "the agent was stopped mid-answer when the run's review claim lapsed unrenewed — whatever it had settled went with the process"}
+
     timed-out?
     {:cause  :budget-spent
      :reason "the agent was killed on its budget mid-answer — whatever it had settled went with the process"}
@@ -4262,13 +4266,14 @@
    whole round's reviewer fan-out, and a warden retry costs seconds.
 
    Never on `:budget-spent`: that warden already had the whole wall clock, and a
-   second one would spend it again on the same findings. Never on
+   second one would spend it again on the same findings. Never on `:claim-lapsed`: no launch
+   runs under a lapsed claim. Never on
    `:usage-limited`: the second launch meets the same exhausted account, and the
    relaunch carrying the identical limit text is all it would add. Never once a ruling
    parsed, either — a launch that errored after writing rulings has given the
    round something, and asking again could only replace it."
   [launch decision {:keys [cause]}]
-  (and (not (#{:budget-spent :usage-limited} cause))
+  (and (not (#{:budget-spent :claim-lapsed :usage-limited} cause))
        (empty? (:rulings decision))
        (or (= :malformed-tool-use (:cause launch))
            (contains? #{:launch-failed :unusable-answer} cause))))
@@ -6483,7 +6488,7 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                        ;; budget, and the number is the whole of what a reader
                        ;; would do about the kill.
                        wall   (fix-budget budget (count findings))
-                       {:keys [num-turns result-text timed-out? exit-code result-error?] :as launch}
+                       {:keys [num-turns result-text timed-out? lapsed? exit-code result-error?] :as launch}
                        (agent/launch!
                         {:run-id run-id :cwd cwd
                          :system-prompt sys-prompt
@@ -6544,7 +6549,8 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                        ;; no-op and a session worktree routinely carries a human's
                        ;; uncommitted work, which landing would commit under a
                        ;; fixer's name.
-                       ran?   (boolean (or (pos? (or num-turns 0)) timed-out?))
+                       ;; A fixer stopped with the run's review claim was killed the same way.
+                       ran?   (boolean (or (pos? (or num-turns 0)) timed-out? lapsed?))
                        ;; Entered before the outcome is decided, so no branch
                        ;; below can forget it: the session exists whatever becomes
                        ;; of the repair.

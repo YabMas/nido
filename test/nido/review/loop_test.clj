@@ -897,7 +897,8 @@
         out    (with-bindings {#'nido.coordinator.record.activity/*claim*
                                {:lapsed lapsed :deadline (atom Long/MAX_VALUE) :on-lapse (atom {})}}
                  (run-loop {:run-id "r1" :pipeline pipe}))]
-    (is (= :timed-out (:status out)))
+    (is (= :claim-lapsed (:status out)) "ended by the lapse, not by a wall clock it never had")
+    (is (re-find #"lapsed unrenewed" (:error out)))
     (is (= 1 @rounds) "the round in flight finishes; none starts once the claim lapsed")))
 
 (deftest every-launch-in-a-round-sees-the-run-s-deadline

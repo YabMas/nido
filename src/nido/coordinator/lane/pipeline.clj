@@ -1152,6 +1152,10 @@
    ;; A judge killed on its budget, or a run that reached its wall clock. Not :retry: the same
    ;; launch meets the same clock, and whether the work is worth more room is a person's call.
    :timed-out            :escalate
+   ;; A judge stopped with the run's review claim, which the core let lapse unrenewed — a host
+   ;; under load or a core that did not answer. Not :retry: another loop may hold the workstream
+   ;; now, and a re-run is a person's call once the host has room.
+   :claim-lapsed         :escalate
    ;; The account's usage limit refused an agent the run needed — the warden, a
    ;; fixer, an amender. :reviewer-unavailable's reasoning, for a different
    ;; agent: a five-second backoff cannot outwait a window that resets in hours

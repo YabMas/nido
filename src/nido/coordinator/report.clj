@@ -2424,6 +2424,10 @@
                                ;; run that reached its own: nothing past that point
                                ;; was judged.
                                :timed-out
+                               ;; A reviewer stopped because the run's review
+                               ;; claim went unrenewed, or a run that lapsed
+                               ;; between rounds: no clock was reached.
+                               :claim-lapsed
                                ;; jj refused a step the loop needed on the stack
                                ;; — landing a repair, reading what a fixer wrote,
                                ;; putting the working copy back — after the

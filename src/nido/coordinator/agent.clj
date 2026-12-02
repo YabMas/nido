@@ -205,11 +205,12 @@
 
 (defn- settle
   "The report: the adapter's `reading` of the log under what the process said."
-  [reading {:keys [exit timed-out? degenerate stalled agent schema session-id log-path]}]
+  [reading {:keys [exit timed-out? lapsed? degenerate stalled agent schema session-id log-path]}]
   (let [answered? (and (= :answered (:status reading))
                        (= 0 exit)
                        (or (not schema) (coll? (:answer reading))))
-        status    (cond timed-out?                      :timed-out
+        status    (cond lapsed?                         :lapsed
+                        timed-out?                      :timed-out
                         (or degenerate stalled)         :unavailable
                         answered?                       :answered
                         (= :unavailable (:status reading)) :unavailable
@@ -217,6 +218,7 @@
     (cond-> (assoc reading
                    :status status :agent agent :exit-code exit :timed-out? (boolean timed-out?)
                    :log-path log-path)
+      lapsed?    (assoc :lapsed? true)
       session-id (assoc :session-id session-id)
       degenerate (assoc :unavailable {:signal :degenerate-output
                                       :message (str (name agent) " was stopped: its stream turned degenerate ("
@@ -265,13 +267,13 @@
      :env            extra environment, under the adapter's
 
    Answers the call's report, never throwing for a call that could not finish. Tagged by how it
-   ended — :status :answered, :timed-out (at its budget, or ended with the review claim it runs
-   under: none is launched once that claim has lapsed, and one running is killed when it does —
-   `nido.coordinator.record.activity/on-lapse!`), :unavailable (the agent could not be run:
-   :unavailable {:signal :message :retry-at}), or :failed (:why) — and carrying what the adapter
-   read: :answer, :result-text, :result-error?, :num-turns, :cause, :session-id, :tool-calls,
-   :tool-failed?, :refused-reads, :usage, :usage-limit, :last-line; with :exit-code, :timed-out?,
-   :agent and :log-path.
+   ended — :status :answered, :timed-out (at its budget), :lapsed (ended with the review claim it
+   runs under, :lapsed? true: none is launched once that claim has lapsed, and one running is
+   killed when it does — `nido.coordinator.record.activity/on-lapse!`), :unavailable (the agent
+   could not be run: :unavailable {:signal :message :retry-at}), or :failed (:why) — and carrying
+   what the adapter read: :answer, :result-text, :result-error?, :num-turns, :cause, :session-id,
+   :tool-calls, :tool-failed?, :refused-reads, :usage, :usage-limit, :last-line; with :exit-code,
+   :timed-out?, :agent and :log-path.
 
    :num-turns is nil when no final result arrived — killed, or died mid-turn — and 0 when the agent
    did no work: a clean exit with no turns is no completion.
@@ -333,7 +335,7 @@
         {:keys [cmd stdin line refused lapsed log-from] adapter-env :env} prepared]
     (cond
       lapsed
-      (settle {:status :failed :result-text lapsed} (assoc facts :exit -1 :timed-out? true))
+      (settle {:status :failed :result-text lapsed} (assoc facts :exit -1 :lapsed? true))
 
       refused
       (failed -1 refused)
@@ -353,6 +355,7 @@
           (failed -1 (str "could not start " (name agent) ": " (ex-message proc)))
           (let [jproc     ^Process (:proc proc)
                 timed-out (atom false)
+                lapsed    (atom false)
                 stalled   (atom nil)
                 kill!     (fn []
                             (p/destroy proc)
@@ -375,7 +378,7 @@
                 ;; lapses: its holder can no longer say it runs, and another loop may take the
                 ;; workstream.
                 (let [unlapse (activity/on-lapse! #(when (.isAlive jproc)
-                                                     (reset! timed-out true)
+                                                     (reset! lapsed true)
                                                      (p/destroy-tree proc)))]
                 (try
                 (let [abandoned  (atom false)
@@ -410,7 +413,7 @@
                                            :result-text (str "could not read " (name agent) "'s output: "
                                                              (ex-message e))})))
                       report     (settle reading
-                                         (assoc facts :exit exit :timed-out? @timed-out
+                                         (assoc facts :exit exit :timed-out? @timed-out :lapsed? @lapsed
                                                 :degenerate degenerate :stalled @stalled))]
                   (if (and out-path (= :answered (:status report)))
                     (try (write-answer! out-path (:answer report))

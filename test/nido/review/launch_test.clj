@@ -308,3 +308,10 @@
     (is timed-out)
     (is (= -1 exit))
     (is (empty? calls))))
+
+(deftest a-reviewer-stopped-with-the-claim-answers-the-lapse-not-the-clock
+  (let [{:keys [lapsed timed-out calls]} (attempted {:codex [{:status :lapsed :exit-code -1 :lapsed? true}]}
+                                                    {:reviewer :codex})]
+    (is lapsed)
+    (is (not timed-out) "no budget was reached")
+    (is (= 1 (count calls)) "and nothing stands in for it: no launch runs under a lapsed claim")))

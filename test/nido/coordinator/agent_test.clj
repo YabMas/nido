@@ -386,10 +386,13 @@
             (fn []
               (let [t0 (System/currentTimeMillis)
                     r  (agent/launch! (call tmp "r-claim" :env {"FAKE_CLAUDE_DELAY_MS" "30000"}))]
-                (is (= :timed-out (:status r)) "an agent killed by the lapse answers nothing")
+                (is (= :lapsed (:status r)) "an agent killed by the lapse answers the lapse")
+                (is (:lapsed? r))
+                (is (not (:timed-out? r)) "and not its budget, which it never reached")
                 (is (< (- (System/currentTimeMillis) t0) 10000)))
               (let [r (agent/launch! (call tmp "r-claim" :out-file (str tmp "/never.log")))]
-                (is (= :timed-out (:status r)) "a call under a lapsed claim reads as timed out")
+                (is (= :lapsed (:status r)) "a call under a lapsed claim reads as lapsed")
+                (is (not (:timed-out? r)))
                 (is (not (fs/exists? (str tmp "/never.log"))) "and nothing is launched")))))))))
 
 (deftest an-agent-launched-into-a-run-directory-nothing-made-yet-makes-it

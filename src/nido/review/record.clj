@@ -3760,7 +3760,7 @@
           prompt      (str (judge-reading kind) prompt)]
       (spit schema-path (or schema (schemas kind)))
       (spit (str (fs/path dir (str n "-prompt.txt"))) prompt)
-      (let [{:keys [exit judged-by unavailable timed-out stalled] ran-log :log-path}
+      (let [{:keys [exit judged-by unavailable timed-out lapsed stalled] ran-log :log-path}
             (launch/run-reviewer! {:reviewer reviewer :cwd cwd :schema-path schema-path
                                   :out-path out-path :log-path log-path
                                   :prompt prompt :budget budget})
@@ -3772,7 +3772,11 @@
         ;; it calls for is in that line and nowhere else.
         (cond
           ;; Before the others: a killed judge also exited non-zero and wrote nothing, and what
-          ;; stopped it was the clock, which neither of those outcomes says.
+          ;; stopped it was the claim or the clock, which neither of those outcomes says.
+          lapsed                      {:outcome :claim-lapsed
+                                       :detail (str who " was stopped when the run's review claim"
+                                                    " lapsed unrenewed, not on its budget — see "
+                                                    ran-log)}
           timed-out                   {:outcome :timed-out
                                        :detail (str (or stalled (str who " was killed on its wall-clock budget"))
                                                     " — see " ran-log)}
@@ -6585,15 +6589,16 @@
    `:timed-out?` and `:num-turns`, and the transcript it wrote — with `:failed` set to why it did
    not complete, or absent when it did.
 
-   It did not complete when it was killed on its budget, was refused by the account's usage limit
+   It did not complete when it was killed on its budget or with the run's review claim, was refused by the account's usage limit
    (kept as `:usage-limit` — `stages/usage-limited` — for the stop to name), exited non-zero, or
    ended with no `result` event. The last is read off `:num-turns`, which is taken from that event and so is nil exactly
    when none arrived: claude died mid-turn, and whatever the amender meant to write went with it.
    An amender that completed and wrote nothing has declined; one that did not complete has said
    nothing at all, and only this tells the two apart once the answer file is found absent."
-  [{:keys [exit-code timed-out? num-turns] :as launched} transcript]
+  [{:keys [exit-code timed-out? lapsed? num-turns] :as launched} transcript]
   (let [limit  (stages/usage-limited "amender" launched)
-        failed (cond timed-out?                          "killed on its budget"
+        failed (cond lapsed?                             "stopped when the run's review claim lapsed"
+                     timed-out?                          "killed on its budget"
                      limit                               "was refused by the account's usage limit"
                      (and exit-code (not (zero? exit-code))) (str "exited " exit-code)
                      (nil? num-turns)                    "ended with no result event")]
@@ -8915,8 +8920,9 @@
 
 (def ^:private judge-outcomes
   "The outcomes only a LAUNCHED judge yields: it exited non-zero, wrote no answer, crashed the
-   round, answered unusably, answered over code that moved under it, or was killed on its budget. Every other outcome is a
-   round stopped before a judge — no ledger, no record, nothing checkable, a subject or a
+   round, answered unusably, answered over code that moved under it, or was killed on its budget
+   or with the run's review claim. Every other outcome is a round stopped before a judge — no
+   ledger, no record, nothing checkable, a subject or a
    declaration it could not resolve, a premise `standing` refused, or a judge its vendor would not
    run (`:reviewer-unavailable`), which read nothing and is a quota or a credential rather than
    loop behaviour.
@@ -8924,7 +8930,8 @@
    Listed this way round because the other list is the open one. Every new reason `standing` grows
    for refusing a premise is one more outcome reached without a judge, and a deny-list that did not
    name it counted the refused run as judged and spent an analysis session on it."
-  #{"codex-failed" "no-output" "round-crashed" "unusable-answer" "code-moved" "timed-out"})
+  #{"codex-failed" "no-output" "round-crashed" "unusable-answer" "code-moved" "timed-out"
+    "claim-lapsed"})
 
 (defn- judge-launched?
   "Whether a judge phase launched a judge: it reached a verdict no judge was carried from and took

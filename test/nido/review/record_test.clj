@@ -988,6 +988,20 @@
       (is (= @sent (slurp (str (fs/path tmp "design-decision-round-2-prompt.txt"))))
           "the prompt beside the answer, as the judge received it"))))
 
+(deftest a-judge-stopped-with-the-claim-is-not-reported-as-a-budget-kill
+  ;; review-analysis-9fe8e81a: a lapse read "codex was killed on its wall-clock budget", and a
+  ;; seat re-ran with more :wall-clock, which a lapse does not answer to.
+  (let [tmp (str (fs/create-temp-dir))]
+    (with-redefs [cstate/run-dir (fn [_] tmp)
+                  launch/run-reviewer! (fn [{:keys [log-path]}]
+                                        {:exit -1 :log-path log-path :judged-by {:reviewer :codex}
+                                         :lapsed true})]
+      (let [r (#'record/run-round! {:cwd "/w" :run-id "r" :kind :design-decision
+                                    :label "design-decision-round-1" :prompt "p"})]
+        (is (= :claim-lapsed (:outcome r)))
+        (is (str/includes? (:detail r) "review claim lapsed unrenewed"))
+        (is (not (str/includes? (:detail r) "killed on its wall-clock budget")))))))
+
 (deftest a-legacy-design-does-not-crash-the-prompt
   (let [p (record/design-prompt {:design legacy-design})]
     (is (string? p))

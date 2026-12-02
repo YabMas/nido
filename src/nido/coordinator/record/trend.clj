@@ -17,7 +17,9 @@
    would not launch). :failed is left out of the rates: an outage says nothing about convergence.
    A run that ends :timed-out — out of its wall clock, or a judge killed on its own — is :handed:
    the loop ran and left its record unsettled for a person, which is the very thing the handed
-   share measures, and a timed-out run records no ledger entry for any other reading to count."
+   share measures, and a timed-out run records no ledger entry for any other reading to count.
+   A run that ends :claim-lapsed is :failed: the core stopped it for want of its claim's
+   renewals, which says something about the host and nothing about the loop."
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]

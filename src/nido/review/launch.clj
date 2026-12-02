@@ -268,6 +268,7 @@
   [report log-path judged-by]
   (cond-> {:exit (or (:exit-code report) -1) :log-path log-path :judged-by judged-by}
     (= :timed-out (:status report))   (assoc :timed-out true)
+    (= :lapsed (:status report))      (assoc :lapsed true)
     (= :unavailable (:status report)) (assoc :unavailable (:unavailable report))
     (:usage report)                   (assoc :usage (:usage report))))
 
@@ -351,8 +352,9 @@
    leaves nothing. A launch killed on its budget answers :timed-out true: it was still working,
    and another launch would work as long. One stopped on `judge-idle` is a stall, retried and
    then stood in for like a refusal; a stall nothing recovered answers :timed-out true with
-   :stalled, the line saying so. With nothing left on the deadline nothing is launched, and the
-   answer is :timed-out with :exit -1."
+   :stalled, the line saying so. A launch ended because the review claim it runs under lapsed
+   answers :lapsed true, and nothing is launched after it. With nothing left on the deadline
+   nothing is launched, and the answer is :timed-out with :exit -1."
   [{:keys [reviewer log-path budget] :as opts}]
   (let [reviewer  (or reviewer (agent/default-agent))
         budget-ms (agent/capped-budget-ms (agent/parse-budget-ms (or budget judge-budget)))

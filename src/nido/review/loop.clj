@@ -32,7 +32,8 @@
    :owes-reading. Both the diff loop and the record loops pass one, so it is here.
    `:stalled` likewise only by one that passes an :open (`stalled?`)."
   #{:converged :unresolved :escalated :unfixable :no-progress :max-iters
-    :owed-second-reading :stalled :review-failed :reviewer-unavailable :timed-out})
+    :owed-second-reading :stalled :review-failed :reviewer-unavailable :timed-out
+    :claim-lapsed})
 
 (def ^:private terminal-reasons
   "The `:reason`s a stage throws with that END the run rather than crash it —
@@ -43,7 +44,9 @@
    diff someone should open and a quota or a credential they must clear first;
    `nido.review.launch/run-reviewer!` derives the second and carries the
    sentence that said so. `:timed-out` is the third: the reviewer ran and was
-   killed on its wall clock, so nothing about the diff was learned. A refusal that belongs to one program — the diff
+   killed on its wall clock, so nothing about the diff was learned. `:claim-lapsed` is the
+   fourth: the reviewer was stopped because the run's review claim went unrenewed, which no wall
+   clock would have changed. A refusal that belongs to one program — the diff
    review's `:stack-unmovable` — is that program's to name, and its caller
    passes it as `run-loop`'s :terminal-reasons.
 
@@ -52,7 +55,7 @@
    not the other would emit an error the report keeps and then crash the loop out
    from under it. Both read the one set `run-loop` builds from this and the
    caller's."
-  #{:review-failed :reviewer-unavailable :timed-out})
+  #{:review-failed :reviewer-unavailable :timed-out :claim-lapsed})
 
 (def ^:private failure-keys
   "What a terminal throw's ex-data says about the command that refused, carried
@@ -378,7 +381,8 @@
     :dry-run?}.
    :wall-clock-ms caps the RUN: every launch inside it is cut to what is left
    (`agent/*deadline-ms*`), and a round does not start past it, nor with less left
-   than the shortest round this run has finished took — the run ends :timed-out.
+   than the shortest round this run has finished took — the run ends :timed-out. A run whose
+   review claim lapsed starts no round after it, and ends :claim-lapsed.
    A round that could not finish would only be killed mid-step, recording no
    verdict. nil leaves the run uncapped.
    :pipeline and :finding-key are REQUIRED: the engine runs what its caller
@@ -481,24 +485,25 @@
               :cwd (:cwd config) :base (:base config) :at (str (clock))})
        (loop [iter 1, counted 1, rereading? false, history [], prev-findings nil, carry nil, opens []
               shortest nil]
-         (if-let [stop (let [now (System/currentTimeMillis)]
-                         (cond
-                           (activity/lapsed?)
-                           (str "the run's review claim lapsed unrenewed before round " iter)
+         (if-let [[status stop]
+                  (let [now (System/currentTimeMillis)]
+                    (cond
+                      (activity/lapsed?)
+                      [:claim-lapsed (str "the run's review claim lapsed unrenewed before round " iter)]
 
-                           (and deadline (>= now deadline))
-                           (str "the run reached its wall clock of " (:wall-clock-ms config)
-                                "ms before round " iter)
+                      (and deadline (>= now deadline))
+                      [:timed-out (str "the run reached its wall clock of " (:wall-clock-ms config)
+                                       "ms before round " iter)]
 
-                           (and deadline shortest (< (- deadline now) shortest))
-                           (str "the run's wall clock of " (:wall-clock-ms config) "ms leaves "
-                                (- deadline now) "ms, less than the " shortest
-                                "ms its shortest round took, so round " iter " did not start")))]
+                      (and deadline shortest (< (- deadline now) shortest))
+                      [:timed-out (str "the run's wall clock of " (:wall-clock-ms config) "ms leaves "
+                                       (- deadline now) "ms, less than the " shortest
+                                       "ms its shortest round took, so round " iter " did not start")]))]
            (let [final {:config config :iter iter :history history :carry carry
-                        :findings (or prev-findings []) :status :timed-out
+                        :findings (or prev-findings []) :status status
                         :error stop}
                  final (assoc final :owed (vec (owed final)))]
-             (emit {:event :run-finalized :status :timed-out :ctx final :at (str (clock))})
+             (emit {:event :run-finalized :status status :ctx final :at (str (clock))})
              final)
          (let [started (System/currentTimeMillis)
                ctx0 {:config (assoc config :impl-session-id impl-session-id)
