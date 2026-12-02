@@ -319,10 +319,9 @@
     (is (close? 0.375 (get-in m [:saturation :cpu-busy])))
     (doseq [k [:turn-queue-wait :admission-wait :slot-occupancy]]
       (is (string? (get-in m [:saturation k :unavailable])) k))
-    (is (= (mapv (fn [i] [(t i) (cond (< i 10) 1 (< i 15) 2 (< i 20) 1 (< i 22) 0 (< i 25) 1 :else 2)])
-                 (range 1 26))
+    (is (= [[(t 1) 1] [(t 10) 2] [(t 15) 1] [(t 20) 0] [(t 22) 1] [(t 25) 2]]
            (get-in m [:saturation :concurrency]))
-        "the live run and agent scopes at each fast pass")
+        "the live run and agent scopes as a step at each fast pass that changed them")
     (testing "the unattributed total"
       (is (= 1 (get-in m [:unattributed :units])))
       (is (close? 1e8 (get-in m [:unattributed :mem-now])))
@@ -446,4 +445,33 @@
 
 (deftest concurrency-counts-scopes-live-since-before-the-window
   (let [m (sut/model (assoc input :events [{:at (- (t 1) 7200000) :unit failed-run :event :appeared}]))]
-    (is (= (mapv (fn [i] [(t i) 1]) (range 1 26)) (get-in m [:saturation :concurrency])))))
+    (is (= [[(t 1) 1] [(t 25) 1]] (get-in m [:saturation :concurrency]))
+        "counted from the store's first pass through its newest")))
+
+(deftest coarse-window-concurrency-begins-at-the-store-s-first-pass
+  (let [b (fn [i] {:t (- T (* i 3600000)) :width 3600000 :min 1.0 :max 1.0 :sum 240.0 :count 240 :last 1.0})
+        m (sut/model (assoc input :window :24h :tier :1h :series {["host" :host/load1 nil] [(b 3) (b 2) (b 1)]}))]
+    (is (= [[(t 1) 1] [(t 10) 2] [(t 15) 1] [(t 20) 0] [(t 22) 1] [(t 25) 2]]
+           (get-in m [:saturation :concurrency]))
+        "never at an hour bucket's start, which precedes the store's first pass")))
+
+(deftest a-host-gauge-s-newest-value-is-its-last-reading
+  (let [b {:t (t 1) :width 60000 :min 100.0 :max 300.0 :sum 400.0 :count 2 :last 300.0}
+        m (sut/model (assoc-in input [:history ["host" :host/mem-available-bytes nil]] [b]))
+        f (get-in m [:host :now :mem-available])]
+    (is (close? 300 (:value f)) "the bucket's last, not its mean")
+    (is (str/includes? (:partial f) "the newest reading is from"))))
+
+(deftest the-store-begins-at-its-first-fast-pass
+  (let [root (str (fs/create-temp-dir))
+        now (System/currentTimeMillis)
+        a0 (- now (* 8 60000))
+        a (- now (* 5 60000))]
+    (try
+      (store/append! root {:kind :fast :at a0 :covered #{} :points [(pt "host" :host/load1 a0 1.0)]})
+      (store/append! root {:kind :fast :at a :covered #{service}
+                           :points [(pt service :unit/mem-bytes a 100) (pt "host" :host/load1 a 1.5)]})
+      (with-redefs [project/list-projects (constantly {})]
+        (is (= a0 (:store-from (sut/gather root now :1h {:fleet nil :gate nil})))
+            "a pass that covered no unit recorded no event, and still began the store"))
+      (finally (fs/delete-tree root)))))

@@ -239,6 +239,12 @@
            (for [[from to tier] parts]
              (parse-points (:series (store/read-span root from to {:tier tier})) tier)))))
 
+(defn- fast-pass-times
+  "The times the fast passes `history` holds were read at: its host series' readings — only a
+   :fast pass reads the host — a bucket's being its start, the grain the history holds it at."
+  [history]
+  (for [[[u] pts] history :when (= "host" u), p pts] (:t p)))
+
 (defn- parse-events [evs]
   (into [] (keep (fn [{:keys [at unit event]}]
                    (when (and (int? at) (string? unit) (#{:appeared :vanished} event))
@@ -349,11 +355,12 @@
     (try
       (let [{:keys [span tier]} (windows window)
             w (store/read-span root (- now span) (inc now) {:tier tier})
-            events (parse-events (store/events root 0 (inc now)))]
+            events (parse-events (store/events root 0 (inc now)))
+            history (read-history root now)]
         {:now now :window window :tier (:tier w)
-         :store-from (some->> (seq events) (map :at) (apply min))
+         :store-from (some->> (concat (fast-pass-times history) (map :at events)) seq (apply min))
          :series (parse-points (:series w) (:tier w))
-         :history (read-history root now)
+         :history history
          :events events
          :records (read-records)
          :fleet (parse-fleet fleet)
@@ -387,6 +394,14 @@
   (mapv (fn [p] (if (bucket? p)
                   (cond-> {:t (:t p) :v (/ (double (:sum p)) (max 1 (:count p))) :width (:width p)}
                     (:partial p) (assoc :partial true))
+                  p))
+        pts))
+
+(defn- gauge-last
+  "A gauge's series as its readings: a raw value, or a bucket's last — what a newest value reads."
+  [pts]
+  (mapv (fn [p] (if (bucket? p)
+                  (cond-> {:t (:t p) :v (pv p) :width (:width p)} (:partial p) (assoc :partial true))
                   p))
         pts))
 
@@ -430,19 +445,20 @@
   "Each host trend over `series` (a tier's points), keyed by metric: the CPU busy fraction from
    its counters, load per core, PSI as a fraction of time, memory available and total, swap used,
    disk read and write rates summed over physical devices, and free space per mount (keyed
-   [:disk-free mount]). Values are derived from points the series hold; a trend with none is
-   empty."
-  [series cores]
+   [:disk-free mount]). Values are derived from points the series hold, a gauge's through `gauge`
+   — `gauge-points` for a trend over a window, `gauge-last` for the newest values; a trend with
+   none is empty."
+  [series cores gauge]
   (let [cpu (fn [m] (counter-rates (host-s series m)))
         busy (combine (fn [u s i w] (let [tot (+ u s i (or w 0))] (when (pos? tot) (/ (+ u s) tot))))
                       [(cpu :host/cpu-user-seconds) (cpu :host/cpu-system-seconds)
                        (cpu :host/cpu-idle-seconds) (cpu :host/cpu-iowait-seconds)])
         per-core (fn [m] (if cores
-                           (mapv #(update % :v / cores) (gauge-points (host-s series m)))
+                           (mapv #(update % :v / cores) (gauge (host-s series m)))
                            []))
         psi (fn [m] (mapv #(update % :v / 1e6) (counter-rates (host-s series m))))
         mounts (for [[[unit m label] pts] series :when (and (= m :disk/free-bytes) (nil? label))]
-                 [[:disk-free unit] (gauge-points pts)])]
+                 [[:disk-free unit] (gauge pts)])]
     (into {:cpu-busy busy
            :load1-per-core (per-core :host/load1)
            :load5-per-core (per-core :host/load5)
@@ -452,9 +468,9 @@
            :psi-memory-full (psi :host/psi-memory-full-us)
            :psi-io-some (psi :host/psi-io-some-us)
            :psi-io-full (psi :host/psi-io-full-us)
-           :mem-available (gauge-points (host-s series :host/mem-available-bytes))
-           :mem-total (gauge-points (host-s series :host/mem-total-bytes))
-           :swap-used (gauge-points (host-s series :host/swap-used-bytes))
+           :mem-available (gauge (host-s series :host/mem-available-bytes))
+           :mem-total (gauge (host-s series :host/mem-total-bytes))
+           :swap-used (gauge (host-s series :host/swap-used-bytes))
            :disk-read (summed (map counter-rates (physical-disks series :disk/read-bytes)))
            :disk-write (summed (map counter-rates (physical-disks series :disk/write-bytes)))}
           mounts)))
@@ -534,8 +550,8 @@
 
 (defn- host-model [{:keys [now tier series history events]}]
   (let [cores (cores-from history)
-        now-trends (host-trends-of history cores)
-        win-trends (host-trends-of series cores)
+        now-trends (host-trends-of history cores gauge-last)
+        win-trends (host-trends-of series cores gauge-points)
         ;; A gauge over buckets is summarised from the buckets themselves, not their means.
         stat-values (fn [k pts]
                       (let [src (cond (vector? k) [(second k) :disk/free-bytes nil]
@@ -553,7 +569,7 @@
                         :let [unit (second k)]]
                     {:unit unit
                      :free (now-figure pts now "no free-space reading")
-                     :size (now-figure (gauge-points (get history [unit :disk/size-bytes nil] [])) now
+                     :size (now-figure (gauge-last (get history [unit :disk/size-bytes nil] [])) now
                                        "no size reading")}))
      :trends (vec (for [k (sort-by str (keys win-trends))
                         :let [pts (get win-trends k)]]
@@ -823,22 +839,32 @@
           :cpu-seconds (:cpu-seconds uf)})))
 
 (defn- concurrency
-  "The live run and agent scopes at each fast pass the store recorded in the window — the times
-   the window's host series hold a reading, and those of lifecycle events in it: [time count].
-   A scope that appeared before the window is counted at every pass it is still live."
-  [events passes window-from run-unit?]
-  (let [times (into (sorted-set) (concat (filter #(>= % window-from) passes)
-                                         (keep #(when (>= (:at %) window-from) (:at %)) events)))]
-    (loop [ts (seq times) es (sort-by :at events) live #{} out []]
-      (if-let [t (first ts)]
-        (let [[now later] (split-with #(<= (:at %) t) es)
-              live' (reduce (fn [l {:keys [unit event]}]
-                              (if (run-unit? unit) (if (= :appeared event) (conj l unit) (disj l unit)) l))
-                            live now)]
-          (recur (next ts) later live' (conj out [t (count live')])))
-        out))))
+  "The live run and agent scopes at each fast pass, as a step function of the lifecycle events —
+   which change only at a fast pass, so the count at every pass is the count at the step before
+   it: [time count] at the start of the window's coverage — the window's start, or the store's
+   first pass where that is later — at each event that changes the count, and at the newest fast
+   pass the history or the events hold. A scope that appeared before the window counts from its start. Empty
+   where the store holds no pass in the window."
+  [events store-from newest-pass window-from run-unit?]
+  (let [start (when store-from (max window-from store-from))]
+    (if (or (nil? start) (nil? newest-pass) (< newest-pass start))
+      []
+      (let [step (fn [live {:keys [unit event]}]
+                   (if (run-unit? unit) (if (= :appeared event) (conj live unit) (disj live unit)) live))
+            es (sort-by :at events)
+            [before in] (split-with #(<= (:at %) start) es)
+            live0 (reduce step #{} before)
+            out (loop [es (take-while #(<= (:at %) newest-pass) in) live live0 out [[start (count live0)]]]
+                  (if-let [{:keys [at]} (first es)]
+                    (let [[now later] (split-with #(= at (:at %)) es)
+                          live' (reduce step live now)]
+                      (recur later live' (if (= live live') out (conj out [at (count live')]))))
+                    out))]
+        (if (= newest-pass (first (peek out)))
+          out
+          (conj out [newest-pass (second (peek out))]))))))
 
-(defn- trigger-waits [runs events window-from]
+(defn- trigger-waits [runs events window-from store-from]
   (let [firsts (reduce (fn [m {:keys [at unit event]}]
                          (let [o (owner-of unit)]
                            (if (= :trigger-run (:lane o))
@@ -857,9 +883,11 @@
                                      (some #(and % (>= % window-from)) [appeared vanished])
                                      (and appeared (not vanished))))]
                   {:project project :id id :trigger trigger :status status :fired-at fired-at
-                   :wait (if appeared
-                           (/ (- appeared fired-at) 1000.0)
-                           (unavailable "no scope of this run is in the store: it ran without one, or is still waiting"))
+                   :wait (cond appeared (/ (- appeared fired-at) 1000.0)
+                               (nil? store-from) (unavailable "the store holds no fast pass yet")
+                               (< fired-at store-from)
+                               (unavailable (str "it fired before the store began at " (iso store-from)))
+                               :else (unavailable "no scope of this run is in the store: it ran without one, or is still waiting"))
                    :run-time (cond (and appeared vanished (> vanished appeared)) (/ (- vanished appeared) 1000.0)
                                    appeared (unavailable "its scope is still running")
                                    :else (unavailable "no scope of this run is in the store"))}))}))
@@ -931,10 +959,10 @@
                     :load-per-core (get-in host [:now :load1-per-core])
                     :psi (select-keys (:now host) [:psi-cpu-some :psi-memory-some :psi-memory-full
                                                    :psi-io-some :psi-io-full])
-                    :concurrency (concurrency events
-                                              (for [[[u] pts] series :when (= "host" u), p pts] (:t p))
+                    :concurrency (concurrency events store-from
+                                              (some->> (seq (concat (fast-pass-times history) (map :at events))) (apply max))
                                               window-from #(contains? run-lanes (:lane (owner-of %))))
-                    :trigger-waits (if records-ok? (trigger-waits (:runs records) events window-from) rec-unreadable)
+                    :trigger-waits (if records-ok? (trigger-waits (:runs records) events window-from store-from) rec-unreadable)
                     :turn-queue-wait (unavailable "no turn records when it was asked for: the core stamps when a run starts, not when its turn was queued")
                     :admission-wait (unavailable "the memory admission gate keeps no history of who waited, or for how long")
                     :slot-occupancy (unavailable "nido declares no host-wide cap on concurrent runs, so there are no slots to occupy")}
