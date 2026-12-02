@@ -18,6 +18,19 @@
      :out (str/trim (:out result))
      :err (str/trim (:err result))}))
 
+(defn ^{:malli/schema [:=> [:cat :any] :string]}
+  base-revset
+  "`base` widened to its remote-tracking copy on origin, as a revset: what a branch counts as
+   already on its base. A local bookmark nobody moves lags the remote that sessions rebase onto —
+   brian's `main` sat days behind `main@origin` — and every commit origin gained in between would
+   otherwise read as the branch's own. `present` makes a base with no remote, or no origin, its
+   local bookmark alone. Anything other than a bare name (a remote ref, a revset) is returned as
+   given, since it already says which copy it means."
+  [base]
+  (if (and (string? base) (re-matches #"[A-Za-z0-9_./-]+" base))
+    (str "(" base " | present(" base "@origin))")
+    (str base)))
+
 (defn ^{:malli/schema [:=> [:cat :Path] [:maybe :string]]}
   current-change-id
   "Get the change_id of @ in the given directory."

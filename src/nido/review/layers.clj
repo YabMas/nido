@@ -17,7 +17,9 @@
    Note `<base>..@` is a REVSET, not a diff, so it stays correct when base's tip
    has moved on: it is the ancestors of @ that are not ancestors of base. The
    merge-base subtlety that `nido.review.pass` documents applies to diffing,
-   not to enumerating."
+   not to enumerating. `<base>` here is `jj/base-revset` of it — the bookmark
+   with its copy on origin — so a local bookmark behind origin does not count
+   what others merged meanwhile as this stack's commits."
   (:require
    [babashka.fs :as fs]
    [babashka.process :as process]
@@ -73,7 +75,7 @@
   "The commits of `<base>..@`, bottom→top, as `parse-row` reads them — nil when jj could not
    read the range."
   [cwd base]
-  (let [{:keys [exit out]} (jj/jj! cwd "log" "-r" (str base "..@")
+  (let [{:keys [exit out]} (jj/jj! cwd "log" "-r" (str (jj/base-revset base) "..@")
                                    "--reversed" "--no-graph" "-T" row-template)]
     (when (zero? exit)
       (mapv parse-row (remove str/blank? (str/split-lines out))))))
@@ -641,7 +643,7 @@
    there. A caller that can proceed without knowing catches, and says so."
   [cwd base]
   (let [r (step! cwd nil "read the stack's conflicts"
-                 "log" "-r" (str "conflicts() & (" base "..@) ~ (@ & empty())")
+                 "log" "-r" (str "conflicts() & (" (jj/base-revset base) "..@) ~ (@ & empty())")
                  "--no-graph" "-T" "change_id.short() ++ \"\\n\"")]
     (vec (remove str/blank? (str/split-lines (:out r))))))
 

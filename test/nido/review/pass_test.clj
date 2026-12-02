@@ -3,12 +3,14 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is use-fixtures]]
    [nido.coordinator.agent :as agent]
+   [nido.review.layers :as layers]
    [nido.review.pass :as pass]
    [nido.review.prompts :as prompts]
    [nido.platform.jj :as jj]
    [nido.coordinator.record.state :as cstate]
    [nido.platform.core :as core]
    [babashka.fs :as fs]
+   [babashka.process :as p]
    [cheshire.core :as json]
    [clojure.java.io :as io]))
 (defn- strict-mode-violations
@@ -307,7 +309,68 @@
                            (reset! revset (second (drop-while #(not= "-r" %) args)))
                            {:exit 0 :out "MERGEBASE123\n" :err ""})]
       (is (= "MERGEBASE123" (pass/merge-base "/w" "main")))
-      (is (= "heads(::@ & ::main)" @revset)))))
+      (is (= "heads(::@ & ::(main | present(main@origin)))" @revset)))))
+
+;; ── a local base bookmark that lags its origin ─────────────────────────────
+
+(defn- sh! [dir & args]
+  (let [{:keys [exit out err]} (apply p/shell {:dir (str dir) :out :string :err :string :continue true} args)]
+    (when-not (zero? exit) (throw (ex-info (str (str/join " " args) ": " err) {})))
+    (str/trim out)))
+
+(defn- lagging-base-repo!
+  "A worktree whose origin's main holds `upstream` on top of `base`, while its local main was
+   left at `base`; the branch — commit `mine`, bookmarked `sess` — sits on `upstream`, with an
+   empty working copy above. Returns the worktree, and with `remote?` false the same shape with
+   no origin at all, main where origin's would be."
+  [remote?]
+  (let [root (fs/create-temp-dir {:prefix "lagging-base"})
+        wt   (str (fs/path root "wt"))
+        jj   (fn [& args] (apply sh! wt "jj" args))]
+    (sh! root "jj" "git" "init" wt)
+    (spit (str (fs/path wt "base.txt")) "base\n")
+    (jj "describe" "-m" "base")
+    (jj "bookmark" "create" "main" "-r" "@")
+    (jj "new")
+    (spit (str (fs/path wt "upstream.txt")) "upstream\n")
+    (jj "describe" "-m" "upstream")
+    (jj "bookmark" "set" "main" "-r" "@")
+    (when remote?
+      (sh! root "git" "init" "--bare" "-q" "origin.git")
+      (jj "git" "remote" "add" "origin" (str (fs/path root "origin.git")))
+      (jj "git" "push" "-b" "main")
+      (jj "bookmark" "set" "main" "-r" "main@origin-" "--allow-backwards"))
+    (jj "new" (if remote? "main@origin" "main"))
+    (spit (str (fs/path wt "mine.txt")) "mine\n")
+    (jj "describe" "-m" "mine")
+    (jj "bookmark" "create" "sess" "-r" "@")
+    (jj "new")
+    wt))
+
+(defn- described [wt rev]
+  (sh! wt "jj" "log" "--no-graph" "-r" rev "-T" "description.first_line()"))
+
+(deftest a-base-bookmark-behind-origin-does-not-widen-the-review
+  ;; brian's local main sat days behind main@origin while every worktree rebased onto origin, so
+  ;; the fork with the local bookmark put hundreds of other people's merged files in range.
+  (let [wt (lagging-base-repo! true)]
+    (is (= "base" (described wt "main")) "the local bookmark really lags")
+    (is (= "upstream" (described wt (pass/merge-base wt "main")))
+        "the fork point is origin's main, not the stale local bookmark")
+    (is (= ["mine.txt"] (pass/changed-files wt (pass/merge-base wt "main") "@"))
+        "so the range holds the branch's own work only")
+    (is (= ["sess"] (map :bookmark (layers/stack wt "sess" "main")))
+        "and the stack holds no commit origin gained")))
+
+(deftest a-base-with-no-remote-forks-at-its-local-bookmark
+  (let [wt (lagging-base-repo! false)]
+    (is (= "upstream" (described wt (pass/merge-base wt "main"))))
+    (is (= ["mine.txt"] (pass/changed-files wt (pass/merge-base wt "main") "@")))))
+
+(deftest a-base-naming-its-copy-is-taken-as-given
+  (is (= "main@origin" (jj/base-revset "main@origin")))
+  (is (= "trunk() | main" (jj/base-revset "trunk() | main")))
+  (is (= "(main | present(main@origin))" (jj/base-revset "main"))))
 
 (deftest review!-aims-the-diff-and-the-prompt-at-the-given-range
   (let [tmp      (str (fs/create-temp-dir))

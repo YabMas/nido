@@ -165,13 +165,16 @@
    review: `jj diff --from <tip-of-base> --to @` is a 2-way tree diff, so any
    work `base` gained since the branch forked shows up as spurious deletions
    (e.g. 180 files instead of the PR's actual 29). Diffing from the fork point
-   matches what the PR's \"Files changed\" shows. Throws :review-failed if jj
+   matches what the PR's \"Files changed\" shows. The fork is taken with base's
+   remote-tracking copy as well (`jj/base-revset`), the newer of the two — so a
+   local bookmark behind origin cannot pull other people's merged work into the
+   range. Throws :review-failed if jj
    can't resolve it (not a workspace, unrelated histories, a stale copy, …),
    with `:step :merge-base` so a caller can tell this refusal from a reviewer's."
   [cwd base]
   (let [{:keys [exit out err]}
         (jj/jj! cwd "log" "--no-graph"
-                "-r" (str "heads(::@ & ::" base ")")
+                "-r" (str "heads(::@ & ::" (jj/base-revset base) ")")
                 "-T" "commit_id ++ \"\\n\"")
         rev (->> (str/split-lines (str out)) (remove str/blank?) first)]
     (when (or (not (zero? exit)) (str/blank? rev))

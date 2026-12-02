@@ -496,7 +496,7 @@
   (let [calls (atom [])]
     (with-redefs [jj/jj! (scripted {"log" {:exit 0 :out "abc\ndef" :err ""}} calls)]
       (is (= ["abc" "def"] (layers/conflicted "/w" "main"))))
-    (is (str/starts-with? (nth (first @calls) 2) "conflicts() & (main..@)"))
+    (is (str/starts-with? (nth (first @calls) 2) "conflicts() & ((main | present(main@origin))..@)"))
     (is (not-any? #(some #{"resolve"} %) @calls))))
 
 (deftest conflicted-leaves-out-a-working-copy-that-holds-nothing-of-its-own
@@ -510,7 +510,7 @@
   (let [calls (atom [])]
     (with-redefs [jj/jj! (scripted {"log" {:exit 0 :out "abc" :err ""}} calls)]
       (layers/conflicted "/w" "main"))
-    (is (= "conflicts() & (main..@) ~ (@ & empty())" (nth (first @calls) 2))
+    (is (= "conflicts() & ((main | present(main@origin))..@) ~ (@ & empty())" (nth (first @calls) 2))
         "`..@-` would exclude the working copy even when it is the top layer")))
 
 (deftest conflicted-refuses-to-answer-for-a-workspace-jj-refused

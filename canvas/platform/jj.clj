@@ -22,6 +22,11 @@
   (Operation jj!
     "Run a jj command in a directory and answer with what happened."
     {:signature [:=> [:catn [:dir Path] [:args [:* :any]]] ShellResult]})
+  (Operation base-revset
+    "A base named by a bare bookmark, widened to its copy on origin — what a branch counts as
+     already on its base, so a local bookmark behind origin cannot make others' merged work read
+     as the branch's. Any other base is answered as given."
+    {:signature [:=> [:catn [:base :any]] :string]})
   (Operation current-change-id
     "The change id of the working copy."
     {:signature [:=> [:catn [:dir Path]] [:maybe :string]] :delegates [jj!]})
