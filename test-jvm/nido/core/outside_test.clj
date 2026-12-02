@@ -152,6 +152,17 @@
     (is (await-until #(= :cancelled (:status (turn-of s "ws" "t"))) 10000))
     (is (= {:reason :deadline} (:detail (turn-of s "ws" "t"))))))
 
+(deftest a-run-is-told-when-its-deadline-ends-it
+  (with-core [{:keys [s cmd!]} {}]
+    (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
+    (let [before (System/currentTimeMillis)]
+      (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+                  :spec (spec "echo \"{:outcome :completed :detail {:deadline $NIDO_CORE_DEADLINE}}\""
+                              :deadline-ms 60000)})
+      (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
+      (is (<= (+ before 60000) (:deadline (:detail (turn-of s "ws" "t"))) (+ (System/currentTimeMillis) 60000))
+          "the epoch millisecond its deadline falls at: its launch plus the spec's :deadline-ms"))))
+
 (deftest a-hold-cancels-the-run-only-after-its-commit
   (with-core [{:keys [s cmd! root]} {}]
     (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))

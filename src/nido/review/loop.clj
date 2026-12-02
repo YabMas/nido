@@ -376,8 +376,10 @@
    {:cwd :base :run-id :max-iters :wall-clock-ms :pipeline :finding-key :emit :clock :budget
     :dry-run?}.
    :wall-clock-ms caps the RUN: every launch inside it is cut to what is left
-   (`agent/*deadline-ms*`), and a round that would start past it does not — the
-   run ends :timed-out. nil leaves the run uncapped.
+   (`agent/*deadline-ms*`), and a round does not start past it, nor with less left
+   than the shortest round this run has finished took — the run ends :timed-out.
+   A round that could not finish would only be killed mid-step, recording no
+   verdict. nil leaves the run uncapped.
    :pipeline and :finding-key are REQUIRED: the engine runs what its caller
    passes and names no program of its own — the diff loop's are
    `nido.review.stages/diff-pipeline` and `nido.review.stages/default-finding-key`.
@@ -469,19 +471,29 @@
         deadline (when-let [ms (:wall-clock-ms config)] (+ (System/currentTimeMillis) ms))]
     (emit {:event :run-started :run-id run-id
            :cwd (:cwd config) :base (:base config) :at (str (clock))})
-    (loop [iter 1, counted 1, rereading? false, history [], prev-findings nil, carry nil, opens []]
-      (if (or (activity/lapsed?)
-              (and deadline (> iter 1) (>= (System/currentTimeMillis) deadline)))
+    (loop [iter 1, counted 1, rereading? false, history [], prev-findings nil, carry nil, opens []
+           shortest nil]
+      (if-let [stop (let [now (System/currentTimeMillis)]
+                      (cond
+                        (activity/lapsed?)
+                        (str "the run's review claim lapsed unrenewed before round " iter)
+
+                        (and deadline (>= now deadline))
+                        (str "the run reached its wall clock of " (:wall-clock-ms config)
+                             "ms before round " iter)
+
+                        (and deadline shortest (< (- deadline now) shortest))
+                        (str "the run's wall clock of " (:wall-clock-ms config) "ms leaves "
+                             (- deadline now) "ms, less than the " shortest
+                             "ms its shortest round took, so round " iter " did not start")))]
         (let [final {:config config :iter iter :history history :carry carry
                      :findings (or prev-findings []) :status :timed-out
-                     :error (if (activity/lapsed?)
-                              (str "the run's review claim lapsed unrenewed before round " iter)
-                              (str "the run reached its wall clock of " (:wall-clock-ms config)
-                                   "ms before round " iter))}
+                     :error stop}
               final (assoc final :owed (vec (owed final)))]
           (emit {:event :run-finalized :status :timed-out :ctx final :at (str (clock))})
           final)
-      (let [ctx0 {:config (assoc config :impl-session-id impl-session-id)
+      (let [started (System/currentTimeMillis)
+            ctx0 {:config (assoc config :impl-session-id impl-session-id)
                   :iter iter :history history :control :continue
                   ;; The one thing a round may hand to the next one. Everything
                   ;; else a stage puts on the ctx is scratch for that round: the
@@ -556,4 +568,6 @@
                                   (= :next-round (:control ctx))
                                   (boolean (owes-reading ctx)))]
             (recur (inc iter) (if reread-next? counted (inc counted)) reread-next?
-                   (:history ctx) (held ctx) (:carry ctx) opens))))))))
+                   (:history ctx) (held ctx) (:carry ctx) opens
+                   (let [took (- (System/currentTimeMillis) started)]
+                     (if shortest (min shortest took) took))))))))))

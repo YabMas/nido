@@ -2039,18 +2039,20 @@
   "`undeclared-strata` over this round's layers, against the preflight's reading `pre` — its
    governing design, delivered or not, and none when it holds none. nil outside a workstream,
    which has no design to name strata. Throws when the workstream, its ledger or the layers'
-   briefs could not be read, so a layer whose stratum went unchecked never reaches a reviewer."
+   briefs could not be read, so a layer whose stratum went unchecked never reaches a reviewer.
+   The throw is `:review-failed`, `:cause :stratum-unchecked`: the run ends on it with the round
+   it was in, reviewing nothing."
   [cwd base pre]
   (when-let [e (:unread pre)]
     (throw (ex-info (str "Cannot check the layers' strata: the ledger could not be read — "
                          (ex-message e))
-                    {:reason :stratum-unchecked} e)))
+                    {:reason :review-failed :cause :stratum-unchecked} e)))
   (when (:ws pre)
     (let [briefs (try (layer-briefs cwd base)
                       (catch Throwable e
                         (throw (ex-info (str "Cannot check the layers' strata: their briefs could "
                                              "not be read — " (ex-message e))
-                                        {:reason :stratum-unchecked} e))))]
+                                        {:reason :review-failed :cause :stratum-unchecked} e))))]
       (undeclared-strata (:design pre) briefs))))
 
 (defn- current-generation

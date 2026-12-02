@@ -122,11 +122,11 @@
 
 (def ^:private turn-env
   "What the core sets in the environment of a turn it runs, naming the turn's workstream, turn and
-   unit, and what its memory admission sets: the lease the turn runs under, and the file that says
+   unit and the time it is ended at, and what its memory admission sets: the lease the turn runs under, and the file that says
    it waits. Code reads the workstream it serves from it, so a suite run inside a turn would find a
    real one where a test expects none — and a test's own wrapped launch would mark the real run
    waiting for memory."
-  ["NIDO_CORE_WS" "NIDO_CORE_TURN" "NIDO_CORE_UNIT" "NIDO_ADMISSION_LEASE" "NIDO_ADMISSION_WAIT_FILE"])
+  ["NIDO_CORE_WS" "NIDO_CORE_TURN" "NIDO_CORE_UNIT" "NIDO_CORE_DEADLINE" "NIDO_ADMISSION_LEASE" "NIDO_ADMISSION_WAIT_FILE"])
 
 (defn- suite-env
   "The whole environment a suite runs in: this process's, without the turn's, with `env` over it."

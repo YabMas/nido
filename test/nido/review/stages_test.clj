@@ -368,6 +368,22 @@
                             (#'stages/layers-off-strata "/w" "main"
                              {:ws [:nido "ws-1"] :design {:strata []}}))))))
 
+(deftest a-stratum-check-that-cannot-read-ends-the-run-it-is-in
+  ;; Ended by the loop on the round it was in, rather than crashing the run out from under its
+  ;; report: a crashed run is read as orphaned, with no status and no account of the round.
+  (with-redefs [layers/conflicted (fn [_ _] [])
+                stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                standing/governing-design (fn [_ _] (throw (ex-info "core not running" {})))
+                lifecycle/session-from-cwd in-session
+                layers/commit-briefs (briefs [{:label "only" :brief {:stratum "record"}}])
+                pass/review! (fn [_] (throw (ex-info "no reviewer may run" {})))]
+    (let [out (rloop/run-loop {:cwd "/w" :base "main" :run-id "r1"
+                               :pipeline [stages/review-stage]
+                               :finding-key stages/default-finding-key
+                               :terminal-reasons stages/terminal-reasons})]
+      (is (= :review-failed (:status out)))
+      (is (re-find #"ledger could not be read" (:error out))))))
+
 (deftest a-read-answering-as-if-empty-stops-the-stratum-check-too
   ;; `project+ws-from-cwd` and `standing/governing-design` each answer a failed read as an empty
   ;; one, and an empty one is what the check passes; `layers/commit-briefs` throws its own.

@@ -527,11 +527,13 @@
       (submit-outcome! runner ws turn run {:outcome :failed :detail {:reason :no-such-executor
                                                                      :executor (:executor spec)}})
       (let [_ (.mkdirs (io/file rdir))
+            launched (System/currentTimeMillis)
+            deadline-ms (or (:deadline-ms spec) default-deadline-ms)
             {:keys [argv env files]} ((:launch executor) {:turn-dir tdir :run-dir rdir :run run :spec spec
                                                           :resolution (:resolution t)
                                                           :resolved-call (:resolved-call t)})]
         (doseq [[path content] files] (io/make-parents (io/file path)) (spit (io/file path) content))
-        (spit (launched-file rdir) (str (System/currentTimeMillis)))
+        (spit (launched-file rdir) (str launched))
         (when-let [n (refusals)] (spit (refusals-before-file rdir) (str n)))
         (let [pb (doto (ProcessBuilder. ^java.util.List (-> (scope-argv scope rdir turn run)
                                                             (into ["python3" "-c" wrapper
@@ -545,9 +547,12 @@
                    (.redirectError (io/file rdir "err")))
               ;; Which turn this is, for what runs inside it — a commit gate judging a person's
               ;; act — whatever the executor: no executor needs to know to say it. A run's turn is
-              ;; told its run, never a workstream: it has none to write to.
+              ;; told its run, never a workstream: it has none to write to. NIDO_CORE_DEADLINE is
+              ;; the epoch millisecond the run is ended at, so work inside it (a review loop) can
+              ;; end on its own terms before then rather than be killed mid-step.
               _ (.putAll (.environment pb) (update-keys (merge env (cond-> {(if run-stream? "NIDO_CORE_RUN" "NIDO_CORE_WS") ws
                                                                             "NIDO_CORE_TURN" (:id t)
+                                                                            "NIDO_CORE_DEADLINE" (str (+ launched deadline-ms))
                                                                             "NIDO_ADMISSION_WAIT_FILE" (str (waiting-file rdir))}
                                                                      (:unit t) (assoc "NIDO_CORE_UNIT" (:unit t))))
                                                         str))
@@ -564,7 +569,7 @@
                                          (System/currentTimeMillis)))
                        nil))]
           (when p
-            (watch! runner executor ws (:id t) run rdir p (or (:deadline-ms spec) default-deadline-ms) false)))))))
+            (watch! runner executor ws (:id t) run rdir p deadline-ms false)))))))
 
 (defn- converge!
   "Start or cancel what workstream `ws`'s committed `state` says, that this runner has not."

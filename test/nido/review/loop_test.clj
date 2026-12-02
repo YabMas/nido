@@ -870,6 +870,24 @@
     (is (= 1 @rounds) "the round in flight finishes; none starts after the clock")
     (is (= :timed-out (:status (last @events))))))
 
+(deftest a-run-starts-no-round-it-has-less-time-left-for-than-its-shortest-round-took
+  (let [rounds (atom 0)
+        [events emit] (capturing)
+        pipe [(stage :review (fn [c] (swap! rounds inc) (Thread/sleep 300)
+                               (assoc c :findings [{:title (str "x" @rounds)}])))]
+        out (run-loop {:run-id "r1" :pipeline pipe :emit emit :wall-clock-ms 500})]
+    (is (= :timed-out (:status out)))
+    (is (= 1 @rounds) "200ms left after a 300ms round: the second would be killed mid-step")
+    (is (re-find #"shortest round" (:error out)))
+    (is (= :timed-out (:status (last @events))))))
+
+(deftest a-run-with-no-time-left-starts-no-round-at-all
+  (let [rounds (atom 0)
+        pipe [(stage :review (fn [c] (swap! rounds inc) (assoc c :control :stop)))]
+        out (run-loop {:run-id "r1" :pipeline pipe :wall-clock-ms 0})]
+    (is (= :timed-out (:status out)))
+    (is (zero? @rounds))))
+
 (deftest a-run-whose-claim-lapsed-starts-no-further-round
   (let [rounds (atom 0)
         lapsed (atom false)

@@ -1065,10 +1065,25 @@
    (`nido.review.loop/run-loop`'s :wall-clock-ms), so the run ends :timed-out within it."
   "2h")
 
+(def ^:private finalisation-margin-ms
+  "What a loop run inside a core turn leaves of the turn's deadline for what follows the loop: its
+   report, and the turn recording the review in the ledger."
+  (* 10 60 1000))
+
 (defn- wall-clock-ms
-  "`wall-clock` (or `default-run-wall-clock`) as milliseconds; refuses one that does not parse."
-  [wall-clock]
-  (agent/parse-budget-ms (or wall-clock default-run-wall-clock)))
+  "`wall-clock` (or `default-run-wall-clock`) as milliseconds, cut to what the hosting core turn's
+   deadline leaves less `finalisation-margin-ms` — never below zero — when the loop runs inside one
+   (`env`'s NIDO_CORE_DEADLINE, epoch milliseconds). Refuses a wall clock that does not parse.
+
+   The turn kills its run at that deadline; a loop whose own clock outlasts it is killed mid-round
+   and its run is left for the orphan settler, with no status and its round's work unrecorded."
+  ([wall-clock] (wall-clock-ms wall-clock (System/getenv) (System/currentTimeMillis)))
+  ([wall-clock env now]
+   (let [own  (agent/parse-budget-ms (or wall-clock default-run-wall-clock))
+         host (some-> (get env "NIDO_CORE_DEADLINE") parse-long)]
+     (if host
+       (max 0 (min own (- host finalisation-margin-ms now)))
+       own))))
 
 (def ^:private record-loop-kinds
   "The record loops name themselves with a string that reaches the terminal and
@@ -1652,7 +1667,7 @@
 
    ;; ── nothing was learned about the branch ──
    :nothing-to-review "every diff was empty — nothing was read, so this is not a clean bill; check the base you passed"
-   :review-failed "the reviewer broke — this is not a clean bill, and the branch is unjudged"
+   :review-failed "the reviewer broke, or the round could not be prepared for one (the error above says which) — this is not a clean bill, and the branch is unjudged"
    :reviewer-unavailable "the reviewer could not be run — every target it did not read is unjudged, and a loop launched in the next five minutes is refused rather than sent to the same wall"
    :timed-out "a reviewer was killed on its wall-clock budget, or went silent and stayed so on its relaunch, or the run reached its own :wall-clock — every target not read by then is unjudged; a longer :wall-clock helps only the last, since it can shorten a launch but never lengthen one"
    :warden-indeterminate "the warden returned no decision, so nothing was attributed and no repair was attempted — re-run"
