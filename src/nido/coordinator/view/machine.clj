@@ -239,11 +239,18 @@
            (for [[from to tier] parts]
              (parse-points (:series (store/read-span root from to {:tier tier})) tier)))))
 
+(def ^:private fast-metric-namespaces
+  "The metric namespaces only a :fast pass writes (`nido.metrology.sample`): the host's, its disks'
+   and each unit's. A :jvm, :pg or :dirs pass writes its own — the :jvm pass's live-count among
+   them, though it is filed under the unit \"host\" — so a series is a fast pass's by its metric,
+   never by its unit."
+  #{"host" "disk" "unit"})
+
 (defn- fast-pass-times
-  "The times the fast passes `history` holds were read at: its host series' readings — only a
-   :fast pass reads the host — a bucket's being its start, the grain the history holds it at."
+  "The times the fast passes `history` holds were read at: the readings of every series whose
+   metric only a :fast pass writes, a bucket's being its start, the grain the history holds it at."
   [history]
-  (for [[[u] pts] history :when (= "host" u), p pts] (:t p)))
+  (for [[[_ m] pts] history :when (fast-metric-namespaces (namespace m)), p pts] (:t p)))
 
 (defn- parse-events [evs]
   (into [] (keep (fn [{:keys [at unit event]}]
@@ -742,6 +749,7 @@
     (if before (into [before] in) in)))
 
 (defn- landed-rows [{:keys [history store-from]} wss units-of]
+  (let [series-of (group-by first (keys history))]
   (vec
    (for [{:keys [project ws-id title landings first-at]} wss
          [prev {:keys [at landed-as] :as l}] (map vector (cons nil landings) landings)
@@ -769,25 +777,26 @@
                             (let [v (figure-value f) w (figure-why f)]
                               (partial-fig v (if w (str why "; " w) why)))
                             f))
-             ;; A unit that ran in the span — any of its series holds a reading there — is a
-             ;; contributor even where this counter's increase could not be read, so the total
-             ;; says it misses it.
-             ran? (fn [unit] (some #(seq (inside unit %))
-                                   [:unit/mem-bytes :unit/cpu-usec :unit/io-read-bytes :unit/io-write-bytes]))
+             ;; A unit present in the span — any series of it holds a reading there, or its
+             ;; lifecycle has it live through part of it — is a contributor even where a figure's
+             ;; own series has no reading, so the total says it misses it.
+             ran? (fn [{:keys [unit appeared vanished]}]
+                    (or (some #(seq (second (span-split (get history %) from to))) (series-of unit))
+                        (and appeared (<= appeared to) (or (nil? vanished) (> vanished from)))))
              incs (fn [m g none]
-                    (sum-figs (keep (fn [{:keys [unit]}]
+                    (sum-figs (keep (fn [{:keys [unit] :as uf}]
                                       (let [pts (within unit m)
                                             {:keys [increase partial]} (series/increase pts)]
                                         (cond increase (if partial (partial-fig (g increase) io-partial-why) (g increase))
-                                              (ran? unit) (unavailable "no two readings of its counter in this span"))))
+                                              (ran? uf) (unavailable "no two readings of its counter in this span"))))
                                     ufs)
                               none))
              mems (keep (fn [{:keys [unit]}] (seq (inside unit :unit/mem-bytes))) ufs)
              ;; per unit that ran in the span: its memory readings there, or a missing contributor
-             mem-of (fn [f] (keep (fn [{:keys [unit]}]
+             mem-of (fn [f] (keep (fn [{:keys [unit] :as uf}]
                                     (if-let [ps (seq (inside unit :unit/mem-bytes))]
                                       (f ps)
-                                      (when (ran? unit) (unavailable "no memory reading in this span"))))
+                                      (when (ran? uf) (unavailable "no memory reading in this span"))))
                                   ufs))
              grain (some #(some bucket? %) (concat mems (keep (fn [{:keys [unit]}] (seq (within unit :unit/cpu-usec))) ufs)))
              none "no unit of this workstream holds a reading in this span"]
@@ -797,7 +806,7 @@
                          :io-write (mark (incs :unit/io-write-bytes identity none))
                          :largest-unit-peak (mark (max-figs (mem-of (fn [ps] (apply max (map #(if (bucket? %) (:max %) (:v %)) ps)))) none))
                          :mean-mem (mark (sum-figs (mem-of #(mem-mean % (max 1 (- to from)))) none))})
-           grain (assoc :grain "read from buckets: use in the bucket each end of the span falls in is counted whole")))))))
+           grain (assoc :grain "read from buckets: use in the bucket each end of the span falls in is counted whole"))))))))
 
 ;; ── waste and saturation ─────────────────────────────────────────────────────
 
@@ -865,23 +874,33 @@
           (conj out [newest-pass (second (peek out))]))))))
 
 (defn- trigger-waits [runs events window-from store-from]
-  (let [firsts (reduce (fn [m {:keys [at unit event]}]
+  ;; A run has a scope per turn run — a resumed turn starts another — so each run's scopes are
+  ;; read in order, each by its own events: the run began at its first scope's appearance and
+  ;; ended at its last one's vanishing, once none is live.
+  (let [scopes (reduce (fn [m {:keys [at unit event]}]
                          (let [o (owner-of unit)]
                            (if (= :trigger-run (:lane o))
-                             (update m [(:project o) (:trigger-run o)]
-                                     (fn [x] (cond-> (or x {})
-                                               (and (= :appeared event) (nil? (:appeared x))) (assoc :appeared at)
-                                               (= :vanished event) (assoc :vanished at))))
+                             (update-in m [[(:project o) (:trigger-run o)] unit]
+                                        (fn [x] (cond-> (assoc (or x {}) :live? (= :appeared event) :last at)
+                                                  (and (= :appeared event) (nil? (:appeared x))) (assoc :appeared at)
+                                                  (= :vanished event) (assoc :vanished at))))
                              m)))
-                       {} (sort-by :at events))]
-    ;; A run fired before the window is in it where its scope appeared or vanished in it, or
-    ;; is running still.
+                       {} (sort-by :at events))
+        run-span (fn [k]
+                   (let [ss (vals (get scopes k))
+                         live? (boolean (some :live? ss))]
+                     {:appeared (some->> (seq (keep :appeared ss)) (apply min))
+                      :vanished (when-not live? (some->> (seq (keep :vanished ss)) (apply max)))
+                      :live? live?
+                      :last (some->> (seq (map :last ss)) (apply max))}))]
+    ;; A run fired before the window is in it where one of its scopes appeared or vanished in
+    ;; it, or one is running still.
     {:rows (vec (for [{:keys [project id trigger fired-at status]} (sort-by :fired-at runs)
-                      :let [{:keys [appeared vanished]} (firsts [project id])]
+                      :let [{:keys [appeared vanished live? last]} (run-span [project id])]
                       :when (and fired-at
                                  (or (>= fired-at window-from)
-                                     (some #(and % (>= % window-from)) [appeared vanished])
-                                     (and appeared (not vanished))))]
+                                     (and last (>= last window-from))
+                                     live?))]
                   {:project project :id id :trigger trigger :status status :fired-at fired-at
                    :wait (cond appeared (/ (- appeared fired-at) 1000.0)
                                (nil? store-from) (unavailable "the store holds no fast pass yet")
@@ -889,7 +908,8 @@
                                (unavailable (str "it fired before the store began at " (iso store-from)))
                                :else (unavailable "no scope of this run is in the store: it ran without one, or is still waiting"))
                    :run-time (cond (and appeared vanished (> vanished appeared)) (/ (- vanished appeared) 1000.0)
-                                   appeared (unavailable "its scope is still running")
+                                   live? (unavailable "its scope is still running")
+                                   appeared (unavailable "its scope vanished as it appeared")
                                    :else (unavailable "no scope of this run is in the store"))}))}))
 
 ;; ── the model ────────────────────────────────────────────────────────────────

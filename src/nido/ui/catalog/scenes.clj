@@ -455,7 +455,9 @@
                                  :marks [{:x 2.5 :label "recipe v9 approved"} {:x 4 :label "ws-a landed"}]
                                  :second {:label "exempt" :points [[0 nil] [1 nil] [2 nil] [3 6] [4 6] [5 7]]}})}
              {:title "one reading"
-              :render #(c/chart {:label "census" :series [{:label "v1" :points [[0 4]]}]})}]}
+              :render #(c/chart {:label "census" :series [{:label "v1" :points [[0 4]]}]})}
+             {:title "a count that holds between its changes, drawn as steps"
+              :render #(c/chart {:label "live scopes" :series [{:label "live" :step? true :points [[0 0] [3 2] [5 1] [8 1]]}]})}]}
    {:name "hidden-input"
     :note "A value the page's script writes and a signal reads. It renders nothing visible."
     :scenes [{:title "hidden"

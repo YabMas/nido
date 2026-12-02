@@ -51,6 +51,11 @@
       (is (str/includes? label "exempt not reported, not reported, 6, 7")))
     (is (nil? (c/chart {:series []})) "nothing to draw draws nothing")))
 
+(deftest a-stepped-series-holds-each-value-until-its-next-change
+  (let [s (html (c/chart {:label "live" :series [{:label "live" :step? true :points [[0 0] [10 2]]}]}))]
+    (is (str/includes? s "points=\"8.0,132.0 472.0,132.0 472.0,8.0\"")
+        "0 held until the change, then 2 — never a slope between them")))
+
 (deftest site-statuses-and-owners-are-said-by-the-state-level
   (let [exempt  (html (state/site-state-tag :exempt))
         residue (html (state/site-state-tag :residue))

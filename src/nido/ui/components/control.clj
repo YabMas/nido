@@ -288,8 +288,10 @@
    change of recipe — and breaks where the series restarts: its points computed into the SVG's own
    geometry, no style attribute, and the readings and marks in its accessible name.
 
-   `:series` is the main reading, one line per segment — [{:label s :points [[x y] …]} …], x a
-   time as a number, each segment drawn apart so a restart breaks the line; `:marks` are
+   `:series` is the main reading, one line per segment — [{:label s :points [[x y] …] :step? b} …],
+   x a time as a number, each segment drawn apart so a restart breaks the line; a segment whose
+   points are changes, each value holding until the next (`:step? true`), is drawn as horizontal
+   steps, never as a slope between them, while samples are joined straight; `:marks` are
    [{:x x :label s}], each a vertical rule titled by its label; `:second` is an optional series
    {:label s :points [[x y-or-nil] …]} drawn on its own scale across every segment, a nil y a gap
    marked as not reported at the foot, never a point at zero; `:label` names the figure."
@@ -309,6 +311,8 @@
                      (let [[x y] (first ps)] [:circle {:class (str cls "-pt") :cx (fmt1 (sx x)) :cy (fmt1 (sy y top)) :r "2.5"}])
                      [:polyline {:class cls :fill "none"
                                  :points (str/join " " (map (fn [[x y]] (str (fmt1 (sx x)) "," (fmt1 (sy y top)))) ps))}]))
+            stepped (fn [ps] (concat (mapcat (fn [[[xa ya] [xb _]]] [[xa ya] [xb ya]]) (partition 2 1 ps))
+                                     [(last ps)]))
             runs (fn [ps] (remove #(nil? (second (first %))) (partition-by #(nil? (second %)) ps)))
             aname (str (when-not (str/blank? (str label)) (str label ": "))
                       (str/join "; " (for [{l :label ps :points} series]
@@ -325,8 +329,8 @@
            [:line {:class "chart-mark" :x1 (fmt1 (sx x)) :x2 (fmt1 (sx x))
                    :y1 (str chart-pad) :y2 (str (- chart-h chart-pad))}
             [:title l]])
-         (for [{ps :points l :label} series :when (seq ps)]
-           [:g [:title l] (line "chart-line" ps ymax)])
+         (for [{ps :points l :label step? :step?} series :when (seq ps)]
+           [:g [:title l] (line "chart-line" (if step? (stepped ps) ps) ymax)])
          (when s2
            (list
             (for [r (runs (:points s2))] (line "chart-line2" r y2max))

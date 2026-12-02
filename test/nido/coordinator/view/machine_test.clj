@@ -468,6 +468,7 @@
         a0 (- now (* 8 60000))
         a (- now (* 5 60000))]
     (try
+      (store/append! root {:kind :jvm :at (- a0 60000) :covered #{} :points [(pt "host" :jvm/live-count (- a0 60000) 2)]})
       (store/append! root {:kind :fast :at a0 :covered #{} :points [(pt "host" :host/load1 a0 1.0)]})
       (store/append! root {:kind :fast :at a :covered #{service}
                            :points [(pt service :unit/mem-bytes a 100) (pt "host" :host/load1 a 1.5)]})
@@ -475,3 +476,23 @@
         (is (= a0 (:store-from (sut/gather root now :1h {:fleet nil :gate nil})))
             "a pass that covered no unit recorded no event, and still began the store"))
       (finally (fs/delete-tree root)))))
+
+(def ^:private resumed-scope (process/scope-name {:kind :run :parts ["run:nido/r-1" "r-1 first" "2"]}))
+(def ^:private pids-only (process/scope-name {:kind :run :parts ["nido/ws-1" "feat-pid" "1"]}))
+
+(deftest a-jvm-pass-is-not-a-fast-pass
+  (let [m (sut/model (assoc-in input [:history ["host" :jvm/live-count nil]] [{:t (+ T 60000) :v 3}]))]
+    (is (= [(t 25) 2] (peek (get-in m [:saturation :concurrency])))
+        "concurrency ends at the newest fast pass, not at a later JVM reading")))
+
+(deftest a-resumed-trigger-run-is-running-while-its-second-scope-is
+  (let [evs (conj events {:at (t 18) :unit resumed-scope :event :appeared})
+        [w] (get-in (sut/model (assoc input :events evs)) [:saturation :trigger-waits :rows])]
+    (is (close? 30 (:wait w)) "its wait is to its first scope")
+    (is (str/includes? (:unavailable (:run-time w)) "still running"))))
+
+(deftest a-landing-counts-a-unit-seen-only-through-another-series
+  (let [m (sut/model (assoc-in input [:history [pids-only :unit/pids nil]] [{:t (t 20) :v 3}]))
+        [second-landing] (get-in m [:landed :rows])]
+    (is (close? 10 (:value (:cpu-seconds second-landing))))
+    (is (str/includes? (:partial (:cpu-seconds second-landing)) "hold no reading of it"))))

@@ -3204,9 +3204,9 @@
     " · admission wait " (fig (:admission-wait saturation) fmt-secs)
     " · slot occupancy " (fig (:slot-occupancy saturation) fmt-pct)]
    (when (seq (:concurrency saturation))
-     (list [:div.meta "Runs and review agents live at each pass that changed them"]
+     (list [:div.meta "Runs and review agents live at each pass, stepping where a pass changed them"]
            (c/chart {:label "live run and agent scopes"
-                     :series [{:label "live" :points (mapv vec (:concurrency saturation))}]})))
+                     :series [{:label "live" :step? true :points (mapv vec (:concurrency saturation))}]})))
    [:h3 "Trigger runs in the window"]
    (section-of (:trigger-waits saturation)
                (fn [rows]
