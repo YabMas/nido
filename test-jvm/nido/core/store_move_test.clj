@@ -144,7 +144,9 @@
       (is (empty? (store/verify s)) "…and after a rebuild")
       (finally (store/close s)))))
 
-(deftest a-store-keeping-raw-entry-bodies-is-brought-to-the-encoding-once
+(deftest a-store-at-format-0-is-refused-and-never-converted
+  ;; A store a release before format 1 wrote is converted once, outside the core, by the one-off
+  ;; job; `open` refuses it rather than write format-1 rows beside its raw entry bodies.
   (let [dir (temp-dir)
         h   (str dir "/home-d")
         db  (str h "/core/core.db")
@@ -158,13 +160,26 @@
       ;; as a release before the encoding kept it: the raw text
       (next.jdbc/execute! (:conn s) ["UPDATE entries SET content = ?" p])
       (next.jdbc/execute! (:conn s) ["PRAGMA user_version = 0"])
-      (is (= {1 p} (store/entry-contents s "p/ws-1" [1])) "read raw until brought to the encoding")
+      (is (= {1 p} (store/entry-contents s "p/ws-1" [1])) "read raw while at format 0")
       (finally (store/close s)))
-    (let [s (store/open db)]
-      (try
-        (is (= {1 p} (store/entry-contents s "p/ws-1" [1])))
-        (is (empty? (store/verify s)))
-        (finally (store/close s))))))
+    (let [e (try (store/open db) nil (catch clojure.lang.ExceptionInfo e e))]
+      (is (= {:refused :store-format :format 0 :wants store/format-version}
+             (select-keys (ex-data e) [:refused :format :wants])))
+      (is (clojure.string/includes? (ex-message e) "scripts/oneoff/2026-12-core-store-format-1")
+          "the refusal names the job that converts it"))
+    (with-open [c (next.jdbc/get-connection {:dbtype "sqlite" :dbname db})]
+      (let [q #(next.jdbc/execute! c [%] {:builder-fn next.jdbc.result-set/as-unqualified-lower-maps})]
+        (is (= [p] (map :content (q "SELECT content FROM entries"))) "nothing was rewritten")
+        (is (= 0 (:user_version (first (q "PRAGMA user_version")))))))))
+
+(deftest a-new-store-is-created-at-the-format-it-writes
+  (let [db (str (temp-dir) "/home-n/core/core.db")]
+    (store/close (store/open db))
+    (with-open [c (next.jdbc/get-connection {:dbtype "sqlite" :dbname db})]
+      (is (= store/format-version
+             (:user_version (next.jdbc/execute-one! c ["PRAGMA user_version"]
+                                                    {:builder-fn next.jdbc.result-set/as-unqualified-lower-maps})))))
+    (store/close (store/open db))))
 
 (deftest a-store-converted-back-reads-as-the-release-before-the-encoding-wrote-it
   ;; A rollback onto a release from before format 1 runs that release over this store: every
@@ -192,10 +207,11 @@
         (is (= {:events 2 :at p} (clojure.edn/read-string (:outcome (first (q "SELECT outcome FROM commands WHERE key = 'k2'"))))))
         (is (= [p "plain prose"] (map :content (q "SELECT content FROM entries ORDER BY seq")))
             "each entry body its raw text")))
-    (testing "the release that wrote it opens it again as it was"
-      (let [s (store/open db)]
+    (testing "it reads as it was, and this release refuses to write it"
+      (let [s (store/open-reader db)]
         (try
           (is (= {1 p 2 "plain prose"} (store/entry-contents s "p/ws-1" [1 2])))
           (is (= {:events 2 :at p} (store/command-outcome s "k2")))
           (is (empty? (store/verify s)))
-          (finally (store/close s)))))))
+          (finally (store/close s))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"format 0" (store/open db))))))

@@ -136,7 +136,8 @@
       data    TEXT NOT NULL)"
    "CREATE INDEX IF NOT EXISTS summaries_by_project ON summaries(project, asking)"])
 
-(declare backfill-summaries! backfill-records! bound-legacy-streams! entry-contents encode-entries!)
+(declare backfill-summaries! backfill-records! bound-legacy-streams! entry-contents
+         format-version store-version)
 
 (defn- exec! [^Connection c sql] (with-open [st (.createStatement c)] (.execute st sql)))
 
@@ -189,16 +190,36 @@
                                                      (make-array java.nio.file.LinkOption 0))
                    (catch Exception _ (Object.)))])
 
+(defn- format-refused!
+  "Refuse to write a store `c` at `path` that holds tables but is at a format before
+   `format-version`: `commit!` writes every value through `enc` whatever the store's format, so
+   writing it would leave rows in two formats while reads decode by the one its user_version names.
+   Such a store is converted once, outside the core, by the job in
+   scripts/oneoff/2026-12-core-store-format-1/. Answers whether the store is new (no tables yet), so
+   `open` stamps it at `format-version` once its schema stands."
+  [^Connection c path]
+  (let [new? (nil? (jdbc/execute-one! c ["SELECT 1 FROM sqlite_master WHERE type='table' AND name='entries'"]))
+        v (store-version c)]
+    (when (and (not new?) (< v format-version))
+      (.close c)
+      (throw (ex-info (str "core store " path " is at format " v "; this release writes only format "
+                           format-version ". Stop the core and convert the store once with "
+                           "scripts/oneoff/2026-12-core-store-format-1 (see its README).")
+                      {:refused :store-format :path (str path) :format v :wants format-version})))
+    new?))
+
 (defn ^{:malli/schema [:=> [:cat :string] :map]} open
   "Open the store at `path` for writing, creating it and its schema if they are absent. Exactly one
-   writer may hold it; core-writer is that writer."
+   writer may hold it; core-writer is that writer. A store that exists at a format before
+   `format-version` is refused, never converted (`format-refused!`)."
   [path]
-  (let [c (connect path)]
+  (let [c (connect path)
+        new? (format-refused! c path)]
     (exec! c "PRAGMA journal_mode=WAL")
     (exec! c "PRAGMA synchronous=FULL")
     (widen-unit-status! c)
     (doseq [s schema] (exec! c s))
-    (encode-entries! c (home-of path))
+    (when new? (exec! c (str "PRAGMA user_version = " format-version)))
     (backfill-summaries! c (home-of path))
     (backfill-records! c (home-of path))
     (bound-legacy-streams! c (home-of path))
@@ -260,7 +281,8 @@
 
 (defn- entries-encoded?
   "Whether the entries table holds its bodies as every other column holds its values (`enc`): a
-   store written before that keeps each body as its raw text, until `encode-entries!` runs."
+   store written before that keeps each body as its raw text, until the one-off job in
+   scripts/oneoff/2026-12-core-store-format-1/ converts it."
   [c]
   (pos? (store-version c)))
 
@@ -272,18 +294,6 @@
   [c home ws events]
   (doseq [{:keys [event row content]} events :when (= :entry-appended event)]
     (jdbc/execute! c ["INSERT INTO entries(ws,seq,content) VALUES (?,?,?)" ws (:seq row) (enc home content)])))
-
-(defn- encode-entries!
-  "Bring a store written before entries were kept through `enc` to it: every body kept as raw
-   text is written again as `enc` writes it under `home`, once. Runs at `open`, before anything
-   else writes."
-  [c home]
-  (when-not (entries-encoded? c)
-    (jdbc/with-transaction [tx c]
-      (doseq [{:keys [ws seq content]} (jdbc/execute! tx ["SELECT ws, seq, content FROM entries"]
-                                                      {:builder-fn rs/as-unqualified-lower-maps})]
-        (jdbc/execute! tx ["UPDATE entries SET content = ? WHERE ws = ? AND seq = ?" (enc home content) ws seq]))
-      (exec! tx (str "PRAGMA user_version = " format-version)))))
 
 (def ^:private encoded-columns
   "Every column `enc` writes, as [table key-columns value-column]."
@@ -298,8 +308,8 @@
    1, for a rollback onto such a release (`nido.core.release/upgrade!`): every column `enc` wrote is
    written again as plain EDN with its paths absolute under the store's home, and every entry body
    as its raw text, in one transaction, and the store's user_version cleared. A store already at 0
-   is left as it is. Connects without `open`, which would encode it again. Answers the number of
-   values rewritten."
+   is left as it is. Connects without `open`, which refuses a store before `format-version`.
+   Answers the number of values rewritten."
   [path]
   (let [home (home-of path)]
     (with-open [c (connect path)]

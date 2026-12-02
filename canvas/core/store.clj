@@ -24,11 +24,14 @@
    lies two levels under: every event, state, record and entry body is encoded by platform-clutch's
    home-refs and written as EDN when written, and read as EDN and resolved by resolve-home-refs
    when read, so a body reads back as exactly the text appended and a workstream split moves into
-   another store names them where it now is [records-name-their-home-relatively]. A store whose
-   entries were kept as raw text before that is brought to it once, when opened, and a rollback
-   onto a release from before it converts the store back first."
+   another store names them where it now is [records-name-their-home-relatively]. The store's
+   user_version names that format; a store whose entries were kept as raw text before it is
+   refused when opened, never converted — the one store that predates it was converted once by a
+   job outside the code — and a rollback onto a release from before it converts the store back
+   first."
   (Operation open
-    "Open the store for writing, creating it and its schema if absent; one writer holds it."
+    "Open the store for writing, creating it and its schema if absent, at the format it writes;
+     one writer holds it. A store at an earlier format is refused, naming the job that converts it."
     {:signature [:=> [:catn [:path :string]] :map]})
   (Operation open-reader
     "Open the store for reading only; under WAL it never waits on the writer."
