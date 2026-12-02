@@ -1514,17 +1514,23 @@
    and every one of those absences changes what the loop does. It skips nothing,
    judges against no invariants, writes no entry, and reports exactly as a full
    run does. The loss was recorded nowhere at all, so a thin run and a complete
-   one produced indistinguishable reports and only the second was trustworthy."
+   one produced indistinguishable reports and only the second was trustworthy.
+
+   `:repl` is `stages/session-repl`, resolved once for the run: the fixers and the verdict judge
+   read it from here rather than each looking for a REPL of their own."
   [cwd]
-  (let [ws      (stages/project+ws-from-cwd cwd)
+  (let [repl    (stages/session-repl cwd)
+        ws      (stages/project+ws-from-cwd cwd)
         design  (when ws (stages/discover-design-record cwd))
         stance  (when ws (stages/read-stance (first ws)))
         checks  [["workstream ledger" (boolean ws)]
                  ["convergence cache" (boolean ws)]
                  ["design record"     (boolean design)]
-                 ["project stance"    (boolean stance)]]]
+                 ["project stance"    (boolean stance)]
+                 ["session nREPL"     (boolean (:port repl))]]]
     {:has     (mapv first (filter second checks))
-     :missing (mapv first (remove second checks))}))
+     :missing (mapv first (remove second checks))
+     :repl    repl}))
 
 (defn- missing-line
   "The line a run prints for what `run-context` found missing, or nil when nothing is.
@@ -1532,14 +1538,21 @@
    Two lines, because the two absences cost different things. Outside a workstream the run
    has no cache, ledger or design. Inside one, only the design (and perhaps the stance) is
    missing: that is a plain workstream's design-less review, and it still skips converged
-   layers and records its entry."
-  [{:keys [missing]}]
-  (when (seq missing)
-    (str "review-loop: running WITHOUT " (str/join ", " missing)
-         (if (some #{"workstream ledger"} missing)
-           " — this run cannot skip converged layers, judge against a design, or record what it found"
-           (str " — a design-less review: no invariant is checked, and a structural finding"
-                " is parked for you rather than handed to a fixer")))))
+   layers and records its entry. A missing session nREPL costs neither, only the tests a fixer
+   or the verdict judge could have run, and is said on a line of its own."
+  [{:keys [missing repl]}]
+  (let [records (remove #{"session nREPL"} missing)]
+    (some->> [(when (seq records)
+                (str "review-loop: running WITHOUT " (str/join ", " records)
+                     (if (some #{"workstream ledger"} records)
+                       " — this run cannot skip converged layers, judge against a design, or record what it found"
+                       (str " — a design-less review: no invariant is checked, and a structural finding"
+                            " is parked for you rather than handed to a fixer"))))
+              (when-let [why (:none repl)]
+                (str "review-loop: no session nREPL — " why "; no test runs over a REPL in this run"))]
+             (remove nil?)
+             seq
+             (str/join "\n"))))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :map]]}
   no-yardstick
@@ -2074,6 +2087,7 @@
         clock      #(Instant/now)
         context    (run-context cwd)
         config     {:cwd cwd :base base
+                    :repl (:repl context)
                     ;; No default cap: the loop runs until it converges,
                     ;; escalates, or stops making progress. :max-iters only
                     ;; caps it when the caller explicitly asks for a cap.

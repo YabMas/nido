@@ -550,6 +550,22 @@
            now    (str "The working copy is now at " now ", which no reviewer read.\n"))
          "\n")))
 
+(defn- repl-clause
+  "Where the judge may run unit tests: the session's nREPL by its port, or — `{:none why}`, or nil
+   when no answer was resolved — that none serves this worktree. Named rather than left to the
+   judge, which otherwise looks for a REPL itself, finds none in a jj worktree or one serving
+   another checkout, and hands every test-settled invariant to a person, each restating why."
+  [repl]
+  (if-let [port (:port repl)]
+    (str "  and the unit tests this session's nREPL can load: port " port ", through\n"
+         "  `clj-nrepl-eval -p " port " '<form>'`. Load what this branch changed, from\n"
+         "  this worktree, before you run its tests.\n")
+    (str "  — but no unit test: no REPL serves this worktree ("
+         (or (:none repl) "none was resolved for this run") ").\n"
+         "  Do not look for one, nor use another checkout's. That is one fact about\n"
+         "  the run, already recorded on it: an invariant only a test settles gets a\n"
+         "  row whose `missing` names that test and nothing more.\n")))
+
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   build-prompt
   "The verdict prompt. `design` is the workstream's :design record, `baseline` the
@@ -572,10 +588,10 @@
    verdict against a superseded record left that the amendment does not name,
    see `amended-section`. `drift` is the run's `:drift` when it ended on the working copy moving,
    see `drift-section`. `toc` is the stack's table of contents, see
-   `out-of-scope-section`, and `set-aside` what reviewers set aside, see
-   `set-aside-section`."
+   `out-of-scope-section`, `set-aside` what reviewers set aside, see
+   `set-aside-section`, and `repl` the run's `stages/session-repl`, see `repl-clause`."
   [{:keys [design baseline stance findings inherited repaired-unread closed history rounds prior status
-           fix-outcomes progress standing moved parks amended drift toc set-aside]}]
+           fix-outcomes progress standing moved parks amended drift toc set-aside repl]}]
   (str
    (opening status (not-landed fix-outcomes))
    "Read the code where you need to — you have tools, and the question cannot be\n"
@@ -683,7 +699,8 @@
    "- invariants_unverified: only an invariant whose evidence is OUT OF YOUR\n"
    "  REACH. From this worktree you can read any file, diff it against trunk\n"
    "  (`jj diff -r 'trunk()..@'`), grep it, and run the project's cheap checks\n"
-   "  and the unit tests a REPL here can load. Do those BEFORE you answer: an\n"
+   (repl-clause repl)
+   "  Do those BEFORE you answer: an\n"
    "  invariant one of them settles is not unverified, it is unchecked, so\n"
    "  check it. What you cannot do here — an integration-tagged or other slow\n"
    "  suite, another platform, a live system, a decision only a person can\n"
@@ -1951,7 +1968,9 @@
                        :amended amended
                        :drift (:drift final)
                        :toc (:toc final)
-                       :set-aside (get-in final [:carry :set-aside])})
+                       :set-aside (get-in final [:carry :set-aside])
+                       :repl (or (get-in report [:target :context :repl])
+                                 (stages/session-repl cwd))})
               _ (write-prompt! run-id prompt)
               {:keys [num-turns result-error? result-text] :as launch}
               (agent/launch! {:run-id run-id :cwd cwd

@@ -26,7 +26,9 @@
    [nido.review.prompts :as prompts]
    [nido.session.launcher :as launcher]
    [nido.session.lifecycle :as lifecycle]
-   [nido.platform.jj :as jj]))
+   [nido.session.state :as state]
+   [nido.platform.jj :as jj]
+   [nido.platform.process :as proc]))
 
 (def stage-statuses
   "Every status these stages end a run on themselves, beside the ones the engine
@@ -6261,8 +6263,39 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
         (throw (ex-info (ex-message e) (assoc (ex-data e) :ctx (with-round-history left)) e))
         (throw e)))))
 
+(defn ^{:malli/schema [:=> [:cat :Path] :map]}
+  session-repl
+  "The nREPL serving the session whose worktree is `cwd`: `{:port n}` when the session's runtime
+   recorded one and it answers, else `{:none <why>}`. Read from the registry, as the session's own
+   briefing is, because a judge or fixer left to find a REPL itself finds none in a jj worktree —
+   no `.nrepl-port`, and `--discover-ports` lists other checkouts — or trusts one serving another
+   tree.
+
+   One answer per run (`run-context` records it on the target), so a fixer and the verdict judge
+   are told the same thing about where tests can run."
+  [cwd]
+  (try
+    (if-let [{:keys [instance-id]} (lifecycle/session-from-cwd cwd)]
+      (let [port (some-> instance-id state/read-session (get-in [:context :repl :port]))]
+        (cond
+          (nil? port)              {:none "the session provisions no nREPL, or is down"}
+          (proc/tcp-open? port)    {:port port}
+          :else                    {:none (str "the session's nREPL (port " port ") is not answering — the session is down")}))
+      {:none "this worktree is no live nido session's"})
+    (catch Throwable e {:none (str "the session registry could not be read: " (ex-message e))})))
+
+(defn ^{:malli/schema [:=> [:cat :map] :string]}
+  no-repl-line
+  "What a launch is told when `session-repl` answered `{:none why}`: that no test runs over a
+   REPL here, and that a REPL found elsewhere is not one."
+  [{why :none}]
+  (str "NO SESSION REPL: " why ", so no test runs over an nREPL here. Do not look\n"
+       "for one, and never use another checkout's: it does not hold this tree.\n"))
+
 (defn- fixer-system-prompt
-  "The live-session block a fixer is launched with, or nil.
+  "The live-session block a fixer is launched with: the session's services, or — when it has
+   none to connect to — `no-repl-line` from the run's `repl` (`session-repl`), so a fixer and the
+   verdict judge are told the same thing.
 
    A fixer's cwd is the WORKTREE, so the only nido guidance it can discover for
    itself is whatever the project ships at that root — and a project with a real
@@ -6270,15 +6303,14 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
    the services this session is already running therefore reach the fixer
    through the system prompt or not at all, which is what this supplies.
 
-   Nil-tolerant on purpose, twice over: a review run outside a nido worktree
-   resolves to no session, and a session with no services renders no block. Both
-   launch exactly as before — the block is an addition to what a fixer knows,
-   never a precondition for running one."
-  [cwd]
-  (try
-    (when-let [{:keys [instance-id worktree]} (lifecycle/session-from-cwd cwd)]
-      (some-> instance-id (launcher/live-services-prompt worktree)))
-    (catch Throwable _ nil)))
+   Never a precondition for running a fixer: an unreadable registry is a session with no
+   services."
+  [cwd repl]
+  (or (try
+        (when-let [{:keys [instance-id worktree]} (lifecycle/session-from-cwd cwd)]
+          (some-> instance-id (launcher/live-services-prompt worktree)))
+        (catch Throwable _ nil))
+      (when (:none repl) (no-repl-line repl))))
 
 (defn- tell-fix-progress!
   "Hand the report the fix phase's account so far — `account` is the round as
@@ -6383,7 +6415,7 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
           ;; Once per stage rather than per launch: every fixer in the round
           ;; stands in the same worktree, so the answer cannot differ between
           ;; them and the registry read is not worth repeating.
-          sys-prompt (fixer-system-prompt cwd)
+          sys-prompt (fixer-system-prompt cwd (or (:repl (:config ctx)) (session-repl cwd)))
           plan  (fix-plan stack (with-sweep-memory to-fix (:history ctx)))
           ;; The round's own rulings are conjoined on because the warden runs
           ;; inside it: the decision a fixer is about to walk into is usually

@@ -23,6 +23,8 @@
    [nido.review.verdict :as verdict]
    [nido.session.launcher :as launcher]
    [nido.session.lifecycle :as lifecycle]
+   [nido.session.state]
+   [nido.platform.process]
    [nido.platform.jj :as jj]))
 
 (deftest parse-warden-decision-reads-per-finding-rulings
@@ -921,10 +923,45 @@
                  {:config {:cwd "/w" :run-id "r1" :base "main"} :iter 2
                   :findings [{:id "aa11" :title "x" :disposition :fix :owner-layer "lower"}
                              {:id "bb22" :title "y" :disposition :fix :owner-layer "upper"}]})]
-        (is (= [nil nil] (mapv :system-prompt @launches))
-            "no session, no block — and no throw out of the stage")
+        (is (every? #(str/starts-with? % "NO SESSION REPL: the session registry could not be read")
+                    (mapv :system-prompt @launches))
+            "no session, no services block — the run's `none` instead, and no throw out of the stage")
         (is (= ["lower" "upper"] (mapv :layer (:fixes ctx)))
             "both fixers still ran and both repairs still landed")))))
+
+(deftest a-run-resolves-its-session-nrepl-from-the-registry
+  ;; Fixers and the verdict judge are told this one answer, so neither goes looking for a REPL
+  ;; in a worktree that has no .nrepl-port, nor trusts one serving another checkout.
+  (with-redefs [lifecycle/session-from-cwd (fn [_] {:instance-id "p--s" :worktree "/w"})
+                nido.session.state/read-session (fn [_] {:context {:repl {:port 4242}}})
+                nido.platform.process/tcp-open? (fn [p] (= 4242 p))]
+    (is (= {:port 4242} (stages/session-repl "/w")) "a live session's port"))
+  (with-redefs [lifecycle/session-from-cwd (fn [_] {:instance-id "p--s" :worktree "/w"})
+                nido.session.state/read-session (fn [_] {:context {:repl {:port 4242}}})
+                nido.platform.process/tcp-open? (fn [_] false)]
+    (is (re-find #"down" (:none (stages/session-repl "/w")))
+        "a recorded port nothing answers on is a session that is down"))
+  (with-redefs [lifecycle/session-from-cwd (fn [_] {:instance-id "p--s" :worktree "/w"})
+                nido.session.state/read-session (fn [_] nil)]
+    (is (contains? (stages/session-repl "/w") :none) "a session with no runtime record"))
+  (with-redefs [lifecycle/session-from-cwd (fn [_] nil)]
+    (is (= {:none "this worktree is no live nido session's"} (stages/session-repl "/w")))))
+
+(deftest a-fixer-is-told-the-runs-repl-answer
+  ;; Resolved once per run and carried on the config, so every fixer reads what the verdict
+  ;; judge reads.
+  (let [launches (atom [])]
+    (with-redefs [agent/launch! (fn [m] (swap! launches conj m)
+                                  {:num-turns 4 :result-error? false :result-text "done"})
+                  stages/working-copy-dirty? (fn [_] true)
+                  stages/session-stack (fn [_ _] two-layer-stack)
+                  stages/session-repl (fn [_] (throw (ex-info "resolved again" {})))
+                  lifecycle/session-from-cwd (fn [_] nil)
+                  jj/jj! (jj-scripted [[] []])]
+      ((:run stages/fix-stage)
+       {:config {:cwd "/w" :run-id "r1" :base "main" :repl {:none "the session is down"}} :iter 2
+        :findings [{:id "aa11" :title "x" :disposition :fix :owner-layer "lower"}]})
+      (is (str/includes? (:system-prompt (first @launches)) "NO SESSION REPL: the session is down")))))
 
 (deftest each-fixer-writes-its-transcript-to-a-log-named-for-its-layer
   ;; A fixer's stdout used to go to the run's shared agent.log, beside the

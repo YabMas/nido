@@ -1925,16 +1925,28 @@
   ;; It runs — and should — but without the cache, the ledger, the design record
   ;; and the stance. It skips nothing, judges against no invariants, writes no
   ;; entry, and reports exactly as a complete run does.
-  (with-redefs [stages/project+ws-from-cwd (fn [_] nil)]
+  (with-redefs [stages/project+ws-from-cwd (fn [_] nil)
+                stages/session-repl (fn [_] {:none "this worktree is no live nido session's"})]
     (let [c (t/run-context "/tmp/somewhere")]
       (is (empty? (:has c)))
-      (is (= #{"workstream ledger" "convergence cache" "design record" "project stance"}
-             (set (:missing c))))))
+      (is (= #{"workstream ledger" "convergence cache" "design record" "project stance"
+               "session nREPL"}
+             (set (:missing c))))
+      (is (= {:none "this worktree is no live nido session's"} (:repl c))
+          "the one answer fixers and the verdict judge are given, recorded on the target")))
   (with-redefs [stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                 stages/discover-design-record (fn [_] {:shape "s"})
-                stages/read-stance (fn [_] "a stance")]
+                stages/read-stance (fn [_] "a stance")
+                stages/session-repl (fn [_] {:port 4242})]
     (let [c (t/run-context "/w")]
-      (is (empty? (:missing c))))))
+      (is (empty? (:missing c)))
+      (is (= {:port 4242} (:repl c))))))
+
+(deftest a-missing-session-nrepl-is-its-own-line
+  ;; It costs only the tests, not the ledger or the design, so it is not read as a design-less run.
+  (let [l (@#'t/missing-line {:missing ["session nREPL"] :repl {:none "the session is down"}})]
+    (is (str/includes? l "no session nREPL — the session is down"))
+    (is (not (str/includes? l "design-less")))))
 
 (deftest the-report-records-what-the-run-could-reach
   ;; A thin run and a full one produced indistinguishable reports, and only the

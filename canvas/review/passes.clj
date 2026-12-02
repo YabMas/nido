@@ -419,6 +419,13 @@
     {:signature [:=> [:catn [:cwd Path]] :any]})
   (Operation session-stack "This session's layers, bottom first."
     {:signature [:=> [:catn [:cwd Path] [:base :any]] :any]})
+  (Operation session-repl
+    "The nREPL serving the reviewed session, read from the registry once per run: its port, or
+     none and why. The one answer the fixers and the verdict judge are given about where a test
+     can run."
+    {:signature [:=> [:catn [:cwd Path]] :map]})
+  (Operation no-repl-line "What a launch is told when no REPL serves the reviewed worktree."
+    {:signature [:=> [:catn [:repl :map]] :string]})
   (Operation in-parallel "Run every thunk at once, preserving order."
     {:signature [:=> [:catn [:thunks :any]] :any]})
   (Operation composition-of "What the whole-stack pass is given."

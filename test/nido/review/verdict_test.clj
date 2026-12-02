@@ -108,6 +108,26 @@
     (is (str/includes? p "never cite it against a specific\nfinding"))
     (is (str/includes? p "THIS IS THE EXPECTED\n  OUTCOME") "sound must stay the cheap default")))
 
+(deftest the-verdict-is-told-where-unit-tests-run-or-that-none-can
+  ;; Told only "the unit tests a REPL here can load", judges looked for a REPL themselves, found
+  ;; none in a jj worktree or one serving another checkout, and handed every test-settled
+  ;; invariant to a person — while the run's fixers tested over the session's nREPL.
+  (testing "a live session's nREPL is named by its port"
+    (let [p (verdict/build-prompt {:design design :findings [] :history [] :rounds 1
+                                   :repl {:port 45175}})]
+      (is (str/includes? p "port 45175"))
+      (is (str/includes? p "clj-nrepl-eval -p 45175"))
+      (is (not (str/includes? p "a REPL here can load")))))
+  (testing "no REPL is said once, with why, and the judge is told not to look for one"
+    (let [p (verdict/build-prompt {:design design :findings [] :history [] :rounds 1
+                                   :repl {:none "the session is down"}})]
+      (is (str/includes? p "no REPL serves this worktree (the session is down)"))
+      (is (str/includes? p "Do not look for one"))
+      (is (not (str/includes? p "clj-nrepl-eval")))))
+  (testing "an unresolved answer reads as none, never as an invitation to search"
+    (let [p (verdict/build-prompt {:design design :findings [] :history [] :rounds 1})]
+      (is (str/includes? p "no REPL serves this worktree")))))
+
 (deftest parses-a-sound-verdict-and-keeps-what-it-confirmed
   (let [v (verdict/parse (fenced "{\"verdict\":\"sound\",\"reason\":\"nits only\",\"invariants_held\":[\"a total is rounded exactly once\"]}")
                          2 3)]
