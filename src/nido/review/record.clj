@@ -9533,6 +9533,22 @@
                 ["the record" (or (:check f) (:filed-under f)) kind])))
           (:findings decision))))
 
+(defn ^{:malli/schema [:=> [:cat :map [:set :any] [:maybe [:set :string]]] [:set :any]]}
+  amended-keys
+  "Of `ks`, `outstanding` keys of `decision`, those an amendment appended after it rewrote, given
+   `changed`, the ids that amendment rewrote (`amendment-changed`): a claim whose id it holds, and
+   a check one of whose findings names a claim it holds. A check whose findings name no claim, and
+   \"the record\", have no id to read: theirs is whether the amendment rewrote any subject at all.
+   The rest are still broken — the amendment left their words as the judge read them."
+  [decision ks changed]
+  (let [changed (set changed)
+        named   (claims-named decision)
+        under   (fn [c] (into #{} (keep (fn [[id ch]] (when (and (= c ch) (not= "the record" id)) id))) named))]
+    (into #{} (filter (fn [[kind v]]
+                        (let [ids (if (= :check kind) (under v) (disj #{v} "the record"))]
+                          (if (seq ids) (boolean (some changed ids)) (boolean (seq changed))))))
+          ks)))
+
 (defn- cleared-by
   "How check `c`, broken in some decision of `decisions` and outstanding in none at the end, came to
    be clear — read off the decision it was last broken in against the run's last. `open` is each
@@ -9711,9 +9727,10 @@
 
    `amended`, when given, is `{seq changed-ids}`: each record the run appended, with the ids of the
    subjects it rewrote against the record it superseded (`amendment-changed`). One newer than its last
-   decision is an amendment no judge read: a check or claim that decision left broken is then
-   :amended-unjudged rather than :at-end — handed to an amender and never re-read, so not known
-   broken — and the figures say :amended-after with that seq.
+   decision is an amendment no judge read, and the figures say :amended-after with that seq. A check
+   or claim that decision left broken and that amendment rewrote (`amended-keys`) is then
+   :amended-unjudged rather than :at-end — never re-read, so not known broken; one it left in the
+   words the judge read, put back or held for a person, is still :at-end.
 
    Read from the decisions rather than the run's report, because a decision holds every check's
    status and it outlives the run dir. Derived on every read; nothing stores it."
@@ -9737,9 +9754,13 @@
         contradicted (frequencies (mapcat #(map :id (:contradicts-read-once %)) judgements))
         last-seq  (some->> decisions (keep :seq) seq (apply max))
         amended-after (when last-seq (some->> (keys amended) (filter #(> (long %) (long last-seq))) seq (apply max)))
-        unjudged  (fn [row] (if (and amended-after (:at-end row))
-                              (assoc row :at-end false :amended-unjudged true)
-                              row))
+        rewritten (into #{} (comp (filter (fn [[n _]] (> (long n) (long last-seq)))) (mapcat val))
+                        (when last-seq amended))
+        last-decision (last (sort-by :seq decisions))
+        unjudged  (fn [k row] (if (and amended-after (:at-end row)
+                                       (seq (amended-keys last-decision #{k} rewritten)))
+                                (assoc row :at-end false :amended-unjudged true)
+                                row))
         owed      (frequencies (mapcat :owed decisions))
         overridden (frequencies (mapcat #(map :id (:overrides-settled %)) judgements))
         judges    (frequencies (keep (comp judge-name :judged-by) judgements))
@@ -9829,7 +9850,7 @@
                                                     :underivable (derived c :underivable)}
                                                    (get broken c {:broken 0 :alone 0 :at-end false}))
                                         n   (filed c)]
-                                    [c (cond-> (unjudged row)
+                                    [c (cond-> (unjudged [:check c] row)
                                          (pos? n) (assoc :filed n)
                                          (and (some #(contains? (:broken %) [:check c]) open)
                                               (not (:at-end row)) (not (:asked-at-end row)))
@@ -9839,7 +9860,7 @@
       (assoc :claims (let [alone (of-kind :claim)]
                        (into (sorted-map)
                              (for [[id t] claim-tally]
-                               [id (cond-> (unjudged (assoc t :alone (get-in alone [id :alone] 0)))
+                               [id (cond-> (unjudged [:claim id] (assoc t :alone (get-in alone [id :alone] 0)))
                                      (get under id) (assoc :under (into (sorted-map) (get under id))))]))))
 
       (or (some true? asking) (seq carrying))
@@ -10288,12 +10309,22 @@
       (catch Exception _ nil))))
 
 (defn- stopped-by-person
-  "`ctx` ended :asked because a person picked Stop on a blocker this run parked, or nil."
+  "`ctx` ended :asked because a person picked Stop on a blocker this run parked, or nil. Its record
+   is the run's newest decision still asking — the reading the run left, which a later round may
+   have taken after an amendment answered what the blocker's decision found — and the blocker's own
+   decision only when no such decision can be read."
   [ctx [project ws-id] run-id]
   (when (and project run-id (< 1 (long (or (:iter ctx) 1))))
     (when-let [b (some #(when (some-> (answer-to project ws-id %) picked (= stop-label)) %)
                        (run-asked-blockers project ws-id run-id))]
-      (let [n (get-in b [:standing-ask :decision-seq])]
+      (let [newest (try (some->> (ws/entries-of project ws-id :design-decision)
+                             (filter #(and (= (str run-id) (str (or (:within-run %) (:run-id %))))
+                                           (= :ask (:recommend %))))
+                             (keep :seq)
+                             seq
+                             (apply max))
+                        (catch Exception _ nil))
+            n      (or newest (get-in b [:standing-ask :decision-seq]))]
         (assoc ctx :record (ws/entry-at-seq project ws-id n) :findings [] :status :asked
                :control :escalate :asked-by :person :asked-seq n :reused-seq n)))))
 
@@ -11950,12 +11981,20 @@
                 (unanswered-stop ctx launch)
 
                 :else
-                (let [cite    #(cite-corrected :design prev %
-                                               {:iter (:iter ctx) :run-id run-id
-                                                :answered (map answered-line
-                                                               (accepted (:findings ctx) answer
-                                                                         design-finding-base-key))
-                                                :resolve (fn [n] (ws/entry-at-seq project ws-id n))})
+                (let [;; What the record appended answered: not a finding whose claim the round
+                      ;; put back or held for the person, in the words the judge refuted.
+                      cite    (fn [record]
+                                (let [back  (into (set (:ids @put-back)) (keys @held))
+                                      moved (let [d (subject-delta prev record)]
+                                              (into #{} cat [(:changed d) (:added d) (:dropped d)]))
+                                      kept? #(let [ids (named-ids %)]
+                                               (and (seq ids) (every? (fn [id] (and (back id) (not (moved id)))) ids)))]
+                                  (cite-corrected :design prev record
+                                                  {:iter (:iter ctx) :run-id run-id
+                                                   :answered (map answered-line
+                                                                  (remove kept? (accepted (:findings ctx) answer
+                                                                                          design-finding-base-key)))
+                                                   :resolve (fn [n] (ws/entry-at-seq project ws-id n))})))
                       written (append-amendment!
                                ctx {:kind :design
                                     :over prev

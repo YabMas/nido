@@ -2051,7 +2051,7 @@
   (let [f (record/run-figures [{:format :design-decision :seq 15 :recommend :amend
                                 :checks [(check :relation-honest :broken)]
                                 :findings [{:check :relation-honest :claim-id "c1" :claim "x"}]}]
-                              nil nil {17 #{}})]
+                              nil nil {17 #{"c1"}})]
     (is (= 17 (:amended-after f)))
     (is (= {:at-end false :amended-unjudged true}
            (select-keys (get-in f [:checks :relation-honest]) [:at-end :amended-unjudged])))
@@ -2062,6 +2062,29 @@
                                            nil nil {14 #{}})
                        [:checks :relation-honest :at-end]))
         "an amendment the last decision already read changes nothing")))
+
+(deftest an-amendment-that-left-a-claim-in-the-judged-words-leaves-it-broken-at-the-end
+  ;; design-loop-1c649648: the claim held for the person was put back verbatim, the amendment
+  ;; rewrote another, and the figures called both amended, not re-judged.
+  (let [f (record/run-figures [{:format :design-decision :seq 15 :recommend :amend
+                                :checks [(check :relation-honest :broken) (check :goal-served :broken)]
+                                :findings [{:check :relation-honest :claim-id "held" :claim "x"}
+                                           {:check :goal-served :claim-id "rewritten" :claim "y"}
+                                           {:claim-id "kept" :claim "z"}]}]
+                              nil nil {17 #{"rewritten"}})]
+    (is (= {:at-end true} (select-keys (get-in f [:claims "held"]) [:at-end :amended-unjudged])))
+    (is (= {:at-end true} (select-keys (get-in f [:claims "kept"]) [:at-end :amended-unjudged])))
+    (is (= {:at-end true} (select-keys (get-in f [:checks :relation-honest]) [:at-end :amended-unjudged]))
+        "a check is amended through the claims filed under it")
+    (is (= {:at-end false :amended-unjudged true}
+           (select-keys (get-in f [:claims "rewritten"]) [:at-end :amended-unjudged])))
+    (is (= {:at-end false :amended-unjudged true}
+           (select-keys (get-in f [:checks :goal-served]) [:at-end :amended-unjudged]))))
+  (is (true? (get-in (record/run-figures [{:format :design-decision :seq 15 :recommend :amend
+                                           :checks [(check :relation-honest :broken)]}]
+                                         nil nil {17 #{}})
+                     [:checks :relation-honest :at-end]))
+      "a put-back that rewrote nothing leaves even a claim-less check broken"))
 
 (deftest a-confirmation-a-later-reading-denied-is-counted-beside-the-confirmations
   ;; structure-deadline: :confirmed {set-store 3} beside :splits {set-store 1}, the R1 reading denied.
@@ -3306,7 +3329,11 @@
             "another finding's repair stands")
         (is (= ["the rest, read once"] (get-in r [:model :elements 1 :hides])))
         (is (= [1] (get-in out [:held-put-back :findings])))
-        (is (= :asked (:status out)) "the held claim is still the person's question")))
+        (is (= :asked (:status out)) "the held claim is still the person's question")
+        (let [why (get-in r [:supersedes :why])]
+          (is (str/includes? why "[relation-honest]") "the repair that stood is what the record answered")
+          (is (not (str/includes? why "[goal-served]"))
+              "the finding whose claim went back in the words it was refuted in is not answered"))))
     (testing "an amendment that is wholly the held finding's repair appends nothing"
       (let [[out appended] (go [{:finding 1 :amended ["sent-upright" "keyed-on-medium" "shape" "m-send" "m-other"]}])]
         (is (nil? appended))
@@ -3624,7 +3651,16 @@
         (is (zero? @launched) "no judge is paid for amendments the person declined to wait for")
         (is (= :asked (:status out)))
         (is (= :person (:asked-by out)))
-        (is (= 45 (:asked-seq out)))))))
+        (is (= 45 (:asked-seq out)))))
+    (testing "Stop picked after a later round asked again over an amendment"
+      ;; review-analysis-f2c819fc: the run ended on the reading that first asked, and its summary
+      ;; named as broken what round 2's amendment repaired and round 3 confirmed.
+      (reset! launched 0)
+      (swap! entries assoc 48 (assoc (decision :ask) :seq 48 :run-id "r1"))
+      (let [out (go)]
+        (is (zero? @launched))
+        (is (= 48 (:asked-seq out)) "the run's newest reading is its final record")
+        (is (= 48 (:seq (:record out))))))))
 
 (deftest a-run-withdraws-its-parked-question-once-it-no-longer-asks-it
   (let [parked  #(atom {45 (assoc (decision :ask) :seq 45 :run-id "r1")

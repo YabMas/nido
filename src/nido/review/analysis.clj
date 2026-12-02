@@ -415,9 +415,10 @@
    newer entry superseding the one judged was skipped, and a judged baseline the standing design
    does not cite — its premise has moved, and its re-citation or re-survey is owed.
 
-   `repaired?` also decides how the last judgement's broken checks are named: a run that amended
-   after that judgement handed them to an amender and never read the result, so they are
-   `amended, not re-judged` — called broken at the end, a repaired claim reads as still open.
+   `still-broken` is what the last judgement left broken in the words it read, and
+   `amended-unjudged` what it left broken that an amendment after it rewrote and no judge read —
+   `amended, not re-judged`, since called broken at the end a repaired claim reads as still open.
+   A claim the amendment put back or held for a person is the first: it is known broken.
    `amended-seq` is the entry that amendment became, named beside the judged one: the record entry
    is the superseded design, and the head of the ledger is one no judge has read.
 
@@ -437,21 +438,20 @@
    only where the elements it rests on did not move — said, or a run that settled nothing while the
    session built reads as judges that never agreed."
   [{:keys [loop run-id status rounds launched judged amended unappended judge-unappended weakened unasked retreat-classes disputed
-           record-seq still-broken still-asked asks stood-in reviewed-project reviewed-session reviewed-ws-id
+           record-seq still-broken amended-unjudged still-asked asks stood-in reviewed-project reviewed-session reviewed-ws-id
            machinery unrecorded spent spent-awaiting cap amend-prompt unreadable stale-at-start repair repaired?
            amender continued subject variance readable-from moved-rounds amended-seq out-of-reach split-ask]
     :as run}]
   (let [kind   (name loop)
         broken (seq (map name still-broken))
-        ;; Broken in a judgement the run then amended against: not judged again, so not known broken.
-        at-end (if repaired? " · amended, not re-judged: " " · broken at the end: ")]
+        unjudged (seq (map name amended-unjudged))]
     (cond-> {:id          (str run-id)
              :loop        kind
              :title       (str kind "-loop " (name (or status :unknown))
                                (when reviewed-session (str " · " reviewed-session))
                                " · " (or rounds 0) " round" (when (not= 1 rounds) "s")
-                               (when broken (str " · " (str/join ", " broken)
-                                                 (if repaired? " amended, not re-judged" " still broken"))))
+                               (when broken (str " · " (str/join ", " broken) " still broken"))
+                               (when unjudged (str " · " (str/join ", " unjudged) " amended, not re-judged")))
              :run-id      (str run-id)
              :run-dir     (cstate/run-dir (str run-id))
              :report      (records/report-command (str run-id))
@@ -489,7 +489,8 @@
                                "Record: the " kind (when record-seq (str " at entry " record-seq))
                                (when (and repaired? amended-seq)
                                  (str " · amended since: entry " amended-seq ", unjudged"))
-                               (when broken (str at-end (str/join ", " broken)))
+                               (when broken (str " · broken at the end: " (str/join ", " broken)))
+                               (when unjudged (str " · amended, not re-judged: " (str/join ", " unjudged)))
                                (when (seq still-asked)
                                  (str " · asked at the end: " (str/join ", " still-asked)))
                                " · figures: bb nido:review:figures"

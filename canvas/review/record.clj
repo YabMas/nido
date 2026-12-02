@@ -362,6 +362,11 @@
      amender, and on an :ask the subjects its question is about — outstanding, but a person's to
      answer, so never counted broken."
     {:signature [:=> [:catn [:decision :map]] :map]})
+  (Operation amended-keys
+    "Of a design decision's outstanding keys, those an amendment appended after it rewrote, given
+     the ids it rewrote — a claim by its id, a check by the claims filed under it. The rest are
+     still broken in the words the judge read."
+    {:signature [:=> [:catn [:decision :map] [:ks [:set :any]] [:changed [:maybe [:set :string]]]] [:set :any]]})
   (Operation design-amend-prompt "The instruction to repair a design."
     {:signature [:=> [:catn [:opts :map]] :string]})
   (Operation cite-corrected

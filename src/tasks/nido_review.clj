@@ -2321,7 +2321,20 @@
         [project ws-id] ledger
         session   (or session (when project (str (fs/file-name cwd))))
         history   (:history final)
-        rec       (:record final)]
+        rec       (:record final)
+        ;; The amendments appended after the decision the run ended on — by seq, since a round
+        ;; that reuses a ledger judgement (a person's Stop, a standing ask) ends on an older one.
+        later     (filter #(and (:amended? %)
+                                (if-let [s (:seq rec)]
+                                  (some-> (:appended-seq %) (> s))
+                                  (= (:iter final) (:iter %))))
+                          history)
+        design?   (= :design-decision (:format rec))
+        broken    (when design? (:broken (record/outstanding rec)))
+        rewritten (when (and design? project (not dry-run?))
+                    (into #{} (mapcat #(some->> (:appended-seq %) (record/amendment-changed project ws-id)))
+                          later))
+        amended   (when (seq later) (record/amended-keys rec (set broken) rewritten))]
     (analysis/enqueue!
      {:loop             (keyword kind)
       :run-id           run-id
@@ -2341,8 +2354,10 @@
       ;; A claim refuted with no check broken is as broken at the end as a check is, and is the
       ;; whole defect of a run whose checks all held. What the last decision asked a person about
       ;; is outstanding too, but is theirs to answer rather than broken (`record/outstanding`).
-      :still-broken     (when (= :design-decision (:format rec))
-                          (subject-names (:broken (record/outstanding rec))))
+      ;; Split by whether an amendment no judge read rewrote it (`record/amended-keys`): one left
+      ;; in the words the judge refuted — put back, held for a person — is still broken.
+      :still-broken     (when design? (subject-names (remove (set amended) broken)))
+      :amended-unjudged (not-empty (vec (subject-names amended)))
       :still-asked      (when (= :design-decision (:format rec))
                           (subject-names (:asked (record/outstanding rec))))
       :stood-in         (report/stood-in report)
@@ -2351,10 +2366,9 @@
                             (when (= :design-decision (:format rec)) (:asks rec)))
       ;; The repair that :asks waits on, and whether this run made it after the decision that asks.
       :repair           (when (= :design-decision (:format rec)) (creport/repair-before-asking rec))
-      :repaired?        (boolean (some #(and (= (:iter final) (:iter %)) (:amended? %)) history))
+      :repaired?        (boolean (seq later))
       ;; The entry that amendment became — the newest design, which no judge has read.
-      :amended-seq      (some #(when (and (= (:iter final) (:iter %)) (:amended? %)) (:appended-seq %))
-                              history)
+      :amended-seq      (some->> (seq (keep :appended-seq later)) (apply max))
       ;; The amender's lines only a person can repair, which are what an :asked stop on them asks.
       :out-of-reach     (when (= :asked (:status final))
                           (not-empty (mapv #(select-keys % [:claim :because]) (:out-of-reach final))))
