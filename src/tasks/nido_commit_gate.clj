@@ -37,7 +37,7 @@
   "The nido tasks that do a person's act on any path they can take — whatever their arguments,
    and whether or not they then exit unsuccessfully. The review tasks are not here: what they
    write is a round's, never a person's act."
-  #{"nido:workstream:blocker:answer" "nido:land:record" "nido:recovery:land"
+  #{"nido:workstream:blocker:answer" "nido:land:record"
     "nido:workstream:close" "nido:phase:advance" "nido:ticket:complete" "nido:ticket:apply"
     "nido:workstream:generation:open" "nido:activate" "nido:deactivate"
     "nido:workstream:stage:advance" "nido:ticket:dismiss" "nido:recovery:restore"

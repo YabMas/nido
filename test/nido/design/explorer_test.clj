@@ -28,10 +28,26 @@
   (let [d (canvas-dir)]
     (try
       (with-redefs [project/get-project
+                    (constantly {:design {:cmd ["sh" "-c" "echo \"fukan explorer: http://localhost:$5/\"; sleep 30" "--"]}})]
+        (let [h (explorer/start! "p" d)]
+          (try
+            (let [a (settled h)]
+              (is (= :serving (:status a)))
+              (is (pos-int? (:port a)) "it serves on the port it was given"))
+            (finally (explorer/stop! h)))))
+      (finally (fs/delete-tree d)))))
+
+(deftest an-explorer-announcing-a-port-it-was-not-given-failed
+  ;; A port fukan chose itself is not the one the clutch's ledger holds for the explorer.
+  (let [d (canvas-dir)]
+    (try
+      (with-redefs [project/get-project
                     (constantly {:design {:cmd ["sh" "-c" "echo 'fukan explorer: http://localhost:4711/'; sleep 30" "--"]}})]
         (let [h (explorer/start! "p" d)]
           (try
-            (is (= {:status :serving :port 4711} (settled h)))
+            (let [a (settled h)]
+              (is (= :failed (:status a)))
+              (is (re-find #"announced port 4711" (str (:error a)))))
             (finally (explorer/stop! h)))))
       (finally (fs/delete-tree d)))))
 
@@ -40,9 +56,12 @@
     (try
       (with-redefs [project/get-project
                     (constantly {:design {:cmd ["sh" "-c" "echo 'the canvas would not load' >&2; exit 2" "--"]}})]
-        (let [a (settled (explorer/start! "p" d))]
+        (let [h (explorer/start! "p" d)
+              a (settled h)]
           (is (= :failed (:status a)))
-          (is (= "the canvas would not load" (:error a)))))
+          (is (= "the canvas would not load" (:error a)))
+          (is (empty? (filter #(= (:owner h) (val %)) (nido.platform.io/read-edn (#'nido.platform.process/port-ledger-path))))
+              "nothing listens on its port any more, so the ledger holds none for it")))
       (finally (fs/delete-tree d)))))
 
 (deftest a-directory-with-no-declaration-starts-nothing
@@ -67,4 +86,24 @@
           (is (= [:job "8G"] (some-> @placed (update 1 :memory-max) (subvec 0 2))) "a job capped as every fukan verb is")
           (is (= {:kind :fukan :parts ["explore" (str d)]} (nth @placed 2)) "owned by the verb and the canvas it reads")
           (is (= "explore" (:error a)) "the verb follows the placement, verbatim")))
+      (finally (fs/delete-tree d)))))
+
+(deftest a-serving-explorer-gives-its-port-back-when-its-process-ends
+  ;; However the process ends — here killed from outside, as a dashboard's shutdown destroys it —
+  ;; the reservation ends with it: the next dashboard's explorer is another owner.
+  (let [d (canvas-dir)]
+    (try
+      (with-redefs [project/get-project
+                    (constantly {:design {:cmd ["sh" "-c" "echo \"fukan explorer: http://localhost:$5/\"; sleep 30" "--"]}})]
+        (let [h      (explorer/start! "p" d)
+              held?  #(some (fn [[_ o]] (= (:owner h) o))
+                            (nido.platform.io/read-edn (#'nido.platform.process/port-ledger-path)))]
+          (try
+            (is (= :serving (:status (settled h))))
+            (is (held? ) "held while it serves")
+            (.destroy ^Process (:proc (:proc h)))
+            (let [deadline (+ (System/currentTimeMillis) 10000)]
+              (while (and (held?) (< (System/currentTimeMillis) deadline)) (Thread/sleep 50)))
+            (is (not (held?)) "released once the process ended")
+            (finally (explorer/stop! h)))))
       (finally (fs/delete-tree d)))))

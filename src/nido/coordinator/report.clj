@@ -4113,8 +4113,9 @@
    Written by the recovery agent before it acts, and what both recovery verbs
    refuse without: restoring or landing an undiagnosed failure is repair by
    guesswork, and a recovery Run that ends without one is failed. :verdict is
-   the class the repair follows — a nido defect lands on nido's main, a project
-   defect becomes a PR in that project, a one-off is remediated and restored.
+   the class the repair follows — a nido defect is phoned home to the mothership
+   (recorded first as a :session-phoned-home), a project defect becomes a PR in
+   that project, a one-off is remediated and restored.
 
    :failures names the kept failures it is about by id; :evidence is what the
    verdict rests on, so a later recovery of the same cause can tell a real
@@ -4125,7 +4126,28 @@
    [:verdict  [:enum :nido-defect :project-defect :one-off]]
    [:cause    string?]
    [:evidence [:vector {:min 1} string?]]
-   [:remedy   string?]])
+   [:remedy   string?]
+   ;; Read by nothing now: what holds a cause is a :session-phoned-home. Kept so a diagnosis that
+   ;; carries it, as one written before that record did, still reads.
+   [:release  {:optional true} string?]])
+
+(def SessionPhonedHome
+  "A recovery phoned a defect in nido's source home to the mothership.
+
+   Written by `bb nido:phonehome :kind defect`, never by the agent, and BEFORE the message is
+   handed off: nothing is sent unless this is written. :failures are the cause's owed failures
+   when it was written, :release the release the recovery's clutch ran, and :defect the message
+   with the :id it is sent under. The recovery source holds a cause whose owed failures are all
+   named by such a record under the release the clutch runs now, and the clutch's intake host
+   hands every such :defect off again under its :id — once, since a hand-off under an id already
+   handed off does nothing — so a send a crash cut off after this was written is still made."
+  [:map {:closed true}
+   [:format   [:= :session-phoned-home]]
+   [:failures [:vector {:min 1} string?]]
+   [:release  string?]
+   [:defect   [:map {:closed true}
+               [:id   string?]
+               [:body string?]]]])
 
 (def SessionRestored
   "What one restore did with each kept failure it covered.
@@ -4864,6 +4886,7 @@
    :design-approved          DesignApprovedRefused
    :design-cleared           DesignCleared
    :session-diagnosis        SessionDiagnosis
+   :session-phoned-home      SessionPhonedHome
    :session-restored         SessionRestored
    :recovery-dismissed       RecoveryDismissed
    :closed                   Closed

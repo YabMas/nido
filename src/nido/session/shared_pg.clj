@@ -32,7 +32,8 @@
 (defn ^{:malli/schema [:=> [:cat :ProjectName] :int]}
   resolve-shared-port
   "Deterministic port for a project's shared cluster, seeded by its shared dir
-   so it is stable across runs and distinct from per-session ports."
+   so it is stable across runs and distinct from per-session ports, within the clutch's band; the
+   cluster's pick (`pick-shared-port`) holds it in the port ledger for the cluster."
   [project-name]
   (let [[low high] shared-port-range]
     (proc/deterministic-port (state/project-shared-dir project-name) low high)))
@@ -89,7 +90,7 @@
     ;; Held in the ledger for the cluster itself, not the runtime whose start brought it up, so
     ;; its port stays its own across that runtime's stop and its own restarts.
     (binding [proc/*port-owner* (str "shared-pg:" project-name)]
-      (proc/find-available-port pref 200 {:probe :listen}))))
+      (proc/find-available-port pref 200 {:probe :listen :range shared-port-range}))))
 
 ;; ---------------------------------------------------------------------------
 ;; The connection budget
@@ -333,8 +334,8 @@
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   refusal
   "The error a budget refusal is thrown as. Its message carries the figures and the ways
-   out, and nothing that names one particular session, so every budget refusal of one
-   project is one failure cause."
+   out, and nothing that names one particular session, so every budget refusal is one
+   failure cause."
   [{:keys [project-name max-connections reserved-connections runtimes claimed
            session-connections] :as figures}]
   (ex-info (str project-name "'s shared Postgres cluster has no connection budget left for this session: "
@@ -829,8 +830,8 @@
   migration-refusal
   "The error a shared runtime's checkout refresh is refused with when the members' working copies
    hold `paths` (`offending-migrations`): the runtime's `sessions`, `session` the one whose verb
-   asked, of project `project`. Its data names no session, so every such refusal of one project
-   is one failure cause."
+   asked, of project `project`. Its data names no session, so every such refusal is one failure
+   cause."
   [{:keys [project session sessions paths]}]
   (let [session (or session (first sessions) "<session>")]
     (ex-info

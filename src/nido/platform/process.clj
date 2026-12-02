@@ -4,6 +4,7 @@
    [babashka.process :refer [shell]]
    [clojure.string :as str]
    [nido.platform.admission :as admission]
+   [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.platform.io :as io]))
 
@@ -225,12 +226,41 @@
     (catch Exception _
       false)))
 
+(defn- rest-of-band
+  "The current clutch's band without its first port, which the clutch's dashboard binds and no pick
+   or reservation answers, or nil on a machine not yet adopted, which has no band. A band holds both
+   its ends, [lo hi]; the rest is answered half-open, [(inc lo) (inc hi)), as the searches below and
+   a project's declared range take it, so its top port is in it."
+  []
+  (let [[tag c] (clutch/current)]
+    (case tag
+      :clutch  (let [[lo hi] (:band c)] [(inc lo) (inc hi)])
+      :legacy  nil
+      :refused (throw (ex-info (:why c) (assoc c :refused :no-clutch))))))
+
+(defn- effective-range
+  "Where a pick searches: `rng` (a declared [low high)) clipped to the rest of the clutch's band, or
+   the whole of that rest where they share no port; `rng` itself before adoption, which may be nil."
+  [rng]
+  (let [rest (rest-of-band)]
+    (cond
+      (nil? rest) rng
+      (nil? rng) rest
+      :else (let [lo (max (first rng) (first rest)) hi (min (second rng) (second rest))]
+              (if (< lo hi) [lo hi] rest)))))
+
 (defn ^{:malli/schema [:=> [:cat :string :int :int] :int]}
   deterministic-port
-  "Compute a deterministic port from a seed string within [low, high)."
+  "A deterministic port from a seed string within [low, high) clipped to the rest of the current
+   clutch's band — the band without its first port, the dashboard's — or within the whole of that
+   rest where the two share no port; [low, high) itself on a machine not yet adopted. So a session's
+   ports are the same every time it comes up. Throws when that range holds no port."
   [seed low high]
-  (let [h (-> seed hash long (bit-and 0x7fffffff))]
-    (+ low (mod h (- high low)))))
+  (let [[lo hi] (effective-range [low high])
+        h (-> seed hash long (bit-and 0x7fffffff))]
+    (when (<= hi lo)
+      (throw (ex-info "No port to choose: the range holds no port" {:seed seed :range [lo hi]})))
+    (+ lo (mod h (- hi lo)))))
 
 (def browser-blocked-ports
   "Ports every mainstream browser refuses to connect to (Chromium's
@@ -278,24 +308,45 @@
 (defn- port-ledger-path []
   (str (fs/path (core/nido-home) "state" "ports.edn")))
 
-(defn- search-port [preferred-port max-attempts taken usable?]
-  (loop [port preferred-port
-         attempts 0]
-    (cond
-      (and (not (contains? browser-blocked-ports port))
-           (not (contains? taken port))
-           (not (some-> *picked-ports* deref (contains? port)))
-           (usable? port))
-      (do (some-> *picked-ports* (swap! conj port))
-          port)
+(defn- held
+  "The ports `ledger` holds for an owner other than `owner`. An owner that names a directory — a
+   child's machine directory, which reserve-band! holds a band for — holds nothing once that
+   directory is gone, so a verb killed before it released leaves nothing held."
+  [ledger owner]
+  (into #{} (keep (fn [[p o]]
+                    (when (and (not= o owner)
+                               (not (and (string? o) (str/starts-with? o "/") (not (fs/exists? o)))))
+                      p)))
+        ledger))
 
-      (>= attempts max-attempts)
-      (throw (ex-info "Could not find free port"
-                      {:preferred-port preferred-port :attempts max-attempts}))
+(defn- search-port
+  "The first usable port from `preferred-port`, walking upward; within `rng` [lo hi) when given,
+   wrapping at its top and never leaving it. An empty `rng` throws before any port is probed."
+  [preferred-port max-attempts taken usable? rng]
+  (let [[lo hi] rng
+        start   (if (and rng (not (and (<= lo preferred-port) (< preferred-port hi)))) lo preferred-port)
+        limit   (if rng (min max-attempts (dec (- hi lo))) max-attempts)
+        step    (fn [port] (if (and rng (>= (inc port) hi)) lo (inc port)))]
+    (when (and rng (<= hi lo))
+      (throw (ex-info "Could not find free port: the range holds no port"
+                      {:preferred-port preferred-port :range rng})))
+    (loop [port start
+           attempts 0]
+      (cond
+        (and (not (contains? browser-blocked-ports port))
+             (not (contains? taken port))
+             (not (some-> *picked-ports* deref (contains? port)))
+             (usable? port))
+        (do (some-> *picked-ports* (swap! conj port))
+            port)
 
-      :else (recur (inc port) (inc attempts)))))
+        (>= attempts limit)
+        (throw (ex-info "Could not find free port"
+                        {:preferred-port preferred-port :attempts max-attempts :range rng}))
 
-(defn ^{:malli/schema [:=> [:cat :int :int [:? [:map [:probe {:optional true} [:enum :bind :listen]]]]] :int]}
+        :else (recur (step port) (inc attempts))))))
+
+(defn ^{:malli/schema [:=> [:cat :int :int [:? [:map [:probe {:optional true} [:enum :bind :listen]] [:range {:optional true} [:tuple :int :int]]]]] :int]}
   find-available-port
   "The first port at or above `preferred-port` that is free AND openable by a browser, not one
    this runtime start already handed out (`*picked-ports*`), which it is then recorded as, and not
@@ -303,31 +354,108 @@
    is not sufficient. Free means bindable (`:probe :bind`, the default) or, with `:probe :listen`,
    that nothing listens there — for a server that rebinds a port still in TIME_WAIT, and keeps its
    preferred port across restarts so. The ledger is read, and a pick for an owner published to it,
-   under one lock every pick takes, so two picks at once, in any processes, never take one port.
-   The one way nido chooses a port to bind."
+   under one lock every pick takes, so two picks at once, in any processes, never take one port; a
+   published pick is held until release-ports! of its owner. A pick for an owner the ledger already
+   holds a port for takes that port again when it is usable, before any search, so a server
+   restarted keeps its port; and one pick outside a runtime's start (no `*picked-ports*`) lets go
+   of the owner's other held ports that nothing holds open, the reservations of the server it
+   replaces, so a restart never strands one. A held port something still holds open stays held.
+
+   Where the machine is adopted the search never leaves the rest of the current clutch's band (the
+   band without its first port, the dashboard's), wrapping within `:range` — a range a project
+   declares — clipped to that rest; before adoption it walks upward from `preferred-port`. The one way nido chooses a port for any server it starts but
+   the dashboard."
   ([preferred-port max-attempts]
    (find-available-port preferred-port max-attempts {}))
-  ([preferred-port max-attempts {:keys [probe] :or {probe :bind}}]
+  ([preferred-port max-attempts {:keys [probe range] :or {probe :bind}}]
    (let [path    (port-ledger-path)
          owner   *port-owner*
+         ;; Before adoption a pick walks upward from its preferred port, as it always has.
+         rng     (when (rest-of-band) (effective-range range))
          usable? (case probe :bind port-free? :listen (complement tcp-open?))]
      (io/with-file-lock (io/lock-path-for path)
        (fn []
          (let [ledger (or (io/read-edn path) {})
-               port   (search-port preferred-port max-attempts
-                                   (into #{} (keep (fn [[p o]] (when (not= o owner) p))) ledger)
-                                   usable?)]
-           (when (and owner (not= owner (get ledger port)))
-             (io/write-edn! path (assoc ledger port owner)))
+               ;; what the ledger already holds for this owner, a port its stopped server bound
+               mine   (when owner
+                        (->> ledger
+                             (keep (fn [[p o]] (when (= o owner) p)))
+                             (remove #(some-> *picked-ports* deref (contains? %)))
+                             (filter #(or (nil? rng) (and (<= (first rng) %) (< % (second rng)))))
+                             sort))
+               reused (some #(when (and (not (contains? browser-blocked-ports %)) (usable? %)) %) mine)
+               port   (or (when reused (some-> *picked-ports* (swap! conj reused)) reused)
+                          (search-port preferred-port max-attempts (held ledger owner) usable? rng))
+               ;; one server's pick, outside a runtime's start: its other held ports that nothing
+               ;; holds open any more are the reservations of a server that stopped, let go here
+               stale  (when (and owner (nil? *picked-ports*))
+                        (set (filter #(and (not= port %) (usable? %)) mine)))
+               ledger' (cond-> (into {} (remove (fn [[p _]] (contains? stale p))) ledger)
+                         owner (assoc port owner))]
+           (when (not= ledger ledger')
+             (io/write-edn! path ledger'))
            port))))))
+
+(defn ^{:malli/schema [:=> [:cat :string :int] :Band]}
+  reserve-band!
+  "Hold `n` consecutive ports for `owner` — the machine directory of a child the caller runs — and
+   answer them as a Band, [lo hi] with both ends held: the band of that child's clutch. They lie in
+   the rest of the current clutch's band, without its first port; on a machine not yet adopted
+   there is no band, and they are found above 20000. Each is free and held by nobody when reserved, and all are published to
+   the port ledger under the lock every pick takes, so neither a pick nor another reservation of
+   this clutch answers one until release-ports! of `owner`. An owner whose directory is gone holds
+   nothing (`held`)."
+  [owner n]
+  (let [path       (port-ledger-path)
+        [blo bhi]  (or (rest-of-band) [20000 60000])]
+    (io/with-file-lock (io/lock-path-for path)
+      (fn []
+        (let [ledger (or (io/read-edn path) {})
+              taken  (held ledger owner)
+              ok?    (fn [p] (and (not (contains? taken p))
+                                  (not (contains? browser-blocked-ports p))
+                                  (port-free? p)))
+              lo     (loop [lo blo]
+                       (cond
+                         (> (+ lo n) bhi)
+                         (throw (ex-info (str "no " n " consecutive free ports in " [blo (dec bhi)])
+                                         {:owner owner :n n :band [blo (dec bhi)]}))
+                         :else (if-let [bad (some #(when-not (ok? %) %) (range lo (+ lo n)))]
+                                 (recur (inc bad))
+                                 lo)))]
+          (io/write-edn! path (into ledger (map (fn [p] [p owner])) (range lo (+ lo n))))
+          [lo (+ lo n -1)])))))
+
+(defn ^{:malli/schema [:=> [:cat :int] :any]}
+  port-holder
+  "Who the current clutch's port ledger holds `port` for, or nil when it holds it for nobody."
+  [port]
+  (get (or (io/read-edn (port-ledger-path)) {}) port))
+
+(defn ^{:malli/schema [:=> [:cat :any :any] :int]}
+  held-port!
+  "`port`, when the current clutch's port ledger holds it for `owner`; else throws. The one check
+   for a server handed its port by its caller rather than picking it: a port platform-process
+   picked for that owner, never one it picked for nobody, another owner's, or 0."
+  [port owner]
+  (if (and (int? port) (some? owner) (= (str owner) (port-holder port)))
+    port
+    (throw (ex-info (str "port " port " is not held for " owner " in this clutch's port ledger")
+                    {:port port :owner owner}))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :any]}
   release-ports!
-  "Drop every port the ledger holds for `owner`: its start failed, or it was stopped."
+  "Drop every port the ledger holds for `owner` — a runtime whose start failed or which was
+   stopped, a child that has exited, or a cluster split moved to another clutch — but any one a
+   server still listens on: a release that races the end of the process it was for, or follows a
+   stop that did not take, keeps that port held, so nothing is handed a port still in use. It is
+   let go of once free, by a later release or by the owner's next pick (`find-available-port`)."
   [owner]
   (let [path (port-ledger-path)]
     (when (fs/exists? path)
-      (io/update-edn! path (fn [ledger] (into {} (remove (fn [[_ o]] (= o owner))) ledger))))))
+      (io/update-edn! path (fn [ledger]
+                             (into {} (remove (fn [[p o]] (and (= o owner) (not (tcp-open? p)))))
+                                   ledger))))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :string]}
   quoted [s]
@@ -346,6 +474,16 @@
   []
   (into {} (System/getenv)))
 
+(defn ^{:malli/schema [:=> [:cat] [:map-of :string :string]]}
+  child-env
+  "The environment of a process nido starts: this process's, with the clutch it acts for
+   (`clutch/child-env`). A child runs in a worktree, a checkout or a chat directory outside the
+   home far more often than in it, so one handed only this process's environment would resolve no
+   clutch from its cwd when this process resolved its own from its; every environment nido builds
+   for a child starts from this one."
+  []
+  (merge (inherited-env) (clutch/child-env)))
+
 (defn ^{:malli/schema [:=> [:cat [:maybe [:map-of :string :string]]] [:map-of :string :string]]}
   project-shell-env
   "The whole environment for a shell nido starts to run a project's own code (a
@@ -362,9 +500,11 @@
    seat's `nido:run ci-light`, until the core's cgroup ran out of tasks.
 
    Pass the result as `:env`, not `:extra-env`: `:extra-env` merges into the
-   inherited environment and cannot remove anything from it."
+   inherited environment and cannot remove anything from it.
+
+   It carries the clutch this process acts for, as every `child-env` does."
   [extra]
-  (merge (apply dissoc (inherited-env) caller-shell-startup)
+  (merge (apply dissoc (child-env) caller-shell-startup)
          extra))
 
 (defn ^{:malli/schema [:=> [:cat :string :int] :string]}

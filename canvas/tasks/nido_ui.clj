@@ -7,10 +7,17 @@
    work plane and make it shallow."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.platform.clutch :as clutch]
+            [canvas.ui.surface :as surface]
             [fukan.common.typing.malli]))
 
 (Module nido-ui
   "CLI entry point for the nido dashboard."
   (Operation start
-    "Start the nido dashboard. Usage: bb nido:ui [:port 8800]"
-    {:signature [:=> [:catn [:args [:* :any]]] :any]}))
+    "Start the current clutch's dashboard on its band's first port [disjoint-port-bands]. Usage:
+     bb nido:ui. A process platform-clutch's current refuses starts no dashboard. Only on a machine
+     not yet adopted, where current answers the legacy home, does it bind 8800. It takes no :port:
+     one given is refused, but for a session's preview, started with :port and :owner, which binds
+     the port the clutch's port ledger holds for that owner."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [clutch/current surface/start!]}))

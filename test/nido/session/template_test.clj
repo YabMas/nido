@@ -131,3 +131,28 @@
       (with-redefs-fn {#'tpl/free-bytes (constantly 10000)}
         #(is (nil? (#'tpl/ensure-room-for-refresh! data-dir))
              "room for a full new copy is enough")))))
+
+(deftest a-template-start-that-throws-gives-its-port-back
+  ;; The port is held for the template from the pick: a start that throws, on init or refresh,
+  ;; leaves no cluster on it, so the ledger lets it go.
+  (with-temp-template
+    (fn [data-dir _ _]
+      (doseq [[what run!] [[:init #(tpl/init! "p" :force? true)] [:refresh #(tpl/refresh! "p")]]]
+        (let [released (atom [])]
+          (with-redefs-fn {#'nido.session.engine/load-session-edn (constantly {})
+                           #'tpl/load-template-config (constantly {:refresh-steps [:x]})
+                           #'tpl/resolve-project-dir (constantly "/code")
+                           #'tpl/ensure-room-for-refresh! (constantly nil)
+                           #'tpl/ensure-stopped! (constantly nil)
+                           #'state/template-pg-data-dir (constantly data-dir)
+                           #'state/template-log-file (constantly (str data-dir ".log"))
+                           #'state/project-template-dir (constantly (str (fs/parent data-dir)))
+                           #'pg/find-pg-bin-dir (constantly "/bin")
+                           #'pg/initdb! (fn [_ dir _ _] (fs/create-dirs dir) (spit (str (fs/path dir "PG_VERSION")) "17"))
+                           #'tpl/pick-template-port (constantly 5499)
+                           #'pg/pg-ctl-start! (fn [& _] (throw (ex-info "start failed" {})))
+                           #'pg/pg-ctl-stop! (constantly true)
+                           #'nido.platform.process/release-ports! (fn [o] (swap! released conj o))}
+            (fn []
+              (is (thrown-with-msg? clojure.lang.ExceptionInfo #"start failed" (run!)) (str what))
+              (is (= ["template-pg:p"] @released) (str what " gives the port back")))))))))

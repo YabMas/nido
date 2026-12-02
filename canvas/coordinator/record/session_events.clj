@@ -2,6 +2,7 @@
   "Self-spec: `nido.coordinator.record.session-events` — what a Claude Code session reported about itself."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.platform.clutch :as clutch]
             [fukan.common.typing.malli]))
 
 (Module record-session-events
@@ -15,10 +16,12 @@
   (Operation append!
     "Record one event for a session. Never throws to its caller: a hook that cannot record must
      still let the session proceed."
-    {:signature [:=> [:catn [:session-id :string] [:event :map]] :boolean]})
+    {:signature [:=> [:catn [:session-id :string] [:event :map]] :boolean]
+     :delegates [clutch/home-refs]})
   (Operation events-since
     "A session's events after a cursor, oldest first, with the cursor to read from next."
-    {:signature [:=> [:catn [:session-id :string] [:cursor [:maybe :int]]] :map]})
+    {:signature [:=> [:catn [:session-id :string] [:cursor [:maybe :int]]] :map]
+     :delegates [clutch/resolve-home-refs]})
   (Operation prompts-since
     "Every prompt recorded at or after an instant, in epoch milliseconds, in any conversation, with
      its time, directory and text, oldest first — read from the logs written to since then only."

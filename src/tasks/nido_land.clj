@@ -23,6 +23,9 @@
    [tasks.nido-design :as nido-design]
    [nido.coordinator.record.workstream :as cws]
    [nido.coordinator.daemon.supervisor :as sup]
+   [nido.platform.clutch :as clutch]
+   [nido.platform.config :as config]
+   [nido.platform.core :as core]
    [nido.review.layers :as layers]
    [nido.review.stages :as stages]
    [nido.session.change :as change]
@@ -605,9 +608,10 @@
 
 (defn- run-tests
   "bb nido:test as a process in `dir` — narrowed to the test namespaces `tests` when given, the
-   whole suite otherwise; its exit code."
+   whole suite otherwise — acting for this process's clutch (`dir` lies outside its home, so it
+   would resolve none from its cwd); its exit code."
   [dir tests]
-  (:exit (apply p/shell {:dir (str dir) :continue true} "bb" "nido:test"
+  (:exit (apply p/shell {:dir (str dir) :continue true :extra-env (clutch/child-env)} "bb" "nido:test"
                 (when tests [":namespaces" (pr-str (vec tests))]))))
 
 (defn- summary-paths
@@ -636,9 +640,9 @@
 
 (defn- run-check
   "bb nido:land:check as a process in `dir`, over `dir`'s files, held to `ws-cwd`'s workstream; its
-   exit code."
+   exit code. It acts for this process's clutch, as `run-tests` does."
   [dir ws-cwd]
-  (:exit (p/shell {:dir (str dir) :continue true} "bb" "nido:land:check" ":cwd" (str dir) ":ws-cwd" ws-cwd)))
+  (:exit (p/shell {:dir (str dir) :continue true :extra-env (clutch/child-env)} "bb" "nido:land:check" ":cwd" (str dir) ":ws-cwd" ws-cwd)))
 
 (defn- landing-workspace!
   "A jj workspace of `cwd`'s repository at origin's main, in a directory of its own: {:name :dir},
@@ -742,6 +746,19 @@
 
 (declare gate*)
 
+(defn- not-the-mothership
+  "nil when this process acts for the mothership or the legacy home, else the refusal gate! and
+   discharge answer."
+  []
+  (let [[tag c] (clutch/current)]
+    (case tag
+      :legacy  nil
+      :refused {:refused (:why c)
+                :way-out "land from a session of the mothership's nido project"}
+      (when-not (:mothership? c)
+        {:refused (str "nido lands only from the mothership, and this is clutch " (:name c))
+         :way-out "land from a session of the mothership's nido project"}))))
+
 (defn ^{:malli/schema [:=> [:cat :string [:? :string]] :map]}
   gate!
   "Land one revision on origin's main, or refuse: `rev` when the caller names it, else the
@@ -766,9 +783,12 @@
    Only a landing whose caller named no revision moves the worktree afterwards: once origin's main
    holds the landing it rebases the worktree's arc onto it, dropping what main's content empties,
    so a later landing from it does not carry this one again. It records nothing: what a landing is
-   recorded on is the caller's."
-  ([cwd] (gate* cwd nil))
-  ([cwd rev] (gate* cwd rev)))
+   recorded on is the caller's.
+
+   Before anything else it refuses unless the clutch it runs for is the mothership — or the legacy
+   home on a machine not yet adopted — which alone holds the nido project and lands nido's main."
+  ([cwd] (or (not-the-mothership) (gate* cwd nil)))
+  ([cwd rev] (or (not-the-mothership) (gate* cwd rev))))
 
 (defn- gate*
   [cwd rev]
@@ -813,14 +833,14 @@
          {:refused "a workspace for the landing could not be made"
           :way-out "check `jj workspace list` in the worktree, then run it again"}))))
 
-(defn- daemon-checkout
-  "The checkout the supervised intake host loads its code from — the one the core's releases are
-   installed from — or nil when its service is not installed."
+(defn- mothership-checkout
+  "The checkout the mothership's projects registry names as the nido project's :directory — the one
+   its core's releases are installed from — or nil when it names none."
   []
-  (sup/with-service :intake sup/checkout))
+  (some-> (get (config/read-projects) "nido") :directory str))
 
 (def ^:private restart-by-hand
-  "jj rebase -b @ -d main@origin in ~/Code/nido, then bb nido:core:upgrade there")
+  "jj rebase -b @ -d main@origin in the nido project's checkout, then bb nido:core:upgrade there")
 
 (defn- rebase-checkout!
   "Rebase `checkout` onto origin's main: nil once it holds `landed` cleanly, else {:failed :way-out}
@@ -844,46 +864,62 @@
                     " — undone, so nothing is upgraded")
        :way-out (str "resolve it by hand: " restart-by-hand)})))
 
-(def ^:private not-supervised
-  {:skipped "the intake host is not installed under a supervisor, so nothing was upgraded"
-   :way-out "bb nido:core:install in the checkout"})
+(defn- not-upgradable
+  "nil when the mothership's core can be put onto a landing from `checkout`, else why not as
+   {:skipped :way-out}: the registry names no checkout, or the core is not installed under a
+   supervisor."
+  [checkout]
+  (cond
+    (nil? checkout)
+    {:skipped "the mothership's registry names no checkout for the nido project, so nothing was upgraded"
+     :way-out "bb nido:project:add nido <checkout> in the mothership"}
+
+    (not (:installed? (sup/with-service :core sup/status)))
+    {:skipped "the mothership's core is not installed under a supervisor, so nothing was upgraded"
+     :way-out (str "bb nido:core:install in " checkout)}))
 
 (defn ^{:malli/schema [:=> [:cat :string] :map]}
   restart-daemon!
-  "Put the core, the intake host and the dashboard on the code that landed at `landed`: rebase the
-   checkout they load onto origin's main, then upgrade the core from it (`nido:core:upgrade`),
-   which restarts the other two once the new release serves. Returns {:upgraded <commit>},
-   {:skipped <why>} or {:failed <why>}, each with the way out when there is one.
+  "Put the mothership's core, intake host and dashboard on the code that landed at `landed`: rebase
+   the checkout the mothership's projects registry names as the nido project's :directory onto
+   origin's main, then upgrade the mothership's core from it (`nido:core:upgrade`, run as a child
+   whose NIDO_HOME is the mothership's home), which restarts the other two once the new release
+   serves. No other clutch's unit is touched: each takes a new release only when its own
+   nido:core:upgrade is run. Returns {:upgraded <commit>}, {:skipped <why>} or {:failed <why>},
+   each with the way out when there is one.
 
    A rebase that fails, conflicts or leaves the checkout without the landing is undone and upgrades
    nothing — a release copied from a conflicted tree carries conflict markers. A turn the core
    runs survives the upgrade: the new release takes it back at start."
   [landed]
-  (if-let [checkout (daemon-checkout)]
-    (or (rebase-checkout! checkout landed)
-        (let [{:keys [exit out err]} (p/sh {:dir checkout} "bb" "--config" (str checkout "/bb.edn")
-                                           "nido:core:upgrade")]
+  (let [checkout (mothership-checkout)]
+    (or (not-upgradable checkout)
+        (rebase-checkout! checkout landed)
+        (let [{:keys [exit out err]} (p/sh {:dir checkout :extra-env (clutch/child-env)}
+                                           "bb" "--config" (str checkout "/bb.edn") "nido:core:upgrade")]
           (if (zero? exit)
             {:upgraded landed}
             {:failed (str "the core upgrade refused: " (str/trim (str out err)))
-             :way-out "the previous release still serves; fix the cause, then bb nido:core:upgrade in the checkout"})))
-    not-supervised))
+             :way-out "the previous release still serves; fix the cause, then bb nido:core:upgrade in the checkout"})))))
 
-(def ^:private dashboard-reload-url
-  "The dashboard's reload route, on the loopback port its service serves (`bb nido:ui`'s default)."
-  "http://127.0.0.1:8800/_reload")
+(defn- dashboard-reload-url
+  "The dashboard's reload route, on the loopback port this clutch's dashboard serves: its band's
+   first, or 8800 in the legacy home. Only the mothership lands, so it is the mothership's."
+  []
+  (let [[tag c] (clutch/current)]
+    (str "http://127.0.0.1:" (if (= :clutch tag) (first (:band c)) 8800) "/_reload")))
 
 (defn- ask-reload!
   "Ask the running dashboard to reload `seeds`: read its pid, then ask it by name.
    {:confirmed [ns …]} only when it answers that every one reloaded; otherwise {:unconfirmed <why>}
    with the :pid it read, when it read one — whatever went wrong, it is the one outcome."
   [seeds]
-  (let [pid (try (let [r (http/get dashboard-reload-url {:timeout 5000 :throw false})]
+  (let [pid (try (let [r (http/get (dashboard-reload-url) {:timeout 5000 :throw false})]
                    (when (= 200 (:status r)) (:pid (edn/read-string (:body r)))))
                  (catch Exception _ nil))]
     (if-not (integer? pid)
       {:unconfirmed "the dashboard did not answer with its pid, so no reload was asked"}
-      (let [r (try (http/post dashboard-reload-url
+      (let [r (try (http/post (dashboard-reload-url)
                               {:headers {"x-nido-reload" "1" "content-type" "application/edn"}
                                :body (pr-str {:namespaces (vec seeds)})
                                :timeout 120000 :throw false})
@@ -920,16 +956,16 @@
    ends the dashboard process it asked and waits for it to exit, then runs `restart-daemon!`, whose
    result it returns with :unconfirmed <why> and :ended <pid>."
   [landed seeds]
-  (if-let [checkout (daemon-checkout)]
-    (or (rebase-checkout! checkout landed)
+  (let [checkout (mothership-checkout)]
+    (or (not-upgradable checkout)
+        (rebase-checkout! checkout landed)
         (if (empty? seeds)
           {:reloaded []}
           (let [{:keys [confirmed unconfirmed pid]} (ask-reload! seeds)]
             (if confirmed
               {:reloaded confirmed}
               (do (when pid (end-process! pid))
-                  (assoc (restart-daemon! landed) :unconfirmed unconfirmed :ended pid))))))
-    not-supervised))
+                  (assoc (restart-daemon! landed) :unconfirmed unconfirmed :ended pid))))))))
 
 (defn- after-push!
   "What follows a push, by the footprint the gate carried: the in-place reload for a Surface-only

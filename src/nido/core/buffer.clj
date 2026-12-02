@@ -36,7 +36,8 @@
             [nido.core.ask-tool :as ask-tool]
             [clojure.string :as str]
             [nido.core.api :as api]
-            [nido.core.domain :as d]))
+            [nido.core.domain :as d]
+            [nido.platform.clutch :as clutch]))
 
 ;; ── the rules ────────────────────────────────────────────────────────────────
 
@@ -465,7 +466,7 @@
   "Run `argv` to its end, or for at most `timeout-ms`; answers {:exit n :out str}, the two streams
    together, or {:exit nil :out …} when it did not end in time."
   [argv timeout-ms]
-  (let [p   (.start (doto (ProcessBuilder. ^java.util.List argv) (.redirectErrorStream true)))
+  (let [p   (.start (doto (ProcessBuilder. ^java.util.List argv) (.redirectErrorStream true) (-> .environment (.putAll (clutch/child-env)))))
         out (future (slurp (.getInputStream p)))]
     (if (.waitFor p timeout-ms java.util.concurrent.TimeUnit/MILLISECONDS)
       {:exit (.exitValue p) :out (deref out 5000 "")}
@@ -556,7 +557,8 @@
             p (.start (doto (ProcessBuilder. ^java.util.List
                                              [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn") "nido:owed"
                                               ":project" project ":ws-id" ws-id ":edn" "true"])
-                        (.redirectError java.lang.ProcessBuilder$Redirect/DISCARD)))
+                        (.redirectError java.lang.ProcessBuilder$Redirect/DISCARD)
+                        (-> .environment (.putAll (clutch/child-env)))))
             out (future (slurp (.getInputStream p)))]
         (if (.waitFor p timeout-ms java.util.concurrent.TimeUnit/MILLISECONDS)
           (some (fn [line] (try (let [x (edn/read-string line)] (when (map? x) x)) (catch Exception _ nil)))
@@ -576,7 +578,8 @@
             p (.start (doto (ProcessBuilder. ^java.util.List
                                              [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn") "nido:drain:brief"
                                               ":project" project ":drain" ws-id])
-                        (.redirectError java.lang.ProcessBuilder$Redirect/DISCARD)))
+                        (.redirectError java.lang.ProcessBuilder$Redirect/DISCARD)
+                        (-> .environment (.putAll (clutch/child-env)))))
             out (future (slurp (.getInputStream p)))]
         (if (.waitFor p timeout-ms java.util.concurrent.TimeUnit/MILLISECONDS)
           (let [b (str/trim (deref out 5000 ""))]

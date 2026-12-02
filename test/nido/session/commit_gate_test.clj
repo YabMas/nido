@@ -116,7 +116,7 @@
 (deftest the-installed-hook-reaches-every-publication-the-gate-reads
   ;; The hook starts the gate behind a shell `case`; a command it lets past is never judged, so
   ;; every command `publications` names must reach it.
-  (let [hook (str/replace (#'gate/gate-command) #"printf '%s' \"\$i\" \| bb .* nido:commit:gate"
+  (let [hook (str/replace (#'gate/gate-command) #"printf '%s' \"\$i\" \| [^|]*bb .* nido:commit:gate"
                           "echo reached")
         reached? (fn [cmd] (= "reached\n"
                               (:out (p/sh {:in (json/generate-string

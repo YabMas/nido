@@ -40,7 +40,8 @@
    write throws, and it is reported naming the claims file and the runtime, does not throw on, and
    leaves the claim counted, with nothing kept to retry it."
   (Operation resolve-shared-port
-    "A project's shared-cluster port, derived from its name so it is stable across restarts."
+    "A project's shared-cluster port, derived from its name within the clutch's band so it is
+     stable across restarts, and held in the port ledger for the cluster."
     {:signature [:=> [:catn [:project-name ProjectName]] :int]})
   (Operation with-lock
     "Run a function holding an exclusive OS file lock — what stops two sessions building the

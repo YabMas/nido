@@ -15,7 +15,7 @@
             [canvas.ui.surface :refer [ui-server ui-tui]]))
 
 (Claim one-store-per-workstream
-  "A workstream has one store, the core's: its identity, every work-record entry on its ledger and its coordination state are committed by core-writer from keyed commands core-domain decides, and read back from core-store. Apart from the release's rebuild command and the schema migrations core-store runs each time it is opened, nothing writes a row of the core database but core-writer, and nothing in src reads or writes a workstream's record anywhere else."
+  "A workstream has one store, the core's: its identity, every work-record entry on its ledger and its coordination state are committed by core-writer from keyed commands core-domain decides, and read back from core-store. Apart from the release's rebuild command, the schema migrations core-store runs each time it is opened, and core-store's move-workstreams!, which nido:clutch:split runs while neither clutch's core runs, nothing writes a row of the core database but core-writer, and nothing in src reads or writes a workstream's record anywhere else."
   {:about [core-store core-writer record-workstream] :evidence "round"})
 
 (Claim append-after-what-was-read

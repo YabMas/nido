@@ -56,9 +56,23 @@
             (is (= ["g.edn"] (:paths (ex-data e)))))
           (is (= "{:b 1}\n" (slurp (str (fs/path dir "g.edn"))))))
         (testing "removing it forgets the workspace and deletes the directory"
-          (checkout/remove! "p--ws" a)
+          (is (nil? (checkout/remove! "p--ws" a)) "answering no failure")
           (is (not (fs/exists? dir)))
           (is (not (re-find #"nido-runtime" (:out (sh a "jj" "workspace" "list"))))))))))
+
+(deftest a-forget-that-fails-is-answered
+  (with-two-workspaces
+    (fn [a _]
+      (checkout/refresh! "p--ws" {a "a"})
+      (let [real-shell shell]
+        (with-redefs [babashka.process/shell
+                      (fn [opts & args]
+                        (if (some #{"prune"} args)
+                          {:exit 128 :out "" :err "fatal: cannot lock worktrees"}
+                          (apply real-shell opts args)))]
+          (let [why (checkout/remove! "p--ws" a)]
+            (is (string? why) "the failure is answered, not swallowed")
+            (is (str/includes? (str why) "cannot lock worktrees"))))))))
 
 (deftest a-checkout-whose-directory-was-deleted-is-created-again
   ;; Reclaiming an orphan state directory deletes the checkout without telling jj, which keeps the

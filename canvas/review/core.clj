@@ -22,6 +22,10 @@
 (Module review-analysis
   "Queueing a finished review run for retrospective analysis.
 
+   Part of every clutch: in the mothership the analysis is fired at the nido project's
+   :review-analysis trigger, and in any other clutch at the reviewed project's, which the intake
+   host's built-in triggers supply [daily-report-sweep-at-mothership].
+
    Best-effort by contract: the coordinator need not be running, because an envelope in the
    queue is picked up on the next drain — so a review run with the daemon down is analysed when
    it comes back rather than lost.

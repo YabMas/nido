@@ -365,7 +365,7 @@
 ;; ── guidance ────────────────────────────────────────────────────────────────
 
 (defn- asking-file [n]
-  (str (fs/path (core/nido-source-dir) "resources" "asking" (str n ".md"))))
+  (str (fs/path (core/loaded-root) "resources" "asking" (str n ".md"))))
 
 (defn ^{:malli/schema [:=> [:cat :keyword] :string]}
   guidance

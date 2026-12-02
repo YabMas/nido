@@ -141,3 +141,44 @@
                         (update rec :settled (fnil into #{}) (map :instance-id cs)))))
     true
     (catch Exception _ false)))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :string]] [:vector :CasualtyRecord]]}
+  take-projects!
+  "Remove every casualty of the named projects, settled or not, from every boot's record and
+   answer, per boot, the part of its record they made up — {:boot :casualties [entry …] :settled
+   #{instance-id …}}, their entries verbatim and which of them were settled — split's half in the
+   clutch it moves them out of. A record left with no casualty is deleted."
+  [projects]
+  (let [ps  (set (map name projects))
+        dir (sstate/casualties-dir)]
+    (vec
+     (for [f (if (fs/directory? dir) (sort (map str (fs/glob dir "*.edn"))) [])
+           :let [taken (atom nil)]
+           :when (do (io/update-edn!
+                      f (fn [{:keys [casualties settled] :as rec}]
+                          (let [mine? #(ps (str (get-in % [:entry :project-name])))
+                                gone  (filterv mine? casualties)
+                                ids   (into #{} (map :instance-id) gone)]
+                            (when (seq gone)
+                              (reset! taken {:boot (:boot rec) :casualties gone
+                                             :settled (into #{} (filter ids) settled)}))
+                            (-> rec
+                                (assoc :casualties (vec (remove mine? casualties)))
+                                (assoc :settled (into #{} (remove ids) settled))))))
+                     @taken)]
+       (do (when (empty? (:casualties (io/read-edn f))) (fs/delete-if-exists f))
+           @taken)))))
+
+(defn ^{:malli/schema [:=> [:cat [:vector :CasualtyRecord]] :any]}
+  put!
+  "Add the records take-projects! answered, each into its boot's record as it was, settled marks
+   included — split's half, in a child acting for the clutch they move into. An instance already
+   held in a boot's record keeps what it holds."
+  [records]
+  (doseq [{:keys [boot casualties settled]} records]
+    (io/update-edn! (record-path (:id boot))
+                    (fn [rec]
+                      (let [have (into #{} (map :instance-id) (:casualties rec))]
+                        {:boot       (or (:boot rec) boot)
+                         :casualties (into (vec (:casualties rec)) (remove #(have (:instance-id %))) casualties)
+                         :settled    (into (set (:settled rec)) settled)})))))

@@ -119,12 +119,14 @@
    - :log-path  — absolute path for StandardOutPath + StandardErrorPath
    - :path-env  — PATH value injected into the daemon's environment
    - :nido-home — optional; set as the daemon's NIDO_HOME when present
+   - :nido-machine — optional; set as the daemon's NIDO_MACHINE when present, the machine
+     directory that registers :nido-home
 
    ProcessType Interactive, because the daemon serves the dashboard a person is
    waiting on. Left unset, launchd applies its light resource limits — throttled
    CPU and I/O — and on a loaded machine (load 23 on 14 cores) the same page
    rendered in 0.3s standalone took 1.2–1.4s from the daemon."
-  [{:keys [bb-path nido-dir log-path path-env nido-home argv]}]
+  [{:keys [bb-path nido-dir log-path path-env nido-home nido-machine argv]}]
   (str "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
        "<plist version=\"1.0\">\n"
@@ -157,6 +159,9 @@
        (when nido-home
          (str "        <key>NIDO_HOME</key>\n"
               "        <string>" nido-home "</string>\n"))
+       (when nido-machine
+         (str "        <key>NIDO_MACHINE</key>\n"
+              "        <string>" nido-machine "</string>\n"))
        "    </dict>\n"
        "</dict>\n"
        "</plist>\n"))

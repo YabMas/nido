@@ -571,7 +571,9 @@
                       (System/exit 1))
       :not-pushed (do (println "NOT PUSHED —" (name (:outcome res)))
                       (when-let [d (:detail res)] (println " " d))
-                      (System/exit 1)))))
+                      (System/exit 1))
+      :not-the-mothership (do (println "REFUSED —" (:detail res) "; nothing was pushed")
+                              (System/exit 1)))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   run-record*

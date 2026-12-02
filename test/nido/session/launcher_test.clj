@@ -8,6 +8,7 @@
    [nido.platform.core :as core]
    [nido.design.check]
    [nido.platform.project]
+   [nido.session.agent-guidance]
    [nido.session.launcher :as launcher]
    [nido.session.links :as links]
    [nido.session.state :as state]))
@@ -53,6 +54,25 @@
         (is (and services-idx briefing-idx tracker-idx))
         (is (< services-idx briefing-idx tracker-idx)
             "briefing should land after services and before link tracker")))))
+
+(deftest render-context-pins-the-project-briefings-commands-to-the-sessions-clutch
+  (let [doc (@#'launcher/render-context
+              (assoc base-ctx :project-briefing (launcher/read-project-briefing "brian")))
+        pinned (str (@#'launcher/clutch-env) "bb --config '")]
+    (is (not (str/includes? doc "{{nido}}")) "no placeholder is left")
+    (is (str/includes? doc (str pinned)) "the briefing's commands carry the session's clutch")
+    (doseq [task ["nido:session:sync" "nido:session:down :project brian" "nido:session:status :project brian"]]
+      (is (re-find (re-pattern (str (java.util.regex.Pattern/quote pinned) "[^']*bb\\.edn' "
+                                    (java.util.regex.Pattern/quote task)))
+                   doc)
+          task))
+    (is (not (re-find #"`bb (--config ~/Code/nido/bb\.edn )?nido:" doc))
+        "no bare nido command is left in the briefing")))
+
+(deftest agent-guidance-pins-its-lifecycle-commands-to-the-sessions-clutch
+  (let [doc (#'nido.session.agent-guidance/render {:instance-id "brian--x" :worktree "/tmp/wt"})]
+    (is (str/includes? doc (str (@#'launcher/clutch-env) "bb --config '")))
+    (is (not (str/includes? doc "`bb nido:")) "no bare nido command")))
 
 (deftest render-context-includes-shipping-doctrine
   (let [doc (@#'launcher/render-context base-ctx)]
@@ -364,7 +384,7 @@
             (is (not (fs/sym-link? composed)))
             (is (= (get-in own [:permissions :allow]) (get-in s [:permissions :allow]))
                 "the checkout's own permissions stay; the baseline adds its mode beside them")
-            (is (some #{(str "cd '" home "' 2>/dev/null || exit 0; bb nido:boundary")}
+            (is (some #{(str "cd '" home "' 2>/dev/null || exit 0; " (#'launcher/clutch-env) "bb nido:boundary")}
                       (map #(get-in % [:hooks 0 :command]) (get-in s [:hooks :Stop])))))))
       (finally (fs/delete-tree tmp)))))
 
@@ -380,8 +400,8 @@
             (is (= "auto" (get-in s [:permissions :defaultMode])))
             (is (= "none" (get-in s [:worktree :bgIsolation])))
             (is (= "accept" (:crossSessionInbound s))))
-          (is (= [(str "cd '" home "' 2>/dev/null || exit 0; bb nido:session:hook Stop")
-                  (str "cd '" home "' 2>/dev/null || exit 0; bb nido:boundary")]
+          (is (= [(str "cd '" home "' 2>/dev/null || exit 0; " (#'launcher/clutch-env) "bb nido:session:hook Stop")
+                  (str "cd '" home "' 2>/dev/null || exit 0; " (#'launcher/clutch-env) "bb nido:boundary")]
                  (map #(get-in % [:hooks 0 :command]) (get-in s [:hooks :Stop])))
               "the session hook and the boundary hook, once each")
           (testing "the commit gate runs on every Bash call an agent in the home makes"
@@ -958,8 +978,11 @@
     (is (str/includes? booting "## Services are starting"))
     (is (not (str/includes? booting "already running"))
         "a briefing with no known port never claims the services are up")
-    (is (str/includes? booting "nido session:status doc-room")
-        "and names the command that shows them once they are")
+    (is (str/includes? booting (str (@#'launcher/clutch-env) "bb --config '"
+                                    (fs/path (core/nido-source-dir) "bb.edn")
+                                    "' nido:session:status :project brian doc-room"))
+        "and names the command that shows them once they are, run against the session's clutch")
+    (is (not (str/includes? booting "`nido session:")))
     (is (str/includes? running "## Services are already running"))
     (is (str/includes? lite "## Lite session"))))
 
@@ -1003,3 +1026,9 @@
               (is (= before (slurp path)))
               (is (= t0 (fs/last-modified-time path)))))))
       (finally (fs/delete-tree tmp)))))
+
+(deftest loading-the-launcher-resolves-no-clutch
+  ;; nido:clutch:list loads it to list the clutches when none resolves: a briefing's commands name
+  ;; the clutch when one is rendered, never when the namespace loads.
+  (with-redefs [nido.platform.clutch/current (constantly [:refused {:why "no clutch resolved" :clutches []}])]
+    (is (nil? (require 'nido.session.launcher :reload)))))

@@ -80,9 +80,9 @@
         (is (some #(= [:prompt "hi\n\n<nido-context>\n[1] row\nblock: row\n</nido-context>"] %) @calls)
             "the context goes with the words")
         (is (chat/started? c))
-        (is (= "{:acp-session-id \"acp-1\"}"
+        (is (= "{:acp-session-id \"acp-1\", :cwd \"/wt\"}"
                (slurp (str (fs/path *home* "chats" "nido" "catalog-design" "catalog.edn"))))
-            "only the session id is written down")))))
+            "only the session id is written down, with the directory it was started in")))))
 
 (deftest a-send-while-a-turn-runs-is-refused
   (let [{:keys [redefs]} (fake-acp "x")]
@@ -109,6 +109,31 @@
         (is (= [[:user "earlier"] [:user "and now"] [:agent "again"]]
                (map (juxt :kind :text) (:items (chat/transcript c))))
             "the history replays first, then this send")))))
+
+(deftest a-conversation-kept-from-another-directory-starts-fresh-and-says-so
+  ;; The agent keys a transcript by its directory: one moved (a split, a migration) cannot load.
+  ;; One kept with no directory predates directories being kept, when the agent ran in a
+  ;; session's worktree: a chat given a directory of its own (the operator) cannot resume it.
+  (doseq [[c kept] [[c {:acp-session-id "acp-old" :cwd "/elsewhere"}]
+                    [(assoc c :dir "/wt") {:acp-session-id "acp-old"}]]]
+    (reset! @#'chat/chats {})
+    (let [{:keys [calls redefs]} (fake-acp "fresh")
+          f (str (fs/path *home* "chats" "nido" "catalog-design" "catalog.edn"))]
+      (fs/create-dirs (fs/parent f))
+      (spit f (pr-str kept))
+      (with-redefs-fn redefs
+        (fn []
+          (is (nil? (#'chat/ensure-agent! c true)) "looking at it starts nothing")
+          (chat/send! c "hello" [] [])
+          (await-idle c)
+          (Thread/sleep 50)
+          (is (not (some #(= :load (first %)) @calls)) "no load is tried where it cannot succeed")
+          (is (some #(= :new (first %)) @calls))
+          (is (some #(and (= :note (:kind %)) (re-find #"fresh conversation" (str (:text %))))
+                    (:items (chat/transcript c)))
+              "the chat says it is a fresh conversation")
+          (is (= "{:acp-session-id \"acp-1\", :cwd \"/wt\"}" (slurp f))
+              "the fresh one is kept, with its directory"))))))
 
 (deftest a-permission-request-is-answered-once
   (let [{:keys [calls redefs]} (fake-acp "x")]
@@ -556,3 +581,52 @@
           (is (not-any? #(= :connect (first %)) @calls))
           (is (some #(= :error (:kind %)) (:items (chat/transcript c)))))
         (is (zero? @upped) "no session is looked up or brought up")))))
+
+(deftest a-chat-keeping-its-history-shows-it-in-a-later-process-and-after-a-move
+  ;; The dashboard's history is the chat's own: kept in its :history-file, read from there by a
+  ;; process that never held it, and shown above a fresh conversation where the agent cannot
+  ;; resume the old one.
+  (let [{:keys [calls redefs]} (fake-acp "done")
+        hf (str (fs/path *home* "side-chats" "c-1" "history.edn"))
+        c  (assoc c :history-file hf)]
+    (with-redefs-fn redefs
+      (fn []
+        (chat/send! c "hi" [] [])
+        (await-idle c)
+        (Thread/sleep 50)
+        (is (fs/exists? hf) "the history is written to the chat's own file")
+        (testing "a later process shows the kept history before any agent starts"
+          (reset! @#'chat/chats {})
+          (is (= [[:user "hi"] [:agent "done"]] (map (juxt :kind :text) (:items (chat/transcript c)))))
+          (is (not (some #(= :load (first %)) @calls))))
+        (testing "a conversation it can resume is loaded for the agent, the history left as kept"
+          (reset! @#'chat/chats {})
+          (chat/send! c "again" [] [])
+          (await-idle c)
+          (Thread/sleep 50)
+          (is (some #(= :load (first %)) @calls))
+          (is (= [[:user "hi"] [:agent "done"] [:user "again"] [:agent "done"]]
+                 (map (juxt :kind :text) (:items (chat/transcript c))))
+              "no replay replaces it, and the message is not put in twice"))
+        (testing "moved where the agent cannot resume it, the history stays above a fresh conversation"
+          (reset! @#'chat/chats {})
+          (spit (str (fs/path *home* "chats" "nido" "catalog-design" "catalog.edn"))
+                (pr-str {:acp-session-id "acp-1" :cwd "/elsewhere"}))
+          (chat/send! c "moved" [] [])
+          (await-idle c)
+          (Thread/sleep 50)
+          (let [items (:items (chat/transcript c))]
+            (is (= [[:user "hi"] [:agent "done"] [:user "again"] [:agent "done"]]
+                   (take 4 (map (juxt :kind :text) items))))
+            (is (some #(and (= :note (:kind %)) (re-find #"fresh conversation" (str (:text %)))) items))
+            (is (= [:user "moved"] ((juxt :kind :text) (last (filter #(= :user (:kind %)) items))))))
+          (reset! @#'chat/chats {})
+          (is (some #(re-find #"fresh conversation" (str (:text %))) (:items (chat/transcript c)))
+              "…and the note is kept with it"))
+        (testing "a reset forgets the kept history too"
+          (await-idle c)
+          (Thread/sleep 50)
+          (chat/reset! c)
+          (is (not (fs/exists? hf)))
+          (reset! @#'chat/chats {})
+          (is (empty? (:items (chat/transcript c)))))))))

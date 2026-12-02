@@ -24,6 +24,7 @@
    [clojure.java.io :as jio]
    [clojure.string :as str]
    [malli.core :as m]
+   [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.platform.desktop :as desktop]
    [nido.platform.io :as io]))
@@ -194,6 +195,16 @@
 (defn- sh-quote [s]
   (str "'" (str/replace (str s) "'" "'\\''") "'"))
 
+(defn- remote-env
+  "The shell prefix that makes the host's desk stream act for its clutch `name`, registered in
+   machine directory `machine` (the host's ~/.nido when nil): the home and the machine directory,
+   both from platform-clutch's child-env of the one clutch, double-quoted so the host's shell
+   expands $HOME."
+  [name machine]
+  (let [m (or machine "$HOME/.nido")]
+    (apply str (for [[k v] (sort (clutch/child-env {:home (str m "-" name) :machine m}))]
+                 (str k "=\"" (str/replace v #"[\\\"`]" #(str "\\" %)) "\" ")))))
+
 (defn ^{:malli/schema [:=> [:cat :string :Effect] :Effect]}
   localize
   "`e` as the person's machine performs it when nido runs on `host`: a terminal
@@ -264,18 +275,23 @@
    `:local-port` here (default the same). Every port set the stream announces
    is forwarded too, each to the same port here, so a localhost URL of the
    host's opens in a browser on this machine. `:remote-dir` is nido's checkout
-   on the host (default ~/Code/nido) and `:remote-home` its NIDO_HOME when not
-   the default. Reconnects after a lost connection, waiting up to 30s between
+   on the host (default ~/Code/nido); `:remote-clutch` names the clutch there
+   the stream acts for, registered in `:remote-machine` (default the host's
+   ~/.nido) — unnamed, the host resolves its own, as on a machine not yet
+   adopted. Reconnects after a lost connection, waiting up to 30s between
    attempts; returns only when interrupted."
-  [{:keys [host remote-dir remote-home dashboard-port local-port]
+  [{:keys [host remote-dir remote-clutch remote-machine dashboard-port local-port]
     :or   {remote-dir "~/Code/nido" dashboard-port 8800}}]
   (let [remote (str "cd " remote-dir " && "
-                    (when remote-home (str "NIDO_HOME=" (sh-quote remote-home) " "))
+                    (when remote-clutch (remote-env remote-clutch remote-machine))
                     "bash -lc 'bb nido:desk:stream'")
         local  (or local-port dashboard-port)
-        ;; A control socket, so forwards can be added to the live connection.
-        ;; Short and under the home: macOS caps a socket path near 104 bytes.
-        ctl    (str (fs/path (fs/home) ".nido" "desk" (str "ctl-" (subs (str (random-uuid)) 0 8))))
+        ;; A control socket, so forwards can be added to the live connection. Short, since macOS
+        ;; caps a socket path near 104 bytes, and under /tmp rather than any nido home: the desk
+        ;; runs on the person's machine, which may hold no clutch, and a machine directory holds
+        ;; nothing but its clutches.edn.
+        ctl    (str (fs/path "/tmp" (str "nido-desk-" (System/getProperty "user.name"))
+                             (str "ctl-" (subs (str (random-uuid)) 0 8))))
         cmd    ["ssh" "-o" "ServerAliveInterval=15" "-o" "ServerAliveCountMax=2"
                 "-o" "ExitOnForwardFailure=no"
                 "-o" "ControlMaster=yes" "-o" (str "ControlPath=" ctl)

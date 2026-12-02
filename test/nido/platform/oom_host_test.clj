@@ -22,6 +22,7 @@
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.daemon.systemd :as sd]
    [nido.design.check :as design]
+   [nido.core.release :as release]
    [nido.platform.process :as proc]
    [tasks.nido-core :as nido-core]))
 
@@ -81,13 +82,26 @@
                (re-find #"(?m)^oom_kill (\d+)") second parse-long)
       0))
 
+(defn- bb-spec
+  "The intake host's or the dashboard's spec, rendered against a throwaway release that carries a
+   bb.edn — the spec refuses a release without one."
+  [k]
+  (let [root (str (fs/create-temp-dir {:prefix "spec-"}))
+        cur  (str root "/current")]
+    (try
+      (fs/create-dirs cur)
+      (spit (str cur "/bb.edn") "{}")
+      (with-redefs [release/paths (constantly {:current cur :core root})]
+        (nido-core/bb-service-spec k))
+      (finally (fs/delete-tree root)))))
+
 ;; ── 1. core-outlives-a-childs-oom ────────────────────────────────────────────
 
 (deftest a-unit-with-the-cores-oom-lines-outlives-a-childs-oom-kill
   (on-a-placing-host
    (doseq [[what spec] [["core" (core-spec)]
-                        ["intake" (nido-core/bb-service-spec :intake "/nonexistent/nido")]
-                        ["dashboard" (nido-core/bb-service-spec :dashboard "/nonexistent/nido")]]]
+                        ["intake" (bb-spec :intake)]
+                        ["dashboard" (bb-spec :dashboard)]]]
      (testing what
        (let [unit (unit-name what)
              ;; A cap on this test unit alone, so the child's allocation is killed inside it.

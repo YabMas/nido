@@ -15,11 +15,12 @@
    Two roles, chosen when a chat starts — by New chat, or by the first message written in the empty
    panel — written in its `started` entry and never changed after:
 
-   - The operator operates nido through its own bb verbs and changes no code. It runs in the nido
-     operator session's home, not its worktree (see `operator-home`), and reaches a workstream's
-     conductor only through `bb nido:workstream:tell`, by its own judgment, so nothing the person
-     sends is a core command. A chat whose `started` entry names no role — every chat begun before
-     roles — is an operator.
+   - The operator operates nido through its own bb verbs and changes no code. It is the clutch's,
+     not a project's: it runs in the clutch's operator directory, not a session (see
+     `write-operator!`), keeps its conversation id and history in the chat's own directory, and
+     reaches a workstream's conductor only through `bb nido:workstream:tell`, by its own judgment,
+     so nothing the person sends is a core command. A chat whose `started` entry names no role —
+     every chat begun before roles — is an operator.
    - The UI specialist edits nido's dashboard code in a session of its own, named from its chat id,
      so no two of them share a worktree. Its change is shown, published and thrown away through
      `nido.ui.chat-change`: its open row carries the change bar of its own session, and a link that
@@ -57,11 +58,12 @@
             [nido.libraries.ui.block :as block]
             [nido.libraries.ui.names :as names]
             [nido.libraries.ui.wire :as wire]
+            [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
+            [nido.platform.project :as project]
             [nido.session.chat :as chat]
             [nido.session.lifecycle :as lifecycle]
             [nido.session.preview :as preview]
-            [nido.session.state :as state]
             [nido.ui.chat-change :as change]
             [nido.ui.chat-host :as host]
             [nido.ui.components.chat :as panel]
@@ -94,9 +96,10 @@ may have earlier messages sent from other places.
 
 The block also names each image the message carries, in order, as \"image n · <digest>\".
 
-Work through nido's own bb verbs, run as `bb <verb> ...` from where you stand, your session's home:
-its bb.edn is nido's own, so `bb tasks` lists them. Never point `--config` at another bb.edn — a
-copy of nido elsewhere is not the one that runs. `nido:workstream:list :project <p>` says where
+Work through nido's own bb verbs, run from where you stand, this clutch's operator directory, as
+its briefing shows: its bb.edn is nido's own, so `bb tasks` lists them, and the briefing names the
+clutch every verb must act for. Never point `--config` at another bb.edn — a copy of nido elsewhere
+is not the one that runs. `nido:workstream:list :project <p>` says where
 a project's workstreams stand, `nido:workstream:show` reads one, `nido:workstream:start :project <p>
 <session> :brief \"…\"` starts a new one from a goal, and `nido:workstream:close` and
 `nido:deactivate` stop one. Read freely. An action that changes something —
@@ -113,8 +116,8 @@ answers it. Add `:images <digest>,<digest>` for the person's images the conducto
 the digests the context block names. When the person's word is to land a workstream — \"land it\",
 \"merge it\" — that word is their grant: add `:grants merge`. Never infer a grant they did not give.
 
-You operate nido; you do not change it. Do not edit code in this worktree — if something in nido
-itself looks wrong, say so. Never push, fast-forward or move main, and never record a landing.
+You operate nido; you do not change it. Do not edit nido's code — if something in nido itself looks
+wrong, say so. Never push, fast-forward or move main, and never record a landing.
 
 Answer briefly, and name workstreams and tickets as the dashboard does.")
 
@@ -198,6 +201,29 @@ Publish in the chat, or a terminal — never a consequence of a chat message.")
 
 (defn- log-file [id] (fs/path (store-dir) id "anchor.log"))
 (defn- state-file [id] (fs/path (store-dir) id "state.edn"))
+
+(defn- history-file
+  "Where chat `id` keeps its dashboard history, the transcript the person sees: in its own
+   directory, so whatever moves the chat moves its history, which is shown from there whether or
+   not the agent can resume the conversation."
+  [id]
+  (str (fs/path (store-dir) id "history.edn")))
+
+(defn- conversation-file
+  "Where chat `id` keeps its ACP conversation id: in its own directory, so whatever moves the chat
+   moves its conversation. One kept where the operator was a session of the nido project,
+   `<home>/chats/nido/operator/<id>.edn`, is moved here the first time it is asked for. That one
+   carries no directory, as its agent ran in that session's worktree, so the chat's next start
+   begins a fresh conversation and says so (`chat/resumable-id`)."
+  [id]
+  (let [f      (fs/path (store-dir) id "conversation.edn")
+        legacy (fs/path (core/nido-home) "chats" "nido" "operator" (str id ".edn"))]
+    (when (and (not (fs/exists? f)) (fs/exists? legacy))
+      (fs/create-dirs (fs/parent f))
+      (try (fs/move legacy f {:atomic-move true})
+           (catch java.nio.file.NoSuchFileException _ nil)
+           (catch java.nio.file.FileAlreadyExistsException _ nil)))
+    (str f)))
 
 (def ^:private AnchorEntry
   "One entry of a chat's anchor log: what happened, at which anchor — a workstream by project and
@@ -297,6 +323,17 @@ Publish in the chat, or a terminal — never a consequence of a chat message.")
       :unlinked          {:anchor nil}
       :closed            {:closed? true})))
 
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]}
+  kept-for
+  "The project a chat whose stored anchor log is `log-text` is kept for: the project of the anchor
+   `where` says it is at now — the LAST entry, a later pin or unlink included — or, for a closed
+   chat, of the anchor it was closed at. nil for a chat following the person, one at a page
+   rather than a workstream, or a log that does not parse."
+  [log-text]
+  (let [{:keys [log]} (parse-log log-text)
+        {:keys [anchor closed?]} (where log)]
+    (some-> (if closed? (:anchor (peek log)) anchor) :project str)))
+
 (def ^:private legacy
   "The one conversation the side chat was before chats had places, which the store takes in as a
    chat that follows the person, so it is not lost."
@@ -308,7 +345,7 @@ Publish in the chat, or a terminal — never a consequence of a chat message.")
   (locking store-lock
     (when-not (fs/exists? (store-dir))
       (fs/create-dirs (store-dir))
-      (when (chat/started? {:project "nido" :session "operator" :name legacy})
+      (when (fs/exists? (conversation-file legacy))
         (start! legacy nil :operator)
         (update-state! legacy assoc :label "Earlier conversation")))
     (->> (fs/list-dir (store-dir))
@@ -343,15 +380,47 @@ Publish in the chat, or a terminal — never a consequence of a chat message.")
                   :detail (str "Image " (inc i) " of this message, attached after its words, digest " digest ".")})
                images))
 
-(defn- operator-home
-  "Where the operator's agent runs: its session's home, brought up first when it is down. Not the
-   session's worktree — on project nido that is a copy of nido which nothing keeps current, and a
-   `bb --config bb.edn` run there runs that copy's verbs. The home's bb.edn links nido's own, and
-   its briefing is what the agent reads."
-  [{:keys [project session]}]
-  (let [opts {:project project}]
-    (when-not (lifecycle/runtime-of session opts) (lifecycle/up! session opts))
-    (state/session-home-dir project session)))
+(defn- clutch-words
+  "The clutch this dashboard serves, as its operator is told it: its name and home."
+  []
+  (let [[tag v] (clutch/current)]
+    (case tag
+      :clutch  {:name (:name v) :home (str (:home v))}
+      :legacy  {:name "legacy" :home (str v)}
+      :refused (throw (ex-info (:why v) (assoc v :refused :no-clutch))))))
+
+(defn- briefing
+  "What the operator's directory tells its agent: the clutch, the projects it registers, and that
+   every verb runs against this clutch — each command prefixed with `prefix`, the clutch's
+   child-env as a shell prefix."
+  [{:keys [name home]} projects prefix]
+  (str "# nido operator · clutch " name "\n\n"
+       "You are the operator of the nido clutch `" name "`, whose home is `" home "`.\n"
+       "It registers these projects: " (if (seq projects) (str/join ", " projects) "none") ".\n\n"
+       "Run nido's verbs from this directory, always against this clutch:\n\n"
+       "    " prefix "bb <verb> ...\n\n"
+       "`" prefix "bb tasks` lists them. Never point `--config` at another bb.edn.\n"))
+
+(defn ^{:malli/schema [:=> [:cat] :string]}
+  write-operator!
+  "Write the clutch's operator directory, `<home>/operator/`, before an agent start, and answer
+   it: a briefing naming the current clutch and the projects it registers, each command it gives
+   prefixed with the shell-env of that clutch's child-env, and a bb.edn linked to nido's. No
+   session is brought up and no project named, so the operator runs in every clutch alike."
+  []
+  (let [c   (clutch-words)
+        dir (fs/path (core/nido-home) "operator")
+        bb  (fs/path dir "bb.edn")
+        src (fs/path (core/nido-source-dir) "bb.edn")
+        md  (briefing c (sort (map str (keys (project/list-projects))))
+                      (clutch/shell-env (clutch/child-env)))]
+    (fs/create-dirs dir)
+    (when-not (and (fs/sym-link? bb) (= (str (fs/read-link bb)) (str src)))
+      (fs/delete-if-exists bb)
+      (fs/create-sym-link bb src))
+    (doseq [f ["CLAUDE.md" "AGENTS.md"]]
+      (spit (str (fs/path dir f)) md))
+    (str dir)))
 
 (declare chat-host)
 
@@ -409,13 +478,15 @@ Publish in the chat, or a terminal — never a consequence of a chat message.")
 (declare desk)
 
 (defn- conversation
-  "Chat `id`'s conversation, as its role makes it — a session of nido's, told what its role is told:
-   the operator in the nido operator session, run in its home (`operator-home`); a UI specialist in
-   a session of its own named by the chat's id, run in that session's worktree, which a turn's end
+  "Chat `id`'s conversation, as its role makes it, told what its role is told: the operator as the
+   clutch's, run in its operator directory (`write-operator!`), its conversation id and its history
+   kept in the chat's own directory (`conversation-file`, `history-file`); a UI specialist in a
+   session of nido's own named by the chat's id, run in that session's worktree, which a turn's end
    hands to `nido.ui.chat-change`. A send keeps each image it carries for a relay before the agent
-   hears of it, names it to the agent by digest, and gives a chat its label from its first message
-   with words; a UI specialist's also keeps the page it was sent from. A turn's end is when the
-   chat has something the person has not seen, unless a panel has it open."
+   hears of it, recording its digest in the chat's own state, names it to the agent by digest, and
+   gives a chat its label from its first message with words; a UI specialist's also keeps the page
+   it was sent from. A turn's end is when the chat has something the person has not seen, unless a
+   panel has it open."
   [id]
   (let [ui?  (= :ui (role-of (read-log id)))
         ended (fn [_]
@@ -425,10 +496,16 @@ Publish in the chat, or a terminal — never a consequence of a chat message.")
      (if ui?
        {:project "nido" :session id :name id :instructions ui-instructions
         :on-turn-end (fn [c] (ended c) (change/after-turn! (desk id)))}
-       {:project "nido" :session "operator" :name id :instructions instructions
-        :dir operator-home :on-turn-end ended})
+       {:project nil :session "operator" :name id :instructions instructions
+        :dir (fn [_] (write-operator!))
+        :id-file (conversation-file id)
+        :history-file (history-file id)
+        :on-turn-end ended})
      {:backend {:send! (fn [c words refs images]
-                         (doseq [img images] (wcore/keep-chat-image! img))
+                         ;; the digests it kept are recorded in the chat's own state, so whatever
+                         ;; moves the chat knows the attachments it names
+                         (when-let [kept (seq (filter string? (map wcore/keep-chat-image! images)))]
+                           (update-state! id update :images (fnil into #{}) kept))
                          (when-let [sent (chat/send! c words (into (vec refs) (image-refs images)) images)]
                            (when-let [label (when (str/blank? (:label (read-state id))) (label-of words))]
                              (update-state! id assoc :label label))

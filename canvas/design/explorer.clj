@@ -10,7 +10,8 @@
   "fukan's explorer over a declaration in a directory: started, located, stopped.
 
    HIDES how the explorer is asked for — the project's fukan command with the `explore` verb — and
-   how its port is learned: port 0 and the one line it announces once listening, which is also the
+   that it listens on a port platform-process picked for it in the clutch's band and holds until
+   the explorer stops, passed as fukan's --port; the one line it announces once listening is the
    only readiness signal there is; and that its start waits for a lease of the fukan kind from
    platform-admission, held for the process's life. Like `design-check` it never reads the model;
    fukan draws it.

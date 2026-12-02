@@ -4,6 +4,8 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
             [canvas.design.check :as design]
+            [canvas.platform.clutch :as clutch]
+            [canvas.session.commit-gate :as commit-gate]
             [canvas.platform.project :refer [ProjectName]]
             [canvas.session.state :as sstate :refer [InstanceId]]
             [fukan.common.typing.malli]))
@@ -46,8 +48,12 @@
     {:signature [:=> [:catn] [:vector :string]]})
   (Operation ensure-worktree-baseline!
     "Write nido's launch baseline into a worktree's .claude/settings.local.json, keeping what the
-     file already declares."
-    {:signature [:=> [:catn [:worktree :string] [:home :string]] :any]})
+     file already declares. Every hook it writes — nido's session hook, and the commit gate's,
+     which with-gate adds — runs prefixed with shell-env of the child-env of the clutch this
+     process acts for, the session's, so it acts for that clutch whatever NIDO_HOME the agent
+     inherited."
+    {:signature [:=> [:catn [:worktree :string] [:home :string]] :any]
+     :delegates [clutch/child-env clutch/shell-env commit-gate/with-gate]})
   (Operation release-worktree-baseline!
     "Take the hooks that run from a session home out of a worktree's .claude/settings.local.json,
      keeping everything else the file declares. The file outlives the session and may be a
@@ -55,10 +61,13 @@
     {:signature [:=> [:catn [:worktree :string] [:home :string]] :any]})
   (Operation write-artifacts!
     "Write every session-home artifact. Takes the owning Run's directory as its own argument —
-     a per-session fact, kept out of the project's shared session.edn."
+     a per-session fact, kept out of the project's shared session.edn. Every hook the session
+     home installs, the commit gate's included, runs prefixed with shell-env of the child-env of
+     the clutch this process acts for, the session's."
     {:signature [:=> [:catn [:ctx :map] [:session-edn :map] [:run-dir [:maybe Path]]] :any]
      :delegates [claude-md-path agents-md-path mcp-path write-session-mcp!
-                 read-project-briefing design/describe]})
+                 read-project-briefing design/describe
+                 clutch/child-env clutch/shell-env commit-gate/with-gate]})
   (Operation live-services-prompt
     "What is already RUNNING for a worktree, as a system-prompt block — nil when nothing is.
 
@@ -71,10 +80,12 @@
      how the reader loads what it changes from its own, by that copy's path when it is given."
     {:signature [:=> [:catn [:instance-id InstanceId] [:worktree [:maybe Path]]] [:maybe :string]]
      :delegates [sstate/read-session]})
-  (Operation session-briefing "The briefing text, from persisted state and live readings."
+  (Operation session-briefing
+    "The briefing text, from persisted state and live readings. Every nido command it gives
+     carries shell-env of the child-env of the clutch this process acts for, the session's."
     {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string]
                             [:instance-id [:maybe InstanceId]]] :string]
-     :delegates [read-project-briefing design/describe]})
+     :delegates [read-project-briefing design/describe clutch/child-env clutch/shell-env]})
   (Operation rerender-briefing!
     "Re-render only the briefing files — for when what it should say changed without the session
      restarting."

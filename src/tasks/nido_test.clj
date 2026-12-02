@@ -7,16 +7,20 @@
    was given — a coordinator tick, a session lookup, a registry prune — acts on
    whatever sessions that home names, and the real ~/.nido names live ones: a
    test that stopped a session there stops a person's REPL. So the suite never
-   runs in the caller's process. `run` makes a fresh temporary home and runs the
-   suite in a child bb whose NIDO_HOME is that home, which every nido-home read
-   in the child — and every bb the child starts — resolves to."
+   runs in the caller's process. `run` makes a machine directory for the run,
+   registers one clutch in it whose home is made fresh, and runs the suite in a
+   child bb whose NIDO_MACHINE is that directory and NIDO_HOME that home, which
+   every nido-home read in the child — and every bb the child starts — resolves
+   to."
   (:require
    [babashka.fs :as fs]
    [babashka.process :as p]
    [clojure.string :as str]
    [clojure.test :as t]
    [nido.core.client :as client]
+   [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
+   [nido.platform.process :as process]
    [nido.platform.task-args :as task-args]))
 
 (def ^:private test-home-env
@@ -149,9 +153,17 @@
                       named (mapcat (fn [n] ["-n" (str n)]) nses)
                       only  ["-r" (str "^" (java.util.regex.Pattern/quote only) ".*")]))))))
 
+(def ^:private test-band-size
+  "How many ports the run's clutch is given — the band reserve-band! holds for it in the clutch the
+   run is started from."
+  400)
+
 (defn- run-in-fresh-home!
-  "The parent: make a fresh home, run the suite in a child bb pointed at it,
-   remove the home, and exit with the child's code.
+  "The parent: make a machine directory for the run and, beside it, the home of the one clutch it
+   registers — <machine>-t, seeded before it is registered, with a band reserve-band! holds for it
+   in the clutch the run is started from — run the suite in a child bb whose NIDO_MACHINE is that
+   directory and NIDO_HOME that home, then remove the machine directory before the home, release
+   the band, and exit with the child's code.
 
    Two more roots move into the home with NIDO_HOME. CODEX_HOME, because the
    session registry merges legacy files under it (nido.session.state), so a
@@ -159,28 +171,34 @@
    (`turn-env`), so a suite run inside a core turn reads no real workstream. The temp dir, so the
    private homes tests make for themselves are inside this one and go with it.
 
-   The home is made under /tmp, not the system temp dir: a Unix socket path is
+   Both are made under /tmp, not the system temp dir: a Unix socket path is
    capped near 104 bytes, macOS's temp dir alone leaves no room for one, and
-   tests bind sockets in temp dirs nested two levels below this home."
+   tests bind sockets in temp dirs nested two levels below the home."
   [args]
-  (let [home (str (fs/create-temp-dir {:dir "/tmp" :prefix "nt-"}))
-        tmp  (str (fs/path home "tmp"))
-        root (core/nido-source-dir)
-        env  {"NIDO_HOME"   home
-              test-home-env home
-              "CODEX_HOME"  (str (fs/path home "codex"))
-              "TMPDIR"      tmp}
-        opts (second (task-args/split-args args))
-        only (some-> (:only opts) str)
-        exit (try
-               (seed-home! home)
-               (fs/create-dirs tmp)
-               (let [bb-exit (:exit (apply p/shell {:continue true :dir root :env (suite-env env)}
-                                           "bb" (str "-Djava.io.tmpdir=" tmp)
-                                           "--config" (str (fs/path root "bb.edn")) "nido:test"
-                                           (map str args)))]
-                 (max bb-exit (run-jvm-tests! root env tmp only (named-set opts))))
-               (finally (fs/delete-tree home)))]
+  (let [machine (str (fs/create-temp-dir {:dir "/tmp" :prefix "nt-"}))
+        home    (str machine "-t")
+        tmp     (str (fs/path home "tmp"))
+        root    (core/nido-source-dir)
+        env     (merge (clutch/child-env {:home home :machine machine})
+                       {test-home-env  home
+                        "CODEX_HOME"   (str (fs/path home "codex"))
+                        "TMPDIR"       tmp})
+        opts    (second (task-args/split-args args))
+        only    (some-> (:only opts) str)
+        exit    (try
+                  (fs/create-dirs home)
+                  (seed-home! home)
+                  (fs/create-dirs tmp)
+                  (clutch/register! {:name "t" :band (process/reserve-band! machine test-band-size)} machine)
+                  (let [bb-exit (:exit (apply p/shell {:continue true :dir root :env (suite-env env)}
+                                              "bb" (str "-Djava.io.tmpdir=" tmp)
+                                              "--config" (str (fs/path root "bb.edn")) "nido:test"
+                                              (map str args)))]
+                    (max bb-exit (run-jvm-tests! root env tmp only (named-set opts))))
+                  (finally
+                    (clutch/remove-machine! machine)
+                    (fs/delete-tree home)
+                    (process/release-ports! machine)))]
     (System/exit exit)))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}

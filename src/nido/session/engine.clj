@@ -305,7 +305,7 @@
   (into #{} (comp (filter #(and (= :process (:type %)) (:on-demand %))) (map :name)) services))
 
 (defn- allocate-port [seed [low high]]
-  (proc/find-available-port (proc/deterministic-port seed low high) (- high low)))
+  (proc/find-available-port (proc/deterministic-port seed low high) (- high low) {:range [low high]}))
 
 (defn- pre-allocate-ports
   "Pre-allocate ports for services that need their port known by other
@@ -330,7 +330,7 @@
                         port (allocate-port project-dir rng)
                         repl (some-> (:repl-service svc-def) keyword)]
                     (if (contains? on-demand repl)
-                      (let [bind (proc/find-available-port (inc port) (- (second rng) (first rng)))]
+                      (let [bind (proc/find-available-port (inc port) (- (second rng) (first rng)) {:range rng})]
                         (-> acc
                             (assoc (keyword (:name svc-def)) {:port port :bind-port bind})
                             (update-in [repl :front-apps] (fnil conj [])
@@ -341,6 +341,14 @@
                   (assoc-in acc [(keyword (:name svc-def)) :port]
                             (allocate-port (str project-dir "#" (name (:name svc-def)))
                                            (or (get-in svc-def [:on-demand :port-range]) [5100 5500])))
+
+                  ;; A REPL the project's own command starts, which announces its port in a file:
+                  ;; it is given one platform-process picked, as {{<service>.port}}, so its server
+                  ;; listens in the clutch's band rather than wherever its library chooses.
+                  (and (= :process (:type svc-def)) (:port-file svc-def) (:name svc-def))
+                  (assoc-in acc [(keyword (:name svc-def)) :port]
+                            (allocate-port (str project-dir "#" (name (:name svc-def)))
+                                           (or (:port-range svc-def) [7600 8800])))
 
                   :else acc))
               {} services))))

@@ -1,13 +1,14 @@
 ---
 name: recover-session
-description: Recover sessions that failed to start. Fired by the :session-recovery trigger on project nido, once per cause of kept start failures. Diagnoses the cause as a nido defect, a project defect or a one-off; lands a nido fix through a gated verb, opens a PR for a project defect, remediates a one-off; then restores every failed session and what was waiting on it. Fully autonomous; parks only when restoring would destroy shared or uncommitted state.
+description: Recover sessions that failed to start. Fired by every clutch's built-in :session-recovery trigger, once per cause of the clutch's kept start failures. Diagnoses the cause as a nido defect, a project defect or a one-off; phones a nido defect home to the mothership, opens a PR for a project defect, remediates a one-off; then restores every failed session it can and what was waiting on it. Fully autonomous; parks only when restoring would destroy shared or uncommitted state.
 ---
 
 # /recover-session
 
 > **Harness-side skill, owned by nido.** Fired by the `:session-recovery`
-> trigger (`:source {:type :session-failure}`) on project `nido`, whatever
-> project the failed sessions belong to.
+> trigger every clutch's intake host declares for itself (`:source {:type
+> :session-failure}`), filed under the project of the cause's earliest failure.
+> Recovery repairs state and runtime in place; it never changes nido's source.
 
 One or more session starts failed with the same cause. nido kept each failure —
 the error chain, the tails of the services' logs, what was being started and on
@@ -18,13 +19,12 @@ you do not relax.
 
 ## The rules that are not yours to relax
 
-1. **Diagnose before you act.** `bb nido:recovery:restore` and
-   `bb nido:recovery:land` refuse for a run that has recorded no
-   `:session-diagnosis`, and a recovery run that ends without one is failed
-   whatever it reports.
-2. **You never push.** `bb nido:recovery:land` is the only way a nido fix
-   reaches main: it runs `bb nido:test` and `bb nido:land:check` at the exact
-   tip it pushes and refuses otherwise. `jj git push` is not yours to run.
+1. **Diagnose before you act.** `bb nido:recovery:restore` refuses for a run
+   that has recorded no `:session-diagnosis`, and a recovery run that ends
+   without one is failed whatever it reports.
+2. **You never push, and you never change nido's source.** A defect in nido's
+   source is the mothership's to fix: you phone it home (§5) and leave the
+   sessions it failed failed. `jj git push` is not yours to run.
 3. **You never land in a target project.** A defect in brian (or any project
    nido drives) ends in a ready-for-review PR in that project. Merging it —
    locally, with `gh pr merge`, or with `nido ship` — is not yours.
@@ -47,7 +47,13 @@ Your instructions name this run's status file and artifacts directory. Write
 `{:phase :investigating :note "Reading the kept failures"}` to the status file.
 This run has no workstream: what it does is recorded on the run itself, by
 `bb nido:run:record` and the recovery verbs, which find the run from the turn
-they are called in.
+they are called in. `<project>` below is the project this run was fired under —
+`{{event/project}}` in the payload, the project of the cause's earliest owed
+failure. The clutch has one built-in recovery trigger, and one source runs it
+over the kept failures of every project the clutch registers. A cause may
+therefore cover failures of more than one project. Read each failure's own
+project from `bb nido:recovery:failures`, and don't assume they all share
+`<project>`.
 
 ## 2. Read the evidence
 
@@ -103,7 +109,7 @@ cat > <run-artifacts-dir>/diagnosis.edn <<'EDN'
  :evidence ["the log line, file:line or observation it rests on" …]
  :remedy   "what you are about to do about it"}
 EDN
-bb nido:run:record :project nido :kind session-diagnosis :file <run-artifacts-dir>/diagnosis.edn
+bb nido:run:record :project <project> :kind session-diagnosis :file <run-artifacts-dir>/diagnosis.edn
 ```
 
 A recovery run that ends without recording one is failed whatever its status
@@ -113,27 +119,28 @@ file says, and its cause is fired again after a delay.
 
 ### A nido defect
 
-Ordinary work in this worktree, held to nido's doctrine (`~/Code/nido/CLAUDE.md`,
-`docs/reference/comments.md`): a test that names the behaviour the fix defends
-and fails without it, comments that carry what the code cannot, one claim.
-Then:
+The fix is not yours to write: nido's source is changed only in the mothership,
+which holds the nido project. Record the diagnosis with `:verdict :nido-defect`
+(§4), then phone the defect home:
 
 ```bash
-bb nido:test                                   # green before anything else
-jj describe -m "$(cat <run-artifacts-dir>/message.txt)"
-jj new && jj git fetch && jj rebase -d main@origin
-bb nido:recovery:land
+bb nido:phonehome :kind defect :body "$(cat <run-artifacts-dir>/defect.md)"
 ```
 
-The message leads with the problem — what failed, for whom, why — then the fix,
-with a `Layer:` trailer and a Claims / Verify / Lane / Out of scope brief, and
-names the failure ids it answers. If the verb reports `NOT PUSHED` because main
-moved, fetch, rebase and run it again. Once it lands, move the root checkout
-onto it, so every fresh process — the restore included — runs the fix:
+`nido:phonehome` acts for your recovery run — the run your turn runs in (its
+`NIDO_CORE_RUN`); it takes no run option and refuses outside a turn. It records a `:session-phoned-home` on the run first —
+your cause's owed failures, the release your clutch runs and the defect with the
+id it is sent under — and sends nothing unless that is written; if the send is
+cut off after it, the clutch's intake host sends it again from that record. Do
+not record a `:release` yourself, and do not treat the diagnosis as the
+hand-off: only that record holds the cause.
 
-```bash
-cd ~/Code/nido && jj git fetch && jj rebase -d main@origin
-```
+`defect.md` leads with what failed, for whom, and why — the failure ids, the
+innermost error, the file:line it rests on — so the mothership's fix-nido-defect
+session can act on it cold. Then **do not restore** those sessions: they stay
+failed until a release fixes it. The recovery source holds the cause while your
+clutch runs that release, so it is phoned home once per release, not on every
+delay. Finish (§7) saying the defect was phoned home.
 
 ### A project defect
 
@@ -148,7 +155,7 @@ jj workspace add ../<project>-recover-<slug> -r main@origin
 Run the project's own focused tests, push a branch, and open a **ready** PR
 (`gh pr create -R <owner/repo>`) whose body leads with the failed starts it
 answers. Record it: write `{:url "<url>" :title "…"}` to
-`<run-artifacts-dir>/pr.edn` and `bb nido:run:record :project nido :kind
+`<run-artifacts-dir>/pr.edn` and `bb nido:run:record :project <project> :kind
 pr-opened :file <run-artifacts-dir>/pr.edn`. Forget the jj workspace when done.
 
 Then find a way the failed sessions can start without the fix merged, within
@@ -158,7 +165,7 @@ rule 4 — typically moving a failed session off shared state onto its own
 ### A one-off
 
 Remediate within rule 4 and say in the diagnosis what you cleared. Nothing to
-land.
+change in code.
 
 ## 6. Restore
 
@@ -186,7 +193,7 @@ cat > <run-artifacts-dir>/blocker.edn <<'EDN'
  :options [{:label "…" :summary "…" :consequence "…" :recommended? true}
            {:label "…" :summary "…"}]}
 EDN
-bb nido:run:record :project nido :kind blocker :file <run-artifacts-dir>/blocker.edn
+bb nido:run:record :project <project> :kind blocker :file <run-artifacts-dir>/blocker.edn
 ```
 
 then write `{:phase :complete :note "parked: …"}` to the status path and stop.

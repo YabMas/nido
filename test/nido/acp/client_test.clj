@@ -2,7 +2,8 @@
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
-            [nido.acp.client :as acp])
+            [nido.acp.client :as acp]
+            [nido.platform.clutch :as clutch])
   (:import (java.io PipedInputStream PipedOutputStream)))
 
 (defn- fake-agent
@@ -122,3 +123,16 @@
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"initialize timed out"
                             (acp/connect! {:command ["x"]})))
       (is (true? (deref destroyed 1000 false)) "the process it started is not left waiting"))))
+
+(deftest an-agent-acts-for-its-clutch-and-records-its-pid-while-it-runs
+  (let [tmp (str (java.nio.file.Files/createTempDirectory "acp" (make-array java.nio.file.attribute.FileAttribute 0)))
+        pid (str tmp "/chat/conversation.edn.pid")]
+    (with-redefs [clutch/current (constantly [:clutch {:name "x" :home "/m-x" :machine "/m"}])]
+      (let [{:keys [destroy]} (#'acp/open-process {:command ["sh" "-c" (str "echo \"$NIDO_HOME $NIDO_MACHINE\" > " tmp "/env.txt; sleep 2")]
+                                                   :dir tmp :pid-file pid})]
+        (Thread/sleep 500)
+        (is (= "/m-x /m" (clojure.string/trim (slurp (str tmp "/env.txt")))) "it acts for the clutch")
+        (is (pos? (parse-long (slurp pid))) "its pid is recorded while it runs")
+        (destroy)
+        (Thread/sleep 500)
+        (is (not (.exists (io/file pid))) "and the record goes once it exits")))))

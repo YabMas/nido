@@ -8,6 +8,7 @@
             [canvas.coordinator.record.session :as session]
             [canvas.coordinator.record.state :as state :refer [Path]]
             [canvas.coordinator.record.workstream :as ws]
+            [canvas.platform.clutch :as clutch]
             [canvas.platform.process :as process]
             [fukan.common.typing.malli]))
 
@@ -95,17 +96,18 @@
          [:since :string] [:pid :int]]])
 
 (Module daemon-supervisor
-  "Which service manager keeps the daemon alive — launchd on macOS, systemd --user on Linux. Its
-   callers ask for an outcome and never name either. The dashboard runs inside the daemon
-   process, so supervising the daemon supervises it.
+  "Which service manager keeps a service alive — launchd on macOS, systemd --user on Linux. Its
+   callers ask for an outcome on one of the current clutch's services, by role, and never name the
+   manager. The unit and label a role is known by are the current clutch's, named by
+   platform-clutch's service-name.
 
-   The restart a landing owes is paid by the daemon exiting and the supervisor starting it
+   The restart a landing owes is paid by the service exiting and the supervisor starting it
    again, so a supervisor that does not restart on exit is not one."
   (Operation manager
     "The service manager on this host — :launchd or :systemd. Wrapped so a test can pick one."
     {:signature [:=> [:catn] [:enum :launchd :systemd]]})
   (Operation install!
-    "Install the daemon's service and start it, saying in words what it installed and where."
+    "Install the service and start it, saying in words what it installed and where."
     {:signature [:=> [:catn [:spec :map]] :map]})
   (Operation uninstall!
     "Stop and remove it. No-op when absent."
@@ -122,11 +124,18 @@
   (Operation status
     "Whether it is installed and running, with the manager's own words for why not."
     {:signature [:=> [:catn] :map]})
-  (Operation checkout
-    "The checkout the installed service loads its code from — the working directory its unit file
-     names — or nil when no service is installed."
+  (Operation definition
+    "The service's installed definition as the manager keeps it — its unit file or LaunchAgent
+     plist — or nil when none is installed: what an upgrade reads before it installs the service
+     anew, so a rollback can give it back [services-run-a-release]."
     {:signature [:=> [:catn] [:maybe :string]]})
+  (Operation put-definition!
+    "Install a definition `definition` answered, as it was, and start it; given nil, remove the
+     service, as uninstall! does."
+    {:signature [:=> [:catn [:definition [:maybe :string]]] :map]})
   (Operation with-service
-    "Call `f` with every verb here acting on service `k` (a key of `services`) rather than the coordinator."
-    {:signature [:=> [:catn [:k :keyword] [:f fn?]] :any]}))
+    "Call `f` with every verb here acting on the current clutch's service of role `k` (:core
+     :intake :dashboard), its unit and label named by platform-clutch."
+    {:signature [:=> [:catn [:k :keyword] [:f fn?]] :any]
+     :delegates [clutch/service-name]}))
 

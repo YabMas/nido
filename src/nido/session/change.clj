@@ -20,6 +20,7 @@
             [babashka.process :as p]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [nido.platform.clutch :as clutch]
             [nido.session.lifecycle :as lifecycle]))
 
 (def ^:private unlanded "main@origin..@")
@@ -180,6 +181,8 @@
    once it has finished. The verb is the worktree's own and loads before it prints its first line,
    so its code is the tree the worktree held then. Zero is not the sign of a landing: a landing
    whose recording, core upgrade or dashboard reload failed exits non-zero after printing `land pushed · `.
+   It acts for this process's clutch, which the worktree, outside the home, would not resolve from
+   its cwd.
 
    The landing outlives the process that publishes it — the dashboard, which the landing itself
    restarts or ends after the push: it runs in a session and scope of its own and writes to a file
@@ -189,7 +192,8 @@
     (try
       (let [proc (p/process (into (into ["python3" "-c" own-session] (own-scope))
                                   ["bb" "nido:land" ":rev" rev])
-                            {:dir (worktree project session) :in :inherit :out :write :out-file log :err :out})]
+                            {:dir (worktree project session) :in :inherit :out :write :out-file log :err :out
+                             :extra-env (clutch/child-env)})]
         ;; Bytes, decoded a whole line at a time: a character the landing has half written when the
         ;; file's end is reached is read whole on the next pass.
         (with-open [in (io/input-stream log)]

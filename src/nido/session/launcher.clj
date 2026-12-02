@@ -16,6 +16,7 @@
    [clojure.string :as str]
    [nido.design.check :as design]
    [nido.platform.admission :as admission]
+   [nido.platform.clutch :as clutch]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [nido.platform.io :as io]
@@ -26,11 +27,27 @@
    [nido.session.run-link :as run-link]
    [nido.session.state :as state]))
 
+(defn- clutch-env
+  "The environment assignments, as a shell prefix, that pin a command to the clutch this session
+   belongs to — the one this launcher runs in — whatever NIDO_HOME the agent's own environment
+   holds: an agent started from a shell of another clutch would otherwise run nido's verbs, and
+   nido's hooks, against that clutch's home."
+  []
+  (clutch/shell-env (clutch/child-env)))
+
 (defn- nido-task
-  "The shell command that runs nido's bb task `task` from wherever a session stands: its working
-   copy carries the project's bb.edn, or none, so the command names nido's own."
+  "The shell command that runs nido's bb task `task` from wherever a session stands, against the
+   session's clutch: its working copy carries the project's bb.edn, or none, so the command names
+   nido's own."
   [task]
-  (str "bb --config '" (fs/path (core/nido-source-dir) "bb.edn") "' " task))
+  (str (clutch-env) "bb --config '" (fs/path (core/nido-source-dir) "bb.edn") "' " task))
+
+(defn- render-nido-commands
+  "`text`, a project's briefing, with each `{{nido}}` in it the command that runs a nido bb task
+   against the session's clutch (`nido-task`), so the commands a briefing gives run against the
+   session's clutch as the launcher's own do."
+  [text]
+  (str/replace text "{{nido}}" (str/trimr (nido-task ""))))
 
 (defn- pg-service-def [session-edn]
   (->> (:services session-edn)
@@ -216,7 +233,10 @@
                 (str/join "\n"))
            "\n"))))
 
-(def ^:private add-link-instructions
+(defn- add-link-instructions
+  "The briefing section on tracking links. A function, not a value: its commands name the clutch,
+   which is resolved when a briefing is rendered, never when this namespace loads."
+  []
   (str "## Tracking session links\n"
        "\n"
        "When the user introduces a notion ticket, GitHub PR, slack thread,\n"
@@ -633,7 +653,9 @@
    nil when no briefing resource exists. Looked up on the classpath at
    project-briefings/<project>.md so projects without dedicated briefings
    (most of them today) get a clean default. The content is embedded
-   verbatim into the session-home CLAUDE.md/AGENTS.md by render-context — keep the
+   into the session-home CLAUDE.md/AGENTS.md by render-context as written, but for each
+   `{{nido}}`, which becomes the command running a nido bb task against the session's clutch
+   (`render-nido-commands`) — write every nido command it gives that way. Keep the
    resource focused on domain rules (routing, REPL discipline, …) that
    nido's generic briefing can't say."
   [project-name]
@@ -856,13 +878,13 @@
        (str "## Services are already running\n\nThe REPL, app server, and database for this worktree are managed by\nnido. Don't run project-local scripts that spin up a REPL/app/DB —\nconnect to what's already live. The postgres MCP is preconfigured to\nthis session's DB.\n\n"
             (when (and jvm-on-demand? nrepl-port) (on-demand-jvm-note nrepl-port)))
        :starting
-       (str "## Services are starting\n\nThe REPL, app server, and database for this worktree are managed by\nnido and are still booting in the background — a minute or so for a\nlarge app. Don't run project-local scripts that spin up a REPL/app/DB.\n`nido session:status " session-name "` shows whether they are up and\nlists their ports once they are; until then there is no nREPL to\nconnect to and no postgres MCP in this session.\n\n")
+       (str "## Services are starting\n\nThe REPL, app server, and database for this worktree are managed by\nnido and are still booting in the background — a minute or so for a\nlarge app. Don't run project-local scripts that spin up a REPL/app/DB.\n`" (nido-task (str "nido:session:status :project " project-name " " session-name)) "` shows whether they are up and\nlists their ports once they are; until then there is no nREPL to\nconnect to and no postgres MCP in this session.\n\n")
        :lite
        (str "## Lite session\n\nThis is a lite session with no background services."
             (if (= :symlink (-> profile :worktree :strategy))
               " The worktree is a\nread-only symlink to the project source directory.\n\n"
               " It has a working copy\nof its own, but no REPL, app or database.\n\n")))
-     (when-not (str/blank? project-briefing) (str project-briefing "\n"))
+     (when-not (str/blank? project-briefing) (str (render-nido-commands project-briefing) "\n"))
      (cond
        (and nrepl-port checkout) (render-checkout-sync checkout)
        (and nrepl-port (other-working-copy? worktree runtime-dir))
@@ -895,7 +917,7 @@
      "- `" (nido-task "nido:session:destroy") " <name>` — stop and remove the worktree\n"
      "\n"
      (render-links-section links)
-     add-link-instructions)))
+     (add-link-instructions))))
 
 (defn- ensure-worktree-symlink!
   "Create or refresh the `worktree` symlink inside the session-home so
@@ -1057,7 +1079,7 @@
 
 (defn- from-home
   "The shell command a hook runs to call nido's `task` from the session `home`, where nido's
-   bb.edn is linked. A home that is gone makes it exit 0 having done nothing.
+   bb.edn is linked, against the session's clutch. A home that is gone makes it exit 0 having done nothing.
 
    That exit is the point. Claude Code reads a hook's exit 2 as \"block this\", and a failed
    `cd` exits 2 in the `sh` it runs hooks under — so a hook left behind by a session whose home
@@ -1065,7 +1087,7 @@
    file it sits in. A worktree that is a repository's own checkout is read by every linked
    worktree of that repository, so one leftover stops them all."
   [home task]
-  (str "cd '" home "' 2>/dev/null || exit 0; bb " task))
+  (str "cd '" home "' 2>/dev/null || exit 0; " (clutch-env) "bb " task))
 
 (defn- boundary-settings
   "`settings` with nido's Stop hook added: one entry, running nido's boundary

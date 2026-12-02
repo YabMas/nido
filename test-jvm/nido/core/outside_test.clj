@@ -13,6 +13,7 @@
             [nido.core.turn :as turn]
             [nido.core.writer :as writer]
             [nido.executor.claude :as claude]
+            [nido.platform.clutch :as clutch]
             [nido.platform.process :as proc]
             [nido.test.sessions :as sessions])
   (:import [java.lang ProcessHandle]
@@ -102,6 +103,18 @@
           "the core reads it waiting, not working")
       (cmd! "ws" {:command :hold-unit :unit "u"})
       (is (await-until #(= :cancelled (:status (turn-of s "ws" "t"))) 15000)))))
+
+(deftest a-run-acts-for-the-clutch-of-the-core-that-starts-it
+  ;; A core that resolved its clutch from its cwd, inside the home, starts a run in a worktree
+  ;; outside it: the run is handed the clutch, or a nido verb under it would resolve none.
+  (with-redefs [clutch/child-env (fn [& _] {"NIDO_HOME" "/nowhere-m" "NIDO_MACHINE" "/nowhere"})]
+    (with-core [{:keys [s cmd!]} {}]
+      (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
+      (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+                  :spec (spec "echo \"{:outcome :completed :detail {:home \\\"$NIDO_HOME\\\" :machine \\\"$NIDO_MACHINE\\\"}}\""
+                              :cwd "/tmp")})
+      (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
+      (is (= {:home "/nowhere-m" :machine "/nowhere"} (:detail (turn-of s "ws" "t")))))))
 
 (deftest an-asked-turn-ends-and-resumes-with-its-resolution
   (with-core [{:keys [s cmd! root]} {}]
@@ -751,3 +764,4 @@
     (rec/event! r :exited)
     (rec/stop! r)
     (is (= [:merged :exited] @seen))))
+

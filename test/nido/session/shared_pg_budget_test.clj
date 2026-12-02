@@ -410,7 +410,7 @@
                "restart the shared cluster"]]
       (is (str/includes? m s) s))))
 
-(deftest refusals-are-kept-and-share-one-cause-per-project
+(deftest refusals-are-kept-and-share-one-cause
   (let [dir (str (fs/create-temp-dir))]
     (try
       (with-redefs [failure/failures-dir (constantly dir)
@@ -427,7 +427,8 @@
           (is (= (failure/cause a) (failure/cause b)))
           (is (= (failure/cause a) (failure/cause (keep! "budget" figures)))
               "a session whose name is a word of the message is the same cause")
-          (is (not= (failure/cause a) (failure/cause c)))
+          (is (= (failure/cause a) (failure/cause c))
+              "another project's budget refusal is the same cause: causes are the clutch's")
           (is (str/includes? (get-in a [:error 0 :message]) "connection budget")
               "the cause reads as the budget, not a Postgres client error")))
       (finally (fs/delete-tree dir)))))

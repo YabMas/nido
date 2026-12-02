@@ -9,7 +9,7 @@
             [canvas.platform.core :refer [nido-home nido-root]]))
 
 (Claim suite-runs-in-own-home
-  "Every `bb nido:test` runs its tests in a child bb whose NIDO_HOME is a temporary home made for that run under /tmp, short enough that a Unix socket bound in a temp directory nested inside it stays under the platform's path cap, and whose CODEX_HOME and temp directory (TMPDIR and java.io.tmpdir) lie inside it, so every nido-home read, every legacy-registry read and every temp home a test makes for itself resolves inside that home, as does each process the child starts that inherits its environment; the home is removed when the child exits, and the parent exits with the child's code."
+  "Every `bb nido:test` runs its tests in a child bb whose NIDO_MACHINE is a machine directory made for that run under /tmp, whose clutches.edn registers one clutch, and whose NIDO_HOME is that clutch's home, <machine directory>-<name>, short enough that a Unix socket bound in a temp directory nested inside it stays under the platform's path cap, and whose CODEX_HOME and temp directory (TMPDIR and java.io.tmpdir) lie inside it, so every nido-home read, every legacy-registry read and every temp home a test makes for itself resolves inside that home, as does each process the child starts that inherits its environment; the home and the machine directory are removed when the child exits, and the parent exits with the child's code."
   {:about [run] :evidence "test"})
 
 (Claim foreign-home-refused
@@ -21,7 +21,7 @@
   {:about [run] :evidence "test"})
 
 (Claim two-redirect-seams
-  "Redefining nido-root moves no session runtime state: the per-instance state directory and the canonical registry are built from nido-home, the legacy registries from $CODEX_HOME, and locks from locks-dir's own reading of $NIDO_HOME, so a test redirecting only nido-root reads and acts on the sessions of the home its environment names — under `bb nido:test`, the run's own test home. nido-root's docstring and canvas Operation say so, and no longer say that this keeps a redirected test looking at real session state."
+  "Redefining nido-root moves no session runtime state: the per-instance state directory and the canonical registry are built from nido-home, the legacy registries from $CODEX_HOME, and locks from locks-dir, which asks platform-clutch for the home as nido-home does, so a test redirecting only nido-root reads and acts on the sessions of the home its environment names — under `bb nido:test`, the run's own test home. nido-root's docstring and canvas Operation say so, and no longer say that this keeps a redirected test looking at real session state."
   {:about [nido-root nido-home] :evidence "round"})
 
 (Claim suite-green-in-test-home

@@ -206,3 +206,11 @@
                                          :triage-slack-bugs)]
             (is (= :queue (:intake t))))))
       (finally (fs/delete-tree tmp)))))
+
+(deftest a-path-an-event-wrote-under-another-home-renders-under-this-one
+  ;; An envelope queued before home-ref, carried here whole by adopt, names the legacy home.
+  (with-redefs [nido.platform.clutch/current (constantly [:clutch {:name "mothership" :home "/m-mothership"
+                                                                   :machine "/m"}])
+                nido.platform.clutch/clutches (constantly [])]
+    (is (= "evidence /m-mothership/runs/r1"
+           (triggers/render-payload "evidence {{event/run-dir}}" {:run-dir "/m/runs/r1"})))))

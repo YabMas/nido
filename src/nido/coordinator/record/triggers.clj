@@ -8,6 +8,7 @@
    [malli.core :as m]
    [nido.coordinator.record.session :as session]
    [nido.coordinator.record.state :as cstate]
+   [nido.platform.clutch :as clutch]
    [nido.platform.io :as io]))
 
 (def Trigger
@@ -111,11 +112,36 @@
 (def ^:private placeholder-re
   #"\{\{event/([^}]+)\}\}")
 
+(defn ^{:malli/schema [:=> [:cat :string] [:or :string [:map [:home-relative :string]]]]}
+  home-ref
+  "How an event names `path`, a file of the home that fires it: {:home-relative <path under the
+   home>}, which the home that renders the event resolves under itself (`render-payload`) — so an
+   event carried into another clutch's home with what it names, by adopt or split, names it there.
+   A path outside the home is answered as it is."
+  [path]
+  (let [root (str (fs/canonicalize (cstate/nido-root)))
+        p    (str (fs/canonicalize (str path)))]
+    (if (str/starts-with? p (str root "/"))
+      {:home-relative (subs p (inc (count root)))}
+      (str path))))
+
+(defn- resolve-ref
+  "Event value `v` as the home rendering it reads it: a `home-ref` under this home; a string with
+   any path under a home this clutch's records can have been carried from rebased onto this one
+   (`clutch/rehome`) — what an event written before `home-ref`, by the home adopt or split carried
+   it out of, names; a path under another clutch's home, as a phoned-home message names its
+   origin's, and anything else as it is — at any depth of the value, and within one that is wholly
+   serialized data, as every reader of a record the clutch encodes reads it
+   (`clutch/resolve-home-refs`)."
+  [v]
+  (clutch/resolve-home-refs (str (cstate/nido-root)) v))
+
 (defn- lookup-path
-  "Resolve a slash-delimited path like 'ticket/id' against an event map."
+  "Resolve a slash-delimited path like 'ticket/id' against an event map, a `home-ref` under the
+   home rendering it."
   [event path]
   (let [ks (mapv keyword (str/split path #"/"))]
-    (get-in event ks)))
+    (resolve-ref (get-in event ks))))
 
 (def ^:private unfilled-placeholder
   "What a {{event/…}} the event carries no value for renders as.
@@ -137,6 +163,27 @@
                  (if-some [v (lookup-path event path)]
                    (str v)
                    unfilled-placeholder))))
+
+(defn ^{:malli/schema [:=> [:cat :string :map] [:tuple :string [:map-of :string :string]]]}
+  render-payload-paths
+  "`render-payload` for text a later process acts on — a turn's instructions — kept in a record
+   adopt or split can carry into another home before it runs: a placeholder whose value is wholly a
+   path under this home renders as `{{path/<n>}}`, the path itself answered under `n` beside the
+   text, as [text paths]. Kept as a whole value, the path is named home-relatively where it is
+   stored and read under the home that reads it; the core's launch writes it into the text there."
+  [template event]
+  (let [root  (str (cstate/nido-root))
+        paths (atom {})
+        text  (str/replace template placeholder-re
+                           (fn [[_ path]]
+                             (if-some [v (lookup-path event path)]
+                               (if (map? (clutch/home-refs root (str v)))
+                                 (let [n (str (count @paths))]
+                                   (swap! paths assoc n (str v))
+                                   (str "{{path/" n "}}"))
+                                 (str v))
+                               unfilled-placeholder)))]
+    [text @paths]))
 
 (defn ^{:malli/schema [:=> [:cat :Trigger :map] [:vector :string]]}
   payload-problems

@@ -1,0 +1,134 @@
+(ns canvas.platform.clutch
+  "Self-spec: `nido.platform.clutch` — which clutches exist on this machine, and which one a
+   process acts for.
+
+   A clutch is one nido instance running a group of related projects, with a home of its own,
+   derived from its name: <machine directory>-<name>. The machine directory is ~/.nido unless
+   NIDO_MACHINE names another, as a test run's does; it lists the machine's clutches in
+   clutches.edn, and that file is all it holds once a machine is adopted. Everything that names an
+   instance to the machine — its home, its supervised units, its port band, its credential names,
+   the Slack sources it owns — is derived here from the clutch, so no other module knows there is
+   more than one. This module is the only reader of NIDO_HOME and NIDO_MACHINE.
+
+   On the floor, and plain Clojure, because the core's JVM reads its home through it as well as
+   bb does."
+  (:require [fukan.common.vocab.code.kind :refer [Kind]]
+            [fukan.common.vocab.code.operation :refer [Operation]]
+            [fukan.common.vocab.code.module :refer [Module]]))
+
+(Kind Band
+  "A clutch's port band, the one way a band is written: [lo hi], both ends in it. clutches.edn,
+   clutches, register!, check-registration! and platform-process's reserve-band! all take or
+   answer a Band, so the band a child is registered with is exactly the ports its parent's ledger
+   holds for it. Its first port, lo, is the clutch's dashboard's."
+  [:tuple :int :int])
+
+(Module platform-clutch
+  "The machine's clutches, and the one this process acts for."
+  {:child [Band]}
+  (Operation clutches-file
+    "A machine directory's clutches.edn, its list of clutches — {:mothership <name>
+     :clutches [{:name :band}] :sources {<source> <clutch name>}}, the mothership named once
+     rather than marked on each clutch, each source keyed once so it cannot have two owners, and
+     no home stored: each is derived from the name. The current machine directory's
+     unless given another."
+    {:signature [:function
+                 [:=> [:catn] :string]
+                 [:=> [:catn [:machine :string]] :string]]})
+  (Operation clutches
+    "Every registered clutch: {:name :home :band <Band> :mothership? bool}, its
+     :home derived as <machine directory>-<name> and its :mothership? whether clutches.edn names
+     it the mothership."
+    {:signature [:=> [:catn] [:sequential :map]]
+     :delegates [clutches-file]})
+  (Operation current
+    "The clutch this process acts for: the registered one whose home NIDO_HOME names, else the
+     one whose home holds the working directory, as [:clutch <clutch>]. When none resolves it
+     answers, as data, [:refused {:why :clutches}], naming why and listing the clutches. On a
+     machine not yet adopted (no clutches.edn) it answers [:legacy <home>], the home today's
+     resolution gives."
+    {:signature [:=> [:catn] [:or [:tuple [:enum :clutch] [:map [:name :string] [:home :string]
+                                                            [:band Band] [:mothership? :boolean]]]
+                                  [:tuple [:enum :legacy] :string]
+                                  [:tuple [:enum :refused] [:map [:why :string]
+                                                                 [:clutches [:sequential :map]]]]]]
+     :delegates [clutches]})
+  (Operation remove-machine!
+    "Remove a machine directory and what the list's writers keep beside it — the lock file and a
+     temp file a write cut short left — for a verb removing the machine directory it made for a
+     child."
+    {:signature [:=> [:catn [:machine :string]] :any]})
+  (Operation check-registration!
+    "Refuse a clutch request as register! would, against a machine directory's list as it stands,
+     changing nothing — for a verb that must know its clutch will be taken before it does anything
+     it cannot undo."
+    {:signature [:function
+                 [:=> [:catn [:clutch :map]] :any]
+                 [:=> [:catn [:clutch :map] [:machine :string]] :any]]})
+  (Operation register!
+    "Add a clutch to a machine directory's clutches.edn — the current one unless given another,
+     as a verb gives the machine directory it made for its child, with a band reserve-band!
+     answered — refusing a name already listed
+     there, a band sharing a port with another clutch's there, or a Slack source owned there by a
+     clutch other than the current one; every other source it is given — one no clutch owns there,
+     or one the current clutch owns — becomes the registered clutch's in the same write, as its one
+     owner. The first clutch a machine directory registers is named its
+     mothership; a later one never is."
+    {:signature [:function
+                 [:=> [:catn [:clutch :map]] :map]
+                 [:=> [:catn [:clutch :map] [:machine :string]] :map]]
+     :delegates [clutches clutches-file]})
+  (Operation child-env
+    "The environment that makes a child act for a clutch — the current one unless given one, or
+     the legacy home's path: its home as NIDO_HOME and, for a registered clutch, the machine
+     directory registering it as NIDO_MACHINE. The one place a home is handed on."
+    {:signature [:function [:=> [:catn] [:map-of :string :string]]
+                           [:=> [:catn [:c [:or :map :string]]] [:map-of :string :string]]]
+     :delegates [current]})
+  (Operation shell-env
+    "An environment child-env answers, as a shell prefix of single-quoted assignments."
+    {:signature [:=> [:catn [:env [:map-of :string :string]]] :string]})
+  (Operation service-name
+    "The supervised unit and label of one of the current clutch's roles (:core :intake
+     :dashboard): nido-<clutch>-<role> and dev.nido.<clutch>.<role>, or today's names for the
+     legacy clutch."
+    {:signature [:=> [:catn [:role :keyword]] [:map [:unit :string] [:label :string]]]
+     :delegates [current]})
+  (Operation rehomer
+    "A function rebasing a value written before records named their home's files home-relatively
+     [records-name-their-home-relatively] — a string that is wholly a path under a home the
+     current clutch's records can have been carried from: the machine directory, the legacy home
+     adopt moved, or a clutch registered before the current one, which split may have moved them
+     out of — onto the current clutch's home. Only a whole value is rebased: a path inside a longer
+     text, a diagnosis or a prompt, is kept as written, and a path under any other home, another
+     clutch's evidence, is answered as it is [clutch-registry] [across-clutches-by-owner]. Reads
+     only the machine's list, once, when made; it rebases nothing before adoption or for a process
+     acting for no clutch."
+    {:signature [:=> [:catn] fn?]
+     :delegates [current]})
+  (Operation rehome
+    "A value as rehomer answers it."
+    {:signature [:=> [:catn [:text [:maybe :string]]] [:maybe :string]]
+     :delegates [rehomer]})
+  (Operation home-refs
+    "A value with every string in it that is wholly a path under `home` replaced by
+     {:home-relative <path under home>} — how a record a clutch keeps names its own home's files,
+     so adopt or split can carry it whole into another home and it names them there
+     [records-name-their-home-relatively]. A string that is wholly EDN data exactly as nido writes
+     data as text (pr-str or pprint) — a typed ledger entry's body — is a value too: encoded within
+     and written again in the same form only where something in it changed, so resolving it gives
+     back the text that was written. A string inside prose is kept as written."
+    {:signature [:=> [:catn [:home :string] [:x :any]] :any]})
+  (Operation resolve-home-refs
+    "The inverse of home-refs under the home that reads the value: each {:home-relative …} becomes
+     the path under `home`, and a string written before the encoding that is wholly a path under a
+     home this clutch's records can have been carried from is rebased by rehomer — within a string
+     that is wholly serialized EDN data as well."
+    {:signature [:=> [:catn [:home :string] [:x :any]] :any]
+     :delegates [rehomer]})
+  (Operation claim-source!
+    "Make a Slack source — a channel, or a Slack app's Socket Mode intake — the current clutch's
+     in clutches.edn, refusing one another clutch owns. An intake host claims an enabled trigger's
+     Slack source through it before starting the source."
+    {:signature [:=> [:catn [:source :map]] :map]
+     :delegates [current clutches clutches-file]}))

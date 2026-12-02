@@ -5,7 +5,7 @@ description: Read one finished review-loop run WHOLE — the arc across all its 
 
 # analyze-review-loop skill
 
-> **Harness-side skill, owned by nido.** Fired by the `:review-analysis` trigger on project `nido` at the end of every review loop that was not a dry run. **Read `~/Code/nido/docs/reference/self-improvement.md` first** — what you propose is held to it.
+> **Harness-side skill, owned by nido.** Fired by a `:review-analysis` trigger at the end of every review loop that was not a dry run — in the mothership the `nido` project's, in any other clutch the reviewed project's, which that clutch's intake host builds in. **Read `~/Code/nido/docs/reference/self-improvement.md` first** — what you propose is held to it.
 
 You analyse **the loop, not the code it reviewed**, and **the whole run, not its rounds one by one**: whether the rounds added up, how findings travelled, and whether it stopped for the right reason. A per-round recap is the wrong artifact; the report already is one.
 
@@ -79,10 +79,10 @@ cat > artifacts/analysis.edn <<'EDN'
                  :proposal "…"}]  ; optional
  :artifact "artifacts/analysis.md"}
 EDN
-bb nido:run:record :project nido :kind review-analysis :file artifacts/analysis.edn
+bb nido:run:record :project <project> :kind review-analysis :file artifacts/analysis.edn
 echo '{:phase :complete :note "Analysis filed" :artifact "artifacts/analysis.md"}' > _run-status.edn
 ```
 
-A refused body prints why; fix and retry. **`:healthy` is the usual answer** — one omitted ruling in a run that converged is a `:miss` on a healthy run. `:degraded` is for rounds spent for nothing, `:broken` for a run that did not do its job. Never park at `:awaiting-input`.
+`<project>` is the project this run was fired under: `nido` in the mothership, the reviewed project in any other clutch — whose daily report then carries the analysis to the mothership. A refused body prints why; fix and retry. **`:healthy` is the usual answer** — one omitted ruling in a run that converged is a `:miss` on a healthy run. `:degraded` is for rounds spent for nothing, `:broken` for a run that did not do its job. Never park at `:awaiting-input`.
 
 This is a run: it has no workstream and no ledger of its own, and nobody to ask — `nido:run:record` records the analysis as what this run did. A review run is analysed once; a re-fire of the same one starts no second run.

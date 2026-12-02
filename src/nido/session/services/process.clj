@@ -151,7 +151,11 @@
     pid))
 
 (defn- start-eager!
-  "Start the service's process now, waiting for its port file when it declares one."
+  "Start the service's process now, waiting for its port file when it declares one. A service that
+   announces its port in a file is given the port platform-process picked for it (the context's
+   `{{<service>.port}}`): a command that does not carry it is refused before it runs, and a process
+   that announces any other port is stopped and refused, so no REPL listens outside the clutch's
+   band."
   [service-def ctx]
   (let [{:keys [port-file port-timeout-ms]
          svc-name :name
@@ -164,6 +168,7 @@
         log-path (state/log-file instance-id svc-name)
         pid-path (state/pid-file instance-id svc-name)
         pf (when port-file (str (fs/path project-dir port-file)))
+        picked (when pf (get-in ctx [(keyword svc-name) :port]))
         spawn #(spawn! {:command command :project-dir project-dir :git-dir git-dir
                         :log-path log-path :pid-path pid-path :svc-name svc-name
                         :instance-id instance-id})]
@@ -171,6 +176,12 @@
     (when (str/blank? command)
       (throw (ex-info ":process service missing :command or :command-template"
                       {:service-name svc-name})))
+
+    (when (and picked (not (re-find (re-pattern (str "(?<![0-9])" picked "(?![0-9])")) command)))
+      (throw (ex-info (str (name svc-name) "'s command is not given the port nido picked for it ("
+                           picked "): pass {{" (name svc-name) ".port}} to its server, e.g. "
+                           "\"--port\" \"{{" (name svc-name) ".port}}\" in its :command-template")
+                      {:service-name svc-name :port picked :command command})))
 
     (fs/create-dirs (state/log-dir instance-id))
 
@@ -194,6 +205,11 @@
                                           " starting it once more"))
                       (recur 2))
                   r)))]
+        (when (and port picked (not= port picked))
+          (try (retire-recorded! pid-path) (catch Exception _ nil))
+          (throw (ex-info (str (name svc-name) " announced port " port ", not the port nido picked for it ("
+                               picked ") — it is stopped")
+                          {:service-name svc-name :port port :picked picked :log-path log-path})))
         (when-not port
           ;; A process that will not stop keeps its record; the
           ;; cause reported is still the boot's, not the stop's.

@@ -73,6 +73,26 @@
    :doc "Make this checkout the running core release through a gated restart; the previous release is restored when the new one does not serve."
    :task (nido-core/upgrade)}
 
+  nido:clutch:list
+  {:requires ([tasks.nido-clutch :as nido-clutch])
+   :doc "The machine's clutches — name, home, band, which is the mothership — and which one this process acts for."
+   :task (apply nido-clutch/list-cmd *command-line-args*)}
+
+  nido:clutch:adopt
+  {:requires ([tasks.nido-clutch :as nido-clutch])
+   :doc "Make the machine's mothership: the legacy ~/.nido moved to ~/.nido-mothership, or a fresh one. [:band [lo hi]] [:install false]"
+   :task (apply nido-clutch/adopt *command-line-args*)}
+
+  nido:clutch:split
+  {:requires ([tasks.nido-clutch :as nido-clutch])
+   :doc "Move a project group out of the current clutch into a new one. :name <clutch> :projects [<p> …] [:band [lo hi]] [:install false]"
+   :task (apply nido-clutch/split *command-line-args*)}
+
+  nido:phonehome
+  {:requires ([tasks.nido-clutch :as nido-clutch])
+   :doc "Hand a message to the mothership. :kind defect|daily-report :body <text>"
+   :task (apply nido-clutch/phonehome-cmd *command-line-args*)}
+
   nido:core:status
   {:requires ([tasks.nido-core :as nido-core])
    :doc "Which core release runs, and whether it answers on its socket."
@@ -300,7 +320,7 @@
 
   nido:ui
   {:requires ([tasks.nido-ui :as nido-ui])
-   :doc "Start the nido dashboard [:port 8800]"
+   :doc "Start the nido dashboard on its clutch's band's first port"
    :task (apply nido-ui/start *command-line-args*)}
 
   nido:tui
@@ -309,15 +329,9 @@
    :task (apply nido-tui/run *command-line-args*)}
 
   nido:nrepl
-  {:doc "Dev nREPL for this worktree: bind an ephemeral port, write .nrepl-port, block. Auto-started by nido-managed nido sessions; also runnable manually."
-   :task (let [start! (requiring-resolve 'babashka.nrepl.server/start-server!)
-               server (start! {:host "127.0.0.1" :port 0})
-               port   (.getLocalPort (:socket server))]
-           (spit ".nrepl-port" (str port))
-           (println (str "nREPL on 127.0.0.1:" port " (.nrepl-port written)"))
-           ;; Block on a promise of our own, never on a key of the server map:
-           ;; its keys are babashka's internals and change between releases.
-           (deref (promise)))}
+  {:requires ([tasks.nido-nrepl :as nido-nrepl])
+   :doc "Dev nREPL for this worktree, on a port platform-process picked: handed :port with :owner — a session's start, {{repl.port}} and its instance — only when the clutch's port ledger holds it for that owner; else one picked from the clutch's band and held until it exits. Writes .nrepl-port, blocks. [:port <n> :owner <owner>]"
+   :task (apply nido-nrepl/run *command-line-args*)}
 
 
   nido:run
@@ -349,11 +363,6 @@
   {:requires ([tasks.nido-recovery :as nido-recovery])
    :doc "Restore the owed failures of a recovery run's cause: start each session a person was in here, withdraw a start made for a run or a reply, record each outcome on the run. Refuses without a recorded :session-diagnosis. [:run <run-id>, default the calling turn's run]"
    :task (apply nido-recovery/restore-cmd *command-line-args*)}
-
-  nido:recovery:land
-  {:requires ([tasks.nido-recovery :as nido-recovery])
-   :doc "Land a recovery's nido fix: refuses unless the diagnosis names a nido defect and bb nido:test and bb nido:land:check pass at the worktree's tip on origin's main; then fast-forwards main and records the :merged on the run. [:run <run-id>, default the calling turn's run] [:cwd <dir>]"
-   :task (apply nido-recovery/land-cmd *command-line-args*)}
 
   nido:land:record
   {:requires ([tasks.nido-land :as nido-land])

@@ -2,6 +2,7 @@
   "Self-spec: `nido.session.commit-gate` — the project's commit convention, held in a session."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.platform.clutch :as clutch]
             [fukan.common.typing.malli]))
 
 (Module session-commit-gate
@@ -55,8 +56,11 @@
   (Operation with-gate
     "A Claude settings map with the gate added as a `PreToolUse` hook on Bash; every hook it
      already declares stays. The hook starts the gate on each Bash call the publication verbs, or
-     the verbs acts reads, could name."
-    {:signature [:=> [:catn [:settings :map]] :map]})
+     the verbs acts reads, could name, its command prefixed with shell-env of the child-env of the
+     clutch the writing process acts for, so the gate acts for that clutch whatever NIDO_HOME the
+     agent inherited."
+    {:signature [:=> [:catn [:settings :map]] :map]
+     :delegates [clutch/child-env clutch/shell-env]})
   (Operation settings-json
     "The gate alone as a settings document, for `--settings` on a launch outside a session home."
     {:signature [:=> [:catn] :string]

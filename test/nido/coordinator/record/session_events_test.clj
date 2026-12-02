@@ -66,3 +66,28 @@
       (spit (cstate/session-events-path "s") "{:event :st" :append true)
       (events/append! "s" {:event :stop})
       (is (= [:prompt :stop] (map :event (:events (events/events-since "s" nil))))))))
+
+(deftest a-cwd-written-under-another-home-reads-under-this-one
+  ;; A log adopt carried here names the session home it ran in under the legacy home.
+  (with-tmp
+    (fn [_]
+      (events/append! "s" {:event :prompt :prompt "a" :cwd "/m/sessions/brian/feat"})
+      (with-redefs [nido.platform.clutch/current (constantly [:clutch {:name "mothership" :home "/m-mothership"
+                                                                       :machine "/m"}])]
+        (is (= "/m-mothership/sessions/brian/feat" (:cwd (first (:events (events/events-since "s" nil))))))))))
+
+(deftest an-event-names-its-homes-files-relative-to-its-home
+  ;; A log adopt or split carries into another home names that home's session, not the old one's.
+  (with-tmp
+    (fn [a]
+      (events/append! "s" {:event :prompt :prompt (str "look at " a "/x") :cwd (str a "/sessions/brian/feat")})
+      (is (re-find #":home-relative \"sessions/brian/feat\"" (slurp (cstate/session-events-path "s"))))
+      (let [b (str (fs/create-temp-dir))]
+        (try
+          (fs/create-dirs (fs/path b "session-events"))
+          (fs/copy (cstate/session-events-path "s") (fs/path b "session-events" "s.edn"))
+          (with-redefs [core/nido-root (constantly b)]
+            (let [ev (first (:events (events/events-since "s" nil)))]
+              (is (= (str b "/sessions/brian/feat") (:cwd ev)))
+              (is (= (str "look at " a "/x") (:prompt ev)) "prose is kept as written")))
+          (finally (fs/delete-tree b)))))))

@@ -31,11 +31,25 @@
   (Operation find-by-name
     "The trigger with this name among ones already loaded, or nil."
     {:signature [:=> [:catn [:triggers [:vector Trigger]] [:name :keyword]] [:maybe Trigger]]})
+  (Operation home-ref
+    "How an event names a file of the home that fires it: by its path under that home, which the
+     home rendering the event resolves under itself — so an event carried into another clutch's
+     home with what it names names it there. A path outside the home is answered as it is."
+    {:signature [:=> [:catn [:path :string]] [:or :string [:map [:home-relative :string]]]]})
   (Operation render-payload
-    "A payload template with its `{{event/…}}` placeholders filled from the event. A placeholder
-     the event does not fill renders as `?` rather than throwing — the prompt is still worth
-     sending, and a blank could not be told apart from a value that is genuinely empty."
+    "A payload template with its `{{event/…}}` placeholders filled from the event, a home-ref
+     resolved under the home rendering it. A placeholder the event does not fill renders as `?`
+     rather than throwing — the prompt is still worth sending, and a blank could not be told apart
+     from a value that is genuinely empty."
     {:signature [:=> [:catn [:template :string] [:event :map]] :string]})
+  (Operation render-payload-paths
+    "`render-payload` for text a later process acts on — a turn's instructions — kept in a record
+     adopt or split can carry into another home before it runs. A placeholder whose value is wholly
+     a path under this home renders as `{{path/<n>}}`, the path answered under `n` beside the text,
+     so it is kept as a whole value, named home-relatively where it is stored, and written into the
+     text under the home that launches it."
+    {:signature [:=> [:catn [:template :string] [:event :map]]
+                 [:tuple :string [:map-of :string :string]]]})
   (Operation payload-problems
     "One sentence for each way a trigger's payload template and the contract the framework states
      for it disagree, given the event about to be rendered into it. Empty when they agree.

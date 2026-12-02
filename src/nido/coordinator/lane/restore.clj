@@ -7,13 +7,18 @@
 
    A start kept on behalf of a Run or a reply's turn is withdrawn: the core runs every turn now,
    and a turn whose session did not come up ended failed there, so there is nothing left here to
-   continue."
+   continue.
+
+   A failure whose cause is a defect in nido's source is not restored: it is phoned home, and this
+   is the one place a :defect is handed to phonehome — recorded on the recovery run first
+   (`phone-home!`), and handed again from that record until it is (`hand-off-phoned-home!`)."
   (:require
    [clojure.string :as str]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.session :as session]
    [nido.coordinator.record.session-events :as session-events]
    [nido.coordinator.source.start-failures :as start-failures]
+   [nido.platform.phonehome :as phonehome]
    [nido.session.failure :as failure]
    [nido.session.lifecycle :as lifecycle]))
 
@@ -102,7 +107,9 @@
 
    Refuses — throws with :reason — on a run that is not a recovery (:not-a-recovery) or has
    recorded no :session-diagnosis (:undiagnosed): restoring an undiagnosed failure is repair by
-   guesswork.
+   guesswork. A failure held under the release the clutch runs (start-failures' held) is not
+   restored, whatever else the cause owes: what a defect in nido's source failed stays failed
+   until the clutch runs another release. Refuses (:held) when every owed failure is held.
 
    Returns {:outcomes [...] :settled? bool}, :settled? when nothing of the cause is owed any
    more; :outcomes is empty when nothing was owed, and nothing is recorded then."
@@ -115,13 +122,117 @@
                    (throw (ex-info (str run-key " has recorded no :session-diagnosis — diagnose before restoring")
                                    {:reason :undiagnosed})))
         cause    (str (:cause payload))
-        owed-now #(->> (start-failures/owed-failures project)
-                       (filter (fn [f] (= cause (failure/cause f))))
+        owed-now #(->> (start-failures/owed-failures)
+                       (filter (fn [f] (failure/of-cause? cause f)))
                        (sort-by :id))
-        outcomes (mapv restore-one! (owed-now))]
+        owed     (owed-now)
+        held     (start-failures/held (start-failures/recoveries) (map :id owed)
+                                      (start-failures/running-release))
+        _        (when (and (seq owed) (= (count owed) (count held)))
+                   (throw (ex-info (str run-key " diagnosed a nido defect phoned home under the release the clutch runs"
+                                        " — its sessions stay failed until the clutch runs a release that fixes it")
+                                   {:reason :held})))
+        outcomes (mapv restore-one! (remove #(contains? held (:id %)) owed))]
     (when (seq outcomes)
       (records/append-to-run! run-key {:kind :session-restored :outcomes outcomes}))
     {:outcomes outcomes :settled? (empty? (owed-now))}))
+
+(defn ^{:malli/schema [:=> [:cat] [:maybe :string]]}
+  recovery-run-key
+  "The core key of the run the calling turn runs in (`NIDO_CORE_RUN`) — `run:<project>/<id>` — or
+   nil in a process running in no turn. Never a run a caller names: what acts for a recovery run
+   is that run's own turn."
+  []
+  (not-empty (System/getenv "NIDO_CORE_RUN")))
+
+(defn- project-of-key [run-key]
+  (keyword (second (re-find #"^run:([^/]+)/" (str run-key)))))
+
+(defn- defect-id
+  "The id a defect of `cause` is phoned home under while the clutch runs `release` — derived from
+   the cause, the source the release was built from (`start-failures/release-source`) and the
+   clutch phoning it home (`phonehome/origin`), never minted, so every attempt at one defect, a
+   retry after a send that threw or a reinstall of the same code included, names the one message
+   send! hands off once, while the same defect from another clutch is a message of its own."
+  [cause release]
+  (let [d (.digest (java.security.MessageDigest/getInstance "SHA-256")
+                   (.getBytes (pr-str [cause (start-failures/release-source release) (phonehome/origin)])
+                              "UTF-8"))]
+    (str "defect-" (subs (apply str (map #(format "%02x" (bit-and % 0xff)) d)) 0 24))))
+
+(defn ^{:malli/schema [:=> [:cat :string] :map]}
+  phone-home!
+  "Phone the defect in nido's source that the recovery run the calling turn runs in
+   (`recovery-run-key`) diagnosed home to the mothership,
+   as :defect `body`: first record on the run a :session-phoned-home naming its cause's owed
+   failures, the release the clutch runs and the defect with the id it is sent under, and only
+   once that is written hand it to phonehome's send! under that id. Answers {:id :failures
+   :release}. The id is the one this run recorded under the source of the release, else the
+   cause's under the release (`defect-id`), so phoning one defect home again — a retry after a
+   send that threw — writes no second record where the first names every owed failure, and hands
+   off, under the one id, what the first record carries.
+
+   Refuses — throws with :reason — in a process running in no turn (:no-run), on a run that is not
+   a recovery (:not-a-recovery), one whose
+   latest :session-diagnosis is not :nido-defect (:not-a-nido-defect), one whose cause owes
+   nothing (:nothing-owed), and in a clutch that runs no release (:no-release): the record is what
+   holds the cause, and it holds per release."
+  [body]
+  (let [run-key (or (recovery-run-key)
+                    (throw (ex-info "phone-home! runs in a recovery run's own turn — this process runs in none (NIDO_CORE_RUN unset)"
+                                    {:reason :no-run})))
+        run     (some #(when (= run-key (:key %)) %) (records/runs (project-of-key run-key)))
+        payload (-> run :run :payload)
+        _       (when-not (= start-failures/adapter (:adapter payload))
+                  (throw (ex-info (str run-key " is not a session recovery") {:reason :not-a-recovery})))
+        diag    (last (filter #(= :session-diagnosis (:kind %)) (:records run)))
+        _       (when-not (= :nido-defect (:verdict diag))
+                  (throw (ex-info (str run-key " has recorded no :nido-defect :session-diagnosis — diagnose before phoning home")
+                                  {:reason :not-a-nido-defect})))
+        cause   (str (:cause payload))
+        owed-fs (filter #(failure/of-cause? cause %) (start-failures/owed-failures))
+        ;; A recovery fired before causes became the clutch's names its cause by the earlier
+        ;; key: the defect is phoned home under the key its failures have now.
+        cause   (if-let [f (first owed-fs)] (failure/cause f) cause)
+        owed    (->> owed-fs (map :id) sort vec)
+        _       (when (empty? owed)
+                  (throw (ex-info (str "cause " cause " owes nothing — there is nothing to phone home for")
+                                  {:reason :nothing-owed})))
+        release (start-failures/running-release)
+        _       (when-not release
+                  (throw (ex-info "this clutch runs no release — bb nido:core:install first" {:reason :no-release})))
+        ;; What this run already phoned home under the release's source, by the id it recorded:
+        ;; a recorded id is never derived again, so a key that changed since cannot split one
+        ;; defect into two messages.
+        source  (start-failures/release-source release)
+        prior   (filter #(and (= :session-phoned-home (:kind %))
+                              (= source (start-failures/release-source (:release %))))
+                        (:records run))
+        id      (or (-> prior first :defect :id) (defect-id cause release))
+        body    (or (-> prior first :defect :body) (str body))]
+    (when-not (every? (set (mapcat :failures prior)) owed)
+      (records/append-to-run! run-key {:kind     :session-phoned-home
+                                       :failures owed
+                                       :release  release
+                                       :defect   {:id id :body body}}))
+    (phonehome/send! {:kind :defect :body body :id id})
+    {:id id :failures owed :release release}))
+
+(defn ^{:malli/schema [:=> [:cat] [:vector :string]]}
+  hand-off-phoned-home!
+  "Hand to phonehome's send! again, under its recorded id, every defect a :session-phoned-home of
+   the clutch's recoveries names under the release the clutch runs now — so a defect whose send a
+   crash cut off after its record was written is still handed off, and one already handed off,
+   which send! does not hand off twice, changes nothing. Answers the ids handed."
+  []
+  (if-let [release (start-failures/running-release)]
+    (vec (for [r (start-failures/recoveries)
+               p (get-in r [:entries :session-phoned-home])
+               :when (= (start-failures/release-source release)
+                        (start-failures/release-source (:release p)))
+               :let [{:keys [id body]} (:defect p)]]
+           (:id (phonehome/send! {:kind :defect :body body :id id}))))
+    []))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :string [:maybe :string]] :map]}
   dismiss!
@@ -137,7 +248,7 @@
   (records/decide-and-append!
    (records/journal project start-failures/journal-name)
    (fn [_]
-     (let [r (some #(when (= run-id (:ws-id %)) %) (start-failures/recoveries project))
+     (let [r (some #(when (= run-id (:ws-id %)) %) (start-failures/recoveries))
            state (-> r :runs peek :state)]
        (cond
          (nil? r)

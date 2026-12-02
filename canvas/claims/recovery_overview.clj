@@ -14,7 +14,7 @@
   {:about [view-recoveries coordinator-work] :evidence "round"})
 
 (Claim overview-uses-the-sources-decisions
-  "The overview's owed failures, in-flight causes and next-due times are the recovery source's owed, in-flight? and due-at applied to the same records and the pacing the live recovery trigger declares."
+  "The overview's owed failures, in-flight causes and next-due times are the recovery source's owed, in-flight? and due-at applied to the same records and the pacing the clutch's recovery source runs with."
   {:about [view-recoveries source-start-failures] :evidence "round"})
 
 (Claim feed-is-the-records-in-order

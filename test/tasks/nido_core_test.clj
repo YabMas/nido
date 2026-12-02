@@ -1,10 +1,12 @@
 (ns tasks.nido-core-test
   (:require
+   [babashka.fs]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]
-   [nido.coordinator.daemon.supervisor]
+   [clojure.test :refer [deftest is testing]]
+   [nido.coordinator.daemon.supervisor :as supervisor]
    [nido.coordinator.daemon.systemd :as sd]
-   [nido.core.release]
+   [nido.core.release :as release]
+   [nido.platform.clutch :as clutch]
    [nido.platform.process]
    [tasks.nido-core :as nido-core]))
 
@@ -21,10 +23,17 @@
     (is (str/includes? unit "MemoryLow=8G\n"))))
 
 (deftest the-intake-and-dashboard-outlive-a-childs-oom
-  (doseq [k [:intake :dashboard]]
-    (let [unit (sd/render-unit (nido-core/bb-service-spec k "/home/me/Code/nido"))]
-      (is (str/includes? unit "OOMPolicy=continue\n") (name k))
-      (is (not (str/includes? unit "OOMScoreAdjust=")) "they keep the manager's default rank"))))
+  (let [root (str (babashka.fs/create-temp-dir {:prefix "spec-"}))
+        cur  (str root "/current")]
+    (try
+      (babashka.fs/create-dirs cur)
+      (spit (str cur "/bb.edn") "{}")
+      (with-redefs [release/paths (constantly {:current cur :core root})]
+        (doseq [k [:intake :dashboard]]
+          (let [unit (sd/render-unit (nido-core/bb-service-spec k))]
+            (is (str/includes? unit "OOMPolicy=continue\n") (name k))
+            (is (not (str/includes? unit "OOMScoreAdjust=")) "they keep the manager's default rank"))))
+      (finally (babashka.fs/delete-tree root)))))
 
 (deftest the-floor-says-what-the-core-holds-and-where-it-is-lost
   (is (nil? (nido-core/memory-floor-line nil)) "nothing to say without a running core")
@@ -41,15 +50,24 @@
     (is (str/starts-with? (nido-core/memory-floor-line "/user.slice/x/nido-core.service") "effective"))))
 
 (deftest upgrade-writes-every-unit-before-starting-it
-  (let [installed (atom [])]
-    (with-redefs [nido.core.release/upgrade! (fn [{:keys [start!]}] (start!) {:live "r"})
-                  nido.coordinator.daemon.supervisor/install!
-                  (fn [spec] (swap! installed conj [sd/*unit* spec]) {:ok? true})
-                  nido.coordinator.daemon.supervisor/restart!
-                  (fn [] (throw (ex-info "a bare restart would keep the old unit" {})))]
-      (with-out-str (nido-core/upgrade))
-      (is (= ["nido-core" "nido-intake" "nido-dashboard"] (mapv first @installed)))
-      (is (= "continue" (:oom-policy (second (first @installed))))))))
+  (let [installed (atom [])
+        root      (str (babashka.fs/create-temp-dir {:prefix "rel-"}))
+        cur       (str root "/current")]
+    (try
+      (babashka.fs/create-dirs cur)
+      (spit (str cur "/bb.edn") "{}")
+      (with-redefs [release/paths                    (constantly {:current cur :core root})
+                    release/upgrade!                 (fn [{:keys [start! start-others!]}]
+                                                       (start!) {:live "r" :why (start-others!)})
+                    supervisor/definition            (constantly nil)
+                    supervisor/install!              (fn [spec] (swap! installed conj [sd/*unit* spec]) {:ok? true})
+                    supervisor/restart!              (fn [] (throw (ex-info "a bare restart would keep the old unit" {})))
+                    nido-core/adopt-live-sessions!   (constantly [])
+                    nido-core/serving?               (fn [_ _] true)]
+        (with-out-str (nido-core/upgrade))
+        (is (= (mapv #(:unit (clutch/service-name %)) [:core :intake :dashboard]) (mapv first @installed)))
+        (is (= "continue" (:oom-policy (second (first @installed))))))
+      (finally (babashka.fs/delete-tree root)))))
 
 (deftest an-upgrade-reaches-a-runs-scope-whatever-its-name-form
   (let [reached? @#'nido-core/upgrade-reached
@@ -84,7 +102,8 @@
       (with-redefs [nido.platform.process/cgroup-of
                     (fn [p] (let [real (orig p)]
                               (cond (= :service (:kind (nido.platform.process/scope-owner (str real)))) real
-                                    (= p (.pid reached)) "/user.slice/u/user@1000.service/app.slice/nido-intake.service"
+                                    (= p (.pid reached)) (str "/user.slice/u/user@1000.service/app.slice/"
+                                                             (:unit (clutch/service-name :intake)) ".service")
                                     :else "/user.slice/u/user@1000.service/app.slice/somebody.scope")))]
         (let [tried (nido-core/adopt-live-sessions! {:home home})]
           (is (= [(.pid reached)] (mapv :pid tried)) "only a process the upgrade reaches is tried")
@@ -96,3 +115,98 @@
                 "adopted into a scope named for the service its session record claims")
             (is (= "200" (str/trim (slurp (str "/proc/" (.pid reached) "/oom_score_adj"))))))))
       (finally (.destroy reached) (.destroy elsewhere)))))
+
+(deftest every-service-is-given-the-machine-directory-registering-its-home
+  (let [root (str (babashka.fs/create-temp-dir {:prefix "spec-"}))
+        cur  (str root "/current")]
+    (try
+      (babashka.fs/create-dirs cur)
+      (spit (str cur "/bb.edn") "{}")
+      (with-redefs [clutch/current (constantly [:clutch {:name "c" :home "/tmp/m-c" :machine "/tmp/m"}])
+                    release/paths  (constantly {:current cur :core root})]
+        (is (= "/tmp/m" (:nido-machine (nido-core/service-spec "/n"))))
+        (is (= "/tmp/m" (:nido-machine (nido-core/bb-service-spec :intake)))))
+      (finally (babashka.fs/delete-tree root))))
+  (with-redefs [clutch/current (constantly [:legacy "/tmp/legacy"])]
+    (is (nil? (:nido-machine (nido-core/service-spec "/n"))) "the legacy home has no machine directory")))
+
+(deftest an-upgrade-restarts-the-intake-host-and-dashboard-inside-its-gate
+  ;; The release is kept only once all three services serve on it: the start of the other two is
+  ;; upgrade!'s :start-others!, so a failed one is the upgrade's failure, which restores all three.
+  (let [installed (atom []) passed (atom nil)
+        root      (str (babashka.fs/create-temp-dir {:prefix "rel-"}))
+        cur       (str root "/current")]
+    (babashka.fs/create-dirs cur)
+    (spit (str cur "/bb.edn") "{}")
+    (with-redefs [release/paths            (constantly {:current cur :core root})
+                  release/upgrade!         (fn [o] (reset! passed o) {:live "r2" :why ((:start-others! o))})
+                  supervisor/with-service  (fn [_ f] (f))
+                  supervisor/definition    (constantly "old unit")
+                  supervisor/restart!      (fn [] (throw (ex-info "a restart keeps the old definition" {})))
+                  supervisor/install!      (fn [spec] (swap! installed conj spec) {:ok? true})
+                  nido-core/serving?       (fn [_ _] true)
+                  nido-core/adopt-live-sessions! (constantly [])]
+      (with-out-str (nido-core/upgrade))
+      (is (fn? (:start-others! @passed)) "the start is the gate's, not run after it")
+      (is (fn? (:restore-others! @passed)) "and so is putting them back")
+      (testing "each definition is written again, running the release, not the one installed before"
+        (is (= 2 (count @installed)))
+        (is (every? #(str/ends-with? (second (:argv %)) "--config") @installed))
+        (is (every? #(= (str cur "/bb.edn") (nth (:argv %) 2)) @installed))))
+    (babashka.fs/delete-tree root)
+    (with-redefs [supervisor/with-service  (fn [k f] (if (= :dashboard k) {:ok? false :err "boom"} (f)))
+                  nido-core/bb-service-spec (fn [k] {:service k})
+                  supervisor/install!      (fn [_] {:ok? true})
+                  nido-core/serving?       (fn [_ _] true)]
+      (let [why (atom nil)
+            out (with-out-str (reset! why (#'nido-core/start-others!)))]
+        (is (= "dashboard boom" @why) "a failed start is answered, for the gate to restore")
+        (is (str/includes? out "dashboard: NOT started — boom"))))))
+
+(deftest a-service-the-manager-started-that-does-not-serve-fails-the-gate
+  ;; systemd's Type=simple answers a restart once the process is forked: a dashboard that dies
+  ;; loading its namespaces, or cannot bind, still answers 0.
+  (with-redefs [supervisor/with-service      (fn [_ f] (f))
+                nido-core/bb-service-spec    (fn [k] {:service k})
+                supervisor/install!          (fn [_] {:ok? true})
+                nido-core/ready-timeout-ms   0
+                nido-core/serving?           (fn [k _] (= :intake k))]
+    (let [why (atom nil)]
+      (with-out-str (reset! why (#'nido-core/start-others!)))
+      (is (= "dashboard did not serve within 0s" @why)))))
+
+(deftest no-service-is-defined-to-run-the-checkout
+  ;; A release installed before releases carried a bb.edn cannot run a bb service, and the
+  ;; checkout is the code a failed upgrade is leaving: bb-service-spec refuses rather than run it.
+  (let [root (str (babashka.fs/create-temp-dir {:prefix "spec-"}))
+        cur  (str root "/current")]
+    (try
+      (babashka.fs/create-dirs cur)
+      (with-redefs [release/paths (constantly {:current cur :core root})]
+        (is (= :release-without-bb-edn
+               (:refused (ex-data (try (nido-core/bb-service-spec :intake) (catch Exception e e))))))
+        (spit (str cur "/bb.edn") "{}")
+        (is (= [(str cur "/bb.edn") cur]
+               ((juxt #(nth (:argv %) 2) :nido-dir) (nido-core/bb-service-spec :intake)))))
+      (finally (babashka.fs/delete-tree root)))))
+
+(deftest a-rollback-onto-a-release-from-before-bb-services-puts-back-the-old-definitions
+  ;; The upgrade read both definitions before rewriting them; a rollback onto a release with no
+  ;; bb.edn gives them back as they were, and removes a service that had none.
+  (let [root (str (babashka.fs/create-temp-dir {:prefix "spec-"}))
+        cur  (str root "/current")
+        put  (atom {})
+        role (atom nil)]
+    (try
+      (babashka.fs/create-dirs cur)
+      (with-redefs [release/paths              (constantly {:current cur :core root})
+                    supervisor/with-service    (fn [k f] (reset! role k) (f))
+                    supervisor/put-definition! (fn [d] (swap! put assoc @role d) {:ok? true})
+                    supervisor/install!        (fn [_] (throw (ex-info "installed from a spec" {})))
+                    nido-core/serving?         (fn [_ _] true)]
+        (let [why (atom ::unset)]
+          (with-out-str (reset! why (#'nido-core/restore-others! {:intake "intake unit" :dashboard nil})))
+          (is (nil? @why))
+          (is (= {:intake "intake unit" :dashboard nil} @put)
+              "the intake host gets its old unit back; the dashboard, which had none, is removed")))
+      (finally (babashka.fs/delete-tree root)))))

@@ -3,11 +3,15 @@
    [babashka.fs :as fs]
    [babashka.process]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]
+   [clojure.test :refer [deftest is use-fixtures]]
    [nido.platform.process :as proc]
    [nido.session.services.postgresql :as pg]
    [nido.session.state :as state]
    [nido.session.shared-pg :as shared]))
+
+;; These tests pin ports outside the run's clutch band, as a machine not yet adopted picks them.
+(use-fixtures :each (fn [f] (with-redefs [nido.platform.process/rest-of-band (constantly nil)] (f))))
+
 
 (deftest with-lock-serializes-and-returns-body-value
   (let [lock (str (fs/path (fs/create-temp-dir) "t.lock"))]
@@ -153,6 +157,8 @@
     (finally (proc/release-ports! "shared-pg:brian"))))
 
 (deftest pick-shared-port-scans-only-when-a-real-listener-occupies-it
+  ;; with nothing held for the cluster: a port it holds is taken again before its preference
+  (proc/release-ports! "shared-pg:brian")
   (try
     (with-redefs [shared/resolve-shared-port (constantly 6145)
                   proc/tcp-open? (fn [p] (= p 6145))]          ; a real server is listening on 6145

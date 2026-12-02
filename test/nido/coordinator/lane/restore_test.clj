@@ -12,6 +12,7 @@
    [nido.coordinator.source.start-failures :as start-failures]
    [nido.core.client :as client]
    [nido.platform.core :as core]
+   [nido.platform.phonehome :as phonehome]
    [nido.session.failure :as failure]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.state :as sstate]
@@ -55,8 +56,8 @@
 (defn- recovery-run!
   "A recovery run for `f`'s cause, running, as the source's fire would start it; diagnosed unless
    told otherwise. Answers its core key."
-  [f & {:keys [diagnosed?] :or {diagnosed? true}}]
-  (let [cause (failure/cause f)
+  [f & {:keys [diagnosed? cause] :or {diagnosed? true}}]
+  (let [cause (or cause (failure/cause f))
         id    (test-runs/run! :nido :session-recovery
                               {:adapter :session-recovery :id (str cause "@" (:id f))
                                :cause cause :failures (:id f)}
@@ -209,7 +210,7 @@
                                       :cause cause :failures failures} status))
             parked (start "F1,F2" :running)
             live   (start "F3" :running)
-            by-id  (fn [] (into {} (map (juxt :ws-id identity)) (start-failures/recoveries :nido)))
+            by-id  (fn [] (into {} (map (juxt :ws-id identity)) (start-failures/recoveries)))
             reason (fn [f] (try (f) nil (catch clojure.lang.ExceptionInfo e (:reason (ex-data e)))))]
         (records/append-to-run! (client/run-key :nido parked)
                                 {:kind :blocker :summary "s" :needs "may I reset the cluster?" :after "a"})
@@ -227,3 +228,167 @@
         (is (= [{:kind :recovery-dismissed :recovery parked :by :person :note "handled by hand"}]
                (mapv #(select-keys % [:kind :recovery :by :note])
                      (records/of (records/journal :nido start-failures/journal-name)))))))))
+
+;; phone-home! acts for the run the calling turn runs in; a test stands in for that turn.
+(defn- phone-home-in! [run-key body]
+  (with-redefs [restore/recovery-run-key (constantly run-key)]
+    (restore/phone-home! body)))
+
+(deftest a-process-running-in-no-turn-phones-nothing-home
+  (with-tmp
+    (fn [_]
+      (let [sent (atom [])]
+        (with-redefs [restore/recovery-run-key (constantly nil)
+                      phonehome/send! (fn [m] (swap! sent conj m) m)]
+          (is (= :no-run (try (restore/phone-home! "boom") nil
+                              (catch clojure.lang.ExceptionInfo e (:reason (ex-data e))))))
+          (is (empty? @sent)))))))
+
+(deftest a-defect-is-recorded-on-its-run-before-it-is-sent-and-handed-off-again-from-that-record
+  (with-tmp
+    (fn [_]
+      (let [f    (keep-failure! {} "Timed out waiting for .nrepl-port")
+            w    (recovery-run! f :diagnosed? false)
+            sent (atom [])]
+        (with-redefs [start-failures/running-release (constantly "r1")
+                      start-failures/clutch-projects (constantly [:nido])
+                      phonehome/send! (fn [m] (swap! sent conj m) (select-keys m [:id :kind]))]
+          (is (= :not-a-nido-defect
+                 (try (phone-home-in! w "boom") nil (catch clojure.lang.ExceptionInfo e (:reason (ex-data e)))))
+              "an undiagnosed recovery phones nothing home")
+          (records/append-to-run! w {:kind :session-diagnosis :failures [(:id f)] :verdict :nido-defect
+                                     :cause "a race in up!" :evidence ["lifecycle.clj:1"]
+                                     :remedy "phone it home"})
+          (testing "nothing is sent unless the record is written"
+            (with-redefs [records/append-to-run! (fn [& _] (throw (ex-info "core down" {})))]
+              (is (thrown? Exception (phone-home-in! w "boom"))))
+            (is (empty? @sent)))
+          (let [{:keys [id]} (phone-home-in! w "boom")
+                rec (some #(when (= :session-phoned-home (:kind %)) %) (records/of w))]
+            (is (= {:failures [(:id f)] :release "r1" :defect {:id id :body "boom"}}
+                   (select-keys rec [:failures :release :defect]))
+                "the run records the failures, the release and the defect under the id it is sent with")
+            (is (= [{:kind :defect :body "boom" :id id}] @sent))
+            (reset! sent [])
+            (is (= [id] (restore/hand-off-phoned-home!))
+                "the clutch hands it off again under its recorded id")
+            (is (= [{:kind :defect :body "boom" :id id}] @sent))
+            (reset! sent [])
+            (with-redefs [start-failures/running-release (constantly "r2")]
+              (is (= [] (restore/hand-off-phoned-home!)) "a record under another release is not handed again"))))))))
+
+(deftest phoning-one-defect-home-again-after-a-send-that-threw-is-one-message
+  (with-tmp
+    (fn [_]
+      (let [f    (keep-failure! {} "Timed out waiting for .nrepl-port")
+            w    (recovery-run! f :diagnosed? false)
+            sent (atom [])]
+        (records/append-to-run! w {:kind :session-diagnosis :failures [(:id f)] :verdict :nido-defect
+                                   :cause "a race in up!" :evidence ["lifecycle.clj:1"]
+                                   :remedy "phone it home"})
+        (with-redefs [start-failures/running-release (constantly "r1")
+                      start-failures/clutch-projects (constantly [:nido])]
+          (with-redefs [phonehome/send! (fn [_] (throw (ex-info "disk full" {})))]
+            (is (thrown? Exception (phone-home-in! w "boom"))))
+          (with-redefs [phonehome/send! (fn [m] (swap! sent conj m) (select-keys m [:id :kind]))]
+            (phone-home-in! w "boom, again")
+            (restore/hand-off-phoned-home!))
+          (let [recs (filter #(= :session-phoned-home (:kind %)) (records/of w))]
+            (is (= 1 (count recs)) "the retry writes no second record")
+            (is (= #{(-> recs first :defect :id)} (set (map :id @sent)))
+                "every hand-off, the retry's and intake's, is under the one id")
+            (is (= #{"boom"} (set (map :body @sent))) "and carries what the record carries")))))))
+
+(deftest a-restore-refuses-a-nido-defect-held-under-the-running-release
+  (with-tmp
+    (fn [_]
+      (let [f (keep-failure! {} "Timed out waiting for .nrepl-port")
+            w (recovery-run! f :diagnosed? false)
+            ups (atom [])]
+        (records/append-to-run! w {:kind :session-diagnosis :failures [(:id f)] :verdict :nido-defect
+                                   :cause "a race in up!" :evidence ["lifecycle.clj:1"]
+                                   :remedy "phone it home"})
+        (with-redefs [start-failures/running-release (constantly "r1")
+                      start-failures/clutch-projects (constantly [:nido])
+                      phonehome/send! (fn [m] (select-keys m [:id :kind]))
+                      lifecycle/up! (fn [n _] (swap! ups conj n) :up)]
+          (phone-home-in! w "boom")
+          (is (= :held (try (restore/restore! :nido w) nil
+                            (catch clojure.lang.ExceptionInfo e (:reason (ex-data e))))))
+          (is (empty? @ups) "nothing it names is brought up")
+          (with-redefs [start-failures/running-release (constantly "r2")]
+            (is (= [(:id f)] (map :failure (:outcomes (restore/restore! :nido w))))
+                "under another release it restores")))))))
+
+(deftest a-new-failure-of-a-held-cause-leaves-the-held-one-failed
+  (with-tmp
+    (fn [_]
+      (let [f1 (keep-failure! {} "Timed out waiting for .nrepl-port")
+            w  (recovery-run! f1 :diagnosed? false)]
+        (records/append-to-run! w {:kind :session-diagnosis :failures [(:id f1)] :verdict :nido-defect
+                                   :cause "a race in up!" :evidence ["lifecycle.clj:1"]
+                                   :remedy "phone it home"})
+        (with-redefs [start-failures/running-release (constantly "r1")
+                      start-failures/clutch-projects (constantly [:nido])
+                      phonehome/send! (fn [m] (select-keys m [:id :kind]))
+                      lifecycle/up! (fn [_ _] :up)]
+          (phone-home-in! w "boom")
+          (let [f2 (keep-failure! {:session "feat2" :instance-id "brian--feat2"}
+                                  "Timed out waiting for .nrepl-port")]
+            (is (= (failure/cause f1) (failure/cause f2)) "one cause")
+            (is (= [(:id f2)] (map :failure (:outcomes (restore/restore! :nido w))))
+                "the new failure is restored, the held one is not")))))))
+
+(defn- legacy-cause
+  "The key a release before causes became the clutch's gave `f`'s cause."
+  [f]
+  (let [text (#'failure/cause-text f)]
+    (str (:project f) "-" (subs (#'failure/sha1-hex (str (:project f) "|" text)) 0 12))))
+
+(deftest a-recovery-fired-under-an-earlier-cause-key-restores-what-it-was-fired-for
+  ;; Its payload keeps the <project>-<hash> key; the kept failure now reads as cause-<hash>.
+  (with-tmp
+    (fn [_]
+      (typed! "feat")
+      (let [f   (keep-failure! {} "Timed out waiting for .nrepl-port")
+            old (legacy-cause f)
+            w   (recovery-run! f :cause old)
+            ups (atom [])]
+        (is (not= old (failure/cause f)))
+        (testing "the recovery reads under the cause its failures have now"
+          (is (some #(= (failure/cause f) (:cause %)) (start-failures/recoveries))))
+        (with-redefs [lifecycle/up! (fn [name opts] (swap! ups conj [name opts]) :up)]
+          (let [{:keys [outcomes settled?]} (restore/restore! :nido w)]
+            (is (= [(:id f)] (map :failure outcomes)) "the failure it was fired for is restored")
+            (is settled?)))
+        (is (= "feat" (ffirst @ups)))))))
+
+(deftest phoning-a-defect-home-again-reuses-the-id-the-run-recorded
+  ;; A record written under an id an earlier key derived is the one message: its id is reused.
+  (with-tmp
+    (fn [_]
+      (let [f    (keep-failure! {} "Timed out waiting for .nrepl-port")
+            w    (recovery-run! f :diagnosed? false)
+            sent (atom [])]
+        (records/append-to-run! w {:kind :session-diagnosis :failures [(:id f)] :verdict :nido-defect
+                                   :cause "a race in up!" :evidence ["lifecycle.clj:1"]
+                                   :remedy "phone it home"})
+        (records/append-to-run! w {:kind :session-phoned-home :failures [(:id f)] :release "20261101-000000-abc"
+                                   :defect {:id "defect-recorded-earlier" :body "boom"}})
+        (with-redefs [start-failures/running-release (constantly "20261102-000000-abc")
+                      start-failures/clutch-projects (constantly [:nido])
+                      phonehome/send! (fn [m] (swap! sent conj m) (select-keys m [:id :kind]))]
+          (phone-home-in! w "boom"))
+        (is (= ["defect-recorded-earlier"] (map :id @sent)))
+        (is (= 1 (count (filter #(= :session-phoned-home (:kind %)) (records/of w))))
+            "no second record")))))
+
+(deftest one-defect-from-two-clutches-is-two-messages
+  ;; The person's answer: a nido defect reaches the mothership once for each clutch it fails in.
+  (let [id (fn [clutch release]
+             (with-redefs [phonehome/origin (constantly clutch)]
+               (#'restore/defect-id "a race in up!" release)))]
+    (is (= (id "brian" "20261201-093336-abc") (id "brian" "20261202-101010-abc"))
+        "the same clutch and source: one message, however often the release is reinstalled")
+    (is (not= (id "brian" "20261201-093336-abc") (id "mothership" "20261201-093336-abc"))
+        "another clutch: a message of its own")))

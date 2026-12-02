@@ -12,6 +12,7 @@
    [nido.coordinator.work :as work]
    [nido.core.client :as client]
    [nido.platform.core :as core]
+   [nido.platform.project :as project]
    [nido.test.runs :as test-runs]))
 
 (defn- with-home
@@ -19,7 +20,10 @@
   [f]
   (let [tmp (fs/create-temp-dir)]
     (try
-      (with-redefs [core/nido-root (constantly (str tmp))] (f))
+      ;; a clutch holding nido alone: recoveries read every registered project's runs
+      (with-redefs [core/nido-root (constantly (str tmp))
+                    project/list-projects (constantly {"nido" {}})]
+        (f))
       (finally (fs/delete-tree tmp)))))
 
 (defn- counting
@@ -76,7 +80,7 @@
                               (work/proposals :nido)
                               (proposal/attempts :nido)
                               (proposal/plans-of :nido)
-                              (start-failures/recoveries :nido)
+                              (start-failures/recoveries)
                               (work/refused-sessions)
                               (review-queue/plan-runs :nido)
                               (records/holders :nido))))))))

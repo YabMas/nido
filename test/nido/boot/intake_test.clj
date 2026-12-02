@@ -51,6 +51,34 @@
         (is (= :settled (work/open-fire! (fire (assoc triage :name :other)
                                                  {:id "BR-9" :once-per-ref? true}))))))))
 
+(deftest a-phoned-home-fire-is-answered-after-its-unit-has-ended
+  ;; The phonehome source keys each event by its message's id, so a replay is the same event.
+  (with-home
+    (fn [c]
+      (let [defect (assoc triage :name :phonehome-defect :skill :fix-nido-defect)
+            msg    {:id "BR-9" :kind "defect" :title "Crash"}
+            fire   (fn [t p] (assoc (fire t p) :event-id (:id p)))]
+        (is (= :opened (work/open-fire! (fire defect msg))))
+        (let [k (str "brian/" (:id (the-ws)))]
+          ;; The first fix ends before intake, restarted after a crash, emits the message again.
+          (swap! (:states c) update-in [k :units]
+                 update-vals #(assoc % :status :finished))
+          (is (= :opened (work/open-fire! (fire defect msg))) "answered with the first fire's outcome")
+          (is (= 1 (count (get-in @(:states c) [k :units])))
+              "the message's replay opens no second fix"))))))
+
+(deftest a-display-payload-key-does-not-merge-two-events
+  ;; :payload-key may name a display field; two events sharing its value are still two events.
+  (with-home
+    (fn [c]
+      (let [t (assoc triage :payload-key :title)]
+        (is (= :opened (work/open-fire! (fire t {:id "BR-9" :title "Crash"}))))
+        (is (= :opened (work/open-fire! (fire t {:id "BR-10" :title "Crash"}))))
+        (let [w10 (ws/find-by-ref :brian :notion "BR-10")]
+          (is (some? w10))
+          (is (= 1 (count (:units (get @(:states c) (str "brian/" (:id w10))))))
+              "the second event's workstream has its own unit"))))))
+
 (deftest a-queue-mode-fire-pens-and-opens-nothing
   (with-home
     (fn [c]
@@ -121,9 +149,10 @@
           (is (= :lite (:profile u)) "its session is made with the trigger's profile")
           (is (false? (get-in u [:first-turn :spec :ask?])) "it has nobody to ask")
           (is (.startsWith ^String (get-in u [:first-turn :spec :instructions]) "/review-queue Groom (nightly-2026-11-25)."))
-          (is (.contains ^String (get-in u [:first-turn :spec :instructions])
-                         (cstate/run-artifacts-dir id))
-              "its turn is told where its artifacts go")
+          (is (.contains ^String (get-in u [:first-turn :spec :instructions]) "{{path/artifacts}}")
+              "its turn is told where its artifacts go…")
+          (is (= (str (cstate/run-artifacts-dir id)) (get-in u [:first-turn :spec :paths "artifacts"]))
+              "…by a path kept whole beside the text")
           (is (fs/directory? (cstate/run-artifacts-dir id)))
           (is (nil? (ws/find-by-ref :brian :notion "nightly-2026-11-25")) "no workstream is made for it"))
         (testing "the same fire again starts no second run"
@@ -406,3 +435,50 @@
           (let [started ((rd "slices") (ws/read-ws :brian d))]
             (is (= (set plans) (set (map :plan started))) "each plan's fire started its own slice")
             (is (= 2 (count (set (map :ws-id started)))) "two slices, not one reused")))))))
+
+;; ── the built-in triggers ───────────────────────────────────────────────────
+
+(def ^:private with-builtins #'intake/with-builtins)
+
+(defn- names [ts] (set (map :name ts)))
+
+(deftest every-clutch-builds-in-recovery-filtered-to-its-project
+  (let [ts (with-builtins :brian [] {:nido? true :sweep? true})
+        r  (first (filter #(= :session-recovery (:name %)) ts))]
+    (is (= {:project "brian"} (:filter r)))
+    (is (= :recover-session (:skill r)))))
+
+(deftest a-declared-trigger-on-a-reserved-source-is-dropped
+  (let [declared [{:name :my-recovery :source {:type :session-failure}}
+                  {:name :my-phone :source {:type :phonehome}}
+                  {:name :triage :source {:type :manual}}]]
+    (is (= #{:triage :session-recovery} (names (with-builtins :brian declared {:nido? true :sweep? true}))))))
+
+(deftest outside-the-mothership-analysis-and-the-daily-report-are-built-in-and-the-sweep-is-not
+  (let [declared [{:name :improvement-sweep :source {:type :improvement-sweep}}]]
+    (is (= #{:session-recovery :review-analysis :daily-report}
+           (names (with-builtins :brian declared {:nido? false :sweep? false}))))
+    (is (contains? (names (with-builtins :nido declared {:nido? true :sweep? true})) :improvement-sweep)
+        "the mothership keeps its sweep")))
+
+(deftest the-nido-project-in-the-mothership-takes-up-what-is-phoned-home
+  (let [ts (with-builtins :nido [] {:nido? true :sweep? true})
+        by (into {} (map (juxt :name identity)) (filter #(= :phonehome (-> % :source :type)) ts))]
+    (is (= 2 (count by)))
+    (is (= #{{:kind "defect"} {:kind "daily-report"}} (set (map :filter (vals by)))))
+    (is (= 1 (count (filter #(= :review-analysis (:name %)) ts))))))
+
+(deftest a-fresh-mothership-has-the-nido-projects-analysis-and-sweep-triggers
+  ;; A mothership adopted on a machine with no legacy home declares no triggers: the analysis
+  ;; review-analysis enqueues for the nido project, and the sweep that plans over it, are built in.
+  (let [ts (with-builtins :nido [] {:nido? true :sweep? true})]
+    (is (every? (names ts) [:review-analysis :improvement-plan :improvement-claim]))
+    (is (= 1 (count (distinct (map :source (filter #(= :improvement-sweep (-> % :source :type)) ts)))))
+        "both legs share one source"))
+  (testing "a declared trigger of a default's name is kept in its place"
+    (let [mine {:name :review-analysis :source {:type :manual} :skill :analyze-review-loop :mine true}
+          ts   (with-builtins :nido [mine] {:nido? true :sweep? true})]
+      (is (= [mine] (filter #(= :review-analysis (:name %)) ts)))))
+  (testing "no sweep leg is supplied where the sweep does not run"
+    (is (not-any? #(= :improvement-sweep (-> % :source :type))
+                  (with-builtins :nido [] {:nido? true :sweep? false})))))

@@ -9,11 +9,13 @@
             [canvas.coordinator.record.session :as session :refer [Session]]
             [canvas.coordinator.record.standing :as standing]
             [canvas.coordinator.source.core :as queue]
+            [canvas.coordinator.source.start-failures :as start-failures]
             [canvas.coordinator.record.triggers :as triggers]
             [canvas.coordinator.record.state :refer [Path RunId SessionName WorkstreamId]]
             [canvas.coordinator.record.workstream :as workstream :refer [Workstream]]
             [canvas.coordinator.view.workstreams :as view]
             [canvas.integration.notion :refer [NotionToken]]
+            [canvas.platform.clutch :as clutch]
             [canvas.platform.project :refer [ProjectName]]
             [canvas.session.casualties :as casualties]
             [canvas.session.lifecycle :as lifecycle]
@@ -23,7 +25,9 @@
 (Kind Gate
   "A workstream that wants a person now: the category it needs them in (:needs — an ask, a
    landing, a system error), what it is waiting on, and the follow-actions available. Only an
-   ask asks a question; a landing offers Land and a failed start Retry.
+   ask asks a question; a landing offers Land and a failed start Retry. A failed start's card
+   whose kept failure start-failures' held answers under the release the clutch runs offers Retry
+   all the same, and says the failure is held on a nido defect reported home.
 
    The gate is DERIVED, never stored: a workstream has one exactly while its activity answers
    :needs-you, in the category that activity names — the core's ask where it holds one, a stopped
@@ -197,7 +201,9 @@
      start, a move their position owes — building no row — the boundary where each project's core
      reply becomes its outcome, its gates or its reason in :unavailable. A workstream its ledger
      settled is on no list, as its board row reads it settled, whatever the core still holds open."
-    {:signature [:=> [:catn] GateReading] :delegates [classify-origin workstream/record-of-state]})
+    {:signature [:=> [:catn] GateReading]
+     :delegates [classify-origin workstream/record-of-state start-failures/recoveries
+                 start-failures/running-release start-failures/held]})
   (Operation all-gates
     "The gates read-gates reads: every project's the core answered for."
     {:signature [:=> [:catn] [:vector Gate]] :delegates [read-gates]})
@@ -306,9 +312,9 @@
     {:signature [:=> [:catn [:rows-fn [:? :any]] [:projects [:? :any]]] [:vector :map]]})
   (Operation session-recovery
     "Session recovery as the Operations page shows it. The door, not the derivation: it gathers
-     kept failures, the recoveries of every project declaring a :session-failure trigger — its
-     recovery runs, archived recovery holders and recovery journal, as the recovery source reads
-     them — and that trigger's pacing, and hands them to the recovery read model."
+     kept failures, the clutch's recoveries — its recovery runs, archived recovery holders and
+     recovery journal, as the recovery source reads them — and that source's pacing, and hands
+     them to the recovery read model."
     {:signature [:=> [:catn [:opts [:? [:maybe :map]]]] :map]})
   (Operation improvement-holds
     "What holds each project's improvement sweep: one hold per improvement attempt run not yet
@@ -524,14 +530,15 @@
     {:signature [:=> [:catn [:project ProjectName] [:run-key :string] [:claim :map]] :map]})
   (Operation discharge-claim!
     "Push a revision and record what it carried, or refuse — the only path by which the
-     sweep reaches nido's main.
+     sweep reaches nido's main. Like gate!, it refuses before anything else unless the clutch it
+     runs for is the mothership, or the legacy home on a machine not yet adopted.
 
      Refuses without a standing reservation, which is what makes the veto a restriction
      rather than an instruction. Re-runnable: an interruption between the push and the last append
      leaves the claim unended, and running it again appends only for the addresses that do not
      already carry a landing, then records the claim done."
     {:signature [:=> [:catn [:project ProjectName] [:run-key :string] [:claim :map]] :map]
-     :delegates [lifecycle/advance-remote!]})
+     :delegates [lifecycle/advance-remote! clutch/current]})
   (Operation drains
     "Every open drain, as the drains index shows it, across every project or the one a scope names — with what runs on each and its slices; a project whose drains cannot be read is listed with why, never as none."
     {:signature [:=> [:catn [:scope [:maybe :string]]] [:vector :map]]})

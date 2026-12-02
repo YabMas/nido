@@ -1,0 +1,256 @@
+(ns nido.platform.clutch-test
+  (:require
+   [babashka.fs :as fs]
+   [clojure.edn :as edn]
+   [babashka.process]
+   [clojure.test :refer [deftest is testing]]
+   [nido.platform.clutch :as clutch]))
+
+(defn- refusal [f]
+  (try (f) nil (catch clojure.lang.ExceptionInfo e (:refused (ex-data e)))))
+
+(defn- with-machine [f]
+  (let [m (str (fs/create-temp-dir {:prefix "m-"}))]
+    (try (f m)
+         (finally (fs/delete-tree m)
+                  (doseq [x (fs/glob (fs/parent m) (str (fs/file-name m) ".clutches*"))] (fs/delete x))))))
+
+(def ^:private resolve-current #'clutch/resolve-current)
+
+(deftest a-machine-without-clutches-edn-is-legacy
+  (with-machine
+    (fn [m]
+      (is (= [:legacy m] (resolve-current {:machine m :home nil :cwd "/"})))
+      (is (= [:legacy "/x/home"] (resolve-current {:machine m :home "/x/home" :cwd "/"}))
+          "before adoption NIDO_HOME names the home, as today"))))
+
+(deftest register-names-the-first-clutch-the-mothership
+  (with-machine
+    (fn [m]
+      (let [a (clutch/register! {:name "mothership" :band [9000 9099]} m)
+            b (clutch/register! {:name "brian" :band [9100 9199]} m)]
+        (is (= (str m "-mothership") (:home a)) "the home is derived, never stored")
+        (is (:mothership? a))
+        (is (not (:mothership? b)) "a later clutch never is")
+        (let [raw (edn/read-string (slurp (clutch/clutches-file m)))]
+          (is (= "mothership" (:mothership raw)))
+          (is (not-any? :home (:clutches raw))))
+        (is (= #{"clutches.edn"} (set (map fs/file-name (fs/list-dir m))))
+            "the machine directory holds nothing else")))))
+
+(deftest register-locks-and-writes-beside-the-machine-directory
+  (with-machine
+    (fn [m]
+      (let [tmpdir (System/getProperty "java.io.tmpdir")
+            other  (str (fs/create-temp-dir {:prefix "other-tmp-"}))]
+        (try
+          (System/setProperty "java.io.tmpdir" other)
+          (clutch/register! {:name "mothership" :band [9000 9099]} m)
+          (is (fs/exists? (str m ".clutches.lock"))
+              "the lock is beside the machine directory, whatever the process's temp directory")
+          (is (empty? (fs/list-dir other)) "nothing of the list's is under the temp directory")
+          (finally (System/setProperty "java.io.tmpdir" tmpdir) (fs/delete-tree other))))
+      ;; a write that cannot be renamed into place leaves its temp file beside, never inside
+      (fs/set-posix-file-permissions m "r-xr-xr-x")
+      (try
+        (is (thrown? Exception (clutch/register! {:name "brian" :band [9100 9199]} m)))
+        (finally (fs/set-posix-file-permissions m "rwxr-xr-x")))
+      (is (= #{"clutches.edn"} (set (map (comp str fs/file-name) (fs/list-dir m))))
+          "the machine directory holds nothing but clutches.edn")
+      (is (seq (fs/glob (fs/parent m) (str (fs/file-name m) ".clutches.edn.tmp-*")))
+          "the temp file was written beside it"))))
+
+(deftest remove-machine-leaves-nothing-of-a-machine-directory
+  (let [m (str (fs/create-temp-dir {:prefix "m-"}))
+        outside (str (fs/create-temp-dir {:prefix "outside-"}))]
+    (try
+      (spit (str outside "/keep") "x")
+      (clutch/register! {:name "t" :band [9000 9099]} m)
+      (fs/create-sym-link (fs/path m "link") outside)
+      (spit (str m ".clutches.edn.tmp-1") "debris")
+      (clutch/remove-machine! m)
+      (is (not (fs/exists? m)))
+      (is (empty? (fs/glob (fs/parent m) (str (fs/file-name m) ".clutches*")))
+          "the lock and a stray temp file beside it go too")
+      (is (fs/exists? (str outside "/keep")) "a symlink inside is removed, not followed")
+      (finally (fs/delete-tree outside) (fs/delete-tree m)))))
+
+(deftest register-refuses
+  (with-machine
+    (fn [m]
+      (clutch/register! {:name "a" :band [9000 9099] :sources #{{:slack-channel "C1"}}} m)
+      (testing "a name already listed"
+        (is (= :name-taken (refusal #(clutch/register! {:name "a" :band [9500 9599]} m)))))
+      (testing "a band sharing a port with another's"
+        (is (= :band-overlap (refusal #(clutch/register! {:name "b" :band [9099 9200]} m)))
+            "a band holds both its ends, so sharing the other's last port overlaps")
+        (is (some? (clutch/register! {:name "b" :band [9100 9199]} m)) "an adjacent band shares none"))
+      (testing "a source another clutch owns"
+        (is (= :source-owned (refusal #(clutch/register! {:name "c" :band [9200 9299]
+                                                          :sources #{{:slack-channel "C1"}}} m)))))
+      (testing "a malformed request"
+        (is (= :bad-clutch (refusal #(clutch/register! {:name "Bad Name" :band [1 2]} m))))
+        (is (= :bad-clutch (refusal #(clutch/register! {:name "d" :band [9300 9299]} m))))
+        (is (some? (clutch/register! {:name "d" :band [9300 9300]} m)) "a one-port band holds that port")))))
+
+(deftest register-hands-over-the-current-clutchs-sources
+  (with-machine
+    (fn [m]
+      (let [a (clutch/register! {:name "a" :band [9000 9099] :sources #{{:slack-channel "C1"}}} m)]
+        (with-redefs [clutch/current (constantly [:clutch a])]
+          (clutch/register! {:name "b" :band [9100 9199] :sources #{{:slack-channel "C1"} {:slack-app "f"}}} m))
+        (is (= {{:slack-channel "C1"} "b" {:slack-app "f"} "b"}
+               (:sources (edn/read-string (slurp (clutch/clutches-file m)))))
+            "one owner per source, moved in the same write")))))
+
+(deftest current-resolves-by-home-then-cwd
+  (with-machine
+    (fn [m]
+      (clutch/register! {:name "a" :band [9000 9099]} m)
+      (clutch/register! {:name "b" :band [9100 9199]} m)
+      (is (= "b" (:name (second (resolve-current {:machine m :home (str m "-b") :cwd "/"})))))
+      (is (= "a" (:name (second (resolve-current {:machine m :home nil :cwd (str m "-a/sessions/x")})))))
+      (testing "an unregistered NIDO_HOME is refused as data, listing the clutches"
+        (let [[tag {:keys [why clutches]}] (resolve-current {:machine m :home "/tmp/elsewhere" :cwd "/"})]
+          (is (= :refused tag))
+          (is (re-find #"NIDO_HOME /tmp/elsewhere names no clutch" why))
+          (is (= #{"a" "b"} (set (map :name clutches))))))
+      (testing "no home and a cwd in no clutch's home is refused, never defaulted"
+        (is (= :refused (first (resolve-current {:machine m :home nil :cwd "/"})))))
+      (testing "a caller that needs a clutch still refuses loudly"
+        (let [refused (resolve-current {:machine m :home nil :cwd "/"})]
+          (with-redefs [clutch/current (constantly refused)]
+            (is (= :no-clutch (refusal #(clutch/service-name :core))))
+            (is (= :no-clutch (refusal #(clutch/child-env))))))))))
+
+(deftest a-malformed-list-is-refused-at-its-parse-point
+  (with-machine
+    (fn [m]
+      (spit (clutch/clutches-file m) (pr-str {:mothership "x" :clutches [{:name "a" :band [1 2]}]}))
+      (is (= :malformed-clutches (refusal #(resolve-current {:machine m :home nil :cwd "/"})))))))
+
+(deftest service-names-derive-from-the-clutch
+  (with-redefs [clutch/current (constantly [:clutch {:name "brian"}])]
+    (is (= {:unit "nido-brian-core" :label "dev.nido.brian.core"} (clutch/service-name :core))))
+  (with-redefs [clutch/current (constantly [:legacy "/h"])]
+    (is (= {:unit "nido-intake" :label "dev.nido.intake"} (clutch/service-name :intake))
+        "the legacy home keeps today's names")))
+
+(deftest claim-source-takes-only-what-no-other-clutch-owns
+  (with-machine
+    (fn [m]
+      (let [a (clutch/register! {:name "a" :band [9000 9099] :sources #{{:slack-channel "C1"}}} m)
+            b (clutch/register! {:name "b" :band [9100 9199]} m)]
+        (with-redefs [clutch/current (constantly [:clutch b])]
+          (is (= :source-owned (refusal #(clutch/claim-source! {:slack-channel "C1"}))))
+          (is (= {:source {:slack-app "f"} :owner "b"} (clutch/claim-source! {:slack-app "f"}))))
+        (with-redefs [clutch/current (constantly [:clutch a])]
+          (is (= "a" (:owner (clutch/claim-source! {:slack-channel "C1"}))) "its own source is answered")
+          (is (= :source-owned (refusal #(clutch/claim-source! {:slack-app "f"})))))))))
+
+(deftest a-child-is-handed-a-home-only-with-the-machine-directory-registering-it
+  (is (= {"NIDO_HOME" "/m-c" "NIDO_MACHINE" "/m"} (clutch/child-env {:home "/m-c" :machine "/m"})))
+  (is (= {"NIDO_HOME" "/legacy"} (clutch/child-env "/legacy")) "the legacy home has no registry")
+  (is (= "/a b|/it's\n"
+         (:out (babashka.process/shell {:out :string} "sh" "-c"
+                                       (str (clutch/shell-env {"NIDO_HOME" "/a b" "NIDO_MACHINE" "/it's"})
+                                            "sh -c 'echo \"$NIDO_HOME|$NIDO_MACHINE\"'"))))))
+
+(deftest rehome-rebases-paths-under-another-home-of-the-machine
+  ;; What adopt or split carried here names files under the home it was written in.
+  (with-machine
+    (fn [m]
+      (clutch/register! {:name "mothership" :band [9000 9099]} m)
+      (clutch/register! {:name "brian" :band [9100 9199]} m)
+      (let [here (str m "-brian")]
+        (with-redefs [clutch/current (constantly [:clutch {:name "brian" :home here :machine m}])]
+          (is (= (str here "/runs/r/_run-status.edn")
+                 (clutch/rehome (str m "/runs/r/_run-status.edn")))
+              "the legacy home adopt moved")
+          (is (= (str "status " m "/runs/r/_run-status.edn")
+                 (clutch/rehome (str "status " m "/runs/r/_run-status.edn")))
+              "a path inside a longer text is kept as written")
+          (is (= (str here "/runs/r") (clutch/rehome (str m "-mothership/runs/r")))
+              "the home split moved it out of")
+          (is (= (str here "/runs/r") (clutch/rehome (str here "/runs/r"))) "its own home stays")
+          (is (= (str m "-brianx/x") (clutch/rehome (str m "-brianx/x"))) "a home it is no prefix of")
+          (is (= "/elsewhere/x" (clutch/rehome "/elsewhere/x"))))
+        (with-redefs [clutch/current (constantly [:legacy m])]
+          (is (= (str m "/runs/r") (clutch/rehome (str m "/runs/r"))) "not adopted: as it is"))
+        ;; A defect another clutch phones home names its own home: evidence, never a record the
+        ;; mothership was carried — split moves only into the clutch it registers.
+        (let [mother (str m "-mothership")]
+          (with-redefs [clutch/current (constantly [:clutch {:name "mothership" :home mother :machine m}])]
+            (is (= (str "failed under " here "/state/brian--x/pg.log")
+                   (clutch/rehome (str "failed under " here "/state/brian--x/pg.log")))
+                "a clutch registered later keeps its paths")
+            (is (= (str mother "/runs/r") (clutch/rehome (str m "/runs/r"))) "the legacy home adopt moved")))))))
+
+(deftest a-record-names-its-homes-files-relative-to-its-home
+  ;; The person's answer: records carried between homes save home-relative paths when written.
+  (with-machine
+    (fn [m]
+      (clutch/register! {:name "mothership" :band [9000 9099]} m)
+      (clutch/register! {:name "brian" :band [9100 9199]} m)
+      (let [mother (str m "-mothership") here (str m "-brian")
+            rec    {:cwd (str mother "/sessions/nido/s") :home mother
+                    :why (str "failed under " mother "/state/x.log")
+                    :logs {(str mother "/state/x.log") "tail"}
+                    :worktree "/home/me/Code/nido-worktrees/s"}
+            enc    (clutch/home-refs mother rec)]
+        (is (= {:cwd {:home-relative "sessions/nido/s"} :home {:home-relative ""}
+                :why (str "failed under " mother "/state/x.log")
+                :logs {{:home-relative "state/x.log"} "tail"}
+                :worktree "/home/me/Code/nido-worktrees/s"}
+               enc)
+            "whole paths under the home are relative; prose and paths elsewhere are kept")
+        (with-redefs [clutch/current (constantly [:clutch {:name "brian" :home here :machine m}])]
+          (is (= {:cwd (str here "/sessions/nido/s") :home here
+                  :why (str "failed under " mother "/state/x.log")
+                  :logs {(str here "/state/x.log") "tail"}
+                  :worktree "/home/me/Code/nido-worktrees/s"}
+                 (clutch/resolve-home-refs here enc))
+              "resolved under the home that reads it")
+          (is (= {:cwd (str here "/sessions/nido/s")}
+                 (clutch/resolve-home-refs here {:cwd (str m "/sessions/nido/s")}))
+              "a value written before the encoding, wholly under the legacy home, is rebased"))))))
+
+(deftest a-home-whose-path-holds-a-space-still-names-its-files-relatively
+  (with-machine
+    (fn [m0]
+      (let [m (str m0 "/nido data")]
+        (clutch/register! {:name "mothership" :band [9000 9099]} m)
+        (clutch/register! {:name "brian" :band [9100 9199]} m)
+        (let [mother (str m "-mothership") here (str m "-brian")
+              rec    {:status (str mother "/failures/f.status")
+                      :why    (str mother "/state/x.log could not be read")}]
+          (is (= {:status {:home-relative "failures/f.status"}
+                  :why    (str mother "/state/x.log could not be read")}
+                 (clutch/home-refs mother rec))
+              "a whole path under the home is relative though the home's path holds a space; prose is kept")
+          (with-redefs [clutch/current (constantly [:clutch {:name "brian" :home here :machine m}])]
+            (is (= (str here "/failures/f.status") (clutch/rehome (str mother "/failures/f.status")))
+                "a value written before the encoding is rebased")
+            (is (= (str mother "/state/x.log could not be read")
+                   (clutch/rehome (str mother "/state/x.log could not be read")))
+                "a path inside prose is not")))))))
+
+(deftest a-file-whose-name-holds-a-space-is-a-whole-path
+  ;; Whitespace below the home does not make a value prose: a value naming a file that exists is a
+  ;; path, and one naming none — `<path> could not be read` — stays prose.
+  (with-machine
+    (fn [m]
+      (clutch/register! {:name "mothership" :band [9000 9099]} m)
+      (clutch/register! {:name "brian" :band [9100 9199]} m)
+      (let [mother (str m "-mothership") here (str m "-brian")
+            rel    "runs/r/artifacts/final report.md"]
+        (doseq [h [mother here]]
+          (fs/create-dirs (fs/parent (fs/path h rel)))
+          (spit (str (fs/path h rel)) "report"))
+        (is (= {:artifact {:home-relative rel}
+                :why      (str mother "/state/x.log could not be read")}
+               (clutch/home-refs mother {:artifact (str mother "/" rel)
+                                         :why      (str mother "/state/x.log could not be read")})))
+        (with-redefs [clutch/current (constantly [:clutch {:name "brian" :home here :machine m}])]
+          (is (= (str here "/" rel) (clutch/rehome (str mother "/" rel)))
+              "a value written before the encoding is rebased onto the file carried here"))))))

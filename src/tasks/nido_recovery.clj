@@ -1,35 +1,33 @@
 (ns tasks.nido-recovery
   "bb nido:recovery:* — the verbs a recovery session works through: read what
-   failed, restore it, land a nido fix — and the one a person uses to dismiss a
-   recovery that left its cause owed.
+   failed and restore it — and the one a person uses to dismiss a recovery that
+   left its cause owed.
 
-   The land verb is the gate, not advice. A recovery lands on nido's main with
-   nobody watching, so the verb runs the tests and the landing check itself, at
-   the exact tip it pushes, and refuses for a run whose diagnosis does not name a
-   nido defect — a skill that skipped a step cannot land around it.
-
-   Restore and land act for the recovery run calling them: `:run <id>`, else the
-   run the calling turn runs in (`NIDO_CORE_RUN`)."
+   A recovery lands nothing: a defect in nido's source it diagnoses leaves through
+   nido:phonehome, to the mothership. Restore acts for the recovery run calling
+   it: `:run <id>`, else the run the calling turn runs in (`NIDO_CORE_RUN`) —
+   filed under whichever of the clutch's projects its cause's earliest failure
+   was of."
   (:require
    [clojure.string :as str]
    [nido.coordinator.lane.restore :as restore]
-   [nido.coordinator.record.records :as records]
    [nido.coordinator.source.start-failures :as start-failures]
    [nido.platform.task-args :as task-args]
-   [nido.session.failure :as failure]
-   [nido.session.lifecycle :as lifecycle]
-   [nido.platform.jj :as jj]
-   [tasks.nido-land :as nido-land]))
+   [nido.session.failure :as failure]))
 
 (defn- run-key-of
-  "The core key of the recovery run a verb acts for, or nil when nothing names one."
+  "The core key of the recovery run a verb acts for — `run:<project>/<id>` — or nil when nothing
+   names one."
   [opts]
-  (or (some->> (:run opts) str (str "run:nido/"))
+  (or (when-let [id (some-> (:run opts) str)]
+        (when-let [r (some #(when (= id (:ws-id %)) %) (start-failures/recoveries))]
+          (str "run:" (name (:project r)) "/" id)))
       (not-empty (System/getenv "NIDO_CORE_RUN"))))
 
-(defn- cwd-of [opts]
-  (let [given (or (some-> (:cwd opts) str) (System/getProperty "user.dir"))]
-    (or (lifecycle/worktree-from-cwd given) given)))
+(defn- project-of-key
+  "The project a run key `run:<project>/<id>` is filed under."
+  [run-key]
+  (keyword (second (re-find #"^run:([^/]+)/" (str run-key)))))
 
 (defn- indent [s prefix]
   (->> (str/split-lines (str s)) (map #(str prefix %)) (str/join "\n")))
@@ -72,15 +70,16 @@
    them — and, for a cause, the recoveries that already tried it."
   [& args]
   (let [[_ opts] (task-args/split-args args)
-        cause    (some-> (:cause opts) str)
-        recs     (start-failures/recoveries :nido)
+        ;; A cause named by the key an earlier release gave it reads as the one its failures have now.
+        cause    (some-> (:cause opts) str (failure/current-cause (failure/failures)))
+        recs     (start-failures/recoveries)
         ;; Settled records are opened only when asked for: the trail is never
         ;; pruned and each record carries its log tails.
         all      (if (:all opts) (failure/failures) (start-failures/undischarged-failures recs))
         owed-ids (set (map :id (start-failures/owed all recs)))
         shown    (cond->> all
                    (not (:all opts)) (filter #(owed-ids (:id %)))
-                   cause             (filter #(= cause (failure/cause %))))]
+                   cause             (filter #(failure/of-cause? cause %)))]
     (println (str (count shown) " failure" (when (not= 1 (count shown)) "s")
                   (if (:all opts) " kept" " owed a recovery")
                   (when cause (str " for cause " cause))))
@@ -101,7 +100,7 @@
       (do (println "restore REFUSED · no recovery run: pass :run <id>, or call it from the run's own turn")
           1)
       (try
-        (let [{:keys [outcomes settled?]} (restore/restore! :nido run-key)]
+        (let [{:keys [outcomes settled?]} (restore/restore! (project-of-key run-key) run-key)]
           (if (empty? outcomes)
             (println "restore · nothing owed for this cause")
             (doseq [{:keys [failure outcome continuation failure-left note]} outcomes]
@@ -128,7 +127,8 @@
     (if-not run-id
       (do (println "dismiss REFUSED · name the recovery run: :run <id>") 1)
       (try
-        (let [{:keys [settles]} (restore/dismiss! :nido run-id (some-> (:note opts) str))]
+        (let [project (or (some #(when (= run-id (:ws-id %)) (:project %)) (start-failures/recoveries)) :nido)
+              {:keys [settles]} (restore/dismiss! project run-id (some-> (:note opts) str))]
           (println (str "dismiss · " run-id " dismissed · settles " (count settles) " failure"
                         (when (not= 1 (count settles)) "s")
                         (when (seq settles) (str ": " (str/join ", " settles)))))
@@ -137,70 +137,8 @@
           (println (str "dismiss REFUSED · " (ex-message e)))
           1)))))
 
-(defn- commit-url
-  "Where a landed commit can be read: its page on GitHub when origin is a GitHub
-   remote, else the commit id itself."
-  [cwd commit]
-  (let [{:keys [exit out]} (jj/jj! cwd "git" "remote" "list")
-        slug (when (zero? exit)
-               (some->> (str/split-lines (or out ""))
-                        (some #(when (str/starts-with? % "origin ") (second (str/split % #"\s+"))))
-                        (re-find #"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$")
-                        second))]
-    (if slug (str "https://github.com/" slug "/commit/" commit) commit)))
-
-(defn- refused [why way-out]
-  (println (str "recovery:land REFUSED · " why))
-  (println (str "\nHow to clear it:\n  " way-out))
-  1)
-
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :int]}
-  land
-  "bb nido:recovery:land [:run <id>] — land this recovery's nido fix. Refuses
-   unless the run's diagnosis names a nido defect and the worktree is nido's; then
-   lands through `nido-land/gate!` — rebase onto origin's main, bb nido:test and
-   bb nido:land:check at that tip, push — and records the :merged on the run once."
-  [& args]
-  (let [[_ opts] (task-args/split-args args)
-        cwd      (cwd-of opts)
-        session  (lifecycle/session-from-cwd cwd)
-        run-key  (run-key-of opts)
-        recorded (when run-key (records/of run-key))
-        diagnosis (last (filter #(= :session-diagnosis (:kind %)) recorded))]
-    (cond
-      (not= "nido" (some-> (:project session) name))
-      (refused (str cwd " is not a nido worktree — this verb lands only nido's own repository")
-               "a project defect is a pull request in that project, never a landing here")
-
-      (nil? run-key)
-      (refused "no recovery run" "pass :run <id>, or call it from the recovery run's own turn")
-
-      (not= :nido-defect (:verdict diagnosis))
-      (refused (str "the run's diagnosis is "
-                    (if diagnosis (name (:verdict diagnosis)) "missing")
-                    ", not a nido defect")
-               "record a :session-diagnosis naming a nido defect, with its evidence, before landing")
-
-      :else
-      (let [{:keys [landed way-out] why :refused} (nido-land/gate! cwd)]
-        (if why
-          (refused why way-out)
-          (let [title  (:out (jj/jj! cwd "log" "-r" landed "--no-graph" "-T" "description.first_line()"))
-                fresh? (not-any? #(and (= :merged (:kind %)) (= landed (:commit %))) (records/of run-key))]
-            (when fresh?
-              (records/append-to-run! run-key {:kind   :merged
-                                               :commit landed
-                                               :url    (commit-url cwd landed)
-                                               :title  (str/trim (str title))}))
-            (println (str "recovery:land ok · " (subs landed 0 12) " is on origin's main"
-                          (when fresh? ", and its landing is recorded")))
-            0))))))
-
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   restore-cmd [& args] (System/exit (apply restore args)))
-
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  land-cmd [& args] (System/exit (apply land args)))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   dismiss-cmd [& args] (System/exit (apply dismiss args)))

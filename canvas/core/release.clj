@@ -3,6 +3,8 @@
    claims are in canvas.claims.core-cutover."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.platform.clutch :as clutch]
+            [canvas.platform.core :as core]
             [canvas.platform.process :as process]
             [fukan.common.typing.malli]))
 
@@ -17,8 +19,9 @@
    It supplies the conductor rules the readers that ask nido's own verbs in the checkout: what the
    recipe owes a workstream, and a drain's coordinator brief."
   (Operation nido-home
-    "The nido home: NIDO_HOME, else ~/.nido."
-    {:signature [:=> [:catn] :string]})
+    "The current clutch's home, as platform-clutch resolves it."
+    {:signature [:=> [:catn] :string]
+     :delegates [clutch/current]})
   (Operation paths
     "The core's paths under a nido home: its store, socket, turns, releases and the live link."
     {:signature [:=> [:catn [:home [:? :string]]] :map]})
@@ -33,15 +36,21 @@
   (Operation fold-changed?
     "Whether release `b` folds events differently from release `a`: their domains differ."
     {:signature [:=> [:catn [:a [:maybe :string]] [:b :string]] :boolean]})
+  (Operation store-format
+    "The store format a release writes: the format-version its store declares, or 0 for a release
+     from before the store declared one."
+    {:signature [:=> [:catn [:dir [:maybe :string]]] :int]})
   (Operation gate
     "Why a store and this release may not serve, as data; empty when they may: the store opens at
      its schema, a sample of workstreams folds to the state stored for them, and each executor and
      the session verb answer."
     {:signature [:=> [:catn [:store :map] [:checks :map]] [:sequential :map]]})
   (Operation install-release!
-    "Copy a checkout's deps.edn, src/ and resources/ into a named release, and answer its
-     directory. A release already installed is left as it is."
-    {:signature [:=> [:catn [:paths :map] [:from-dir :string] [:rev :string]] :string]})
+    "Copy a checkout's bb.edn, deps.edn, src/ and resources/ into a named release, recording in it,
+     through platform-core's mark-source!, the checkout it was copied from, and answer its directory.
+     A release already installed is left as it is."
+    {:signature [:=> [:catn [:paths :map] [:from-dir :string] [:rev :string]] :string]
+     :delegates [core/mark-source!]})
   (Operation serving?
     "Whether the daemon answers on its socket within `timeout-ms`, as the named release when given."
     {:signature [:=> [:catn [:paths :map] [:timeout-ms :int]] :boolean]})
@@ -50,9 +59,16 @@
      gate refuses, or when the old coordinator could run beside it."
     {:signature [:=> [:catn [:opts :map]] :any]})
   (Operation upgrade!
-    "Make a release of a checkout live, or restore the one that ran: stop the daemon, rebuild the
-     stored state when the fold changed, start it, and keep the release only if it serves in time.
-     Answers {:live rev} or {:restored previous-rev :why}."
+    "Make a release of a checkout live for all three of a clutch's services, or restore the one
+     that ran for all three: stop the daemon, rebuild the stored state when the fold changed, point
+     the live link at the release, start the core, and, once it serves in time, run the caller's
+     :start-others! — the start of the intake host and the dashboard on what the live link points
+     at. The release is kept only when the core serves and :start-others! answers that both serve;
+     otherwise the core is stopped, the store converted back with the new release's :decode-store!
+     when that release writes a later store format than the previous one, the previous release is
+     linked back (its state rebuilt when the fold changed), the core is started on it and the
+     caller's :restore-others! puts the intake host and the dashboard back on it. Answers
+     {:live rev} or {:restored previous-rev :why}."
     {:signature [:=> [:catn [:opts :map]] :map]})
   (Operation session-claims
     "The processes live sessions claim under a nido home, each with the owner its claiming record
@@ -70,8 +86,9 @@
      roots, each with its descendants."
     {:signature [:=> [:catn [:in :map]] [:vector :int]]})
   (Operation sweep!
-    "At start, once the runs recorded running are read, end every process in nido-core.service
-     other than the core's JVM that no running run and no live session claims, judged then. Only
-     the unit's own main process sweeps."
+    "At start, once the runs recorded running are read, end every process in the core's unit —
+     the current clutch's core service, as platform-clutch names it — other than the core's JVM
+     that no running run and no live session claims, judged then. Only the unit's own main process
+     sweeps."
     {:signature [:=> [:catn [:paths :map] [:run-pids [:sequential :int]]] :any]
-     :delegates [leftovers session-claimed-pids process/cgroup-of process/cgroup-pids]}))
+     :delegates [leftovers session-claimed-pids clutch/service-name process/cgroup-of process/cgroup-pids]}))

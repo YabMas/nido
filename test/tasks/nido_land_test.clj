@@ -476,3 +476,16 @@
                                                :unconfirmed []}}})]
     (is (zero? code))
     (is (str/includes? out "1 premise(s) confirmed"))))
+
+(deftest the-landing-checks-act-for-the-clutch-that-lands
+  ;; They run in the landing's workspace, outside the home: a mothership resolved from cwd hands
+  ;; itself on, or nido:test and nido:land:check resolve no clutch.
+  (let [seen (atom [])]
+    (with-redefs [nido.platform.clutch/current (constantly [:clutch {:name "mothership" :home "/tmp/m-mothership"
+                                                                     :machine "/tmp/m"}])
+                  babashka.process/shell       (fn [opts & _] (swap! seen conj (:extra-env opts)) {:exit 0})]
+      (#'tasks.nido-land/run-tests "/tmp/land-tree" nil)
+      (#'tasks.nido-land/run-check "/tmp/land-tree" "/tmp/ws")
+      (is (= [{"NIDO_HOME" "/tmp/m-mothership" "NIDO_MACHINE" "/tmp/m"}
+              {"NIDO_HOME" "/tmp/m-mothership" "NIDO_MACHINE" "/tmp/m"}]
+             @seen)))))

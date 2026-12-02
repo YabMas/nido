@@ -19,9 +19,11 @@
    the chat giving one at each agent start — runs there, and when that source gives none the
    start fails as an error on the conversation with no session brought up; only a chat with no
    :dir runs in its session's worktree, brought up before each agent start — by the function the
-   chat's caller names for it, or on the project's defaults. The transcript is never stored: a
-   conversation whose process is gone is loaded again by id, and its history replays through
-   the same fold."
+   chat's caller names for it, or on the project's defaults. nido never stores the agent's own
+   transcript: a conversation whose process is gone is loaded again by id, and its history
+   replays through the same fold. A chat given a :history-file keeps the history it shows there. Its ACP session id is kept in the file the chat's :id-file names when it has
+   one, so a caller can keep a conversation's id beside what else it keeps for it, and otherwise
+   under the home's chats/."
   (Operation transcript "A chat's transcript as it stands."
     {:signature [:=> [:catn [:chat :map]] acp/Conversation]})
   (Operation image
@@ -66,7 +68,8 @@
   "A session's code, served as a dashboard by a process of its own.
 
    HIDES how a preview is built — its classpath from the session's runtime checkout and the
-   serving process's dependency jars, its port — and that a refresh is a sync of that checkout
+   serving process's dependency jars, its port, which platform-process picks in the clutch's band and
+   holds for the preview until it stops — and that a refresh is a sync of that checkout
    followed by a restart. A caller that frames a preview inside its own page reaches it by
    forwarding, so the page keeps one origin; a caller that opens a whole page of the preview asks
    for its loopback URL, so the page and every request it makes are the preview's own. A preview

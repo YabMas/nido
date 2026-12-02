@@ -4,6 +4,7 @@
             [babashka.process :as p]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [nido.platform.clutch :as clutch]
             [nido.session.change :as change]))
 
 (defn- sh! [dir & args]
@@ -167,3 +168,16 @@
       (deref publisher 10000 nil)
       (is (not (p/alive? publisher)) "its publisher has ended")
       (is (wait-for (fs/path dir "finished") 10000) "and the landing ran on to its end"))))
+
+(deftest publishing-acts-for-the-clutch-that-asks-for-it
+  ;; bb nido:land runs in the session's worktree, outside the home: it is handed the clutch.
+  (let [dir  (fake-land!)
+        opts (atom nil)
+        real p/process]
+    (with-redefs [clutch/current               (constantly [:clutch {:name "m" :home "/tmp/x-m" :machine "/tmp/x"}])
+                  change/worktree              (fn [_ _] dir)
+                  p/process                    (fn [& [cmd o :as args]]
+                                                 (when (some #{"nido:land"} cmd) (reset! opts o))
+                                                 (apply real args))]
+      (is (= 3 (change/publish! :p "s" "abc" (fn [_]))))
+      (is (= {"NIDO_HOME" "/tmp/x-m" "NIDO_MACHINE" "/tmp/x"} (:extra-env @opts))))))

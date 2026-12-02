@@ -3807,3 +3807,22 @@
                     (let [g (first (filter #(= id (:ws-id %)) (:gates (work/read-gates))))]
                       (is (= :system-error (:needs g)) "a stall, carded as a system error")
                       (is (= [:wake] (map :id (:actions g)))))))))))))))
+
+(deftest a-run-names-its-home-paths-as-whole-values-not-in-its-prose
+  ;; A run queued before adopt or split moves it starts in another home: the status file, the
+  ;; artifacts directory and any home path its payload names must reach its agent as that home's,
+  ;; so they travel as whole values the store names home-relatively, never inside the text.
+  (let [sent (atom nil)
+        home (str (cstate/nido-root))]
+    (with-redefs [nido.coordinator.work.core/request! (fn [req] (reset! sent req) {:admitted? true})
+                  nido.coordinator.work.core/admitted? (constantly true)]
+      (work/start-run! {:project :nido
+                        :trigger {:name :recover :skill :recover-session :session-name-prefix "recover-"
+                                  :payload "Failures: {{event/failures}}"}
+                        :payload {:id "c-1" :failures {:home-relative "failures/f1.edn"}}}))
+    (let [{:keys [instructions paths]} (get-in @sent [:command :spec])]
+      (is (not (str/includes? instructions home)) "no path of this home inside the text")
+      (is (str/includes? instructions "{{path/status}}"))
+      (is (= (str home "/failures/f1.edn") (get paths "0")))
+      (is (str/starts-with? (get paths "status") (str home "/")))
+      (is (str/starts-with? (get paths "artifacts") (str home "/"))))))

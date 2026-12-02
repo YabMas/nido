@@ -12,7 +12,8 @@
 (Module nido-template
   "bb task entry points for `nido-template`."
   (Operation init
-    "Initialize a fresh template cluster for a project."
+    "Initialize a fresh template cluster for a project, on a port platform-process picks in the
+     clutch's band and the port ledger holds for the template."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation refresh
     "Refresh the template cluster by running the project's declared"

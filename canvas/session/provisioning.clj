@@ -40,8 +40,9 @@
      admission, writing nothing — so a caller about to stop services can be refused first; returns
      the commit it admitted, the candidate a later refresh writes from."
     {:signature [:=> [:catn [:instance-id InstanceId] [:members [:map-of :string [:maybe :string]]] [:admit! :any]] :string]})
-  (Operation remove! "Forget a runtime's checkout workspace and delete its directory."
-    {:signature [:=> [:catn [:instance-id InstanceId] [:from [:maybe Path]]] :nil]
+  (Operation remove! "Forget a runtime's checkout workspace and delete its directory, answering why
+    the forget failed, or nil."
+    {:signature [:=> [:catn [:instance-id InstanceId] [:from [:maybe Path]]] [:maybe :string]]
      :delegates [checkout-dir git-dir]}))
 
 (Module session-engine

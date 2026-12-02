@@ -4,13 +4,17 @@
   (:require
    [babashka.fs]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.session.engine :as engine]
    [nido.session.launcher :as launcher]
    [nido.platform.io]
    [nido.platform.process]
    [nido.session.links :as links]
    [nido.session.state :as state]))
+
+;; These tests pin ports outside the run's clutch band, as a machine not yet adopted picks them.
+(use-fixtures :each (fn [f] (with-redefs [nido.platform.process/rest-of-band (constantly nil)] (f))))
+
 
 (def ^:private services
   [{:type :config-file :name :local-edn}

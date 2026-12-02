@@ -905,6 +905,11 @@
      been shown. A quiet round holding one goes on to its warden: unruled, the residual was open
      work no fixer was handed, and a run could end on it."
     {:signature [:=> [:catn [:declines :any]] [:sequential :map]]})
+  (Operation unshown-siblings
+    "The SIBLING lines a fixer named beside an edit it landed that no warden has been shown. A
+     sibling is open work only a warden can place, so a quiet round holding one goes on to its
+     warden rather than ending the run clean."
+    {:signature [:=> [:catn [:carried :any]] [:sequential :map]]})
   (Operation handed-residuals
     "The unruled residuals a warden shown them left without a ruling, ruled `fix` again with
      the fixer's words on what is still owed, so the next fixer is handed them rather than a

@@ -48,7 +48,7 @@
             ["nido:followup:list"      "Open follow-ups, worst-decay first"]]}
 
    {:title "UI"
-    :tasks [["nido:ui" "[:port 8800] — start the nido dashboard"]]}
+    :tasks [["nido:ui" "start the nido dashboard on its clutch's band's first port (8800 before adoption)"]]}
 
 ])
 

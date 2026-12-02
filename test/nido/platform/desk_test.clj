@@ -158,3 +158,11 @@
         (is (= #{3234 4242} (apply-forwards! "ctl" "h" #{4866 3234} #{3234 4242} #{8800})))
         (is (= #{["cancel" 4866] ["forward" 4242]} (set @calls))
             "a gone port is cancelled, a new one added, a kept one left alone")))))
+
+(deftest the-remote-stream-is-given-its-clutchs-home-with-the-machine-directory-registering-it
+  (let [env (#'desk/remote-env "w" "/srv/m")]
+    (is (= "/srv/m /srv/m-w\n"
+           (sh-eval (str env "sh -c 'echo \"$NIDO_MACHINE $NIDO_HOME\"'")))))
+  (testing "by default the host's own ~/.nido, expanded there"
+    (is (= (str (System/getenv "HOME") "/.nido " (System/getenv "HOME") "/.nido-w\n")
+           (sh-eval (str (#'desk/remote-env "w" nil) "sh -c 'echo \"$NIDO_MACHINE $NIDO_HOME\"'"))))))

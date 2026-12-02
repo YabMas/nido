@@ -89,6 +89,11 @@
   (Operation split-key
     "The project and workstream id of a core key, or nil — a run's or a journal's key included."
     {:signature [:=> [:catn [:k :string]] [:maybe [:tuple :string :string]]]})
+  (Operation key-project
+    "The project any core key names — a workstream's, a run's or a journal's — or nil: the one
+     reading of a key's project, for whatever sorts keys by project."
+    {:signature [:=> [:catn [:k :string]] [:maybe :string]]
+     :delegates [run-key?]})
   (Operation socket
     "The daemon's command socket."
     {:signature [:=> [:catn] :string]})

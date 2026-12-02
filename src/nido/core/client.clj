@@ -71,6 +71,19 @@
   (let [i (str/index-of (str k) "/")]
     (when (and i (pos? i) (workstream-key? k)) [(subs k 0 i) (subs k (inc i))])))
 
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]} key-project
+  "The project any core key names — a workstream's `<project>/<id>`, a run's `run:<project>/<id>`
+   a review loop's `loop:<project>/<run-id>` or a journal's `journal:<project>/<name>` — or nil
+   when it names none."
+  [k]
+  (let [k (str k)
+        k (cond (run-key? k)                        (subs k (count run-prefix))
+                (str/starts-with? k loop-prefix)    (subs k (count loop-prefix))
+                (str/starts-with? k journal-prefix) (subs k (count journal-prefix))
+                :else                               k)
+        i (str/index-of k "/")]
+    (when (and i (pos? i)) (subs k 0 i))))
+
 (defn ^{:malli/schema [:=> [:cat] :string]} socket
   "The core daemon's command socket."
   []

@@ -1,20 +1,31 @@
 (ns canvas.platform.core
-  "Self-spec: `nido.platform.core` — the nido home, and the seam tests redirect.
+  "Self-spec: `nido.platform.core` — paths under the current clutch's home, and the seam tests
+   redirect.
 
-   The floor's floor: everything that needs to know where `~/.nido` is asks here, and nothing
-   here asks anything else in the project."
+   The home itself is platform-clutch's to resolve; this module builds paths under it."
   (:require [fukan.common.vocab.code.operation :refer [Operation]]
-            [fukan.common.vocab.code.module :refer [Module]]))
+            [fukan.common.vocab.code.module :refer [Module]]
+            [canvas.platform.clutch :as clutch]))
 
 (Module platform-core
   "Where nido lives on disk, and the single redirect seam for pointing a test run elsewhere."
   (Operation nido-home
-    "The nido home directory — ~/.nido, or $NIDO_HOME."
+    "The current clutch's home directory, as platform-clutch resolves it."
+    {:signature [:=> [:catn] :string]
+     :delegates [clutch/current]})
+  (Operation mark-source!
+    "Record, in a copy of the nido checkout, the checkout it was copied from — the record
+     nido-source-dir reads in that copy."
+    {:signature [:=> [:catn [:copy-dir :string] [:from-dir :string]] :nil]})
+  (Operation loaded-root
+    "The directory this namespace was loaded from — in a process that runs a release, the
+     release's copy. What a reading of the code a process runs takes."
     {:signature [:=> [:catn] :string]})
   (Operation nido-source-dir
-    "The directory holding nido's bb.edn, derived from where this namespace was loaded so it is
-     right regardless of the caller's cwd."
-    {:signature [:=> [:catn] :string]})
+    "The nido checkout: loaded-root, or, when that is a copy mark-source! marked, the checkout it
+     records. What the verbs, hooks and skills a process hands an agent take."
+    {:signature [:=> [:catn] :string]
+     :delegates [loaded-root]})
   (Operation lasting-source-dir
     "The nido tree a process meant to outlive its caller runs from: the source checkout of the jj
      workspace nido was loaded from, else that tree — a run's worktree goes when its run does."
@@ -28,7 +39,7 @@
     {:signature [:=> [:catn] :string]
      :delegates [nido-home]})
   (Operation project-file
-    "Path to a per-project definition file under ~/.nido/projects/<project>/."
+    "Path to a per-project definition file under the home's projects/<project>/."
     {:signature [:=> [:catn [:project [:or :string :keyword]] [:filename :string]] :string]
      :delegates [nido-root]})
   (Operation log-step
@@ -38,6 +49,6 @@
     "The current instant as an ISO-8601 string."
     {:signature [:=> [:catn] :string]})
   (Operation ensure-nido-home!
-    "Create the ~/.nido skeleton, returning the home path."
+    "Create the current clutch's home skeleton, returning the home path."
     {:signature [:=> [:catn] :string]
      :delegates [nido-home log-step]}))

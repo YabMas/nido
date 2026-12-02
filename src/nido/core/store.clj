@@ -39,7 +39,8 @@
             [clojure.string :as str]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]
-            [nido.core.domain :as d])
+            [nido.core.domain :as d]
+            [nido.platform.clutch :as clutch])
   (:import [java.sql Connection]))
 
 ;; ── schema ───────────────────────────────────────────────────────────────────
@@ -135,7 +136,7 @@
       data    TEXT NOT NULL)"
    "CREATE INDEX IF NOT EXISTS summaries_by_project ON summaries(project, asking)"])
 
-(declare backfill-summaries! backfill-records! bound-legacy-streams! entry-contents)
+(declare backfill-summaries! backfill-records! bound-legacy-streams! entry-contents encode-entries!)
 
 (defn- exec! [^Connection c sql] (with-open [st (.createStatement c)] (.execute st sql)))
 
@@ -158,6 +159,25 @@
         (exec! tx "INSERT INTO units(ws, id, status, held) SELECT ws, id, status, held FROM units_keep")
         (exec! tx "DROP TABLE units_keep")))))
 
+(defn- home-of
+  "The home a store at `path` belongs to: the directory its database lies two levels under
+   (<home>/core/core.db)."
+  [path]
+  (some-> (io/file (str path)) .getAbsoluteFile .getParentFile .getParentFile str))
+
+(defn- enc
+  "`x` as the store writes it: EDN, with every path under `home` named relative to it, so a
+   workstream moved into another home's store names its files there."
+  [home x]
+  (pr-str (clutch/home-refs home x)))
+
+(defn- dec*
+  "EDN `s` the store wrote, read with its home-relative paths resolved under `home` — and a path
+   written before that encoding rebased whole when it lies under a home this clutch's records can
+   have been carried from."
+  [home s]
+  (clutch/resolve-home-refs home (edn/read-string s)))
+
 (defn- connect ^Connection [path]
   (io/make-parents (io/file path))
   (jdbc/get-connection {:dbtype "sqlite" :dbname (str path)}))
@@ -178,10 +198,11 @@
     (exec! c "PRAGMA synchronous=FULL")
     (widen-unit-status! c)
     (doseq [s schema] (exec! c s))
-    (backfill-summaries! c)
-    (backfill-records! c)
-    (bound-legacy-streams! c)
-    {:conn c :path (str path) :id (store-id path)}))
+    (encode-entries! c (home-of path))
+    (backfill-summaries! c (home-of path))
+    (backfill-records! c (home-of path))
+    (bound-legacy-streams! c (home-of path))
+    {:conn c :path (str path) :id (store-id path) :home (home-of path)}))
 
 (defn ^{:malli/schema [:=> [:cat :string] :map]} open-reader
   "Open the store at `path` for reading only. Under WAL a reader sees the last committed state and
@@ -189,7 +210,7 @@
   [path]
   (let [c (connect path)]
     (exec! c "PRAGMA query_only=1")
-    {:conn c :path (str path) :id (store-id path)}))
+    {:conn c :path (str path) :id (store-id path) :home (home-of path)}))
 
 (defn ^{:malli/schema [:=> [:cat :map] :nil]} close
   "Close a store opened by `open` or `open-reader`."
@@ -227,12 +248,95 @@
     (doseq [k [:units :turns :asks :binds], r (get rows k)]
       (jdbc/execute! c (into [(row-sql k)] r)))))
 
+;; The on-disk format this release writes, kept as the store's user_version: 1 names every path
+;; under the home relatively in every column (`enc`), the entries' bodies included; a store at 0 is
+;; a release before that's: raw entry bodies, absolute paths. `nido.core.release` reads the number
+;; from a release's source, so it stays a literal on the definition's own line, to tell whether a
+;; rollback must convert the store back (`decode-store!`).
+(def format-version 1)
+
+(defn- store-version [c]
+  (:user_version (jdbc/execute-one! c ["PRAGMA user_version"] {:builder-fn rs/as-unqualified-lower-maps})))
+
+(defn- entries-encoded?
+  "Whether the entries table holds its bodies as every other column holds its values (`enc`): a
+   store written before that keeps each body as its raw text, until `encode-entries!` runs."
+  [c]
+  (pos? (store-version c)))
+
 (defn- insert-entries!
-  "Keep the content of every entry `events` append to workstream `ws`. An entry already kept
-   under its seq refuses the insert, so nothing can rewrite one."
-  [c ws events]
+  "Keep the content of every entry `events` append to workstream `ws` as `enc` writes it under
+   `home`, so `read-entries` decodes it to exactly the text appended, whatever the body is — prose,
+   a whole path, serialized data. An entry already kept under its seq refuses the insert, so
+   nothing can rewrite one."
+  [c home ws events]
   (doseq [{:keys [event row content]} events :when (= :entry-appended event)]
-    (jdbc/execute! c ["INSERT INTO entries(ws,seq,content) VALUES (?,?,?)" ws (:seq row) content])))
+    (jdbc/execute! c ["INSERT INTO entries(ws,seq,content) VALUES (?,?,?)" ws (:seq row) (enc home content)])))
+
+(defn- encode-entries!
+  "Bring a store written before entries were kept through `enc` to it: every body kept as raw
+   text is written again as `enc` writes it under `home`, once. Runs at `open`, before anything
+   else writes."
+  [c home]
+  (when-not (entries-encoded? c)
+    (jdbc/with-transaction [tx c]
+      (doseq [{:keys [ws seq content]} (jdbc/execute! tx ["SELECT ws, seq, content FROM entries"]
+                                                      {:builder-fn rs/as-unqualified-lower-maps})]
+        (jdbc/execute! tx ["UPDATE entries SET content = ? WHERE ws = ? AND seq = ?" (enc home content) ws seq]))
+      (exec! tx (str "PRAGMA user_version = " format-version)))))
+
+(def ^:private encoded-columns
+  "Every column `enc` writes, as [table key-columns value-column]."
+  [["events" ["pos"] "data"]
+   ["workstreams" ["ws"] "state"]
+   ["commands" ["key"] "outcome"]
+   ["summaries" ["ws"] "data"]
+   ["records" ["stream" "seq"] "content"]])
+
+(defn ^{:malli/schema [:=> [:cat :string] :int]} decode-store!
+  "Convert the store at `path` back to format 0, the format of a release before `format-version`
+   1, for a rollback onto such a release (`nido.core.release/upgrade!`): every column `enc` wrote is
+   written again as plain EDN with its paths absolute under the store's home, and every entry body
+   as its raw text, in one transaction, and the store's user_version cleared. A store already at 0
+   is left as it is. Connects without `open`, which would encode it again. Answers the number of
+   values rewritten."
+  [path]
+  (let [home (home-of path)]
+    (with-open [c (connect path)]
+      (if-not (entries-encoded? c)
+        0
+        (jdbc/with-transaction [tx c]
+          (let [n (volatile! 0)
+                q #(jdbc/execute! tx [%] {:builder-fn rs/as-unqualified-lower-maps})]
+            (doseq [[table ks col] encoded-columns
+                    row (q (str "SELECT " (str/join ", " ks) ", " col " FROM " table))]
+              (jdbc/execute! tx (into [(str "UPDATE " table " SET " col " = ? WHERE "
+                                            (str/join " AND " (map #(str % " = ?") ks)))
+                                       (pr-str (dec* home (get row (keyword col))))]
+                                      (map #(get row (keyword %)) ks)))
+              (vswap! n inc))
+            (doseq [{:keys [ws seq content]} (q "SELECT ws, seq, content FROM entries")]
+              (let [v (dec* home content)]
+                (jdbc/execute! tx ["UPDATE entries SET content = ? WHERE ws = ? AND seq = ?"
+                                   (if (string? v) v (pr-str v)) ws seq])
+                (vswap! n inc)))
+            (exec! tx "PRAGMA user_version = 0")
+            @n))))))
+
+(defn- read-entries
+  "The kept content of workstream `ws`'s entries — the one at `n` when given, else every one — by
+   seq, decoded under `home` as `insert-entries!` encoded it there (`dec*`), or, from a store not
+   yet brought to that encoding, its raw text resolved (`clutch/resolve-home-refs`). Every reader
+   of the entries table but the raw copy between stores reads through this, so none compares or
+   answers an encoded body."
+  ([c home ws] (read-entries c home ws nil))
+  ([c home ws n]
+   (let [decode (if (entries-encoded? c) #(dec* home %) #(clutch/resolve-home-refs home %))]
+     (into {} (map (fn [{:keys [seq content]}] [seq (decode content)]))
+           (jdbc/execute! c (if n
+                              ["SELECT seq, content FROM entries WHERE ws = ? AND seq = ?" ws n]
+                              ["SELECT seq, content FROM entries WHERE ws = ?" ws])
+                          {:builder-fn rs/as-unqualified-lower-maps})))))
 
 (defn- appended-records
   "The records `events` append, each with the seq it was given. An event committed before records
@@ -244,18 +348,18 @@
     (map-indexed (fn [i {:keys [record seq]}] (assoc record :seq (or seq (+ n0 i 1)))) evs)))
 
 (defn- insert-records!
-  "Keep every record `events` append to stream `ws` by (stream, seq). A record already kept under
-   its seq refuses the insert, so nothing can rewrite one."
-  [c ws events count-after]
+  "Keep every record `events` append to stream `ws` by (stream, seq), as `enc` writes it under
+   `home`. A record already kept under its seq refuses the insert, so nothing can rewrite one."
+  [c home ws events count-after]
   (doseq [r (appended-records events count-after)]
     (jdbc/execute! c ["INSERT INTO records(stream,seq,kind,content) VALUES (?,?,?,?)"
-                      ws (:seq r) (str (symbol (:kind r))) (pr-str r)])))
+                      ws (:seq r) (str (symbol (:kind r))) (enc home r)])))
 
 (defn- backfill-records!
   "Give every stream that has appended records and whose rows the records table lacks those rows,
    from its events: a store written before the table existed reads its records from the first
    open."
-  [c]
+  [c home]
   (let [missing (jdbc/execute! c ["SELECT w.ws, w.state FROM workstreams w
                                    WHERE (w.ws LIKE 'run:%' OR w.ws LIKE 'journal:%' OR w.ws LIKE 'loop:%')
                                      AND NOT EXISTS (SELECT 1 FROM records r WHERE r.stream = w.ws)"]
@@ -263,10 +367,10 @@
     (when (seq missing)
       (jdbc/with-transaction [tx c]
         (doseq [{:keys [ws state]} missing
-                :let [evs (mapv (comp edn/read-string :data)
+                :let [evs (mapv #(dec* home (:data %))
                                 (jdbc/execute! tx ["SELECT data FROM events WHERE ws = ? ORDER BY pos" ws]
                                                {:builder-fn rs/as-unqualified-lower-maps}))]]
-          (insert-records! tx ws evs (d/record-count (edn/read-string state))))))))
+          (insert-records! tx home ws evs (d/record-count (dec* home state))))))))
 
 (declare put-summary! parsed)
 
@@ -275,7 +379,7 @@
    into the shape a stream keeps now (`d/without-records`): a store written before records were
    kept by (stream, seq) would otherwise re-serialize all of a stream's earlier records on its every
    append. After `backfill-records!`, which reads a legacy state's count to number its records."
-  [c]
+  [c home]
   (let [legacy (jdbc/execute! c ["SELECT w.ws, w.state FROM workstreams w LEFT JOIN summaries s ON s.ws = w.ws
                                   WHERE (w.ws LIKE 'run:%' OR w.ws LIKE 'journal:%' OR w.ws LIKE 'loop:%')
                                     AND (w.state LIKE '%:records %' OR s.data LIKE '%:records %')"]
@@ -283,11 +387,11 @@
     (when (seq legacy)
       (jdbc/with-transaction [tx c]
         (doseq [{:keys [ws state]} legacy
-                :let [s (edn/read-string state)
+                :let [s (dec* home state)
                       b (d/without-records s)]]
           (when-not (identical? s b)
-            (jdbc/execute! tx ["UPDATE workstreams SET state = ? WHERE ws = ?" (pr-str b) ws]))
-          (put-summary! tx ws b)))
+            (jdbc/execute! tx ["UPDATE workstreams SET state = ? WHERE ws = ?" (enc home b) ws]))
+          (put-summary! tx home ws b)))
       ;; States were rewritten in place, positions unmoved: nothing parsed before holds.
       (reset! parsed {}))))
 
@@ -299,24 +403,24 @@
 (defn- put-summary!
   "Keep `state`'s summary (`nido.core.domain/summary`) as workstream `ws`'s row of the summaries
    table, under the project its key names."
-  [c ws state]
+  [c home ws state]
   (let [sm (d/summary state)]
     (jdbc/execute! c ["INSERT INTO summaries(ws,project,asking,data) VALUES (?,?,?,?)
                        ON CONFLICT(ws) DO UPDATE SET project = excluded.project,
                          asking = excluded.asking, data = excluded.data"
-                      ws (project-of ws) (if (:asking? sm) 1 0) (pr-str sm)])))
+                      ws (project-of ws) (if (:asking? sm) 1 0) (enc home sm)])))
 
 (defn- backfill-summaries!
   "Give every workstream the summaries table holds no row for its summary, from its stored state:
    a store written before the table existed reads whole from the first open."
-  [c]
+  [c home]
   (let [missing (jdbc/execute! c ["SELECT w.ws, w.state FROM workstreams w
                                    LEFT JOIN summaries s ON s.ws = w.ws WHERE s.ws IS NULL"]
                                {:builder-fn rs/as-unqualified-lower-maps})]
     (when (seq missing)
       (jdbc/with-transaction [tx c]
         (doseq [{:keys [ws state]} missing]
-          (put-summary! tx ws (edn/read-string state)))))))
+          (put-summary! tx home ws (dec* home state)))))))
 
 (defn- violation-rows [c]
   (jdbc/execute! c ["SELECT ws, ask, violation FROM violations"]
@@ -334,24 +438,24 @@
    written and the exception is rethrown, so a caller is never answered for a batch that did not
    commit."
   [store batch]
-  (let [^Connection c (:conn store)]
+  (let [^Connection c (:conn store) home (:home store)]
     (jdbc/with-transaction [tx c]
       (let [last-pos (volatile! 0)
             positions (volatile! [])]
         (doseq [{:keys [key ws events outcome state]} batch]
           (doseq [e events]
-            (jdbc/execute! tx ["INSERT INTO events(ws,cmd_key,data) VALUES (?,?,?)" ws key (pr-str e)])
+            (jdbc/execute! tx ["INSERT INTO events(ws,cmd_key,data) VALUES (?,?,?)" ws key (enc home e)])
             (vreset! last-pos (:pos (jdbc/execute-one! tx ["SELECT last_insert_rowid() AS pos"]
                                                        {:builder-fn rs/as-unqualified-lower-maps}))))
-          (insert-entries! tx ws events)
-          (insert-records! tx ws events (d/record-count state))
-          (jdbc/execute! tx ["INSERT INTO commands(key,ws,outcome) VALUES (?,?,?)" key ws (pr-str outcome)])
+          (insert-entries! tx home ws events)
+          (insert-records! tx home ws events (d/record-count state))
+          (jdbc/execute! tx ["INSERT INTO commands(key,ws,outcome) VALUES (?,?,?)" key ws (enc home outcome)])
           (when (seq events)
             (jdbc/execute! tx ["INSERT INTO workstreams(ws,state,pos) VALUES (?,?,?)
                                 ON CONFLICT(ws) DO UPDATE SET state = excluded.state, pos = excluded.pos"
-                               ws (pr-str state) @last-pos])
+                               ws (enc home state) @last-pos])
             (replace-rows! tx ws state)
-            (put-summary! tx ws state))
+            (put-summary! tx home ws state))
           (vswap! positions conj (when (seq events) @last-pos)))
         (when-let [v (seq (violation-rows tx))]
           (throw (ex-info "commit breaks a store constraint" {:violations (vec v)})))
@@ -374,7 +478,7 @@
       st
       (when-let [{:keys [state pos]} (jdbc/execute-one! (:conn store) ["SELECT state, pos FROM workstreams WHERE ws = ?" ws]
                                                         {:builder-fn rs/as-unqualified-lower-maps})]
-        (let [st (edn/read-string state)]
+        (let [st (dec* (:home store) state)]
           (swap! parsed assoc k [pos st])
           st)))))
 
@@ -383,7 +487,7 @@
   [store key]
   (some-> (jdbc/execute-one! (:conn store) ["SELECT outcome FROM commands WHERE key = ?" key]
                              {:builder-fn rs/as-unqualified-lower-maps})
-          :outcome edn/read-string))
+          :outcome (->> (dec* (:home store)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :string] :map]} state
   "Workstream `ws`'s committed state; the empty state for a workstream with no events."
@@ -414,7 +518,7 @@
    a small row per workstream, never a state."
   [store project]
   (into {}
-        (map (fn [{:keys [ws data]}] [ws (edn/read-string data)]))
+        (map (fn [{:keys [ws data]}] [ws (dec* (:home store) data)]))
         (jdbc/execute! (:conn store) ["SELECT ws, data FROM summaries WHERE project = ? ORDER BY ws" project]
                        {:builder-fn rs/as-unqualified-lower-maps})))
 
@@ -456,7 +560,7 @@
   (let [kinds (set newest-of)
         rows  (into []
                     (keep (fn [{:keys [ws pos data]}]
-                            (let [sm (edn/read-string data)]
+                            (let [sm (dec* (:home store) data)]
                               (when-not (and open? (or (:closed? sm) (:discarded? sm)))
                                 (when-let [st (parsed-state store ws pos)] [ws st sm])))))
                     (jdbc/execute! (:conn store)
@@ -474,15 +578,11 @@
                                rows)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :string [:sequential :int]] [:map-of :int :string]]} entry-contents
-  "The content of each entry of workstream `ws` named in `seqs`, by seq; a seq the ledger does not
-   hold is left out."
+  "The content of each entry of workstream `ws` named in `seqs`, by seq, a typed body's paths
+   resolved under the home reading it (`clutch/resolve-home-refs`); a seq the ledger does not hold
+   is left out."
   [store ws seqs]
-  (into {}
-        (for [n (distinct seqs)
-              :let [r (jdbc/execute-one! (:conn store) ["SELECT content FROM entries WHERE ws = ? AND seq = ?" ws n]
-                                         {:builder-fn rs/as-unqualified-lower-maps})]
-              :when r]
-          [n (:content r)])))
+  (into {} (mapcat #(read-entries (:conn store) (:home store) ws %)) (distinct seqs)))
 
 (defn ^{:malli/schema [:=> [:cat :map :string [:? :map]] [:vector :map]]} records
   "The records of stream `ws` by seq, oldest first, each with its `:seq`; with `:from` and `:to`
@@ -491,7 +591,7 @@
   ([store ws] (records store ws {}))
   ([store ws {:keys [from to kinds]}]
    (let [ks (seq (map #(str (symbol %)) kinds))]
-     (mapv (comp edn/read-string :content)
+     (mapv #(dec* (:home store) (:content %))
            (jdbc/execute! (:conn store)
                           (into [(str "SELECT content FROM records WHERE stream = ? AND seq >= ? AND seq <= ?"
                                       (when ks (str " AND kind IN (" (str/join "," (repeat (count ks) "?")) ")"))
@@ -506,7 +606,7 @@
   ([store prefix] (prefix-records store prefix {}))
   ([store prefix {:keys [kinds]}]
    (let [ks (seq (map #(str (symbol %)) kinds))]
-     (reduce (fn [m {:keys [stream content]}] (update m stream (fnil conj []) (edn/read-string content)))
+     (reduce (fn [m {:keys [stream content]}] (update m stream (fnil conj []) (dec* (:home store) content)))
              {}
              (jdbc/execute! (:conn store)
                             (into [(str "SELECT stream, content FROM records WHERE substr(stream, 1, ?) = ?"
@@ -519,7 +619,7 @@
 (defn ^{:malli/schema [:=> [:cat :map :string] [:sequential :map]]} events
   "Workstream `ws`'s events, in commit order."
   [store ws]
-  (mapv (comp edn/read-string :data)
+  (mapv #(dec* (:home store) (:data %))
         (jdbc/execute! (:conn store) ["SELECT data FROM events WHERE ws = ? ORDER BY pos" ws]
                        {:builder-fn rs/as-unqualified-lower-maps})))
 
@@ -527,7 +627,7 @@
   "Every workstream whose last commit is after position `pos`, each {:ws :pos :state} at its
    last commit, in commit order. Costs the workstreams that changed, never the ledger."
   [store pos]
-  (mapv #(update % :state edn/read-string)
+  (mapv #(update % :state (partial dec* (:home store)))
         (jdbc/execute! (:conn store) ["SELECT ws, pos, state FROM workstreams WHERE pos > ? ORDER BY pos" pos]
                        {:builder-fn rs/as-unqualified-lower-maps})))
 
@@ -558,18 +658,14 @@
 (defn- expected-rows [ws state]
   (update-vals (rows-of ws state) #(set (map vec %))))
 
-(defn- stored-entries [c ws]
-  (into {} (map (juxt :seq :content))
-        (jdbc/execute! c ["SELECT seq, content FROM entries WHERE ws = ?" ws]
-                       {:builder-fn rs/as-unqualified-lower-maps})))
 
-(defn- stored-summary [c ws]
+(defn- stored-summary [c home ws]
   (some-> (jdbc/execute-one! c ["SELECT data FROM summaries WHERE ws = ?" ws]
                              {:builder-fn rs/as-unqualified-lower-maps})
-          :data edn/read-string))
+          :data (->> (dec* home))))
 
-(defn- stored-records [c ws]
-  (mapv (comp edn/read-string :content)
+(defn- stored-records [c home ws]
+  (mapv #(dec* home (:content %))
         (jdbc/execute! c ["SELECT content FROM records WHERE stream = ? ORDER BY seq" ws]
                        {:builder-fn rs/as-unqualified-lower-maps})))
 
@@ -591,12 +687,12 @@
                     (when (not= folded stored) [{:ws ws :problem :state-differs-from-fold}])
                     (when (not= (stored-rows c ws) (expected-rows ws stored))
                       [{:ws ws :problem :rows-differ-from-state}])
-                    (when (not= (stored-entries c ws) (expected-entries (events store ws)))
+                    (when (not= (read-entries c (:home store) ws) (expected-entries (events store ws)))
                       [{:ws ws :problem :entries-differ-from-events}])
-                    (when (not= (stored-records c ws)
+                    (when (not= (stored-records c (:home store) ws)
                                 (vec (appended-records (events store ws) (d/record-count folded))))
                       [{:ws ws :problem :records-differ-from-events}])
-                    (when (not= (stored-summary c ws) (d/summary stored))
+                    (when (not= (stored-summary c (:home store) ws) (d/summary stored))
                       [{:ws ws :problem :summary-differs-from-state}])
                     (for [v (d/violations folded)] {:ws ws :problem :violation :violation v}))]
        problem))))
@@ -611,13 +707,111 @@
       (doseq [ws wss]
         (let [evs (events store ws)
               s   (d/fold evs)]
-          (jdbc/execute! tx ["UPDATE workstreams SET state = ? WHERE ws = ?" (pr-str s) ws])
+          (jdbc/execute! tx ["UPDATE workstreams SET state = ? WHERE ws = ?" (enc (:home store) s) ws])
           (replace-rows! tx ws s)
-          (put-summary! tx ws s)
+          (put-summary! tx (:home store) ws s)
           (jdbc/execute! tx ["DELETE FROM entries WHERE ws = ?" ws])
-          (insert-entries! tx ws evs)
+          (insert-entries! tx (:home store) ws evs)
           (jdbc/execute! tx ["DELETE FROM records WHERE stream = ?" ws])
-          (insert-records! tx ws evs (d/record-count s)))))
+          (insert-records! tx (:home store) ws evs (d/record-count s)))))
     ;; States were rewritten in place, positions unmoved: nothing parsed before holds.
     (reset! parsed {})
     (count wss)))
+
+;; ── moving a project group between stores ────────────────────────────────────
+
+(defn- of-projects?
+  "Whether key `ws` belongs to one of `projects`: its workstream `<p>/…`, run `run:<p>/…`,
+   journal `journal:<p>/…` or review loop `loop:<p>/…`."
+  [projects ws]
+  (let [p (project-of ws)
+        p (some-> p (str/replace #"^(run|journal|loop):" ""))]
+    (contains? projects p)))
+
+(defn- keys-of [c projects]
+  (into (sorted-set)
+        (comp (map :ws) (filter #(of-projects? projects %)))
+        (jdbc/execute! c ["SELECT DISTINCT ws FROM events UNION SELECT ws FROM workstreams"]
+                       {:builder-fn rs/as-unqualified-lower-maps})))
+
+(defn- event-rows [c ws]
+  (jdbc/execute! c ["SELECT pos, ws, cmd_key, data FROM events WHERE ws = ? ORDER BY pos" ws]
+                 {:builder-fn rs/as-unqualified-lower-maps}))
+
+(defn- same-events? [from-c to-c ws]
+  (= (map (juxt :cmd_key :data) (event-rows from-c ws))
+     (map (juxt :cmd_key :data) (event-rows to-c ws))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map [:sequential :string]] :map]} move-workstreams!
+  "Move everything store `from` keeps for `projects` to store `to`: every workstream's, run's,
+   journal's and loop's events in their order, the command outcomes, the entries and the records,
+   with the state, rows and summary their fold gives. `to` takes them in one transaction, at positions after its own and
+   after every one `from` ever gave out, so no key derived from a position collides, and is
+   checked to hold them before `from` drops them in another; a re-run completes a move cut between
+   the two, since a key `to` already holds with the same events is not copied again. Refuses
+   (ex-data :refused :held-otherwise), changing neither store, when `to` holds one of them with
+   other events. Only split calls it, while neither clutch's core runs, in a JVM, where alone a
+   store opens. Answers {:moved [key …] :events n}."
+  [from to projects]
+  (let [ps     (set (map name projects))
+        fc     ^Connection (:conn from)
+        tc     ^Connection (:conn to)
+        ks     (keys-of fc ps)
+        held   (into #{} (map :ws) (jdbc/execute! tc ["SELECT DISTINCT ws FROM events"]
+                                                  {:builder-fn rs/as-unqualified-lower-maps}))
+        clash  (filter #(and (held %) (not (same-events? fc tc %))) ks)]
+    (when (seq clash)
+      (throw (ex-info (str "the destination store holds " (first clash) " otherwise")
+                      {:refused :held-otherwise :keys (vec clash)})))
+    (let [todo   (remove held ks)
+          evs    (sort-by :pos (mapcat #(event-rows fc %) todo))
+          ;; Every position `from` ever gave out, deleted rows included: AUTOINCREMENT keeps it.
+          from-seq (or (:seq (jdbc/execute-one! fc ["SELECT seq FROM sqlite_sequence WHERE name = 'events'"]
+                                                {:builder-fn rs/as-unqualified-lower-maps}))
+                       0)]
+      (jdbc/with-transaction [tx tc]
+        ;; Identities and command keys are derived from positions (`conductor-<pos>`,
+        ;; `buffer/wake/…`, `buffer/stop/<pos>`), and the moved rows keep the ones `from` derived.
+        ;; So `to` gives out positions only beyond every one `from` used, before the copy takes
+        ;; any: neither a copied event nor a later commit lands on a position a moved key names.
+        ;; The sequence is stored, so it holds across a restart.
+        (when (pos? from-seq)
+          (if (jdbc/execute-one! tx ["SELECT seq FROM sqlite_sequence WHERE name = 'events'"])
+            (jdbc/execute! tx ["UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = 'events'" from-seq])
+            (jdbc/execute! tx ["INSERT INTO sqlite_sequence(name, seq) VALUES ('events', ?)" from-seq])))
+        (let [last-pos (volatile! {})]
+          (doseq [{:keys [ws cmd_key data]} evs]
+            (jdbc/execute! tx ["INSERT INTO events(ws,cmd_key,data) VALUES (?,?,?)" ws cmd_key data])
+            (vswap! last-pos assoc ws (:pos (jdbc/execute-one! tx ["SELECT last_insert_rowid() AS pos"]
+                                                               {:builder-fn rs/as-unqualified-lower-maps}))))
+          (doseq [ws todo]
+            (doseq [{:keys [key outcome]} (jdbc/execute! fc ["SELECT key, outcome FROM commands WHERE ws = ?" ws]
+                                                         {:builder-fn rs/as-unqualified-lower-maps})]
+              (jdbc/execute! tx ["INSERT OR IGNORE INTO commands(key,ws,outcome) VALUES (?,?,?)" key ws outcome]))
+            (doseq [{:keys [seq content]} (jdbc/execute! fc ["SELECT seq, content FROM entries WHERE ws = ?" ws]
+                                                         {:builder-fn rs/as-unqualified-lower-maps})]
+              (jdbc/execute! tx ["INSERT INTO entries(ws,seq,content) VALUES (?,?,?)" ws seq content]))
+            (doseq [{:keys [seq kind content]} (jdbc/execute! fc ["SELECT seq, kind, content FROM records WHERE stream = ?" ws]
+                                                              {:builder-fn rs/as-unqualified-lower-maps})]
+              (jdbc/execute! tx ["INSERT INTO records(stream,seq,kind,content) VALUES (?,?,?,?)" ws seq kind content]))
+            (when-let [{st :state} (jdbc/execute-one! fc ["SELECT state FROM workstreams WHERE ws = ?" ws]
+                                                      {:builder-fn rs/as-unqualified-lower-maps})]
+              ;; Copied as written: what it names under the source home is home-relative, so
+              ;; it resolves under the destination's when read there.
+              (let [s (edn/read-string st)]
+                (jdbc/execute! tx ["INSERT INTO workstreams(ws,state,pos) VALUES (?,?,?)" ws st
+                                   (or (get @last-pos ws) (position to))])
+                (replace-rows! tx ws s)
+                (put-summary! tx (:home to) ws s))))
+          (when-let [v (seq (violation-rows tx))]
+            (throw (ex-info "the moved rows break a store constraint" {:violations (vec v)})))))
+      (when-let [missing (seq (remove #(same-events? fc tc %) ks))]
+        (throw (ex-info (str "the destination does not hold " (first missing) " after the copy; the source is left whole")
+                        {:refused :copy-unverified :keys (vec missing)})))
+      (jdbc/with-transaction [tx fc]
+        (doseq [ws ks
+                t ["ask_binds" "operator_asks" "turns" "units" "entries" "summaries" "workstreams" "commands" "events"]]
+          (jdbc/execute! tx [(str "DELETE FROM " t " WHERE ws = ?") ws]))
+        (doseq [ws ks]
+          (jdbc/execute! tx ["DELETE FROM records WHERE stream = ?" ws])))
+      {:moved (vec ks) :events (count evs)})))

@@ -17,7 +17,8 @@
    `{:method \"_nido/exited\"}`."
   (:require [babashka.process :as p]
             [cheshire.core :as json]
-            [clojure.java.io :as io]))
+            [clojure.java.io :as io]
+            [nido.platform.process :as nprocess]))
 
 (def ^:private protocol-version 1)
 
@@ -28,11 +29,19 @@
 
 (defn- open-process
   "The agent's process, as `{:in OutputStream :out InputStream :destroy fn}`. A seam, so tests can
-   speak the protocol over pipes."
-  [{:keys [command dir env]}]
-  (let [proc (p/process command (cond-> {:err :inherit :shutdown nil}
-                                  dir (assoc :dir dir)
-                                  env (assoc :extra-env env)))]
+   speak the protocol over pipes. With `:pid-file`, its pid is written there for as long as it
+   runs — the record by which a reader of the home (adopt, split) sees an agent still running,
+   one its parent's death left behind included — and the file removed once it exits."
+  [{:keys [command dir env pid-file]}]
+  (let [proc (p/process command (cond-> {:err :inherit :shutdown nil :env (merge (nprocess/child-env) env)}
+                                  dir (assoc :dir dir)))]
+    (when pid-file
+      (let [^Process jp (:proc proc)]
+        (.thenRun (.onExit jp) #(io/delete-file pid-file true))
+        ;; unrecorded, it is not left running: nothing would hold or wait for it
+        (try (io/make-parents pid-file)
+             (spit pid-file (str (.pid jp)))
+             (catch Throwable e (p/destroy-tree proc) (throw e)))))
     {:in (:in proc) :out (:out proc) :destroy #(p/destroy-tree proc)}))
 
 (defn- write! [{:keys [writer]} msg]
@@ -93,11 +102,11 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   connect!
-  "Start the agent `:command` (a vector) in `:dir` with `:env` added, and initialize it. Returns
-   the connection. `:on-message` receives every notification and agent request. While `:held?`
-   (a fn of no arguments) answers true — the command is waiting to start the agent, as an
-   admission wrapper does — initialize's timeout does not run. A connect that throws destroys the
-   process it started."
+  "Start the agent `:command` (a vector) in `:dir` with `:env` added, its pid kept in `:pid-file`
+   while it runs when one is given, and initialize it. Returns the connection. `:on-message`
+   receives every notification and agent request. While `:held?` (a fn of no arguments) answers
+   true — the command is waiting to start the agent, as an admission wrapper does — initialize's
+   timeout does not run. A connect that throws destroys the process it started."
   [{:keys [on-message held?] :or {held? (constantly false)} :as opts}]
   (let [{:keys [in out destroy]} (open-process opts)
         conn {:writer  (io/writer in)

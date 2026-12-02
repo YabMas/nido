@@ -14,11 +14,12 @@
         host     (some-> (:host opts) str)]
     (when-not host
       (binding [*out* *err*]
-        (println "usage: bb nido:desk :host <ssh-host> [:remote-dir ~/Code/nido] [:remote-home <NIDO_HOME>] [:dashboard-port 8800] [:local-port <port>]"))
+        (println "usage: bb nido:desk :host <ssh-host> [:remote-dir ~/Code/nido] [:remote-clutch <name> [:remote-machine <dir>]] [:dashboard-port 8800] [:local-port <port>]"))
       (System/exit 2))
     (desk/run! (cond-> {:host host}
                  (:remote-dir opts)     (assoc :remote-dir (str (:remote-dir opts)))
-                 (:remote-home opts)    (assoc :remote-home (str (:remote-home opts)))
+                 (:remote-clutch opts)  (assoc :remote-clutch (name (:remote-clutch opts)))
+                 (:remote-machine opts) (assoc :remote-machine (str (:remote-machine opts)))
                  (:dashboard-port opts) (assoc :dashboard-port (parse-long (str (:dashboard-port opts))))
                  (:local-port opts)     (assoc :local-port (parse-long (str (:local-port opts))))))))
 

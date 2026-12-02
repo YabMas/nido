@@ -37,7 +37,9 @@
 
      Nothing the agent starts may outlive its turn — nobody is left to come back to a headless
      run — so it is offered no background tasks and no self-scheduling, and the provider's own idle
-     ceiling on pending work is lifted: the budget is the one clock."
+     ceiling on pending work is lifted: the budget is the one clock. It acts for this process's
+     clutch, and its pid is kept in a file beside its log while it runs, so a reader of the home
+     sees it running."
     {:signature [:=> [:catn [:opts :map]] :map]
      :delegates [parse-budget-ms capped-budget-ms]})
   (Operation read-log

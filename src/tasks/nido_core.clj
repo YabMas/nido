@@ -6,17 +6,29 @@
      bb nido:core:status             which release runs, and whether it answers
      bb nido:core:start / stop       the supervised service
 
-   The service runs `clojure -M -m nido.core.release run <nido-dir>` in the nido home's
-   `core/current`, so an upgrade only moves that link and restarts it."
+   All three services run the release the current clutch's home's `core/current` points at: the
+   core `clojure -M -m nido.core.release run <nido-dir>` there, and the intake host and the
+   dashboard bb against that release's bb.edn. So an upgrade moves that link and restarts them;
+   none of them reads the checkout's code. The units are the current clutch's, named by
+   platform-clutch through the supervisor."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.edn :as edn]
             [clojure.string :as str]
             [nido.coordinator.daemon.supervisor :as supervisor]
+            [nido.coordinator.record.state :as cstate]
             [nido.core.release :as release]
+            [nido.platform.clutch :as clutch]
+            [nido.platform.core :as core]
             [nido.platform.process :as proc]))
 
 (defn- nido-dir [] (str (fs/canonicalize (System/getProperty "user.dir"))))
+
+(defn- clutch-env
+  "The current clutch's child-env as a service spec carries it, the environment every service
+   runs with: its home, and the machine directory registering it — nil for the legacy home."
+  []
+  (let [e (clutch/child-env)] {:nido-home (get e "NIDO_HOME") :nido-machine (get e "NIDO_MACHINE")}))
 
 (defn ^{:malli/schema [:=> [:cat :string] :string]} release-name
   "The name a release of checkout `dir` is installed under: its working-copy commit, and the time,
@@ -43,41 +55,146 @@
   [dir]
   (let [ps (release/paths)
         clj (or (some-> (fs/which "clojure") str) "clojure")]
-    {:bb-path (str (fs/which "bb")) :nido-dir (:current ps)
-     :log-path (str (:core ps) "/core.log") :path-env (System/getenv "PATH")
-     :nido-home (System/getenv "NIDO_HOME")
-     :description "nido core" :kill-mode "process"
-     :oom-policy "continue" :oom-score-adjust 100 :memory-low "8G"
-     ;; Capped heap, and idle G1 hands committed memory back: uncapped, the default (¼ of RAM)
-     ;; let bursts of large replies keep 8G committed with 2G live.
-     :argv [clj "-J--enable-native-access=ALL-UNNAMED" "-J-Xmx4g" "-J-XX:G1PeriodicGCInterval=60000"
-            "-M" "-m" "nido.core.release" "run" dir]}))
+    (merge {:bb-path (str (fs/which "bb")) :nido-dir (:current ps)
+            :log-path (str (:core ps) "/core.log") :path-env (System/getenv "PATH")
+            :description (str "nido core (" (core/nido-home) ")") :kill-mode "process"
+            :oom-policy "continue" :oom-score-adjust 100 :memory-low "8G"
+            ;; Capped heap, and idle G1 hands committed memory back: uncapped, the default (¼ of RAM)
+            ;; let bursts of large replies keep 8G committed with 2G live.
+            :argv [clj "-J--enable-native-access=ALL-UNNAMED" "-J-Xmx4g" "-J-XX:G1PeriodicGCInterval=60000"
+                   "-M" "-m" "nido.core.release" "run" dir]}
+           (clutch-env))))
 
-(defn ^{:malli/schema [:=> [:cat :keyword :string] :map]} bb-service-spec
-  "The supervised service of bb process `k` — :intake, the intake host, or :dashboard — run from the
-   nido checkout `dir`, which they read at start. Like the core's, it outlives a child's OOM kill."
-  [k dir]
-  (let [bb (str (fs/which "bb"))]
-    {:bb-path bb :nido-dir dir :log-path (str (:core (release/paths)) "/" (name k) ".log")
-     :path-env (System/getenv "PATH") :nido-home (System/getenv "NIDO_HOME")
-     :description (str "nido " (name k)) :oom-policy "continue"
-     :argv [bb "--config" (str dir "/bb.edn") (case k :intake "nido:intake:run" :dashboard "nido:ui")]}))
+(defn ^{:malli/schema [:=> [:cat :keyword] :map]} bb-service-spec
+  "The supervised service of bb process `k` — :intake, the intake host, or :dashboard — run in the
+   release under the clutch's home's `core/current`, against that release's bb.edn, so it reads the
+   release's code, never the checkout's, and an upgrade moves it with the core. Like the core's, it
+   outlives a child's OOM kill.
+
+   Refuses a release that carries no bb.edn — one installed before releases ran these services:
+   no service is ever defined to run the checkout. A rollback onto such a release puts back the
+   definitions the upgrade read instead (`restore-others!`)."
+  [k]
+  (let [bb  (str (fs/which "bb"))
+        ps  (release/paths)
+        cur (:current ps)]
+    (when-not (fs/exists? (fs/path cur "bb.edn"))
+      (throw (ex-info (str "the release at " cur " carries no bb.edn, so it cannot run the " (name k))
+                      {:refused :release-without-bb-edn :service k})))
+    (merge {:bb-path bb :nido-dir cur :log-path (str (:core ps) "/" (name k) ".log")
+            :path-env (System/getenv "PATH")
+            :description (str "nido " (name k) " (" (core/nido-home) ")") :oom-policy "continue"
+            :argv [bb "--config" (str cur "/bb.edn") (case k :intake "nido:intake:run" :dashboard "nido:ui")]}
+           (clutch-env))))
 
 (defn- service! [verb] (supervisor/with-service :core verb))
 
-(defn- restart-bb-services!
-  "Restart the intake host and the dashboard from checkout `dir`, which they read only at start —
-   each unit written as it renders now and the manager reloaded first, so an installed unit never
-   lags the checkout that last upgraded it."
-  [dir]
-  (doseq [k [:intake :dashboard]]
-    (let [r (supervisor/with-service k #(supervisor/install! (bb-service-spec k dir)))]
-      (println (str "  " (name k) ": " (if (:ok? r) "restarted" (str "NOT restarted — " (:err r))))))))
+(def ^:private others
+  "The services that run beside the core, on the release it runs."
+  [:intake :dashboard])
+
+(defn- each-other!
+  "Run supervisor verb `verb` on the intake host and the dashboard, saying each outcome under
+   `done`; answer nil when both succeeded, or why either did not."
+  [verb done]
+  (let [failed (keep (fn [k]
+                       (let [r (supervisor/with-service k #(verb k))]
+                         (println (str "  " (name k) ": " (if (:ok? r) done (str "NOT " done " — " (str/trim (str (:err r)))))))
+                         (when-not (:ok? r) (str (name k) " " (str/trim (str (:err r)))))))
+                     others)]
+    (when (seq failed) (str/join "; " failed))))
+
+(def ^:private ready-timeout-ms
+  "How long the intake host and the dashboard each have to serve once restarted."
+  180000)
+
+(defn- dashboard-port
+  "The port the current clutch's dashboard binds: its band's first, or 8800 on a machine not yet
+   adopted — as `tasks.nido-ui` binds it."
+  []
+  (let [[tag c] (clutch/current)]
+    (case tag
+      :clutch  (first (:band c))
+      :legacy  8800
+      :refused (throw (ex-info (:why c) (assoc c :refused :no-clutch))))))
+
+(defn- intake-heartbeat-since?
+  "Whether the intake host has written its heartbeat at or after `since-ms`, from a live process:
+   it writes one on every pass of its loop, so a host that started and serves has."
+  [since-ms]
+  (let [{:keys [heartbeat-at pid]} (try (edn/read-string (slurp (cstate/status-path)))
+                                        (catch Exception _ nil))
+        at (try (.toEpochMilli (java.time.Instant/parse (str heartbeat-at))) (catch Exception _ nil))]
+    (boolean (and at (>= at since-ms) (int? pid)
+                  (.orElse (.map (java.lang.ProcessHandle/of pid)
+                                 (reify java.util.function.Function
+                                   (apply [_ h] (.isAlive ^java.lang.ProcessHandle h))))
+                           false)))))
+
+(defn- serving?
+  "Whether service `k`, restarted at `since-ms`, serves: the intake host has written a heartbeat
+   since, the dashboard answers on its port. A supervisor's exit code says only that the manager
+   took the command: a host that dies loading its namespaces, or a dashboard that cannot bind,
+   still answers 0."
+  [k since-ms]
+  (case k
+    :intake    (intake-heartbeat-since? since-ms)
+    :dashboard (proc/tcp-open? (dashboard-port))))
+
+(defn- not-serving
+  "Wait, up to `ready-timeout-ms`, for services `ks` — by default the intake host and the
+   dashboard — restarted at `since-ms`, to show the first sign of serving; nil once all do, or which
+   did not."
+  ([since-ms] (not-serving others since-ms))
+  ([ks since-ms]
+  (let [end (+ (System/currentTimeMillis) ready-timeout-ms)]
+    (loop []
+      (let [down (remove #(serving? % since-ms) ks)]
+        (cond
+          (empty? down) nil
+          (< (System/currentTimeMillis) end) (do (Thread/sleep 1000) (recur))
+          :else (str/join "; " (map #(str (name %) " did not serve within " (quot ready-timeout-ms 1000) "s")
+                                    down))))))))
+
+(defn- start-others!
+  "Install the intake host and the dashboard anew from `bb-service-spec`, which restarts each on
+   the release `current` points at — upgrade!'s :start-others! — and wait for both to serve. Their
+   definitions are written again, not merely restarted: one an earlier revision installed may run
+   another code than the release (the checkout, under its bb.edn), and restarting it would leave
+   that service there while the core runs the release. Answers nil once both serve, or why either
+   was not installed or does not serve."
+  []
+  (let [since (System/currentTimeMillis)]
+    (or (each-other! (fn [k] (try (supervisor/install! (bb-service-spec k))
+                                  (catch clojure.lang.ExceptionInfo e
+                                    {:ok? false :err (ex-message e)})))
+                     "started")
+        (not-serving since))))
+
+(defn- definitions
+  "The intake host's and the dashboard's installed definitions, as the supervisor keeps them, read
+   before an upgrade rewrites them: {:intake text-or-nil :dashboard text-or-nil}."
+  []
+  (into {} (map (fn [k] [k (supervisor/with-service k supervisor/definition)])) others))
+
+(defn- restore-others!
+  "upgrade!'s :restore-others!: put the intake host and the dashboard back on the release a refused
+   upgrade linked back. A release carrying a bb.edn is installed from as an upgrade installs it; a
+   release that carries none — from before releases ran these services — has its services given
+   back `before`, the definitions the upgrade read before it rewrote them, a service that had none
+   then being removed. Never the checkout. Answers nil once both serve, or why either does not."
+  [before]
+  (let [since (System/currentTimeMillis)]
+    (if (fs/exists? (fs/path (:current (release/paths)) "bb.edn"))
+      (start-others!)
+      (or (each-other! (fn [k] (supervisor/put-definition! (get before k))) "put back")
+          (not-serving (remove #(nil? (get before %)) others) since)))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} install
   "Install this checkout as a release, point `current` at it, and install and start the core's
-   supervised service; once it serves, the intake host's and the dashboard's, run from this
-   checkout."
+   supervised service; once it serves, the intake host's and the dashboard's, run from that
+   release, as an upgrade starts them (`start-others!`). Exits 1 when the core does not serve or
+   either of the others is not installed or does not serve."
   [& _]
   (let [ps (release/paths) dir (nido-dir) rev (release-name dir)
         rdir (release/install-release! ps dir rev)]
@@ -86,11 +203,12 @@
     (fs/create-sym-link (:current ps) rdir)
     (let [r (service! #(supervisor/install! (service-spec dir)))]
       (println (if (:ok? r) (str "core installed: release " rev) (str "core NOT installed — " (:err r))))
-      (when (and (:ok? r) (release/serving? (assoc ps :rev rev) 180000))
-        (println "core serving on" (:socket ps))
-        (doseq [k [:intake :dashboard]]
-          (let [r (supervisor/with-service k #(supervisor/install! (bb-service-spec k dir)))]
-            (println (str (name k) (if (:ok? r) " installed" (str " NOT installed — " (:err r)))))))))))
+      (if-not (and (:ok? r) (release/serving? (assoc ps :rev rev) 180000))
+        (do (println "core NOT serving on" (:socket ps)) (System/exit 1))
+        (do (println "core serving on" (:socket ps))
+            (when-let [why (start-others!)]
+              (println "install FAILED —" why)
+              (System/exit 1)))))))
 
 (defn- rebuild! [release-dir]
   (let [r (p/sh {:dir release-dir} "clojure" "-M" "-m" "nido.core.release" "rebuild")]
@@ -106,7 +224,8 @@
    `legacy-session-scope?`, which alone read a scope's name."
   [cg]
   (let [leaf (last (str/split (str cg) #"/"))]
-    (or (contains? #{"nido-core.service" "nido-intake.service" "nido-dashboard.service"} leaf)
+    (or (contains? (into #{} (map #(str (:unit (clutch/service-name %)) ".service")) [:core :intake :dashboard])
+                   leaf)
         (proc/run-scope? leaf)
         (proc/legacy-session-scope? leaf))))
 
@@ -121,7 +240,7 @@
    (`upgrade-reached`) into a session scope of its own at rank 200 (`nido.platform.process/adopt!`),
    owned as the record claiming it names it.
    Answers one {:pid :cgroup :adopted [..] :failed [{:pid :why}]} per service it tried: a process it
-   could not move stays where it was — in nido-core.service the start's sweep spares it, since its
+   could not move stays where it was — in the core's unit the start's sweep spares it, since its
    session still claims it; in a bb unit, that unit's restart ends it, as restarts did before; in
    an older release's unnamed scope, it stays unattributed until it next starts."
   [ps]
@@ -144,21 +263,34 @@
   "Name each process the adoption could not move out of a bb unit that the unit's restart ended."
   [tried]
   (doseq [{:keys [cgroup failed]} tried
-          :when (re-find #"/nido-(intake|dashboard)\.service$" cgroup)
+          :when (some #(str/ends-with? cgroup (str "/" (:unit (clutch/service-name %)) ".service"))
+                      others)
           {p :pid} failed
           :when (not (proc/process-alive? p))]
     (println (str "  ended by the restart of " (last (str/split cgroup #"/")) ": " p))))
 
+(defn- decode-store!
+  "upgrade!'s :decode-store!: convert the store back to the format before `release-dir`'s, run as
+   that release, which alone knows the format it wrote."
+  [release-dir]
+  (let [r (p/sh {:dir release-dir} "clojure" "-M" "-m" "nido.core.release" "decode-store")]
+    (when-not (zero? (:exit r)) (throw (ex-info (str "store conversion failed: " (:err r)) {:dir release-dir})))
+    (println " " (str/trim (:out r)))))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} upgrade
-  "Make this checkout's code the running release through a gated restart; when it does not bind
-   the socket, the previous release is restored and started. Exits 1 when it was restored. A live
-   upgrade restarts the intake host and the dashboard onto the checkout. Every start writes the
-   service's unit as it renders now and reloads the manager first. Before it stops the core it
-   tries to adopt every live session's process out of the units and run scopes the stop and the
-   restarts reach (`adopt-live-sessions!`), and names each process it could not, and each one a
-   restart then ended."
+  "One gated restart of all three services onto a release of this checkout, through
+   release/upgrade!, given the reinstall of the intake host and the dashboard as its :start-others!:
+   the release is kept only once the core serves and both others serve on it; otherwise the
+   previous release is restored, the core started on it and the others put back on it
+   (`restore-others!`, with the definitions read before anything changed), and the verb exits 1. Acts on the
+   current clutch's services alone. Every start writes the service's unit as it renders now and
+   reloads the manager first. Before it stops the core it tries to adopt every live session's
+   process out of the units and run scopes the stop and the restarts reach
+   (`adopt-live-sessions!`), and names each process it could not, and each one a restart then
+   ended."
   [& _]
   (let [dir (nido-dir) rev (release-name dir)
+        before (definitions)
         ;; Before the stop: a live session's process the core, a bb service or a run started is
         ;; moved out of what the stop and the restarts reach, wherever the manager will move it.
         tried (adopt-live-sessions! (release/paths))
@@ -166,10 +298,12 @@
         r (release/upgrade! {:from-dir dir :rev rev
                              :stop! #(service! supervisor/stop!)
                              :start! #(service! (fn [] (supervisor/install! (service-spec dir))))
-                             :rebuild! rebuild!})]
+                             :rebuild! rebuild!
+                             :decode-store! decode-store!
+                             :start-others! start-others!
+                             :restore-others! #(restore-others! before)})]
     (if (:live r)
-      (do (println "core upgraded: release" (:live r) "is live")
-          (restart-bb-services! dir)
+      (do (println "core upgraded: release" (:live r) "is live, with the intake host and the dashboard")
           (report-ended! tried))
       (do (println "core upgrade REFUSED —" (:why r) "— restored" (:restored r))
           (System/exit 1)))))
@@ -199,7 +333,7 @@
     (println "running: " (or (:rev rel) "unknown") (when-let [pid (:pid rel)] (str "(pid " pid ")")))
     (println "serving: " (if (release/serving? ps 2000) "yes" "NO"))
     (println "service: " (pr-str (service! supervisor/status)))
-    (when-let [line (memory-floor-line (proc/unit-cgroup "nido-core.service"))]
+    (when-let [line (memory-floor-line (proc/unit-cgroup (str (:unit (clutch/service-name :core)) ".service")))]
       (println "floor:   " line))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} start [& _] (prn (service! supervisor/start!)))

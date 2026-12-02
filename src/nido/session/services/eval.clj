@@ -534,7 +534,7 @@
         app-port (or (:port pre-allocated)
                      (let [[low high] port-range
                            preferred-port (proc/deterministic-port project-dir low high)]
-                       (proc/find-available-port preferred-port (- high low))))
+                       (proc/find-available-port preferred-port (- high low) {:range [low high]})))
         on-demand? (boolean (:on-demand repl))
         project-name (get-in session-ctx [:session :project-name])
         instance-id (get-in session-ctx [:session :instance-id])

@@ -17,9 +17,10 @@
    and only then bind the socket. Nothing is committed before the gate passes, and nothing needs a
    shutdown step.
 
-   An UPGRADE (`upgrade!`) is a restart onto a new release that keeps the previous one: the new
-   release goes live only once its daemon binds the socket, and when it does not the previous
-   release is restored and started. A release that changes the fold has the stored state rebuilt
+   An UPGRADE (`upgrade!`) is one restart of all three of a clutch's services onto a new release
+   that keeps the previous one: the new release goes live only once its daemon binds the socket
+   and the intake host and the dashboard both serve on it, and otherwise the previous release is
+   restored and all three started on it. A release that changes the fold has the stored state rebuilt
    under the new fold while neither release serves, and rebuilt under the old fold again before
    the old release is restored.
 
@@ -29,14 +30,16 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [nido.platform.clutch :as clutch]
             [nido.platform.process :as proc]))
 
 ;; ── where it lives ───────────────────────────────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat] :string]} nido-home
-  "The nido home: NIDO_HOME, else ~/.nido."
+  "The current clutch's home, as platform-clutch resolves it."
   []
-  (or (not-empty (System/getenv "NIDO_HOME")) (str (System/getProperty "user.home") "/.nido")))
+  (let [[tag v] (clutch/current)]
+    (case tag :clutch (:home v) :legacy v :refused (throw (ex-info (:why v) (assoc v :refused :no-clutch))))))
 
 (defn ^{:malli/schema [:=> [:cat [:? :string]] :map]} paths
   "The core's paths under nido home `home`."
@@ -68,7 +71,8 @@
 ;; ── the health gate ──────────────────────────────────────────────────────────
 
 (defn- answers? [argv]
-  (try (let [p (.start (doto (ProcessBuilder. ^java.util.List argv) (.redirectErrorStream true)))]
+  (try (let [p (.start (doto (ProcessBuilder. ^java.util.List argv) (.redirectErrorStream true)
+                         (-> .environment (.putAll (clutch/child-env)))))]
          (future (slurp (.getInputStream p)))
          (and (.waitFor p 120 java.util.concurrent.TimeUnit/SECONDS) (zero? (.exitValue p))))
        (catch Exception _ false)))
@@ -154,25 +158,27 @@
     []))
 
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :int]] :any]} sweep!
-  "Take what a stop left in nido-core.service: once the start has read which runs its store records
+  "Take what a stop left in the core's unit — the current clutch's core service
+   (`nido.platform.clutch/service-name`), nido-core.service for the legacy home: once the start has read which runs its store records
    running and taken them back, end every process in the core's cgroup other than this JVM that
    neither a running run under `(:turns ps)` (`run-pids`, its wrapper with its descendants) nor a
    live session (`session-claimed-pids`) claims, judged now — a SIGTERM, then a kill five seconds
    on. The unit keeps KillMode=process, so its stop only ever kills the JVM; whatever any stop left
    goes here. Only the unit's own main process sweeps — systemd names it in SYSTEMD_EXEC_PID,
-   which its children inherit but whose value is not theirs — and only in nido-core.service: run
+   which its children inherit but whose value is not theirs — and only in that unit: run
    anywhere else, or as anything the core started, its cgroup is somebody else's."
   [ps run-pids]
   (let [own (.pid (java.lang.ProcessHandle/current))
-        cg (proc/cgroup-of own)]
-    (when (and cg (str/ends-with? cg "/nido-core.service")
+        cg (proc/cgroup-of own)
+        unit (try (str (:unit (clutch/service-name :core)) ".service") (catch Exception _ nil))]
+    (when (and cg unit (str/ends-with? cg (str "/" unit))
                (= (str own) (System/getenv "SYSTEMD_EXEC_PID")))
       (let [takes (leftovers {:own own :in-cgroup (proc/cgroup-pids cg)
                               :claimed (into (vec run-pids) (session-claimed-pids (:home ps)))
                               :descendants descendants-of})
             hs (keep #(.orElse (java.lang.ProcessHandle/of %) nil) takes)]
         (when (seq takes)
-          (log "taking" (count takes) "processes a stop left in nido-core.service:" (pr-str takes))
+          (log "taking" (count takes) "processes a stop left in" (str unit ":") (pr-str takes))
           (doseq [^java.lang.ProcessHandle h hs] (.destroy h))
           (let [end (+ (System/currentTimeMillis) 5000)]
             (loop [] (when (and (some #(.isAlive ^java.lang.ProcessHandle %) hs) (< (System/currentTimeMillis) end))
@@ -322,13 +328,17 @@
 ;; ── releases and the upgrade ─────────────────────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat :map :string :string] :string]} install-release!
-  "Copy checkout `from-dir`'s deps.edn, src/ and resources/ into release `rev`, and answer its
-   directory. A release already installed is left as it is."
+  "Copy checkout `from-dir`'s bb.edn, deps.edn, src/ and resources/ into release `rev`, recording in
+   it, through platform-core's mark-source!, the checkout it was copied from — what nido-source-dir
+   answers in the intake host and the dashboard that run it — and answer its directory. A release
+   already installed is left as it is. Runs under bb, the upgrade verb's process: platform-core is
+   resolved at the call, since the core's JVM, which loads this namespace too, cannot load it — a
+   JVM, where no upgrade runs but a test may, writes no mark."
   [ps from-dir rev]
   (let [dest (io/file (:releases ps) rev)]
     (when-not (.exists dest)
       (let [tmp (io/file (:releases ps) (str "." rev ".tmp"))]
-        (doseq [part ["deps.edn" "src" "resources"]
+        (doseq [part ["bb.edn" "deps.edn" "src" "resources"]
                 :let [src (io/file from-dir part)]
                 :when (.exists src)]
           (doseq [^java.io.File f (file-seq src) :when (.isFile f)]
@@ -336,6 +346,8 @@
                   out (io/file tmp (str/replace rel #"^/" ""))]
               (io/make-parents out)
               (io/copy f out))))
+        (when (System/getProperty "babashka.version")
+          ((requiring-resolve 'nido.platform.core/mark-source!) (str tmp) (str from-dir)))
         (.renameTo tmp dest)))
     (str dest)))
 
@@ -344,6 +356,15 @@
   [a b]
   (let [dom #(let [f (io/file % "src/nido/core/domain.clj")] (when (.exists f) (slurp f)))]
     (not= (some-> a dom) (dom b))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] :int]} store-format
+  "The store format release `dir` writes: the `format-version` its store declares, or 0 for a
+   release from before the store declared one (`nido.core.store/format-version`)."
+  [dir]
+  (let [f (some-> dir (io/file "src/nido/core/store.clj"))]
+    (or (when (and f (.exists f))
+          (some->> (slurp f) (re-find #"(?m)^\(def format-version (\d+)\)") second parse-long))
+        0)))
 
 (defn ^{:malli/schema [:=> [:cat :map :int] :boolean]} serving?
   "Whether the daemon answers on the socket within `timeout-ms`, as release `rev` when given."
@@ -368,41 +389,76 @@
   180000)
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]} upgrade!
-  "Make release `rev` of checkout `from-dir` live, or restore the one that ran. Options:
+  "Make release `rev` of checkout `from-dir` live for all three of a clutch's services, or restore
+   the one that ran for all three. Options:
      :home :from-dir :rev
-     :stop!       (fn []) stop the supervised daemon and wait for it to exit
-     :start!      (fn []) start it again; it runs whatever `current` points at
-     :rebuild!    (fn [release-dir]) rebuild the stored state under that release's fold
-     :timeout-ms  how long the new release has to bind the socket (default `upgrade-timeout-ms`)
+     :stop!         (fn []) stop the supervised daemon and wait for it to exit
+     :start!        (fn []) start it again; it runs whatever `current` points at
+     :rebuild!      (fn [release-dir]) rebuild the stored state under that release's fold
+     :decode-store! (fn [release-dir]) convert the store back to the format before that release's,
+                    with that release's code (`nido.core.store/decode-store!`). Required only when
+                    the new release writes a later store format than the one that ran.
+     :start-others! (fn []) start the intake host and the dashboard, which run whatever `current`
+                    points at, answering nil once both serve, or why either does not. Run once
+                    the core serves.
+     :restore-others! (fn []) put the intake host and the dashboard back on the previous release
+                    after a restore, answering as :start-others! does.
+     :timeout-ms    how long the new release has to bind the socket (default `upgrade-timeout-ms`)
+   The release is kept only when the core serves and :start-others! answers that both serve;
+   otherwise the core is stopped, the store converted back to the previous release's format when
+   the new one writes a later one, the previous release linked back (its state rebuilt when the
+   fold changed), the core started again on it and :restore-others! run.
    Answers {:live rev} or {:restored previous-rev :why ...}."
-  [{:keys [home from-dir rev stop! start! rebuild! timeout-ms] :or {timeout-ms upgrade-timeout-ms}}]
+  [{:keys [home from-dir rev stop! start! rebuild! decode-store! start-others! restore-others! timeout-ms]
+    :or {timeout-ms upgrade-timeout-ms}}]
+  (when-not (and (fn? start-others!) (fn? restore-others!))
+    (throw (ex-info "upgrade! restarts all three services: :start-others! and :restore-others! are required"
+                    {:rev rev})))
   (let [ps (paths (or home (nido-home)))
         old (current-release ps)
         new (install-release! ps from-dir rev)
-        rebuild? (fold-changed? old new)]
+        rebuild? (fold-changed? old new)
+        decode? (and old (> (store-format new) (store-format old)))]
+    (when (and decode? (pos? (store-format old)))
+      (throw (ex-info (str "release " rev " writes store format " (store-format new) " over format "
+                           (store-format old) ", and no conversion back to it exists: only to format 0")
+                      {:rev rev})))
+    (when (and decode? (not (fn? decode-store!)))
+      (throw (ex-info (str "release " rev " writes a later store format than the one that runs: "
+                           "upgrade! needs :decode-store! to roll the store back if it does not serve")
+                      {:rev rev})))
     (stop!)
     (when rebuild? (rebuild! new))
     (relink! (:previous ps) old)
     (relink! (:current ps) new)
     (start!)
-    (if (serving? (assoc ps :rev rev) timeout-ms)
-      {:live rev}
-      (do (stop!)
-          (when (and rebuild? old) (rebuild! old))
-          (relink! (:current ps) old)
-          (when old (start!))
-          {:restored (some-> old io/file .getName)
-           :why (str "release " rev " did not bind the socket within " (quot timeout-ms 1000) "s")}))))
+    (let [why (if (serving? (assoc ps :rev rev) timeout-ms)
+                (some->> (start-others!) (str "release " rev " served, but the intake host and the dashboard did not both serve: "))
+                (str "release " rev " did not bind the socket within " (quot timeout-ms 1000) "s"))]
+      (if-not why
+        {:live rev}
+        (do (stop!)
+            ;; With the new release's code, before the old release reads anything: it cannot read
+            ;; the format the new one brought the store to at open.
+            (when decode? (decode-store! new))
+            (when (and rebuild? old) (rebuild! old))
+            (relink! (:current ps) old)
+            (let [again (when old (start!) (restore-others!))]
+              {:restored (some-> old io/file .getName)
+               :why (cond-> why again (str "; restarting the intake host and the dashboard on the previous release: " again))}))))))
 
 (defn ^:export -main
   "`run <nido-dir>`: run the daemon, as the release it runs from (its working directory's real
    name — the supervisor runs it in `current`). `rebuild`: rebuild the stored state under this
-   release's fold. `gate <nido-dir>`: print what the gate would refuse."
+   release's fold. `decode-store`: convert the store back to the format before this release's.
+   `gate <nido-dir>`: print what the gate would refuse."
   [& [cmd a]]
   (case cmd
     "run"     (run! {:rev (str (.getFileName (.toRealPath (.toPath (io/file (System/getProperty "user.dir")))
                                                           (make-array java.nio.file.LinkOption 0))))
                      :nido-dir a})
+    "decode-store" (println "converted" ((requiring-resolve 'nido.core.store/decode-store!) (:db (paths)))
+                            "values back to the store format before" @(requiring-resolve 'nido.core.store/format-version))
     "rebuild" (let [s ((requiring-resolve 'nido.core.store/open) (:db (paths)))]
                 (println "rebuilt" ((requiring-resolve 'nido.core.store/rebuild!) s) "workstreams")
                 ((requiring-resolve 'nido.core.store/close) s))

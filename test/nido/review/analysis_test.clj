@@ -384,11 +384,19 @@
 
 (deftest enqueue-writes-one-envelope-aimed-at-nidos-own-trigger
   (let [seen (atom nil)]
-    (with-redefs [queue/enqueue! (fn [e] (reset! seen e) "/q/1.edn")]
+    (with-redefs [queue/enqueue! (fn [e] (reset! seen e) "/q/1.edn")
+                  nido.platform.project/list-projects (constantly {"nido" {} "brian" {}})]
       (with-report a-run #(is (= "/q/1.edn" (analysis/enqueue! %))))
       (is (= {:project :nido :trigger :review-analysis} (:target @seen))
-          "routing never depends on which project was reviewed")
+          "a clutch holding the nido project analyses every loop nido-side")
       (is (= "review-abc" (get-in @seen [:payload :id]))))))
+
+(deftest outside-the-mothership-the-reviewed-projects-trigger-takes-the-analysis
+  (let [seen (atom nil)]
+    (with-redefs [queue/enqueue! (fn [e] (reset! seen e) "/q/1.edn")
+                  nido.platform.project/list-projects (constantly {"brian" {}})]
+      (with-report (assoc a-run :reviewed-project :brian) #(analysis/enqueue! %))
+      (is (= {:project :brian :trigger :review-analysis} (:target @seen))))))
 
 (deftest a-dry-run-writes-no-envelope-at-all
   (let [called (atom false)]

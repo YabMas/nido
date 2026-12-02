@@ -10,6 +10,7 @@
             [clojure.string :as str]
             [nido.coordinator.record.clock :as clock]
             [nido.coordinator.record.state :as cstate]
+            [nido.platform.clutch :as clutch]
             [nido.platform.io :as io]))
 
 (def kinds
@@ -34,7 +35,9 @@
   [session-id event]
   (try
     (let [path (cstate/session-events-path session-id)
-          line (str (pr-str (merge {:at (clock/now-iso)} event)) "\n")]
+          ;; A path under this home is written relative to it, so a log adopt or split carries
+          ;; into another home names that home's files (`clutch/home-refs`).
+          line (str (pr-str (clutch/home-refs (str (cstate/nido-root)) (merge {:at (clock/now-iso)} event))) "\n")]
       (io/with-file-lock (io/lock-path-for path)
         (fn []
           (fs/create-dirs (fs/parent path))
@@ -54,14 +57,20 @@
    A nil cursor reads from the start; the returned cursor is what to pass next. A session with no
    log has no events. A line that does not parse is skipped — and still counted, so a cursor never
    points back into it. Only lines ended by their newline are read or counted: this reads without
-   the writers' lock, and a line still being appended is read whole on a later call, not skipped."
+   the writers' lock, and a line still being appended is read whole on a later call, not skipped.
+   An event names its home's files relative to the home it was written in, and they are read
+   under this one (`clutch/resolve-home-refs`): a log adopt or split carried here still names the
+   session it ran in. A :cwd written before that encoding, wholly a path under a home this
+   clutch's records can have been carried from, is rebased whole."
   [session-id cursor]
-  (let [path  (cstate/session-events-path session-id)
+  (let [home  (str (cstate/nido-root))
+        path  (cstate/session-events-path session-id)
         text  (if (fs/exists? path) (slurp path) "")
         whole (subs text 0 (or (some-> (str/last-index-of text "\n") inc) 0))
         lines (if (= "" whole) [] (str/split-lines whole))
         from  (or cursor 0)]
-    {:events (into [] (keep #(try (edn/read-string %) (catch Exception _ nil)))
+    {:events (into [] (comp (keep #(try (edn/read-string %) (catch Exception _ nil)))
+                            (map #(clutch/resolve-home-refs home %)))
                    (drop from lines))
      :cursor (max from (count lines))}))
 

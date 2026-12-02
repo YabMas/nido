@@ -1,0 +1,77 @@
+(ns canvas.tasks.nido-core
+  "Self-spec: `tasks.nido-core` — the bb task entry points for the core's supervised services.
+
+   A COMPOSITION ROOT for the `nido:core:*` verbs: it says what each supervised service runs, and
+   where from, and asks the supervisor to install, start, stop or restart it. All three run the
+   release the current clutch's home's `core/current` points at — the core under clojure, the
+   intake host and the dashboard under bb against that release's bb.edn [services-run-a-release]."
+  (:require [fukan.common.vocab.code.module :refer [Module]]
+            [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.core.release :as release]
+            [canvas.platform.clutch :as clutch]
+            [canvas.platform.process :as proc]
+            [canvas.coordinator.daemon.lifecycle :as lifecycle]
+            [fukan.common.typing.malli]))
+
+(Module nido-core
+  "Bb task entry points for the core's, the intake host's and the dashboard's supervised services."
+  (Operation release-name
+    "The name a release of a checkout is installed under: its working-copy commit and the time."
+    {:signature [:=> [:catn [:dir :string]] :string]})
+  (Operation service-spec
+    "The core's supervised service: run a release under the nido home's `core/current`, given as
+     its run argument the checkout the install ran in — the nido-dir whose verbs and skills it
+     hands its turns, and as its environment the current clutch's child-env. An upgrade installs it
+     anew from this spec before it starts the core."
+    {:signature [:=> [:catn [:dir :string]] :map]
+     :delegates [release/paths clutch/child-env]})
+  (Operation bb-service-spec
+    "The intake host's or the dashboard's supervised service: bb run in the release under the
+     clutch's home's `core/current`, against that release's bb.edn, with the current clutch's
+     child-env as its environment. Refuses a release that carries no bb.edn: no service is ever
+     defined to run the checkout [services-run-a-release]."
+    {:signature [:=> [:catn [:k :keyword]] :map]
+     :delegates [release/paths clutch/child-env]})
+  (Operation install
+    "`bb nido:core:install`: install this checkout as a release, then the three services, each
+     run from that release, failing unless each serves."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [release/install-release! release/serving? lifecycle/install! lifecycle/with-service]})
+  (Operation upgrade
+    "`bb nido:core:upgrade`: one gated restart of all three services onto a release of this
+     checkout, through release/upgrade!, adopting the live sessions the previous release ran so
+     they outlive the restart. Before anything changes it reads the intake host's and the
+     dashboard's installed definitions. Its :start-others! installs both anew from bb-service-spec
+     and waits, bounded, for the first sign each serves: the intake host's heartbeat written since,
+     from a live process, and the dashboard answering on its port. Its :restore-others!, run on the
+     previous release after a refused upgrade, does the same when that release carries a bb.edn,
+     and otherwise puts back the definitions it read — removing a service that had none — and
+     waits for them as well. The release is kept only once the core and both others serve;
+     otherwise the verb exits 1 [services-run-a-release]."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [release/upgrade! lifecycle/install! lifecycle/definition lifecycle/put-definition!
+                 lifecycle/with-service]})
+  (Operation adopt-live-sessions!
+    "Move every process a live session claims, with its descendants, out of the clutch's services
+     an upgrade restarts into a session scope of its own, owned as the record claiming it names it,
+     so the restart does not end it. Answers, per service tried, the pids it moved and those it
+     could not, each with why; one it could not move stays where it was."
+    {:signature [:=> [:catn [:ps :map]] [:sequential :map]]
+     :delegates [release/session-claims proc/adopt! clutch/service-name]})
+  (Operation memory-floor-line
+    "What the core's memory floor buys on this host now, for the core running in the given cgroup,
+     as the kernel derives it down its ancestors: nil where it runs in none."
+    {:signature [:=> [:catn [:cgroup [:maybe :string]]] [:maybe :string]]
+     :delegates [proc/memory-floor-blocker]})
+  (Operation status
+    "`bb nido:core:status`: which release runs, and whether it answers on its socket."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [release/paths release/current-release release/serving? lifecycle/status]})
+  (Operation start
+    "`bb nido:core:start`."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [lifecycle/start!]})
+  (Operation stop
+    "`bb nido:core:stop`."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [lifecycle/stop!]}))

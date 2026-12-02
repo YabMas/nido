@@ -24,17 +24,19 @@
   (:require
    [babashka.fs :as fs]
    [clojure.edn :as edn]
-   [clojure.string :as str])
+   [clojure.string :as str]
+   [nido.platform.clutch :as clutch])
   (:import
    [java.nio.file Files OpenOption StandardOpenOption]))
 
 (defn ^{:malli/schema [:=> [:cat] :Path]}
   locks-dir
-  "Where locks live. Under the nido home so a lock outlives any one session and
-   is visible to every session on the machine."
+  "Where locks live. Under the current clutch's home, which it asks platform-clutch for as
+   nido-home does, so a lock outlives any one session and is visible to every session of the
+   clutch."
   []
-  (fs/path (or (System/getenv "NIDO_HOME")
-               (str (System/getProperty "user.home") "/.nido"))
+  (fs/path (let [[tag v] (clutch/current)]
+             (case tag :clutch (:home v) :legacy v :refused (throw (ex-info (:why v) (assoc v :refused :no-clutch)))))
            "locks"))
 
 (defn- lock-path [lock-name]

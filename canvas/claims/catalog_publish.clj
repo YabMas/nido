@@ -6,7 +6,6 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.session.chat :refer [session-change onto-main!]]
             [canvas.tasks.nido-land :refer [gate! land]]
-            [canvas.tasks.nido-recovery :refer [nido-recovery]]
             [canvas.ui.chat-host :refer [ui-chat-host]]
             [canvas.ui.catalog-chat :refer [ui-catalog-chat]]))
 
@@ -19,8 +18,8 @@
   {:about [gate! land] :evidence "round"})
 
 (Claim one-landing-gate
-  "bb nido:land (the catalog's Publish runs it) and bb nido:recovery:land push main only through gate!, which records nothing."
-  {:about [gate! land nido-recovery] :evidence "round"})
+  "bb nido:land (the catalog's Publish runs it) pushes main only through gate!, which records nothing."
+  {:about [gate! land] :evidence "round"})
 
 (Claim landing-recorded-as-the-gates-commit
   "land records on its cwd's workstream, and the :merged it appends names the commit the gate returned, not the worktree's tip."

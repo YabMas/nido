@@ -6,6 +6,8 @@
             [fukan.common.typing.malli]
             [canvas.coordinator.source.core :as queue]
             [canvas.coordinator.daemon.brakes :as brakes]
+            [canvas.coordinator.lane.restore :as restore]
+            [canvas.platform.clutch :as clutch]
             [canvas.platform.project :refer [ProjectName]]))
 
 (Module boot-intake
@@ -21,15 +23,37 @@
    holds back is stored and a person's Fire of one released, and its applied store: the applied
    mark for each Lane consumer and event id, how often a dispatch threw the refusal of each refused
    core command key, the units or asks a core-settlement function chose under a write key, and
-   each outbound write marked under a write key."
+   each outbound write marked under a write key; and the work every clutch runs whatever its
+   projects declare.
+
+   The triggers it matches are every registered project's declared triggers merged with the
+   built-in ones nido's code declares for the current clutch, a built-in taking the place of a
+   declared trigger of its name. Three sources are reserved to the built-ins — :session-failure,
+   :daily-report and :phonehome — and the merge drops every declared trigger on a reserved
+   source in every home, so only the built-in triggers below hold them, and each reserved source
+   is started at most once in a home. The merge also drops every declared trigger on the
+   :improvement-sweep source in any home but the mothership's or, before adoption, the legacy
+   home's. In every clutch: the :session-recovery trigger, on the :session-failure
+   source, with today's skill, profile, session-name prefix, payload and limits. In a clutch whose
+   registry lacks the nido project: the :review-analysis trigger of the analyze-review-loop skill,
+   and the :daily-report trigger on the :daily-report source, which emits no event, so that
+   trigger fires nothing and is there to start its source. The recovery, :review-analysis and
+   :daily-report triggers are filed under every registered project; the :session-failure and
+   :daily-report sources are each started once for the clutch, and each :session-failure event is
+   routed to the project its payload names. In a home whose registry holds the nido
+   project: one trigger of the nido project on the :phonehome source for each kind phonehome
+   carries, sharing the one :phonehome source started for the nido project, filtered by the
+   message's :kind — a :daily-report routed to a run of the
+   record-daily-report skill, and a :defect opening a nido workstream whose first turn is the
+   fix-nido-defect skill, with the :full profile."
   (Operation dispatch!
     "Route one drained envelope: a drain fire to lane-drain, an envelope of the retired run
-     machinery dropped with a word, anything else a source event for trigger matching — and a
-     GitHub or Notion page event, whether or not a trigger matches it, for its project's Lane
-     consumers. An event whose payload is marked :lane-only? (the :notion-view source's
-     page-status) goes to its project's Lane consumers alone, never to trigger matching. A fire
-     whose identity already holds a held record starts nothing and stores nothing
-     ([breaker-holds-first-fire]); only held-pass! releases one."
+     machinery dropped with a word, anything else a source event for trigger matching over the
+     declared and built-in triggers — and a GitHub or Notion page event, whether or not a trigger
+     matches it, for its project's Lane consumers. An event whose payload is marked :lane-only?
+     (the :notion-view source's page-status) goes to its project's Lane consumers alone, never to
+     trigger matching. A fire whose identity already holds a held record starts nothing and
+     stores nothing ([breaker-holds-first-fire]); only held-pass! releases one."
     {:signature [:=> [:catn [:envelope :map] [:triggers-by-project :map]] :any]})
   (Operation dispatch-claims!
     "One dispatch pass: claim what the queue holds and dispatch, whole and independently, every
@@ -61,14 +85,26 @@
      :delegates [brakes/awaiting brakes/fired!]})
   (Operation tick!
     "One pass of the loop: a dispatch pass, a retry pass and a held pass. A halt holds back all three — no envelope
-     is dispatched and no retry attempt is made; the host calls into no adapter
-     to make it observe anything ([contract-is-push])."
-    {:signature [:=> [:catn] :any]})
+     is dispatched and no retry attempt is made — and starts and hands off nothing; the host calls
+     into no adapter to make it observe anything ([contract-is-push]). Any other pass starts the
+     sources of the merged enabled triggers — a Slack source only once clutch's claim-source! has
+     made it the current clutch's, and never one it refuses — and hands phonehome again every
+     defect lane-restore's hand-off-phoned-home! finds recorded under the release the clutch runs."
+    {:signature [:=> [:catn] :any]
+     :delegates [clutch/claim-source! restore/hand-off-phoned-home!]})
   (Operation linked-pages
     "The linked-pages reading the intake host hands the Notion adapters at registration: the BR
      and page id of each Notion ref an open workstream of the project carries, composed from
      notion-sync's open-notion-workstreams — so neither adapter reads nido's own records."
     {:signature [:=> [:catn [:project ProjectName]] [:vector :map]]})
+  (Operation sources-for
+    "The source configs intake would start in a home holding the named projects alone, the
+     built-ins and board views included: by default every declared trigger enabled — what moves
+     with the group — or, asked for enabled ones only, the sources those projects would start today."
+    {:signature [:function
+                 [:=> [:catn [:projects [:sequential :keyword]] [:mothership? :boolean]] [:sequential :map]]
+                 [:=> [:catn [:projects [:sequential :keyword]] [:mothership? :boolean] [:enabled-only? :boolean]]
+                  [:sequential :map]]]})
   (Operation run!
     "Run the intake host until the process ends: register the source plugins — the :github adapter
      given its landings reading and the Notion adapters their linked-pages reading — warn of a

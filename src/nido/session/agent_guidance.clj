@@ -8,6 +8,7 @@
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
+   [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]))
 
 (def ^:private marker
@@ -15,6 +16,12 @@
 
 (def ^:private legacy-file-names ["CLAUDE.md" "AGENTS.md"])
 (def ^:private codex-override-file-name "AGENTS.override.md")
+
+(defn- nido-task
+  "The command that runs nido's bb task `task` against the session's clutch — the one this process
+   acts for — whatever NIDO_HOME the agent's environment holds, from wherever the agent stands."
+  [task]
+  (str (clutch/shell-env (clutch/child-env)) "bb --config '" (fs/path (core/nido-source-dir) "bb.edn") "' " task))
 
 (defn- render
   [{:keys [instance-id worktree pg-port nrepl-port app-port]}]
@@ -42,11 +49,11 @@
    "\n"
    "Use nido to manage this session:\n"
    "\n"
-   "- `bb nido:session:status <name>` — inspect\n"
-   "- `bb nido:session:down <name>` then `:up` — restart services in this worktree\n"
-   "- `bb nido:session:down <name>` — stop (worktree + state preserved)\n"
-   "- `bb nido:session:reset <name>` — nuclear recovery (drops PGDATA, re-clones template)\n"
-   "- `bb nido:session:destroy <name>` — stop and remove worktree\n"
+   "- `" (nido-task "nido:session:status <name>") "` — inspect\n"
+   "- `" (nido-task "nido:session:down <name>") "` then `:up` — restart services in this worktree\n"
+   "- `" (nido-task "nido:session:down <name>") "` — stop (worktree + state preserved)\n"
+   "- `" (nido-task "nido:session:reset <name>") "` — nuclear recovery (drops PGDATA, re-clones template)\n"
+   "- `" (nido-task "nido:session:destroy <name>") "` — stop and remove worktree\n"
    "\n"
    "## Connecting\n"
    "\n"

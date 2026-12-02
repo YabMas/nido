@@ -362,3 +362,36 @@
             (is (not (contains? (second (first @asked)) :memory-max)) "no memory cap")
             (finally (proc/stop-process! (:pid state))))))
       (finally (fs/delete-tree tmp)))))
+
+(deftest start-service-refuses-a-command-not-given-its-picked-port
+  ;; A REPL that announces its port in a file is given the port platform-process picked; a
+  ;; command without it would let the server choose one outside the clutch's band.
+  (let [tmp (fs/create-temp-dir)]
+    (try
+      (with-redefs [core/nido-home (constantly (str tmp))
+                    core/log-step (constantly nil)]
+        (let [ctx {:session {:project-name "proj" :project-dir (str tmp) :instance-id "inst-np"}
+                   :repl {:port 41234}}
+              e (is (thrown? clojure.lang.ExceptionInfo
+                             (service/start-service! {:type :process :name :repl
+                                                      :command "echo 55555 > .nrepl-port; sleep 30"
+                                                      :port-file ".nrepl-port" :port-timeout-ms 15000}
+                                                     ctx {})))]
+          (is (str/includes? (ex-message e) "{{repl.port}}"))
+          (is (not (fs/exists? (fs/path tmp ".nrepl-port"))) "nothing was started")))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest start-service-refuses-a-process-announcing-another-port
+  (let [tmp (fs/create-temp-dir)]
+    (try
+      (with-redefs [core/nido-home (constantly (str tmp))
+                    core/log-step (constantly nil)]
+        (let [ctx {:session {:project-name "proj" :project-dir (str tmp) :instance-id "inst-op"}
+                   :repl {:port 41234}}
+              e (is (thrown? clojure.lang.ExceptionInfo
+                             (service/start-service! {:type :process :name :repl
+                                                      :command "echo 55555 > .nrepl-port; true 41234; sleep 30"
+                                                      :port-file ".nrepl-port" :port-timeout-ms 15000}
+                                                     ctx {})))]
+          (is (str/includes? (ex-message e) "announced port 55555"))))
+      (finally (fs/delete-tree tmp)))))

@@ -4,9 +4,11 @@
    with synthetic settled workstreams.
 
    Never reads or writes the live store in place. `surfaces` APFS-clones ~/.nido (less the
-   per-session databases and checkouts, which no surface reads) into a temporary directory and
-   runs every measurement in a child process whose NIDO_HOME is that clone, so a cache a render
-   writes beside the records lands in the clone and dies with it. The core is not cloned: the
+   per-session databases and checkouts, which no surface reads) into the homes of two clutches —
+   the live store's and the enlarged one's — that a machine directory of the bench's own
+   registers, each with a band reserved from the current clutch's, and runs every measurement in
+   a child process whose NIDO_HOME is one of those clones and NIDO_MACHINE that directory, so a
+   cache a render writes beside the records lands in the clone and dies with it. The core is not cloned: the
    bench snapshots every workstream the live core holds into the clone, and the child answers
    its core requests from that snapshot in memory — so a render's reads are timed, not the
    socket round trips the daemon would add.
@@ -23,7 +25,9 @@
    [nido.core.client :as client]
    [nido.core.domain :as d]
    [nido.core.local :as local]
+   [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
+   [nido.platform.process :as process]
    [nido.ui.server :as server]
    [nido.ui.tui :as tui]))
 
@@ -161,12 +165,18 @@
                            [k (median (repeatedly runs #(ms f)))]))]
     (prn {:cold-first-render cold :renders warm})))
 
+(def ^:private bench-band-size
+  "How many ports each measuring child's clutch is given, from the band of the clutch the bench
+   runs for."
+  200)
+
 (defn- child-measure!
-  "Measure in a fresh child process against the store at `home`: its cold first render is the
-   gate inbox's, or the TUI board's — the TUI's cold open — with `first` :tui-board."
-  ([home opts] (child-measure! home opts :inbox))
-  ([home opts first]
-   (let [{:keys [out]} (p/shell {:out :string :extra-env {"NIDO_HOME" (str home)}
+  "Measure in a fresh child process acting for clutch `c`, as register! answered it, against the
+   store in its home: its cold first render is the gate inbox's, or the TUI board's — the TUI's
+   cold open — with `first` :tui-board."
+  ([c opts] (child-measure! c opts :inbox))
+  ([c opts first]
+   (let [{:keys [out]} (p/shell {:out :string :extra-env (clutch/child-env c)
                                  :dir (core/nido-source-dir)}
                                 "bb" "--config" (str (fs/path (core/nido-source-dir) "bb.edn"))
                                 "nido:bench:surfaces:measure"
@@ -177,11 +187,11 @@
      (edn/read-string (last (str/split-lines out))))))
 
 (defn- measure-store!
-  "Both measurements of the store at `home`: the renders, and the TUI's cold open in a process
+  "Both measurements of the store in clutch `c`'s home: the renders, and the TUI's cold open in a process
    of its own, so neither cold start is warmed by the other."
-  [home opts]
-  (assoc (child-measure! home opts)
-         :cold-tui-open (:cold-first-render (child-measure! home opts :tui-board))))
+  [c opts]
+  (assoc (child-measure! c opts)
+         :cold-tui-open (:cold-first-render (child-measure! c opts :tui-board))))
 
 (defn- workstream-count [home project]
   (count (filter #(str/starts-with? % (str project "/"))
@@ -208,21 +218,30 @@
    Options: :project (default \"nido\"), :ws the detail's workstream (default the newest
    workstream of :project), :synthetic (default 2000), :runs per surface (default 5)."
   [& args]
-  (let [opts  (merge {:project "nido" :synthetic 2000 :runs 5} (parse-opts args))
-        opts  (update opts :project name)
-        root  (fs/create-temp-dir {:prefix "nido-bench-"})
-        home  (fs/path root "home")]
+  (let [opts    (merge {:project "nido" :synthetic 2000 :runs 5} (parse-opts args))
+        opts    (update opts :project name)
+        ;; The children's machine directory, and the homes of the two clutches it registers:
+        ;; each written whole before it is registered, and removed after the machine directory.
+        machine (str (fs/create-temp-dir {:dir "/tmp" :prefix "nb-"}))
+        home    (str machine "-live")
+        bhome   (str machine "-big")]
     (try
-      (println "cloning the store into" (str home) "…")
+      (println "cloning the store into" home "and" bhome "…")
       (clone-store! home)
       (snapshot-core! home)
-      (let [opts    (update opts :ws #(or % (->> (keys (client/value! (client/states (str (:project opts) "/")) :states))
+      (clone-store! bhome)
+      (fs/copy (snapshot-path home) (snapshot-path bhome) {:replace-existing true})
+      (synthetic-settled! bhome (:project opts) (:synthetic opts))
+      (let [[lo hi] (process/reserve-band! machine (* 2 bench-band-size))
+            mid     (+ lo bench-band-size)
+            live-c  (clutch/register! {:name "live" :band [lo (dec mid)]} machine)
+            big-c   (clutch/register! {:name "big" :band [mid hi]} machine)
+            opts    (update opts :ws #(or % (->> (keys (client/value! (client/states (str (:project opts) "/")) :states))
                                                  (keep (comp second client/split-key)) sort last)))
             n0      (workstream-count home (:project opts))
-            live    (measure-store! home opts)
-            _       (synthetic-settled! home (:project opts) (:synthetic opts))
-            n1      (workstream-count home (:project opts))
-            big     (measure-store! home opts)
+            live    (measure-store! live-c opts)
+            n1      (workstream-count bhome (:project opts))
+            big     (measure-store! big-c opts)
             results [[(str "live " n0) live] [(str "enlarged " n1) big]]]
         (println (str "project " (:project opts) ", detail " (:ws opts) ", median of " (:runs opts) " runs"))
         (print-table results)
@@ -231,4 +250,7 @@
                                    :stores (into {} results)})))
         results)
       (finally
-        (fs/delete-tree root)))))
+        (clutch/remove-machine! machine)
+        (fs/delete-tree home)
+        (fs/delete-tree bhome)
+        (process/release-ports! machine)))))

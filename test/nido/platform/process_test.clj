@@ -3,8 +3,14 @@
    [babashka.fs :as fs]
    [babashka.process]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.platform.process :as sut]))
+
+;; These tests pin ports outside the run's clutch band, as a machine not yet adopted picks them.
+;; The band's own tests put the real reading back, under a clutch of their own.
+(def ^:private real-rest-of-band @#'nido.platform.process/rest-of-band)
+(use-fixtures :each (fn [f] (with-redefs [nido.platform.process/rest-of-band (constantly nil)] (f))))
+
 
 ;; ---------------------------------------------------------------------------
 ;; find-available-port — browser-blocked ports
@@ -332,3 +338,111 @@
         (is (= [] adopted))
         (is (= [me] (map :pid failed)))
         (is (re-find #"oom_score_adj 200 was refused" (:why (first failed))))))))
+
+;; ---------------------------------------------------------------------------
+;; the clutch's band
+;; ---------------------------------------------------------------------------
+
+(defn- with-clutch-home
+  "Call `f` with a throwaway home for the band tests' clutch, whose port ledger lives under it."
+  [f]
+  (let [home (str (fs/create-temp-dir {:prefix "band-home-"}))]
+    (try (f home) (finally (fs/delete-tree home)))))
+
+(deftest picks-stay-in-the-rest-of-the-band
+  (with-clutch-home
+   (fn [home]
+  (with-redefs [nido.platform.process/rest-of-band real-rest-of-band
+                nido.platform.clutch/current (constantly [:clutch {:name "t" :home home :band [31000 31010]
+                                                                   :mothership? true}])]
+    (testing "a declared range sharing no port with the band yields the whole rest"
+      (is (<= 31001 (sut/deterministic-port "seed" 3100 5100) 31010)))
+    (testing "a declared range is clipped to the band"
+      (is (<= 31005 (sut/deterministic-port "seed" 31005 40000) 31010)))
+    (testing "a search never leaves the band, wrapping at its top"
+      (let [p (sut/find-available-port 31010 50)]
+        (is (<= 31001 p 31010))))
+    (testing "a band holds its top port: a pick there answers it when it is free"
+      (when (sut/port-free? 31010)
+        (is (= 31010 (sut/find-available-port 31010 1)))))))))
+
+(deftest a-refused-clutch-refuses-a-pick
+  (with-redefs [nido.platform.process/rest-of-band real-rest-of-band
+                nido.platform.clutch/current (constantly [:refused {:why "no clutch resolved" :clutches []}])]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no clutch resolved"
+                          (sut/deterministic-port "seed" 3100 5100)))))
+
+(deftest a-reserved-band-is-held-until-released
+  (with-clutch-home
+   (fn [home]
+  (let [owner (str (fs/create-temp-dir {:prefix "child-m-"}))]
+    (try
+      (with-redefs [nido.platform.process/rest-of-band real-rest-of-band
+                    nido.platform.clutch/current (constantly [:clutch {:name "t" :home home :band [31100 31140]
+                                                                           :mothership? true}])]
+        (let [[lo hi] (sut/reserve-band! owner 5)]
+          (is (= 5 (inc (- hi lo))) "a Band holds both its ends")
+          (is (<= 31101 lo) "never the band's first port, the dashboard's")
+          (is (<= hi 31140))
+          (testing "neither a pick nor another reservation answers a reserved port"
+            (is (not (<= lo (sut/find-available-port lo 40) hi)))
+            (let [[lo2] (sut/reserve-band! (str owner "-other") 5)]
+              (is (> lo2 hi))
+              (sut/release-ports! (str owner "-other"))))
+          (testing "an owner whose directory is gone holds nothing"
+            (fs/delete-tree owner)
+            (is (= lo (sut/find-available-port lo 1))))
+          (sut/release-ports! owner)))
+      (finally (fs/delete-tree owner)))))))
+
+(deftest a-band-with-no-rest-answers-no-port
+  ;; A one-port band is the dashboard's alone: its rest, [lo+1 lo+1), holds no port, and a pick
+  ;; probing past it would answer a port of another clutch's band.
+  (with-clutch-home
+   (fn [home]
+     (with-redefs [nido.platform.process/rest-of-band real-rest-of-band
+                   nido.platform.clutch/current (constantly [:clutch {:name "t" :home home :band [31200 31200]
+                                                                      :mothership? true}])
+                   sut/port-free? (constantly true)]
+       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"holds no port"
+                             (sut/find-available-port 31201 10)))
+       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"holds no port"
+                             (sut/deterministic-port "seed" 3100 5100)))
+       (is (thrown? clojure.lang.ExceptionInfo (sut/reserve-band! (str home "-child") 1)))))))
+
+(deftest a-project-shell-carries-the-clutch-this-process-acts-for
+  ;; It runs in a worktree or nido's checkout, outside the home: a nido verb under it resolves its
+  ;; clutch from what it is handed, not from its cwd.
+  (with-redefs [sut/inherited-env (constantly {"PATH" "/bin"})
+                nido.platform.clutch/current (constantly [:clutch {:name "t" :home "/tmp/m-t" :machine "/tmp/m"}])]
+    (let [env (sut/project-shell-env {"X" "1"})]
+      (is (= "/tmp/m-t" (get env "NIDO_HOME")))
+      (is (= "/tmp/m" (get env "NIDO_MACHINE")))
+      (is (= "1" (get env "X"))))))
+
+(deftest a-restarted-server-takes-its-held-port-again-and-strands-none
+  ;; A preview's preference was taken when it first started, so it was handed another port; once
+  ;; the preference is free again a restart must not move it and leave the old port held.
+  (with-clutch-home
+   (fn [home]
+     (with-redefs [nido.platform.process/rest-of-band real-rest-of-band
+                   nido.platform.clutch/current (constantly [:clutch {:name "t" :home home :band [31200 31240]
+                                                                      :mothership? true}])]
+       (let [owner "preview:p/s" held #(set (keep (fn [[p o]] (when (= o owner) p))
+                                                  (nido.platform.io/read-edn (#'sut/port-ledger-path))))
+             first-pick (with-open [_ (java.net.ServerSocket. 31205)]
+                          (binding [sut/*port-owner* owner] (sut/find-available-port 31205 30)))]
+         (is (not= 31205 first-pick))
+         (let [again (binding [sut/*port-owner* owner] (sut/find-available-port 31205 30))]
+           (is (= first-pick again) "the held port, not the preference now free")
+           (is (= #{first-pick} (held))))
+         (testing "a held port nothing holds open is let go of by the owner's next pick"
+           (nido.platform.io/update-edn! (#'sut/port-ledger-path) #(assoc % 31230 owner))
+           (binding [sut/*port-owner* owner] (sut/find-available-port 31205 30))
+           (is (= #{first-pick} (held))))
+         (testing "a release keeps a port a server still listens on"
+           (with-open [_ (java.net.ServerSocket. (int first-pick))]
+             (sut/release-ports! owner)
+             (is (= #{first-pick} (held))))
+           (sut/release-ports! owner)
+           (is (empty? (held)))))))))

@@ -59,8 +59,8 @@ environment — do NOT start a fresh JVM, Kaocha runner, or
   `:reload-all` (breaks Pathom3 protocol identity).
 - If a reload/test failure smells like stale state (unrelated
   namespaces failing, errors that don't match the diff), bring the
-  session down and back up with `bb nido:session:down :project brian
-  <session>` then `bb nido:session:up :project brian <session>`, and
+  session down and back up with `{{nido}} nido:session:down :project brian
+  <session>` then `{{nido}} nido:session:up :project brian <session>`, and
   retry. Do not fall back to host-local Clojure.
 
 ### The dev environment is this session's, not brian's lab
@@ -78,12 +78,12 @@ This session's dev environment is the app URL and ports at the top of
 this file, on nido's shared Postgres. To see a change in a browser, open
 that app URL. When it errors or serves old code:
 
-1. `bb --config ~/Code/nido/bb.edn nido:session:sync` brings the runtime's
+1. `{{nido}} nido:session:sync` brings the runtime's
    checkout up to date with your working copy. Run it after every rebase
    too, or the JVM keeps serving the code it last synced.
 2. Reload what changed. If that fails on namespaces you did not touch, run
-   `bb nido:session:down :project brian <session>`, then `:up`.
-3. `bb nido:session:status :project brian <session>` says what is up.
+   `{{nido}} nido:session:down :project brian <session>`, then `:up`.
+3. `{{nido}} nido:session:status :project brian <session>` says what is up.
 
 Report a visual check as not done only after these steps fail, and quote
 the error they give.

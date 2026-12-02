@@ -20,7 +20,8 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [nido.core.domain :as d]))
+            [nido.core.domain :as d]
+            [nido.platform.clutch :as clutch]))
 
 (def ^:private default-timeout-ms
   "How long one call of the session verb may take before the attempt is recorded failed. A cold
@@ -57,7 +58,8 @@
 (defn- run-verb!
   "Run `argv`, bounded by `timeout-ms`: {:exit :out}, exit nil when it timed out."
   [argv timeout-ms]
-  (let [pb (doto (ProcessBuilder. ^java.util.List argv) (.redirectErrorStream true))
+  (let [pb (doto (ProcessBuilder. ^java.util.List argv) (.redirectErrorStream true)
+             (-> .environment (.putAll (clutch/child-env))))
         p (.start pb)
         out (future (slurp (.getInputStream p)))
         done? (.waitFor p timeout-ms java.util.concurrent.TimeUnit/MILLISECONDS)]

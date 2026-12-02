@@ -7,8 +7,7 @@
             [canvas.coordinator.lane.restore :refer [lane-restore]]
             [canvas.coordinator.source.start-failures :refer [source-start-failures]]
             [canvas.session.failure :refer [session-failure]]
-            [canvas.session.lifecycle :refer [session-lifecycle]]
-            [canvas.tasks.nido-recovery :refer [nido-recovery]]))
+            [canvas.session.lifecycle :refer [session-lifecycle]]))
 
 (Claim failed-start-kept
   "Every lifecycle verb that starts a session keeps exactly one failure record when the start throws — the error chain, the tails of the instance's service logs, the verb and options attempted, and the origin its caller passed — and rethrows with the original message and ex-data plus the record's id; a record that cannot be kept never replaces the start's exception."
@@ -23,8 +22,8 @@
   {:about [source-start-failures] :evidence "round"})
 
 (Claim diagnosis-before-action
-  "Neither restoring nor landing proceeds for a recovery run that has recorded no :session-diagnosis, and landing also refuses one whose diagnosis does not name a nido defect."
-  {:about [lane-restore nido-recovery] :evidence "round"})
+  "Restoring does not proceed for a recovery run that has recorded no :session-diagnosis."
+  {:about [lane-restore] :evidence "round"})
 
 (Claim restore-starts-the-session-itself
   "A restore brings a failed start back up in the process running the restore, never the daemon, and only a person's start in a session someone typed into shortly before it failed; a start kept for a run or a reply's turn it withdraws, since the core already ended that turn. It hands the daemon nothing to continue."
@@ -33,7 +32,3 @@
 (Claim restore-says-what-happened
   "A restore covers every failure of its run's cause still owed when it runs and records on that run one :session-restored giving each exactly one outcome — restored once its start returned, withdrawn, or not-restored saying why — and records nothing when nothing was owed."
   {:about [lane-restore] :evidence "round"})
-
-(Claim nido-fix-lands-through-its-gate
-  "The recovery land verb lands only nido's repository, through the landing gate — the worktree's tip on origin's main, bb nido:test and bb nido:land:check passing at that tip, a push that fast-forwards — and then appends a :merged naming the commit to the run unless the run already records one for that commit, so a retry records no second."
-  {:about [nido-recovery] :evidence "round"})

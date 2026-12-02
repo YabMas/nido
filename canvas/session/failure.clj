@@ -4,6 +4,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
+            [canvas.platform.clutch :as clutch]
             [fukan.common.typing.malli]))
 
 (Kind SessionFailure
@@ -32,17 +33,30 @@
   (Operation record!
     "Keep one failed start. Returns the record, or nil when it could not be written. Never throws:
      a failure to keep the record must not replace the failure it records."
-    {:signature [:=> [:catn [:attempt :map] [:t :any]] [:maybe :map]]})
+    {:signature [:=> [:catn [:attempt :map] [:t :any]] [:maybe :map]]
+     :delegates [clutch/home-refs]})
   (Operation ids
     "Every kept failure's id, oldest first, from filenames alone — so a reader that needs a few
      records does not open all of them."
     {:signature [:=> [:catn] [:vector :string]]})
   (Operation id-ms "The epoch millisecond a failure's id carries — the same as its :at — or nil."
     {:signature [:=> [:catn [:id :string]] [:maybe :int]]})
-  (Operation failure "One kept failure by id, or nil."
-    {:signature [:=> [:catn [:id :string]] [:maybe :map]]})
+  (Operation failure
+    "One kept failure by id, or nil, the paths under its home it names resolved under the home
+     that reads it [records-name-their-home-relatively]."
+    {:signature [:=> [:catn [:id :string]] [:maybe :map]]
+     :delegates [clutch/resolve-home-refs]})
   (Operation failures "Every kept failure, oldest first. Reads every record."
     {:signature [:=> [:catn] [:vector :map]] :delegates [ids failure]})
   (Operation cause
     "The key two failures share when their errors differ only in paths, ports, ids and counts."
-    {:signature [:=> [:catn [:failure :map]] :string]}))
+    {:signature [:=> [:catn [:failure :map]] :string]})
+  (Operation of-cause?
+    "Whether a failure is of a cause — a key cause answers, or the key an earlier release gave it,
+     which a recovery fired then carries in its payload. The one test a persisted cause is matched
+     by [recovery-in-every-clutch]."
+    {:signature [:=> [:catn [:c [:maybe :string]] [:failure :map]] :boolean]})
+  (Operation current-cause
+    "A cause under the key cause answers now: itself, or, for a key an earlier release gave, the
+     key of the first of the failures given that is of it."
+    {:signature [:=> [:catn [:c [:maybe :string]] [:failures [:sequential :map]]] [:maybe :string]]}))

@@ -581,7 +581,7 @@
           pg-port (cond
                     adopted? (:port existing)
                     :else (let [preferred (proc/deterministic-port project-dir low high)]
-                            (proc/find-available-port preferred (- high low))))
+                            (proc/find-available-port preferred (- high low) {:range [low high]})))
           cloned? (and clone-from-template (not already-initialized?))]
       (fs/create-dirs (state/log-dir instance-id))
       (fs/create-dirs socket-base-dir)

@@ -11,6 +11,7 @@
             [canvas.ui.chat-change :as change]
             [canvas.ui.place :as place]
             [canvas.libraries.ui :refer [render signal]]
+            [canvas.platform.clutch :as clutch]
             [fukan.common.typing.malli]))
 
 (Kind AnchorEntry
@@ -33,9 +34,16 @@
    anchor and those that follow the person. A dashboard serving a preview of a session's code shows
    no panel and answers no request under /_chat.
 
-   HIDES the roles — for each, what its agent is told and where it runs: the operator in the nido
-   operator session's home, reaching a workstream's conductor only through nido's tell verb, by its
-   own judgment; a UI specialist in a session of its own, named from its chat, whose change is
+   The operator is the clutch's, not a project's: its agent runs in the clutch's operator
+   directory, which this module writes before each agent start — a briefing of the clutch and the
+   projects it registers, and nido's bb.edn — with no session brought up. Each chat keeps all
+   that is its own, its conversation id and dashboard history included, in its directory, so a
+   split that moves the directory moves both; the agent's conversation, which the agent keeps
+   outside every home, starts fresh after the move, and the chat says so.
+
+   HIDES the roles — for each, what its agent is told and where it runs: the operator in the
+   clutch's operator directory, reaching a workstream's conductor only through nido's tell verb, by
+   its own judgment; a UI specialist in a session of its own, named from its chat, whose change is
    previewed, published and thrown away through ui-chat-change — each chat's anchor log, where it
    is kept and the one parse through which a stored chat becomes a trusted log or is refused, when
    the person last had each chat open and when each of its permission requests began, the paths a
@@ -46,6 +54,17 @@
    later change of the location has the panel ask again for the chats visible at the place the
    request states."
   {:child [AnchorEntry]}
+  (Operation kept-for
+    "The project a chat is kept for, from its stored anchor log: the project of the anchor it is at
+     now, its log's last entry, or for a closed chat the one it was closed at; nothing for a chat
+     following the person, at a page, or whose log does not parse."
+    {:signature [:=> [:catn [:log-text :string]] [:maybe :string]]})
+  (Operation write-operator!
+    "Write the clutch's operator directory before an agent start: a briefing naming the current
+     clutch and the projects it registers, each command it gives prefixed with shell-env of that
+     clutch's child-env, and nido's bb.edn."
+    {:signature [:=> [:catn] :string]
+     :delegates [clutch/current clutch/child-env clutch/shell-env]})
   (Operation open? "Whether a request's page renders the chat open: what the person last left it as."
     {:signature [:=> [:catn [:req :map]] :boolean]})
   (Operation panel
@@ -65,6 +84,6 @@
      one, and for a UI specialist publishing or throwing away its change — or nil for any other
      path."
     {:signature [:=> [:catn [:req :map]] [:maybe :map]]
-     :delegates [host/host host/handle! place/place place/references
+     :delegates [host/host host/handle! place/place place/references write-operator!
                  change/guard change/after-turn! change/publish! change/revert! change/rejoin!
                  chat/url chat/stop! chat/previewing?]}))

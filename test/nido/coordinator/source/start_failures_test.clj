@@ -183,7 +183,7 @@
           (records/append-to-run! park-k {:kind :blocker :summary "s" :needs "may I reset the cluster?"
                                           :after "a"})
           (end! done) (end! parked)
-          (let [by (into {} (map (juxt :ws-id identity)) (filter #(= cause (:cause %)) (sf/recoveries :nido)))]
+          (let [by (into {} (map (juxt :ws-id identity)) (filter #(= cause (:cause %)) (sf/recoveries)))]
             (is (= [:done :done #{"F1" "F2"}]
                    ((juxt (comp :outcome :closed) (comp :state first :runs) :settled) (by done))))
             (is (= :awaiting-review (-> (by parked) :runs first :state))
@@ -212,7 +212,7 @@
              :from (from "ws-b" 2 (ref "d@F4"))}
             {:kind :reopened :at "2026-09-02T12:00:00Z" :by :person
              :from (from "ws-b" 3 (ref "d@F4"))}])
-          (let [by (into {} (map (juxt :ws-id identity)) (sf/recoveries :nido))]
+          (let [by (into {} (map (juxt :ws-id identity)) (sf/recoveries))]
             (is (= [#{"F1" "F2"} {:at "2026-09-01T11:00:00Z" :outcome :dismissed} :done]
                    ((juxt :settled :closed (comp :state first :runs)) (by "ws-a")))
                 "closed, it settled every failure its fire and its restores named, as it closed")
@@ -220,3 +220,86 @@
                 "reopened since, it settles only what it restored")
             (is (= "c" (:cause (by "ws-a"))) "its cause read off its fire's id"))))
       (finally (fs/delete-tree tmp)))))
+
+;; ── held per release, and kept settled ───────────────────────────────────────
+
+(deftest a-cause-phoned-home-is-held-until-the-release-moves
+  (let [a (kept "F1") b (kept "F2")
+        cause (failure/cause a)
+        phoned (assoc (recovery cause :closed {:at "2026-09-17T09:00:00Z" :outcome :done}
+                                :named ["F1" "F2"] :runs [(run :done "2026-09-17T09:00:00Z")])
+                      :entries {:session-diagnosis [{:verdict :nido-defect :failures ["F1" "F2"]}]
+                                :session-phoned-home [{:failures ["F1" "F2"] :release "r1"
+                                                       :defect {:id "m1" :body "b"}}]})
+        now (at "2026-09-18T10:00:00Z")]
+    (is (empty? (sf/recovery-events [a b] [phoned] now (assoc pacing :release "r1")))
+        "every owed failure was phoned home under the release running now")
+    (is (= 1 (count (sf/recovery-events [a b] [phoned] now (assoc pacing :release "r2"))))
+        "a new release fires it again")
+    (is (= 1 (count (sf/recovery-events [a b (kept "F3")] [phoned] now (assoc pacing :release "r1"))))
+        "a failure not phoned home keeps the cause owed")))
+
+(deftest a-hold-is-kept-by-the-source-a-release-was-built-from
+  ;; A release is named <stamp>-<commit>: the same commit installed again, by an upgrade or in the
+  ;; clutch a split made, is the same code and keeps the hold; only another commit lifts it.
+  (let [a (kept "F1")
+        cause (failure/cause a)
+        phoned (assoc (recovery cause :closed {:at "2026-09-17T09:00:00Z" :outcome :done}
+                                :named ["F1"] :runs [(run :done "2026-09-17T09:00:00Z")])
+                      :entries {:session-diagnosis [{:verdict :nido-defect :failures ["F1"]}]
+                                :session-phoned-home [{:failures ["F1"] :release "20260917-090000-abc123def456"
+                                                       :defect {:id "m1" :body "b"}}]})
+        now (at "2026-09-18T10:00:00Z")]
+    (is (= "abc123def456" (sf/release-source "20260917-090000-abc123def456")))
+    (is (= "r1" (sf/release-source "r1")) "a name with no commit is its own source")
+    (is (empty? (sf/recovery-events [a] [phoned] now (assoc pacing :release "20260918-100000-abc123def456")))
+        "a reinstall of the same commit keeps it held")
+    (is (= #{"F1"} (sf/held [phoned] ["F1"] "20260918-100000-abc123def456")))
+    (is (= 1 (count (sf/recovery-events [a] [phoned] now (assoc pacing :release "20260918-100000-fff000fff000"))))
+        "a release built from other code fires it again")))
+
+(deftest a-nido-defect-diagnosis-alone-does-not-hold-a-cause
+  (let [a (kept "F1")
+        cause (failure/cause a)
+        diagnosed (assoc (recovery cause :closed {:at "2026-09-17T09:00:00Z" :outcome :done}
+                                   :named ["F1"] :runs [(run :done "2026-09-17T09:00:00Z")])
+                         :entries {:session-diagnosis [{:verdict :nido-defect :release "r1"
+                                                         :failures ["F1"]}]})
+        now (at "2026-09-18T10:00:00Z")]
+    (is (= 1 (count (sf/recovery-events [a] [diagnosed] now (assoc pacing :release "r1"))))
+        "a recovery that diagnosed and never recorded the hand-off phoned nothing home")))
+
+(deftest a-failure-kept-settled-reads-settled
+  (let [home (str (fs/create-temp-dir))]
+    (try
+      (with-redefs [core/nido-home (constantly home)
+                    sf/clutch-projects (constantly [])]
+        (sf/keep-settled! #{"F1" "F2"})
+        (sf/keep-settled! #{"F3"})
+        (let [recs (sf/recoveries)]
+          (is (= #{"F1" "F2" "F3"} (sf/discharged-ids recs)))
+          (is (= ["F4"] (mapv :id (sf/owed [(kept "F1") (kept "F4")] recs))))))
+      (finally (fs/delete-tree home)))))
+
+(deftest a-failure-kept-held-stays-held-under-its-release
+  (let [home (str (fs/create-temp-dir))]
+    (try
+      (with-redefs [core/nido-home (constantly home)
+                    sf/clutch-projects (constantly [])]
+        (sf/keep-held! [{:failures ["F1"] :release "r1" :defect {:id "d1" :body "b"}}])
+        (sf/keep-settled! #{"F9"})
+        (let [recs (sf/recoveries)]
+          (is (= #{"F1"} (sf/held recs ["F1" "F2"] "r1")) "held under the release it was phoned home under")
+          (is (= #{} (sf/held recs ["F1"] "r2")) "…and no other")
+          (is (= #{"F9"} (sf/discharged-ids recs)) "a hold settles nothing")
+          (is (= ["F1"] (mapv :id (sf/owed [(kept "F1")] recs))))))
+      (finally (fs/delete-tree home)))))
+
+(deftest a-failure-is-held-under-every-release-a-record-names-it-under
+  ;; a hold a split kept under r1, and a later recovery's under r2: neither hides the other
+  (let [rec (fn [release] {:entries {:session-phoned-home [{:failures ["F1"] :release release}]}})
+        recs [(rec "r2") (rec "r1")]]
+    (is (= #{"F1"} (sf/held recs ["F1"] "r2")))
+    (is (= #{"F1"} (sf/held recs ["F1"] "r1")))
+    (is (sf/held? recs ["F1"] "r2"))
+    (is (= #{} (sf/held recs ["F1"] "r3")))))

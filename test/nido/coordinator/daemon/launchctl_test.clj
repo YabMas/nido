@@ -1,6 +1,7 @@
 (ns nido.coordinator.daemon.launchctl-test
   (:require
    [babashka.fs :as fs]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is]]
    [nido.coordinator.daemon.launchctl :as lc]))
 
@@ -70,6 +71,12 @@
                            :nido-dir "/Users/yabmas/Code/nido"
                            :log-path "/Users/yabmas/.nido/coordinator/coordinator.log"
                            :path-env "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"}))))
+
+(deftest render-plist-carries-the-home-and-its-machine-directory
+  (let [x (lc/render-plist {:bb-path "/bb" :nido-dir "/n" :log-path "/l" :path-env "/p"
+                            :nido-home "/tmp/m-h" :nido-machine "/tmp/m"})]
+    (is (str/includes? x "<key>NIDO_HOME</key>\n        <string>/tmp/m-h</string>\n"))
+    (is (str/includes? x "<key>NIDO_MACHINE</key>\n        <string>/tmp/m</string>\n"))))
 
 (deftest write-plist!-creates-the-file
   (with-tmp-home

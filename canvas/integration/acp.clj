@@ -59,8 +59,9 @@
    version are spoken. A caller starts sessions and prompts them; every notification and every
    request the agent makes of the client arrives at the one handler it supplied."
   (Operation connect!
-    "Start an agent command in a directory and initialize it. `on-message` receives every
-     notification and agent request."
+    "Start an agent command in a directory, acting for this process's clutch, and initialize it.
+     Given a pid file, its pid is kept there while it runs, so a reader of the home sees it running.
+     `on-message` receives every notification and agent request."
     {:signature [:=> [:catn [:opts :map]] :map]})
   (Operation new-session! "Create a session; its id."
     {:signature [:=> [:catn [:conn :map] [:opts :map]] :string]})

@@ -21,6 +21,7 @@
    [nido.session.commands :as commands]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
+   [nido.platform.process :as proc]
    [nido.session.engine :as engine]
    [nido.session.services.postgresql :as pg]
    [nido.session.state :as state]))
@@ -40,6 +41,17 @@
       (throw (ex-info (str "Project not registered: " project-name)
                       {:hint "Run `bb nido:project:add <name> <directory>` first."
                        :project-name project-name}))))
+
+(defn- pick-template-port
+  "The port the template cluster of `project-name` listens on while it runs: platform-process picks
+   it in the clutch's band — from the port session.edn declares, else 5499 — and holds it in the
+   port ledger for the template until `release-template-port!`."
+  [project-name declared]
+  (binding [proc/*port-owner* (str "template-pg:" (name project-name))]
+    (proc/find-available-port (or declared 5499) 200 {:probe :listen})))
+
+(defn- release-template-port! [project-name]
+  (proc/release-ports! (str "template-pg:" (name project-name))))
 
 (defn- template-context
   "Build the template substitution context used by refresh-steps commands."
@@ -181,7 +193,7 @@
   [project-name & {:keys [force?] :or {force? false}}]
   (let [session-edn (engine/load-session-edn project-name)
         template-cfg (load-template-config session-edn)
-        {:keys [db-name db-user port schema extensions]
+        {:keys [db-name db-user schema extensions]
          :or {db-user "user" db-name "postgres"}} template-cfg
         data-dir (state/template-pg-data-dir project-name)
         log-path (state/template-log-file project-name)
@@ -201,10 +213,13 @@
           (fs/delete-tree data-dir))
         (fs/create-dirs (state/project-template-dir project-name))
         (pg/initdb! bin-dir data-dir db-user nil)
-        ;; No lock is held here, so the start waits for its admission in place.
-        (pg/with-start-admission data-dir #(pg/pg-ctl-start! bin-dir data-dir port log-path))
-        (pg/wait-for-tcp! port)
+        (let [port (pick-template-port project-name (:port template-cfg))]
+        ;; the start is inside the try: a start that throws still stops what it started and
+        ;; gives the port back to the ledger
         (try
+          ;; No lock is held here, so the start waits for its admission in place.
+          (pg/with-start-admission data-dir #(pg/pg-ctl-start! bin-dir data-dir port log-path))
+          (pg/wait-for-tcp! port)
           (let [project-dir (resolve-project-dir project-name)]
             ;; Create application DB and apply schema/extensions via the same
             ;; helper the session pg service uses. No baseline here — template
@@ -215,12 +230,13 @@
                                          :baseline nil
                                          :project-dir project-dir}))
           (finally
-            (pg/pg-ctl-stop! data-dir)))
+            (try (pg/pg-ctl-stop! data-dir)
+                 (finally (release-template-port! project-name)))))
         (update-meta! project-name
                       {:project-name project-name
                        :data-dir data-dir
                        :port port
-                       :initialized-at (core/now-iso)})
+                       :initialized-at (core/now-iso)}))
         (core/log-step (str "Template initialized at " data-dir))))))
 
 ;; ---------------------------------------------------------------------------
@@ -236,7 +252,7 @@
   (let [session-edn (engine/load-session-edn project-name)
         template-cfg (load-template-config session-edn)
         project-commands (:project-commands session-edn)
-        {:keys [port refresh-steps db-name db-user schema extensions]
+        {:keys [refresh-steps db-name db-user schema extensions]
          :or {db-user "user" db-name "postgres"}} template-cfg
         data-dir (state/template-pg-data-dir project-name)
         log-path (state/template-log-file project-name)
@@ -256,10 +272,13 @@
     ;; destroyed. Only on a clean run do we discard the snapshot and stamp meta.
     (with-template-rollback data-dir
       (fn []
-        ;; No lock is held here, so the start waits for its admission in place.
-        (pg/with-start-admission data-dir #(pg/pg-ctl-start! bin-dir data-dir port log-path))
-        (pg/wait-for-tcp! port)
+        (let [port (pick-template-port project-name (:port template-cfg))]
+        ;; the start is inside the try: a start that throws still stops what it started and
+        ;; gives the port back to the ledger
         (try
+          ;; No lock is held here, so the start waits for its admission in place.
+          (pg/with-start-admission data-dir #(pg/pg-ctl-start! bin-dir data-dir port log-path))
+          (pg/wait-for-tcp! port)
           ;; pg_restore --clean cannot CASCADE; FKs from a previous refresh block
           ;; per-object DROPs. Reset the DB to init-clean state so every refresh
           ;; starts from a known empty target.
@@ -273,7 +292,8 @@
             (doseq [step refresh-steps]
               (commands/run-command! project-commands step ctx)))
           (finally
-            (pg/pg-ctl-stop! data-dir)))))
+            (try (pg/pg-ctl-stop! data-dir)
+                 (finally (release-template-port! project-name))))))))
     (update-meta! project-name {:last-refresh-at (core/now-iso)})
     (core/log-step (str "Template refreshed for " project-name))))
 

@@ -13,6 +13,7 @@
    [clojure.string :as str]
    [cognitect.transit :as transit]
    [malli.core :as m]
+   [nido.platform.clutch :as clutch]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [nido.coordinator.record.clock :as clock]
@@ -45,6 +46,7 @@
    [nido.coordinator.view.activity :as act]
    [nido.coordinator.view.workstreams :as wsv]
    [nido.coordinator.work.core :as wcore]
+   [nido.core.provision :as provision]
    [nido.core.client :as core-client]
    [nido.core.domain :as domain]
    [nido.notion.client :as notion]
@@ -1004,15 +1006,7 @@
    position to page from, nil for the newest)."
   ([] (session-recovery nil))
   ([{:keys [now feed-from]}]
-   (let [declaring (for [[pname _] (project/list-projects)
-                         :let  [pk (keyword pname)
-                                t  (some #(when (= :session-failure (-> % :source :type)) %)
-                                         (triggers/load-for-project pk))]
-                         :when t]
-                     [pk t])
-         recs      (vec (for [[pk _] declaring
-                              r      (start-failures/recoveries pk)]
-                          r))]
+   (let [recs (start-failures/recoveries)]
      (let [now   (or now (java.time.Instant/now))
            index (mapv (fn [id] {:id id :ms (failure/id-ms id)}) (failure/ids))
            gone  (start-failures/discharged-ids recs)
@@ -1029,7 +1023,9 @@
        :recoveries recs
        :now        now
        :feed-from  feed-from
-       :pacing     (start-failures/pacing (-> declaring first second :source))})))))
+       ;; The clutch's recovery source runs with the source's own pacing: the built-in recovery
+       ;; trigger declares none of its own.
+       :pacing     (start-failures/pacing nil)})))))
 
 ;; ---------------------------------------------------------------------------
 ;; Review-queue grooming
@@ -2135,16 +2131,34 @@
     (card project row :land nil "Ready to land."
           (gate-actions (:stage row) false nil {:awaiting :land :landable? true}))))
 
+(defn- held-start?
+  "Whether a start failure the clutch keeps for session `session` of `project` is held on a nido
+   defect phoned home under the release the clutch runs (`start-failures/held`): its sessions stay
+   failed until other code runs, unless a person retries one."
+  [project session]
+  (boolean
+   (when session
+     (let [ids (->> (start-failures/owed-failures)
+                    (filter #(and (= (name project) (str (:project %))) (= session (str (:session %)))))
+                    (map :id))]
+       (seq (start-failures/held (start-failures/recoveries) ids (start-failures/running-release)))))))
+
 (defn- failure-gate
   "The :system-error card of spine row `row` whose failure is not an ask: a unit's session that
    failed to start, which nothing in the core will retry — offered as Retry, which hands the
-   bring-up back to the core. nil when no unit's start failed."
+   bring-up back to the core. nil when no unit's start failed. Retry is offered even when the
+   session's start failure is held on a nido defect phoned home (`held-start?`) — a person may
+   know the cause is gone — but the card says so, so it is not given blind."
   [project row]
   (when-let [u (wcore/failed-start (wcore/state project (:ws-id row)))]
     (card project row :retry-start nil
           (str "A session failed to start"
                (when-let [d (some-> (get-in u [:session :detail]) (as-> d (or (:message d) d)) str not-empty)]
-                 (str ": " d)))
+                 (str ": " d))
+               (when (held-start? project (provision/session-name {:unit (:id u)
+                                                                   :cwd (get-in u [:session :cwd])}))
+                 (str ". It is held on a nido defect reported home: the clutch runs the code that "
+                      "failed, so a retry may fail the same way.")))
           (gate-actions (:stage row) false nil {:awaiting :retry-start}))))
 
 (defn- stall-gate
@@ -2594,7 +2608,7 @@
 (def ^:private source-revision
   ;; Read once per process: the source a process runs cannot change under it.
   (delay
-    (let [root (fs/path (core/nido-source-dir) "src")
+    (let [root (fs/path (core/loaded-root) "src")
           md   (java.security.MessageDigest/getInstance "SHA-256")]
       (doseq [f (sort (map str (fs/glob root "**.clj")))]
         (.update md (.getBytes (str (fs/relativize root f) "\n") "UTF-8"))
@@ -3570,6 +3584,29 @@
   [project ws-id]
   (or (some-> (cws/read-ws project ws-id) (wsv/label nil) str not-empty) ws-id))
 
+(defn- run-briefing
+  "What a run's turn is told of where it stands: its run, and where its status and artifacts go —
+   named by `{{path/status}}` and `{{path/artifacts}}`, the paths answered beside the text as
+   [text paths] for the turn's spec to carry as whole values, so a run adopt or split carries
+   before it starts is told the paths under the home it starts in (`core.turn`)."
+  [run-id]
+  [(str "This is nido run " run-id ". It has no workstream: write to no ledger. Its status file is "
+        "{{path/status}} and its artifacts directory {{path/artifacts}}"
+        "; whatever this run leaves for others to read goes there.")
+   {"status" (str (cstate/run-status-path run-id)) "artifacts" (str (cstate/run-artifacts-dir run-id))}])
+
+(defn- turn-spec
+  "The spec of a first turn that runs `trigger`'s skill on `payload`, then `extra` — [text paths]
+   as `run-briefing` answers it — when given: the home paths it names kept as whole values under
+   `:paths` and named in the text by `{{path/<n>}}` (`triggers/render-payload-paths`)."
+  [trigger payload & [[extra extra-paths]]]
+  (let [[text paths] (triggers/render-payload-paths (:payload trigger) payload)
+        paths        (merge paths extra-paths)]
+    ;; The trigger's agent when it names one; otherwise the core's default executor runs it.
+    (cond-> {:instructions (str "/" (name (:skill trigger)) " " text (when extra (str "\n\n" extra)))}
+      (:agent trigger) (assoc :executor (:agent trigger))
+      (seq paths)      (assoc :paths paths))))
+
 (defn ^{:malli/schema [:=> [:cat :map :string :string] :map]}
   fire-unit
   "The :open-unit command a trigger's fire `routed` ({:project :trigger :payload}) opens as `unit`
@@ -3578,10 +3615,7 @@
   [{:keys [project trigger payload]} unit goal]
   {:command    :open-unit :unit unit :project (name project) :goal goal
    :trigger    (name (:name trigger))
-   ;; The trigger's agent when it names one; otherwise the core's default executor runs it.
-   :first-turn {:spec (cond-> {:instructions (str "/" (name (:skill trigger)) " "
-                                                  (triggers/render-payload (:payload trigger) payload))}
-                        (:agent trigger) (assoc :executor (:agent trigger)))}})
+   :first-turn {:spec (turn-spec trigger payload)}})
 
 ;; ── arrivals: a fire, a pen, a pickup ─────────────────────────────────────────
 
@@ -3654,13 +3688,6 @@
       (and attempt refusals (pos? refusals)) (str "/r" refusals))
     (str kind "/" (name project) "/" tname "/" fallback)))
 
-(defn- run-briefing
-  "What a run's turn is told of where it stands: its run, and where its status and artifacts go."
-  [run-id]
-  (str "This is nido run " run-id ". It has no workstream: write to no ledger. Its status file is "
-       (cstate/run-status-path run-id) " and its artifacts directory " (cstate/run-artifacts-dir run-id)
-       "; whatever this run leaves for others to read goes there."))
-
 (defn- digest8
   "Eight hex characters of `s`'s SHA-1: the suffix a reaction's unit or run is named by when its
    fire carries an envelope identity, so the same fire names the same reaction."
@@ -3669,11 +3696,7 @@
     (subs (apply str (map #(format "%02x" (bit-and % 0xff)) (.digest md (.getBytes s "UTF-8")))) 0 8)))
 
 (defn- run-spec [trigger payload id]
-  (cond-> {:ask?         false
-           :instructions (str "/" (name (:skill trigger)) " "
-                              (triggers/render-payload (:payload trigger) payload)
-                              "\n\n" (run-briefing id))}
-    (:agent trigger) (assoc :executor (:agent trigger))))
+  (assoc (turn-spec trigger payload (run-briefing id)) :ask? false))
 
 (defn- run-id-of
   "The id of the run a fire `routed` of a `:run?` trigger names. One carrying an envelope identity
@@ -5049,6 +5072,8 @@
    forever."
   #{:advanced :already-there})
 
+(declare discharge-claim*)
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :string :map] :map]}
   discharge-claim!
   "Push `rev` for the claim claim run `run-key` carries and record what it carried, or refuse.
@@ -5069,7 +5094,21 @@
    the claim unended, and running it again appends only for the addresses that do not already carry
    a landing at this revision — the same skip that makes backfill-landings! re-runnable — then
    records the claim done. The push it re-attempts reports `:already-there` and records exactly as
-   the first would."
+   the first would.
+
+   Like gate!, it refuses before anything else — {:discharged :not-the-mothership} — unless the
+   clutch it runs for is the mothership, or the legacy home on a machine not yet adopted. It
+   upgrades no service."
+  [project run-key {:keys [worktree bookmark rev addresses]}]
+  (let [[ctag cv] (clutch/current)]
+    (if-not (or (= :legacy ctag) (and (= :clutch ctag) (:mothership? cv)))
+      {:discharged :not-the-mothership
+       :detail     (if (= :refused ctag)
+                     (:why cv)
+                     (str "nido lands only from the mothership, not clutch " (:name cv)))}
+      (discharge-claim* project run-key {:worktree worktree :bookmark bookmark :rev rev :addresses addresses}))))
+
+(defn- discharge-claim*
   [project run-key {:keys [worktree bookmark rev addresses]}]
   (let [pk (keyword (name project))
         {:keys [plan-ws plan-seq claim]} (run-payload run-key)

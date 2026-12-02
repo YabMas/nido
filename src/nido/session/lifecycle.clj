@@ -32,6 +32,7 @@
    [clojure.string :as str]
    [nido.design.check :as design]
    [nido.platform.admission :as admission]
+   [nido.platform.clutch :as clutch]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [nido.platform.desk :as desk]
@@ -889,8 +890,11 @@
         cmd  (str "nohup bb " (str/join " " (map proc/quoted args))
                   " > " (proc/quoted log) " 2>&1 < /dev/null & printf %s $!")]
     (fs/create-dirs (state/log-dir instance-id))
+    ;; The boot runs from nido's checkout, which may lie outside the home: it is handed the clutch
+    ;; this process acts for, or it would resolve none from its cwd.
     (let [{:keys [exit out err]} (shell {:continue true :out :string :err :string
-                                         :dir (str (core/nido-source-dir)) :shutdown nil}
+                                         :dir (str (core/nido-source-dir)) :shutdown nil
+                                         :extra-env (clutch/child-env)}
                                         "bash" "-c" cmd)
           pid (parse-long (str/trim (str out)))]
       (when-not (and (zero? exit) (pos-int? pid))

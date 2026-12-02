@@ -28,14 +28,34 @@
    [nido.coordinator.control :as control]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
+   [nido.coordinator.record.triggers :as triggers]
+   [nido.platform.project :as project]
    [nido.review.provenance :as provenance]
    [nido.review.retreat :as retreat]))
 
 (def target
-  "Where the envelope is aimed. `:nido` is the project whose triggers.edn
-   declares `:review-analysis`; the reviewed project is irrelevant to routing —
-   every review loop, whatever it reviewed, is analysed nido-side."
+  "Where an envelope is aimed in a clutch whose registry holds the nido project — the mothership,
+   or the legacy home before adoption: the nido project's `:review-analysis` trigger, whatever the
+   loop reviewed."
   {:project :nido :trigger :review-analysis})
+
+(defn- target-for
+  "Where the envelope for `run` is aimed: `target` in a clutch whose registry holds the nido
+   project, and in any other clutch the reviewed project's `:review-analysis` trigger, which the
+   intake host's built-in triggers supply there. A run that names no reviewed project is aimed at
+   `target`."
+  [{:keys [reviewed-project]}]
+  (if (or (nil? reviewed-project)
+          (contains? (project/list-projects) "nido"))
+    target
+    (assoc target :project (keyword (name reviewed-project)))))
+
+(defn- evidence-ref
+  "How a payload names `path`, a run's evidence: as a reference the home rendering the analysis
+   resolves under itself (`triggers/home-ref`), so a payload carried to another clutch's home with
+   its run names the evidence there. nil stays nil."
+  [path]
+  (some-> path triggers/home-ref))
 
 (declare record-payload diff-payload)
 
@@ -265,7 +285,7 @@
                                         (str " · " remaining-parked " parked"))
                                       (when unrecorded " · not recorded"))
              :run-id             (str run-id)
-             :run-dir            (cstate/run-dir (str run-id))
+             :run-dir            (evidence-ref (cstate/run-dir (str run-id)))
              :report             (records/report-command (str run-id))
              :status             (name (or status :unknown))
              :rounds             (or rounds 0)
@@ -461,7 +481,7 @@
                                (when broken (str " · " (str/join ", " broken) " still broken"))
                                (when unjudged (str " · " (str/join ", " unjudged) " amended, not re-judged")))
              :run-id      (str run-id)
-             :run-dir     (cstate/run-dir (str run-id))
+             :run-dir     (evidence-ref (cstate/run-dir (str run-id)))
              :report      (records/report-command (str run-id))
              :status      (name (or status :unknown))
              :rounds      (or rounds 0)
@@ -767,7 +787,8 @@
                                                         (catch Exception _ nil)))))
     (try
       (cstate/ensure-dirs!)
-      (control/fire! (:project target) (:trigger target) (payload run))
+      (let [{p :project t :trigger} (target-for run)]
+        (control/fire! p t (payload run)))
       (catch Exception e
         (binding [*out* *err*]
           (println (str "review-loop: could not queue the run for analysis — "

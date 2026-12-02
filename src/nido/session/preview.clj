@@ -19,16 +19,19 @@
    Only nido can be previewed this way: the process runs nido's own dashboard task out of the
    checkout. A preview whose process dies is started again by the next `forward!` or `url`. Its pid and
    port are written under nido's home, so a process left by a dashboard that has since restarted is
-   stopped, and its port reused, rather than leaked."
+   stopped rather than leaked; its port is never reused from the record — every start takes the
+   port platform-process picks for the preview."
   (:require [babashka.classpath :as cp]
             [org.httpkit.client :as http]
             [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.edn :as edn]
             [clojure.string :as str]
+            [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
+            [nido.platform.process :as proc]
             [nido.session.lifecycle :as lifecycle])
-  (:import (java.net ServerSocket Socket)))
+  (:import (java.net Socket)))
 
 (defonce ^:private previews
   ;; [project session] -> {:port int :proc process :code dir}
@@ -41,8 +44,15 @@
    would forward to a preview of its own."
   "NIDO_PREVIEW")
 
-(defn- free-port []
-  (with-open [s (ServerSocket. 0)] (.getLocalPort s)))
+(defn- port-owner [[project session]] (str "preview:" project "/" session))
+
+(defn- free-port
+  "A port for preview `k`, which platform-process picks in the clutch's band and holds in the port
+   ledger for the preview until it stops, so nothing else is handed it between the pick and the
+   bind."
+  [k]
+  (binding [proc/*port-owner* (port-owner k)]
+    (proc/find-available-port (proc/deterministic-port (port-owner k) 20000 30000) 200)))
 
 (defn- listening? [port]
   (try (with-open [_ (Socket. "127.0.0.1" (int port))] true) (catch Exception _ false)))
@@ -71,22 +81,24 @@
   (str (fs/path (core/nido-home) "previews" (str project "--" session ".edn"))))
 
 (defn- stop-recorded!
-  "Stop the process a previous dashboard recorded for `k`, if it is still running; the port it
-   held, or nil."
+  "Stop the process a previous dashboard recorded for `k`, if it is still running, and forget the
+   record. Its port is never reused from it: a start takes the port platform-process picks, which
+   a record carried from another band — or let go of since — is not."
   [k]
   (let [f (pid-file k)]
     (when (fs/exists? f)
-      (let [{:keys [pid port]} (try (edn/read-string (slurp f)) (catch Exception _ nil))]
+      (let [{:keys [pid]} (try (edn/read-string (slurp f)) (catch Exception _ nil))]
         (when-let [h (some-> pid long java.lang.ProcessHandle/of (.orElse nil))]
           (when (.isAlive h) (.destroy h)))
         (fs/delete-if-exists f)
-        port))))
+        nil))))
 
 (defn- start! [k dir port]
   (let [proc (p/process ["bb" "--classpath" (classpath dir) "-e"
-                         (str "(require 'tasks.nido-ui) (tasks.nido-ui/start \":port\" \"" port "\")")]
+                         (str "(require 'tasks.nido-ui) (tasks.nido-ui/start \":port\" \"" port
+                              "\" \":owner\" " (pr-str (pr-str (port-owner k))) ")")]
                         {:dir dir :out :discard :err :discard :shutdown nil
-                         :extra-env {preview-env "1"}})
+                         :extra-env (assoc (clutch/child-env) preview-env "1")})
         deadline (+ (System/currentTimeMillis) start-timeout-ms)]
     (loop []
       (cond
@@ -103,7 +115,7 @@
     (str "http://localhost:" port)))
 
 (defn- stop-running! [k]
-  (when-let [{:keys [proc]} (get @previews k)]
+  (when-let [proc (:proc (get @previews k))]
     (p/destroy-tree proc)
     (deref proc 5000 nil)))
 
@@ -114,6 +126,17 @@
   []
   (boolean (System/getenv preview-env)))
 
+(defn- release!
+  "Give up preview `k`'s port: stop its process — the one cached here, which a start that threw
+   after caching it has recorded nowhere else, and the one a previous dashboard recorded — and
+   forget every copy of the port kept here, the cached entry and the recorded one, before the
+   ledger lets it go, so no later start binds a port another owner may since have picked."
+  [k]
+  (stop-running! k)
+  (stop-recorded! k)
+  (swap! previews dissoc k)
+  (proc/release-ports! (port-owner k)))
+
 (defn- running-url
   "The URL `session`'s preview answers on, starting it — after a sync of its runtime checkout —
    when it is not running."
@@ -123,8 +146,10 @@
     (locking previews
       (if (and proc (p/alive? proc) (listening? port))
         (str "http://localhost:" port)
-        (let [old-port (stop-recorded! k)]
-          (start! k (code-dir project session) (or port old-port (free-port))))))))
+        (let [dir (do (stop-recorded! k) (code-dir project session))]
+          ;; a start that throws leaves no preview running, so its port goes back to the ledger
+          (try (start! k dir (free-port k))
+               (catch Exception e (release! k) (throw e))))))))
 
 (def ^:private forwarded-headers ["content-type" "accept" "datastar-request"])
 
@@ -159,17 +184,17 @@
 
 (defn ^{:malli/schema [:=> [:cat :any :string] :any]}
   refresh!
-  "Sync `session`'s runtime checkout and restart its preview on the same port, returning once the
-   new process answers. Throws when the sync refuses — the members' working copies conflict —
+  "Sync `session`'s runtime checkout and restart its preview on the port platform-process picks for
+   it — the one it held, while that is still free — returning once the new process answers. Throws when the sync refuses — the members' working copies conflict —
    leaving the running preview as it was, since nothing is stopped before the sync; and throws
    when the new process does not start, leaving none running."
   [project session]
   (let [k [(name project) session]]
     (locking previews
-      (let [dir  (code-dir project session)
-            port (or (:port (get @previews k)) (free-port))]
+      (let [dir (code-dir project session)]
         (stop-running! k)
-        (start! k dir port)
+        (try (start! k dir (free-port k))
+             (catch Exception e (release! k) (throw e)))
         nil))))
 
 (defn ^{:malli/schema [:=> [:cat :any :string] [:maybe :string]]}
@@ -185,11 +210,10 @@
 (defn ^{:malli/schema [:=> [:cat :any :string] :any]}
   stop!
   "Stop `session`'s preview — the process this dashboard started, or one an earlier dashboard
-   left recorded — so none serves it until the next `forward!` or `url` starts one."
+   left recorded — and give its port back to the ledger, so none serves it until the next
+   `forward!` or `url` starts one on a port picked then."
   [project session]
   (let [k [(name project) session]]
     (locking previews
-      (stop-running! k)
-      (swap! previews dissoc k)
-      (stop-recorded! k)
+      (release! k)
       nil)))

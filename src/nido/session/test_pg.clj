@@ -98,7 +98,7 @@
       (let [preferred (proc/deterministic-port (cluster-dir project-name) 5500 7500)
             ;; Held in the ledger for the cluster itself, as `shared-pg`'s is.
             port      (binding [proc/*port-owner* (str "test-pg:" project-name)]
-                        (proc/find-available-port preferred 200 {:probe :listen}))]
+                        (proc/find-available-port preferred 200 {:probe :listen :range [5500 7500]}))]
         (when (= :stale (:status existing))
           (fs/delete-if-exists (:pid-file existing)))
         (write-settings! project-name max-connections settings)

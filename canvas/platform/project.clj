@@ -4,7 +4,8 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.vocab.code.module :refer [Module]]
             [canvas.platform.core :as core]
-            [canvas.platform.config :as config]))
+            [canvas.platform.config :as config]
+            [canvas.platform.clutch :as clutch]))
 
 (Kind ProjectName
   "A registered project, by the name it was registered under. A keyword everywhere it is
@@ -17,19 +18,34 @@
 (Module platform-project
   "Add, remove and look up the projects nido drives."
   {:child [ProjectName]}
+  (Operation add-refusal
+    "Why add! would refuse registering a project — by its name alone, or at a directory too — or
+     nil: the one statement of what add! refuses, so a split asks it of every project it moves before
+     anything moves, rather than meeting the refusal in its new clutch after."
+    {:signature [:function
+                 [:=> [:catn [:name :string]] [:maybe :string]]
+                 [:=> [:catn [:name :string] [:directory :string]] [:maybe :string]]]
+     :delegates [clutch/current]})
   (Operation add!
-    "Register a project and create its definitions directory. Refuses a directory that does not
-     exist — a registry entry pointing nowhere fails later, further from the cause."
-    {:signature [:=> [:catn [:name :string] [:directory :string]] :map]
-     :delegates [config/update-projects! core/nido-home core/log-step]})
+    "Register a project and create its definitions directory, with the rest of the entry it had in
+     another clutch's registry when given one, as a split gives it. Refuses a directory that does not
+     exist — a registry entry pointing nowhere fails later, further from the cause — a name holding
+     `--`, which would make a runtime's id `<project>--<key>` two projects', or `images`, the chat
+     image store's directory beside chats/<project>/, and the nido project in a clutch other than
+     the mothership."
+    {:signature [:function
+                 [:=> [:catn [:name :string] [:directory :string]] :map]
+                 [:=> [:catn [:name :string] [:directory :string] [:entry :map]] :map]]
+     :delegates [config/update-projects! core/nido-home core/log-step clutch/current]})
   (Operation list-projects
     "The projects map."
     {:signature [:=> [:catn] :map]
      :delegates [config/read-projects]})
   (Operation remove!
-    "Unregister a project, leaving its definitions on disk. True when it was there."
+    "Unregister a project, leaving its definitions on disk. True when it was there. Refuses the
+     nido project in the mothership."
     {:signature [:=> [:catn [:name :string]] :boolean]
-     :delegates [config/read-projects config/update-projects! core/log-step]})
+     :delegates [config/read-projects config/update-projects! core/log-step clutch/current]})
   (Operation get-project
     "One project entry, or nil."
     {:signature [:=> [:catn [:name :string]] [:maybe :map]]

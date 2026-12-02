@@ -112,6 +112,17 @@
     "Clear both the auto-trip and the user disable for one trigger."
     {:signature [:=> [:catn [:project ProjectName] [:trigger :keyword]] :any]
      :delegates [state/breakers-path io/update-edn!]})
+  (Operation take-projects!
+    "Remove every breaker record of the named projects' triggers and answer them as they were —
+     split's half in the clutch it moves them out of. Other projects' records are untouched."
+    {:signature [:=> [:catn [:projects [:sequential ProjectName]]] [:vector Breaker]]
+     :delegates [state/breakers-path io/update-edn!]})
+  (Operation put-records!
+    "Add breaker records exactly as take-projects! answered them, so a trigger stopped where it
+     was stays stopped — split's half, in a child acting for the clutch they move into. Refuses,
+     adding none, when this clutch already holds a record for one of their triggers."
+    {:signature [:=> [:catn [:records [:vector Breaker]]] :any]
+     :delegates [state/breakers-path io/update-edn!]})
   (Operation tripped-triggers
     "Every open breaker — the set the daemon skips."
     {:signature [:=> [:catn] [:vector :map]]

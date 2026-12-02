@@ -73,9 +73,11 @@
              (map #(dissoc % :id) (vals (:inbox (store/state s "ws"))))))
       (finally (writer/stop! w) (store/close s)))))
 
-(defn- checkout [dir domain]
+(defn- checkout [dir domain & [store-format]]
   (io/make-parents (io/file dir "src/nido/core/domain.clj"))
   (spit (io/file dir "src/nido/core/domain.clj") domain)
+  (when store-format
+    (spit (io/file dir "src/nido/core/store.clj") (str "(ns nido.core.store)\n\n(def format-version " store-format ")\n")))
   (spit (io/file dir "deps.edn") "{}")
   dir)
 
@@ -94,7 +96,7 @@
         start! #(let [cur (release/current-release ps)]
                   (when-not (.endsWith (str cur) "bad") (serve! (.getName (io/file cur)))))
         opts {:home home :stop! stop! :start! start! :rebuild! #(swap! rebuilt conj (.getName (io/file %)))
-              :timeout-ms 2000}]
+              :start-others! (constantly nil) :restore-others! (constantly nil) :timeout-ms 2000}]
     (try
       (is (= {:live "r1"} (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1") :rev "r1"))))
       (testing "a release that serves goes live, and its fold rebuilt first when it changed"
@@ -106,4 +108,41 @@
           (is (= ["r1" "r2" "bad" "r2"] @rebuilt))
           (is (= "r2" (.getName (io/file (release/current-release ps)))))
           (is (release/serving? (assoc ps :rev "r2") 2000))))
+      (testing "one the intake host or the dashboard does not start on is undone too, all three restarted on the previous"
+        (let [on (atom [])
+              start-others! #(let [cur (.getName (io/file (release/current-release ps)))]
+                               (swap! on conj cur)
+                               (when (= "r4" cur) "intake NOT restarted"))
+              restored (atom [])
+              r (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 2") :rev "r4"
+                                         :start-others! start-others!
+                                         :restore-others! #(do (swap! restored conj (.getName (io/file (release/current-release ps)))) nil)))]
+          (is (= "r2" (:restored r)))
+          (is (re-find #"intake NOT restarted" (:why r)))
+          (is (= ["r4"] @on) "the other two are started on the new release")
+          (is (= ["r2"] @restored) "and put back on the restored one")
+          (is (= "r2" (.getName (io/file (release/current-release ps)))))))
       (finally (stop!)))))
+
+(deftest a-rollback-converts-the-store-back-when-the-release-changed-its-format
+  (let [home (tmp) ps (release/paths home) decoded (atom [])
+        ok   #(.endsWith (str (release/current-release ps)) "r1")
+        opts {:home home :stop! (fn []) :start! (fn [])
+              :rebuild! (fn [_]) :start-others! (constantly nil) :restore-others! (constantly nil)
+              :timeout-ms 200}]
+    (with-redefs [release/serving? (fn [_ _] (ok))]
+      (is (= {:live "r1"} (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1") :rev "r1"))))
+      (testing "a release that does not serve on a later format is undone through the conversion, as itself"
+        (let [r (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1" 1) :rev "bad"
+                                         :decode-store! #(swap! decoded conj (.getName (io/file %)))))]
+          (is (= "r1" (:restored r)))
+          (is (= ["bad"] @decoded))))
+      (testing "and without a way to convert it, the upgrade is refused before anything stops"
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #":decode-store!"
+                              (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1" 1) :rev "bad2")))))
+      (testing "a release on the same format converts nothing"
+        (reset! decoded [])
+        (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1") :rev "bad3"
+                                 :decode-store! #(swap! decoded conj %)))
+        (is (empty? @decoded))))))
+

@@ -9,6 +9,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.daemon.lifecycle :as daemon]
             [canvas.design.footprint :as footprint]
+            [canvas.platform.clutch :as clutch]
             [fukan.common.typing.malli]))
 
 (Module nido-land
@@ -42,7 +43,8 @@
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation gate!
     "Land one revision — the one named, else the cwd's tip read once — on origin's main or refuse:
-     fetch, duplicate its arc onto origin's main in a jj workspace of its own (the duplicate
+     refused before anything else unless the clutch it runs for is the mothership, or the legacy
+     home on a machine not yet adopted; then fetch, duplicate its arc onto origin's main in a jj workspace of its own (the duplicate
      abandoned on a conflict, and each copy main's content empties dropped — none left is nothing
      to land, refused), bb nido:test there and the landing check over that workspace's files on the
      cwd's workstream, push, then forget the workspace. When no revision was named, a push origin
@@ -52,14 +54,18 @@
      declared bands: a Surface-only arc runs only the test namespaces that reach Surface, every
      other the whole suite. {:landed :footprint} or {:refused :way-out}; it records nothing."
     {:signature [:=> [:catn [:cwd :string] [:rev [:? :string]]] :map]
-     :delegates [check footprint/footprint]})
+     :delegates [check footprint/footprint clutch/current]})
   (Operation restart-daemon!
-    "Put the core, the intake host and the dashboard on the code that landed: rebase the checkout
-     the supervised services load onto origin's main, then upgrade the core from it
-     (bb nido:core:upgrade), which restarts the other two once the new release serves. A rebase
-     that fails, conflicts or leaves the checkout without the landing is undone and upgrades
-     nothing. {:upgraded <commit>} | {:skipped :way-out} | {:failed :way-out}."
-    {:signature [:=> [:catn [:landed :string]] :map]})
+    "Put the mothership's core, intake host and dashboard on the code that landed: rebase the
+     checkout the mothership's projects registry names as the nido project's :directory onto
+     origin's main, then upgrade the mothership's core from it (`nido:core:upgrade`, run as a child
+     given the mothership's child-env, the mothership found among clutches, or the legacy home's
+     before adoption), which
+     restarts the other two once the new release serves. A rebase that fails, conflicts or leaves
+     the checkout without the landing is undone and upgrades nothing.
+     {:upgraded <commit>} | {:skipped :way-out} | {:failed :way-out}."
+    {:signature [:=> [:catn [:landed :string]] :map]
+     :delegates [clutch/current clutch/clutches clutch/child-env]})
   (Operation land
     "bb nido:land: the gate over the revision given, else the worktree's tip read once; a line
      saying origin's main took the push, once it has; then the recording, on the worktree's

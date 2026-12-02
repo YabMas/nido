@@ -632,3 +632,13 @@
                                                 {:project-name "p" :instance-id "p--ws-1"} true
                                                 #(throw (ex-info "boom" {}))))))
     (is (= {:project "p" :base "main"} (:opts @kept)))))
+
+(deftest a-background-boot-is-handed-the-clutch-it-boots-for
+  ;; It runs from nido's checkout, which may lie outside the home, so it would resolve no clutch
+  ;; from its cwd.
+  (let [captured (atom nil)]
+    (with-redefs [nido.platform.clutch/current (constantly [:clutch {:name "t" :home "/tmp/m-t" :machine "/tmp/m"}])
+                  babashka.fs/create-dirs      (fn [& _] nil)
+                  babashka.process/shell       (fn [opts & _] (reset! captured opts) {:exit 0 :out "4242" :err ""})]
+      (is (= 4242 (#'lifecycle/spawn-boot! "s" {:project-name "p" :instance-id "i"} {})))
+      (is (= {"NIDO_HOME" "/tmp/m-t" "NIDO_MACHINE" "/tmp/m"} (:extra-env @captured))))))

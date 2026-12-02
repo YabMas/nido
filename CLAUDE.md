@@ -267,19 +267,23 @@ bb nido:land:record                           # close the workstream and record 
 
 `bb nido:land` runs those steps as one verb and refuses, naming the way out,
 before pushing anything it could not show green — a rebase that conflicts is
-undone, not left for you. It is what the catalog's Publish runs, and
-`bb nido:recovery:land` lands through the same gate.
+undone, not left for you. It is what the catalog's Publish runs. It lands only from
+the **mothership** clutch (or the legacy `~/.nido` home on a machine not yet
+adopted) and refuses anywhere else — see *Clutches* below.
 
 **Upgrade the core onto the landing.** The core daemon, the intake host and the
-dashboard load `src/` once, from the root checkout, so a landing they are not
-restarted onto changes nothing they do. `bb nido:land` rebases that checkout onto
+dashboard all run the installed release at `<home>/core/current`, so a landing they
+are not upgraded onto changes nothing they do. `bb nido:land` rebases the checkout
+the mothership's projects registry names as the nido project's `:directory` onto
 the landing — a rebase that conflicts is undone — and then runs
 `bb nido:core:upgrade` there before it returns: a gated restart that installs the
 landing as a core release, keeps it only once it serves, and otherwise restores
 the release that ran; the intake host and the dashboard are restarted once the
 new release serves. A turn the core was running survives the upgrade — the new
 release takes it back at start. The landing prints one `land · core …` line saying
-what was upgraded, or why the previous release still serves.
+what was upgraded, or why the previous release still serves. It upgrades the
+mothership's services alone; any other clutch takes the release when its own
+`bb nido:core:upgrade` is run.
 
 **A Surface-only landing reloads in place instead.** The gate classifies the arc
 from the paths it changes, read against the bands `canvas/` declares
@@ -454,9 +458,11 @@ its own is not cleaned up after: what outlives it was detached on purpose (a ses
 
 Every session start that throws — `session:up`, the TUI or dashboard, a reply re-hydrating a parked session, a Run's spawn — is kept under `~/.nido/failures/` with its error chain, its service logs and on whose behalf it ran. `bb nido:recovery:failures` shows them.
 
-The `:session-recovery` trigger fires `/recover-session` once per cause. The recovery diagnoses the cause, then repairs it: a nido defect lands through `bb nido:recovery:land`, a project defect becomes a PR, and a one-off gets session-private remediation. It then restores every failed session and whatever that session's failure interrupted, with `bb nido:recovery:restore`. A recovery parks only when restoring would destroy shared or uncommitted state. A cause whose recoveries fail is retried after a doubling delay, up to `:ceiling`. Closing its recovery workstream is how a person stops it.
+Recovery is part of every clutch: its intake host builds in a `:session-recovery` trigger for each project it holds (no `triggers.edn` entry; one a project declares on the `:session-failure` source is ignored), and one start-failures source runs over the kept failures of all of the clutch's projects. It fires `/recover-session` once per cause, filed under the project of the cause's earliest owed failure. The recovery diagnoses the cause, then repairs it: a project defect becomes a PR, and a one-off gets session-private remediation. It then restores every failed session and whatever that session's failure interrupted, with `bb nido:recovery:restore`. A recovery parks only when restoring would destroy shared or uncommitted state. A cause whose recoveries fail is retried after a doubling delay, up to `:ceiling`. Closing its recovery workstream is how a person stops it.
 
-The trigger lives in `~/.nido/projects/nido/triggers.edn`:
+A recovery never lands nido's source. A **nido defect** is recorded on the diagnosis with the release the clutch runs and phoned home to the mothership (`bb nido:phonehome :kind defect :body …`), where a `fix-nido-defect` workstream fixes and lands it. The failed sessions it names stay failed, and the cause is held — fired again only once a different release runs.
+
+The built-in trigger is today's, declared in code:
 
 ```clojure
 {:name                :session-recovery
@@ -603,16 +609,19 @@ while idle: a conductor turn is woken only by something in its inbox. Work
 records — the ledger — stay in the workstream files; the core keeps its own
 state in `~/.nido/core/core.db`.
 
-Three supervised services (launchd on macOS, systemd `--user` on Linux):
+Three supervised services per clutch (launchd on macOS, systemd `--user` on
+Linux), named `nido-<clutch>-<role>` / `dev.nido.<clutch>.<role>` — the legacy
+home keeps `nido-<role>` / `dev.nido.<role>`. All three run the clutch's
+installed *release*, `<home>/core/current`, a copy of the checkout under
+`<home>/core/releases/`:
 
-- **core** (`nido-core`): the daemon, on the socket `~/.nido/core/core.sock`.
-  It runs a *release*, a copy of the checkout under `~/.nido/core/releases/`.
-- **intake** (`nido-intake`): the triggers and sources. Each arrival becomes
+- **core**: the daemon, on the socket `<home>/core/core.sock`.
+- **intake**: the triggers and sources. Each arrival becomes
   core commands — a spawning fire opens a unit whose first turn is the trigger's
   skill; a queue-mode fire waits at `:incoming` until a person promotes it.
-- **dashboard** (`nido-dashboard`): `bb nido:ui` on `http://localhost:8800`. It
-  renders the core's feed, and its answer, withdraw and hold actions are core
-  commands.
+- **dashboard**: `bb nido:ui` on the first port of the clutch's band
+  (`http://localhost:8800` in the legacy home). It renders the core's feed, and
+  its answer, withdraw and hold actions are core commands.
 
 ```
 bb nido:core:install        # install this checkout as a release and the services, and start them
@@ -624,12 +633,29 @@ bb nido:halt / bb nido:coordinator:resume   # stop / restart intake
 ```
 
 `bb nido:intake:run` and `bb nido:ui` run the intake host and the dashboard in
-the foreground for development; the dashboard binds 8800, so do not run both it
-and the service.
+the foreground for development; the dashboard binds its clutch's dashboard port,
+so do not run both it and the service.
 
-**A service reads `src/` once at start**, so editing code changes nothing it
-does until it is restarted. `bb nido:core:upgrade` restarts all three onto the
-checkout it is run in, which is what `bb nido:land` does after a landing.
+**A service reads its release once at start**, so editing code changes nothing it
+does until it is upgraded. `bb nido:core:upgrade` installs the checkout it is run
+in as a release and restarts the current clutch's three services onto it, which is
+what `bb nido:land` does for the mothership after a landing.
+
+### Clutches
+
+A **clutch** is a named nido instance with its own home, `~/.nido-<name>`, and a
+disjoint port band. `~/.nido/clutches.edn` lists them (`bb nido:clutch:list`); a
+machine without it runs the legacy `~/.nido` home as today. `NIDO_HOME` names a
+clutch's home, and a session home's hooks and briefing commands carry it, so
+they run against their own clutch whatever the agent's environment holds. The
+first clutch registered is the **mothership**: it holds the nido project, lands
+nido, and runs the improvement sweep. `bb nido:clutch:adopt` turns the legacy
+home into the mothership; `bb nido:clutch:split :name <c> :projects [...]` moves
+a project group, with its workstreams, runs, casualties and credentials, into a
+new clutch. Other clutches reach the mothership only through **phonehome**
+(`bb nido:phonehome`): a recovery's nido defects, and a daily report of their
+review-loop analyses. Each Slack source has exactly one owning clutch; an intake
+host never starts a source another clutch owns.
 
 **Where an out-of-memory kill lands (Linux).** Three placements, ranked. The core's unit
 carries `OOMPolicy=continue` (a kernel OOM kill of a child — a Chrome renderer, a leftover shell

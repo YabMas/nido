@@ -31,6 +31,7 @@
    [babashka.process :as p]
    [cheshire.core :as json]
    [clojure.string :as str]
+   [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]))
 
 ;; ── reading a shell command ─────────────────────────────────────────────────
@@ -676,6 +677,12 @@
                             (conj (subvec words 0 i) m)))]
        (pattern ws)))))
 
+(defn- clutch-env
+  "The shell prefix pinning the gate to the clutch the session belongs to, whatever NIDO_HOME the
+   agent's environment holds."
+  []
+  (clutch/shell-env (clutch/child-env)))
+
 (defn- gate-command
   "The shell command the host runs on each Bash call. It reads the host's JSON
    once and starts bb only when the command could name a publication — read off
@@ -683,11 +690,12 @@
    either recognises goes unchecked. The patterns are matched against the text with every quote
    and backslash removed, because `tokenize` removes them before either reads a word: `ni''do`
    and `g\\h` are the words `nido` and `gh` to the parse, and must be to the prefilter. Every
-   other Bash call costs a `tr` and a shell `case`, and no bb start."
+   other Bash call costs a `tr` and a shell `case`, and no bb start. The gate runs against the
+   session's clutch."
   []
   (str "i=$(cat); case \"$(printf '%s' \"$i\" | tr -d \"\\\\\\\\'\\\"\")\" in "
        (str/join "|" (concat (map verb-pattern publication-verbs) act-patterns)) ") "
-       "printf '%s' \"$i\" | bb --config '" (fs/path (core/nido-source-dir) "bb.edn") "' nido:commit:gate ;; esac"))
+       "printf '%s' \"$i\" | " (clutch-env) "bb --config '" (fs/path (core/nido-source-dir) "bb.edn") "' nido:commit:gate ;; esac"))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   with-gate

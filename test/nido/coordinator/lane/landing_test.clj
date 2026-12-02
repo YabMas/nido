@@ -33,3 +33,12 @@
       (fn []
         (is (false? (sut/names-pr? :p)))
         (is (= :refused (:error (sut/land! :p "ws" {}))) "a push needs the worktree to run in")))))
+
+(deftest a-push-landing-acts-for-the-clutch-that-asks-for-it
+  ;; bb nido:land runs in the worktree, outside the home: it is handed the clutch, or resolves none.
+  (let [opts (atom nil)]
+    (with-redefs [nido.platform.clutch/current (constantly [:clutch {:name "m" :home "/tmp/x-m" :machine "/tmp/x"}])
+                  babashka.process/process     (fn [_ o] (reset! opts o) (delay {:exit 0}))]
+      (with-landing :push-main
+        #(is (= :ok (:status (sut/land! :p "ws" {:dir "/wt"})))))
+      (is (= {"NIDO_HOME" "/tmp/x-m" "NIDO_MACHINE" "/tmp/x"} (:extra-env @opts))))))

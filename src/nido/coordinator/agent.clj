@@ -191,11 +191,12 @@
     (.destroyForcibly proc)))
 
 (defn- call-env
-  "The child's environment: this process's, the caller's :env over it, the adapter's over both —
-   a nil there removes the variable."
+  "The child's environment: this process's with the clutch it acts for (`nprocess/child-env` — a
+   headless agent runs in a checkout outside the home, so its clutch reaches it only so), the
+   caller's :env over it, the adapter's over both — a nil there removes the variable."
   [caller-env adapter-env]
   (reduce-kv (fn [m k v] (if (nil? v) (dissoc m k) (assoc m k v)))
-             (merge (into {} (System/getenv)) (or caller-env {}))
+             (merge (nprocess/child-env) (or caller-env {}))
              (or adapter-env {})))
 
 (defn- write-answer!
@@ -280,7 +281,9 @@
 
    Where the host places jobs the agent runs in a transient scope of its own
    (`nido.platform.process/place`), owned by {:kind :agent :parts [<run-id, else the log>]}, under
-   the caps of a core run (`nido.platform.process/run-limits`); it stays this process's child."
+   the caps of a core run (`nido.platform.process/run-limits`); it stays this process's child.
+   While it runs its pid is kept in a `<log>.<uuid>.pid` file beside its log, removed once it exits.
+   It runs in the clutch this process acts for (`nido.platform.process/child-env`)."
   [{:keys [agent run-id cwd budget idle out-file err-file env out-path schema session-id fresh-log?] :as call}]
   (let [;; BEFORE the spawn, and that ordering is the whole point: refused after it, the agent
         ;; would already be running with no timer to stop it.
@@ -341,7 +344,11 @@
       (failed -1 refused)
 
       :else
-      (let [proc (try (p/process cmd (cond-> {:dir cwd
+      (let [;; The agent's pid, beside its log, for as long as it runs: the record by which a
+            ;; reader of the home (adopt, split) sees it still running, one its daemon's death
+            ;; left behind included. Gone once it exits.
+            pid-file (str log-path "." (random-uuid) ".pid")
+            proc (try (p/process cmd (cond-> {:dir cwd
                                               :env (call-env env adapter-env)
                                               ;; Closed when there is no prompt to give, so the
                                               ;; agent doesn't wait for input.
@@ -350,7 +357,14 @@
                                               :err (if err-file :write :out)
                                               :shutdown nil}
                                        err-file (assoc :err-file (jio/file err-file))))
-                      (catch Exception e e))]
+                      (catch Exception e e))
+            proc (if (instance? Exception proc)
+                   proc
+                   (let [^Process jp (:proc proc)]
+                     (.thenRun (.onExit jp) #(fs/delete-if-exists pid-file))
+                     ;; unrecorded, it is not left running: nothing would hold or wait for it
+                     (try (spit pid-file (str (.pid jp) "\n")) proc
+                          (catch Exception e (p/destroy-tree proc) e))))]
         (if (instance? Exception proc)
           (failed -1 (str "could not start " (name agent) ": " (ex-message proc)))
           (let [jproc     ^Process (:proc proc)
@@ -422,4 +436,4 @@
                            (assoc report :status :failed
                                   :why (str "could not keep its answer at " out-path ": " (ex-message e)))))
                     report))
-                (finally (unlapse))))))))))))
+                (finally (unlapse) (fs/delete-if-exists pid-file))))))))))))

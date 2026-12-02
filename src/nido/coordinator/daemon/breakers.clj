@@ -123,3 +123,31 @@
           [trigger e]  ts
           :when (:tripped? e)]
       {:project project :trigger trigger :info e})))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :ProjectName]] [:vector :Breaker]]}
+  take-projects!
+  "Remove every breaker record of the named projects' triggers and answer them as they were, each
+   with its :project and :trigger — split's half in the clutch it moves them out of. Other projects'
+   records are untouched."
+  [projects]
+  (let [ps    (set (map keyword projects))
+        taken (atom [])]
+    (update-all!
+     (fn [m]
+       (reset! taken (vec (for [[p ts] m :when (ps (keyword p)) [t e] ts]
+                            (assoc e :project p :trigger t))))
+       (into {} (remove (fn [[p _]] (ps (keyword p)))) m)))
+    @taken))
+
+(defn ^{:malli/schema [:=> [:cat [:vector :Breaker]] :any]}
+  put-records!
+  "Add breaker records exactly as take-projects! answered them, so a trigger stopped where it was
+   stays stopped — split's half, in a child acting for the clutch they move into. Refuses, adding
+   none, when this clutch already holds a record for one of their triggers."
+  [records]
+  (update-all!
+   (fn [m]
+     (when-let [r (some #(when (get-in m [(:project %) (:trigger %)]) %) records)]
+       (throw (ex-info (str "a breaker of " (name (:project r)) "/" (name (:trigger r)) " is already held here")
+                       {:refused :breaker-held :project (:project r) :trigger (:trigger r)})))
+     (reduce (fn [m r] (assoc-in m [(:project r) (:trigger r)] (dissoc r :project :trigger))) m records))))

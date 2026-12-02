@@ -116,7 +116,8 @@
   render-unit
   "The unit file for the coordinator, from the same inputs as the LaunchAgent plist:
    :bb-path, :nido-dir (WorkingDirectory), :log-path (stdout and stderr, appended) and
-   :path-env (the daemon's PATH), and optionally :nido-home, set as the daemon's NIDO_HOME, and
+   :path-env (the daemon's PATH), and optionally :nido-home, set as the daemon's NIDO_HOME,
+   :nido-machine, set as its NIDO_MACHINE — the machine directory that registers that home — and
    :kill-mode, the unit's KillMode — systemd's default, control-group, kills every process the
    service started when it stops, including those that left its session to outlive it — and the
    memory settings: :oom-policy (OOMPolicy — systemd's default, stop, stops the whole unit when
@@ -124,8 +125,8 @@
 
    RestartSec=10 matches launchd's ThrottleInterval, so a daemon that dies at once on start is
    retried every ten seconds rather than spun."
-  [{:keys [bb-path nido-dir log-path path-env nido-home kill-mode oom-policy oom-score-adjust memory-low
-           argv description]}]
+  [{:keys [bb-path nido-dir log-path path-env nido-home nido-machine kill-mode oom-policy
+           oom-score-adjust memory-low argv description]}]
   (str "[Unit]\n"
        "Description=" (or description "nido coordinator") "\n"
        "After=network-online.target\n"
@@ -137,6 +138,7 @@
        "WorkingDirectory=" nido-dir "\n"
        "Environment=PATH=" path-env "\n"
        (when nido-home (str "Environment=NIDO_HOME=" nido-home "\n"))
+       (when nido-machine (str "Environment=NIDO_MACHINE=" nido-machine "\n"))
        "Restart=always\n"
        "RestartSec=10\n"
        (when kill-mode (str "KillMode=" kill-mode "\n"))

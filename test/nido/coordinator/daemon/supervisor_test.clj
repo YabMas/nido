@@ -5,7 +5,8 @@
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.daemon.launchctl :as lc]
    [nido.coordinator.daemon.supervisor :as sup]
-   [nido.coordinator.daemon.systemd :as sd]))
+   [nido.coordinator.daemon.systemd :as sd]
+   [nido.platform.clutch]))
 
 (def ^:private spec
   {:bb-path "/usr/local/bin/bb" :nido-dir "/home/me/Code/nido"
@@ -30,12 +31,25 @@
        (is (str/includes? unit "WantedBy=default.target") "enabled at boot, which lingering makes login-free")
        (is (not (str/includes? unit "NIDO_HOME")) "no home named, the daemon's default"))
      (is (str/includes? (sd/render-unit (assoc spec :nido-home "/tmp/h")) "Environment=NIDO_HOME=/tmp/h\n"))
+     (is (str/includes? (sd/render-unit (assoc spec :nido-home "/tmp/m-h" :nido-machine "/tmp/m"))
+                        "Environment=NIDO_HOME=/tmp/m-h\nEnvironment=NIDO_MACHINE=/tmp/m\n")
+         "a home goes to the unit with the machine directory that registers it")
      (is (not (str/includes? (slurp (sd/unit-path)) "KillMode")) "no kill mode named, systemd's default")
      (is (str/includes? (sd/render-unit (assoc spec :kill-mode "process")) "KillMode=process\n"))
      (is (= [["daemon-reload"] ["enable" "nido-coordinator.service"] ["restart" "nido-coordinator.service"]] @calls))
      (testing "status reads the installed unit"
-       (is (= {:manager :systemd :installed? true :running? true} (sup/status)))
-       (is (= "/home/me/Code/nido" (sup/checkout)))))))
+       (is (= {:manager :systemd :installed? true :running? true} (sup/status)))))))
+
+(deftest a-role-is-the-current-clutchs-unit
+  (on-systemd
+   (fn [calls]
+     (with-redefs [nido.platform.clutch/current (constantly [:clutch {:name "brian"}])]
+       (sup/with-service :intake #(sup/start!)))
+     (with-redefs [nido.platform.clutch/current (constantly [:legacy "/h"])]
+       (sup/with-service :intake #(sup/start!)))
+     (is (= [["start" "nido-brian-intake.service"] ["start" "nido-intake.service"]] @calls)
+         "derived from the clutch, today's name before adoption")
+     (is (thrown? clojure.lang.ExceptionInfo (sup/with-service :coordinator #(sup/start!)))))))
 
 (deftest on-linux-stop-leaves-the-unit-and-uninstall-removes-it
   (on-systemd
@@ -67,3 +81,35 @@
       (with-redefs [lc/loaded? (constantly true)] (sup/restart!))
       (with-redefs [lc/loaded? (constantly false)] (sup/restart!))
       (is (= [:kickstart :bootstrap] @did)))))
+
+(deftest a-service-that-cannot-be-unloaded-is-not-uninstalled
+  ;; adopt reads :ok? before it moves the home the service reads; a launchd bootout that failed
+  ;; used to answer success and leave the agent loaded.
+  (let [tmp (fs/create-temp-dir)]
+    (try
+      (with-redefs [sup/manager            (constantly :launchd)
+                    lc/launch-agents-dir   (constantly (str tmp))
+                    lc/current-uid         (constantly "501")
+                    lc/sh!                 (fn [[_ verb]] (case verb
+                                                            "print"   {:exit 0 :out "" :err ""}
+                                                            "bootout" {:exit 5 :out "" :err "Boot-out failed: 5: Input/output error"}))]
+        (sup/with-service :intake
+          (fn []
+            (lc/write-plist! "<plist/>")
+            (let [r (sup/uninstall!)]
+              (is (false? (:ok? r)))
+              (is (str/includes? (:err r) "Boot-out failed")))
+            (is (lc/installed?) "its definition stays while it may still run"))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-unit-that-cannot-be-disabled-is-not-uninstalled
+  (on-systemd
+   (fn [_]
+     (sup/install! spec)
+     (with-redefs [sd/sh! (fn [args] (if (some #{"disable"} args)
+                                       {:exit 1 :out "" :err "Failed to stop unit"}
+                                       {:exit 0 :out "" :err ""}))]
+       (let [r (sup/uninstall!)]
+         (is (false? (:ok? r)))
+         (is (= "Failed to stop unit" (:err r)))))
+     (is (sd/installed?)))))

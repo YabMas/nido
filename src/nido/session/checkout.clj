@@ -282,16 +282,20 @@
                  (throw e))))))
      dir)))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId [:maybe :Path]] :nil]}
+(defn ^{:malli/schema [:=> [:cat :InstanceId [:maybe :Path]] [:maybe :string]]}
   remove!
   "Forget runtime `instance-id`'s checkout workspace and delete its directory, abandoning its
    working-copy commit. `from` is any working copy of the project, used when the checkout's own
-   is already gone; nil skips the forget. Never throws: a runtime is stopped whatever is left."
+   is already gone; nil skips the forget. Answers nil, or why the forget failed — the repository
+   then still records the workspace, and a caller that must not leave that record refuses on it;
+   a later remove! with `from` forgets it by name. Never throws: a runtime is stopped whatever is
+   left, and the directory is deleted either way."
   [instance-id from]
-  (let [dir (checkout-dir instance-id)]
-    (try
-      (when-let [at (if (fs/exists? (fs/path dir ".jj")) dir from)]
-        (forget-workspace! instance-id at))
-      (catch Exception _ nil))
+  (let [dir    (checkout-dir instance-id)
+        failed (try
+                 (when-let [at (if (fs/exists? (fs/path dir ".jj")) dir from)]
+                   (forget-workspace! instance-id at))
+                 nil
+                 (catch Exception e (ex-message e)))]
     (when (fs/exists? dir) (fs/delete-tree dir))
-    nil))
+    failed))

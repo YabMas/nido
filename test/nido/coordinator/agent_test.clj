@@ -8,6 +8,7 @@
    [cheshire.core :as json]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.coordinator.agent :as agent]
    [nido.coordinator.record.activity :as activity]
@@ -402,3 +403,17 @@
     (let [err (str (fs/path (cstate/run-dir "r-fresh") "agent.err.log"))]
       (is (= 0 (:exit-code (agent/launch! (call tmp "r-fresh" :err-file err)))))
       (is (fs/exists? err)))))
+
+(deftest launch!-acts-for-its-clutch-and-records-its-pid-while-it-runs
+  ;; a headless agent runs in a checkout outside the home, so its clutch reaches it only through
+  ;; its environment; and its pid is what adopt and split read to see it still running
+  (with-home [tmp "r1"]
+    (let [log (str (cstate/run-agent-log "r1"))
+          bin (script tmp (str "sleep 1\necho \"$NIDO_HOME $NIDO_MACHINE\" > " tmp "/env.txt\n"
+                               "cat " log ".*.pid > " tmp "/pid.txt"))]
+      (with-redefs [clutch/current (constantly [:clutch {:name "x" :home "/m-x" :machine "/m"}])]
+        (agent/launch! (call tmp "r1" :bin bin)))
+      (is (= "/m-x /m" (str/trim (slurp (str (fs/path tmp "env.txt"))))))
+      (is (some? (parse-long (str/trim (slurp (str (fs/path tmp "pid.txt"))))))
+          "its pid is recorded while it runs")
+      (is (empty? (fs/glob (fs/parent log) "*.pid")) "and the record goes once it exits"))))

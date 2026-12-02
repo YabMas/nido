@@ -192,7 +192,8 @@
                  :or {checkout "/root" rebase-exit 0 holds? true upgrade-exit 0}}]
   (let [calls    (atom [])
         upgraded (atom nil)]
-    (with-redefs [land/daemon-checkout (fn [] checkout)
+    (with-redefs [land/mothership-checkout (fn [] checkout)
+                  nido.coordinator.daemon.supervisor/with-service (fn [_ _] {:installed? true})
                   jj/jj! (fn [_ & args]
                            (swap! calls conj (vec args))
                            (cond
@@ -224,7 +225,28 @@
     (is (= ["/root" "nido:core:upgrade"] upgraded) "the upgrade runs from that checkout")
     (is (= {:upgraded "tip"} result))))
 
-(deftest no-supervised-intake-upgrades-nothing
+(deftest the-upgrade-is-the-motherships-alone
+  (let [env (atom nil)]
+    (with-redefs [land/mothership-checkout (constantly "/root")
+                  nido.coordinator.daemon.supervisor/with-service (fn [_ _] {:installed? true})
+                  jj/jj! (fn [_ & args] {:exit 0 :out (if (some #{"(main@origin..@) & conflicts()"} args) "" "op1") :err ""})
+                  layers/resolve-rev (fn [_ _] "tip")
+                  nido.platform.clutch/current (constantly [:clutch {:name "mothership" :mothership? true
+                                                                     :home "/home/me/.nido-mothership"
+                                                                     :machine "/home/me/.nido"}])
+                  p/sh (fn [opts & _] (reset! env (:extra-env opts)) {:exit 0 :out "" :err ""})]
+      (#'land/restart-daemon! "tip"))
+    (is (= {"NIDO_HOME" "/home/me/.nido-mothership" "NIDO_MACHINE" "/home/me/.nido"} @env)
+        "the upgrade child acts for the mothership, with the machine directory registering it,
+         whatever this process's environment holds")))
+
+(deftest gate-refuses-outside-the-mothership
+  (with-redefs [nido.platform.clutch/current (constantly [:clutch {:name "brian" :mothership? false}])]
+    (let [r (land/gate! "/nowhere")]
+      (is (re-find #"only from the mothership" (:refused r)))
+      (is (:way-out r)))))
+
+(deftest no-nido-checkout-upgrades-nothing
   (let [{:keys [result upgraded calls]} (restart {:checkout nil})]
     (is (:skipped result))
     (is (nil? upgraded))
@@ -311,7 +333,8 @@
 
 (defn- in-place [{:keys [ask checkout rebase seeds] :or {checkout "/root" seeds '[app.ui.page]}}]
   (let [events (atom [])]
-    (with-redefs [land/daemon-checkout (fn [] checkout)
+    (with-redefs [land/mothership-checkout (fn [] checkout)
+                  land/not-upgradable (constantly nil)
                   land/rebase-checkout! (fn [_ _] (swap! events conj :rebase) rebase)
                   land/ask-reload! (fn [s] (swap! events conj [:ask s]) ask)
                   land/end-process! (fn [pid] (swap! events conj [:end pid]))

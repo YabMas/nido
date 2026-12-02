@@ -2,8 +2,9 @@
   "The intake host: the supervised bb process that runs the sources and triggers and turns each
    arrival into core commands.
 
-   HIDES which sources and triggers run, their limits and breakers, and how an arrival becomes
-   commands. A fire whose trigger spawns opens a unit in the core, which provisions its session
+   HIDES which sources and triggers run, their limits and breakers, how an arrival becomes
+   commands, and the work every clutch runs whatever its projects declare (`builtin-triggers`). A
+   fire whose trigger spawns opens a unit in the core, which provisions its session
    and starts the trigger's skill as the unit's first turn; a queue-mode fire pens a workstream for
    the person and opens nothing; a fire its trigger's breaker holds back is stored for a person to
    fire or discard, and released by the host once fired; a merge or a ticket's terminal status settles the workstream in
@@ -31,6 +32,7 @@
    [nido.coordinator.lane.github-merge :as github-merge]
    [nido.coordinator.lane.notion-sync :as notion-sync]
    [nido.coordinator.lane.reaction-retry :as retry]
+   [nido.coordinator.lane.restore :as restore]
    [nido.coordinator.lane.titles :as titles]
    [nido.coordinator.record.loop-import :as loop-import]
    [nido.coordinator.record.state :as cstate]
@@ -48,19 +50,23 @@
    [nido.coordinator.source.review-queue-nightly :as review-queue-nightly-source]
    [nido.coordinator.source.slack :as slack-source]
    [nido.coordinator.source.slack-events :as slack-events-source]
+   [nido.coordinator.source.daily-report :as daily-report-source]
+   [nido.coordinator.source.phonehome :as phonehome-source]
    [nido.coordinator.source.start-failures :as start-failures-source]
    [nido.coordinator.source.sweep :as sweep-source]
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
    [nido.github.config :as gh-config]
    [nido.notion.views :as views]
+   [nido.platform.clutch :as clutch]
    [nido.platform.desk :as desk]
    [nido.platform.io :as io]
    [nido.platform.project :as project]
    [nido.review.reconcile :as review-reconcile]
    [nido.review.tree :as review-tree]
    [nido.session.engine :as engine]
-   [nido.session.reclaim :as reclaim]))
+   [nido.session.reclaim :as reclaim]
+   [nido.slack.socket :as slack-socket]))
 
 (def ^:private defaults
   {:poll-ms                 1000
@@ -74,7 +80,10 @@
    :inbox-sweep-interval-ms (* 30 60 1000)
    :titles-interval-ms      (* 5 60 1000)
    :attention-interval-ms   15000
-   :drain-wakes-interval-ms 60000})
+   :drain-wakes-interval-ms 60000
+   ;; A defect a recovery recorded phoned home is handed off again from its record this often, so
+   ;; a send a crash cut off is made; one already handed off is not handed again.
+   :phoned-home-interval-ms 60000})
 
 (defn- warn [& parts]
   (binding [*out* *err*] (println (apply str "nido intake: " parts))))
@@ -82,8 +91,136 @@
 (defn- registered-projects []
   (mapv keyword (keys (project/list-projects))))
 
+;; ── the work every clutch runs ──────────────────────────────────────────────
+
+(def ^:private reserved-sources
+  "The sources whose events a built-in trigger is promised. The merge drops every trigger a project
+   declares on one of them, in every home, so the built-ins alone hold them and each is started at
+   most once in a home."
+  #{:session-failure :daily-report :phonehome})
+
+(def ^:private recovery-trigger
+  "Session-failure recovery, part of every clutch: today's :session-recovery trigger, declared here.
+   Filed under every registered project and filtered to the project its event names, so one
+   source, started once for the clutch, fires each cause's run under its earliest failure's
+   project."
+  {:name                :session-recovery
+   :source              {:type :session-failure :poll "2m" :ceiling "24h"}
+   :skill               :recover-session
+   :run?                true
+   :session-profile     :full
+   :session-name-prefix "recover-"
+   :payload             "Cause {{event/cause}}: {{event/count}} session start(s) failed, first {{event/project}}/{{event/session}} — {{event/message}}\n\nFailures: {{event/failures}}\n\nRead them with `bb nido:recovery:failures :cause {{event/cause}}`."
+   :payload-key         :id
+   :limits              {:budget "4h" :max-failures 3}
+   :max-in-flight       2})
+
+(def ^:private review-analysis-trigger
+  "Review-loop analysis: in a clutch whose registry lacks the nido project, filed under each project
+   the clutch reviews; in the home holding it, the nido project's own, where it declares none."
+  {:name                :review-analysis
+   :source              {:type :manual}
+   :skill               :analyze-review-loop
+   :run?                true
+   :session-profile     :lite
+   :session-name-prefix "review-analysis-"
+   :payload             "{{event/run-id}}\n\n{{event/headline}}\nRun dir: {{event/run-dir}}\nReport: {{event/report}}"
+   :payload-key         :id
+   :limits              {:budget "1h" :max-failures 3}})
+
+(def ^:private daily-report-trigger
+  "What starts the daily-report source in a clutch whose registry lacks the nido project. The
+   source emits no event, so this fires nothing; it is there to start the source, once."
+  {:name    :daily-report
+   :source  {:type :daily-report :poll "1h"}
+   :skill   :record-daily-report
+   :payload "{{event/id}}"
+   :limits  {:budget "1h"}})
+
+(def ^:private phonehome-triggers
+  "The nido project's triggers on the :phonehome source, in a home whose registry holds it: one per
+   kind phonehome carries, sharing one source, filtered by the message's :kind."
+  [{:name                :phonehome-daily-report
+    :source              {:type :phonehome :poll "1m"}
+    :filter              {:kind "daily-report"}
+    :skill               :record-daily-report
+    :run?                true
+    :session-profile     :lite
+    :session-name-prefix "daily-report-"
+    :payload             "Daily report {{event/id}} from clutch {{event/origin}}.\n\n{{event/body}}"
+    :payload-key         :id
+    :limits              {:budget "1h" :max-failures 3}}
+   {:name                :phonehome-defect
+    :source              {:type :phonehome :poll "1m"}
+    :filter              {:kind "defect"}
+    :skill               :fix-nido-defect
+    :session-profile     :full
+    :session-name-prefix "defect-"
+    :payload             "Defect report {{event/id}} from clutch {{event/origin}}.\n\n{{event/body}}"
+    :payload-key         :id
+    :limits              {:budget "4h" :max-failures 3}}])
+
+(def ^:private improvement-triggers
+  "The improvement sweep's two legs, the nido project's in the mothership — or the legacy home —
+   where it declares none of their names: one source, each leg taking its own fires by `:leg`, so
+   the source configs are identical and the sweep polls once."
+  [{:name                :improvement-plan
+    :source              {:type :improvement-sweep :poll "1h"}
+    :filter              {:leg "plan"}
+    :skill               :plan-improvements
+    :run?                true
+    :session-profile     :lite
+    :session-name-prefix "plan-"
+    :payload             "Plan the improvements for {{event/date}}.\n{{event/owed}} proposals are owed an answer.\n\nGroup them by what ONE change would close, give every claim a disposition, and append the plan with `bb nido:improvement:plan`. Every owed proposal must appear in exactly one claim — the append derives the owed set itself and will refuse a grouping that does not cover it."
+    :payload-key         :id
+    :limits              {:budget "1h" :max-failures 3}}
+   {:name                :improvement-claim
+    :source              {:type :improvement-sweep :poll "1h"}
+    :filter              {:leg "claim"}
+    :skill               :implement-improvement
+    :run?                true
+    :session-profile     :full
+    :session-name-prefix "improve-"
+    :payload             "Claim {{event/claim}} of the plan at {{event/plan-ws}} entry {{event/plan-seq}}.\n\nWhat one change would close: {{event/statement}}\n\nCovers ({{event/covers}}): {{event/addresses}}\n\nRead each proposal on its analysis workstream before you change anything. You do NOT push: reserve with `bb nido:improvement:reserve`, then `bb nido:improvement:discharge`. A refused reservation means a decline reached your claim first — stop, and say so."
+    :payload-key         :id
+    :limits              {:budget "4h" :max-failures 3}}])
+
+(defn- mothership-home?
+  "Whether this home runs the improvement sweep: the mothership's, or the legacy home's."
+  []
+  (let [[tag c] (clutch/current)]
+    (case tag
+      :legacy  true
+      :clutch  (boolean (:mothership? c))
+      :refused (throw (ex-info (:why c) (assoc c :refused :no-clutch))))))
+
+(defn- with-builtins
+  "A project's declared triggers merged with the built-ins nido's code declares for it: declared
+   triggers on a reserved source dropped, and on the :improvement-sweep source dropped outside the
+   mothership; a built-in taking the place of a declared trigger of its name. The nido project's
+   review analysis and, where the sweep runs, its two sweep legs are defaults rather: supplied only
+   where it declares none of that name, so a fresh mothership has every trigger its built-in work
+   and its phonehome fire at."
+  [p declared {:keys [nido? sweep?]}]
+  (let [nido     (and nido? (= :nido p))
+        own      (cond-> [(assoc recovery-trigger :filter {:project (name p)})]
+                   (not nido?) (into [review-analysis-trigger daily-report-trigger])
+                   nido        (into phonehome-triggers))
+        names    (set (map :name own))
+        kept     (remove #(or (reserved-sources (-> % :source :type))
+                              (and (not sweep?) (= :improvement-sweep (-> % :source :type)))
+                              (names (:name %)))
+                         declared)
+        declared (set (map :name kept))
+        defaults (when nido
+                   (remove #(declared (:name %))
+                           (cond-> [review-analysis-trigger] sweep? (into improvement-triggers))))]
+    (-> (vec kept) (into own) (into defaults))))
+
 (defn- load-all-triggers []
-  (into {} (map (fn [p] [p (triggers/load-for-project p)])) (registered-projects)))
+  (let [ps   (registered-projects)
+        opts {:nido? (boolean (some #{:nido} ps)) :sweep? (mothership-home?)}]
+    (into {} (map (fn [p] [p (with-builtins p (triggers/load-for-project p) opts)])) ps)))
 
 ;; ── a fire, as core commands ─────────────────────────────────────────────────
 
@@ -549,7 +686,11 @@
    whose notion-sync is on, its :github or :notion-pages adapter."
   [triggers-by-project]
   (let [trigger-sources (for [[p ts] triggers-by-project, t ts
-                              :let [src (assoc (:source t) :project p)]
+                              ;; a reserved source is the clutch's, started once whatever project
+                              ;; files its triggers; every other source is started per project
+                              :let [src (if (reserved-sources (-> t :source :type))
+                                          (:source t)
+                                          (assoc (:source t) :project p))]
                               :when (and (not= :manual (:type src)) (not (false? (:enabled? t)))
                                          (sources/lookup (:type src)))]
                           src)
@@ -581,14 +722,82 @@
                           (reverse configs))]
     (remove #(and (= :drain (:type %)) (not (identical? % (first-drain (:project %))))) configs)))
 
+(defn- register-sources!
+  "Register every source plugin intake runs."
+  []
+  ;; The :github adapter reads a landing PR's merge queue; which PRs are landing is the core's
+  ;; :merge grant and the ledger's :submitted, neither of which a source reaches, so it is handed in.
+  (github-source/register! {:landings (fn [project repo]
+                                        (github-merge/landing-prs project repo
+                                                                  (fn [p ws-id] (work/core-landing? p ws-id))))})
+  ;; Likewise the Notion adapters read which pages are linked — nido's own records — from a
+  ;; reading handed in, not from the ledger.
+  (nsource/register! {:linked linked-pages})
+  (notion-pages-source/register! {:linked linked-pages})
+  (doseq [register! [slack-source/register! slack-events-source/register!
+                     improvement-source/register! sweep-source/register!
+                     review-queue-nightly-source/register! start-failures-source/register!
+                     drain-source/register! phonehome-source/register! daily-report-source/register!]]
+    (register!)))
+
+(defn ^{:malli/schema [:function
+                       [:=> [:cat [:sequential :keyword] :boolean] [:sequential :map]]
+                       [:=> [:cat [:sequential :keyword] :boolean :boolean] [:sequential :map]]]}
+  sources-for
+  "The source configs intake would start in a home whose registry holds `projects` alone — the
+   mothership's when `mothership?` — over those triggers and the built-ins, board views included.
+   By default with every declared trigger enabled: what moves with a project group, and what its
+   credentials are for, a trigger switched off today included. With `enabled-only?` a trigger
+   switched off stays off: the sources those projects would start today."
+  ([projects mothership?] (sources-for projects mothership? false))
+  ([projects mothership? enabled-only?]
+   (register-sources!)
+   (let [opts {:nido? (boolean (some #{:nido} projects)) :sweep? mothership?}
+         ts   (fn [p] (cond->> (triggers/load-for-project p)
+                        (not enabled-only?) (map #(dissoc % :enabled?))))]
+     (vec (source-configs
+           (into {} (map (fn [p] [p (with-builtins p (ts p) opts)]))
+                 projects))))))
+
 (defn- stop-source! [k]
   (when-let [{:keys [stop!]} (get @!sources k)] (try (stop!) (catch Exception _ nil)))
   (swap! !sources dissoc k))
 
+(defn- fingerprint [s]
+  (let [d (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes (str s) "UTF-8"))]
+    (subs (apply str (map #(format "%02x" (bit-and % 0xff)) d)) 0 16)))
+
+(defn- slack-source
+  "The Slack source a source config runs, as platform-clutch names one — a channel, or the Socket
+   Mode intake of the Slack app whose token this clutch holds — or nil for any other source."
+  [sc]
+  (case (:type sc)
+    :slack-channel (some->> (:channel sc) str not-empty (hash-map :slack-channel))
+    :slack-events  (some->> (slack-socket/app-token) fingerprint (hash-map :slack-app))
+    nil))
+
+(defonce ^:private !refused (atom #{}))
+
+(defn- claimed?
+  "Whether this clutch may start the source `sc`: any non-Slack source; a Slack source only once
+   claim-source! has made it this clutch's, which it refuses for one another clutch owns. A refusal
+   is said once, not on every tick that asks again."
+  [sc]
+  (if-let [src (slack-source sc)]
+    (try (clutch/claim-source! src)
+         (swap! !refused disj src)
+         true
+         (catch clojure.lang.ExceptionInfo e
+           (when-not (@!refused src)
+             (swap! !refused conj src)
+             (warn "not starting " (name (:type sc)) " — " (ex-message e)))
+           false))
+    true))
+
 (defn- reconcile-sources! [triggers-by-project]
   (let [want (into {} (map (juxt instance-key identity)) (source-configs triggers-by-project))]
     (doseq [k (set/difference (set (keys @!sources)) (set (keys want)))] (stop-source! k))
-    (doseq [[k sc] want :when (not (contains? @!sources k))]
+    (doseq [[k sc] want :when (and (not (contains? @!sources k)) (claimed? sc))]
       ;; Push-shaped: an instance is handed deliver! and decides for itself when it delivers.
       ;; The host only ever starts and stops one.
       (let [handle ((:start! (sources/lookup (:type sc))) sc sources/emit-broadcast!)]
@@ -679,6 +888,8 @@
                                (let [ps (registered-projects)]
                                  (doseq [p ps] (titles/refresh-project! p))
                                  (titles/write-tab-titles! ps))))
+      (off-the-loop :phoned-home #(when (due? :phoned-home now-ms (:phoned-home-interval-ms defaults))
+                                    (restore/hand-off-phoned-home!)))
       (off-the-loop :hygiene #(hygiene! now-ms)))))
 
 (defn- pg-service-clusters
@@ -756,20 +967,7 @@
   [& {:keys [poll-ms] :or {poll-ms (:poll-ms defaults)}}]
   (cstate/ensure-dirs!)
   (println "nido intake: starting (poll" poll-ms "ms)")
-  ;; The :github adapter reads a landing PR's merge queue; which PRs are landing is the core's
-  ;; :merge grant and the ledger's :submitted, neither of which a source reaches, so it is handed in.
-  (github-source/register! {:landings (fn [project repo]
-                                        (github-merge/landing-prs project repo
-                                                                  (fn [p ws-id] (work/core-landing? p ws-id))))})
-  ;; Likewise the Notion adapters read which pages are linked — nido's own records — from a
-  ;; reading handed in, not from the ledger.
-  (nsource/register! {:linked linked-pages})
-  (notion-pages-source/register! {:linked linked-pages})
-  (doseq [register! [slack-source/register! slack-events-source/register!
-                     improvement-source/register! sweep-source/register!
-                     review-queue-nightly-source/register! start-failures-source/register!
-                     drain-source/register!]]
-    (register!))
+  (register-sources!)
   ;; Measurement runs beside the loop on threads of its own: nothing in tick! or the halt stops it.
   (let [declared (declared-db-users)
         _ (warn-db-user-conflicts! declared)

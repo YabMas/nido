@@ -7,15 +7,22 @@
 
    A chat is named by `{:project :session :name}`, and any map holding those three keys names it;
    the rest of the map is how to start it (`:instructions`, appended to the agent's system prompt;
+   `:id-file`, the file its ACP session id is kept in, instead of under the home's chats/;
+   `:history-file`, the file its transcript is kept in, so the chat's history is read from there
+   rather than replayed from the agent;
    `:ready!`, a function of the chat that brings its session up its caller's way before each agent
    start, in place of this namespace's own bringing it up on the project's defaults — what it
    throws is the conversation's error; or `:dir`, the directory the agent runs in instead of the
    session's worktree — or a function of the chat giving it, called before each agent start, whose
    throw is the conversation's error — bringing no session up) and what to do when a turn ends (`:on-turn-end`, a
-   function of the chat). The only thing kept on
+   function of the chat). Without a `:history-file`, the only thing kept on
    disk is the ACP session id. The transcript lives in this process and is rebuilt when it is not
    there: the conversation is loaded again by id, and its history replays through the same fold.
-   So a dashboard restart costs a conversation its replay time and nothing else.
+   So a dashboard restart costs a conversation its replay time and nothing else. With one, the
+   transcript is also kept there — after each message is accepted, at each turn's end and with each
+   note, answer and start — and is what a process that has not held it shows; loading the
+   conversation again gives the agent its history and leaves the kept transcript as it was, and a
+   conversation that cannot be resumed starts fresh beneath the kept history.
 
    The agent runs with permissions skipped, as every nido session does, and is denied the commands
    that push, move main or record a landing: nothing a chat sends lands. A request for permission
@@ -52,7 +59,7 @@
   ["Bash(jj git push:*)" "Bash(git push:*)" "Bash(command git push:*)"
    "Bash(jj bookmark set main:*)" "Bash(jj bookmark move main:*)"
    "Bash(bb nido:land:record:*)" "Bash(nido land:record:*)"
-   "Bash(bb nido:land)" "Bash(bb nido:land :*)" "Bash(bb nido:recovery:land:*)"])
+   "Bash(bb nido:land)" "Bash(bb nido:land :*)"])
 
 (def ^:private idle-ms
   "How long an agent process with no turn running is kept before it is stopped."
@@ -74,23 +81,79 @@
 
 (defn- chat-key [chat] (select-keys chat [:project :session :name]))
 
-(defn- id-file [{:keys [project session name]}]
-  (str (fs/path (core/nido-home) "chats" (str project) session (str name ".edn"))))
+(defn- id-file
+  "Where the chat's ACP session id is kept: the file its :id-file names, else under the home's
+   chats/, by its name."
+  [{:keys [project session name id-file]}]
+  (or (some-> id-file str)
+      (str (fs/path (core/nido-home) "chats" (str project) session (str name ".edn")))))
 
-(defn- read-acp-id
-  "The chat's kept ACP session id, or nil. A reset deletes the file without waiting for readers,
-   so one gone between looking and reading is no id, not a failure."
-  [k]
-  (try (:acp-session-id (edn/read-string (slurp (id-file k))))
+(defn- read-kept
+  "What `chat` keeps of its conversation — `{:acp-session-id :cwd}` — or nil. A reset
+   deletes the file without waiting for readers, so one gone between looking and reading is none,
+   not a failure."
+  [chat]
+  (try (edn/read-string (slurp (id-file chat)))
        (catch java.io.FileNotFoundException _ nil)
        (catch java.nio.file.NoSuchFileException _ nil)))
 
-(defn- write-acp-id! [k id]
-  (let [f (id-file k)]
+(defn- read-acp-id
+  "The kept ACP session id of `chat`, or nil."
+  [chat]
+  (:acp-session-id (read-kept chat)))
+
+(defn- resumable-id
+  "The kept conversation's id when `chat`'s agent can resume it in `cwd`, else nil. The agent keys
+   a conversation's transcript by the directory it ran in, so one is resumed only there: one kept
+   with the directory it was started in, from that directory. One kept with none was written
+   before directories were kept, when every chat ran in its session's worktree: a chat that still
+   does resumes it, and a chat given its own `:dir` — the operator, once a session's — does not."
+  [chat kept cwd]
+  (when (if (contains? kept :cwd) (= (:cwd kept) (str cwd)) (not (:dir chat)))
+    (:acp-session-id kept)))
+
+(defn- write-acp-id!
+  "Keep `chat`'s conversation id `id`, with the directory `cwd` its agent started it in."
+  [chat id cwd]
+  (let [f (id-file chat)]
     (fs/create-dirs (fs/parent f))
-    (spit f (pr-str {:acp-session-id id}))))
+    (spit f (pr-str {:acp-session-id id :cwd (str cwd)}))))
 
 (defn- state [k] (get @chats k))
+
+(defonce ^:private history-locks (atom {}))
+
+(defn- read-history
+  "The transcript `chat` keeps in its :history-file, or nil when it keeps none."
+  [{:keys [history-file]}]
+  (when history-file
+    (try (edn/read-string (slurp (str history-file)))
+         (catch java.io.FileNotFoundException _ nil)
+         (catch java.nio.file.NoSuchFileException _ nil))))
+
+(defn- seed!
+  "Put the transcript `chat` keeps in its :history-file in place, when this process holds none for
+   it yet."
+  [chat]
+  (let [k (chat-key chat)]
+    (when (and (:history-file chat) (nil? (:transcript (state k))))
+      (when-let [t (read-history chat)]
+        (swap! chats update k #(if (:transcript %) % (assoc % :transcript t)))))))
+
+(defn- keep-history!
+  "Write the transcript this process holds for `chat` to its :history-file — not while a load
+   replays into it, nor when it holds none. A write that fails leaves the file as it was and is
+   not the conversation's failure: the next one writes the whole transcript again."
+  [chat]
+  (when-let [f (some-> (:history-file chat) str)]
+    (let [k (chat-key chat)]
+      (locking (get (swap! history-locks update k #(or % (Object.))) k)
+        (let [{:keys [transcript loading?]} (state k)]
+          (when (and transcript (not loading?))
+            (try (fs/create-dirs (fs/parent f))
+                 (spit (str f ".tmp") (pr-str (dissoc transcript :busy?)))
+                 (fs/move (str f ".tmp") f {:replace-existing true :atomic-move true})
+                 (catch java.io.IOException _ nil))))))))
 
 (declare published)
 
@@ -195,46 +258,64 @@
 
 (defn- ensure-agent!
   "The chat's connection, ACP session id and the token of the process holding them, starting the
-   agent — and loading the conversation, when one was started before — if no process is running.
-   Serialised per chat, so two sends cannot start two agents, and a reset waits for a start to
-   finish. With `load-only?`, a chat with no conversation kept by id starts nothing and answers
-   nil. A process that exits before it is held is not held, and the start throws. A start that
-   throws has already put its failure in the transcript, under the lock (`failed!`)."
+   agent — and loading the conversation, when one was started before in the directory it runs in
+   now (`resumable-id`) — if no process is running. A conversation kept from another directory,
+   one a split or a migration moved, cannot be resumed there: the start begins a fresh one in its
+   place and says so in the transcript. Serialised per chat, so two sends cannot start two agents,
+   and a reset waits for a start to finish. With `load-only?`, a chat with no conversation it can
+   resume starts nothing and answers nil. A process that exits before it is held is not held, and
+   the start throws. A start that throws has already put its failure in the transcript, under the
+   lock (`failed!`)."
   ([chat] (ensure-agent! chat false))
   ([chat load-only?]
+   (seed! chat)
    (let [k (chat-key chat)]
      (locking (start-lock k)
       (try
        (or (when-let [{:keys [conn acp-id owner]} (state k)] (when conn [conn acp-id owner]))
-           (when (or (not load-only?) (read-acp-id k))
-             (let [cwd    (worktree! chat)
-                   owner  (Object.)
+           (when-let [cwd (when (or (not load-only?) (read-acp-id chat)) (worktree! chat))]
+            (when (or (not load-only?) (resumable-id chat (read-kept chat) cwd))
+             (let [owner  (Object.)
                    _      (swap! chats update k assoc :owner owner)
                    ;; The adapter waits for memory inside its wrapper, which marks the wait with
                    ;; this file; initialize's timeout does not run while it is there.
                    wait   (str (fs/path (fs/temp-dir) (str "nido-chat-wait-" (random-uuid))))
                    conn   (try (acp/connect! {:command (admission/wrap-command :agent-run adapter-command) :dir cwd
                                               :env {"NIDO_ADMISSION_WAIT_FILE" wait}
+                                              ;; beside its conversation id, so it moves with the chat
+                                              :pid-file (str (id-file chat) ".pid")
                                               :held? #(fs/exists? wait)
                                               :on-message #(on-message k owner %)})
                                (finally (fs/delete-if-exists wait)))
                    meta   (session-meta chat)
-                   known  (read-acp-id k)
+                   kept   (read-kept chat)
+                   known  (resumable-id chat kept cwd)
+                   ;; the transcript the chat keeps, which a load gives the agent and leaves as it is
+                   prior  (when (read-history chat) (:transcript (state k)))
                    acp-id (if known
                             ;; The replay is the whole conversation, so it is folded into an
                             ;; empty transcript, and subscribers hear once, when it is done.
-                            (do (swap! chats update k #(-> %
-                                                           (assoc-in [:held owner]
-                                                                     (into [] (mapcat :images) (:items (:transcript %))))
-                                                           (assoc :loading? true
-                                                                  :transcript (transcript/empty-transcript))
-                                                           (update :loads (fnil inc 0))))
+                            (do (swap! chats update k #(cond-> (-> %
+                                                                   (assoc-in [:held owner]
+                                                                             (into [] (mapcat :images) (:items (:transcript %))))
+                                                                   (assoc :loading? true
+                                                                          :transcript (transcript/empty-transcript)))
+                                                         (not prior) (update :loads (fnil inc 0))))
                                 (try (acp/load-session! conn known {:cwd cwd :meta meta}) known
-                                     (finally (swap! chats update k #(-> % (assoc :loading? false)
-                                                                         (update :held dissoc owner)))
-                                              (notify! k))))
-                            (doto (acp/new-session! conn {:cwd cwd :meta meta})
-                              (->> (write-acp-id! k))))]
+                                     (finally (swap! chats update k #(cond-> (-> % (assoc :loading? false)
+                                                                                 (update :held dissoc owner))
+                                                                       prior (assoc :transcript prior)))
+                                              (notify! k)
+                                              (keep-history! chat))))
+                            (let [id (acp/new-session! conn {:cwd cwd :meta meta})]
+                              (write-acp-id! chat id cwd)
+                              (when (:acp-session-id kept)
+                                (fold! k {:local :note
+                                          :text (str "This conversation was moved from where its agent kept it, "
+                                                     "so the agent cannot resume it here: this is a fresh "
+                                                     "conversation, and the agent remembers nothing said before.")})
+                                (keep-history! chat))
+                              id))]
                (acp/set-mode! conn acp-id "bypassPermissions")
                ;; A process that exited while it started is no longer the chat's: it is not held.
                (let [[_ after] (swap-vals! chats (fn [m] (if (identical? owner (get-in m [k :owner]))
@@ -242,7 +323,7 @@
                                                           m)))]
                  (when-not (identical? conn (get-in after [k :conn]))
                    (throw (ex-info "The agent process stopped." {}))))
-               [conn acp-id owner])))
+               [conn acp-id owner]))))
        (catch Throwable e (failed! k e)))))))
 
 (defn- reap-idle! []
@@ -267,9 +348,11 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :Conversation]}
   transcript
-  "The chat's transcript as it stands in this process: empty for a conversation not yet opened
-   here, even when one exists on disk — the first send loads it."
+  "The chat's transcript as it stands in this process: for a conversation not yet opened here,
+   the one the chat keeps in its :history-file, else empty even when one exists on disk — the
+   first send loads it."
   [chat]
+  (seed! chat)
   (published (state (chat-key chat))))
 
 (defn ^{:malli/schema [:=> [:cat :map :string] [:maybe :map]]}
@@ -279,6 +362,7 @@
    transcript a load is replaying — or nil. Nothing outlives its handoff: what the conversation
    no longer shows is answered only while that handoff runs."
   [chat digest]
+  (seed! chat)
   (let [s (state (chat-key chat))]
     (some #(when (= digest (:digest %)) %)
           (concat (mapcat :images (:items (:transcript s))) (mapcat val (:held s))))))
@@ -288,7 +372,7 @@
   "Whether the chat's conversation has been started — here, or by an earlier process whose
    conversation is kept by id."
   [chat]
-  (boolean (or (:conn (state (chat-key chat))) (read-acp-id (chat-key chat)))))
+  (boolean (or (:conn (state (chat-key chat))) (read-acp-id chat))))
 
 (defn ^{:malli/schema [:=> [:cat :map :string [:sequential :map] [:sequential :map]] :any]}
   send!
@@ -299,6 +383,7 @@
    accepts them; to any other the turn ends with an error saying so, and nothing is sent. Refused — nil, and nothing
    changes — while a turn is running or a send accepted before it has not begun its turn."
   [chat text refs images]
+  (seed! chat)
   (let [k    (chat-key chat)
         turn (Object.)
         ;; Accepted with its images held, so they stay answerable from before the caller lets go
@@ -328,6 +413,7 @@
                                       ;; in again after the history it replayed.
                                       loads   (locking (start-lock k)
                                                 (fold! k message)
+                                                (keep-history! chat)
                                                 (:loads (state k)))
                                       [_ _ owner :as started] (ensure-agent! chat)]
                                   (locking (start-lock k)
@@ -356,7 +442,8 @@
                 (finally
                   (binding [*owner* ::any]
                     (change! k #(cond-> (update % :held dissoc turn)
-                                   (identical? turn (:turn %)) (dissoc :turn))))))]
+                                   (identical? turn (:turn %)) (dissoc :turn))))
+                  (keep-history! chat)))]
           (when owner
             (binding [*owner* owner]
               (when-let [f (:on-turn-end chat)]
@@ -374,7 +461,8 @@
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   reset!
   "End the chat's conversation, so the next send starts a new one: stop its agent, forget its ACP
-   session id, and empty its transcript — notes and errors put in from outside a turn included —
+   session id, and empty its transcript — notes and errors put in from outside a turn included,
+   and the transcript it keeps in its :history-file —
    telling every subscriber. True when done; refused — nil, and nothing changes — while a turn
    runs or a send accepted before it has not begun its turn. Starts nothing: no agent runs for
    the chat again until the next send."
@@ -390,7 +478,8 @@
                                                                    :loading? false))))))
             {:keys [conn]} (get before k)]
         (when-not (working? (get before k))
-          (fs/delete-if-exists (id-file k))
+          (fs/delete-if-exists (id-file chat))
+          (some-> (:history-file chat) str fs/delete-if-exists)
           (when conn (try (acp/close! conn) (catch Throwable _ nil)))
           (notify! k)
           true)))))
@@ -405,37 +494,45 @@
         item (some #(when (= item-id (:id %)) %) (:items transcript))]
     (when (and conn item (= :permission (:kind item)) (nil? (:answer item)))
       (acp/respond! conn (:request-id item) {:outcome {:outcome "selected" :optionId option-id}})
-      (fold! k {:local :answered :item-id item-id :option-id option-id}))))
+      (fold! k {:local :answered :item-id item-id :option-id option-id})
+      (keep-history! chat))))
 
 (defn ^{:malli/schema [:=> [:cat :map :string] :any]}
   note-error!
   "Put an error its caller met on the chat's behalf — after a turn, in work the turn set off —
    into the transcript as an item under the latest turn, so every subscriber shows it and a
    page opened later still does. Like every transcript item it lasts as long as this process's
-   transcript: a conversation loaded again replays the agent's history, which never held it."
+   transcript, or the one the chat keeps in its :history-file: a conversation loaded again without
+   one replays the agent's history, which never held it."
   [chat text]
-  (fold! (chat-key chat) {:local :error :text text}))
+  (seed! chat)
+  (fold! (chat-key chat) {:local :error :text text})
+  (keep-history! chat))
 
 (defn ^{:malli/schema [:=> [:cat :map :string] :any]}
   note!
   "Put a note about something done to the chat's worktree from outside a turn — a change published
    or reverted — into the transcript, so every subscriber shows it. It does not reach the agent,
-   and like every transcript item it lasts as long as this process's transcript."
+   and like every transcript item it lasts as long as this process's transcript, or the one the
+   chat keeps in its :history-file."
   [chat text]
-  (fold! (chat-key chat) {:local :note :text text}))
+  (seed! chat)
+  (fold! (chat-key chat) {:local :note :text text})
+  (keep-history! chat))
 
 (defn ^{:malli/schema [:=> [:cat :map :any] :any]}
   subscribe!
   "Call `f` with the chat's transcript each time it changes, from whichever thread changed it.
    Returns a function that unsubscribes. Subscribing to a conversation this process has not
-   opened yet loads it, so its history arrives as one change."
+   opened yet loads it, so its history arrives as one change — unless the chat keeps its history
+   in its :history-file, which is shown from there and leaves the load to the next send."
   [chat f]
   (let [k     (chat-key chat)
         token (Object.)]
     (swap! chats update-in [k :subs] assoc token f)
     ;; A conversation started before this process is loaded as soon as someone looks at it, so
     ;; its history is on the panel before the next message rather than after it.
-    (when (and (not (:conn (state k))) (empty? (:items (transcript chat))) (read-acp-id k))
+    (when (and (not (:conn (state k))) (empty? (:items (transcript chat))) (read-acp-id chat))
       @reaper
       (swap! chats update k assoc :last-used (System/currentTimeMillis))
       ;; A failed load tells its failure itself, under the start lock (`failed!`).

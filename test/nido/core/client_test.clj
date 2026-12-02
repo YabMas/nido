@@ -125,3 +125,9 @@
 (deftest awaiting-restart-waits-as-long-as-an-upgrade-gives-a-release
   (is (= release/upgrade-timeout-ms
          (client/awaiting-restart (fn [] client/*restart-wait-ms*)))))
+
+(deftest every-core-key-names-its-project
+  (is (= "brian" (client/key-project (client/ws-key :brian "ws-1"))))
+  (is (= "brian" (client/key-project (client/run-key :brian "r-1"))))
+  (is (= "brian" (client/key-project (client/journal-key :brian "recovery"))))
+  (is (nil? (client/key-project "no-slash"))))

@@ -55,6 +55,11 @@
     "Where a baseline re-survey run inside a design review has its reading tree produced: under
      that review's run directory, since the tree is read for that review's run."
     {:signature [:=> [:catn [:run-dir Path] [:nested-id :string]] Path]})
+  (Operation remove-reading!
+    "Remove a tree a reading left behind — the repo's workspace of the given name — from the repo,
+     run in any working copy of it, and off the disk; throws when jj will not, keeping the
+     directory."
+    {:signature [:=> [:catn [:worktree Path] [:ws-name :string] [:dir Path]] :any]})
   (Operation reap-ended!
     "Remove the produced tree of every run under a runs directory — its own, and each re-survey's
      read for it — once the core holds the run's loop stream ended and no unexpired claim names

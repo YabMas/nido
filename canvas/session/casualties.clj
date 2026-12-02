@@ -64,6 +64,17 @@
   (Operation unsettled "Every casualty of every boot that is still owed a revive."
     {:signature [:=> [:catn] Unsettled]
      :delegates [sstate/casualties-dir sstate/read-registry]})
+  (Operation take-projects!
+    "Remove every casualty of the named projects, settled or not, from every boot's record and
+     answer, per boot, the part of its record they made up — their entries verbatim and which of
+     them were settled — split's half in the clutch it moves them out of."
+    {:signature [:=> [:catn [:projects [:sequential :string]]] [:vector CasualtyRecord]]
+     :delegates [sstate/casualties-dir]})
+  (Operation put!
+    "Add the records take-projects! answered, each into its boot's record as it was, settled
+     marks included — split's half, in a child acting for the clutch they move into."
+    {:signature [:=> [:catn [:records [:vector CasualtyRecord]]] :any]
+     :delegates [sstate/casualties-dir]})
   (Operation settle!
     "Mark casualties settled — brought up or reopened by a revive, or dismissed by a person —
      answering whether the mark was written."

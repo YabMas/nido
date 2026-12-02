@@ -10,6 +10,7 @@
    [babashka.process :as p]
    [clojure.string :as str]
    [nido.github.client :as github]
+   [nido.platform.clutch :as clutch]
    [nido.platform.project :as project]))
 
 (defn- refusal [detail] {:error :refused :detail detail})
@@ -26,11 +27,14 @@
 
 (defn- push-main!
   "Run `bb nido:land` in `dir` — the worktree's own verb, so the gate that runs is the one the
-   change carries — answering its result. Its output is passed through as it prints."
+   change carries — answering its result. Its output is passed through as it prints. It acts for
+   this process's clutch: the worktree lies outside the home, so it would resolve none from its
+   cwd."
   [dir]
   (if (str/blank? (str dir))
     (refusal "a :push-main landing needs the workstream's worktree, and none was given")
-    (let [{:keys [exit]} @(p/process ["bb" "nido:land"] {:dir (str dir) :inherit true})]
+    (let [{:keys [exit]} @(p/process ["bb" "nido:land"] {:dir (str dir) :inherit true
+                                                              :extra-env (clutch/child-env)})]
       (if (zero? exit)
         {:status :ok :via :push}
         (refusal (str "bb nido:land exited " exit " — its own output says why"))))))

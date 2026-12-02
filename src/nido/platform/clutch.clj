@@ -1,0 +1,464 @@
+(ns nido.platform.clutch
+  "Which clutches exist on this machine, and which one a process acts for.
+
+   A clutch is one nido instance running a group of related projects, with a home of its own
+   derived from its name: <machine directory>-<name>. The machine directory is ~/.nido unless
+   NIDO_MACHINE names another, as a test run's does; it lists the machine's clutches in
+   clutches.edn, and once a machine is adopted that file is all it holds:
+
+     {:mothership \"mothership\"
+      :clutches   [{:name \"mothership\" :band [8800 9000]} …]
+      :sources    {{:slack-channel \"C…\"} \"mothership\", {:slack-app \"<fingerprint>\"} \"brian\"}}
+
+   A band is [lo hi], both ends in it: its first port is the clutch's dashboard's. A home is never stored.
+   Everything that names an instance to the machine — its home, its supervised units, its port band,
+   the Slack sources it owns — is derived here, so no other module knows there is more than one.
+   This namespace is the only reader of NIDO_HOME and NIDO_MACHINE.
+
+   A machine with no clutches.edn is not yet adopted: `current` answers [:legacy <home>], the home
+   NIDO_HOME names, else the machine directory itself — today's ~/.nido, under today's names.
+
+   Plain Clojure, no babashka.fs: the core's JVM resolves its home here too."
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.pprint :as pprint]
+            [clojure.string :as str]
+            [clojure.walk :as walk])
+  (:import [java.nio.channels FileChannel]
+           [java.nio.file Files StandardCopyOption StandardOpenOption]))
+
+;; ── the environment, read here alone ─────────────────────────────────────────
+
+(defn- env
+  "The process's view: what NIDO_MACHINE and NIDO_HOME name, and its working directory."
+  []
+  {:machine (not-empty (System/getenv "NIDO_MACHINE"))
+   :home    (not-empty (System/getenv "NIDO_HOME"))
+   :cwd     (System/getProperty "user.dir")})
+
+(defn- canonical
+  "`p` as an absolute, normalized path string, symlinks resolved as far as they exist."
+  [p]
+  (let [f (io/file (str p))]
+    (try (.getCanonicalPath f) (catch Exception _ (.getAbsolutePath f)))))
+
+(defn- under? [dir path]
+  (let [d (canonical dir) p (canonical path)]
+    (or (= d p) (str/starts-with? p (str d "/")))))
+
+(defn- ^{:malli/schema [:=> [:cat] :string]}
+  machine-dir
+  "The current machine directory: NIDO_MACHINE, else ~/.nido."
+  []
+  (or (:machine (env)) (str (System/getProperty "user.home") "/.nido")))
+
+(defn ^{:malli/schema [:function [:=> [:cat] :string] [:=> [:cat :string] :string]]}
+  clutches-file
+  "A machine directory's clutches.edn — the current machine directory's unless given another."
+  ([] (clutches-file (machine-dir)))
+  ([machine] (str machine "/clutches.edn")))
+
+(defn- ^{:malli/schema [:=> [:cat :string :string] :string]}
+  home-of
+  "The home of clutch `name` in machine directory `machine`: <machine>-<name>."
+  [machine name]
+  (str machine "-" name))
+
+;; ── the parse point: clutches.edn becomes a registry value here ──────────────
+
+(def ^:private name-re #"[a-z][a-z0-9-]{0,30}")
+
+(defn- band?
+  "A Band, [lo hi] with both ends in it: two ports, lo no greater than hi."
+  [b]
+  (and (vector? b) (= 2 (count b)) (every? int? b) (< 0 (first b)) (<= (first b) (second b) 65535)))
+
+(defn- source?
+  "A Slack source: {:slack-channel <channel id>} or {:slack-app <app fingerprint>}."
+  [s]
+  (and (map? s) (= 1 (count s))
+       (let [[k v] (first s)] (and (#{:slack-channel :slack-app} k) (string? v) (seq v)))))
+
+(defn- ^{:malli/schema [:=> [:cat :any :string] :map]}
+  parse-registry
+  "The registry value `raw` (what clutches.edn held) is, or a throw naming `path` and what is wrong
+   with it. Everything read from clutches.edn passes here first."
+  [raw path]
+  (let [bad (fn [why] (throw (ex-info (str path " is not a clutch list: " why)
+                                      {:refused :malformed-clutches :path path})))]
+    (when-not (map? raw) (bad "not a map"))
+    (let [{:keys [mothership clutches sources]} raw]
+      (when-not (vector? clutches) (bad ":clutches is not a vector"))
+      (doseq [{:keys [name band] :as c} clutches]
+        (when-not (and (map? c) (string? name) (re-matches name-re name)) (bad (str "bad clutch name " (pr-str name))))
+        (when-not (band? band) (bad (str "bad band " (pr-str band) " of " name))))
+      (when-not (= (count clutches) (count (distinct (map :name clutches)))) (bad "a name is listed twice"))
+      (when (and mothership (not (some #(= mothership (:name %)) clutches)))
+        (bad (str "mothership " (pr-str mothership) " is not listed")))
+      (when (and (seq clutches) (not mothership)) (bad "no mothership named"))
+      (when-not (or (nil? sources) (map? sources)) (bad ":sources is not a map"))
+      (doseq [[s owner] sources]
+        (when-not (source? s) (bad (str "bad source " (pr-str s))))
+        (when-not (some #(= owner (:name %)) clutches) (bad (str "source " (pr-str s) " owned by unlisted " (pr-str owner)))))
+      {:mothership mothership
+       :clutches   (mapv #(select-keys % [:name :band]) clutches)
+       :sources    (or sources {})})))
+
+(def ^:private cache (atom {}))
+
+(defn- read-registry
+  "The parsed registry of machine directory `machine`, or nil when it has no clutches.edn. Cached on
+   the file's modification time and size, since a process resolves its home on almost every path it
+   builds."
+  [machine]
+  (let [f (io/file (clutches-file machine))]
+    (when (.isFile f)
+      (let [k [(.lastModified f) (.length f)]
+            hit (get @cache (canonical f))]
+        (if (= k (:k hit))
+          (:v hit)
+          (let [v (parse-registry (edn/read-string (slurp f)) (str f))]
+            (swap! cache assoc (canonical f) {:k k :v v})
+            v))))))
+
+(defn- with-homes [machine {:keys [mothership clutches]}]
+  (mapv (fn [{:keys [name] :as c}]
+          (assoc c :home (home-of machine name) :machine machine :mothership? (= name mothership)))
+        clutches))
+
+(defn- clutches-in
+  "Every clutch registered in machine directory `machine`, as `clutches` answers them."
+  [machine]
+  (if-let [r (read-registry machine)] (with-homes machine r) []))
+
+(defn ^{:malli/schema [:=> [:cat] [:sequential :map]]}
+  clutches
+  "Every clutch the current machine directory registers: {:name :home :machine :band [lo hi]
+   :mothership?}, its home derived as <machine directory>-<name> and :mothership? whether
+   clutches.edn names it the mothership. Empty on a machine not yet adopted."
+  []
+  (clutches-in (machine-dir)))
+
+;; ── which clutch this process acts for ───────────────────────────────────────
+
+(defn- unresolved
+  "The refusal `current` answers when no clutch resolves: why, naming the machine's clutches and
+   the way out, and those clutches."
+  [why cs]
+  [:refused {:why      (str why " — this machine's clutches: "
+                            (if (seq cs) (str/join ", " (map #(str (:name %) " (" (:home %) ")") cs)) "none")
+                            ". Set NIDO_HOME to one of their homes, or run from inside one.")
+             :clutches (vec cs)}])
+
+(defn- resolve-current
+  "The pure resolution `current` makes from an environment view {:machine :home :cwd}."
+  [{:keys [machine home cwd]}]
+  (let [machine (or machine (str (System/getProperty "user.home") "/.nido"))]
+    (if-let [r (read-registry machine)]
+      (let [cs (with-homes machine r)]
+        (if home
+          (or (some #(when (= (canonical home) (canonical (:home %))) [:clutch %]) cs)
+              (unresolved (str "NIDO_HOME " home " names no clutch registered in " (clutches-file machine)) cs))
+          (or (some #(when (and cwd (under? (:home %) cwd)) [:clutch %]) cs)
+              (unresolved (str "no clutch resolved: NIDO_HOME is unset and " cwd " is in no clutch's home") cs))))
+      [:legacy (or home machine)])))
+
+(defn ^{:malli/schema [:=> [:cat] [:or [:tuple [:enum :clutch] [:map [:name :string] [:home :string]
+                                                                   [:band :Band] [:mothership? :boolean]]]
+                                         [:tuple [:enum :legacy] :string]
+                                         [:tuple [:enum :refused] [:map [:why :string]
+                                                                        [:clutches [:sequential :map]]]]]]}
+  current
+  "The clutch this process acts for: the registered one whose home NIDO_HOME names, else the one
+   whose home holds the working directory, as [:clutch {:name :home :machine :band :mothership?}].
+   When none resolves it answers, as data, [:refused {:why :clutches}] — why, naming the clutches
+   and the way out, and the clutches — and no default is fallen back on: a caller that needs a
+   home throws :why, as ex-data :refused :no-clutch. On a machine not yet adopted (no clutches.edn) it answers
+   [:legacy <home>]: NIDO_HOME, else the machine directory, ~/.nido."
+  []
+  (resolve-current (env)))
+
+(defn- path-under
+  "The part of `s` under home `home` when `s` is wholly a path there, or nil: a string that only
+   mentions such a path, a line of prose or a diagnosis, is never one. It is the home itself
+   (\"\"), or a path beneath it whose part under the home either holds no whitespace or names a
+   file that exists — under `at`, the home the path is read in, `home` itself unless given — so a
+   file whose own name holds a space is a path, and `<path> could not be read`, naming no file,
+   is prose. Whatever the home's own path holds does not count."
+  ([home s] (path-under home s home))
+  ([home s at]
+   (when (string? s)
+     (some (fn [h]
+             (cond (= s h) ""
+                   (str/starts-with? s (str h "/"))
+                   (let [rel (subs s (inc (count h)))]
+                     (when (or (not (re-find #"\s" rel)) (.exists (io/file (str at) rel))) rel))))
+           (distinct [(str home) (canonical home)])))))
+
+(defn ^{:malli/schema [:=> [:cat] fn?]}
+  rehomer
+  "A function rebasing a value a record held before records named their home's files
+   home-relatively: a string that is wholly a path under a home the current clutch's records can
+   have been carried from — the machine directory itself, the legacy home adopt moved into the
+   mothership, and each clutch registered before the current one, which split may have moved it
+   out of — is answered as the same path under the current clutch's home. A clutch registered
+   later never held one of them, since split moves records only into the clutch it registers.
+   Only a whole value is rebased: a path inside a longer text — a diagnosis, a prompt, an error —
+   is kept as written, and so is a path under any other home, which only another clutch's
+   evidence (a phoned-home message) names. Reads only the machine's list, once, when made. It
+   answers a value as it is on a machine not yet adopted, for a process acting for no clutch, and
+   for anything not a string."
+  []
+  (let [[tag c] (current)]
+    (if (not= :clutch tag)
+      identity
+      (let [here    (:home c)
+            foreign (->> (cons (:machine c) (map :home (take-while #(not= (:name c) (:name %))
+                                                                   (clutches-in (:machine c)))))
+                         (remove #(= (canonical here) (canonical %)))
+                         distinct
+                         vec)]
+        (fn [text]
+          (or (some (fn [h] (when-let [rel (path-under h text here)]
+                              (if (= "" rel) here (str here "/" rel))))
+                    foreign)
+              text))))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:maybe :string]]}
+  rehome
+  "`text` as `rehomer` answers it: a value wholly a path under another home of this machine
+   rebased onto the current clutch's home."
+  [text]
+  ((rehomer) text))
+
+(defn- printers
+  "The two ways nido writes data as text, by name: `pr-str`, and `pprint` as a typed entry's body is
+   written."
+  [fmt v]
+  (case fmt :pr (pr-str v) :pprint (with-out-str (pprint/pprint v))))
+
+(defn- serialized
+  "[value format] when string `s` is wholly one EDN map or vector exactly as nido writes data as
+   text (`printers`) — a typed ledger entry's body — else nil. Text in any other form, prose
+   included, is kept as written, so the codec rewrites only what it can write back identically:
+   decoding what it encoded gives the text that was written."
+  [s]
+  (when (and (string? s) (re-find #"^[\[{]" s))
+    (try (let [r (java.io.PushbackReader. (java.io.StringReader. s))
+               v (edn/read {:eof ::none} r)]
+           (when (and (coll? v) (= ::none (edn/read {:eof ::none} r)))
+             (some #(when (= s (printers % v)) [v %]) [:pr :pprint])))
+         (catch Exception _ nil))))
+
+(defn- reserialized
+  "Serialized string `s`, holding `v` in format `fmt`, with `f` applied to `v`: written again in
+   that format where `f` changed something, else `s` itself."
+  [s [v fmt] f]
+  (let [v' (f v)] (if (= v v') s (printers fmt v'))))
+
+(defn ^{:malli/schema [:=> [:cat :string :any] :any]}
+  home-refs
+  "`x` with every string in it that is wholly a path under `home` replaced by {:home-relative
+   <path under home>} — how a record a clutch keeps names its own home's files, so adopt or split
+   can carry it whole into another home and it names them there. A string that is wholly
+   serialized EDN data is encoded within, the same way, and kept as text. A string inside prose is
+   kept as written, and so is a path under any other directory."
+  [home x]
+  (walk/postwalk (fn [v]
+                   (if-let [rel (path-under home v)]
+                     {:home-relative rel}
+                     (if-let [d (serialized v)] (reserialized v d #(home-refs home %)) v)))
+                 x))
+
+(defn ^{:malli/schema [:=> [:cat :string :any] :any]}
+  resolve-home-refs
+  "The inverse of `home-refs` under `home`, the home reading `x`: each {:home-relative …} is the
+   path under `home`, and a string written before the encoding that is wholly a path under a home
+   this clutch's records can have been carried from is rebased by `rehomer` — within a string that
+   is wholly serialized EDN data too, which stays text."
+  [home x]
+  (let [rehome (delay (rehomer))]
+    (walk/postwalk (fn [v]
+                     (cond
+                       (and (map? v) (= 1 (count v)) (string? (:home-relative v)))
+                       (let [rel (:home-relative v)] (if (= "" rel) (str home) (str home "/" rel)))
+                       (and (string? v) (str/starts-with? v "/")) (@rehome v)
+                       (serialized v) (reserialized v (serialized v) #(resolve-home-refs home %))
+                       :else v))
+                   x)))
+
+(defn ^{:malli/schema [:=> [:cat :keyword] [:map [:unit :string] [:label :string]]]}
+  service-name
+  "The supervised unit and label of one of the current clutch's roles (:core :intake :dashboard):
+   nido-<clutch>-<role> and dev.nido.<clutch>.<role>, or today's names for the legacy home."
+  [role]
+  (let [r (name role) [tag v] (current)]
+    (when (= :refused tag) (throw (ex-info (:why v) (assoc v :refused :no-clutch))))
+    (if (= :clutch tag)
+      {:unit (str "nido-" (:name v) "-" r) :label (str "dev.nido." (:name v) "." r)}
+      {:unit (str "nido-" r) :label (str "dev.nido." r)})))
+
+(defn ^{:malli/schema [:function [:=> [:cat] [:map-of :string :string]]
+                                  [:=> [:cat [:or :map :string]] [:map-of :string :string]]]}
+  child-env
+  "The environment that makes a child act for a clutch — the current one unless given one, as
+   `current` or `register!` answers it ({:home :machine}), or the legacy home's path: its home as
+   NIDO_HOME, with, for a registered clutch, the machine directory registering it as NIDO_MACHINE.
+   The one place a home is handed on, so no child is given a home without the directory that
+   registers it."
+  ([] (let [[tag v] (current)]
+         (when (= :refused tag) (throw (ex-info (:why v) (assoc v :refused :no-clutch))))
+         (child-env v)))
+  ([c]
+   (if (string? c)
+     {"NIDO_HOME" c}
+     (cond-> {"NIDO_HOME" (str (:home c))}
+       (:machine c) (assoc "NIDO_MACHINE" (str (:machine c)))))))
+
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :string]] :string]}
+  shell-env
+  "`env` (as `child-env` answers it) as a shell prefix of single-quoted assignments."
+  [env]
+  (apply str (for [[k v] (sort env)] (str k "='" (str/replace v "'" "'\"'\"'") "' "))))
+
+;; ── writes to the machine directory's list ──────────────────────────────────
+
+(def ^:private lock-monitor
+  "A file lock is held per process, so threads of one process take this first." (Object.))
+
+(defn- beside-machine
+  "A file named for machine directory `machine` beside it, in its parent — never inside it, which
+   holds nothing but clutches.edn. Built from its canonical path, so every writer of one machine
+   directory's list, whatever its temp directory or spelling of the path, names the same file."
+  [machine suffix]
+  (let [m (io/file (canonical machine))]
+    (io/file (.getParentFile m) (str (.getName m) suffix))))
+
+(defn- with-machine-lock
+  "Run `f` holding an exclusive OS lock for machine directory `machine`, on a lock file beside it."
+  [machine f]
+  (let [lockf (beside-machine machine ".clutches.lock")]
+    (.mkdirs (.getParentFile lockf))
+    (locking lock-monitor
+      (let [ch (FileChannel/open (.toPath lockf)
+                                 (into-array StandardOpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
+        ;; Released by closing the channel, which the OS also does when the process dies.
+        (try (.lock ch) (f) (finally (.close ch)))))))
+
+(defn ^{:malli/schema [:=> [:cat :string] :any]}
+  remove-machine!
+  "Remove machine directory `machine`, then what register! and claim-source! keep beside it — the
+   lock file, and a temp file a write cut short left — so a verb that made a machine directory for
+   a child leaves nothing of it once the child has exited."
+  [machine]
+  (let [m (io/file (canonical machine))]
+    ;; Files/walk follows no symlink, so nothing outside the directory is touched
+    (when (.exists m)
+      (with-open [paths (Files/walk (.toPath m) (make-array java.nio.file.FileVisitOption 0))]
+        (doseq [^java.nio.file.Path p (reverse (vec (iterator-seq (.iterator paths))))]
+          (Files/deleteIfExists p))))
+    (doseq [^java.io.File f (.listFiles (.getParentFile m))
+            :when (str/starts-with? (.getName f) (str (.getName m) ".clutches."))]
+      (.delete f))))
+
+(defn- write-registry! [machine r]
+  (let [target (io/file (clutches-file machine))
+        tmp    (beside-machine machine (str ".clutches.edn.tmp-" (System/nanoTime)))]
+    (.mkdirs (.getParentFile target))
+    (spit tmp (with-out-str (binding [*print-namespace-maps* false] (prn r))))
+    (Files/move (.toPath tmp) (.toPath target)
+                (into-array java.nio.file.CopyOption [StandardCopyOption/ATOMIC_MOVE StandardCopyOption/REPLACE_EXISTING]))
+    (swap! cache dissoc (canonical target))
+    r))
+
+(defn- overlaps?
+  "Whether two bands, each [lo hi] with both ends in it, share a port."
+  [[a b] [c d]]
+  (and (<= a d) (<= c b)))
+
+(defn- refuse! [kind msg data] (throw (ex-info msg (assoc data :refused kind))))
+
+(defn- current-name-in
+  "The name of the clutch this process acts for when it is registered in `machine`, else nil."
+  [machine]
+  (let [[tag v] (current)]
+    (when (and (= :clutch tag) (= (canonical machine) (canonical (:machine v))))
+      (:name v))))
+
+(defn- registration-refusal!
+  "Throw the refusal register! would give clutch request `c` in machine directory `machine` as its
+   list stands now, or answer that list. The one statement of what register! refuses."
+  [{:keys [name band sources] :as c} machine]
+  (when-not (and (string? name) (re-matches name-re name))
+    (refuse! :bad-clutch (str "a clutch's name is lowercase letters, digits and dashes: " (pr-str name)) {:clutch c}))
+  (when-not (band? band)
+    (refuse! :bad-clutch (str "a band is [lo hi] of ports, both ends in it: " (pr-str band)) {:clutch c}))
+  (doseq [s sources]
+    (when-not (source? s) (refuse! :bad-clutch (str "not a Slack source: " (pr-str s)) {:clutch c})))
+  (let [r    (or (read-registry machine) {:mothership nil :clutches [] :sources {}})
+        mine (current-name-in machine)]
+    (when (some #(= name (:name %)) (:clutches r))
+      (refuse! :name-taken (str "a clutch named " name " is already registered in " (clutches-file machine)) {:name name}))
+    (when-let [o (some #(when (overlaps? band (:band %)) %) (:clutches r))]
+      (refuse! :band-overlap (str "band " band " shares a port with " (:name o) "'s " (:band o)) {:band band :with o}))
+    (doseq [s sources]
+      (when-let [owner (get (:sources r) s)]
+        (when (not= owner mine)
+          (refuse! :source-owned (str "source " (pr-str s) " is owned by clutch " owner) {:source s :owner owner}))))
+    r))
+
+(defn ^{:malli/schema [:function [:=> [:cat :map] :any] [:=> [:cat :map :string] :any]]}
+  check-registration!
+  "Refuse, as register! would, clutch request `c` in a machine directory's list as it stands now —
+   the current machine directory's unless given another — changing nothing. For a verb that must
+   know register! will take its clutch before it does anything it cannot undo."
+  ([c] (check-registration! c (machine-dir)))
+  ([c machine] (registration-refusal! c machine) nil))
+
+(defn ^{:malli/schema [:function [:=> [:cat :map] :map] [:=> [:cat :map :string] :map]]}
+  register!
+  "Add clutch {:name :band [lo hi] :sources #{source …}} to a machine directory's clutches.edn —
+   the current one unless given another, as a verb gives the machine directory it made for its
+   child — and answer it as `clutches` does. Refuses (ex-data :refused) :bad-clutch for a malformed
+   request, :name-taken, :band-overlap for a band sharing a port with another clutch's there, and
+   :source-owned for a source owned there by a clutch other than the one this process acts for.
+   Every other source given — one no clutch owns there, or one this process's clutch owns, as a
+   split hands over its moved projects' — becomes the registered clutch's in the same write, as its
+   one owner. The first clutch a machine directory registers is named its mothership; a later one
+   never is."
+  ([c] (register! c (machine-dir)))
+  ([{:keys [name band sources] :as c} machine]
+   (with-machine-lock machine
+     (fn []
+       (let [r (registration-refusal! c machine)]
+         (let [r' (-> r
+                      (update :clutches conj {:name name :band band})
+                      (update :mothership #(or % name))
+                      (update :sources merge (zipmap sources (repeat name))))]
+           (write-registry! machine r')
+           (some #(when (= name (:name %)) %) (with-homes machine r'))))))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  claim-source!
+  "Make Slack source `source` — {:slack-channel <channel id>} or {:slack-app <app fingerprint>} —
+   the current clutch's in clutches.edn, answering {:source :owner}. Refuses (ex-data :refused
+   :source-owned, :owner) a source another clutch owns. On a machine not yet adopted there is no
+   list to claim in, and the legacy home runs every source it declares: {:source :owner :legacy}."
+  [source]
+  (when-not (source? source)
+    (refuse! :bad-source (str "not a Slack source: " (pr-str source)) {:source source}))
+  (let [[tag v] (current)]
+    (when (= :refused tag) (throw (ex-info (:why v) (assoc v :refused :no-clutch))))
+    (if (= :legacy tag)
+      {:source source :owner :legacy}
+      (let [machine (:machine v) me (:name v)]
+        (with-machine-lock machine
+          (fn []
+            (let [r (read-registry machine) owner (get (:sources r) source)]
+              (cond
+                (= owner me) {:source source :owner me}
+                owner (refuse! :source-owned
+                               (str "source " (pr-str source) " is owned by clutch " owner ", not " me)
+                               {:source source :owner owner})
+                :else (do (write-registry! machine (assoc-in r [:sources source] me))
+                          {:source source :owner me})))))))))

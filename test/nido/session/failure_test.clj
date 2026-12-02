@@ -86,9 +86,9 @@
     (testing "different errors are different causes"
       (is (not= (failure/cause (f "a" "jj workspace add failed"))
                 (failure/cause (f "a" "Could not find free port")))))
-    (testing "the same error in another project is another cause"
-      (is (not= (failure/cause (f "a" "boom"))
-                (failure/cause (assoc (f "a" "boom") :project "nido")))))))
+    (testing "the same error in another project is the same cause: causes are the clutch's"
+      (is (= (failure/cause (f "a" "boom"))
+             (failure/cause (assoc (f "a" "boom") :project "nido" :instance-id "nido--a")))))))
 
 (deftest a-failures-id-carries-its-time
   (with-homes
@@ -105,3 +105,29 @@
     (spit (str (fs/path failures-dir "20260917T100000000-aaaaaaaa.edn")) "{:id \"torn")
     (is (= ["20260917T100000000-aaaaaaaa"] (failure/ids))
         "an unreadable record is still an id; reading it is the caller's choice"))))
+
+(deftest a-failure-carried-from-another-home-names-its-files-here
+  ;; Adopt moved it out of the legacy home: the run directory its start was given is read here.
+  (with-homes
+   (fn [_ _]
+     (let [id (binding [*err* (java.io.StringWriter.)]
+                (failure/record! (assoc-in attempt [:opts :run-dir] "/m/runs/r1") (ex-info "boom" {})))]
+       (with-redefs [nido.platform.clutch/current (constantly [:clutch {:name "mothership" :home "/m-mothership"
+                                                                        :machine "/m"}])]
+         (is (= "/m-mothership/runs/r1" (get-in (failure/failure (:id id id)) [:opts :run-dir]))))))))
+
+(deftest a-failure-names-its-homes-files-relative-to-its-home
+  ;; Kept relative to the home it was kept in, it names them under whichever home it is read in.
+  (let [a (str (fs/create-temp-dir)) b (str (fs/create-temp-dir))]
+    (try
+      (fs/create-dirs (fs/path a "failures"))
+      (fs/create-dirs (fs/path b "failures"))
+      (let [rec (with-redefs [failure/failures-dir (constantly (str (fs/path a "failures")))]
+                  (binding [*err* (java.io.StringWriter.)]
+                    (failure/record! (assoc-in attempt [:opts :run-dir] (str a "/runs/r1")) (ex-info "boom" {}))))
+            file (str (:id rec) ".edn")]
+        (is (str/includes? (slurp (str (fs/path a "failures" file))) ":home-relative \"runs/r1\""))
+        (fs/copy (fs/path a "failures" file) (fs/path b "failures" file))
+        (with-redefs [failure/failures-dir (constantly (str (fs/path b "failures")))]
+          (is (= (str b "/runs/r1") (get-in (failure/failure (:id rec)) [:opts :run-dir])))))
+      (finally (fs/delete-tree a) (fs/delete-tree b)))))

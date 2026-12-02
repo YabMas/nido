@@ -295,6 +295,15 @@
                         {:ws-name ws-name :dir (str dir) :err err})))))
   (fs/delete-tree dir))
 
+(defn ^{:malli/schema [:=> [:cat :Path :string :Path] :any]}
+  remove-reading!
+  "Remove the tree at `dir` that a reading left behind — the repo's workspace `ws-name` — as a
+   round's own removal does, running jj in `worktree`, any working copy of the repo, so a tree
+   whose directory is gone is forgotten too. Throws on the first step jj refuses, keeping the
+   directory."
+  [worktree ws-name dir]
+  (remove-workspace! worktree ws-name dir))
+
 (defn- abandon-forgotten!
   "Abandon the working-copy commit of `ws-name`, a workspace the repo no longer lists, reading it
    from the tree at `dir` itself: its working copy names the operation it was last at, and the

@@ -14,6 +14,7 @@
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
+   [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.platform.io :as io]
    [nido.session.state :as state]))
@@ -147,7 +148,9 @@
                          :logs  (into {}
                                       (keep (fn [p] (when-let [s (tail p)] [p s])))
                                       (log-paths (:instance-id attempt) chain))})]
-      (io/write-edn! (failure-path id) record)
+      ;; A path under the home is kept relative to it, so a failure adopt or split carries into
+      ;; another home names that home's files (`clutch/home-refs`).
+      (io/write-edn! (failure-path id) (clutch/home-refs (str (fs/parent (failures-dir))) record))
       record)
     (catch Throwable e
       (binding [*out* *err*]
@@ -157,9 +160,14 @@
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :map]]}
   failure
-  "One kept failure by id, or nil."
+  "One kept failure by id, or nil. The files its start was given — a run's directory among its
+   :opts — are kept relative to the home it was kept in and read under this one
+   (`clutch/resolve-home-refs`), so a failure adopt or split carried here restores the session
+   with them where they now are. One kept before that encoding has a value wholly a path under a
+   home this clutch's records can have been carried from rebased whole."
   [id]
-  (try (io/read-edn (failure-path id))
+  (try (some->> (io/read-edn (failure-path id))
+                (clutch/resolve-home-refs (str (fs/parent (failures-dir)))))
        (catch Exception _ nil)))
 
 (defn ^{:malli/schema [:=> [:cat] [:vector :string]]}
@@ -204,11 +212,30 @@
              (str/replace #"\s+" " ")
              str/trim)))
 
+(defn- cause-text
+  "What a failure's cause is keyed by: the structural refusal in its chain, or its chain's
+   messages with what names one session normalised away (`cause`)."
+  [failure]
+  (let [chain   (:error failure)
+        refusal (some #(when (:refused (:data %)) (select-keys (:data %) [:refused :reason :field]))
+                      chain)]
+    (if refusal
+      (pr-str (into (sorted-map) refusal))
+      (->> chain
+           (map #(str (:class %) ": " (normalised (:message %) failure)))
+           (str/join " <- ")))))
+
+(defn- sha1-hex [^String text]
+  (apply str (map #(format "%02x" (bit-and % 0xff))
+                  (.digest (java.security.MessageDigest/getInstance "SHA-1") (.getBytes (str text) "UTF-8")))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   cause
   "The key two failures share when their errors differ only in what names one
-   session — its name, paths, ports, ids and counts. The project is part of it:
-   the same message from two projects' session configs is two causes.
+   session — its name, paths, ports, ids and counts. The project is not part of it:
+   causes are the clutch's, so one cause failing sessions of two projects is one
+   cause, recovered by one run and, when it is a defect in nido's source, phoned
+   home once; the project is kept only where that run is filed.
 
    An error that says structurally what refused the start — `:refused` in its data, with
    its `:reason` and `:field` — is that identity and nothing else of the chain, so no
@@ -217,15 +244,26 @@
    A short hash rather than the text, because it travels in a workstream ref.
    The text a person reads is the failure's own message."
   [failure]
-  (let [chain   (:error failure)
-        refusal (some #(when (:refused (:data %)) (select-keys (:data %) [:refused :reason :field]))
-                      chain)
-        text    (if refusal
-                  (pr-str (into (sorted-map) refusal))
-                  (->> chain
-                       (map #(str (:class %) ": " (normalised (:message %) failure)))
-                       (str/join " <- ")))
-        digest (.digest (java.security.MessageDigest/getInstance "SHA-1")
-                        (.getBytes (str (:project failure) "|" text) "UTF-8"))]
-    (str (:project failure) "-"
-         (subs (apply str (map #(format "%02x" (bit-and % 0xff)) digest)) 0 12))))
+  (str "cause-" (subs (sha1-hex (cause-text failure)) 0 12)))
+
+(defn- legacy-cause
+  "The key earlier releases gave `failure`'s cause, which a recovery fired before causes became
+   the clutch's still carries in its payload: `<project>-` and the hash of the project with the
+   same text."
+  [failure]
+  (str (:project failure) "-" (subs (sha1-hex (str (:project failure) "|" (cause-text failure))) 0 12)))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string] :map] :boolean]}
+  of-cause?
+  "Whether `failure` is of cause `c` — a key `cause` answers, or the key an earlier release gave
+   it, which a recovery fired then carries. The one test a persisted cause is matched by, so a
+   recovery fired before the key changed still finds the failures it was fired for."
+  [c failure]
+  (boolean (and c (or (= c (cause failure)) (= c (legacy-cause failure))))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string] [:sequential :map]] [:maybe :string]]}
+  current-cause
+  "Cause `c` under the key `cause` answers now: `c` itself, or, for a key an earlier release gave,
+   the key of the first of `failures` of it (`of-cause?`); `c` when none of them is."
+  [c failures]
+  (if-let [f (some #(when (of-cause? c %) %) failures)] (cause f) c))

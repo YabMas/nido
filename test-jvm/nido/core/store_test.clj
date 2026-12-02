@@ -333,10 +333,34 @@
           (is (not (contains? st :records)))
           (is (= 3 (:record-count st)))
           (is (= {:note 3 :plan 2} (:record-newest st))))
-        (is (not (contains? (#'store/stored-summary (:conn s) j) :records)))
+        (is (not (contains? (#'store/stored-summary (:conn s) (:home s) j) :records)))
         (is (= ["a" "b" "c"] (map :text (store/records s j))))
         (is (empty? (store/verify s)))
         (commit-command! s j "r4" {:command :append-record :after 3 :record {:kind :note :text "d"}})
         (is (not (contains? (store/state s j) :records)) "an append after the upgrade stays bounded")
         (is (= 4 (:record-count (store/state s j))))
         (finally (store/close s))))))
+
+(deftest a-store-carried-into-another-home-names-that-homes-files
+  ;; The person's answer: records save home-relative paths when written. A store split or adopt
+  ;; carries into another home names the files under the home it is now in, and prose is kept.
+  (let [a (temp-dir) b (temp-dir)
+        db-a (str a "/core/core.db") db-b (str b "/core/core.db")
+        st   (d/fold [{:event :unit-opened :unit "u" :project "p" :goal (str "see " a "/runs/r")}])
+        ev   {:event :unit-opened :unit "u" :project "p" :goal (str "see " a "/runs/r")
+              :cwd (str a "/sessions/p/s")}]
+    (io/make-parents db-a)
+    (let [s (store/open db-a)]
+      (try (store/commit! s [{:key "k" :ws "p/w" :events [ev] :outcome {:dir (str a "/runs/r")} :state st}])
+           (is (= (str a "/sessions/p/s") (:cwd (first (store/events s "p/w")))) "read back under its own home")
+           (let [raw (:data (jdbc/execute-one! (:conn s) ["SELECT data FROM events"]
+                                               {:builder-fn next.jdbc.result-set/as-unqualified-lower-maps}))]
+             (is (re-find #":home-relative \"sessions/p/s\"" raw) "written relative to the home"))
+           (finally (store/close s))))
+    (io/make-parents db-b)
+    (io/copy (io/file db-a) (io/file db-b))
+    (let [s (store/open-reader db-b)]
+      (try (is (= (str b "/sessions/p/s") (:cwd (first (store/events s "p/w")))) "resolved under the home it is in")
+           (is (= {:dir (str b "/runs/r")} (store/command-outcome s "k")))
+           (is (= (str "see " a "/runs/r") (:goal (first (store/events s "p/w")))) "a path inside prose is kept as written")
+           (finally (store/close s))))))

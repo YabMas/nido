@@ -10,13 +10,11 @@
             [fukan.common.typing.malli]))
 
 (Module nido-recovery
-  "The verbs a recovery session works through: read what failed, restore it, land a nido fix —
-   and the one a person uses to dismiss a recovery that left its cause owed.
+  "The verbs a recovery session works through: read what failed and restore it — and the one a
+   person uses to dismiss a recovery that left its cause owed.
 
-   The land verb is the gate, not advice. A recovery lands on nido's main unattended, so the
-   verb itself runs the tests and the landing check at the exact tip it pushes, and refuses for a
-   run whose diagnosis does not name a nido defect — a skill that skipped a step cannot land
-   around it. Restore and land act for the recovery run calling them."
+   A recovery lands nothing: a defect in nido's source it diagnoses leaves through
+   nido:phonehome. Restore acts for the recovery run calling it."
   (Operation failures
     "Print kept failures with their evidence: all of them, the owed ones, or one cause's."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
@@ -25,12 +23,6 @@
     {:signature [:=> [:catn [:args [:* :any]]] :int]})
   (Operation restore-cmd "bb entry point for restore: exits with its code."
     {:signature [:=> [:catn [:args [:* :any]]] :any] :delegates [restore]})
-  (Operation land
-    "Land a recovery's nido fix: refuse without a nido-defect diagnosis, test and check the tip,
-     fast-forward origin's main, record the :merged on the run once."
-    {:signature [:=> [:catn [:args [:* :any]]] :int]})
-  (Operation land-cmd "bb entry point for land: exits with its code."
-    {:signature [:=> [:catn [:args [:* :any]]] :any] :delegates [land]})
   (Operation dismiss
     "Dismiss a recovery run that is over and left its cause owed, settling what it named without
      restoring it; prints what it settled, or why it refused."

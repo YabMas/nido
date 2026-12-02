@@ -29,8 +29,8 @@
         (is (= "add-generic-password" (nth args 1)))
         (is (some #{"-U"} args))
         (is (some #{"-w"} args))
-        ;; -s nido-notion appears as consecutive args
-        (is (some (fn [[a b]] (and (= a "-s") (= b "nido-notion")))
+        ;; -s names the nido-notion item of the clutch the test runs as
+        (is (some (fn [[a b]] (and (= a "-s") (= b (#'secrets/item-name "nido-notion"))))
                   (partition 2 1 args)))))))
 
 (deftest data-source-query-posts-filter-body

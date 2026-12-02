@@ -12,7 +12,8 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.design.check :as design]
-            [nido.platform.admission :as admission]))
+            [nido.platform.admission :as admission]
+            [nido.platform.process :as proc]))
 
 (def ^:private announcement
   "The one line `fukan.cli explore` prints to stdout once it is listening."
@@ -25,28 +26,55 @@
 
    Returns at once: the process takes seconds to build the model, and until it announces its port
    `address` answers `:starting` — and while it waits for memory, under its lease of the fukan
-   kind, held for the process's life. It is given port 0 and reports the one it got, so two projects'
-   explorers never contend for a port. It runs placed as a capped job, as every fukan verb does
-   (`nido.design.check/fukan-argv`). The process dies with this one."
+   kind, held for the process's life. It listens on a port platform-process picked for it in the
+   clutch's band and holds in the port ledger until the process ends — it exits, `stop!` destroys
+   it or this JVM shuts down — or fails to launch, passed as fukan's --port, so two
+   explorers, or an explorer and another server, never contend for one. It runs placed as a capped
+   job, as every fukan verb does (`nido.design.check/fukan-argv`). The process dies with this
+   one."
   [project-name dir]
   (when-let [{:keys [cmd spec-dirs]} (design/design-of project-name dir)]
-    (let [proc   (process/process (admission/wrap-command
-                                   :fukan (vec (design/fukan-argv cmd (str dir) "explore"
-                                                                  ["--spec-dirs" (str/join "," spec-dirs)
-                                                                   "--port" "0"])))
-                                  {:dir (str dir) :err :string :shutdown process/destroy})
+    (let [owner  (str "explorer:" (name project-name) ":" dir)
+          port   (binding [proc/*port-owner* owner]
+                   (proc/find-available-port (proc/deterministic-port owner 20000 30000) 200))
+          ;; the reservation ends with the process, however it ends: its exit, on its own or by
+          ;; `stop!`, or this JVM's shutdown, which destroys it; a launch that throws starts none
+          proc   (try (process/process (admission/wrap-command
+                                        :fukan (vec (design/fukan-argv cmd (str dir) "explore"
+                                                                       ["--spec-dirs" (str/join "," spec-dirs)
+                                                                        "--port" (str port)])))
+                                       {:dir (str dir) :err :string
+                                        :shutdown (fn [p]
+                                                    (process/destroy-tree p)
+                                                    ;; released once it has gone: a port still
+                                                    ;; listened on stays held
+                                                    (.waitFor ^Process (:proc p) 5 java.util.concurrent.TimeUnit/SECONDS)
+                                                    (proc/release-ports! owner))})
+                      (catch Exception e (proc/release-ports! owner) (throw e)))
           status (atom {:status :starting})]
       ;; stdout carries the announcement and nothing else; stderr is kept for when it never comes
       (future
         ;; the reader is left open: closing stdout under a live server would fail its next write
-        (let [line (some #(when (re-find announcement %) %) (line-seq (io/reader (:out proc))))]
-          (if-let [[_ port] (some->> line (re-find announcement))]
-            (reset! status {:status :serving :port (parse-long port)})
-            (let [{:keys [exit err]} @proc]
-              (reset! status {:status :failed
-                              :error  (let [e (str/trim (str err))]
-                                        (if (str/blank? e) (str "fukan exited " exit) e))})))))
-      {:proc proc :status status})))
+        (let [line    (some #(when (re-find announcement %) %) (line-seq (io/reader (:out proc))))
+              [_ said] (some->> line (re-find announcement))
+              failure (cond
+                        (nil? said) nil
+                        (= port (parse-long said)) (do (reset! status {:status :serving :port port}) nil)
+                        ;; a port it chose itself lies outside what the clutch's ledger holds for it
+                        :else (do (process/destroy-tree proc)
+                                  (str "fukan announced port " said ", not " port ", the port it was given")))]
+          ;; once the process has exited nothing listens on its port any more — waited for on the
+          ;; process itself, not its streams, which a child it left may hold open; a failure is
+          ;; said only then, so a start the failure prompts never has its own pick released here
+          (.waitFor ^Process (:proc proc))
+          (proc/release-ports! owner)
+          (when (or failure (nil? said))
+            (reset! status {:status :failed
+                            :error  (or failure
+                                        (let [{:keys [exit err]} @proc
+                                              e (str/trim (str err))]
+                                          (if (str/blank? e) (str "fukan exited " exit) e)))}))))
+      {:proc proc :status status :owner owner})))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] :map]}
   address
@@ -61,5 +89,7 @@
   stop!
   "Stop an explorer `start!` returned. Stopping one that already exited is a no-op."
   [handle]
-  (when handle (process/destroy (:proc handle)))
+  (when handle
+    (process/destroy (:proc handle))
+    (some-> (:owner handle) proc/release-ports!))
   nil)

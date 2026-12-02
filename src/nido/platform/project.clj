@@ -1,22 +1,76 @@
 (ns nido.platform.project
   (:require [babashka.fs :as fs]
+            [clojure.string :as str]
+            [nido.platform.clutch :as clutch]
             [nido.platform.config :as config]
             [nido.platform.core :as core]))
 
-(defn ^{:malli/schema [:=> [:cat :string :string] :map]}
+(defn- nido-refusal
+  "Why registering (`:add`) or removing (`:remove`) the nido project is refused in the clutch this
+   process acts for, or nil: nido is registered in the mothership alone and never removed from it.
+   The legacy home, before adoption, allows both."
+  [op name]
+  (when (= "nido" name)
+    (let [[tag c] (clutch/current)]
+      (case tag
+        :legacy  nil
+        :refused (:why c)
+        (case op
+          :add    (when-not (:mothership? c)
+                    (str "the nido project is registered in the mothership alone, not in clutch " (:name c)))
+          :remove (when (:mothership? c)
+                    "the nido project cannot be removed from the mothership"))))))
+
+(defn- name-refusal
+  "Why `name` cannot be a project's, or nil. A project's name keys what the home keeps for it, beside
+   what other modules keep: a runtime's id is `<project>--<key>`, so a name holding `--` would make
+   one id two projects'; and chats/<project>/ shares chats/ with the chat image store at
+   chats/images/, so `images` would put a project's chats inside the store."
+  [name]
+  (cond
+    (str/includes? name "--") (str "a project's name cannot contain --: " name)
+    (= "images" name)         "a project cannot be named images: chats/images is the chat image store"))
+
+(defn ^{:malli/schema [:function [:=> [:cat :string] [:maybe :string]]
+                       [:=> [:cat :string :string] [:maybe :string]]]}
+  add-refusal
+  "Why add! would refuse registering `name`, or nil — at `directory` when given, otherwise the name
+   alone: a name holding `--` or naming the chat image store, the nido project in a clutch other
+   than the mothership, a directory that does not exist. The one statement of what add! refuses,
+   so a caller that must not start what it cannot finish (a split, whose new clutch registers the
+   projects it moves) asks it before anything moves."
+  ([name] (name-refusal name))
+  ([name directory]
+   (or (name-refusal name)
+       (nido-refusal :add name)
+       (when-not (fs/exists? (str (fs/absolutize (fs/path directory))))
+         (str "project " name "'s directory does not exist: " directory)))))
+
+(defn ^{:malli/schema [:function [:=> [:cat :string :string] :map]
+                       [:=> [:cat :string :string :map] :map]]}
   add!
-  "Register a project. Creates project definition dir under ~/.nido/projects/<name>/."
-  [name directory]
+  "Register a project, with the rest of the entry it had in another clutch's registry when given
+   `entry` (as a split gives it), and create its definitions dir under the home's
+   projects/<name>/. Refuses a directory that does not exist — a registry entry pointing nowhere
+   fails later, further from the cause — a name holding `--` or naming the chat image store
+   (ex-data :refused :project-name), and the nido project in a clutch other than the
+   mothership (ex-data :refused :nido-outside-mothership)."
+  ([name directory] (add! name directory {}))
+  ([name directory entry]
   (let [directory (str (fs/absolutize (fs/path directory)))
-        entry {:directory directory}]
-    (when-not (fs/exists? directory)
+        entry (assoc entry :directory directory)]
+    (when-let [why (name-refusal name)]
+      (throw (ex-info why {:refused :project-name})))
+    (when-let [why (nido-refusal :add name)]
+      (throw (ex-info why {:refused :nido-outside-mothership})))
+    (when (add-refusal name directory)
       (throw (ex-info "Project directory does not exist" {:directory directory})))
     (config/update-projects! #(assoc % name entry))
     ;; Create project definitions dir
     (let [project-dir (str (fs/path (core/nido-home) "projects" name))]
       (fs/create-dirs project-dir))
     (core/log-step (str "Added project '" name "' -> " directory))
-    entry))
+    entry)))
 
 (defn ^{:malli/schema [:=> [:cat] :map]}
   list-projects
@@ -26,8 +80,11 @@
 
 (defn ^{:malli/schema [:=> [:cat :string] :boolean]}
   remove!
-  "Unregister a project. Does not delete definitions."
+  "Unregister a project, leaving its definitions on disk. True when it was there. Refuses the nido
+   project in the mothership (ex-data :refused :nido-in-mothership)."
   [name]
+  (when-let [why (nido-refusal :remove name)]
+    (throw (ex-info why {:refused :nido-in-mothership})))
   (if (contains? (config/read-projects) name)
     (do
       (config/update-projects! #(dissoc % name))

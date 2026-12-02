@@ -1,0 +1,1119 @@
+(ns tasks.nido-clutch
+  "`bb nido:clutch:*` — the machine's clutches: listing them, making the mothership, splitting a
+   project group out of a clutch into a new one, and phoning home.
+
+     bb nido:clutch:list
+     bb nido:clutch:adopt [:band [lo hi]] [:install false]
+     bb nido:clutch:split :name <clutch> :projects [<p> …] [:band [lo hi]] [:install false]
+     bb nido:phonehome :kind defect|daily-report :body <text>
+
+   A COMPOSITION ROOT. What adopt and split change that another module keeps, they change through
+   that module: the list of clutches through platform-clutch's register!, units through the
+   supervisor, credentials through platform-secrets, registry entries through platform-project,
+   session registry entries, breakers and casualties through their own operations, runtime
+   checkouts through session-checkout's remove!, the core store's rows through core-store's
+   move-workstreams!, run in a JVM, and the images those rows name through core-images' put!. What belongs to the clutch they create is added by a child
+   whose NIDO_HOME is that clutch's home; between homes these verbs themselves only move whole
+   files and directories."
+  (:require
+   [babashka.fs :as fs]
+   [babashka.process :as p]
+   [cheshire.core :as json]
+   [clojure.edn :as edn]
+   [clojure.string :as str]
+   [clojure.walk]
+   [nido.boot.intake :as intake]
+   [nido.core.api :as api]
+   [nido.core.client :as client]
+   [nido.core.images :as images]
+   [nido.coordinator.daemon.breakers :as breakers]
+   [nido.coordinator.control :as control]
+   [nido.coordinator.daemon.supervisor :as sup]
+   [nido.coordinator.lane.restore :as restore]
+   [nido.coordinator.source.daily-report :as daily-report]
+   [nido.coordinator.source.start-failures :as sf]
+   [nido.platform.clutch :as clutch]
+   [nido.ui.side-chat :as side-chat]
+   [nido.platform.core :as core]
+   [nido.platform.phonehome :as phonehome]
+   [nido.platform.process :as process]
+   [nido.platform.project :as project]
+   [nido.platform.secrets :as secrets]
+   [nido.platform.task-args :as task-args]
+   [nido.review.tree :as review-tree]
+   [nido.session.casualties :as casualties]
+   [nido.session.checkout :as checkout]
+   [nido.session.failure :as failure]
+   [nido.session.launcher :as launcher]
+   [nido.session.lifecycle :as lifecycle]
+   [nido.session.services.postgresql :as pg]
+   [nido.session.state :as sstate]))
+
+;; ── seams: what touches the machine, redefined by tests ─────────────────────
+
+(defn- machine
+  "The machine directory this process's clutch list lives in."
+  []
+  (str (fs/parent (clutch/clutches-file))))
+
+(defn- exit! [code] (System/exit code))
+
+(def ^:private roles [:core :intake :dashboard])
+
+(defn- services-running
+  "The roles of the current clutch's services that run, read from what runs and not only from what
+   the supervisor reports, which knows nothing of a service run in the foreground (`bb nido:ui`,
+   `bb nido:intake:run`, a core started by hand): the supervisor's running units, and besides a core
+   answering on the clutch's socket, an intake host whose heartbeat names a live process, and a
+   dashboard answering on the clutch's dashboard port — its band's first, 8800 in the legacy home."
+  []
+  (let [sock (client/socket)
+        port (let [[tag c] (clutch/current)] (if (= :clutch tag) (first (:band c)) 8800))
+        live {:core      #(and (fs/exists? sock)
+                               (try (api/disconnect (api/connect sock)) true (catch Exception _ false)))
+              :intake    #(some? (control/coordinator-pid))
+              :dashboard #(process/tcp-open? port)}]
+    (filterv #(or (:running? (sup/with-service % sup/status)) ((live %))) roles)))
+
+(defn- run-child!
+  "Run `form` (a string of Clojure) in a bb child acting for clutch `c` ({:home :machine}), with
+   `in` on its stdin, from nido's checkout. Throws when it fails."
+  [c form in]
+  (let [root (core/nido-source-dir)
+        r    (p/shell {:continue true :dir root :in (or in "") :out :string :err :string
+                       :extra-env (clutch/child-env c)}
+                      "bb" "--config" (str (fs/path root "bb.edn")) "-e" form)]
+    (when-not (zero? (:exit r))
+      (throw (ex-info (str "the child acting for " (:home c) " failed: " (str/trim (str (:err r) (:out r))))
+                      {:refused :child-failed})))
+    (:out r)))
+
+(defn- install-dir
+  "The nido checkout nido:core:install runs in, from `registry`, a registry the caller read for
+   the clutch it acts for — before register!, as a process registering a clutch may act for none
+   after it."
+  [registry]
+  (or (some-> (get registry "nido") :directory) (core/nido-source-dir)))
+
+(defn- install-services!
+  "nido:core:install run in the nido checkout `dir`, as a child acting for clutch `c`."
+  [c dir]
+  (let [r   (p/shell {:continue true :dir dir
+                      :extra-env (clutch/child-env c)}
+                     "bb" "--config" (str (fs/path dir "bb.edn")) "nido:core:install")]
+    (when-not (zero? (:exit r))
+      (throw (ex-info (str "nido:core:install for " (:home c) " failed") {:refused :install-failed})))))
+
+(defn- move-store!
+  "core-store's move-workstreams! of `projects` from the store under home `from` to the one under
+   `to`, in a JVM — the only process a store opens in. Answers {:moved :events :digests :runs},
+   :digests every digest-shaped string the moved rows hold — what an image they name is named by —
+   and :runs every run key `from` held before the move, moved or not: the record a run directory
+   is its run's by."
+  [from to projects]
+  (let [form (pr-str `(do (require 'nido.core.store 'next.jdbc)
+                          (let [f# ((resolve 'nido.core.store/open) ~(str from "/core/core.db"))
+                                t# ((resolve 'nido.core.store/open) ~(str to "/core/core.db"))]
+                            (try (let [runs# (mapv (comp val first)
+                                                   ((resolve 'next.jdbc/execute!) (:conn f#)
+                                                    ["SELECT DISTINCT ws FROM events WHERE ws LIKE 'run:%'"]))
+                                       r# ((resolve 'nido.core.store/move-workstreams!) f# t# ~(vec projects))
+                                       q# (fn [sql# ws#] ((resolve 'next.jdbc/execute!) (:conn t#) [sql# ws#]))]
+                                   (prn (assoc r# :runs runs# :digests
+                                               (into (sorted-set)
+                                                     (comp (mapcat #(concat (q# "SELECT data FROM events WHERE ws = ?" %)
+                                                                            (q# "SELECT content FROM entries WHERE ws = ?" %)))
+                                                           (mapcat vals)
+                                                           (mapcat #(re-seq #"[0-9a-f]{64}" (str %))))
+                                                     (:moved r#)))))
+                                 (finally ((resolve 'nido.core.store/close) f#)
+                                          ((resolve 'nido.core.store/close) t#))))))
+        r    (p/shell {:continue true :dir (core/nido-source-dir) :out :string :err :string}
+                      "clojure" "-M" "-e" form)]
+    (when-not (zero? (:exit r))
+      (throw (ex-info (str "moving the core store's rows failed: " (str/trim (str (:err r))))
+                      {:refused :store-move-failed})))
+    (edn/read-string (last (str/split-lines (str/trim (:out r)))))))
+
+(def ^:private image-roots
+  "The image stores a home keeps by digest, relative to it: the core's, the side chat's and the QA
+   walks' screenshots — each nido-core-images' `put!` and `fetch` keep and read."
+  ["core/images" "chats/images" "qa/screenshots"])
+
+(defn- images-named
+  "Each image `home` keeps by one of `digests`, by the root it is kept under: {root [image …]}."
+  [home digests]
+  (into {} (for [root image-roots
+                 :let [imgs (vec (keep #(images/fetch (str home "/" root) %) digests))]
+                 :when (seq imgs)]
+             [root imgs])))
+
+(defn- moved-side-chats
+  "The side chat directories `home` keeps for `projects`: each chat whose anchor, as the side chat
+   reads it now, names one of them."
+  [home projects]
+  (let [ps (set projects) root (fs/path home "side-chats")]
+    (when (fs/directory? root)
+      (for [d (fs/list-dir root)
+            :let [log (fs/path d "anchor.log")]
+            :when (and (fs/exists? log) (contains? ps (side-chat/kept-for (slurp (str log)))))]
+        d))))
+
+(defn- chat-digests
+  "Every digest-shaped string in the chat files `home` keeps for `projects`, and in the side chats
+   kept for them, whose state records the images a person attached — what the images a chat names
+   are named by. A moved side chat whose state records none may predate the record: what it was
+   sent is kept only in its agent's transcript, outside the home, so every image the side chat
+   store keeps is carried for it rather than any it names lost."
+  [home projects]
+  (let [chats (moved-side-chats home projects)
+        unrecorded? (some #(not (contains? (try (edn/read-string (slurp (str (fs/path % "state.edn"))))
+                                                (catch Exception _ nil))
+                                           :images))
+                          chats)
+        store (fs/path home "chats" "images")]
+    (into (if (and unrecorded? (fs/directory? store))
+            (into #{} (keep #(re-find #"[0-9a-f]{64}" (str (fs/file-name %)))) (fs/glob store "**"))
+            #{})
+          (for [d (concat (for [p projects] (fs/path home "chats" p)) chats)
+                :when (fs/directory? d)
+                f (fs/glob d "**") :when (fs/regular-file? f)
+                dg (re-seq #"[0-9a-f]{64}" (try (slurp (str f)) (catch Exception _ "")))]
+            dg))))
+
+(defn- with-store-served
+  "Call `f` while a JVM serves reads of the core store under `home` on that home's core socket
+   (`client/socket`), read-only, so this process's client reads the clutch's durable records as
+   its core would answer them; the server is stopped on every exit. Only while no core of that
+   home runs — split refuses otherwise. With no store under `home`, `f` is called with none served,
+   and answers nil — a home whose core never ran has no records to read."
+  [home f]
+  (let [db (str home "/core/core.db")]
+    (if-not (fs/exists? db)
+      nil
+      (let [sock (client/socket)
+            form (pr-str `(do (require 'nido.core.api 'nido.core.feed)
+                              ((resolve 'nido.core.api/serve!)
+                               {:socket ~sock
+                                :submit (fn [~'_] (doto (promise) (deliver {:refused :read-only})))
+                                :open-session #((resolve 'nido.core.feed/session) nil ~db)})
+                              @(promise)))
+            proc (p/process {:dir (core/nido-source-dir) :out :string :err :string}
+                            "clojure" "-M" "-e" form)]
+        (try
+          (loop [waited 0]
+            (cond
+              (not (p/alive? proc))
+              (throw (ex-info (str "the store reader for " home " exited: " (str/trim (str (:err @proc))))
+                              {:refused :store-read-failed}))
+              (and (fs/exists? sock)
+                   (try (api/disconnect (api/connect sock)) true (catch Exception _ false)))
+              nil
+              (< waited 180000) (do (Thread/sleep 250) (recur (+ waited 250)))
+              :else (throw (ex-info (str "the store reader for " home " did not serve in 3m")
+                                    {:refused :store-read-failed}))))
+          (f)
+          (finally
+            (p/destroy-tree proc)
+            (fs/delete-if-exists sock)))))))
+
+;; ── reading a home ───────────────────────────────────────────────────────────
+
+(defn- with-store-read
+  "Call `f` while the core store under `home` answers this process's client: its own core where
+   one serves on the socket, else a read-only JVM of `with-store-served`."
+  [home f]
+  (let [sock (client/socket)]
+    (if (and (fs/exists? sock) (try (api/disconnect (api/connect sock)) true (catch Exception _ false)))
+      (f)
+      (with-store-served home f))))
+
+(defn- legacy-first-turns
+  "The first turns still waiting in the open workstreams and runs of `projects` in the store this
+   process's client reads, whose spec a release before specs kept their paths beside the text made:
+   no `:paths`, and the text naming `home` — a run's briefing, a payload's path. The text is kept as
+   written wherever it is carried, and nothing can render it again, so a turn carried into another
+   home before it starts would act on this one's files. Answers \"<key> <unit>\" for each; throws
+   when the store cannot be read."
+  [home projects]
+  (let [homes (distinct [(str home) (str (fs/canonicalize home))])]
+    (vec (for [p projects
+               k [(str p) (str "run:" p)]
+               :let [r (client/project-states k {:open? true})
+                     _ (when (client/unavailable? r)
+                         (throw (ex-info (str "reading " k " from " home "'s store failed")
+                                         {:refused :store-read-failed})))]
+               [ws state] (:states r)
+               u (vals (:units state))
+               :let [{:keys [paths instructions]} (get-in u [:first-turn :spec])]
+               :when (and (= :open (:status u)) (string? instructions) (empty? paths)
+                          (not-any? #(= (:id u) (:unit %)) (vals (:turns state)))
+                          (some #(str/includes? instructions %) homes))]
+           (str ws " " (:id u))))))
+
+(defn- legacy-refusal
+  "Why `legacy-first-turns` refuses carrying `home`'s store for `projects` into another home, or nil."
+  [turns]
+  (when (seq turns)
+    (str "turns queued before specs kept their paths still wait, naming this home's files in their text: "
+         (str/join ", " turns) " — let them run, or close their workstreams, first")))
+
+(defn- owner-of
+  "The registered project (of `known`, every project the clutch registers) whose key `name` is:
+   the project itself, or `<project><sep><rest>`; nil when it names none. A runtime's or a
+   session's key (`--`) is its project's by the text before its first `--`, which no project's
+   name holds (platform-project refuses one), so it names one project at most; a run directory's
+   (`-`), whose project names may hold `-`, by the longest project it starts with."
+  [known sep name]
+  (if (= "--" sep)
+    (let [p (first (str/split name #"--" 2))] (some #{p} known))
+    (->> known
+         (filter #(or (= name %) (str/starts-with? name (str % sep))))
+         (sort-by count >)
+         first)))
+
+(defn- of-project?
+  "Whether `name`, a session's or a runtime's key (`<project>--<key>`), or a project's own name, is
+   one of `projects`' — its owner among `known`, the projects the clutch registers."
+  [known projects name]
+  (contains? (set projects) (owner-of known "--" name)))
+
+(defn- instance-dirs
+  "The runtime directories under `home`'s state/ of `projects`, every project when nil: each a
+   directory keyed `<project>--<key>` for a project of `known`. The files beside them are other
+   modules' — session-state's registry, the port ledger, start-failures' kept records — and so is a
+   directory keyed for no project (the bench's), so none is ever one project's."
+  [home known projects]
+  (let [root (fs/path home "state")]
+    (vec (for [d (when (fs/directory? root) (fs/list-dir root))
+               :let [inst (str (fs/file-name d)) owner (owner-of known "--" inst)]
+               :when (and (fs/directory? d) owner (not= inst owner)
+                          (or (nil? projects) (contains? (set projects) owner)))]
+           d))))
+
+(defn- recorded-pids
+  "The pids file `f` records, whatever its format: a pid file (`*.pid`, a turn's `pid`) holds one;
+   any other file small enough to be a record and read as EDN, every value under a key named
+   `pid` or `…-pid`, wherever it is nested — a preview's {:pid :port}, a lock's owner, a boot
+   placeholder's :boot-pid, a runtime's service states."
+  [f]
+  (let [n (str (fs/file-name f))]
+    (if (or (= "pid" n) (str/ends-with? n ".pid"))
+      (keep identity [(some-> (try (slurp (str f)) (catch Exception _ nil)) str/trim str/split-lines first parse-long)])
+      (when (< (fs/size f) 65536)
+        (let [v (try (edn/read-string (slurp (str f))) (catch Exception _ nil))
+              found (atom [])]
+          (clojure.walk/postwalk
+           (fn [x]
+             (when (map-entry? x)
+               (let [[k v] x]
+                 (when (and (keyword? k) (int? v)
+                            (or (= "pid" (name k)) (str/ends-with? (name k) "-pid")))
+                   (swap! found conj v))))
+             x)
+           v)
+          @found)))))
+
+(defn- recorded-process-runs?
+  "Whether `pid`, which file `f` records, still names the process it was recorded for: alive, and
+   started no later than `f` was last written — a process started after its record cannot be the
+   one recorded, so a pid the host has since reused for another is not read as the recorded one
+   still running."
+  [pid f]
+  (and (process/process-alive? pid)
+       (let [started (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .info .startInstant (.orElse nil))]
+         (or (nil? started)
+             (<= (.toEpochMilli ^java.time.Instant started)
+                 (+ 2000 (.toMillis (fs/last-modified-time f))))))))
+
+(defn- running-in
+  "What runs out of `paths` under `home`, each named by its directory relative to `home`: every
+   directory holding a record of a process that still runs — any file recording a pid, whatever
+   its format (`recorded-pids`), whose process is the recorded one (`recorded-process-runs?`) — and
+   every cluster's data directory (`pg-data`) whose postmaster runs or is still stopping, as
+   session-postgresql's detect-running-postmaster reads it. Read from the processes alone — never
+   from the session registry, a project's key or the projects registered, which a failed start, an
+   unregistered project or a stale record leaves saying nothing of a process still running out of
+   the files. Each path is walked to the depth a turn's pid lies at under core/turns/, without
+   following links (a session home's `worktree` link leads out of the home), and not into a
+   repository's working copy (one holding `.jj` or `.git`), which split and adopt remove rather than
+   move and nido keeps no record in."
+  [home paths]
+  (let [found (atom [])
+        rel   #(str (fs/relativize home %))]
+    (doseq [p paths :when (fs/exists? p)]
+      (fs/walk-file-tree p {:max-depth 6
+                            :pre-visit-dir (fn [d _]
+                                             (cond
+                                               (= "pg-data" (str (fs/file-name d)))
+                                               (do (when (#{:running :stopping}
+                                                          (:status (pg/detect-running-postmaster (str d))))
+                                                     (swap! found conj (rel (fs/parent d))))
+                                                   :skip-subtree)
+                                               (or (fs/exists? (fs/path d ".jj")) (fs/exists? (fs/path d ".git")))
+                                               :skip-subtree
+                                               :else :continue))
+                            :visit-file (fn [f _]
+                                          (when (some #(recorded-process-runs? % f) (recorded-pids f))
+                                            (swap! found conj (rel (fs/parent f))))
+                                          :continue)
+                            :visit-file-failed (fn [_ _] :continue)}))
+    (vec (distinct @found))))
+
+(defn- running-sessions
+  "The session registry entries of sessions up or booting, for `projects` (every project when nil):
+   up as session-state's session-live? reads it — a lite session of this boot included, which runs
+   no process — or a boot placeholder, whose services a boot may still be starting. What runs out
+   of the home's files is `running-in`'s."
+  [projects]
+  (vec (for [[k e] (sstate/read-registry)
+             :when (or (nil? projects) (contains? projects (str (:project-name e))))
+             :when (or (sstate/session-live? e) (= :booting (sstate/entry-phase e)))]
+         (str k))))
+
+(defn- slack-app-key
+  "The source a clutch's Slack app is known by: a fingerprint of its app-level token, which is
+   never written itself."
+  []
+  (when-let [t (secrets/read-secret "nido-slack-app")]
+    (let [d (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes (str t) "UTF-8"))]
+      {:slack-app (subs (apply str (map #(format "%02x" (bit-and % 0xff)) d)) 0 16)})))
+
+(defn- sources-and-secrets
+  "The Slack sources intake would start for `projects` in a home of their own — the mothership's
+   when `mothership?` — and the credential services the sources it would start read: every source
+   boot-intake's sources-for answers, the Notion board views no trigger polls among them. Every
+   declared trigger counts as enabled — what a split hands over — unless `enabled-only?`, which
+   answers only the sources those projects would start today."
+  ([projects mothership?] (sources-and-secrets projects mothership? false))
+  ([projects mothership? enabled-only?]
+   (reduce (fn [acc {:keys [type channel]}]
+             (case type
+               :slack-channel (-> acc (update :sources conj {:slack-channel (str channel)})
+                                  (update :secrets conj "nido-slack"))
+               :slack-events  (-> acc (update :sources into (some-> (slack-app-key) vector))
+                                  (update :secrets into ["nido-slack" "nido-slack-app"]))
+               :notion-view   (update acc :secrets conj "nido-notion")
+               acc))
+           {:sources #{} :secrets #{}}
+           (intake/sources-for (mapv keyword projects) mothership? enabled-only?))))
+
+(defn- refuse! [why] (throw (ex-info why {:refused :clutch})))
+
+(defn- shared-sources-refusal
+  "Why a split of `moved` must not run, or nil: a project it leaves behind (`kept`) would start a
+   Slack source the moved projects would, which the split would hand to the new clutch and so
+   silence for that project. A trigger the kept project has switched off starts nothing, so it
+   shares nothing; every source the moved projects declare is handed over, switched off or not.
+   Names each shared source's projects and the two ways out. `mothership?` is whether the projects
+   are read in the mothership, as sources-and-secrets takes it."
+  [moved kept mothership?]
+  (let [handed (:sources (sources-and-secrets moved false))
+        shared (for [p kept
+                     :let [s (filter handed (:sources (sources-and-secrets [p] mothership? true)))]
+                     :when (seq s)]
+                 [p s])]
+    (when (seq shared)
+      (str "a Slack source the moved projects use is used by "
+           (str/join ", " (map (fn [[p s]] (str p " (" (str/join ", " (map pr-str s)) ")")) shared))
+           ", which the split would leave behind without it — add "
+           (str/join ", " (map first shared))
+           " to :projects, or disable their trigger on that source, and split again"))))
+
+(defn- units!
+  "Run supervisor verb `verb` on each of the current clutch's roles, and refuse — naming each role
+   it failed for and why — unless it succeeded for all of them."
+  [what verb]
+  (let [failed (keep (fn [r] (let [o (sup/with-service r verb)]
+                               (when-not (:ok? o) (str (name r) ": " (str/trim (str (:err o)))))))
+                     roles)]
+    (when (seq failed)
+      (refuse! (str what " failed — " (str/join "; " failed))))))
+
+(defn- remove-checkout!
+  "session-checkout's remove! of runtime `inst`'s checkout, refusing when its repository's record
+   of the workspace could not be forgotten: the checkout must go with it."
+  [inst from]
+  (when-let [why (checkout/remove! inst from)]
+    (refuse! (str "forgetting " inst "'s checkout workspace failed: " why))))
+
+(declare prune-worktrees!)
+
+(defn- canonical [path] (str (fs/canonicalize path)))
+
+(defn- recorded-checkouts
+  "The checkouts project repository `dir` records under `home`, as [kind name root]: :jj for a jj
+   workspace, :git for a git worktree no jj workspace is. Refuses when the repository cannot say."
+  [dir home]
+  (let [h     (str (canonical home) "/")
+        under (fn [root] (str/starts-with? (str (canonical root) "/") h))
+        list! (fn [& args]
+                (let [r (apply p/shell {:continue true :dir dir :out :string :err :string} args)]
+                  (when-not (zero? (:exit r))
+                    (refuse! (str "listing the checkouts " dir " records failed: " (str/trim (str (:err r))))))
+                  (:out r)))
+        jjs   (when (fs/exists? (fs/path dir ".jj"))
+                (vec (for [l (str/split-lines (list! "jj" "--ignore-working-copy" "workspace" "list"
+                                                     "-T" "name ++ \"\\t\" ++ self.root() ++ \"\\n\""))
+                           :let [[n root] (str/split l #"\t" 2)]
+                           :when (and root (under root))]
+                       [:jj n root])))
+        roots (set (map #(canonical (nth % 2)) jjs))
+        gits  (when (fs/exists? (fs/path dir ".git"))
+                (for [l (str/split-lines (list! "git" "worktree" "list" "--porcelain"))
+                      :let [root (second (re-find #"^worktree (.+)$" l))]
+                      :when (and root (under root) (not (roots (canonical root))))]
+                  [:git nil root]))]
+    (concat jjs gits)))
+
+(defn- remove-recorded-checkouts!
+  "Remove every checkout the repositories of `dirs` (project → its directory) record under `home`,
+   each through the module that makes it, with its repository's record: a runtime's
+   state/<instance>/checkout through session-checkout's remove!, any other jj workspace — a
+   review's or a probe's reading tree — through review-tree's remove-reading!, and a git worktree,
+   a run's committed checkout, deleted and pruned. Refuses on the first that fails."
+  [home dirs]
+  (doseq [[_ dir] dirs
+          :when (and dir (fs/directory? dir))
+          [kind n root] (recorded-checkouts dir home)
+          :let [[a inst c] (str/split (str (fs/relativize (canonical home) (canonical root))) #"/")]]
+    (cond
+      (and (= :jj kind) (= "state" a) (= "checkout" c)) (remove-checkout! inst dir)
+      (= :jj kind) (try (review-tree/remove-reading! dir n root)
+                        (catch Exception e
+                          (refuse! (str "removing the reading tree " root " failed: " (ex-message e)))))
+      :else (do (fs/delete-tree root) (prune-worktrees! dir)))))
+
+(defn- remove-found-checkouts!
+  "Remove every checkout that lies under `paths` of `home`, whatever repository records it — one
+   of a project since removed, or never registered, included: read from the tree itself, not from
+   the projects registered. A jj workspace (a `.jj` whose `repo` is a pointer to another's store)
+   is named by its own repository's list, run in the tree, and removed through review-tree's
+   remove-reading! run there; a git worktree (a `.git` file) is deleted and pruned in the repository
+   its common directory is. A runtime's checkout is session-checkout's, removed before this runs.
+   A repository itself (a `.jj/repo` or `.git` directory) is no checkout: it moves with the rest.
+   Links are not followed, and no cluster's data is entered. Refuses on the first that fails."
+  [home paths]
+  (doseq [p paths :when (fs/directory? p)]
+    (fs/walk-file-tree
+     p {:pre-visit-dir
+        (fn [d _]
+          (let [jj  (fs/path d ".jj" "repo")
+                git (fs/path d ".git")]
+            (cond
+              (= "pg-data" (str (fs/file-name d))) :skip-subtree
+              (fs/regular-file? jj)
+              (let [r    (p/shell {:continue true :dir (str d) :out :string :err :string}
+                              "jj" "--ignore-working-copy" "workspace" "list"
+                              "-T" "name ++ \"\\t\" ++ self.root() ++ \"\\n\"")
+                    here (canonical d)
+                    n    (when (zero? (:exit r))
+                           (some (fn [l] (let [[n root] (str/split l #"\t" 2)]
+                                           (when (and root (= here (canonical root))) n)))
+                                 (str/split-lines (:out r))))]
+                (when-not n
+                  (refuse! (str "the jj workspace at " d " names no workspace of its repository: "
+                                (str/trim (str (:err r))))))
+                (try (review-tree/remove-reading! (str d) n (str d))
+                     (catch Exception e
+                       (refuse! (str "removing the reading tree " d " failed: " (ex-message e)))))
+                :skip-subtree)
+              (fs/regular-file? git)
+              (let [r (p/shell {:continue true :dir (str d) :out :string :err :string}
+                               "git" "rev-parse" "--path-format=absolute" "--git-common-dir")]
+                (when-not (zero? (:exit r))
+                  (refuse! (str "the git worktree at " d " names no repository: " (str/trim (str (:err r))))))
+                (fs/delete-tree d)
+                (prune-worktrees! (str/trim (:out r)))
+                :skip-subtree)
+              (or (fs/directory? jj) (fs/directory? git)) :skip-subtree
+              :else :continue)))
+        :visit-file-failed (fn [_ _] :continue)})))
+
+(defn- prune-worktrees!
+  "git worktree prune in repository `dir`, refusing when it fails: the repository would keep its
+   record of a checkout that is gone."
+  [dir]
+  (let [r (p/shell {:continue true :dir dir :out :string :err :string} "git" "worktree" "prune")]
+    (when-not (zero? (:exit r))
+      (refuse! (str "git worktree prune in " dir " failed: " (str/trim (str (:err r))))))))
+
+;; ── list ─────────────────────────────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  list-cmd
+  "`bb nido:clutch:list`: the machine's clutches, and which one this process acts for."
+  [& _]
+  (let [cs (clutch/clutches)
+        [tag cur] (clutch/current)]
+    (if (empty? cs)
+      (println (str "not yet adopted: " (clutch/clutches-file) " does not exist; this process acts for "
+                    (if (= :legacy tag) cur "nothing") " — run bb nido:clutch:adopt"))
+      (doseq [{:keys [name home band mothership?]} cs]
+        (println (format "%s %-12s %-40s band %s%s" (if (and (= :clutch tag) (= name (:name cur))) "*" " ")
+                         name home (pr-str band) (if mothership? "  mothership" "")))))
+    (when (= :refused tag) (println (:why cur)))))
+
+;; ── adopt ────────────────────────────────────────────────────────────────────
+
+(def ^:private default-mothership-band
+  "The mothership's band when adopt is given none: 4000 ports from 8800, both ends in it."
+  [8800 12799])
+
+(def ^:private legacy-secrets ["nido-notion" "nido-slack" "nido-slack-app"])
+
+(defn- adopt-secrets!
+  "Move the legacy Keychain credentials to the mothership `c`'s items, with platform-secrets'
+   adopt-legacy-secrets! in a child acting for it, printing what moved; answers why any did not
+   move — its answer's :failed, or its refusal — or nil."
+  [c]
+  (try
+    (let [out (run-child! c (pr-str `(do (require 'nido.platform.secrets)
+                                         (prn ((resolve 'nido.platform.secrets/adopt-legacy-secrets!) ~legacy-secrets))))
+                          nil)
+          [tag v] (some-> out str/trim not-empty str/split-lines last edn/read-string)]
+      (case tag
+        :moved   (do (when (seq (:moved v))
+                       (println "adopt · moved the legacy credentials" (str/join ", " (:moved v))))
+                     (when (seq (:failed v))
+                       (str "moving the legacy credentials failed for "
+                            (str/join "; " (map (fn [[svc why]] (str svc ": " why)) (:failed v)))
+                            " — each keeps its legacy item")))
+        :refused (:why v)
+        (str "moving the legacy credentials answered nothing readable: " (pr-str out))))
+    (catch clojure.lang.ExceptionInfo e (ex-message e))))
+
+(defn- adopt-checks
+  "Why the legacy home `home` may not be adopted now, or nil."
+  [home]
+  (let [sessions (running-sessions nil)]
+    (when (seq sessions)
+      (str "sessions run: " (str/join ", " sessions) " — bring them down first"))))
+
+(defn- remove-runtime-checkouts!
+  "Remove every runtime's checkout under `home`'s state/ with session-checkout's remove!, which
+   forgets its workspace in the project's repository — every runtime's, its checkout's directory
+   gone or not, so a forget an earlier adopt was refused on is made now — and then every other
+   checkout a registered project's repository records under `home`
+   (remove-recorded-checkouts!), and every other checkout found under `home`
+   (remove-found-checkouts!)."
+  [home]
+  (let [projects (project/list-projects)]
+    ;; every runtime's, a project since unregistered included, whose repository is then not known
+    (doseq [d (when (fs/directory? (fs/path home "state")) (fs/list-dir (fs/path home "state")))
+            :let [inst (str (fs/file-name d))]
+            :when (and (fs/directory? d) (str/includes? inst "--"))]
+      (remove-checkout! inst (some-> (get projects (first (str/split inst #"--" 2))) :directory)))
+    (remove-recorded-checkouts! home (update-vals projects :directory))
+    ;; and every one the home holds that no registered project's repository records
+    (remove-found-checkouts! home [home])))
+
+(defn- remove-session-homes!
+  "Remove the session homes under `home` — of `projects`, every project when nil — through the
+   launcher's remove-artifacts!, which also takes their hooks out of the worktrees they point at.
+   No session of them runs, so each is what a stop left behind; its next start writes it again,
+   pinned to the clutch it then belongs to, where a home moved whole would stay pinned to this one."
+  [home projects]
+  (doseq [pd (when (fs/directory? (fs/path home "sessions")) (fs/list-dir (fs/path home "sessions")))
+          :let [p (str (fs/file-name pd))]
+          :when (and (fs/directory? pd) (or (nil? projects) (contains? (set projects) p)))
+          sd (fs/list-dir pd)
+          :when (fs/directory? sd)]
+    (launcher/remove-artifacts! p (str (fs/file-name sd)))))
+
+(defn- move-home!
+  "Move every file of the legacy home `from` to `to`, a directory under projects/ whose project
+   `registered` does not hold to archive/projects/ instead."
+  [from to registered]
+  (fs/create-dirs to)
+  (doseq [f (fs/list-dir from)
+          :let [n (str (fs/file-name f))]
+          :when (not= "clutches.edn" n)]
+    (if (= "projects" n)
+      (do (fs/create-dirs (fs/path to "projects"))
+          (doseq [d (fs/list-dir f)
+                  :let [pn (str (fs/file-name d))]]
+            (if (or (not (fs/directory? d)) (contains? registered pn))
+              (fs/move d (fs/path to "projects" pn))
+              (do (fs/create-dirs (fs/path to "archive" "projects"))
+                  (fs/move d (fs/path to "archive" "projects" pn)))))
+          (fs/delete-tree f))
+      (fs/move f (fs/path to n)))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  adopt
+  "`bb nido:clutch:adopt`: make the machine's mothership at <machine directory>-mothership — from
+   the legacy ~/.nido where there is one, else as a new home whose registry holds the nido project
+   at the checkout adopt runs in. Refused once clutches.edn exists, while any session, turn or
+   shared cluster of the legacy home runs, and while a first turn queued before specs kept their
+   paths waits (`legacy-first-turns`). A legacy credential that could not be moved fails the
+   adoption once everything else is done; `:secrets true` on an adopted machine moves the legacy
+   credentials to the mothership's again, and does nothing else. Exits 1 on a refusal."
+  [& args]
+  (let [[_ opts] (task-args/split-args args)]
+    (try
+      (let [m      (machine)
+            band   (or (:band opts) default-mothership-band)
+            home   (str m "-mothership")
+            legacy (and (fs/exists? m) m)]
+        (if (and (:secrets opts) (fs/exists? (clutch/clutches-file m)))
+          ;; the one step of an adoption that may be run again: the credential move it left undone
+          (let [c {:name "mothership" :home home :machine m :mothership? true}]
+            (when-let [why (adopt-secrets! c)]
+              (refuse! (str why " — run bb nido:clutch:adopt :secrets true again")))
+            (println "adopt ok · the legacy credentials moved"))
+          (do
+            (when (fs/exists? (clutch/clutches-file m))
+              (refuse! (str (clutch/clutches-file m) " exists: this machine is already adopted")))
+            (let [[_ cur] (clutch/current)]
+              (when (not= (str (fs/canonicalize cur)) (str (fs/canonicalize m)))
+                (refuse! (str "NIDO_HOME names " cur ", not the machine directory " m
+                              " — adopt moves the machine directory's home; run it without NIDO_HOME"))))
+            (when (fs/exists? home) (refuse! (str home " already exists — move it aside first")))
+            (if legacy
+              (let [registry (project/list-projects)
+                    srcs     (:sources (sources-and-secrets (keys registry) true))]
+                (when-not (contains? registry "nido")
+                  (refuse! (str "the legacy home's registry lacks the nido project — bb nido:project:add nido <checkout> first")))
+                (when-let [why (adopt-checks legacy)] (refuse! why))
+                (when-let [why (legacy-refusal (or (with-store-read legacy #(legacy-first-turns legacy (keys registry))) []))]
+                  (refuse! why))
+                ;; what register! would refuse, refused before anything is undone
+                (clutch/check-registration! {:name "mothership" :band band :sources srcs} m)
+                (units! "removing today's units" sup/uninstall!)
+                (println "adopt · today's units removed")
+                ;; uninstall! stops only supervised units: a service run in the foreground still
+                ;; acts on the legacy home, and must not have it moved under it
+                (when-let [running (seq (services-running))]
+                  (refuse! (str "services still run on the legacy home outside the supervisor: "
+                                (str/join ", " (map name running))
+                                " — stop them, then run bb nido:clutch:adopt again")))
+                ;; what runs out of the home, read from the processes its records name — after the
+                ;; units are gone, so the home's own services' records name none
+                (when-let [running (seq (running-in legacy [legacy]))]
+                  (refuse! (str "processes run out of " (str/join ", " running)
+                                " — bring their sessions down, let their turns end and stop their clusters, then run bb nido:clutch:adopt again")))
+                (remove-runtime-checkouts! legacy)
+                (remove-session-homes! legacy nil)
+                (move-home! legacy home (set (keys registry)))
+                (println "adopt · the legacy home moved to" home)
+                (let [c (clutch/register! {:name "mothership" :band band :sources srcs} m)]
+                  (println "adopt · registered the mothership, band" (pr-str band))
+                  (let [why (adopt-secrets! c)]
+                    (when-not (false? (:install opts)) (install-services! c (install-dir registry)))
+                    (when why
+                      (refuse! (str why " — everything else is adopted; run bb nido:clutch:adopt :secrets true to move them again"))))))
+              (let [dir (str (fs/canonicalize (System/getProperty "user.dir")))
+                    _   (clutch/check-registration! {:name "mothership" :band band :sources #{}} m)
+                    c   (do (fs/create-dirs home)
+                            (clutch/register! {:name "mothership" :band band :sources #{}} m))]
+                (println "adopt · a fresh mothership at" home)
+                (print (run-child! c (pr-str `(do (require 'nido.platform.core 'nido.platform.project)
+                                                  ((resolve 'nido.platform.core/ensure-nido-home!))
+                                                  ((resolve 'nido.platform.project/add!) "nido" ~dir)))
+                                   nil))
+                (when-not (false? (:install opts)) (install-services! c dir))))
+            (println "adopt ok"))))
+      (catch clojure.lang.ExceptionInfo e
+        (if (:refused (ex-data e))
+          (do (println (str "adopt REFUSED · " (ex-message e))) (exit! 1))
+          (throw e))))))
+
+;; ── split ────────────────────────────────────────────────────────────────────
+
+(defn- next-band
+  "The 4000 ports above the highest band registered, as a Band: both ends in it."
+  []
+  (let [top (reduce max 0 (map (comp second :band) (clutch/clutches)))]
+    [(inc top) (+ top 4000)]))
+
+(defn- project-roots
+  "The directories in which a cwd is one of `projects`' (with checkouts `dirs`), as the session
+   readers place a cwd: the project's checkout and its worktrees directory, as
+   lifecycle/worktrees-dir resolves it. Read before anything of the projects moves, since it
+   reads their session.edn."
+  [projects dirs]
+  (vec (for [p projects :let [dir (get dirs p)] :when dir
+             r [dir (lifecycle/worktrees-dir p dir)]]
+         (str (fs/canonicalize r)))))
+
+(defn- in-roots?
+  "Whether `cwd` is one of `roots` or lies under one — the one test every cwd split attributes to a
+   project is put to."
+  [roots cwd]
+  (let [c (str (fs/canonicalize (str cwd)))]
+    (boolean (some #(or (= c %) (str/starts-with? c (str % "/"))) roots))))
+
+(defn- run-dir-project?
+  "Whether run directory `d` is a moved project's: the project of the core's run of its name
+   (`core-runs`, {run-id project}), the record its identity is the core's, where the core has one;
+   else the project its run.edn names, as the run's own reader takes it, where it has one; else
+   named for it, or its report's target cwd is in one of the projects' `roots`."
+  [known projects roots core-runs d]
+  (let [n   (str (fs/file-name d))
+        run (fs/path d "run.edn")]
+    (cond
+      (contains? core-runs n)
+      (contains? (set projects) (get core-runs n))
+      (fs/exists? run)
+      (contains? (set projects)
+                 (some-> (try (:project (edn/read-string (slurp (str run)))) (catch Exception _ nil)) name))
+      :else
+      (or (contains? (set projects) (owner-of known "-" n))
+          (when-let [cwd (try (get-in (json/parse-string (slurp (str (fs/path d "report.json")))) ["target" "cwd"])
+                              (catch Exception _ nil))]
+            (in-roots? roots cwd))))))
+
+(defn- split-analyses
+  "The open review-loop analysis runs of the store served for `home` (`with-store-served`) that a
+   split of `projects` would part from their reviewed run's evidence — its run directory under
+   `home`'s runs/ — because one of the two moves and the other stays: an analysis keeps naming the
+   evidence in the home it was opened in, so either it could no longer read the report or the new
+   clutch would act on a run directory the source keeps. `registry` is every project the source
+   registers, `dirs` {project directory}. Answers \"<analysis run> (<project>) reads <run-id>\" for
+   each, empty when none; `Unavailable` from the store throws, as a split that cannot read it
+   cannot tell."
+  [home projects registry dirs]
+  (let [ps    (set projects)
+        reads (for [p registry
+                    :let [r (client/runs p)]]
+                (if (client/unavailable? r)
+                  (throw (ex-info (str "reading " p "'s runs from " home "'s store failed")
+                                  {:refused :store-read-failed}))
+                  [p (:runs r)]))
+        core-runs (into {} (for [[p runs] reads id (keys runs)] [id p]))
+        roots     (project-roots projects dirs)]
+    (vec (for [[p runs] reads
+               [id {:keys [run closed?]}] runs
+               :when (and (not closed?) (= "review-analysis" (some-> (:trigger run) name)))
+               :let [reviewed (some-> (get-in run [:payload :run-id]) str)
+                     d        (when reviewed (fs/path home "runs" reviewed))]
+               :when (and d (fs/directory? d)
+                          (not= (contains? ps p) (run-dir-project? registry projects roots core-runs d)))]
+           (str id " (" p ") reads " reviewed)))))
+
+(defn- analysis-envelope?
+  "Whether queued envelope `v` fires a review-loop analysis — whose payload names its run's evidence
+   by paths in the home it was fired in, so it is fired again in the new clutch rather than moved."
+  [v]
+  (= :review-analysis (get-in v [:target :trigger])))
+
+(defn- take-analyses!
+  "Take out of `home`'s queue every review-loop analysis waiting for one of `projects`, or whose
+   run's evidence — its run directory under `home`'s runs/ — moves with them, which in the
+   mothership waits under the nido project. Each is answered as [project payload], the project the
+   run directory moves for where it moves, for the child to fire again in the new clutch, where an
+   analysis is filed under the reviewed project's own trigger. A payload names its run's evidence
+   home-relatively, so it resolves under the new clutch's home unchanged."
+  [home known projects dirs core-runs]
+  (let [ps    (set projects)
+        root  (fs/path home "coordinator" "queue")
+        roots (into {} (for [p projects] [p (project-roots [p] dirs)]))
+        owner (fn [run-id]
+                (let [d (fs/path home "runs" (str run-id))]
+                  (when (and run-id (fs/directory? d))
+                    (some #(when (run-dir-project? known [%] (roots %) core-runs d) %) projects))))]
+    (vec (for [f (when (fs/directory? root) (doall (fs/glob root "*.edn")))
+               :let [v  (try (edn/read-string (slurp (str f))) (catch Exception _ nil))
+                     pr (some-> (get-in v [:target :project]) name)
+                     to (when (analysis-envelope? v)
+                          (or (owner (get-in v [:payload :run-id])) (ps pr)))]
+               :when to]
+           (do (fs/delete f) [(keyword to) (:payload v)])))))
+
+(defn- whole-moves
+  "Every file and directory the source `home` keeps for `projects` alone, which split moves whole: their
+   definitions, templates, clusters, chats, caches, per-instance state, links,
+   profiles, session MCP files, preview records, run directories (each by its core run where the
+   core has one, `core-runs`), turn and workstream
+   directories, source state, waiting and fired envelopes, side chats, session event logs and
+   unsettled kept failures. The settled ones stay, kept settled. Their session homes are not
+   among them: split removes those first (`remove-session-homes!`), as session:up writes them again.
+   Read whole before any of them moves; `known` is every project the source registers."
+  [home known projects dirs settled core-runs]
+  (let [roots (project-roots projects dirs)
+        ps    (set projects)]
+    (vec
+     (concat
+    (for [kind ["projects" "templates" "shared" "test-pg" "sessions" "chats" "archive/projects" "cache"
+                "state/bench"]
+          p projects
+          :let [f (fs/path home kind p)] :when (fs/exists? f)]
+      f)
+    (for [p projects :let [f (fs/path home "cold-starts" (str p ".edn"))] :when (fs/exists? f)] f)
+    ;; a runtime's directory under state/ — never a file beside it, which another module keeps for
+    ;; every project — and a session's file, each keyed for its project
+    (instance-dirs home known projects)
+    (for [kind ["links" "profiles" "session-mcp" "previews"]
+          :let [root (fs/path home kind)] :when (fs/directory? root)
+          f (fs/list-dir root)
+          :when (of-project? known projects (str (fs/strip-ext (fs/file-name f))))]
+      f)
+    (when (fs/directory? (fs/path home "runs"))
+      (for [d (fs/list-dir (fs/path home "runs")) :when (run-dir-project? known projects roots core-runs d)] d))
+    ;; a turn directory is named for its core key, URL-encoded; a workstream directory for its project
+    (for [[kind project-of] [["core/turns" client/key-project] ["core/workstreams" identity]]
+          :let [root (fs/path home kind)] :when (fs/directory? root)
+          d (fs/list-dir root)
+          :let [n (java.net.URLDecoder/decode (str (fs/file-name d)) "UTF-8")]
+          :when (contains? ps (project-of n))]
+      d)
+    ;; a source's state file is kept for the project its config names; a queued or fired envelope
+    ;; for the project it targets, or whose source's config names it
+    (for [kind ["coordinator/sources" "coordinator/queue" "coordinator/fired-keys"]
+          :let [root (fs/path home kind)] :when (fs/directory? root)
+          f (fs/glob root "*.edn")
+          :let [v  (try (edn/read-string (slurp (str f))) (catch Exception _ nil))
+                pr (some-> (or (get-in v [:source-config :project])
+                               (get-in v [:target :project])
+                               (get-in v [:broadcast :source-config :project]))
+                           name)]
+          :when (and (contains? ps pr) (not (analysis-envelope? v)))]
+      f)
+    ;; a side chat is kept for the project its anchor names now, as the side chat reads it; a
+    ;; session's event log for the project whose checkout or worktrees its agent ran in
+    (moved-side-chats home projects)
+    (when (fs/directory? (fs/path home "session-events"))
+      ;; as record-session's owner-of reads a cwd: in a session's home, or its worktree
+      (let [roots (into roots (for [p projects] (str (fs/canonicalize (fs/path home "sessions" p)))))]
+        (for [f (fs/glob (fs/path home "session-events") "*.edn")
+              ;; its cwd named home-relatively, or written before that whole, resolved under
+              ;; this home as the log's reader resolves it
+              :let [cwd (try (some->> (str f) slurp str/split-lines first edn/read-string :cwd
+                                      (clutch/resolve-home-refs (str home)) str)
+                             (catch Exception _ nil))]
+              :when (and cwd (in-roots? roots cwd))]
+          f)))
+    (when (fs/directory? (fs/path home "failures"))
+      (for [f (fs/glob (fs/path home "failures") "*.edn")
+            :let [id (str (fs/strip-ext (fs/file-name f)))
+                  pr (try (str (:project (edn/read-string (slurp (str f))))) (catch Exception _ nil))]
+            :when (and (contains? ps pr) (not (contains? settled id)))]
+        f))))))
+
+(defn- move-whole!
+  "Move to `to` what `whole-moves` answers for `projects`, read whole before anything moves, every
+   checkout under it removed first (`remove-found-checkouts!`). A
+   moved side chat's conversation id, where a chat not read since the operator became the clutch's
+   still keeps it under chats/nido/operator/, goes into the chat's directory first, so it moves
+   with the chat."
+  [home to known projects dirs settled core-runs]
+  (let [moves (whole-moves home known projects dirs settled core-runs)]
+    ;; a checkout under a run directory only the core's runs name, which the store's move answered
+    (remove-found-checkouts! home moves)
+    (doseq [d (moved-side-chats home projects)
+            :let [legacy (fs/path home "chats" "nido" "operator" (str (fs/file-name d) ".edn"))
+                  conv   (fs/path d "conversation.edn")]
+            :when (and (fs/exists? legacy) (not (fs/exists? conv)))]
+      (fs/move legacy conv {:atomic-move true}))
+    (doseq [f moves
+            :let [dst (fs/path to (fs/relativize home f))]]
+      (fs/create-dirs (fs/parent dst))
+      (fs/move f dst))))
+
+(defn- apply-child!
+  "The child's half of a split, acting for the new clutch: add what split took out of the source's
+   shared files, through each one's module, read from stdin as EDN."
+  []
+  (let [{:keys [projects registry breakers casualties secrets images analyses holds report-marks]} (edn/read-string (slurp *in*))]
+    (core/ensure-nido-home!)
+    (doseq [[root imgs] images img imgs
+            :let [r (images/put! (str (core/nido-home) "/" root) img)]]
+      (when-not (string? r) (throw (ex-info (str "keeping image " (:digest img) " failed: " (pr-str r)) {}))))
+    (doseq [[n e] projects] (project/add! n (:directory e) (dissoc e :directory)))
+    ;; a waiting analysis, fired again here at the reviewed project's own trigger; its payload
+    ;; names its evidence home-relatively, so it resolves under this home
+    (doseq [[p payload] analyses] (control/fire! p :review-analysis payload))
+    (doseq [[k e] registry] (sstate/upsert-registry! k e))
+    (when (seq breakers) (breakers/put-records! (vec breakers)))
+    (when (seq casualties) (casualties/put! (vec casualties)))
+    ;; the daily report's cursors of the moved projects' holders, so nothing reported is again
+    (when (seq report-marks) (daily-report/put-marks! (vec report-marks)))
+    ;; the holds of moved failures whose recovery stayed in the source clutch
+    (when (seq holds) (sf/keep-held! (vec holds)))
+    (doseq [[svc v] secrets]
+      (let [r (secrets/store-secret! svc v)]
+        (when-not (zero? (:exit r)) (throw (ex-info (str "storing " svc " failed: " (:err r)) {})))))
+    (println "split · the new clutch holds" (count projects) "project(s)")))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  split
+  "`bb nido:clutch:split :name <clutch> :projects [<p> …]`: move a project group out of the current
+   clutch into a new one with a band of its own. Refused before adoption (naming
+   nido:clutch:adopt), for a group holding the nido project or a project the clutch does not
+   register, while the source clutch's services run, while any of the group's sessions, turns
+   or clusters run, and while an open review-loop analysis and the evidence it reads
+   (`split-analyses`), or an open recovery and a failure it owes, would end on different sides, and
+   while a moved project's first turn queued before specs kept their paths waits
+   (`legacy-first-turns`). With no service serving the source home, its recoveries are read from its own
+   store, which a JVM of split's serves read-only meanwhile: kept start failures they settle are
+   kept settled there first, and those that stay held by a moved recovery's phone-home kept held
+   there — as those that move, held by a recovery that stays, are kept held in the new clutch —
+   then its files and rows are moved, the images the moved rows and chats
+   name kept again in the new clutch's image stores, the new clutch registered with the group's
+   Slack sources and given their credentials, and both clutches started. Exits 1 on a refusal."
+  [& args]
+  (let [[_ opts] (task-args/split-args args)]
+    (try
+      (let [[tag src] (clutch/current)
+            _        (case tag
+                       :legacy  (refuse! "this machine is not yet adopted — run bb nido:clutch:adopt first")
+                       :refused (refuse! (:why src))
+                       nil)
+            nm       (some-> (:name opts) name)
+            projects (mapv name (:projects opts))
+            ps       (set projects)
+            registry (project/list-projects)
+            known    (map str (keys registry))
+            home     (:home src)
+            to-home  (str (:machine src) "-" nm)]
+        (when (or (nil? nm) (empty? projects)) (refuse! "name the clutch and its projects: :name <clutch> :projects [<p> …]"))
+        (when (ps "nido") (refuse! "the nido project stays in the mothership"))
+        (when-let [missing (seq (remove registry projects))]
+          (refuse! (str "this clutch registers no " (str/join ", " missing))))
+        ;; what the new clutch's add! would refuse, refused here, before anything is removed or moved:
+        ;; a registry can hold a name from before add! refused it. And a registered name holding
+        ;; `--` makes a runtime's key two projects', so no runtime can be told whose it is.
+        (when-let [whys (seq (concat (keep #(project/add-refusal % (str (:directory (registry %)))) projects)
+                                     (keep #(when-not (ps %) (project/add-refusal %)) known)))]
+          (refuse! (str (str/join "; " whys)
+                        " — remove the project and add it again under a name add! takes, then split again")))
+        (when (fs/exists? to-home) (refuse! (str to-home " already exists")))
+        (when-let [running (seq (services-running))]
+          (refuse! (str (:name src) "'s services run: " (str/join ", " (map name running))
+                        " — stop them first (bb nido:core:stop, and the intake and dashboard)")))
+        ;; what runs out of the files split would move — those it removes first included — read
+        ;; from the processes; the run directories are read without the core's runs, which only
+        ;; the move of the store answers
+        (let [sessions (running-sessions ps)
+              dirs0    (into {} (map (fn [[k v]] [(str k) (:directory v)])) registry)
+              running  (running-in home (whole-moves home known projects dirs0 #{} {}))]
+          (cond
+            (seq sessions) (refuse! (str "sessions run: " (str/join ", " sessions) " — bring them down first"))
+            (seq running)  (refuse! (str "processes run out of " (str/join ", " running)
+                                         " — bring their sessions down, let their turns end and stop their clusters first"))))
+        (when-let [why (shared-sources-refusal projects (remove ps (map str (keys registry))) (:mothership? src))]
+          (refuse! why))
+        ;; what register! would refuse, refused before anything is kept, removed or moved
+        (clutch/check-registration! {:name nm :band (or (:band opts) (next-band))
+                                     :sources (:sources (sources-and-secrets projects false))})
+        ;; Settled failures that stay must read settled from records that stay, so this runs
+        ;; before anything moves — read from the source's own store, served read-only here, as no
+        ;; core serves the source home now.
+        ;; Likewise a failure that stays must stay held under the release the defect it failed on
+        ;; was phoned home under, though the recovery that recorded the hold is filed under a
+        ;; moved project and moves with it — and a failure that moves stays held in the new
+        ;; clutch, though the record holding it stays here (`:holds`, kept there by the child).
+        (let [dirs*   (into {} (map (fn [[k v]] [(str k) (:directory v)])) registry)
+              [recs parted waiting] (or (with-store-served home
+                                          #(vector (sf/recoveries)
+                                                   (split-analyses home projects (map str (keys registry)) dirs*)
+                                                   (legacy-first-turns home projects)))
+                                        [[] [] []])
+              _       (when-let [why (legacy-refusal waiting)] (refuse! why))
+              _       (when (seq parted)
+                        (refuse! (str "review-loop analyses still read evidence the split would part them from: "
+                                      (str/join ", " parted) " — let them finish first")))
+              settled (sf/discharged-ids recs)
+              stays?  (fn [id] (not (ps (some-> (failure/failure id) :project name))))
+              moves?  (fn [id] (not (or (stays? id) (contains? settled id))))
+              narrow  (fn [keep? rs] (vec (for [r rs
+                                                p (get-in r [:entries :session-phoned-home])
+                                                :let [fs* (filterv keep? (:failures p))]
+                                                :when (seq fs*)]
+                                            (assoc p :failures fs*))))
+              moving? (fn [r] (ps (some-> (:project r) name)))
+              ;; an open recovery reads the failures it owes in the home it runs in, as the
+              ;; analysis above reads its evidence: neither may end on the other side
+              owing   (vec (for [r recs
+                                 :when (and (:project r) (nil? (:closed r)))
+                                 :let [apart (->> (:named r) (remove (into (set settled) (:settled r)))
+                                                  (filter #(not= (boolean (moving? r)) (moves? %))))]
+                                 :when (seq apart)]
+                             (str (:ws-id r) " (" (name (:project r)) ") owes " (str/join ", " (sort apart)))))
+              _       (when (seq owing)
+                        (refuse! (str "open recoveries owe failures the split would part them from: "
+                                      (str/join "; " owing) " — let them finish first")))
+              holds   (narrow stays? (filter moving? recs))
+              carried (narrow moves? (remove moving? recs))]
+          (sf/keep-settled! (set settled))
+          (sf/keep-held! holds)
+          (println "split · kept" (count settled) "settled failure(s) settled and"
+                   (count (mapcat :failures holds)) "held failure(s) held in" (:name src))
+          (let [{:keys [sources secrets]} (sources-and-secrets projects false)
+                creds   (into {} (keep (fn [s] (some->> (secrets/read-secret s) (vector s)))) secrets)
+                entries (into {} (map (fn [p] [p (project/get-project p)])) projects)
+                regs    (into {} (filter (fn [[_ e]] (ps (str (:project-name e))))) (sstate/read-registry))
+                band    (or (:band opts) (next-band))]
+            ;; runtime checkouts, which a session's next start makes again
+            (doseq [[_ e] regs :when (:instance-id e)]
+              (remove-checkout! (:instance-id e) (some-> (get entries (str (:project-name e))) :directory)))
+            (doseq [d (instance-dirs home known projects)
+                    :let [inst (str (fs/file-name d))]]
+              (remove-checkout! inst (some-> (get entries (owner-of known "--" inst)) :directory)))
+            (remove-session-homes! home projects)
+            ;; every other checkout the group's repositories record under the home, and every one
+            ;; found under what moves, whatever repository records it
+            (remove-recorded-checkouts! home (update-vals entries :directory))
+            (remove-found-checkouts! home (whole-moves home known projects dirs* (set settled) {}))
+            (let [c (clutch/register! {:name nm :band band :sources sources})]
+              (println "split · registered" nm "at" (:home c) "band" (pr-str band))
+              ;; the rows of shared files, taken here and added in the child
+              (let [taken {:projects   entries
+                           :registry   regs
+                           :breakers   (breakers/take-projects! (map keyword projects))
+                           :casualties (casualties/take-projects! projects)
+                           :report-marks (daily-report/take-projects! projects)
+                           :secrets    creds
+                           :holds      carried}]
+                (when (seq regs) (sstate/remove-many-from-registry! (vec (keys regs))))
+                (doseq [p projects] (project/remove! p))
+                (doseq [owner (concat (mapcat (fn [p] [(str "shared-pg:" p) (str "test-pg:" p) (str "template-pg:" p)]) projects)
+                                      (keep :instance-id (vals regs)))]
+                  (process/release-ports! owner))
+                ;; the store first: which run directory moves is read from the core's runs
+                (let [chat-named (chat-digests home projects)
+                      dirs       (into {} (map (fn [[k v]] [k (:directory v)])) entries)
+                      {:keys [digests runs] :as moved} (move-store! home (:home c) projects)
+                      core-runs  (into {} (keep #(when-let [p (client/key-project %)]
+                                                   [(subs % (+ (count "run:") (count p) 1)) p]))
+                                       runs)
+                      taken      (assoc taken :analyses (take-analyses! home known projects dirs core-runs))]
+                  (move-whole! home (:home c) known projects dirs (set settled) core-runs)
+                  (let [imgs (images-named home (into (set digests) chat-named))]
+                  (println "split ·" (pr-str (dissoc moved :digests :runs)) "·" (reduce + (map count (vals imgs))) "image(s)")
+                  (print (run-child! c "(require 'tasks.nido-clutch) (#'tasks.nido-clutch/apply-child!)"
+                                     (pr-str (assoc taken :images imgs)))))))
+              (when-not (false? (:install opts))
+                (units! (str "starting " (:name src) "'s services again") sup/start!)
+                (install-services! c (install-dir registry)))
+              (println "split ok ·" (str/join ", " projects) "now in" nm)))))
+      (catch clojure.lang.ExceptionInfo e
+        (if (:refused (ex-data e))
+          (do (println (str "split REFUSED · " (ex-message e))) (exit! 1))
+          (throw e))))))
+
+;; ── phonehome ────────────────────────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  phonehome-cmd
+  "`bb nido:phonehome :kind <k> :body <text>`: hand a message to the mothership. A :defect is a
+   recovery's: lane-restore's phone-home! phones it home for the run the calling turn runs in, and
+   records it on that run before it sends anything; the verb takes no run option, so outside a
+   recovery's own turn it is refused. Exits 1 when the kind, or the defect's run, is refused."
+  [& args]
+  (let [[_ opts] (task-args/split-args args #{:body})
+        kind     (keyword (name (or (:kind opts) "")))]
+    (when (contains? opts :run)
+      (println "phonehome REFUSED · :run is not taken — a defect is phoned home from the recovery run's own turn")
+      (exit! 1))
+    (try
+      (if (= :defect kind)
+        (let [{:keys [id failures release]} (restore/phone-home! (str (:body opts)))]
+          (println "phoned home ·" id "· for" (count failures) "failure(s) under release" release))
+        (let [{:keys [id]} (phonehome/send! {:kind kind :body (str (:body opts))})]
+          (println "phoned home ·" id)))
+      (catch clojure.lang.ExceptionInfo e
+        (if (or (:refused (ex-data e)) (:reason (ex-data e)))
+          (do (println (str "phonehome REFUSED · " (ex-message e))) (exit! 1))
+          (throw e))))))

@@ -6,11 +6,12 @@
             [hiccup2.core :as h]
             [nido.coordinator.work :as work]
             [nido.coordinator.work.core :as wcore]
+            [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
+            [nido.platform.project :as project]
             [nido.session.change :as change]
             [nido.session.chat :as chat]
             [nido.session.lifecycle :as lifecycle]
-            [nido.session.state :as state]
             [nido.test.fake-core :as fake-core]
             [nido.ui.server :as server]
             [nido.ui.side-chat :as side-chat]
@@ -308,17 +309,43 @@
     (is (str/includes? i ":grants merge"))
     (is (str/includes? i "chat · …"))))
 
-(deftest the-operator-runs-in-its-session-home-not-its-worktree
-  ;; On project nido the worktree is a copy of nido nothing keeps current: a verb run against its
-  ;; bb.edn is that copy's, not the one that runs.
-  (let [ups (atom [])
-        c   (#'side-chat/conversation "c-1")]
-    (with-redefs [lifecycle/runtime-of  (fn [_ _] nil)
-                  lifecycle/up!         (fn [s opts] (swap! ups conj [s opts]))]
-      (is (= (state/session-home-dir "nido" "operator") ((:dir c) c)))
-      (is (= [["operator" {:project "nido"}]] @ups) "a session that is down is brought up first")
-      (is (= {:project "nido" :session "operator" :name "c-1"} (select-keys c [:project :session :name]))
-          "each chat is its own conversation in the operator's session"))))
+(deftest the-operator-runs-in-its-clutchs-operator-directory-with-no-session
+  ;; A clutch without the nido project must still have an operator, so it brings up no session and
+  ;; names no project.
+  (let [home (str (fs/create-temp-dir {:prefix "op-home"}))
+        src  (str (fs/create-temp-dir {:prefix "op-src"}))]
+    (try
+      (spit (str (fs/path src "bb.edn")) "{}")
+      (with-redefs [core/nido-home       (constantly home)
+                    core/nido-source-dir (constantly src)
+                    clutch/current       (constantly [:clutch {:name "brian" :home home}])
+                    project/list-projects (constantly {"brian" {} "babel" {}})
+                    lifecycle/up!        (fn [& _] (throw (ex-info "no session may be brought up" {})))]
+        (let [c   (#'side-chat/conversation "c-1")
+              dir ((:dir c) c)]
+          (is (= (str (fs/path home "operator")) dir))
+          (is (= (str (fs/path src "bb.edn")) (str (fs/read-link (fs/path dir "bb.edn"))))
+              "its bb.edn is nido's own")
+          (let [md (slurp (str (fs/path dir "CLAUDE.md")))]
+            (is (str/includes? md "clutch `brian`"))
+            (is (str/includes? md "babel, brian"))
+            (is (str/includes? md (str "NIDO_HOME='" home "' bb")) "every verb it gives acts for this clutch"))
+          (is (nil? (:project c)) "it names no project")
+          (is (= "c-1" (:name c)) "each chat is its own conversation")))
+      (finally (fs/delete-tree home) (fs/delete-tree src)))))
+
+(deftest a-chat-keeps-its-conversation-id-in-its-own-directory
+  (let [home (str (fs/create-temp-dir {:prefix "op-home"}))]
+    (try
+      (with-redefs [core/nido-home (constantly home)]
+        (let [legacy (fs/path home "chats" "nido" "operator" "c-1.edn")]
+          (fs/create-dirs (fs/parent legacy))
+          (spit (str legacy) (pr-str {:acp-session-id "acp-1"}))
+          (let [f (:id-file (#'side-chat/conversation "c-1"))]
+            (is (= (str (fs/path (core/nido-root) "side-chats" "c-1" "conversation.edn")) f))
+            (is (= "{:acp-session-id \"acp-1\"}" (slurp f)) "one kept the old way is taken in")
+            (is (not (fs/exists? legacy))))))
+      (finally (fs/delete-tree home)))))
 
 (def ^:private png-bytes
   (byte-array (concat [0x89 0x50 0x4e 0x47 0x0d 0x0a 0x1a 0x0a] (.getBytes "not much of a png"))))
@@ -458,9 +485,11 @@
         ui  (new-chat-in! "/x" "ui")
         ui2 (new-chat-in! "/x" "ui")
         c   #(#'side-chat/conversation %)]
-    (testing "an operator runs in the nido operator session's home, told the operator's words"
+    (testing "an operator runs in the clutch's operator directory, naming no project, told the operator's words"
       (is (= "operator" (:session (c op))))
-      (is (= @#'side-chat/operator-home (:dir (c op))))
+      (is (nil? (:project (c op))))
+      (is (fn? (:dir (c op))))
+      (is (str/ends-with? (:id-file (c op)) (str op "/conversation.edn")))
       (is (= @#'side-chat/instructions (:instructions (c op)))))
     (testing "a UI specialist runs with no :dir in a session named by its chat alone"
       (is (= ui (:session (c ui))))

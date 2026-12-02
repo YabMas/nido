@@ -64,6 +64,7 @@
             [clojure.string :as str]
             [nido.core.domain :as d]
             [nido.platform.admission :as admission]
+            [nido.platform.clutch :as clutch]
             [nido.platform.process :as proc])
   (:import [java.io File]
            [java.lang ProcessHandle]
@@ -515,11 +516,29 @@
   [{:keys [executors default-executor]} t]
   (get executors (or (get-in t [:spec :executor]) default-executor)))
 
+(defn- with-paths
+  "`spec` with each `{{path/<n>}}` in its instructions replaced by the path its `:paths` names
+   under `n`. Those paths are whole values of the spec, which the store answers under the home
+   reading it, so a turn adopt or split carried into another home before it ran is told that
+   home's paths; the text itself is never rewritten where it is kept."
+  [{:keys [paths] :as spec}]
+  (if (and (seq paths) (string? (:instructions spec)))
+    (update spec :instructions
+            str/replace #"\{\{path/([^}]+)\}\}" (fn [[m n]] (or (some-> (get paths n) str) m)))
+    spec))
+
 (defn- launch!
-  "Start run `run` of turn `t` of stream `ws`, a run's stream when `run-stream?`. The run's
+  "Start run `run` of turn `t` of stream `ws`, run `run-id`'s stream when it is given. The run's
    directory is made first, so a directory that is absent proves the run was never started."
-  [{:keys [root default-deadline-ms scope refusals] :as runner} ws t run-stream?]
-  (let [{turn :id run :run spec :spec} t
+  [{:keys [root default-deadline-ms scope refusals] :as runner} ws t run-id]
+  (let [{turn :id run :run} t
+        run-stream? (some? run-id)
+        ;; The spec is as the store answers it: what it names under the home it was committed
+        ;; in is already resolved under this one (core-store), so launch! rebases nothing; the
+        ;; paths it keeps whole are written into its instructions here (`with-paths`). A turn
+        ;; whose text names its home's paths without keeping them is never carried before it
+        ;; starts: adopt and split refuse while one waits.
+        spec     (with-paths (:spec t))
         executor (executor-of runner t)
         tdir (turn-dir root ws turn)
         rdir (run-dir tdir run)]
@@ -549,12 +568,15 @@
               ;; act — whatever the executor: no executor needs to know to say it. A run's turn is
               ;; told its run, never a workstream: it has none to write to. NIDO_CORE_DEADLINE is
               ;; the epoch millisecond the run is ended at, so work inside it (a review loop) can
-              ;; end on its own terms before then rather than be killed mid-step.
-              _ (.putAll (.environment pb) (update-keys (merge env (cond-> {(if run-stream? "NIDO_CORE_RUN" "NIDO_CORE_WS") ws
-                                                                            "NIDO_CORE_TURN" (:id t)
-                                                                            "NIDO_CORE_DEADLINE" (str (+ launched deadline-ms))
-                                                                            "NIDO_ADMISSION_WAIT_FILE" (str (waiting-file rdir))}
-                                                                     (:unit t) (assoc "NIDO_CORE_UNIT" (:unit t))))
+              ;; end on its own terms before then rather than be killed mid-step. And the clutch
+              ;; this core acts for (`clutch/child-env`): the run works in a worktree outside the
+              ;; home, so a nido verb under it would otherwise resolve no clutch from its cwd.
+              _ (.putAll (.environment pb) (update-keys (merge env (clutch/child-env)
+                                                               (cond-> {(if run-stream? "NIDO_CORE_RUN" "NIDO_CORE_WS") ws
+                                                                        "NIDO_CORE_TURN" (:id t)
+                                                                        "NIDO_CORE_DEADLINE" (str (+ launched deadline-ms))
+                                                                        "NIDO_ADMISSION_WAIT_FILE" (str (waiting-file rdir))}
+                                                                 (:unit t) (assoc "NIDO_CORE_UNIT" (:unit t))))
                                                         str))
               ;; A start the host refuses — the core's own fork, under the same limit as every
               ;; run — is that run's outcome. Unreported, the turn would stay running with a
@@ -578,7 +600,7 @@
           :let [rdir (run-dir (turn-dir root ws (:id t)) (or (:run t) 1))]]
     (cond
       (and (= :running (:status t)) (not (.exists (io/file rdir))))
-      (launch! runner ws t (some? (:run state)))
+      (launch! runner ws t (:id (:run state)))
 
       (and (= :cancelled (:status t)) (:ended-by t) (contains? @live [ws (:id t) (:run t)]))
       (end-run! runner ws (:id t) (:run t) (:ended-by t)))))
