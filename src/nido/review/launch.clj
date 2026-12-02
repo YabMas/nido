@@ -221,14 +221,28 @@
    A degenerate reply, once and at once: it is one bad sample of a prompt the same judge answers
    in minutes, and its prefix is no answer to keep — it lacks the schema's closing fields.
 
+   A stall, once and at once: a stream that went silent mid-reading (`judge-idle`) is the vendor's
+   transport hanging, not the prompt, and the same prompt read again usually answers. A second
+   stall goes to the stand-in where the registry names one for it.
+
    Not a 429, whose window is minutes — a short backoff only spends the wait without outlasting it."
   {:capacity          [20000 60000]
-   :degenerate-output [0]})
+   :degenerate-output [0]
+   :stalled           [0]})
 
 (defn- sleep!
   "Seam for tests."
   [ms]
   (Thread/sleep (long ms)))
+
+(def judge-idle
+  "How long a reviewer's log may go without growing before the launch is stopped as stalled.
+
+   Above the longest silence an answering judge keeps: across 242 codex judges that answered, the
+   gap from their last command to their written answer was at most ~13.5 minutes (p95 ~8). A
+   judge that went silent and never answered stayed so until its budget killed it, 20 to 28
+   minutes on."
+  "15m")
 
 (defn- run-one!
   "One reviewer launch over `opts`, its stream to `log-path` from fresh: an earlier attempt's log
@@ -245,6 +259,7 @@
                       :model :strong
                       ;; In whole seconds, rounded up: launch! cuts it to the deadline again anyway.
                       :budget (str (max 1 (quot (+ budget-ms 999) 1000)) "s")
+                      :idle judge-idle
                       :out-file log-path
                       :fresh-log? true}))))
 
@@ -256,35 +271,59 @@
     (= :unavailable (:status report)) (assoc :unavailable (:unavailable report))
     (:usage report)                   (assoc :usage (:usage report))))
 
+(defn- room?
+  "Whether the caller's deadline leaves any of `budget-ms` for another launch."
+  [budget-ms]
+  (pos? (agent/capped-budget-ms budget-ms)))
+
+(defn- keep-stalled-log!
+  "Move a stalled launch's log aside before the same reviewer is run again over `log-path`: the
+   silence it ended in is the only record of where the stream hung."
+  [log-path]
+  (let [aside (str (str/replace log-path #"\.log$" "") "-stalled.log")]
+    (try (when (fs/exists? log-path) (fs/move log-path aside {:replace-existing true}))
+         (catch Exception _ nil))))
+
+(defn- clocked
+  "`r`, a launch's answer, with a stall nothing recovered answered as the clock's: the reviewer
+   was stopped while it ran, not refused before it could, so it reads :timed-out — `:stalled`
+   saying which clock — and never as a reviewer its vendor would not run."
+  [r]
+  (if (= :stalled (get-in r [:unavailable :signal]))
+    (-> r (dissoc :unavailable) (assoc :timed-out true :stalled (get-in r [:unavailable :message])))
+    r))
+
 (defn- run-within!
   "`run-reviewer!` over a launch budget already settled: the primary, its transient retries, and
-   its stand-in."
-  [reviewer opts log-path judged-by]
+   its stand-in, each launched only while the deadline leaves room."
+  [reviewer {:keys [budget-ms] :as opts} log-path judged-by]
   (let [r        (loop [retried {}]
                    (let [r     (ran (run-one! reviewer opts log-path) log-path judged-by)
                          sig   (get-in r [:unavailable :signal])
                          waits (get transient-retries-ms sig)
                          n     (get retried sig 0)]
-                     (if (< n (count waits))
-                       (do (sleep! (nth waits n)) (recur (assoc retried sig (inc n))))
+                     (if (and (< n (count waits)) (room? budget-ms))
+                       (do (sleep! (nth waits n))
+                           (when (= :stalled sig) (keep-stalled-log! log-path))
+                           (recur (assoc retried sig (inc n))))
                        r)))
         stand-in (agent/stand-in reviewer)
         u        (:unavailable r)]
-    (if (contains? (:on stand-in) (:signal u))
-      (let [who  (:agent stand-in)
-            log' (stand-in-log log-path who)]
-        (ran (run-one! who opts log') log'
-             {:reviewer   who
-              :executes?  (executes? who)
-              :instead-of reviewer
-              :because    (:message u)}))
-      r)))
+    (clocked
+     (if (and (contains? (:on stand-in) (:signal u)) (room? budget-ms))
+       (let [who  (:agent stand-in)
+             log' (stand-in-log log-path who)]
+         (ran (run-one! who opts log') log'
+              {:reviewer   who
+               :executes?  (executes? who)
+               :instead-of reviewer
+               :because    (:message u)}))
+       r))))
 
 (def judge-budget
-  "The wall clock one reviewer launch runs under when its caller names none. A judge only reads
-   and reports; one still reading after this long is not about to answer, and before this cap
-   existed a judge ran unbounded — 66 minutes on one baseline round — while its loop's declared
-   budget bounded only the amenders."
+  "The wall clock one reviewer launch runs under when its caller names none — a diff round or a
+   probe; a record loop's judges run under the run's own :budget. A judge only reads and reports,
+   and before this cap existed one ran unbounded: 66 minutes on one baseline round."
   "30m")
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
@@ -307,10 +346,13 @@
    waits, over the same log, and only the last attempt is answered for. Still refused, it returns
    :unavailable like any other signal.
 
-   Every launch runs under `:budget` (`judge-budget` when absent), cut to what the caller's
-   `agent/*deadline-ms*` leaves. A launch killed on it answers :timed-out true and is neither
-   retried nor handed to a stand-in: the clock, not the vendor, stopped it. With nothing left on
-   the deadline nothing is launched, and the answer is :timed-out with :exit -1."
+   Every launch runs under `:budget` (`judge-budget` when absent) and `judge-idle`, each cut to
+   what the caller's `agent/*deadline-ms*` leaves, and no retry or stand-in is launched once that
+   leaves nothing. A launch killed on its budget answers :timed-out true: it was still working,
+   and another launch would work as long. One stopped on `judge-idle` is a stall, retried and
+   then stood in for like a refusal; a stall nothing recovered answers :timed-out true with
+   :stalled, the line saying so. With nothing left on the deadline nothing is launched, and the
+   answer is :timed-out with :exit -1."
   [{:keys [reviewer log-path budget] :as opts}]
   (let [reviewer  (or reviewer (agent/default-agent))
         budget-ms (agent/capped-budget-ms (agent/parse-budget-ms (or budget judge-budget)))

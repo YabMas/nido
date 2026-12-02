@@ -3739,12 +3739,12 @@
    them apart draws the wrong conclusion from the same blank line.
 
    `:schema`, the schema's JSON text, replaces `kind`'s for a round whose answer is shaped by what it
-   was shown; `kind` still names the parse.
+   was shown; `kind` still names the parse. `:budget` is the judge's wall clock, the run's own.
 
    The prompt goes beside the answer as `<label>-prompt.txt`: the judge is handed it on stdin, so
    neither transcript holds it, and what a judge was told about grants and earlier asks is otherwise
    only re-derivable from the source at the machinery's revision."
-  [{:keys [cwd run-id kind prompt label reviewer schema]}]
+  [{:keys [cwd run-id kind prompt label reviewer schema budget]}]
   (try
     (let [dir (cstate/run-dir run-id)
           _   (fs/create-dirs dir)
@@ -3760,10 +3760,10 @@
           prompt      (str (judge-reading kind) prompt)]
       (spit schema-path (or schema (schemas kind)))
       (spit (str (fs/path dir (str n "-prompt.txt"))) prompt)
-      (let [{:keys [exit judged-by unavailable timed-out] ran-log :log-path}
+      (let [{:keys [exit judged-by unavailable timed-out stalled] ran-log :log-path}
             (launch/run-reviewer! {:reviewer reviewer :cwd cwd :schema-path schema-path
                                   :out-path out-path :log-path log-path
-                                  :prompt prompt})
+                                  :prompt prompt :budget budget})
             who (name (:reviewer judged-by))]
         ;; :codex-failed names the outcome whichever reviewer ran: it is the
         ;; lanes' vocabulary for a judge that did not answer, and the detail is
@@ -3774,7 +3774,8 @@
           ;; Before the others: a killed judge also exited non-zero and wrote nothing, and what
           ;; stopped it was the clock, which neither of those outcomes says.
           timed-out                   {:outcome :timed-out
-                                       :detail (str who " was killed on its wall-clock budget — see " ran-log)}
+                                       :detail (str (or stalled (str who " was killed on its wall-clock budget"))
+                                                    " — see " ran-log)}
           unavailable                 {:outcome :reviewer-unavailable
                                        :detail (str who " could not be run: " (:message unavailable))}
           (not (zero? exit))          {:outcome :codex-failed
@@ -4282,7 +4283,7 @@
    hold (`moved-since`). A record reading as that one in all but its provenance launches no judge,
    and is answered by the verdict that one reached (`carried-review`)."
   [{:keys [cwd code-cwd run-id label disputes baseline settled excluded listing subject-identities
-           reviewer prior stale running refuted-with executed] :as opts}]
+           reviewer prior stale running refuted-with executed budget] :as opts}]
   (if-let [[project ws-id] (ledger-of opts)]
     (if-let [baseline (or baseline (ws/latest-entry project ws-id :baseline))]
       (if (baseline-round-worth-running? baseline)
@@ -4304,7 +4305,7 @@
                       owed     (clauses-owed baseline asked)
                       checks   (set (keys (apply dissoc (settled/subjects baseline) (keys outside))))
                       round    {:cwd code-cwd :run-id run-id :kind :baseline-review
-                                :label label :reviewer reviewer
+                                :label label :reviewer reviewer :budget budget
                                 :schema (baseline-review-schema owed)}
                       prompt   (baseline-prompt {:baseline baseline
                                                  :disputes disputes
@@ -4470,7 +4471,7 @@
    deciding judge runs. Returns one `{:stratum :vocabulary :reading}` per named stratum the listing
    declares, in the design's order; a judge that did not answer leaves its outcome as the reading, so
    the round decides without it and says so. Nothing here writes."
-  [{:keys [code-cwd run-id label reviewer design listing]}]
+  [{:keys [code-cwd run-id label reviewer design listing budget]}]
   (let [levels (keep #(level-of listing %) (:strata design))]
     (->> levels
          (mapv (fn [{:keys [id] :as level}]
@@ -4478,7 +4479,7 @@
                    (let [n      (last (str/split id #"/"))
                          result (judged (run-round! {:cwd code-cwd :run-id run-id :kind :stratum-reading
                                                      :label (str (or label "design-decision") "-stratum-" n)
-                                                     :reviewer reviewer
+                                                     :reviewer reviewer :budget budget
                                                      :prompt (stratum-prompt {:level level :design design})})
                                         #(parse-stratum-reading % id))]
                      {:stratum    id
@@ -4631,7 +4632,7 @@
    {:outcome :code-moved :answer <the decision>} instead. Either way a round whose tree moved carries
    `:tree-moved` (`tree-moved`), for the report; the caller takes it off before appending."
   [{:keys [cwd code-cwd run-id label disputes design settled listing subject-identities
-           reviewer prior stale executed] :as opts}]
+           reviewer prior stale executed budget] :as opts}]
   (if-let [[project ws-id :as ledger] (ledger-of opts)]
     (if-let [design (or design (newest-design project ws-id))]
       (or (unverified-premise project ws-id design)
@@ -4652,7 +4653,7 @@
                 ;; each level concluded is in front of it. A design naming none reads none.
                 levels   (when (seq (:strata design))
                            (read-levels! {:code-cwd code-cwd :run-id run-id :label label
-                                          :reviewer reviewer :design design
+                                          :reviewer reviewer :design design :budget budget
                                           :listing  (or listing (design-check/elements project code-cwd))}))
                 relation (relation-yardstick design baseline)
                 ;; What the design rests on of the survey it cites — the one reading of it, which
@@ -4676,7 +4677,7 @@
                           :fixed    (generation-fixed project ws-id design)
                           :premises premises}
                 round    {:cwd code-cwd :run-id run-id :kind :design-decision
-                          :label label :reviewer reviewer
+                          :label label :reviewer reviewer :budget budget
                           :schema (design-decision-schema design relation
                                                           (clauses-owed design (decision-asked design settled))
                                                           premises)}
@@ -8401,7 +8402,7 @@
         judged  (when-not (or lost reused)
                   (baseline-review!
                    {:cwd cwd :ledger ledger :code-cwd code-cwd :run-id run-id
-                    :reviewer judge
+                    :reviewer judge :budget (get-in ctx [:config :budget])
                     :executed (executed-readings ctx subject judge)
                     :baseline subject
                     :settled settled
@@ -10432,7 +10433,7 @@
         judged  (when-not (or lost reused)
                   (design-decision!
                    {:cwd cwd :ledger ledger :code-cwd code-cwd :run-id run-id
-                    :reviewer judge
+                    :reviewer judge :budget (get-in ctx [:config :budget])
                     :executed (executed-readings ctx design judge)
                     :design design :settled settled :prior prior :listing listing
                     :stale (merge inherited (stale-questions ctx))

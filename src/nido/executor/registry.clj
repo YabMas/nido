@@ -31,11 +31,12 @@
 (def ^:private stand-ins
   "Who judges instead when an agent could not be run, and on which of its refusals.
 
-   Only codex's quota. A quota does not lift until a date, often days out, and the review it blocks
-   is one another vendor's model can do. A credential is answered by logging in, and switching
-   judges over one would keep a broken login hidden behind reviews that go on succeeding. A 429
-   passes in minutes, and capacity is retried on the same agent."
-  {:codex {:agent :claude :on #{:usage-limit}}})
+   Codex's quota, and codex's stream stalling again on the relaunch of a stalled one. A quota does
+   not lift until a date, often days out, and the review it blocks is one another vendor's model
+   can do; a stream that hung twice on one prompt is the same. A credential is answered by
+   logging in, and switching judges over one would keep a broken login hidden behind reviews that
+   go on succeeding. A 429 passes in minutes, and capacity is retried on the same agent."
+  {:codex {:agent :claude :on #{:usage-limit :stalled}}})
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   executors

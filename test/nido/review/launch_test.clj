@@ -222,7 +222,72 @@
     (is (= 1 (count calls)))
     (is (empty? slept))))
 
-(deftest a-judge-killed-on-its-budget-is-neither-retried-nor-stood-in-for
+(def stalled {:signal :stalled :message "codex was stopped: it wrote nothing for 15m"})
+
+(deftest a-stalled-judge-is-relaunched-once-at-once
+  (let [{:keys [exit timed-out calls slept]} (attempted {:codex [{:unavailable stalled} :answered]})]
+    (is (zero? exit))
+    (is (not timed-out))
+    (is (= [[:codex "stack-round-1.log"] [:codex "stack-round-1.log"]] calls))
+    (is (= [0] slept))))
+
+(deftest a-judge-that-stalls-again-is-stood-in-for
+  (let [{:keys [exit judged-by calls]} (attempted {:codex [{:unavailable stalled}]})]
+    (is (zero? exit))
+    (is (= [[:codex "stack-round-1.log"] [:codex "stack-round-1.log"] [:claude "stack-round-1-claude.log"]]
+           calls))
+    (is (= {:reviewer :claude :executes? false :instead-of :codex :because (:message stalled)} judged-by))))
+
+(deftest a-stall-nothing-recovered-is-answered-as-the-clock
+  (let [{:keys [timed-out unavailable calls] why :stalled}
+        (attempted {:claude [{:unavailable stalled}]} {:reviewer :claude})]
+    (is (= 2 (count calls)) "relaunched once; claude has no stand-in")
+    (is timed-out "the round's outcome is the clock's, never a reviewer its vendor refused")
+    (is (= (:message stalled) why))
+    (is (nil? unavailable))))
+
+(deftest a-judge-launches-under-its-idle-clock
+  (let [idles (atom [])
+        dir   (str (fs/create-temp-dir))]
+    (with-redefs [agent/launch! (fn [{:keys [idle]}] (swap! idles conj idle) {:status :answered :exit-code 0})]
+      (launch/run-reviewer! {:cwd dir :prompt "p" :schema-path (doto (str dir "/s.json") (spit "{}"))
+                             :out-path (str dir "/o.json") :log-path (str dir "/r.log")}))
+    (is (= [launch/judge-idle] @idles))))
+
+(deftest a-stall-is-not-relaunched-once-the-deadline-leaves-nothing
+  (let [dir   (str (fs/create-temp-dir))
+        log   (str dir "/r.log")
+        calls (atom 0)]
+    (with-redefs [agent/launch! (fn [{:keys [out-file]}]
+                                  (swap! calls inc)
+                                  (spit out-file "hung here")
+                                  (Thread/sleep 300)
+                                  {:status :unavailable :exit-code 143 :unavailable stalled})]
+      (let [r (binding [agent/*deadline-ms* (+ (System/currentTimeMillis) 200)]
+                (launch/run-reviewer! {:reviewer :codex :cwd dir :prompt "p"
+                                       :schema-path (doto (str dir "/s.json") (spit "{}"))
+                                       :out-path (str dir "/o.json") :log-path log}))]
+        (is (= 1 @calls) "neither the relaunch nor the stand-in")
+        (is (:timed-out r))
+        (is (fs/exists? log) "nothing was relaunched over it")))))
+
+(deftest a-relaunch-keeps-the-stalled-transcript-aside
+  (let [dir (str (fs/create-temp-dir))
+        log (str dir "/r.log")
+        n   (atom 0)]
+    (with-redefs [agent/launch! (fn [{:keys [out-file]}]
+                                  (spit out-file (str "attempt " (swap! n inc)))
+                                  (if (= 1 @n)
+                                    {:status :unavailable :exit-code 143 :unavailable stalled}
+                                    {:status :answered :exit-code 0}))
+                  launch/sleep! (fn [_])]
+      (launch/run-reviewer! {:reviewer :codex :cwd dir :prompt "p"
+                             :schema-path (doto (str dir "/s.json") (spit "{}"))
+                             :out-path (str dir "/o.json") :log-path log}))
+    (is (= "attempt 1" (slurp (str dir "/r-stalled.log"))) "where the stream hung")
+    (is (= "attempt 2" (slurp log)))))
+
+(deftest a-judge-killed-on-its-budget-while-working-is-not-relaunched
   (let [{:keys [timed-out unavailable calls budgets]}
         (attempted {:codex [{:status :timed-out :exit-code 143}]} {:budget "2m"})]
     (is timed-out)
@@ -232,6 +297,7 @@
 
 (deftest a-judge-runs-under-the-default-budget-cut-to-the-deadline
   (is (= ["1800s"] (:budgets (attempted {}))) "judge-budget when the caller names none")
+  (is (= ["3600s"] (:budgets (attempted {} {:budget "60m"}))) "the caller's, when it names one")
   (let [[b] (binding [agent/*deadline-ms* (+ (System/currentTimeMillis) 60000)]
               (:budgets (attempted {})))]
     (is (<= 55 (parse-long (str/replace b "s" "")) 60) "cut to what the deadline leaves")))

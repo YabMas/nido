@@ -331,6 +331,30 @@
     (is (re-find #"^exec \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\nrg x\n" (slurp log))
         "the adapter keeps each line: the exec header carries the time it was seen")))
 
+;; ── :idle — a stream gone silent ───────────────────────────────────────────
+
+(deftest a-call-silent-past-its-idle-is-stopped-as-stalled
+  (let [dir (fs/create-temp-dir)
+        log (str (fs/path dir "l.log"))
+        bin (script dir "cat >/dev/null; echo working; sleep 60")
+        t0  (System/currentTimeMillis)
+        r   (agent/launch! {:agent :codex :tools :read-only :cwd (str dir) :first-message "p"
+                            :bin bin :budget "60s" :idle "2s" :out-file log})]
+    (is (= :unavailable (:status r)))
+    (is (= :stalled (-> r :unavailable :signal)))
+    (is (str/includes? (-> r :unavailable :message) "wrote nothing for 2s"))
+    (is (not (:timed-out? r)) "the budget did not stop it")
+    (is (< (- (System/currentTimeMillis) t0) 30000) "stopped by its silence, long before its budget")))
+
+(deftest a-call-that-keeps-writing-is-not-stalled
+  (let [dir (fs/create-temp-dir)
+        log (str (fs/path dir "l.log"))
+        bin (script dir "cat >/dev/null; for i in 1 2 3 4 5 6 7 8; do echo tick $i; sleep 0.5; done")
+        r   (agent/launch! {:agent :codex :tools :read-only :cwd (str dir) :first-message "p"
+                            :bin bin :budget "60s" :idle "2s" :out-file log})]
+    (is (not= :stalled (-> r :unavailable :signal)) "4s of output, never 2s without")
+    (is (str/includes? (slurp log) "tick 8") "ran to its end")))
+
 ;; ── a log read again ────────────────────────────────────────────────────────
 
 (deftest a-log-is-read-again-by-the-agent-that-wrote-it

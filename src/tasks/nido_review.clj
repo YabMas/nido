@@ -1654,7 +1654,7 @@
    :nothing-to-review "every diff was empty — nothing was read, so this is not a clean bill; check the base you passed"
    :review-failed "the reviewer broke — this is not a clean bill, and the branch is unjudged"
    :reviewer-unavailable "the reviewer could not be run — every target it did not read is unjudged, and a loop launched in the next five minutes is refused rather than sent to the same wall"
-   :timed-out "a reviewer was killed on its wall-clock budget, or the run reached its own — every target not read by then is unjudged; re-run with more room (:wall-clock) if the work is worth it"
+   :timed-out "a reviewer was killed on its wall-clock budget, or went silent and stayed so on its relaunch, or the run reached its own :wall-clock — every target not read by then is unjudged; a longer :wall-clock helps only the last, since it can shorten a launch but never lengthen one"
    :warden-indeterminate "the warden returned no decision, so nothing was attributed and no repair was attempted — re-run"
    :workspace-drifted "the working copy moved after the reviewers read it, so no further repair could land on the tree they judged — the repairs that landed first are kept; re-run"
    :usage-limited "the account's usage limit refused an agent the run needed, so nothing past that point was decided — no relaunch was attempted, since it meets the same limit; re-run after the reset named above"
@@ -2237,7 +2237,7 @@
    :ledger-lost "the workstream this run was judging stopped resolving from its worktree mid-run — the session was restarting under it; nothing is missing, so re-run once the session is back up"
    :codex-failed "the judge did not run — this is NOT a clean result"
    :reviewer-unavailable "the judge's vendor would not run it, retries included — the judge phase's detail quotes why; NOT a clean result"
-   :timed-out "the judge was killed on its wall-clock budget, or the run reached its own — nothing was recorded as verified; NOT a clean result"
+   :timed-out "the judge was killed on the run's :budget, or went silent and stayed so on its relaunch and its stand-in, or the run reached its :wall-clock — the judge phase's detail says which; nothing was recorded as verified; NOT a clean result"
    :no-output  "the judge ran and wrote nothing — NOT a clean result"
    :unusable-answer "the judge answered, but not in a form a record accepts"
    :round-crashed "the round threw before it could degrade"
@@ -2597,8 +2597,8 @@
 
    No default cap, for the same reason the diff loop has none: the run ends when
    it converges, escalates, retreats, stalls or fails. `:max-iters` only caps it
-   when a caller asks. `:budget` bounds each amender launch, `launch/judge-budget`
-   each judge's, and `:wall-clock` (`default-run-wall-clock`) the whole run: with
+   when a caller asks. `:budget` bounds each judge and amender launch, `launch/judge-idle`
+   each judge's silence, and `:wall-clock` (`default-run-wall-clock`) the whole run: with
    the iteration count uncapped, those clocks are what stands between a hung
    agent and a loop that never returns.
 

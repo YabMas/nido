@@ -164,6 +164,20 @@
                 (recur (second why))
                 (do (.write out (str line)) (.flush out) why)))))))))
 
+(defn- silent-for?
+  "Block until `proc` exits — nil — or the file at `log-path` has not grown for `idle-ms` while
+   it runs — true. Polled, so a silence is caught up to a tenth of `idle-ms` (at most 30s) late."
+  [^Process proc log-path idle-ms]
+  (let [poll-ms (min 30000 (max 100 (quot idle-ms 10)))
+        size    #(if (fs/exists? log-path) (fs/size log-path) -1)]
+    (loop [seen (size) since (System/currentTimeMillis)]
+      (Thread/sleep poll-ms)
+      (when (.isAlive proc)
+        (let [now (System/currentTimeMillis) s (size)]
+          (cond (not= s seen)                (recur s now)
+                (>= (- now since) idle-ms)   (.isAlive proc)
+                :else                        (recur seen since)))))))
+
 (def ^:private drain-ms
   "How long the call's stream may stay open once its process has exited."
   10000)
@@ -191,12 +205,12 @@
 
 (defn- settle
   "The report: the adapter's `reading` of the log under what the process said."
-  [reading {:keys [exit timed-out? degenerate agent schema session-id log-path]}]
+  [reading {:keys [exit timed-out? degenerate stalled agent schema session-id log-path]}]
   (let [answered? (and (= :answered (:status reading))
                        (= 0 exit)
                        (or (not schema) (coll? (:answer reading))))
         status    (cond timed-out?                      :timed-out
-                        degenerate                      :unavailable
+                        (or degenerate stalled)         :unavailable
                         answered?                       :answered
                         (= :unavailable (:status reading)) :unavailable
                         :else                           :failed)]
@@ -207,6 +221,9 @@
       degenerate (assoc :unavailable {:signal :degenerate-output
                                       :message (str (name agent) " was stopped: its stream turned degenerate ("
                                                     (name degenerate) ")")})
+      stalled    (assoc :unavailable {:signal :stalled
+                                      :message (str (name agent) " was stopped: it wrote nothing for "
+                                                    stalled)})
       (= :failed status)
       (assoc :why (or (some-> (:result-text reading) str str/trim not-empty)
                       (:last-line reading)
@@ -220,7 +237,8 @@
 
    Nothing the agent starts may outlive the call — nobody is left to come back to a headless run
    — so its adapter offers it no background tasks and no self-scheduling, and lifts the provider's
-   own idle ceiling on pending work: the budget is the one clock.
+   own idle ceiling on pending work: the budget, and the caller's :idle where it names one, are
+   its clocks.
 
    `call`, provider-neutral:
      :agent          the agent to run (default: the one a turn runs on by default)
@@ -238,6 +256,9 @@
      :session-id     the resume handle, recorded under or — :resume? — continued
      :budget         REQUIRED. \"30m\" / \"2h\"; absent or unreadable is refused before anything is
                      spawned, cut to what `*deadline-ms*` leaves
+     :idle           optional, \"15m\": the call is stopped once its log has not grown for this
+                     long, and answers :unavailable with signal :stalled — a stream that went
+                     silent, told apart from a call still working when its budget ran out
      :out-file       the log this call's stream goes to, instead of the run's shared agent.log
      :fresh-log?     start the log empty rather than appending to what earlier calls wrote
      :err-file       where stderr goes; absent, it is merged into the log
@@ -258,10 +279,11 @@
    Where the host places jobs the agent runs in a transient scope of its own
    (`nido.platform.process/place`), owned by {:kind :agent :parts [<run-id, else the log>]}, under
    the caps of a core run (`nido.platform.process/run-limits`); it stays this process's child."
-  [{:keys [agent run-id cwd budget out-file err-file env out-path schema session-id fresh-log?] :as call}]
+  [{:keys [agent run-id cwd budget idle out-file err-file env out-path schema session-id fresh-log?] :as call}]
   (let [;; BEFORE the spawn, and that ordering is the whole point: refused after it, the agent
         ;; would already be running with no timer to stop it.
         budget-ms (capped-budget-ms (parse-budget-ms budget))
+        idle-ms   (some-> idle parse-budget-ms)
         agent     (call-agent agent)
         caller    (caller-of agent)
         log-path  (or out-file (when run-id (cstate/run-agent-log run-id))
@@ -331,14 +353,21 @@
           (failed -1 (str "could not start " (name agent) ": " (ex-message proc)))
           (let [jproc     ^Process (:proc proc)
                 timed-out (atom false)
+                stalled   (atom nil)
+                kill!     (fn []
+                            (p/destroy proc)
+                            (Thread/sleep 10000)
+                            (when (.isAlive jproc)
+                              (p/destroy-tree proc)))
                 timer     (future
                             (Thread/sleep budget-ms)
                             (when (.isAlive jproc)
                               (reset! timed-out true)
-                              (p/destroy proc)
-                              (Thread/sleep 10000)
-                              (when (.isAlive jproc)
-                                (p/destroy-tree proc))))]
+                              (kill!)))
+                watch     (when idle-ms
+                            (future (when (silent-for? jproc log-path idle-ms)
+                                      (reset! stalled idle)
+                                      (kill!))))]
             (nprocess/with-child-registered
               jproc
               (fn []
@@ -363,7 +392,9 @@
                                        (stop! jproc)
                                        [::copy-failed (str "could not keep " (name agent) "'s output: "
                                                            (ex-message e))])))
-                      exit       (try (:exit @proc) (finally (future-cancel timer)))
+                      exit       (try (:exit @proc)
+                                          (finally (future-cancel timer)
+                                                   (some-> watch future-cancel)))
                       ;; Bounded: a command the agent left running can hold its stdout open past
                       ;; the agent itself, and nothing would ever end that wait. Abandoned, the
                       ;; copy writes nothing more to the log, which a later call may share.
@@ -380,7 +411,7 @@
                                                              (ex-message e))})))
                       report     (settle reading
                                          (assoc facts :exit exit :timed-out? @timed-out
-                                                :degenerate degenerate))]
+                                                :degenerate degenerate :stalled @stalled))]
                   (if (and out-path (= :answered (:status report)))
                     (try (write-answer! out-path (:answer report))
                          report

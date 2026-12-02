@@ -33,9 +33,11 @@ the session already understands, which the review loops then check. From then on
 workstream's conductor in the core directs it. A trigger's fire opens its unit in the core
 directly.
 
-Every review judge launch runs under a wall clock (30m by default, cut to the loop's deadline),
-and the review loops stop at a total wall clock (`:wall-clock`, 2h by default) with status
-`:timed-out`. A timed-out judge records no verdict.
+Every review judge launch runs under a wall clock (a record loop's `:budget`, 30m by default, cut
+to the loop's deadline), and one whose transcript stays silent for 15m is stopped and relaunched
+once, then handed to its stand-in, while the deadline leaves room. The review loops stop at a total
+wall clock (`:wall-clock`, 2h by default) with status `:timed-out`. A timed-out judge records no
+verdict.
 
 ### Shell wrapper (TUI launcher + verb dispatch + cd-handoff)
 
