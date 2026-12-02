@@ -2583,13 +2583,7 @@
    "RULE ON EVERY CLAIM YOU ARE ASKED TO CHECK — the claims above, and none listed\n"
    "as outside this round's checks. Each one ends up confirmed, named by a finding,\n"
    "or in unchecked with why it cannot be checked here. A claim left without a\n"
-   "ruling is left to the next round, and a proceed over it does not stand.\n\n"   (when-let [accepted (seq (:accepted-unchecked design))]
-     (str "A PERSON ACCEPTED " (str/join ", " (map #(str "[" (:id %) "]") accepted))
-          " AS UNCHECKED (:accepted-unchecked):\n"
-          "the evidence for them is owed to the build or the landing, and the person has\n"
-          "said the design goes on without it. Where you cannot check one here, put it in\n"
-          "unchecked with why — that is not a defect, and no finding or ask is owed for it.\n"
-          "Where you can refute one, the counterexample is a finding like any other.\n\n"))
+   "ruling is left to the next round, and a proceed over it does not stand.\n\n"
    "asks states what the human still has to answer, with everything you derived\n"
    "already taken off the table — and with it what the record's open notes state is\n"
    "decided and what a grant or a person's answer already covers.\n"
@@ -3709,22 +3703,27 @@
                           (update :findings fold-mismatch ruled omitted overclaim declared))
         (and (seq wrong) (= :proceed (:recommend decision))) (assoc :recommend :amend)))))
 
-(def ^:private judge-reading
-  "How a record judge runs jj, ahead of every prompt `run-round!` sends. A judge reads the
-   predecessor revision with jj unprompted; without the flag jj snapshots the working copy first,
-   the read-only sandbox denies that lock write, and the claim it was reading for comes back
+(defn- judge-reading
+  "How a record judge of round `kind` runs jj, ahead of every prompt `run-round!` sends. A judge
+   reads the predecessor revision with jj unprompted; without the flag jj snapshots the working copy
+   first, the read-only sandbox denies that lock write, and the claim it was reading for comes back
    unchecked for a reason that has nothing to do with the claim. First rather than last, because
    the prompts end on the list the judge's answer is drawn from.
 
    No REPL for the same reason: a judge handed a claim about runtime behaviour reaches for
    `clj-nrepl-eval`, which fails creating its temp file in the sandbox, and it then demoted a claim
-   whose every clause it had held."
+   whose every clause it had held. What a claim only a running process could settle is differs: of
+   a survey it is out-of-code; of a design (:design-decision) it is what the change will build, which
+   its prompt rules owed."
+  [kind]
   (str "Run every jj command with --ignore-working-copy (`jj --ignore-working-copy log …`,\n"
        "`jj --ignore-working-copy file show -r <rev> -- <path>`), or jj tries to snapshot\n"
        "the working copy and the read-only sandbox denies the lock write.\n\n"
        "No REPL is reachable from this review: `clj-nrepl-eval` and every other nREPL\n"
-       "client fail in the read-only sandbox. Do not reach for one. Rule from the code;\n"
-       "a claim only a running process could settle is unchecked, cause out-of-code.\n\n"))
+       "client fail in the read-only sandbox. Do not reach for one. Rule from the code"
+       (if (= :design-decision kind)
+         ".\n\n"
+         ";\na claim only a running process could settle is unchecked, cause out-of-code.\n\n")))
 
 (defn- run-round!
   "One read-only reviewer pass over a record — `:reviewer`, or codex, with
@@ -3758,7 +3757,7 @@
           schema-path (str (fs/path dir (str n "-schema.json")))
           out-path    (str (fs/path dir (str n "-out.json")))
           log-path    (str (fs/path dir (str n ".log")))
-          prompt      (str judge-reading prompt)]
+          prompt      (str (judge-reading kind) prompt)]
       (spit schema-path (or schema (schemas kind)))
       (spit (str (fs/path dir (str n "-prompt.txt"))) prompt)
       (let [{:keys [exit judged-by unavailable timed-out] ran-log :log-path}
@@ -5816,10 +5815,13 @@
    each gave — `{id {:n n :reasons [reason ...]}}`, reasons oldest first, for every id whose newest
    reading in `judgements`, oldest first, declared it unchecked.
 
-   Since the last refutation, not in a row: a confirmation or an :owed ruling between two unchecked
+   Since the last refutation or :owed ruling, not in a row: a confirmation between two unchecked
    readings shows a judge can sometimes rule, not that the evidence is in the code, and a subject
    alternating confirmed and unchecked otherwise never reaches a pair or its amender. A refutation
-   ends the count, because the amender then has the subject and what it writes is another claim. A
+   ends the count, because the amender then has the subject and what it writes is another claim. An
+   :owed ruling ends it too: it rules the claim a sound commitment whose evidence the build or the
+   landing produces, so that no reading finds that evidence in the code is what owed means, not a
+   defect of the record. A judgement that both owes a subject and lists it unchecked has owed it. A
    reading unchecked because a tool failed (:tool-failure) is not counted — it says nothing about
    the claim, and no amender repairs a sandbox — though it still leaves the newest reading unchecked
    (`n` may be 0).
@@ -5831,12 +5833,13 @@
   [judgements]
   (let [[counts newest]
         (reduce (fn [[counts newest] {:keys [confirmed owed findings unchecked]}]
-                  (let [refuted (mapcat refuted-ids findings)]
+                  (let [refuted   (mapcat refuted-ids findings)
+                        unchecked (remove (comp (set owed) :id) unchecked)]
                     [(reduce (fn [cs {:keys [id reason]}]
                                (-> cs
                                    (update-in [id :n] (fnil inc 0))
                                    (update-in [id :reasons] (fnil conj []) reason)))
-                             (apply dissoc counts refuted)
+                             (apply dissoc counts (concat refuted owed))
                              (remove :tool-failure unchecked))
                      (merge newest
                             (zipmap (concat confirmed owed refuted) (repeat :ruled))
@@ -5846,31 +5849,27 @@
                      (when (= :unchecked ruling) [id (get counts id {:n 0 :reasons []})])))
           newest)))
 
-(defn ^{:malli/schema [:function
-                       [:=> [:cat :map [:map-of :string :map]] [:vector :map]]
-                       [:=> [:cat :map [:map-of :string :map] [:set :string]] [:vector :map]]]}
+(defn ^{:malli/schema [:=> [:cat :map [:map-of :string :map]] [:vector :map]]}
   unsettled-findings
-  "A finding for each subject `record` declared unchecked that `running` (`unchecked-running`, this
-   judgement included) counts at `unsettled-after` or more — handed to the amender to rule on,
-   because the judge cannot and would be asked again every round while the record is called
-   sufficient over it.
+  "A finding for each subject a baseline `record` declared unchecked that `running`
+   (`unchecked-running`, this judgement included) counts at `unsettled-after` or more — handed to
+   the amender to rule on, because the judge cannot and would be asked again every round while the
+   record is called sufficient over it.
 
-   None for an id in `accepted`, the claims a person decided (`person-decided`): accepted as
-   unchecked, or held by their grant. Every repair the finding offers — rewording
-   it, moving it to :open, dropping it — changes what they decided, which the amend guard refuses.
+   A baseline's only. A design claim no reading can settle is one whose evidence the build or the
+   landing produces: owed, which its judge rules it, and nothing an amender could repair.
 
    :unsettled is the run's length and :reasons each reading's; :cites is empty, since what the
    finding points at is the subject's absence of evidence, which no site holds."
-  ([record running] (unsettled-findings record running #{}))
-  ([record running accepted]
-   (vec (for [{:keys [id]} (:unchecked record)
-              :let [{:keys [n reasons]} (get running id)]
-              :when (and n (>= n unsettled-after) (not (contains? accepted id)))]
-          {:claim-id  id
-           :claim     (str "[" id "] has come back unchecked " n " readings running")
-           :unsettled n
-           :reasons   (vec reasons)
-           :cites     []}))))
+  [record running]
+  (vec (for [{:keys [id]} (:unchecked record)
+             :let [{:keys [n reasons]} (get running id)]
+             :when (and n (>= n unsettled-after))]
+         {:claim-id  id
+          :claim     (str "[" id "] has come back unchecked " n " readings running")
+          :unsettled n
+          :reasons   (vec reasons)
+          :cites     []})))
 
 (defn- unsettled-claims
   "The claims of `baseline` among `findings` that no reading could rule on (`unsettled-findings`),
@@ -5884,10 +5883,9 @@
           findings)))
 
 (defn- unsettled-block
-  "What a `kind` (:baseline or :design) amender is told about the subjects among `findings` no
-   reading could rule on, or nil when there are none. A design parks what it has not determined
-   under :open, and has no :withdrawn: a claim dropped from one is a retreat, measured as one."
-  [kind findings]
+  "What a baseline amender is told about the subjects among `findings` no reading could rule on, or
+   nil when there are none."
+  [findings]
   (when-let [ids (seq (distinct (mapcat #(when (:unsettled %) (or (seq (:claim-ids %)) [(:claim-id %)]))
                                         findings)))]
     (str "\n\nA SUBJECT NO READING CAN RULE ON. "
@@ -5895,22 +5893,15 @@
          " came back unchecked reading after\n"
          "reading: what it asserts is not in the code — production history, the contents of a\n"
          "database — so the judge cannot settle it, asks again every round, and the record is\n"
-         (if (= :design kind) "called sound" "called sufficient")
-         " over it unruled. A further reading will not have the evidence\n"
+         "called sufficient over it unruled. A further reading will not have the evidence\n"
          "either. Rule on it here, one of three ways:\n\n"
          "  - REWORD it to what the code shows, so the next reading can confirm or refute it.\n"
-         (if (= :design kind)
-           (str "  - MOVE what the code cannot show into :open — declared, not determined —\n"
-                "    keeping in the subject only what the code shows, or removing it if that is nothing.\n"
-                "  - DROP it, when no other claim, element or derivation in the record rests on it.\n\n"
-                "A claim removed either way is reported to a human as a retreat; say why in the\n"
-                ":open entry that takes its place.")
-           (str "  - MOVE what the code cannot show into :unknowns — declared, not determined —\n"
-                "    keeping in the subject only what the code shows, or removing it if that is nothing.\n"
-                "  - DROP it, when no other claim, element or derivation in the record rests on it.\n\n"
-                "A claim removed either way is named under :withdrawn with why, and is reported to a\n"
-                "human as a withdrawal carrying your reason. Removed without one, it is reported as a\n"
-                "claim dropped.")))))
+         "  - MOVE what the code cannot show into :unknowns — declared, not determined —\n"
+         "    keeping in the subject only what the code shows, or removing it if that is nothing.\n"
+         "  - DROP it, when no other claim, element or derivation in the record rests on it.\n\n"
+         "A claim removed either way is named under :withdrawn with why, and is reported to a\n"
+         "human as a withdrawal carrying your reason. Removed without one, it is reported as a\n"
+         "claim dropped.")))
 
 (defn ^{:malli/schema [:=> [:cat :any :map :any] [:maybe :map]]}
   record-round-veto
@@ -7155,7 +7146,7 @@
                   (str "\n   running: refuted " n " readings in a row — see AN INTERFACE NO ENUMERATION HAS SETTLED"))))))
      findings))
    (withdrawal-block spent spent-if by-hand)
-   (unsettled-block :baseline findings)
+   (unsettled-block findings)
    (let [bearing (bearing-subjects {:record baseline :findings findings :settled settled})]
      (str (some->> (bearing-block bearing) (str "\n\n") str/trimr)
           (some->> (refutations-block refuted-with
@@ -8866,18 +8857,14 @@
    unrelated defects would pool their disputes and their give-up count, and two rounds whose only
    findings are different goal gaps would read as a stall.
 
-   A subject no reading could rule on (`unsettled-findings`) is marked apart from a refutation of
-   it, as `baseline-finding-base-key` keys it: one following the other is the amender's rewording
-   being read, not the same finding repeating.
-
-   So is a claim whose canvas/ declaration states something else (`drifted-statements`): it cites
+   A claim whose canvas/ declaration states something else (`drifted-statements`) is marked apart
+   from a refutation of it: it cites
    nothing and points at no site, so `record-round-veto` can never read it as moved, and under the
    claim's id alone it would repeat whatever refuted that claim last round and end the run on its
    first appearance, before the amender had the one round its repair takes."
   [c]
   (let [ids (vec (sort (distinct (:claim-ids c))))]
     (cond-> [:check (:check c) :claims ids]
-      (:unsettled c) (conj :unsettled true)
       (:drift c) (conj :drift true)
       (and (empty? ids) (seq (:evidence c))) (conj :evidence (vec (sort (distinct (:evidence c)))))
       (and (empty? ids) (empty? (:evidence c)) (seq (:cites c))) (conj :cites (vec (sort (distinct (:cites c))))))))
@@ -10015,16 +10002,6 @@
    ", which a grant\nholds at its text, or narrows or drops "
    (if-let [a (seq (:authored held))] (str/join ", " (map #(str "[" % "]") a)) "no claim")
    ", which a person wrote.\nAn amendment seen making one is refused.\n\n"
-   (when-let [accepted (seq (:accepted-unchecked design))]
-     (str "WHAT A PERSON ACCEPTED AS UNCHECKED. "
-          (str/join ", " (map #(str "[" (:id %) "]") accepted))
-          " — the person accepted\n"
-          "that reading the code cannot show these, with the evidence owed to the build or\n"
-          "the landing (:accepted-unchecked). That they come back unchecked is not a defect.\n"
-          "Copy :accepted-unchecked into your record unchanged, and leave each of these claims\n"
-          "word for word as it stands unless a numbered line below refutes it — then repair\n"
-          "it like any other. An amendment that rewords or drops one no line refutes, or\n"
-          "that changes the list, is refused.\n\n"))
    "THE CURRENT DESIGN:\n\n" (pr-str (ws/unstamp design))
    (when baseline
      (str "\n\nTHE BASELINE IT CITES:\n\n" (pr-str (ws/unstamp baseline))))
@@ -10042,7 +10019,6 @@
                  raised))
    (design-withdrawal-block (apply dissoc spent in-area) (enumerated-ids design baseline) by-hand)
    (restated-area-block restated (filterv in-area (keys spent)))
-   (unsettled-block :design raised)
    (when (seq findings)
      (str "\n\nWHAT THE DERIVATION FOUND:\n\n"
           (str/join
@@ -10182,12 +10158,11 @@
 
 (defn- person-decided
   "The claim ids of `design` a person decided, as {:granted :decided}: :granted those a grant holds
-   at their text (`grant-held`), and :decided those together with the ones they accepted as
-   unchecked (:accepted-unchecked). No amendment may change a decided claim without them, so one
-   the code cannot settle is no defect an amender can repair.
+   at their text (`grant-held`), and :decided those together with the ones a design written before
+   the build's evidence was ruled owed lists as accepted unchecked (:accepted-unchecked) — none of
+   them a claim a further reading of the code can pair.
 
-   `answered`'s :authored is not among them: it counts a session's records as a person's, and a
-   claim the session wrote that the code cannot settle is still the amender's to restate."
+   `answered`'s :authored is not among them: it counts a session's records as a person's."
   [project ws-id design]
   (let [granted (if (and project design)
                   (try (grant-held (:grant-holds (answered project ws-id design)) design)
@@ -10486,21 +10461,14 @@
         running (when-not (:outcome record)
                   (refuted-running design (into lineage (when-not reused [record]))
                                    (judged-texts project ws-id :design-seq)))
-        ;; As the baseline round hands them over: a subject no reading could rule on is the
-        ;; amender's, before a proceed or a second reading can end the run over it unruled.
-        ;; A claim whose declaration states something else is the amender's too, found here
-        ;; rather than by whichever reading opens canvas/ — read off the listing the judge was
-        ;; handed, so it costs nothing a round was not already paying for.
-        unsettled (if (and project design (:format record) (not reused))
-                    (mapv #(assoc % :claim-ids [(:claim-id %)])
-                          (concat (unsettled-findings record
-                                                      (unchecked-running
-                                                       (conj (in-span project ws-id (ws/entries-of project ws-id :design-decision))
-                                                             record))
-                                                      (:decided decided))
-                                  (when listing
-                                    (drifted-statements design listing (:granted decided)))))
-                    [])
+        ;; A claim whose declaration states something else is the amender's, before a proceed or
+        ;; a second reading can end the run over it — found here rather than by whichever reading
+        ;; opens canvas/, read off the listing the judge was handed, so it costs nothing a round
+        ;; was not already paying for.
+        drifted (if (and project design listing (:format record) (not reused))
+                  (mapv #(assoc % :claim-ids [(:claim-id %)])
+                        (drifted-statements design listing (:granted decided)))
+                  [])
         ;; Every append below writes `record`; a reused one is on the ledger already.
         put!    (fn [ledger record] (if reused (reused-answer reused) (append! ledger record)))
         ;; A derivation check is never spent: no amender can weaken one (`spent`).
@@ -10595,7 +10563,7 @@
                                         (seq (evidence-of fs)) (assoc :evidence (evidence-of fs))
                                         person?                (assoc :for-person true)))))
                        (into claim-findings)
-                       (into (map handle) unsettled)))
+                       (into (map handle) drifted)))
         disputed?   #(>= (:disputed-n %) 2)]
     (cond
       (:outcome record)
@@ -10617,7 +10585,7 @@
       ;; proceed, so it clears nothing — and read again before a person is asked, so a person is not
       ;; asked over a derivable defect one judge missed. An :ask's findings for the person are
       ;; still what it asked over, as :asked-findings, though it hands nothing on.
-      (and (empty? unsettled) (read-once? record))
+      (and (empty? drifted) (read-once? record))
       (let [answer (put! ledger record)
             person (when (= :ask (:recommend record)) (filterv :for-person (:findings record)))]
         (with-appended (second-reading (cond-> (assoc ctx :record record :findings []
@@ -10630,7 +10598,7 @@
       ;; (:unpaired-recommend): the question is still theirs, so the round stops for it as
       ;; an :ask does, and does not proceed (`report/proceeds?`). The decision is appended,
       ;; and the next round reads the person's answer.
-      (and (empty? unsettled) (:unpaired-recommend record)
+      (and (empty? drifted) (:unpaired-recommend record)
            (report/proceeds? (dissoc record :unpaired-recommend)))
       (final! (assoc ctx :record record :findings []
                      :underivable (underivable-checks record)
@@ -10644,7 +10612,7 @@
       ;; failed here. The broken check stays on the record, so the human still
       ;; reads the complaint; what it stops doing is spending a round on an
       ;; amender.
-      (and (empty? unsettled) (report/proceeds? record))
+      (and (empty? drifted) (report/proceeds? record))
       ;; Appending a proceeding decision is what clears the design, so the
       ;; status is decided AFTER the append. A clearance still owed and never
       ;; written is a write, not an ask — see `proceeding-status`.
@@ -11145,36 +11113,6 @@
     (not-empty (vec (vals (reduce (fn [m mv] (cond-> m (not (m (:id mv))) (assoc (:id mv) mv)))
                                   (sorted-map) moves))))))
 
-(defn- accepted-moves
-  "What the amendment `record` changes against `prev` of what a person accepted as unchecked (the
-   design's :accepted-unchecked), as `person-moves` reports a move — nil when it changes none:
-
-     - the list itself, an entry added, removed or changed: which claims go on without evidence the
-       code holds is the person's decision, and an amender adding one would be granting itself a pass
-     - a claim the list names, reworded or dropped, when no finding in `findings` refutes it
-
-   A claim the round refuted is the amender's to repair like any other: the person accepted that
-   the code cannot show it, not that it may be false."
-  [prev record findings]
-  (let [was      (into {} (map (juxt :id identity)) (:accepted-unchecked prev))
-        now      (into {} (map (juxt :id identity)) (:accepted-unchecked record))
-        claim    (fn [d id] (some #(when (= id (:id %)) (select-keys % [:statement :about :falsified-by]))
-                                  (get-in d [:model :claims])))
-        refuted  (into #{} (comp (mapcat refuted-ids) (map str)) findings)
-        listed   (for [id (sort (into (set (keys was)) (keys now)))
-                       :when (not= (get was id) (get now id))]
-                   {:id id :held :accepted-unchecked
-                    :why (cond (nil? (get now id)) "its acceptance as unchecked, which the amendment removed"
-                               (nil? (get was id)) "the claims accepted as unchecked, which the amendment added it to"
-                               :else               "its acceptance as unchecked, which the amendment rewrote")})
-        claims   (for [id (sort (keys was))
-                       :when (and (not (refuted id)) (not= (claim prev id) (claim record id)))]
-                   {:id id :held :accepted-unchecked
-                    :why (if (claim record id)
-                           "a claim the person accepted as unchecked, reworded though no finding refutes it"
-                           "a claim the person accepted as unchecked, dropped though no finding refutes it")})]
-    (not-empty (vec (concat listed claims)))))
-
 (defn- person-refusal
   "What the ledger-style refusal of an amendment `person-moves` found moving `moves` says."
   [moves]
@@ -11196,23 +11134,20 @@
 
 (defn- guard-moves
   "What the append-time guards hold of amendment `record` against `prev`, as
-   `{:asked :person :accepted}` — `asked-moves`, `person-moves` and `accepted-moves` — only the
-   non-empty keys. `guard` carries what they read beside the two records: `:scope`
+   `{:asked :person}` — `asked-moves` and `person-moves` — only the non-empty keys. `guard` carries what they read beside the two records: `:scope`
    (`asked-scope`), `:standing` (the ids the amender named under :standing-ask), `:answers`
    (`answered` of `prev`), `:intent` and the round's `:findings`."
   [prev record {:keys [scope standing answers intent findings]}]
   (into {} (filter (comp seq val))
         {:asked    (asked-moves prev record scope standing)
-         :person   (person-moves answers intent prev record findings)
-         :accepted (accepted-moves prev record findings)}))
+         :person   (person-moves answers intent prev record findings)}))
 
 (defn- guard-refusal
   "What the guards' refusal of `moves` (`guard-moves`) says, the first guard's that holds any — or
    nil when none does."
-  [{:keys [asked person accepted]} scope]
+  [{:keys [asked person]} scope]
   (or (some-> asked (asked-refusal scope))
-      (some-> person person-refusal)
-      (some-> accepted person-refusal)))
+      (some-> person person-refusal)))
 
 (defn- held-footprint
   "Everything a hold on the claims `ids` puts back of an amendment, read off the amender's
@@ -12008,13 +11943,12 @@
                                     ;; A move a guard holds is put back by the round itself, with
                                     ;; its finding's whole footprint (`put-back!`), and only a clause
                                     ;; the question names inside a claim the amender may repair goes
-                                    ;; back to it. A person-move is held for the person; an asked
-                                    ;; claim's question already stands, and a claim the person
-                                    ;; accepted put back as it stood is their decision kept.
+                                    ;; back to it. A person-move is held for the person, and an
+                                    ;; asked claim's question already stands.
                                     :append (fn [record]
                                               (let [moves  (guard-moves prev record guard)
                                                     mine   (concat (remove :clause? (:asked moves))
-                                                                   (:person moves) (:accepted moves))
+                                                                   (:person moves))
                                                     _      (hold! (:person moves))
                                                     record (if (seq mine) (put-back! record (map :id mine)) record)
                                                     moves  (if (seq mine) (guard-moves prev record guard) moves)

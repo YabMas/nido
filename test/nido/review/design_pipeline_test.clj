@@ -2742,30 +2742,33 @@
            (is (not (contains? (get-in r2 [:carry :quiet :read]) "rounded-once"))
                "the confirmation before the shrug pairs with nothing after it")))))))
 
-;; Watched: a claim declared unchecked in all three readings of a design run, which ended :proceed
-;; over it — the baseline round hands such a subject to its amender, and the design round did not.
-(deftest a-design-subject-unchecked-twice-goes-to-the-amender-not-past-a-proceed
-  (let [appended (atom [])
-        shrug    {:id "rounded-once" :reason "only production traffic shows it"}
-        earlier  (assoc (decision :proceed :checks [(check :relation-honest :held)])
-                        :seq 5 :unchecked [shrug])
-        read     (assoc (decision :proceed :checks [(check :relation-honest :held)]) :unchecked [shrug])]
-    (judging-a-model-design
-     read appended
-     (fn []
-       (with-redefs [ws/entries-of (fn [_ _ kind] (if (= :design-decision kind) [earlier] []))]
-         (let [out (run record/design-judge-stage (ctx))]
-           (is (nil? (:status out)) "a proceed over a subject nobody can rule on does not end the run")
-           (is (not= :next-round (:control out)) "nor is it read a third time")
-           (is (= [{:claim-ids ["rounded-once"] :unsettled 2}]
-                  (map #(select-keys % [:claim-ids :unsettled]) (:findings out)))
-               "it is the amender's to reword, move to :open, or drop")))
-       (with-redefs [ws/entries-of (fn [_ _ kind]
-                                     (if (= :design-decision kind)
-                                       [(assoc-in earlier [:unchecked 0 :tool-failure] true)]
-                                       []))]
-         (is (empty? (:findings (run record/design-judge-stage (ctx))))
-             "a reading a tool failed is not the claim's evidence being absent"))))))
+;; Watched (75 of 590 design runs; ws-20261104-fd9b8f, ws-20261117-cbf398, ws-20261119-2dea50): a
+;; claim whose evidence the build or the landing produces came back unchecked twice and was handed to
+;; the amender, whose every repair — reword, move to :open, drop — removed the obligation, and the
+;; guards refused each when a person had granted or written it; a run its judge ruled proceed then
+;; asked the person.
+(deftest a-design-subject-unchecked-twice-stays-owed-and-reaches-no-amender
+  (let [shrug   {:id "rounded-once" :reason "only the landing run shows it"}
+        earlier (assoc (decision :proceed :checks [(check :relation-honest :held)])
+                       :seq 5 :unchecked [shrug])
+        read    (assoc (decision :proceed :checks [(check :relation-honest :held)]) :unchecked [shrug])
+        judge   (fn [answers]
+                  (let [appended (atom [])
+                        out      (atom nil)]
+                    (judging-a-model-design
+                     read appended
+                     (fn []
+                       (with-redefs [ws/entries-of   (fn [_ _ kind] (if (= :design-decision kind) [earlier] []))
+                                     record/answered (fn [& _] answers)]
+                         (reset! out (run record/design-judge-stage (ctx))))))
+                    @out))]
+    (doseq [[who answers] [["nobody" {}]
+                           ["a grant of its words" {:grant-holds {"rounded-once" (#'record/clauses "a total is rounded exactly once")}}]
+                           ["a grant of other words" {:grant-holds {"rounded-once" (#'record/clauses "a total is rounded at checkout")}}]
+                           ["a person writing it" {:authored #{"rounded-once"}}]]]
+      (let [out (judge answers)]
+        (is (empty? (:findings out)) (str who ": coming back unchecked is no defect for an amender"))
+        (is (not= :asked (:status out)) (str who ": nor a question for a person"))))))
 
 (def ^:private accepted-design
   "`a-model-design` at seq 4 with [rounded-once] accepted as unchecked until the landing."
@@ -2792,35 +2795,6 @@
            (is (empty? (:findings out)) "what the person accepted is no defect for an amender")
            (is (= :cleared (:status out)) "and does not by itself hold the design back from clearing")
            (is (nil? (:read-once (last @appended))))))))))
-
-;; Watched (design-loop-ed08ed5a, -8b219fe3, -37c5f8ed): a claim a person's grant held came back
-;; unchecked twice and was handed to the amender, whose every repair — reword, move to :open, drop —
-;; the grant guard refused; the run then asked the person about what they had already granted.
-(deftest a-subject-a-person-granted-is-not-handed-to-the-amender
-  (let [shrug   {:id "rounded-once" :reason "only the landing run shows it"}
-        earlier (assoc (decision :proceed :checks [(check :relation-honest :held)])
-                       :seq 5 :unchecked [shrug])
-        read    (assoc (decision :proceed :checks [(check :relation-honest :held)]) :unchecked [shrug])
-        judge   (fn [answers]
-                  (let [appended (atom [])
-                        out      (atom nil)]
-                    (judging-a-model-design
-                     read appended
-                     (fn []
-                       (with-redefs [ws/entries-of   (fn [_ _ kind] (if (= :design-decision kind) [earlier] []))
-                                     record/answered (fn [& _] answers)]
-                         (reset! out (run record/design-judge-stage (ctx))))))
-                    [@out (last @appended)]))]
-    (let [[out appended] (judge {:grant-holds {"rounded-once" (#'record/clauses "a total is rounded exactly once")}})]
-      (is (empty? (:findings out)) "what the person granted is no defect for an amender")
-      (is (= :cleared (:status out)) "nor does it hold the design back from clearing")
-      (is (nil? (:read-once appended))))
-    (let [[out] (judge {:grant-holds {"rounded-once" (#'record/clauses "a total is rounded at checkout")}})]
-      (is (= [["rounded-once"]] (map :claim-ids (:findings out)))
-          "a grant of other words holds nothing the record now states"))
-    (let [[out] (judge {:authored #{"rounded-once"}})]
-      (is (= [["rounded-once"]] (map :claim-ids (:findings out)))
-          ":authored counts a session's own records too, so a claim it names is still the amender's"))))
 
 (deftest an-accepted-subject-read-once-and-then-unchecked-does-not-hold-the-run
   (let [appended  (atom [])
@@ -2854,44 +2828,19 @@
            (is (= [["rounded-once"]] (map :claim-ids (:findings out)))
                "accepted as unchecked is not accepted as false")))))))
 
-(deftest the-amender-keeps-what-a-person-accepted-as-unchecked
-  (let [moves    #'record/accepted-moves
-        reword   #(assoc-in accepted-design [:model :claims 0 :statement] %)
-        refuting [{:claim-id "rounded-once" :cites ["src/a.clj:9"] :claim "rounded twice"}]
-        shrug    [{:claim-id "rounded-once" :claim-ids ["rounded-once"] :unsettled 3 :cites []}]]
-    (is (nil? (moves accepted-design accepted-design [])) "carried unchanged, nothing moved")
-    (is (= [:accepted-unchecked] (map :held (moves accepted-design (reword "totals round at checkout") [])))
-        "reworded with nothing refuting it is the person's to decide")
-    (is (seq (moves accepted-design (reword "totals round at checkout") shrug))
-        "coming back unchecked is no refutation")
-    (is (seq (moves accepted-design (assoc-in accepted-design [:model :claims] []) []))
-        "nor may it be dropped")
-    (is (nil? (moves accepted-design (reword "a total is rounded once, on checkout") refuting))
-        "a claim a finding refutes is the amender's to repair")
-    (is (seq (moves accepted-design (dissoc accepted-design :accepted-unchecked) refuting))
-        "but the acceptance itself is never the amender's to remove")
-    (is (seq (moves a-model-design (assoc a-model-design :accepted-unchecked
-                                          (:accepted-unchecked accepted-design)) []))
-        "nor to grant")))
-
-(deftest the-design-prompts-say-what-a-person-accepted-as-unchecked
-  (let [judge (record/design-prompt {:design accepted-design})
-        amend (record/design-amend-prompt {:design accepted-design :recommend :amend
+(deftest the-design-amender-is-told-nothing-of-acceptance-or-unsettled-subjects
+  (let [amend (record/design-amend-prompt {:design accepted-design :recommend :amend
                                            :reason "r" :out-path "/x" :raised []})]
-    (is (str/includes? judge "A PERSON ACCEPTED [rounded-once] AS UNCHECKED"))
-    (is (str/includes? amend "WHAT A PERSON ACCEPTED AS UNCHECKED. [rounded-once]"))
-    (is (not (str/includes? (record/design-prompt {:design a-model-design}) "ACCEPTED")))))
+    (is (not (str/includes? amend "ACCEPTED AS UNCHECKED")))
+    (is (not (str/includes? (record/design-prompt {:design accepted-design}) "ACCEPTED")))
+    (is (not (str/includes? amend "A SUBJECT NO READING CAN RULE ON")))))
 
-(deftest the-design-amender-is-told-what-to-do-with-a-subject-no-reading-can-rule-on
-  (let [p (record/design-amend-prompt {:design (assoc a-model-design :seq 4) :recommend :amend
-                                       :reason "r" :out-path "/x"
-                                       :raised [{:claim-ids ["rounded-once"] :claim-id "rounded-once"
-                                                 :claim "[rounded-once] has come back unchecked 2 readings running"
-                                                 :unsettled 2 :reasons ["a" "b"] :cites []}]})]
-    (is (str/includes? p "A SUBJECT NO READING CAN RULE ON. [rounded-once]"))
-    (is (str/includes? p "MOVE what the code cannot show into :open")
-        "a design parks the undetermined under :open, not a baseline's :unknowns")
-    (is (not (str/includes? p ":withdrawn")) "a design has no withdrawal to offer")))
+(deftest a-design-judge-is-not-told-a-runtime-claim-is-out-of-code
+  (let [reading #'record/judge-reading]
+    (is (not (str/includes? (reading :design-decision) "out-of-code"))
+        "of a design, what only running the change shows is what it will build, which is owed")
+    (is (str/includes? (reading :baseline-review) "cause out-of-code"))
+    (is (str/includes? (reading :design-decision) "--ignore-working-copy"))))
 
 ;; ── A decision that is a person's to make ───────────────────────────────────
 

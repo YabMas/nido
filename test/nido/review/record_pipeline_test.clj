@@ -3192,7 +3192,13 @@
       "a tool failing says nothing about the claim, and no amender repairs a sandbox")
   (is (= {"c1" {:n 2 :reasons ["a" "b"]}}
          (record/unchecked-running [(unchecked "c1" "a") (review :confirmed ["c2"]) (unchecked "c1" "b")]))
-      "a judgement that did not rule on the subject — settled, or unruled — neither breaks nor extends"))
+      "a judgement that did not rule on the subject — settled, or unruled — neither breaks nor extends")
+  (is (= {"c1" {:n 1 :reasons ["b"]}}
+         (record/unchecked-running [(unchecked "c1" "a") (assoc (review) :owed ["c1"]) (unchecked "c1" "b")]))
+      "an :owed ruling ends the count: the evidence it names is the build's, not missing from the record")
+  (is (= {} (record/unchecked-running [(unchecked "c1" "a")
+                                       (assoc (unchecked "c1" "only running the build shows it") :owed ["c1"])]))
+      "watched (ws-20261119-4be784): a judgement owing a claim and listing it unchecked has owed it"))
 
 (deftest a-subject-unchecked-two-readings-running-goes-to-the-amender-not-past-a-sufficient-verdict
   ;; Watched: a claim only production history could settle was unchecked in all four rounds of a
