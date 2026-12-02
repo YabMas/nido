@@ -732,8 +732,7 @@
   "The stance's synthesis — the shape of the data is the design — put to a design as a check. The
    other checks carry Tar Pit (goal-served), Parnas (relation-honest) and stratified design and
    Ousterhout (stratified); none asked about the data, so a design admitting the very states its
-   goal rules out was caught only when it happened to break a claim. Advisory
-   (`report/design-checks`) until its findings have been read. Public for `nido.review.probe`,
+   goal rules out was caught only when it happened to break a claim. Public for `nido.review.probe`,
    which puts it to rounds recorded before it existed."
   (str
    "  data-shaped       — does the data carry the reasoning? Three questions of

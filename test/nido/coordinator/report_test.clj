@@ -2201,10 +2201,23 @@
     (is (true? (report/proceeds? d)))
     (is (false? (report/proceeds? (assoc d :unpaired-recommend {:was :ask :seq 12 :asks "Worth it now?"}))))))
 
+(deftest only-the-cut-is-waived
+  (let [d {:format :design-decision :recommend :amend
+           :checks [{:check :decomposable :status :broken} {:check :goal-served :status :held}]
+           :findings [{:check :decomposable :cites ["c"] :claim "the layers do not cut cleanly"}]}]
+    (is (true? (report/proceeds? d)) "a complaint about the cut alone does not hold a design")
+    (is (false? (report/proceeds? (assoc-in d [:checks 0 :check] :data-shaped)))
+        "a data-shape complaint holds it for the amend")
+    (is (false? (report/proceeds? (update d :findings conj
+                                          {:claim-id "agg-sums" :cites ["c"] :claim "refuted"})))
+        "a claim refuted under no check holds it, whatever else broke beside it")
+    (is (false? (report/proceeds? (assoc d :recommend :ask)))
+        "an :ask is a person's question, never waived")))
+
 (deftest a-refuted-premise-is-not-proceeded-past-on-an-advisory-check
   ;; A survey the design rests on is wrong there: the re-survey comes first, whatever else broke.
   (let [d {:format :design-decision :recommend :resurvey
-           :checks [{:check :data-shaped :status :broken}]
+           :checks [{:check :decomposable :status :broken}]
            :premise-rulings [{:id "agg-sums" :ruling :refuted :reason "r"}]}]
     (is (false? (report/proceeds? d)))
     (is (true? (report/proceeds? (assoc d :premise-rulings [{:id "agg-sums" :ruling :confirmed}])))

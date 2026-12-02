@@ -2008,7 +2008,7 @@
          (check-enums (#'record/design-decision-schema {} [] nil)))
       "a design from before strata is still judged by decomposable, as its prompt says"))
 
-(deftest the-data-shape-is-a-design-check-that-does-not-yet-hold-a-design
+(deftest the-data-shape-is-a-design-check-that-holds-a-design-like-the-others
   (is (str/includes? (record/design-prompt {:design design}) "data-shaped       — does the data carry")
       "every check the schema offers is one the prompt defines")
   (let [only-data (record/parse-design-decision
@@ -2021,10 +2021,8 @@
                    4 #{:relation-honest :goal-served :decomposable :routing-coherent :data-shaped})]
     (is (= :broken (some #(when (= :data-shaped (:check %)) (:status %)) (:checks only-data)))
         "its ruling is kept on the ledger, where figures reads what it finds")
-    (is (report/proceeds? only-data) "advisory: a data-shape finding alone does not hold the design")
-    (is (not (report/proceeds? (update only-data :checks conj
-                                       {:check :goal-served :status :broken :note "n"})))
-        "beside a blocking check it changes nothing")))
+    (is (false? (report/proceeds? only-data))
+        "a data-shape finding alone holds the design for the amend its judge asked")))
 
 (deftest a-check-the-round-never-asked-is-dropped-and-named
   (let [r (record/parse-design-decision

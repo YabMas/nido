@@ -592,7 +592,7 @@
                         {:relation :conforms}
                         {:recommend r
                          :checks [{:check :decomposable :status :broken :note "n"}]
-                         :findings [{:cites ["src/a.clj:1"] :claim "the cut is wrong"}]})]
+                         :findings [{:check :decomposable :cites ["src/a.clj:1"] :claim "the cut is wrong"}]})]
       (with-redefs [record/run-round! (fn [_] (throw (ex-info "no round may run" {})))
                     stages/project+ws-from-cwd (fn [_] [:brian id])]
         (decide!)

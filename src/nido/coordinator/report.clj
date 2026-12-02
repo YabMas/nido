@@ -3090,8 +3090,7 @@
 
    :data-shaped is a design's alone. A baseline is sufficient when the derivations can be made
    against it, and asking it to record the area's data shape as well would reopen every baseline
-   to land a check whose findings nobody has yet read. It is advisory (`advisory-checks`) until
-   its findings show it should hold a design."
+   to land a check that judges what only a design introduces."
   [design]
   (conj (derivations-of design) :data-shaped))
 
@@ -3375,7 +3374,7 @@
      :data-shaped      — the design's data does not carry its reasoning: a value in
                          motion admits states the goal rules out, state at rest is
                          not flat, or no boundary parses what enters (a design's
-                         alone, and advisory: `advisory-checks`)
+                         alone)
 
    :status has three values, not two. A round that COULD NOT derive a check is
    not a round that derived it and found it wanting, and collapsing the two lets
@@ -4018,13 +4017,7 @@
      [:confirmed [:vector string?]]]]])
 
 (def ^:private advisory-checks
-  "The derived checks that may not block.
-
-   `data-shaped` is advisory while it is new: it is the stance's synthesis — the shape of the data
-   is the design — made decidable, and until rounds have shown what it finds, a finding of it is
-   recorded and read (`bb nido:review:figures`) rather than allowed to hold a design.
-
-   `decomposable` is advisory for good, for this reason.
+  "The derived checks that may not block: `decomposable` alone.
 
    `relation-honest`, `goal-served` and `routing-coherent` judge what the change
    COMMITS TO. `decomposable` judges how the work is cut into layers — and
@@ -4039,16 +4032,18 @@
    round of 16 of the 61 runs that ended badly. Two prompt-level bars against
    over-splitting were already in place through all of that, which is why the
    rule is enforced and not only asked for."
-  #{:decomposable :data-shaped})
+  #{:decomposable})
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] :boolean]}
   proceeds?
   "Does this design decision let its design proceed?
 
-   It does when it recommends :proceed, and when everything the round found
-   broken is an advisory check, whatever it recommended but :ask — a complaint about the
-   cut alone may not hold a design. False when nothing broke on a round that did
-   not say :proceed: a clean round reads as its own recommendation.
+   It does when it recommends :proceed, and when everything the round found is filed under an
+   advisory check, whatever it recommended but :ask — a complaint about the cut alone may not
+   hold a design. Everything means each broken check and each finding: a finding naming no check
+   refutes a claim, and a claim refuted blocks as it does for `nido.review.record/outstanding`,
+   whatever check also broke beside it. False when nothing broke on a round that did not say
+   :proceed: a clean round reads as its own recommendation.
 
    Never while the round left a check it was handed :unruled, or a baseline id :relation-unruled — a
    decision that did not rule on either has not derived that nothing blocks it, whatever it
@@ -4075,7 +4070,9 @@
                   (not (:unpaired-recommend decision))
                   (not-any? #(= :refuted (:ruling %)) (:premise-rulings decision))
                   (or (= :proceed (:recommend decision))
-                      (and (seq broken) (every? (comp advisory-checks :check) broken)))))))
+                      (and (seq broken)
+                           (every? (comp advisory-checks :check)
+                                   (concat broken (:findings decision)))))))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe [:enum :amend :recut :resurvey]]]}
   repair-before-asking
