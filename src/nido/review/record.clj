@@ -11075,31 +11075,24 @@
 
 (defn- enumerated-widened
   "The claims `record` widens past what `intent` names: a claim of `prev` naming a member the
-   intent names (`name-re`) that now names a member the intent, and `prev`'s text of it, do not —
-   or that `retreat/widened` reads as stated more broadly. Each a move; none when the intent
-   names nothing, since then it lists no scope by name to widen."
+   intent names (`name-re`) that now names a member the intent, and `prev`'s text of it, do not.
+   Each a move; none when the intent names nothing, since then it lists no scope by name to widen.
+
+   Only a member gained counts. A carve-out, a 'whether or not' or a narrowed condition reads as
+   stated more broadly to `retreat/widened`, yet reaches no member the intent's list leaves out."
   [intent prev record]
   (let [named (names-in (pr-str intent))
         stmt  (fn [d] (into {} (map (juxt :id :statement)) (model/claims d)))
-        [p r] [(stmt prev) (stmt record)]
-        ;; A clause gained is a claim saying more, not a scope covering more: only these four reach
-        ;; members the claim did not cover before.
-        reach #{:quantifier-gained :exception-lost :scope-lost :disjunct-gained}
-        wider (into {} (keep (fn [{:keys [id field signals]}]
-                               (when-let [s (and (= :statement field) (seq (filter reach signals)))]
-                                 [id (vec s)])))
-                    (retreat/widened :design prev record (keys p)))]
+        [p r] [(stmt prev) (stmt record)]]
     (when (seq named)
       (for [[id before] (sort-by key p)
             :let [after (get r id)
                   scoped (seq (filter named (names-in before)))
                   added  (sort (remove (into named (names-in before)) (names-in after)))]
-            :when (and after scoped (not= before after) (or (seq added) (get wider id)))]
+            :when (and after scoped (seq added))]
         {:id id :held :enumerated
          :why (str "a scope the intent lists by name (" (str/join ", " (sort scoped)) "), widened"
-                   (if (seq added)
-                     (str " to " (str/join ", " added))
-                     (str " (" (str/join ", " (map name (get wider id))) ")")))}))))
+                   " to " (str/join ", " added))}))))
 
 (defn- person-moves
   "What the amendment `record` changes against `prev` that is a person's to decide, not a repair:

@@ -4018,7 +4018,15 @@
                (map #(select-keys % [:id :held]) (moves {} intent r))))
         (is (str/includes? (:why (first (moves {} intent r))) "/progress-goals"))
         (is (nil? (moves {} {:goal "Pair the fields."} r))
-            "an intent naming nothing lists no scope to widen")))))
+            "an intent naming nothing lists no scope to widen")))
+    (testing "a rewording that names no member the intent leaves out"
+      ;; Design runs ended asked on carve-outs and 'whether or not' clauses held as widenings by
+      ;; their wording alone, with the derivable repair reverted and handed to the person.
+      (let [intent {:goal "Pair the fields on per-course routes and /analytics."}]
+        (doseq [text ["Old and new fields ship side by side, whether or not a course has a term. On per-course routes and /analytics only."
+                      "Old and new fields ship side by side, except on a draft or archived course. On per-course routes and /analytics only."
+                      "Every old and new field ships side by side. On /analytics."]]
+          (is (nil? (moves {} intent (restated person-design "paired" text))) text))))))
 
 (deftest a-grant-holds-only-what-it-decided
   ;; ~30 design runs stopped asked on a derivable repair to a claim a session's own record carried
