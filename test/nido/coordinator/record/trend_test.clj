@@ -15,6 +15,7 @@
   (is (= :converged (#'trend/outcome "proceed")))
   (is (= :handed (#'trend/outcome "asked")))
   (is (= :handed (#'trend/outcome "stalled")))
+  (is (= :handed (#'trend/outcome "timed-out")) "a run out of its wall clock leaves its record to a person")
   (is (= :failed (#'trend/outcome "interrupted"))))
 
 (deftest a-report-names-its-loop-by-its-run-id

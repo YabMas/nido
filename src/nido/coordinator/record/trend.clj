@@ -14,7 +14,10 @@
    A run's outcome is one of three classes, and the class is the whole judgement made here:
    :converged — the loop finished its job on its own; :handed — it stopped holding something a
    person has to settle; :failed — it did not run to an outcome at all (interrupted, a judge that
-   would not launch). :failed is left out of the rates: an outage says nothing about convergence."
+   would not launch). :failed is left out of the rates: an outage says nothing about convergence.
+   A run that ends :timed-out — out of its wall clock, or a judge killed on its own — is :handed:
+   the loop ran and left its record unsettled for a person, which is the very thing the handed
+   share measures, and a timed-out run records no ledger entry for any other reading to count."
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
@@ -29,7 +32,7 @@
 (def ^:private handed
   #{"asked" "escalated" "disputed" "unruled" "unfixable" "no-progress" "stalled" "unresolved"
     "max-iters" "owed-second-reading" "underivable" "nothing-to-amend" "retreated"
-    "premise-unverified" "fix-declined" "fix-unrouted" "fix-rolled-back" "fix-conflicted"})
+    "premise-unverified" "fix-declined" "fix-unrouted" "fix-rolled-back" "fix-conflicted" "timed-out"})
 
 (defn- ^{:malli/schema [:=> [:cat [:maybe :string]] :keyword]}
   outcome
