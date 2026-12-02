@@ -2055,6 +2055,15 @@
     (str "⚠ :max-iters " max-iters " ends the run on a repair no round reads whenever the reading"
          " after round 1's repairs finds anything — pass 3 or more, or none")))
 
+(defn- owed
+  "What the run still owes, for the status it stops as: `verdict/still-owed`, and the round's
+   undecided design check when it has one. The second is no row of the ledger's — the next run
+   checks the design again, and a row would hand it to reviewers that cannot run a checker — but
+   a run holding it has not converged."
+  [ctx]
+  (cond-> (vec (verdict/still-owed ctx))
+    (:design-undecided ctx) (conj (:design-undecided ctx))))
+
 (defn- loop-cmd-run!
   "The diff loop proper, on a cwd `no-yardstick` has already cleared. Split from
    `loop-cmd*` so the refusal reads as one branch rather than as a guard buried
@@ -2093,7 +2102,7 @@
                     ;; is still owed — by the one derivation the entry and the
                     ;; headline count, so a status cannot say `converged` over
                     ;; a remainder they publish.
-                    :owed      verdict/still-owed
+                    :owed      owed
                     ;; Also what the engine cannot ask for itself: whether the
                     ;; round moved the code. Without it a repeated finding set
                     ;; is read as a stall, and a defect class the fixers are

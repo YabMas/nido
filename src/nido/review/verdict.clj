@@ -1697,14 +1697,16 @@
    remainder move; every other one names a condition the verdict did not touch.
    An `:unresolved` run whose remainder the verdict emptied ends as its last
    round would have without it: `:clean` after a quiet round, `:converged` after
-   a warden's stop."
-  [{:keys [status findings]} owed]
-  (case status
-    :unresolved          (cond (seq owed) :unresolved
-                               (seq findings) :converged
-                               :else :clean)
-    (:converged :clean)  (if (seq owed) :unresolved status)
-    status))
+   a warden's stop. A design check the last round could not decide holds it
+   `:unresolved` whatever the verdict answered: the verdict reads no checker."
+  [{:keys [status findings design-undecided]} owed]
+  (let [held? (or (seq owed) design-undecided)]
+    (case status
+      :unresolved          (cond held? :unresolved
+                                 (seq findings) :converged
+                                 :else :clean)
+      (:converged :clean)  (if held? :unresolved status)
+      status)))
 
 (defn ^{:malli/schema [:=> [:cat :map [:maybe :map]] :map]}
   settled

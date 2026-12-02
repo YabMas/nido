@@ -1240,6 +1240,17 @@
   [row]
   (unplaced-item row "left owed by the last review of this workstream"))
 
+(defn- design-undecided
+  "The `standing` entry for a round whose design check could not decide, `error` being the
+   checker's own words. A gap in what the round covered rather than a finding: it is handed to
+   no warden and no fixer, and a run ending on it ends `:unresolved` — see
+   `tasks.nido-review/owed`."
+  [error]
+  {:what           (str "design undecided: " error)
+   :why-no-finding (str "`bb nido:design:check` could not decide twice in this round, so nothing "
+                        "says the branch obeys the declared design; `bb nido:land:check` refuses "
+                        "it until a check decides")})
+
 (defn ^{:malli/schema [:=> [:cat :Path :any :any] :map]}
   place-inherited
   "The last run's open rows put onto this round's stack: `:rows` is every row,
@@ -2205,9 +2216,10 @@
         ;; it reports on the worktree rather than on a range, so it is no layer and
         ;; belongs in neither :reviews nor the toc. Its findings are ordinary
         ;; findings from here on — handled, ruled on, owned and fixed like any other.
-        conform  (when project
-                   {:target   {:label "design"}
-                    :findings (conformance/findings project cwd)})
+        ;; A check it could not decide is no finding but the round's `:design-undecided`.
+        design   (when project (conformance/reading project cwd))
+        conform  (when design {:target {:label "design"} :findings (:findings design)})
+        undecided (some->> (:undecided design) design-undecided)
         findings (-> (collect-findings (cond-> (vec results)
                                          (seq (:findings conform)) (conj conform)))
                      (cite-invariants (:design ctx)))
@@ -2254,9 +2266,10 @@
             ;; writes is what the run after reads. Terminal either way: a third
             ;; pass over the same code by the same reviewers would produce the
             ;; same silence, so what changes is the answer, not the effort.
-            reading  (assoc ctx :findings [] :reviews results :skipped skipped
-                            :reviewed-at at :patch-hashes (content-hashes all)
-                            :cache cached :toc toc :unplaced unplaced)
+            reading  (cond-> (assoc ctx :findings [] :reviews results :skipped skipped
+                                    :reviewed-at at :patch-hashes (content-hashes all)
+                                    :cache cached :toc toc :unplaced unplaced)
+                       undecided (assoc :design-undecided undecided))
             ;; Written before the round decides anything, because what the write
             ;; RESOLVES is the decision: a patch no earlier reading found
             ;; nothing owed of comes back `:read-once`, and a target left there
@@ -2292,6 +2305,7 @@
                                           nothing?               :nothing-to-review
                                           (seq sampled)          nil
                                           (seq (run-owed reading)) :unresolved
+                                          undecided              :unresolved
                                           :else                  :clean))
                          (cond->
                           ;; What the round is going back for, by layer. The
@@ -2308,26 +2322,27 @@
                           (not nothing?)
                           (assoc :overall-correctness (round-correctness results))))]
         ctx')
-      (assoc ctx
-             :findings findings
-             :reviews results
-             :skipped skipped
-             :reviewed-at at
-             ;; What the branch held when these findings were read. The next
-             ;; round compares its own against it to tell a stall from a class
-             ;; still being narrowed; see `round-changed?`.
-             :patch-hashes (content-hashes all)
-             ;; The carry passes through untouched. What this round read of each
-             ;; patch is folded into it by the stage that ENDS the round, which
-             ;; on this branch is never this one — a round with findings has a
-             ;; warden to run, and `with-quiet-reads` is what drops the patches
-             ;; this round found something owed of.
-             :cache cached
-             :toc toc
-             :unplaced unplaced
-             :overall-correctness (round-correctness results)
-             :base-rev (:base-rev whole)
-             :manifest (:manifest whole)))))
+      (cond-> (assoc ctx
+                     :findings findings
+                     :reviews results
+                     :skipped skipped
+                     :reviewed-at at
+                     ;; What the branch held when these findings were read. The next
+                     ;; round compares its own against it to tell a stall from a class
+                     ;; still being narrowed; see `round-changed?`.
+                     :patch-hashes (content-hashes all)
+                     ;; The carry passes through untouched. What this round read of each
+                     ;; patch is folded into it by the stage that ENDS the round, which
+                     ;; on this branch is never this one — a round with findings has a
+                     ;; warden to run, and `with-quiet-reads` is what drops the patches
+                     ;; this round found something owed of.
+                     :cache cached
+                     :toc toc
+                     :unplaced unplaced
+                     :overall-correctness (round-correctness results)
+                     :base-rev (:base-rev whole)
+                     :manifest (:manifest whole))
+        undecided (assoc :design-undecided undecided)))))
 
 (declare workspace-moved recovery drift-record)
 

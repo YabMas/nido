@@ -106,8 +106,9 @@
 
    The seam that puts fukan's verdict into the same loop as everything else, so a design
    violation is fixed the way a review finding is rather than through a separate ceremony."
-  (Operation findings "The design violations in a worktree, as findings."
-    {:signature [:=> [:catn [:project ProjectName] [:worktree Path]] [:vector Finding]]
+  (Operation reading "The design violations in a worktree, as findings, and the checker's error
+    when it could not decide in two attempts — a gap of the round, never a finding."
+    {:signature [:=> [:catn [:project ProjectName] [:worktree Path]] :map]
      :delegates [design/check design/design-of]}))
 
 (Module review-provenance

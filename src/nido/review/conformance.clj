@@ -43,20 +43,33 @@
          "call graph. It is not a false positive — there is no reviewer here to have\n"
          "misread anything. What can be wrong is the declaration.")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :Path] [:vector :Finding]]}
-  findings
-  "Design violations in `worktree` as review findings — one per broken LAW, not one per
-   offending row.
+(def ^:private checks
+  "How many times a round asks the checker before it takes \"nobody could tell\" for its answer.
+
+   Two, because what leaves a check undecided is almost always the host rather than the branch:
+   a law over fukan's per-law budget, the check over its own ceiling, a thread pool the kernel
+   would not give. The same tree that timed out beside a round's reviewers decides alone."
+  2)
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :Path] :map]}
+  reading
+  "What the declared design says of `worktree`, for one round: `:findings`, one per broken LAW
+   rather than one per offending row, and `:undecided`, the checker's error when it could not
+   decide in `checks` attempts.
 
    Per law because a law broken in forty places is almost always one root cause, and forty
    findings would be forty handles, forty rulings and forty fixer turns for it. Per law also
    gives the finding a title that is stable across rounds — the law's own description — which is
    what lets `no-progress?` see that the loop has stopped shifting it.
 
-   An undecidable check is itself a finding. A checker that will not run is a real defect in the
-   branch, and reporting nothing would let the round pass on an answer nobody gave."
+   An undecided check is no finding. Nothing in the branch is shown to be wrong, and no fixer can
+   repair a checker that lives outside the worktree; it is a gap in what the round covered, which
+   the round carries and the run may not end clean over, and `bb nido:land:check` refuses it on
+   its own."
   [project worktree]
-  (let [result (design/check project worktree)
+  (let [result (loop [n 1]
+                 (let [r (design/check project worktree)]
+                   (if (and (= :undecidable (:status r)) (< n checks)) (recur (inc n)) r)))
         files  (:files result)
         mk     (fn [title body]
                  {:title      title
@@ -68,11 +81,7 @@
                   :line-start nil
                   :id         (digest/short-id (str "design|" title))})]
     (case (:status result)
-      (:unmodelled :satisfied) []
-      :undecidable [(mk "design: the design check did not complete"
-                        (str "`bb nido:design:check` could not decide whether this branch obeys\n"
-                             "the project's declared design: " (:error result) "\n\n"
-                             "This is not a clean bill of health, it is nobody being able to tell.\n"
-                             "Fix the checker."))]
-      :violated (mapv (fn [v] (mk (str "design: " (:law v)) (body v files)))
-                      (:violations result)))))
+      (:unmodelled :satisfied) {:findings []}
+      :undecidable {:findings [] :undecided (str (:error result))}
+      :violated {:findings (mapv (fn [v] (mk (str "design: " (:law v)) (body v files)))
+                                 (:violations result))})))

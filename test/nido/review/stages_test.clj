@@ -183,7 +183,7 @@
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                   stages/layer-briefs (fn [_ _] [])
                   cache/read-cache (fn [& _] {})
-                  conformance/findings (fn [& _] [{:title "design: no undeclared edge" :id "d1"}])]
+                  conformance/reading (fn [& _] {:findings [{:title "design: no undeclared edge" :id "d1"}]})]
       (let [ctx ((:run stages/review-stage)
                  {:config {:cwd "/w" :base "main" :run-id "r1"} :iter 1})]
         (is (= #{"x" "design: no undeclared edge"} (set (map :title (:findings ctx)))))
@@ -197,7 +197,7 @@
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                   stages/layer-briefs (fn [_ _] [])
                   cache/read-cache (fn [& _] {})
-                  conformance/findings (fn [& _] [{:title "design: no undeclared edge" :id "d1"}])]
+                  conformance/reading (fn [& _] {:findings [{:title "design: no undeclared edge" :id "d1"}]})]
       (let [ctx ((:run stages/review-stage)
                  {:config {:cwd "/w" :base "main" :run-id "r1"} :iter 1})]
         (is (nil? (:control ctx)))
@@ -211,7 +211,7 @@
                   stages/layer-briefs (fn [_ _] [])
                   cache/read-cache (fn [& _] {})
                   cache/write! (fn [& _] true)
-                  conformance/findings (fn [& _] [])]
+                  conformance/reading (fn [& _] {:findings []})]
       ;; Second round: a quiet round is a sample, so clean is earned by being
       ;; quiet twice over the same content — see
       ;; a-flat-branch-earns-clean-by-being-quiet-twice.
@@ -219,7 +219,26 @@
                  {:config {:cwd "/w" :base "main" :run-id "r1"} :iter 2
                   :carry {:quiet-reads #{"h"}}})]
         (is (= :stop (:control ctx)))
-        (is (= :clean (:status ctx)))))))
+        (is (= :clean (:status ctx))))))
+
+  (testing "a design check that could not decide is no finding — nothing in the branch is shown
+            wrong and no fixer can repair the checker — but a quiet round over it is not clean"
+    (with-redefs [layers/patch-hash (fn [& _] "h")
+                  pass/merge-base (fn [& _] "BASEREV")
+                  pass/review! (fn [_] {:status :clean :findings []})
+                  stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                  stages/layer-briefs (fn [_ _] [])
+                  cache/read-cache (fn [& _] {})
+                  cache/write! (fn [& _] true)
+                  conformance/reading (fn [& _] {:findings [] :undecided "one law over its budget"})]
+      (let [ctx ((:run stages/review-stage)
+                 {:config {:cwd "/w" :base "main" :run-id "r1"} :iter 2
+                  :carry {:quiet-reads #{"h"}}})]
+        (is (empty? (:findings ctx)) "nothing is handed to a warden or a fixer")
+        (is (= :stop (:control ctx)))
+        (is (= :unresolved (:status ctx)))
+        (is (str/includes? (:what (:design-undecided ctx)) "one law over its budget")
+            "the checker's own words are what the report shows")))))
 
 (deftest a-stack-that-arrives-conflicted-costs-no-reviewer
   ;; Four consecutive runs on one branch fanned out six agents, ruled on what
@@ -2733,7 +2752,7 @@
     (with-redefs [layers/patch-hash (fn [& _] nil)
                   pass/merge-base  (fn [& _] "FORK")
                   cache/read-cache  (fn [& _] {})
-                  conformance/findings (fn [& _] [])
+                  conformance/reading (fn [& _] {:findings []})
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                   stages/layer-briefs (fn [_ _] [])
                   standing/governing-design (fn [p w] (ws/latest-entry p w :design))
@@ -3041,7 +3060,7 @@
                   stages/session-stack (fn [& _] [])
                   stages/project+ws-from-cwd (fn [_] nil)
                   stages/discover-design-record (fn [_] nil)
-                  conformance/findings (fn [& _] [])
+                  conformance/reading (fn [& _] {:findings []})
                   agent/launch!        (fn [_] (swap! wardens inc)
                                          {:num-turns 1 :result-error? false
                                           :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"nothing\"}\n```"})
@@ -3116,7 +3135,7 @@
                   stages/read-stance         (fn [_] nil)
                   cache/read-cache           (fn [& _] {})
                   cache/write!               (fn [_ _ c] (swap! written conj c) true)
-                  conformance/findings       (fn [& _] [])
+                  conformance/reading       (fn [& _] {:findings []})
                   pass/review!              (fn [_] {:status nil :findings []})]
       (let [ctx   {:config {:cwd "/w" :base "main" :run-id "r"} :iter 1}
             quiet ((:run stages/review-stage) ctx)]
@@ -5716,7 +5735,7 @@
                   pass/merge-base  (fn [& _] "FORK")
                   cache/read-cache  (fn [& _] {})
                   cache/write!      (fn [& _] true)
-                  conformance/findings (fn [& _] [])
+                  conformance/reading (fn [& _] {:findings []})
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                   stages/layer-briefs (fn [_ _] [])
                   ws/latest-entry (review-ledger [{:id "a" :layer "core" :title "t"
@@ -5749,7 +5768,7 @@
                   pass/merge-base  (fn [& _] "FORK")
                   cache/read-cache  (fn [& _] {})
                   cache/write!      (fn [& _] true)
-                  conformance/findings (fn [& _] [])
+                  conformance/reading (fn [& _] {:findings []})
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                   stages/layer-briefs (fn [_ _] [])
                   ws/latest-entry (review-ledger [])
@@ -5838,7 +5857,7 @@
                   ws/latest-entry      (review-ledger ledger)
                   cache/read-cache     (fn [& _] {})
                   cache/write!         (fn [_ _ c] (reset! written c) true)
-                  conformance/findings (fn [& _] [])
+                  conformance/reading (fn [& _] {:findings []})
                   pass/review!        (fn [{:keys [label prior-open]}]
                                          (swap! handed assoc label (mapv :id prior-open))
                                          {:status nil :findings []})]
@@ -6353,7 +6372,7 @@
                   pass/merge-base  (fn [& _] "FORK")
                   cache/read-cache  (fn [& _] {})
                   cache/write!      (fn [& _] true)
-                  conformance/findings (fn [& _] [])
+                  conformance/reading (fn [& _] {:findings []})
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                   stages/layer-briefs (fn [_ _] [])
                   ws/latest-entry (fn [& _] nil)
@@ -7056,7 +7075,7 @@
                   stages/session-stack (fn [& _] [])
                   cache/read-cache  (fn [& _] {})
                   cache/write!      (fn [& _] true)
-                  conformance/findings (fn [& _] [])
+                  conformance/reading (fn [& _] {:findings []})
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                   stages/layer-briefs (fn [_ _] [])
                   ws/latest-entry (fn [& _] nil)

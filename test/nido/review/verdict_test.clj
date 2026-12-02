@@ -1881,3 +1881,10 @@
                          1 3)]
     (is (= "the model reaches the engine" (:pressure v)))
     (is (= v (report/validate-event :design-verdict v)))))
+
+(deftest a-design-check-the-last-round-could-not-decide-holds-the-run-unresolved
+  (testing "the verdict reads no checker, so an answer it gives cannot settle what one would have"
+    (let [gap {:what "design undecided: one law over its budget" :why-no-finding "…"}]
+      (is (= :unresolved (:status (verdict/settled {:status :clean :iter 2 :findings []
+                                                    :design-undecided gap}
+                                                   {})))))))

@@ -156,6 +156,9 @@
    answers it. A standing item is addressed to a person, so a quiet run is no
    answer to it.
 
+   And `:design-undecided`, when the terminal round's design check could not decide —
+   `nido.review.stages/design-undecided`.
+
    And `:off-yardstick`, when the design record names places in the code and
    the stack changes none of them — `nido.review.stages/off-yardstick`. That is
    the run's own finding about its yardstick rather than a warden's, and it is
@@ -202,7 +205,8 @@
         standing (into [] (distinct) (concat (:standing (last-warden ctx))
                                              (get-in ctx [:carry :inherited-standing])
                                              (:unplaced ctx)
-                                             (some-> (:off-yardstick ctx) vector)))
+                                             (some-> (:off-yardstick ctx) vector)
+                                             (some-> (:design-undecided ctx) vector)))
         inherited (into [] (comp (filter :inherited)
                                  (map #(select-keys % [:id :title :where :disposition :layer])))
                         (:owed ctx))]

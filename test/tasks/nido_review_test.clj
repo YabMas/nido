@@ -3137,3 +3137,11 @@
              (#'t/wall-clock-ms "30m" {"NIDO_CORE_DEADLINE" (str (+ now (* 5 h)))} now))))
     (testing "a turn with less than the margin left gives the loop nothing"
       (is (zero? (#'t/wall-clock-ms nil {"NIDO_CORE_DEADLINE" (str (+ now 1000))} now))))))
+
+(deftest a-run-holding-an-undecided-design-check-has-not-converged
+  (testing "the gap is owed for the status the run stops as, and is no row of the ledger's — the
+            next run checks the design again"
+    (let [gap   {:what "design undecided: EAGAIN" :why-no-finding "…"}
+          final {:status :clean :iter 1 :findings [] :design-undecided gap}]
+      (is (= [gap] (#'t/owed final)))
+      (is (empty? (verdict/owed-rows final))))))

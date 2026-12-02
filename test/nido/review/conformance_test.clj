@@ -20,7 +20,7 @@
 
 (deftest a-clean-or-unmodelled-project-adds-nothing-to-the-round
   (doseq [s [{:status :satisfied} {:status :unmodelled}]]
-    (with-status s #(is (empty? (conformance/findings "p" "/wt"))))))
+    (with-status s #(is (empty? (:findings (conformance/reading "p" "/wt")))))))
 
 (deftest one-finding-per-broken-law-not-one-per-offending-row
   (testing "a law broken in forty places is almost always one root cause; forty findings would
@@ -29,7 +29,7 @@
                   :violations [{:law "no undeclared edge"
                                 :vars ["?from" "?to"]
                                 :offenders [["a.b" "c.d"] ["e.f" "g.h"] ["i.j" "k.l"]]}]}
-      #(let [fs (conformance/findings "p" "/wt")]
+      #(let [fs (:findings (conformance/reading "p" "/wt"))]
          (is (= 1 (count fs)))
          (is (str/includes? (:title (first fs)) "no undeclared edge"))
          (doseq [row ["from=a.b  to=c.d" "from=e.f  to=g.h" "from=i.j  to=k.l"]]
@@ -45,7 +45,7 @@
                                 :violations [{:law "no undeclared edge"
                                               :vars ["?from" "?to"]
                                               :offenders offenders}]}
-                    #(:id (first (conformance/findings "p" "/wt")))))]
+                    #(:id (first (:findings (conformance/reading "p" "/wt"))))))]
       (is (= (id-of [["a.b" "c.d"]]) (id-of [["a.b" "c.d"] ["e.f" "g.h"]]))
           "a round that fixed one of two offenders has not found a new defect"))))
 
@@ -54,14 +54,21 @@
                 :violations [{:law "no undeclared edge"
                               :vars ["?from" "?to"]
                               :offenders (for [i (range 30)] [(str "a" i) "b"])}]}
-    #(let [b (:body (first (conformance/findings "p" "/wt")))]
+    #(let [b (:body (first (:findings (conformance/reading "p" "/wt"))))]
        (is (str/includes? b "and 18 more")
            "enough rows to see the shape, and the count so the fixer knows when it is done"))))
 
-(deftest a-checker-that-would-not-run-is-itself-a-finding
-  (testing "reporting nothing would let the round pass on an answer nobody gave"
-    (with-status {:status :undecidable :error "a law would not compile"}
-      #(let [fs (conformance/findings "p" "/wt")]
-         (is (= 1 (count fs)))
-         (is (str/includes? (:body (first fs)) "a law would not compile"))
-         (is (str/includes? (:body (first fs)) "nobody being able to tell"))))))
+(deftest a-check-that-cannot-decide-is-a-gap-not-a-finding
+  (testing "nothing in the branch is shown wrong and no fixer can repair a checker outside the
+            worktree, so the round carries the checker's words instead of a finding"
+    (with-status {:status :undecidable :error "a law over its budget"}
+      #(is (= {:findings [] :undecided "a law over its budget"}
+              (conformance/reading "p" "/wt"))))))
+
+(deftest a-check-is-asked-again-before-it-is-taken-as-undecided
+  (testing "what leaves a check undecided is almost always the host, and the same tree decides
+            on a second asking"
+    (let [answers (atom [{:status :undecidable :error "EAGAIN"} {:status :satisfied}])]
+      (with-redefs [design/check (fn [& _] (let [a (first @answers)] (swap! answers rest) a))]
+        (is (= {:findings []} (conformance/reading "p" "/wt")))
+        (is (empty? @answers) "both answers were asked for")))))
