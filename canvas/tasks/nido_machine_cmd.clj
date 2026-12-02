@@ -13,4 +13,9 @@
   (Operation show-cmd
     "bb nido:machine:show [:window 1h|24h|7d] — the machine model of the window as text, every
      section the Machine page shows."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]}))
+    {:signature [:=> [:catn [:args [:* :any]]] :any]})
+  (Operation print-model
+    "Print a machine model as text: every section the Machine page shows, each partial or
+     unavailable figure with a numbered note saying why, every live session's service scopes by
+     unit name beside their memory now, and a trend's largest spikes."
+    {:signature [:=> [:catn [:model :map]] :any]}))

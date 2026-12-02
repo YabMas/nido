@@ -664,6 +664,11 @@
    :doc "The host's throughput reading for a past day, from metrology's unit records and admission's log: per kind and class the allocations admitted, ended, killed by the kernel at their own cap or outside it, running and of unknown outcome, wait and run p50/p95; L, λ and W; unadmitted job scopes; OOM kills in nido's services; memory and CPU pressure. Gates nothing. [:day yyyy-MM-dd (default yesterday) | :days n] [:edn true]"
    :task (apply nido-throughput/run-cmd *command-line-args*)}
 
+  nido:machine:show
+  {:requires ([tasks.nido-machine-cmd :as nido-machine-cmd])
+   :doc "What nido's work used of the machine over a window (:window 1h|24h|7d, default 1h): the same model the Machine page shows, as text — every section, every live session's service scopes by unit name, and why a figure is partial or unavailable."
+   :task (apply nido-machine-cmd/show-cmd *command-line-args*)}
+
   nido:metrology:show
   {:requires ([tasks.nido-metrology-cmd :as nido-metrology-cmd])
    :doc "What Metrology has measured: every unit the store holds now with its last values, or one series' last value with p50, p95 and max over a window and the tier it came from. [:unit <u> :metric <m>] [:window 1h]"
