@@ -14,13 +14,21 @@
    push. That is what lets the gate, the seat's one landing verb and the commit gate stay the same
    for every project."
   (Operation land!
-    "Land by the project's declared procedure (project/landing): :pr-auto puts the PR named by
-     :pr on auto-merge or its merge queue, :pr-squash squash-merges it now, :push-main runs
-     `bb nido:land` in :dir. A PR procedure without a :pr is refused before anything runs, and so
-     is a declaration project/landing refuses.
-     {:status :ok :procedure … :via …} or {:error … :detail}, the procedure's refusal in its words."
+    "Land by the project's declared procedure (project/landing): :pr-auto lands the PR as one merge
+     through github/land-pr! (collapsing the open stack it tops), :pr-squash squash-merges it now,
+     :push-main runs `bb nido:land` in :dir. :prs is the workstream's own :github refs; the PR is
+     :pr, or — with no :pr — the top of the one open stack holding every open PR of :prs, else the
+     one open PR of :prs no other is based on (several: the one whose head contains the others',
+     github/head-contains?), else the one ref there is. A partly stacked :prs is refused. A PR in
+     no stack whose base is another own PR's head branch has its base first moved to the default
+     branch (github/retarget-pr!). A PR procedure with no PR to settle on, a base that is neither
+     the default branch nor an own PR's branch, and a declaration project/landing refuses are
+     refused before anything is written.
+     {:status :ok :procedure … :via …} or {:error … :detail}, :detail a sentence saying what
+     blocked the landing and what the person does next, :github GitHub's own words beside it."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:opts :map]] :map]
-     :delegates [project/landing github/land-pr! github/squash-pr!]})
+     :delegates [project/landing github/land-pr! github/squash-pr! github/pr-stack
+                 github/pr-branches github/head-contains? github/retarget-pr!]})
   (Operation names-pr?
     "Whether the project's landing names a PR — what a caller must supply to land! and what the
      commit gate checks against the workstream's own PR — without saying which procedure it is:

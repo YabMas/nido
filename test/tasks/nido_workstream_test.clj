@@ -290,6 +290,10 @@
                                                        {:adapter :github :id "brian-study/brian#7"}]})
             landed (atom [])]
         (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+                      nido.github.client/sh!          (fn [args] (throw (ex-info "a real gh call" {:args args})))
+                      nido.github.client/pr-branches  (fn [_ n] {:status :ok :state "open" :base "main" :head (str "h" n)
+                                                                 :default-branch "main"})
+                      nido.github.client/pr-stack     (fn [_ _] {:status :ok :stack nil})
                       nido.github.client/land-pr! (fn [repo n] (swap! landed conj [repo n]) {:status :ok :via :queue})]
           (is (= {:status :ok :via :queue :procedure :pr-auto :pr "brian-study/brian#412"}
                  (task/pr-land* {:pr "brian-study/brian#412"}))
@@ -299,7 +303,7 @@
           (is (= 412 (second (first @landed))) "and so is the number")
           (task/pr-land* {:pr "412"})
           (is (= 2 (count @landed)) "a bare number names the one ref that has it")
-          (doseq [pr ["7" "brian-study/brian#413" "elsewhere/brian#412" nil]]
+          (doseq [pr ["7" "brian-study/brian#413" "elsewhere/brian#412"]]
             (is (thrown-with-msg? clojure.lang.ExceptionInfo #"not one workstream"
                                   (task/pr-land* {:pr pr}))
                 (str (pr-str pr) " is refused")))
@@ -316,14 +320,25 @@
       (let [w     (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#412"}]})
             steps #(mapv (fn [e] (dissoc e :seq :at)) (ws/entries-of :brian (:id w) :landing))]
         (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+                      nido.github.client/sh!          (fn [args] (throw (ex-info "a real gh call" {:args args})))
+                      nido.github.client/pr-branches  (fn [_ n] {:status :ok :state "open" :base "main" :head (str "h" n)
+                                                                 :default-branch "main"})
+                      nido.github.client/pr-stack     (fn [_ _] {:status :ok :stack nil})
                       nido.github.client/land-pr! (fn [_ _] {:status :ok :via :queue})]
           (task/pr-land* {:pr "412"})
           (is (= [{:format :landing :step :submitted :pr "brian-study/brian#412" :via :queue}] (steps))))
         (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+                      nido.github.client/sh!          (fn [args] (throw (ex-info "a real gh call" {:args args})))
+                      nido.github.client/pr-branches  (fn [_ n] {:status :ok :state "open" :base "main" :head (str "h" n)
+                                                                 :default-branch "main"})
+                      nido.github.client/pr-stack     (fn [_ _] {:status :ok :stack nil})
                       nido.github.client/land-pr! (fn [_ _] {:error :gh :detail "required checks are failing"})]
           (task/pr-land* {:pr "412"})
-          (is (= {:format :landing :step :refused :pr "brian-study/brian#412" :words "required checks are failing"}
-                 (last (steps)))))
+          (let [step (last (steps))]
+            (is (= [:landing :refused "brian-study/brian#412"] ((juxt :format :step :pr) step)))
+            (is (re-find #"^GitHub refused to merge brian-study/brian#412\..*press Land again\. GitHub said: required checks are failing$"
+                         (:words step))
+                "nido's sentence — what blocked it and what to do next — then GitHub's words")))
         (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.coordinator.lane.landing/names-pr? (constantly false)
                       nido.coordinator.lane.landing/land!     (fn [_ _ _] {:status :ok :via :push :procedure :push-main})]
@@ -333,6 +348,20 @@
                       nido.github.client/land-pr! (fn [_ _] {:status :ok :via :auto})]
           (is (thrown? clojure.lang.ExceptionInfo (task/pr-land* {:pr "999"})))
           (is (= 2 (count (steps))) "a PR refused before land! runs records nothing"))))))
+
+(deftest pr-land-records-the-refusal-of-a-workstream-with-no-pr
+  (with-tmp
+    (fn [_]
+      (let [w (ws/create! :brian {})]
+        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+                      nido.github.client/sh! (fn [args] (throw (ex-info "a real gh call" {:args args})))]
+          (let [r     (task/pr-land* {})
+                steps (mapv #(dissoc % :seq :at) (ws/entries-of :brian (:id w) :landing))]
+            (is (:error r) "a workstream with no PR is refused")
+            (is (= 1 (count steps)) "and the refusal is recorded")
+            (is (= [:landing :refused] ((juxt :format :step) (first steps))))
+            (is (not (contains? (first steps) :pr)) "of no PR, since there is none")
+            (is (re-find #"records no pull request" (:words (first steps))))))))))
 
 (deftest pr-land-runs-the-declared-procedure
   (with-tmp
@@ -349,3 +378,98 @@
                       nido.coordinator.lane.landing/names-pr? (constantly {:error :undeclared-landing :value :x})]
           (is (thrown? clojure.lang.ExceptionInfo (task/pr-land* {:pr "o/r#3"}))
               "an undeclared landing value is refused before anything runs"))))))
+
+;; ── a GitHub stack lands through the one verb as one merge ──────────────────────────────────
+
+(def ^:private stack-layers
+  "ws-20261120-d22b85's refs: #6652–#6657 and #6743, grouped by GitHub as stack 6658 on main."
+  [6652 6653 6654 6655 6656 6657 6743])
+
+(def ^:private stacked-refusal
+  "This pull request is part of a stack and must be enqueued using the asynchronous merge REST API")
+
+(defn- github-with-a-stack
+  "A gh — the one sh! every GitHub call goes through — over a repository holding `stack-layers`
+   as one open stack on main, every layer a draft based on the one beneath. It answers the stacks,
+   pulls and compare reads, unstack, base edits and readying as GitHub does; refuses any merge,
+   auto-merge or enqueue on a PR while it is stacked; and answers `merge` (the auto-merge's
+   answer) otherwise. Every call is recorded in `calls` as [args stacked?]."
+  [calls merge]
+  (let [stacked (atom (set stack-layers))
+        bases   (atom (into {} (map (fn [[b n]] [n (if b (str "s--" b) "main")])
+                                    (map vector (cons nil stack-layers) stack-layers))))
+        ok      (fn [out] {:exit 0 :out out :err ""})]
+    (fn [args]
+      (let [s   (str/join " " args)
+            pr  (some->> (or (re-find #"pull_request=(\d+)" s) (re-find #"pulls/(\d+)" s)
+                             (re-find #"pr \w+ (\d+)" s))
+                         second parse-long)
+            in? (contains? @stacked pr)]
+        (swap! calls conj [args in?])
+        (cond
+          (str/includes? s "/stacks?")
+          (ok (cheshire.core/generate-string
+               (if in? [{:number 6658 :open true :base {:ref "main"}
+                         :pull_requests (mapv (fn [n] {:number n}) stack-layers)}] [])))
+          (str/includes? s "/stacks/6658/unstack") (do (reset! stacked #{}) (ok ""))
+          (re-find #"pulls/\d+$" s)
+          (ok (cheshire.core/generate-string {:state "open" :draft true
+                                              :base {:ref (@bases pr) :repo {:default_branch "main"}}
+                                              :head {:ref (str "s--" pr) :sha (str "sha" pr)}}))
+          (some #{"--base"} args)
+          (if in? {:exit 1 :out "" :err "Cannot change the base branch because the pull request is part of a stack."}
+              (do (swap! bases assoc pr (last args)) (ok "")))
+          (some #{"isDraft"} args) (ok "true")
+          (some #{"ready"} args)   (ok "")
+          (or (some #{"merge"} args) (str/includes? s "enqueuePullRequest") (str/includes? s "/merge"))
+          (if in? {:exit 1 :out "" :err stacked-refusal} merge)
+          :else (throw (ex-info "an unexpected gh call" {:args args})))))))
+
+(defn- merge-request? [args]
+  (let [s (str/join " " args)]
+    (boolean (or (some #{"merge"} args) (str/includes? s "enqueuePullRequest")
+                 (str/includes? s "/merge") (str/includes? s "merge-async")))))
+
+(deftest pr-land-collapses-a-github-stack-and-lands-only-its-top
+  (with-tmp
+    (fn [_]
+      (let [w     (ws/create! :brian {:external-refs (mapv (fn [n] {:adapter :github :id (str "brian-study/brian#" n)})
+                                                           stack-layers)})
+            calls (atom [])]
+        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+                      nido.github.client/sh! (github-with-a-stack calls {:exit 0 :out "" :err ""})]
+          (let [r (task/pr-land* {})]
+            (is (= {:status :ok :via :auto :collapsed 6658 :procedure :pr-auto :pr "brian-study/brian#6743"} r)
+                "with no :pr, the stack's top — #6743 — is the PR that lands"))
+          (let [writes (remove (fn [[args _]] (let [s (str/join " " args)]
+                                                (or (str/includes? s "/stacks?") (re-find #"pulls/\d+$" s)
+                                                    (some #{"isDraft"} args))))
+                               @calls)]
+            (is (= [["gh" "api" "--method" "POST" "repos/brian-study/brian/stacks/6658/unstack"]
+                    ["gh" "pr" "edit" "6743" "--repo" "brian-study/brian" "--base" "main"]
+                    ["gh" "pr" "ready" "6743" "--repo" "brian-study/brian"]
+                    ["gh" "pr" "merge" "6743" "--repo" "brian-study/brian" "--auto"]]
+                   (mapv first writes))
+                "the stack record removed, the top's base moved to main, the top readied, then one merge request"))
+          (is (not-any? (fn [[args in?]] (and in? (merge-request? args))) @calls)
+              "no merge, auto-merge or enqueue on any PR while it is stacked")
+          (is (every? #(str/includes? (str/join " " %) "6743") (filter merge-request? (map first @calls)))
+              "and none on any lower layer")
+          (is (= [{:format :landing :step :submitted :pr "brian-study/brian#6743" :via :auto}]
+                 (mapv #(dissoc % :seq :at) (ws/entries-of :brian (:id w) :landing)))))))))
+
+(deftest pr-land-records-githubs-refusal-after-the-collapse-as-a-next-step
+  (with-tmp
+    (fn [_]
+      (let [w     (ws/create! :brian {:external-refs (mapv (fn [n] {:adapter :github :id (str "brian-study/brian#" n)})
+                                                           stack-layers)})
+            calls (atom [])]
+        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+                      nido.github.client/sh! (github-with-a-stack calls {:exit 1 :out "" :err "Required status check \"ci\" is expected."})]
+          (let [r     (task/pr-land* {})
+                words (:words (last (ws/entries-of :brian (:id w) :landing)))]
+            (is (= :gh (:error r)))
+            (is (re-find #"^Its stack #6658 was collapsed into it, but GitHub refused to merge brian-study/brian#6743\. .*press Land again\." words)
+                "what blocked it and what the person does next")
+            (is (str/ends-with? words "GitHub said: Required status check \"ci\" is expected.")
+                "GitHub's own words beside it, never in its place")))))))

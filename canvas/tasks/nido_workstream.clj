@@ -112,10 +112,12 @@
      :delegates [work/person-says!]})
   (Operation pr-land*
     "Land the change of the workstream of the session this runs in by its project's procedure,
-     through lane-landing — where that landing names a PR (landing/names-pr?), the workstream's own
-     pull request, the :github ref :pr names; refused, landing nothing, for a PR the workstream has
-     no ref for. What land! answered for a PR is recorded as the landing's :submitted or :refused
-     step; a :push-main landing records none here, since bb nido:land records its :merged."
+     through lane-landing — where that landing names a PR (landing/names-pr?), land! is handed the
+     workstream's own :github refs as :prs and settles which one lands, or the ref :pr names, which
+     is refused, landing nothing, when the workstream has no such ref. What land! answered is
+     recorded as the landing's :submitted or :refused step — a refusal's :words land!'s sentence,
+     then GitHub's words; a :push-main landing records none here, since bb nido:land records its
+     :merged."
     {:signature [:=> [:catn [:opts :map]] :map]
      :delegates [workstream/own-pr landing/names-pr? landing/land! workstream/append-entry!]})
   (Operation pr-land-cmd

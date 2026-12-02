@@ -2181,7 +2181,8 @@
    copied here) and the :merged that ends it.
 
      :submitted  pr:land handed the PR to GitHub, and land! answered ok — :via says how
-     :refused    pr:land's land! refused the landing, in its own :words
+     :refused    pr:land's land! refused the landing, in its own :words — of no :pr when the
+                 workstream records none to land
      :queued     the merge poller saw the PR added to its merge queue — GitHub's event :event-id
      :ejected    the merge poller saw the PR removed from its merge queue while it stayed unmerged
 
@@ -2196,7 +2197,7 @@
    [:refused   [:map {:closed true}
                 [:format [:= :landing]]
                 [:step   [:= :refused]]
-                [:pr     [:string {:min 1}]]
+                [:pr     {:optional true} [:string {:min 1}]]
                 [:words  [:string {:min 1}]]]]
    [:queued    [:map {:closed true}
                 [:format   [:= :landing]]
@@ -5777,7 +5778,7 @@
   (case step
     :submitted (str "Submitted `" pr "`" (case via :auto " for auto-merge" :queue " to its merge queue"
                                               :squash ", squash-merged" ""))
-    :refused   (str "Landing `" pr "` refused: " words)
+    :refused   (str "Landing" (when pr (str " `" pr "`")) " refused: " words)
     :queued    (str "`" pr "` queued to merge")
     :ejected   (str "`" pr "` ejected from the merge queue" (when reason (str " (" reason ")")))
     (str (some-> step name) " `" pr "`")))

@@ -887,18 +887,26 @@
   (let [wt (fs/path cwd "worktree")]
     (if (fs/exists? wt) (str (fs/canonicalize wt)) cwd)))
 
+(defn- refusal-words
+  "What a refused landing says to the person: land!'s sentence — what blocked it and what to do
+   next — followed by GitHub's own words when it gave any."
+  [{:keys [detail github]}]
+  (let [sentence (if (str/blank? (str detail)) "refused, with no reason given" (str detail))]
+    (if (str/blank? (str github)) sentence (str sentence " GitHub said: " (str/trim (str github))))))
+
 (defn- record-landing-step!
   "Append what land! answered for PR `pr` as the landing's step: :submitted, with how the PR was
-   handed over, or :refused, in land!'s words. Best-effort — the landing has already happened or
+   handed over, or :refused, in `refusal-words` — of no PR when `pr` is nil, since a workstream
+   that records none is refused too. Best-effort — the landing has already happened or
    not, and a record that could not be written is warned about, never a reason to report it
    otherwise. A :push-main landing records none here: bb nido:land records its :merged itself."
-  [project ws-id pr {:keys [status via detail]}]
+  [project ws-id pr {:keys [status via] :as r}]
   (try
     (ws/append-entry! project ws-id {:kind :landing}
                       (pr-str (if (= :ok status)
                                 {:format :landing :step :submitted :pr pr :via via}
-                                {:format :landing :step :refused :pr pr
-                                 :words (if (str/blank? (str detail)) "refused, with no reason given" (str detail))})))
+                                (cond-> {:format :landing :step :refused :words (refusal-words r)}
+                                  pr (assoc :pr pr)))))
     (catch Exception e
       (binding [*out* *err*]
         (println (str "pr:land · the landing step could not be recorded: " (ex-message e)))))))
@@ -907,11 +915,13 @@
   pr-land*
   "Land the change of the workstream of the session this runs in, by its project's declared
    procedure, through landing/land!; answer its result. Where that landing names a PR
-   (landing/names-pr?), :pr — `owner/repo#n`, or `n` when one ref has that number — must be the
-   workstream's own PR (`ws/own-pr`); one it does not record is refused before anything runs. A
-   :push-main landing takes no :pr and runs in the session's worktree. A directory in no session's
-   workstream is refused. The workstream is read from the directory and never named, so this
-   lands no other workstream."
+   (landing/names-pr?), land! is handed the workstream's own :github refs as :prs and settles
+   which one lands; a :pr — `owner/repo#n`, or `n` when one ref has that number — names it
+   instead, and must be the workstream's own PR (`ws/own-pr`): one it does not record is refused
+   before anything runs. The step is recorded against the PR land! answered for, else against the
+   refs it considered, else — a workstream with no PR — against none. A :push-main landing takes
+   no :pr and runs in the session's worktree. A directory in no session's workstream is refused.
+   The workstream is read from the directory and never named, so this lands no other workstream."
   [{:keys [pr]}]
   (let [cwd    (System/getProperty "user.dir")
         [p id] (or (stages/project+ws-from-cwd cwd)
@@ -924,15 +934,16 @@
                       {:reason :undeclared-landing :value (:value needs)})))
     (if needs
       (let [w   (ws/read-ws p id)
+            prs (mapv :id (filter #(= :github (:adapter %)) (:external-refs w)))
             ref (when (some? pr) (ws/own-pr w (str pr)))]
-        (when-not ref
+        (when (and (some? pr) (not ref))
           (throw (ex-info (str "PR " (pr-str pr) " is not one workstream " id " records as its own; its PRs: "
-                               (or (some->> (filter #(= :github (:adapter %)) (:external-refs w))
-                                            (map :id) seq (str/join ", "))
-                                   "none"))
+                               (or (some->> prs seq (str/join ", ")) "none"))
                           {:reason :not-own :pr pr :ws-id id})))
-        (doto (landing/land! p id {:pr (:id ref)})
-          (->> (record-landing-step! p id (:id ref)))))
+        (let [r  (landing/land! p id (cond-> {:prs prs} ref (assoc :pr (:id ref))))
+              on (or (:pr r) (some->> prs seq (str/join ", ")))]
+          (record-landing-step! p id on r)
+          r))
       (landing/land! p id {:dir (worktree-of cwd)}))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
@@ -950,9 +961,10 @@
                       :auto   "set to merge once its checks allow"
                       :queue  "enqueued on its merge queue"
                       :squash "squash-merged"
-                      :push   "landed on main by nido:land")))
+                      :push   "landed on main by nido:land")
+                    (when-let [n (:collapsed r)] (str " — its stack #" n " collapsed into it first"))))
       (binding [*out* *err*]
-        (println (str "pr:land · refused: " (:detail r)))
+        (println (str "pr:land · refused: " (refusal-words r)))
         (System/exit 1)))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
