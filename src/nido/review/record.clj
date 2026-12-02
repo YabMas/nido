@@ -11865,8 +11865,8 @@
               standing (into #{} (keep :id) (:standing-ask answer))
               answers (when (and project ws-id) (try (answered project ws-id prev) (catch Exception _ nil)))
               intent  (discover-intent [project ws-id] prev)
-              ;; Every move a refusal held this round, by id: put back by the amender or not, each
-              ;; is a decision the person was not asked for, and the round stops to ask it.
+              ;; Every move a refusal held this round, by id: each is a decision the person was not
+              ;; asked for, asked now or once the next judge files against its claim again.
               held    (atom (sorted-map))
               hold!   (fn [moves] (swap! held into (map (juxt :id identity)) moves) moves)
               guard   {:scope scope :standing standing :answers answers
@@ -12044,7 +12044,31 @@
                           (update :carry #(-> (or % {})
                                               (assoc :growth growth)
                                               (update :as-authored (fn [x] (or x prev))))))))))
-              out-of-reach (into (vec (:granted-held ctx)) out-of-reach)]
+              out-of-reach (into (vec (:granted-held ctx)) out-of-reach)
+              declared     (declared-statements canvas-before)
+              stated       (into {} (map (juxt :id #(design-check/claim-text (:statement %))))
+                                 (model/claims prev))
+              ;; A held claim canvas/ already stated otherwise before the amender ran is a
+              ;; disagreement no repair closes — the grant holds the record, the declaration says
+              ;; what the person is asked — so the declaration's text goes beside the question as
+              ;; the answer it proposes.
+              disagrees    (fn [id] (let [canvas (get declared id)]
+                                      (when (and canvas (stated id) (not= canvas (stated id))) canvas)))
+              moved        (let [d (:amend-delta out)] (into #{} cat [(:changed d) (:added d) (:dropped d)]))
+              ;; Every move an earlier round of this run held and put back, whose question waited
+              ;; on the judge that read the appended entry. One this round's judge filed against
+              ;; again and no amendment of this round could repair is asked now.
+              restored     (get-in ctx [:carry :held-restored])
+              refiled      (select-keys restored (remove moved (mapcat named-ids (:findings ctx))))
+              asking       (merge refiled @held)
+              ;; Every held move is back as the record had it, the rest of the amendment stands
+              ;; appended, and a round remains to judge it: the question waits on that judge, since
+              ;; a reading that clears the appended entry leaves the person nothing to decide.
+              deferred?    (and (seq @held) (empty? refiled) (not (:status out)) (empty? out-of-reach)
+                                (:amended? out)
+                                (not-any? moved (keys @held))
+                                (not-any? disagrees (keys @held))
+                                (let [cap (get-in ctx [:config :max-iters])] (or (nil? cap) (< (:iter ctx) cap))))]
           (-> (cond-> out
             ;; A line the amender says only a record it may not write repairs is the person's.
             ;; Asked now, with the line attached, rather than after a judge round re-derives what
@@ -12053,40 +12077,37 @@
             (and (seq out-of-reach) (not (:status out)))
             (assoc :out-of-reach out-of-reach :control :escalate :status :asked)
 
-            ;; A move the person was not asked for asks them whether the amender named its line or
-            ;; not: a proceed on the amendment that put it back would leave unasked the question the
-            ;; repair raised. Each move is said under :out-of-reach beside the amender's own lines.
-            (seq @held)
-            (assoc :held-for-person (vec (vals @held)))
+            (seq asking)
+            (assoc :held-for-person (vec (vals asking)))
 
             @put-back
             (assoc :held-put-back @put-back)
 
-            ;; A held claim canvas/ already stated otherwise before the amender ran is a
-            ;; disagreement no repair closes — the grant holds the record, the declaration says what
-            ;; the person is asked — so the declaration's text goes beside the question as the
-            ;; answer it proposes.
-            (and (seq @held) (not (:status out)))
+            deferred?
+            (update :carry update :held-restored merge @held)
+
+            ;; A held move the round could not leave to the next judge asks the person whether the
+            ;; amender named its line or not: a proceed on the amendment that put it back would
+            ;; leave unasked the question the repair raised. Each move is said under :out-of-reach
+            ;; beside the amender's own lines.
+            (and (seq asking) (not deferred?) (not (:status out)))
             (assoc :control :escalate :status :asked
-                   :out-of-reach (let [declared (declared-statements canvas-before)
-                                       stated   (into {} (map (juxt :id #(design-check/claim-text (:statement %))))
-                                                      (model/claims prev))]
-                                   (into (vec out-of-reach)
-                                         (for [{:keys [id why held]} (vals @held)
-                                               :let [canvas (get declared id)]]
-                                           {:claim (str "[" id "]")
-                                            :claim-ids [id]
-                                            :because (if (and canvas (stated id) (not= canvas (stated id)))
-                                                       (str "canvas/ says \"" canvas "\"; the "
-                                                            (when (= :granted held) "granted ")
-                                                            "record says \"" (stated id) "\" — which stands?"
-                                                            " The amendment changed " why
-                                                            "; refused and put back with every edit made for it,"
-                                                            " and a landing refuses the record and canvas/"
-                                                            " disagreeing until you decide")
-                                                       (str "the amendment changed " why
-                                                            "; refused and put back with every edit made for it"
-                                                            " — may it change, and to what?"))})))))
+                   :out-of-reach (into (vec out-of-reach)
+                                       (for [{:keys [id why held]} (vals asking)
+                                             :let [canvas (disagrees id)]]
+                                         {:claim (str "[" id "]")
+                                          :claim-ids [id]
+                                          :because (if canvas
+                                                     (str "canvas/ says \"" canvas "\"; the "
+                                                          (when (= :granted held) "granted ")
+                                                          "record says \"" (stated id) "\" — which stands?"
+                                                          " The amendment changed " why
+                                                          "; refused and put back with every edit made for it,"
+                                                          " and a landing refuses the record and canvas/"
+                                                          " disagreeing until you decide")
+                                                     (str "the amendment changed " why
+                                                          "; refused and put back with every edit made for it"
+                                                          " — may it change, and to what?"))}))))
               (asked-on-ledger [project ws-id] prev answers run-id))))]
          (reset! settling? true)
          out)))

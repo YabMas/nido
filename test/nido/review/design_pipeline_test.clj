@@ -3245,6 +3245,9 @@
       (assoc-in [:model :elements] [{:id "m-send" :sort :module :hides ["the send"]}
                                     {:id "m-other" :sort :module :hides ["the rest"]}])))
 
+;; Watched (design-loop-c3d68825, -c8e27522, -67f5b9b6, -bbadfc8b): every held move went back
+;; verbatim, the rest of the repair closed every finding, and the run stopped :asked without a
+;; judge ever reading it.
 (deftest a-held-claim-is-put-back-with-its-finding-s-whole-repair
   (let [granted (assoc swept-design :seq 4 :supersedes {:seq 2 :why "the person's rewrite"})
         answer  (-> granted
@@ -3258,18 +3261,20 @@
                   (assoc (check :relation-honest :broken) :claim-ids ["keyed-on-medium"])]
         ;; The guard behind the routing: a finding on a granted claim reaches no amender
         ;; (`route-granted`), so it is handed one here as an amender reaching that claim anyway is.
-        go (fn [swept]
+        go (fn [swept & over]
              (with-redefs [ws/amended-seqs (constantly #{})
                            ws/entry-at-seq (fn [_ _ k] (when (= 4 k) granted))
                            ws/entries-of   (approving 4 "keyed-on-medium is yours to repair")]
                (with-redefs-fn {#'record/route-granted (fn [c _ _] c)}
                  #(with-amend {:prev granted
                                :writes (fn [p] (spit p (pr-str {:record answer :swept swept})))}
-                              (ctx :findings findings
-                                   :record (decision :amend :checks [(check :goal-served :broken)]))))))]
+                              (apply ctx :findings findings
+                                     :record (decision :amend :checks [(check :goal-served :broken)])
+                                     over)))))
+        both [{:finding 1 :amended ["sent-upright" "shape" "m-send"]}
+              {:finding 2 :amended ["keyed-on-medium" "m-other"]}]]
     (testing "what the sweep attributes to the held claim's finding goes back with it"
-      (let [[out appended] (go [{:finding 1 :amended ["sent-upright" "shape" "m-send"]}
-                                {:finding 2 :amended ["keyed-on-medium" "m-other"]}])
+      (let [[out appended] (go both)
             r (read-string appended)]
         (is (= (:shape granted) (:shape r)) "the shape rewritten for the held finding is put back")
         (is (= ["the send"] (get-in r [:model :elements 0 :hides])) "so is its element's :hides")
@@ -3278,7 +3283,10 @@
             "another finding's repair stands")
         (is (= ["the rest, read once"] (get-in r [:model :elements 1 :hides])))
         (is (= [1] (get-in out [:held-put-back :findings])))
-        (is (= :asked (:status out)) "the held claim is still the person's question")
+        (is (nil? (:status out))
+            "every held move went back and the rest of the repair stands, so the next judge reads it first")
+        (is (= ["sent-upright"] (keys (get-in out [:carry :held-restored])))
+            "the put-back claim rides to that judge's round")
         (let [why (get-in r [:supersedes :why])]
           (is (str/includes? why "[relation-honest]") "the repair that stood is what the record answered")
           (is (not (str/includes? why "[goal-served]"))
@@ -3287,6 +3295,14 @@
       (let [[out appended] (go [{:finding 1 :amended ["sent-upright" "keyed-on-medium" "shape" "m-send" "m-other"]}])]
         (is (nil? appended))
         (is (true? (get-in out [:held-put-back :whole?])))
+        (is (= :asked (:status out)) "with nothing appended there is nothing for a judge to read")))
+    (testing "a judge filing again against the claim a round put back asks the person"
+      (let [[out] (go both :carry {:held-restored {"sent-upright" {:id "sent-upright" :held :granted
+                                                                   :why "[sent-upright]"}}})]
+        (is (= :asked (:status out)))
+        (is (some #(= "[sent-upright]" (:claim %)) (:out-of-reach out)))))
+    (testing "a hold on the run's last round is asked, since no judge is left to read the repair"
+      (let [[out] (go both :iter 2 :config {:cwd "/w" :run-id "r1" :max-iters 2})]
         (is (= :asked (:status out)))))))
 
 (deftest a-held-claim-s-declaration-is-put-back-by-its-form
