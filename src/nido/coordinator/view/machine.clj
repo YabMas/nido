@@ -317,14 +317,14 @@
    nil when the fleet could not be read."
   [fleet]
   (when fleet
-    (let [ok? (fn [{:keys [instance-id project session bytes idle-ms]}]
+    (let [ok? (fn [{:keys [instance-id project session runtime-bytes idle-ms]}]
                 (and (string? instance-id) (some? project) (some? session)
-                     (or (nil? bytes) (number? bytes)) (or (nil? idle-ms) (int? idle-ms))))
+                     (or (nil? runtime-bytes) (number? runtime-bytes)) (or (nil? idle-ms) (int? idle-ms))))
           rows (:rows fleet)]
       {:readable? (boolean (:readable? fleet))
        :rows (into [] (comp (filter ok?)
                             (map (fn [r] {:instance-id (:instance-id r) :project (str (:project r))
-                                          :session (str (:session r)) :bytes (:bytes r)
+                                          :session (str (:session r)) :runtime-bytes (:runtime-bytes r)
                                           :idle-ms (:idle-ms r) :candidate? (boolean (:candidate? r))})))
                    rows)
        :malformed (into [] (comp (remove ok?)
@@ -365,7 +365,9 @@
 ;; ── series helpers ───────────────────────────────────────────────────────────
 
 (defn- bucket? [p] (contains? p :width))
-(defn- pv [p] (if (bucket? p) (:last p) (:v p)))
+(defn- pv
+  "A point's value: a raw point's or derived trend point's :v, a stored bucket's :last."
+  [p] (if (contains? p :v) (:v p) (:last p)))
 (defn- p-end [p] (if (bucket? p) (+ (:t p) (:width p)) (:t p)))
 
 (defn- counter-rates
@@ -492,7 +494,7 @@
     (let [stale (when (> (- now (p-end p)) (* 2 minute))
                   (str "the newest reading is from " (iso (:t p))))
           whys (cond-> [] stale (conj stale) (:partial p) (conj "the reading missed part of what it counts"))]
-      (if (seq whys) (partial-fig (:v p) (str/join "; " whys)) (:v p)))
+      (if (seq whys) (partial-fig (pv p) (str/join "; " whys)) (pv p)))
     (unavailable why)))
 
 (defn- stats-figures
@@ -521,6 +523,10 @@
             :events (vec (for [e events :when (and (> (:at e) lo) (<= (:at e) hi))]
                            (assoc e :owner (owner-of (:unit e)))))}))))
 
+(def ^:private per-core-sources
+  "The host trends that are a gauge's values per core, by the series they are read from."
+  {:load1-per-core :host/load1 :load5-per-core :host/load5 :load15-per-core :host/load15})
+
 (def ^:private gauge-sources
   "The host trends that are a gauge's own values, by the series they are read from."
   {:mem-available :host/mem-available-bytes :mem-total :host/mem-total-bytes
@@ -533,8 +539,13 @@
         ;; A gauge over buckets is summarised from the buckets themselves, not their means.
         stat-values (fn [k pts]
                       (let [src (cond (vector? k) [(second k) :disk/free-bytes nil]
-                                      (gauge-sources k) ["host" (gauge-sources k) nil])]
-                        (if (and src (= :1h tier)) (get series src []) (map :v pts))))]
+                                      (gauge-sources k) ["host" (gauge-sources k) nil]
+                                      (and cores (per-core-sources k)) ["host" (per-core-sources k) nil])
+                            per-core (fn [b] (-> b (update :min / cores) (update :max / cores)
+                                                 (update :sum / cores) (update :last / cores)))]
+                        (cond (not (and src (= :1h tier))) (map :v pts)
+                              (per-core-sources k) (map per-core (get series src []))
+                              :else (get series src []))))]
     {:cores (or cores (unavailable "the CPU counters hold fewer than two raw readings to derive them from"))
      :now (into {} (for [[k pts] now-trends :when (keyword? k)]
                      [k (now-figure pts now (trend-why k (str "no " (name k) " reading")))]))
@@ -698,16 +709,21 @@
    :io-write (sum-figs (map :io-write ufs) "no unit's I/O was read")
    :mean-mem (sum-figs (map :mem-mean-window ufs) "no unit held memory in this window")})
 
-(defn- span-points
-  "The points or buckets of `pts` that cover part of [from, to], with the one before the first of
-   them, so the growth into the first is counted: use in the bucket each end falls in is counted
-   whole."
+(defn- span-split
+  "[before in]: `in` the points or buckets of `pts` that cover part of [from, to] — use in the
+   bucket each end falls in counted whole — and `before` the one before the first of them, or nil."
   [pts from to]
-  (let [i (first (keep-indexed (fn [i p] (when (> (p-end p) from) i)) pts))]
-    (if (nil? i)
-      []
-      (let [in (take-while #(<= (:t %) to) (drop i pts))]
-        (if (seq in) (into (if (pos? i) [(nth pts (dec i))] []) in) [])))))
+  (let [i (first (keep-indexed (fn [i p] (when (> (p-end p) from) i)) pts))
+        in (when i (vec (take-while #(<= (:t %) to) (drop i pts))))]
+    (if (seq in) [(when (pos? i) (nth pts (dec i))) in] [nil []])))
+
+(defn- span-points
+  "A counter's points or buckets covering part of [from, to], with the one before the first of
+   them, so the growth into the first is counted. Never a gauge's: its reading before the span is
+   not use within it."
+  [pts from to]
+  (let [[before in] (span-split pts from to)]
+    (if before (into [before] in) in)))
 
 (defn- landed-rows [{:keys [history store-from]} wss units-of]
   (vec
@@ -717,6 +733,7 @@
                to at
                ufs (units-of [project ws-id])
                within (fn [u m] (span-points (get history [u m nil] []) from to))
+               inside (fn [u m] (second (span-split (get history [u m nil] []) from to)))
                begun? (and store-from (< from store-from))
                base {:project project :ws-id ws-id :title title :landed-as landed-as
                      :landing-title (:title l) :at at :from from :units (count ufs)
@@ -736,23 +753,34 @@
                             (let [v (figure-value f) w (figure-why f)]
                               (partial-fig v (if w (str why "; " w) why)))
                             f))
+             ;; A unit that ran in the span — any of its series holds a reading there — is a
+             ;; contributor even where this counter's increase could not be read, so the total
+             ;; says it misses it.
+             ran? (fn [unit] (some #(seq (inside unit %))
+                                   [:unit/mem-bytes :unit/cpu-usec :unit/io-read-bytes :unit/io-write-bytes]))
              incs (fn [m g none]
                     (sum-figs (keep (fn [{:keys [unit]}]
                                       (let [pts (within unit m)
                                             {:keys [increase partial]} (series/increase pts)]
-                                        (when increase
-                                          (if partial (partial-fig (g increase) io-partial-why) (g increase)))))
+                                        (cond increase (if partial (partial-fig (g increase) io-partial-why) (g increase))
+                                              (ran? unit) (unavailable "no two readings of its counter in this span"))))
                                     ufs)
                               none))
-             mems (keep (fn [{:keys [unit]}] (seq (within unit :unit/mem-bytes))) ufs)
+             mems (keep (fn [{:keys [unit]}] (seq (inside unit :unit/mem-bytes))) ufs)
+             ;; per unit that ran in the span: its memory readings there, or a missing contributor
+             mem-of (fn [f] (keep (fn [{:keys [unit]}]
+                                    (if-let [ps (seq (inside unit :unit/mem-bytes))]
+                                      (f ps)
+                                      (when (ran? unit) (unavailable "no memory reading in this span"))))
+                                  ufs))
              grain (some #(some bucket? %) (concat mems (keep (fn [{:keys [unit]}] (seq (within unit :unit/cpu-usec))) ufs)))
              none "no unit of this workstream holds a reading in this span"]
          (cond-> (merge base
                         {:cpu-seconds (mark (incs :unit/cpu-usec #(/ % 1e6) none))
                          :io-read (mark (incs :unit/io-read-bytes identity none))
                          :io-write (mark (incs :unit/io-write-bytes identity none))
-                         :largest-unit-peak (mark (max-figs (map (fn [ps] (apply max (map #(if (bucket? %) (:max %) (:v %)) ps))) mems) none))
-                         :mean-mem (mark (sum-figs (map #(mem-mean % (max 1 (- to from))) mems) none))})
+                         :largest-unit-peak (mark (max-figs (mem-of (fn [ps] (apply max (map #(if (bucket? %) (:max %) (:v %)) ps)))) none))
+                         :mean-mem (mark (sum-figs (mem-of #(mem-mean % (max 1 (- to from)))) none))})
            grain (assoc :grain "read from buckets: use in the bucket each end of the span falls in is counted whole")))))))
 
 ;; ── waste and saturation ─────────────────────────────────────────────────────
@@ -762,13 +790,13 @@
     (nil? fleet) {:unreadable "the fleet could not be read"}
     (not (:readable? fleet)) {:unreadable "not every activity probe answered, so nothing is offered as idle"}
     :else
-    {:rows (vec (for [{:keys [instance-id project session bytes idle-ms candidate?]} (:rows fleet)
+    {:rows (vec (for [{:keys [instance-id project session runtime-bytes idle-ms candidate?]} (:rows fleet)
                       :when candidate?
                       :let [scopes (get live-services instance-id [])]]
                   {:instance-id instance-id :project project :session session :idle-ms idle-ms
                    :units (mapv :unit scopes)
                    :mem (sum-figs (map :mem-now scopes) "no live service scope of this runtime is in the store")
-                   :repl-rss (if (number? bytes) bytes (unavailable "the fleet could not read its repl's RSS"))}))}))
+                   :repl-rss (if (number? runtime-bytes) runtime-bytes (unavailable "the fleet could not read its repl's RSS"))}))}))
 
 (defn- live-sessions [fleet live-services]
   (if (nil? fleet)
@@ -795,16 +823,20 @@
           :cpu-seconds (:cpu-seconds uf)})))
 
 (defn- concurrency
-  "The live run and agent scopes at each fast pass in the window that changed them: [time count]."
-  [events window-from run-unit?]
-  (loop [es (sort-by :at events) live #{} out []]
-    (if-let [{:keys [at unit event]} (first es)]
-      (let [live' (if (run-unit? unit) (if (= :appeared event) (conj live unit) (disj live unit)) live)
-            out' (if (and (>= at window-from) (not= live live'))
-                   (if (= at (first (peek out))) (conj (pop out) [at (count live')]) (conj out [at (count live')]))
-                   out)]
-        (recur (rest es) live' out'))
-      out)))
+  "The live run and agent scopes at each fast pass the store recorded in the window — the times
+   the window's host series hold a reading, and those of lifecycle events in it: [time count].
+   A scope that appeared before the window is counted at every pass it is still live."
+  [events passes window-from run-unit?]
+  (let [times (into (sorted-set) (concat (filter #(>= % window-from) passes)
+                                         (keep #(when (>= (:at %) window-from) (:at %)) events)))]
+    (loop [ts (seq times) es (sort-by :at events) live #{} out []]
+      (if-let [t (first ts)]
+        (let [[now later] (split-with #(<= (:at %) t) es)
+              live' (reduce (fn [l {:keys [unit event]}]
+                              (if (run-unit? unit) (if (= :appeared event) (conj l unit) (disj l unit)) l))
+                            live now)]
+          (recur (next ts) later live' (conj out [t (count live')])))
+        out))))
 
 (defn- trigger-waits [runs events window-from]
   (let [firsts (reduce (fn [m {:keys [at unit event]}]
@@ -816,9 +848,14 @@
                                                (= :vanished event) (assoc :vanished at))))
                              m)))
                        {} (sort-by :at events))]
+    ;; A run fired before the window is in it where its scope appeared or vanished in it, or
+    ;; is running still.
     {:rows (vec (for [{:keys [project id trigger fired-at status]} (sort-by :fired-at runs)
-                      :when (and fired-at (>= fired-at window-from))
-                      :let [{:keys [appeared vanished]} (firsts [project id])]]
+                      :let [{:keys [appeared vanished]} (firsts [project id])]
+                      :when (and fired-at
+                                 (or (>= fired-at window-from)
+                                     (some #(and % (>= % window-from)) [appeared vanished])
+                                     (and appeared (not vanished))))]
                   {:project project :id id :trigger trigger :status status :fired-at fired-at
                    :wait (if appeared
                            (/ (- appeared fired-at) 1000.0)
@@ -894,7 +931,9 @@
                     :load-per-core (get-in host [:now :load1-per-core])
                     :psi (select-keys (:now host) [:psi-cpu-some :psi-memory-some :psi-memory-full
                                                    :psi-io-some :psi-io-full])
-                    :concurrency (concurrency events window-from #(contains? run-lanes (:lane (owner-of %))))
+                    :concurrency (concurrency events
+                                              (for [[[u] pts] series :when (= "host" u), p pts] (:t p))
+                                              window-from #(contains? run-lanes (:lane (owner-of %))))
                     :trigger-waits (if records-ok? (trigger-waits (:runs records) events window-from) rec-unreadable)
                     :turn-queue-wait (unavailable "no turn records when it was asked for: the core stamps when a run starts, not when its turn was queued")
                     :admission-wait (unavailable "the memory admission gate keeps no history of who waited, or for how long")

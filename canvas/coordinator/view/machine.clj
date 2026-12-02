@@ -79,7 +79,7 @@
    session, the repl RSS the fleet judged it by, how long it has been idle and whether it is a
    candidate to stop."
   [:map {:closed true} [:instance-id :string] [:project :string] [:session :string]
-   [:bytes [:maybe number?]] [:idle-ms [:maybe :int]] [:candidate? :boolean]])
+   [:runtime-bytes [:maybe number?]] [:idle-ms [:maybe :int]] [:candidate? :boolean]])
 
 (Kind MachineInput
   "What gather read: the selected window's series from one tier; every series' history over the

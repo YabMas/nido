@@ -127,7 +127,7 @@
 
 (def fleet
   {:readable? true
-   :rows [{:instance-id "nido--feat" :project "nido" :session "feat" :bytes 1.5e9 :idle-ms 7200000 :candidate? true}]
+   :rows [{:instance-id "nido--feat" :project "nido" :session "feat" :bytes 0 :runtime-bytes 1.5e9 :idle-ms 7200000 :candidate? true}]
    :malformed []})
 
 (def input
@@ -306,7 +306,7 @@
     (testing "an idle-resident session with its service scopes' memory beside the fleet's RSS"
       (is (= ["nido" "feat"] [(:project idle) (:session idle)]))
       (is (close? 3e9 (:mem idle)))
-      (is (close? 1.5e9 (:repl-rss idle)))
+      (is (close? 1.5e9 (:repl-rss idle)) "the repl's measured RSS, not what stopping it releases")
       (is (= [service] (:units idle))))
     (is (close? 8 (get-in m [:waste :failed-or-redone-cpu]))
         "the failed turn's run scope (6 s) and the interrupted loop's agent (2 s); a running turn's is not")
@@ -319,9 +319,10 @@
     (is (close? 0.375 (get-in m [:saturation :cpu-busy])))
     (doseq [k [:turn-queue-wait :admission-wait :slot-occupancy]]
       (is (string? (get-in m [:saturation k :unavailable])) k))
-    (is (= [[(t 1) 1] [(t 10) 2] [(t 15) 1] [(t 20) 0] [(t 22) 1] [(t 25) 2]]
+    (is (= (mapv (fn [i] [(t i) (cond (< i 10) 1 (< i 15) 2 (< i 20) 1 (< i 22) 0 (< i 25) 1 :else 2)])
+                 (range 1 26))
            (get-in m [:saturation :concurrency]))
-        "the live run and agent scopes at each fast pass that changed them")
+        "the live run and agent scopes at each fast pass")
     (testing "the unattributed total"
       (is (= 1 (get-in m [:unattributed :units])))
       (is (close? 1e8 (get-in m [:unattributed :mem-now])))
@@ -374,7 +375,7 @@
                                                    :status :done :turns [{:id "r-1 first" :status :completed}]}])]
         (let [in (sut/gather root now :1h {:fleet {:readable? true
                                                    :rows [{:instance-id "nido--feat" :project "nido" :session "feat"
-                                                           :bytes 10 :idle-ms 5 :candidate? true :worktree "/w"}
+                                                           :bytes 0 :runtime-bytes 10 :idle-ms 5 :candidate? true :worktree "/w"}
                                                           {:project "nido"}]}
                                            :gate nil})]
           (is (= :raw (:tier in)))
@@ -397,7 +398,7 @@
           (is (= [{:run-id "loop-7" :project "nido" :ws-id "ws-1" :kind :design-round :status :interrupted}]
                  (get-in in [:records :loops])))
           (is (= "triage" (get-in in [:records :runs 0 :trigger])))
-          (is (= [{:instance-id "nido--feat" :project "nido" :session "feat" :bytes 10 :idle-ms 5 :candidate? true}]
+          (is (= [{:instance-id "nido--feat" :project "nido" :session "feat" :runtime-bytes 10 :idle-ms 5 :candidate? true}]
                  (get-in in [:fleet :rows])))
           (is (= 1 (count (get-in in [:fleet :malformed]))) "a fleet row that does not parse is listed")
           (let [m (sut/model in)]
@@ -412,3 +413,37 @@
       (finally (fs/delete-tree root))))
   (is (str/includes? (:unreadable (sut/gather "/nonexistent/metrology" 0 :1h {:fleet nil :gate nil}))
                      "holds nothing yet")))
+
+;; ── regressions ──────────────────────────────────────────────────────────────
+
+(deftest a-unit-whose-newest-memory-is-a-bucket-reads-its-last
+  (let [b {:t (t 1) :width 60000 :min 1e9 :max 3e9 :sum 4e9 :count 2 :last 2.5e9}
+        m (sut/model (assoc-in input [:history [service :unit/mem-bytes nil]] [b]))
+        f (:mem-now (unit-row m service))]
+    (is (close? 2.5e9 (:value f)))
+    (is (str/includes? (:partial f) "the newest reading is from"))))
+
+(deftest a-landing-s-memory-is-only-what-its-span-held
+  (let [m (sut/model (assoc-in input [:history [service :unit/mem-bytes nil]]
+                               (second (series service :unit/mem-bytes [[11 9e9] [24 2e9] [25 3e9]]))))
+        [second-landing] (get-in m [:landed :rows])]
+    (is (close? 2e9 (:largest-unit-peak second-landing))
+        "the reading before the span is the previous change's, never this one's peak")))
+
+(deftest a-landing-says-which-of-its-units-it-could-not-cost
+  (let [m (sut/model (update input :history dissoc [failed-run :unit/cpu-usec nil]))
+        [second-landing] (get-in m [:landed :rows])
+        f (:cpu-seconds second-landing)]
+    (is (close? 8 (:value f)) "the service's 18 − 10; the failed run held memory and no CPU reading")
+    (is (str/includes? (:partial f) "hold no reading of it"))))
+
+(deftest load-over-hour-buckets-keeps-its-maximum
+  (let [b (fn [i] {:t (- T (* i 3600000)) :width 3600000 :min 4.0 :max 16.0 :sum 960.0 :count 240 :last 8.0})
+        m (sut/model (assoc input :window :24h :tier :1h :series {["host" :host/load1 nil] [(b 3) (b 2)]}))
+        tr (trend m :load1-per-core)]
+    (is (close? 2.0 (:value (:max tr))) "the largest load measured, 16, over 8 cores — not the hourly mean")
+    (is (close? 0.5 (:value (:p50 tr))))))
+
+(deftest concurrency-counts-scopes-live-since-before-the-window
+  (let [m (sut/model (assoc input :events [{:at (- (t 1) 7200000) :unit failed-run :event :appeared}]))]
+    (is (= (mapv (fn [i] [(t i) 1]) (range 1 26)) (get-in m [:saturation :concurrency])))))
