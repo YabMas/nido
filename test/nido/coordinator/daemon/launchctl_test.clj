@@ -2,7 +2,7 @@
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]
+   [clojure.test :refer [deftest is testing]]
    [nido.coordinator.daemon.launchctl :as lc]))
 
 (defn- with-tmp-home [f]
@@ -144,10 +144,31 @@
 (deftest bootout!-shells-launchctl-bootout
   (let [calls (atom [])]
     (with-redefs [lc/sh! (stub-sh calls {:exit 0 :out "" :err ""})]
-      (lc/bootout!)
+      (binding [lc/*unload-wait-ms* 0]
+        (lc/bootout!))
       (let [[args] @calls]
         (is (= ["launchctl" "bootout"] (take 2 args)))
         (is (= (lc/target) (nth args 2)))))))
+
+(deftest bootout!-returns-once-launchd-has-let-go-of-the-label
+  ;; launchctl bootout returns while a slow daemon is still exiting; a bootstrap then fails with
+  ;; error 5, which is how an upgrade on macOS left intake and the dashboard unloaded.
+  (let [prints (atom 0)]
+    (with-redefs [lc/sh! (fn [[_ verb]]
+                           (case verb
+                             "bootout" {:exit 0 :out "" :err ""}
+                             "print"   (if (< (swap! prints inc) 3) {:exit 0 :out "" :err ""}
+                                         {:exit 113 :out "" :err "Could not find service"})))]
+      (lc/bootout!)
+      (is (= 3 @prints) "it asks until the label is gone, and no longer")))
+  (testing "a bootout that failed is answered at once"
+    (let [prints (atom 0)]
+      (with-redefs [lc/sh! (fn [[_ verb]]
+                             (case verb
+                               "bootout" {:exit 5 :out "" :err "Boot-out failed"}
+                               "print"   (do (swap! prints inc) {:exit 0 :out "" :err ""})))]
+        (is (= 5 (:exit (lc/bootout!))))
+        (is (zero? @prints))))))
 
 (deftest kickstart!-shells-launchctl-kickstart-with--k
   (let [calls (atom [])]

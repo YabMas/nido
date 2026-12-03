@@ -95,12 +95,24 @@
   []
   (sh! ["launchctl" "bootstrap" (str "gui/" (current-uid)) (plist-path)]))
 
+(def ^:dynamic *unload-wait-ms*
+  "How long bootout! waits for launchd to let go of the label once the bootout succeeded."
+  30000)
+
 (defn ^{:malli/schema [:=> [:cat] :map]}
   bootout!
-  "Unload the service (kills the running daemon and stops respawn).
-   Returns the sh! result."
+  "Unload the service (kills the running daemon and stops respawn), and once launchctl answers
+   the bootout succeeded, wait — up to *unload-wait-ms* — until launchd no longer has the label
+   loaded. launchctl returns before a daemon slow to exit is gone, and a bootstrap of the same
+   label meanwhile fails with \"Bootstrap failed: 5: Input/output error\": the reinstall an upgrade
+   runs right after its bootout. Returns the bootout's sh! result."
   []
-  (sh! ["launchctl" "bootout" (target)]))
+  (let [r (sh! ["launchctl" "bootout" (target)])]
+    (when (zero? (:exit r))
+      (let [deadline (+ (System/currentTimeMillis) *unload-wait-ms*)]
+        (while (and (loaded?) (< (System/currentTimeMillis) deadline))
+          (Thread/sleep 100))))
+    r))
 
 (defn ^{:malli/schema [:=> [:cat] :map]}
   kickstart!

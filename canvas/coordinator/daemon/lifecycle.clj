@@ -69,9 +69,11 @@
     {:signature [:=> [:catn] :map]
      :delegates [sh! plist-path]})
   (Operation bootout!
-    "Unload the service, which kills the running daemon and stops it coming back."
+    "Unload the service, which kills the running daemon and stops it coming back, and once that
+     succeeded wait, bounded, until launchd no longer has it loaded — so a bootstrap of the same
+     label right after it is not refused while the daemon is still exiting."
     {:signature [:=> [:catn] :map]
-     :delegates [sh! target]})
+     :delegates [sh! target loaded?]})
   (Operation kickstart!
     "Restart the daemon in place."
     {:signature [:=> [:catn] :map]
