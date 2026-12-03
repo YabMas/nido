@@ -29,9 +29,9 @@
    patched in by the stream. Images, staged or sent, are only ever `<img>`s naming the router's
    `:image` of their digest: no image's bytes are in the panel's markup.
 
-   A panel given `:roles` offers them as a choice wherever a chat starts: beside New chat, and in
-   the composer of a panel whose first message starts one. The chosen role travels with New chat
-   and with that first message; each listed chat's row names its role. What a role is, and what it
+   A panel given `:roles` offers them as a choice beside New chat. The chosen role travels with New
+   chat, and a composer's message carries its own `:role` signal, read only where that message
+   starts a chat; each listed chat's row names its role. What a role is, and what it
    does, is its host's — the block only shows the roles it is given and carries the choice.
 
    The composer's page state is the panel's signals — the draft (`:text`), the picks (`:picks`, a
@@ -274,15 +274,13 @@
             roles))
 
 (defn- render-composer [{:keys [props part signal action router] :as kit}]
-  (let [{:keys [attach? picks staged roles]} props
+  (let [{:keys [attach? picks staged]} props
         busy (signal :busy)]
     [:div.chat-compose (cond-> (part :compose)
                          attach? (assoc "data-attach-url" (router :attach nil)
                                         "data-attach-max" (str attach-max-bytes)
                                         "data-attach-types" (str/join " " attach-types)
                                         "data-init" attach-js))
-     (when (seq roles)
-       [:div.chat-start [:span.chat-start-l "Start a chat as"] (role-choice kit roles)])
      (render-picks kit (or picks []))
      (when attach?
        (list (render-attachments kit (or staged []))
@@ -677,8 +675,8 @@ for the text and keep the tint, so it still reads as **yours** without competing
               conversation beneath its row; `:bare?` renders one conversation alone, as that row's
               body, under the `:bar` its host gives it and, given `:preview`, a link opening that
               href in a tab of its own. Each listed chat's row names its `:role`; given `:roles`
-              (`[value label]` each), the panel offers them as a choice beside New chat and in the
-              composer, and New chat and a sent message carry the chosen one."
+              (`[value label]` each), the panel offers them as a choice beside New chat, and New chat
+              and a sent message carry the chosen one."
     :render  render-panel
     :props   [:map
               [:transcript [:map [:items [:sequential :map]]]]
@@ -798,14 +796,10 @@ for the text and keep the tint, so it still reads as **yours** without competing
       :props {:transcript (transcript false you edit-call reply) :bare? true :preview "#"}}
      {:title "no chat here yet"
       :note  "Nothing pinned here and nothing following: the composer a first message starts a chat
-              pinned here from, in the role chosen above it."
+              pinned here from, in the role chosen beside New chat."
       :props (open-panel (transcript false) :chats []
                          :roles [["operator" "Operator"] ["ui" "UI specialist"]]
                          :empty [:section.chat [:p.meta "Message the agent to start a chat here."]])}
-     {:title "the composer that starts a chat"
-      :note  "A first message starts a chat in the role chosen above the text box."
-      :props {:transcript {:items []} :bare? true
-              :roles [["operator" "Operator"] ["ui" "UI specialist"]]}}
      {:title "images attached"
       :note  "A panel that offers attaching: a sent image as a thumbnail that opens it, two staged
               for the next message above the text box, and the + attach control leading the text

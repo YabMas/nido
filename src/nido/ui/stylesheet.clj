@@ -698,8 +698,6 @@
         /* The role a chat's agent is in, named on its row; and the choice of it where a chat starts. */
         .chat-row-role { flex:none; color:var(--text-muted); font-size:var(--fs-xs); }
         .chat-role { flex:none; }
-        .chat-start { display:flex; gap:var(--space-6); align-items:center; font-size:var(--fs-xs); }
-        .chat-start-l { color:var(--text-muted); white-space:nowrap; }
         /* The link opening a UI chat's preview, above its log. */
         .chat-preview { margin:0; display:flex; justify-content:flex-end; }
         .chat-pin, .chat-close { flex:none; }

@@ -682,7 +682,12 @@ Publish in the chat, or a terminal — never a consequence of a chat message.")
                                 {:transcript {:items []} :bare? true :attach? true :live? true
                                  :roles roles}
                                 {} (host/router "/_chat/new"))
-      :extra      [[:span {:hidden true
+      :extra      [;; The empty panel offers no role choice of its own: its first message starts a
+                   ;; chat in the role chosen beside New chat, copied into the draft's role signal.
+                   [:span {:hidden true
+                           "data-effect" (str "$" (names/signal (:id panel/panel) draft-id :role)
+                                              " = $" (names/signal (:id panel/panel) panel-id :role))}]
+                   [:span {:hidden true
                            "data-effect" (str "document.cookie = '" cookie "=' + ($" open " ? 1 : 0)"
                                               " + '; path=/; max-age=31536000; samesite=lax'")
                            "data-on:keydown__window"
@@ -748,7 +753,7 @@ Publish in the chat, or a terminal — never a consequence of a chat message.")
 
 (defn- start-from-draft!
   "A first message written where no chat was visible: a chat pinned to the place it was sent from,
-   in the role chosen above it, started with it. Nothing starts when the draft has neither words nor staged images, or when the
+   in the role chosen beside New chat, started with it. Nothing starts when the draft has neither words nor staged images, or when the
    panel's decoder refused the body."
   [req]
   (let [bs     (body-bytes req)

@@ -194,7 +194,7 @@
 
 (def ^:private roles [["operator" "Operator"] ["ui" "UI specialist"]])
 
-(deftest roles-are-offered-where-a-chat-starts-and-named-on-each-row
+(deftest roles-are-offered-beside-new-chat-and-named-on-each-row
   (let [listed (side {:roles roles
                       :chats [{:id "c1" :label "Tidy the strip" :role "UI specialist"
                                :pinned? true :status nil :open? false}]})
@@ -206,9 +206,9 @@
       (is (str/includes? listed "class=\"dropdown chat-role\""))
       (is (str/includes? listed "data-bind=\"chat.p.role\""))
       (is (str/includes? listed ">UI specialist</option>")))
-    (testing "and so does the composer whose first message starts one"
-      (is (str/includes? draft "Start a chat as"))
-      (is (str/includes? draft "data-bind=\"chat.d.role\"")))
+    (testing "the composer offers no choice of its own, but seeds the role its first message carries"
+      (is (not (str/includes? draft "chat-role")))
+      (is (re-find #"&quot;role&quot;:&quot;operator&quot;" draft)))
     (testing "the role is seeded to the first one offered"
       (is (re-find #"&quot;role&quot;:&quot;operator&quot;" listed)))
     (testing "a panel offered no roles shows no choice"
