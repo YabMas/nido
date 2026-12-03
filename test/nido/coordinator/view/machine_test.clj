@@ -962,3 +962,20 @@
                      ["host" :host/cpu-iowait-seconds nil] (cpu [[10 0] [20 0] [21 0]])})
         m (sut/model (assoc input :history hist))]
     (is (= 4 (get-in m [:host :cores])) "60 CPU-seconds over the 15 s after the reboot — not a fall across it")))
+
+(deftest a-reading-covers-only-its-own-life
+  (let [from (t 20) to (+ (t 20) 30000)
+        m (sut/model (-> input
+                         (assoc :history {[run-scope :unit/mem-bytes nil] [{:t (+ from 5000) :v 1e9} {:t (+ from 25000) :v 2e9}]}
+                                :events [{:at from :unit run-scope :event :appeared}
+                                         {:at (+ from 10000) :unit run-scope :event :vanished}
+                                         {:at (+ from 20000) :unit run-scope :event :appeared}
+                                         {:at to :unit run-scope :event :vanished}])
+                         (assoc-in [:records :workstreams 0 :landings]
+                                   [{:at from :landed-as "a" :title "a"} {:at to :landed-as "b" :title "b"}])))
+        row (first (get-in m [:landed :rows]))
+        f (:mean-mem row)]
+    (is (= "b" (:landed-as row)))
+    (is (close? 0.5e9 (fig-v f))
+        "1 GB over its first life's 0–5 s and 2 GB over its second's 20–25 s, over 30 s — the 2 GB reading covers none of the first life")
+    (is (str/includes? (str (:partial f)) "no memory reading covers 10 s of the 20 s it was live"))))

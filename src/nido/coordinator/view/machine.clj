@@ -838,18 +838,26 @@
 (defn- mem-coverage
   "What memory series `pts` measured while the unit was live inside [lo, hi] — the `live-spans` of
    its `lives`: {:mt memory-time :ct covered-time :why}, from `covered-intervals`, so no time is
-   counted twice. A raw reading's interval is an assumption — the fast interval it ends — so it is
-   clipped to those live-and-in-span stretches: reaching back before the unit appeared, or past
-   its vanishing, it neither adds memory the unit never held nor covers a gap in its life. A
+   counted twice. A raw reading's interval is an assumption — the fast interval it ends, or back to
+   the reading before it — so it is clipped to the live-and-in-span stretch of its OWN life, the
+   one its time falls in: reaching back before the unit appeared, into a gap, or into an earlier
+   life of a recreated scope, it neither adds memory that life never held nor covers its unread
+   time; a reading no life holds covers nothing. A
    bucket holds only readings taken while the unit was live, so it is clipped to [lo, hi] alone
    (a no-op where the span is widened to the buckets its ends fall in) and never again to a life.
    :why from `shortfall-why`, the stretches' length against what covered them."
   [pts lo hi lives newest-pass]
   (let [spans (live-spans lives lo hi newest-pass)
+        lives (if (seq lives) lives [[nil nil]])
         overlap (fn [a b a0 b0] (max 0 (- (min b b0) (max a a0))))
+        ;; A raw interval ends at its reading's time: its own life is the one holding that time.
+        own-span (fn [t] (some (fn [[a e :as life]]
+                                 (when (and (or (nil? a) (<= a t)) (or (nil? e) (<= t e)))
+                                   (or (first (live-spans [life] lo hi newest-pass)) [t t])))
+                               lives))
         inside (fn [a b bucket?] (if bucket?
                                    (overlap a b lo hi)
-                                   (reduce + 0 (for [[a0 b0] spans] (overlap a b a0 b0)))))
+                                   (if-let [[a0 b0] (own-span b)] (overlap a b a0 b0) 0)))
         [mt ct] (reduce (fn [[mt ct] [a b m c bucket?]]
                           (let [f (/ (inside a b bucket?) (double (- b a)))] [(+ mt (* f m)) (+ ct (* f c))]))
                         [0.0 0.0] (covered-intervals pts))
