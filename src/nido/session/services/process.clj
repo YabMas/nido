@@ -267,8 +267,10 @@
       (fs/create-dirs dir)
       ;; Shared by every runtime's start, which no one runtime's lock orders: made under a name
       ;; of its own and renamed into place, so concurrent starts each land a whole link — the same
-      ;; one — and none sees another's half-made step.
-      (when-not (and (fs/sym-link? link) (= (str (fs/read-link link)) bb))
+      ;; one — and none sees another's half-made step. Read once, never checked first: on macOS a
+      ;; read racing another start's rename can find the path, for an instant, no link at all
+      ;; (NotLinkException), and that reads as a link to remake, not a start that fails.
+      (when-not (= bb (try (str (fs/read-link link)) (catch java.io.IOException _ nil)))
         (let [tmp (fs/path dir (str front-command-name "." (random-uuid) ".tmp"))]
           (fs/create-sym-link tmp bb)
           (try (fs/move tmp link {:replace-existing true :atomic-move true})
