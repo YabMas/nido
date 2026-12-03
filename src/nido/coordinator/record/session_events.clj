@@ -123,3 +123,19 @@
                                    (catch Exception _ nil))]
                   :when ms]
               {:id id :cwd (:cwd ev) :last-at-ms ms}))))))
+
+(defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
+  chat-conversations
+  "Every conversation a dashboard chat recorded running, as {:id :cwd} — what ties an
+   operator's conversation, which reports no session events, to the directory it ran in. Read from
+   each chat's own directory under side-chats/: its conversation.edn names the conversation and
+   its cwd. A chat whose file is absent or does not read names none."
+  []
+  (let [dir (fs/path (cstate/nido-root) "side-chats")]
+    (if-not (fs/directory? dir)
+      []
+      (vec (for [chat (fs/list-dir dir)
+                 :let [f (fs/path chat "conversation.edn")
+                       c (when (fs/exists? f) (try (edn/read-string (slurp (str f))) (catch Exception _ nil)))]
+                 :when (and (map? c) (string? (:acp-session-id c)))]
+             {:id (:acp-session-id c) :cwd (:cwd c)})))))

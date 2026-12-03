@@ -262,6 +262,19 @@
                          granted? (assoc :grant-by (:by held) :grant-occurrence n)
                          trigger (assoc :trigger trigger))))))))))
 
+(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :map]]}
+  session-places
+  "Where each session of every workstream of `project` the core holds ran: {:ws :session :cwd
+   :home} — the unit's worktree as the core holds it, and the session home nido writes for it
+   under this home's sessions/ — whether the unit is open or not, so spend a session ran while
+   its workstream was open is still its own after it closed. Read in one request."
+  [project]
+  (let [homes (str (fs/path (core/nido-home) "sessions" (name project)))]
+    (vec (for [[id st] (read-project project {})
+               {:keys [name cwd]} (unit-sessions st)
+               :when name]
+           {:ws id :session name :cwd cwd :home (str (fs/path homes name))}))))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :SessionName] [:maybe :WorkstreamId]]}
   of-session
   "The open workstream of `project` one of whose units has the session named `session-name`, or
