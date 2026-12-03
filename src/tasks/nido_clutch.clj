@@ -8,7 +8,7 @@
      bb nido:clutch:export :to <dir>
      bb nido:clutch:import :from <dir> [:name <c>] [:band [lo hi]] [:projects {<p> <dir>}] [:remote-host <h>] [:install false]
      bb nido:clutch:moved-away :name <clutch> [:host <ssh host> :home <its home there>]
-     bb nido:phonehome :kind defect|daily-report :body <text>
+     bb nido:phonehome :kind defect|daily-report :body <text> [:asked <the person's words>]
 
    A COMPOSITION ROOT. What adopt and split change that another module keeps, they change through
    that module: the list of clutches through platform-clutch's register!, units through the
@@ -1469,22 +1469,74 @@
 
 ;; ── phonehome ────────────────────────────────────────────────────────────────
 
+(defn- turn-env
+  "The NIDO_CORE_* variables the core gives every turn's process, as this process holds them —
+   empty in a process the core runs no turn in, or one whose variables were removed."
+  []
+  (into {} (keep (fn [k] (when-let [v (not-empty (System/getenv k))] [k v])))
+        ["NIDO_CORE_RUN" "NIDO_CORE_WS" "NIDO_CORE_TURN" "NIDO_CORE_UNIT"]))
+
+(defn- persons-report
+  "The :defect message a person's report is sent as: its body, led by a header saying it was
+   reported at the person's request, quoting `asked`, and naming the origin clutch and the release
+   it runs, then `body` as given; and its id, derived from the origin, the words and the body, so
+   the same report sent twice is one message."
+  [asked body]
+  (let [origin  (phonehome/origin)
+        release (sf/running-release)
+        d       (.digest (java.security.MessageDigest/getInstance "SHA-256")
+                         (.getBytes (pr-str [origin asked body]) "UTF-8"))]
+    {:kind :defect
+     :id   (str "report-" (subs (apply str (map #(format "%02x" (bit-and % 0xff)) d)) 0 24))
+     :body (str "Reported at the person's request — not a recovery's diagnosis; it holds nothing in "
+                "the origin clutch.\n"
+                "The person asked: \"" asked "\"\n"
+                "Origin clutch: " origin "\n"
+                "Release: " (or release "none — the clutch runs no release") "\n\n"
+                body)}))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   phonehome-cmd
-  "`bb nido:phonehome :kind <k> :body <text>`: hand a message to the mothership. A :defect is a
-   recovery's: lane-restore's phone-home! phones it home for the run the calling turn runs in, and
-   records it on that run before it sends anything; the verb takes no run option, so outside a
-   recovery's own turn it is refused. Exits 1 when the kind, or the defect's run, is refused."
+  "`bb nido:phonehome :kind <k> :body <text> [:asked <the person's words>]`: hand a message to the
+   mothership. Which :defect it sends is decided by the environment the process runs in:
+
+   - In a turn the core runs (its NIDO_CORE_* variables set), a :defect is a recovery's:
+     lane-restore's phone-home! phones it home for the run the turn runs in and records it on that
+     run before it sends anything. A turn that names no run — a conductor's, a unit's — is refused.
+   - In no turn — the operator chat, the person's own shell — a :defect is a person's report: it
+     needs the person's words under :asked and a body, both non-blank, and is handed to send! behind
+     a header naming it the person's, their words, the origin clutch and its release, under an id
+     derived from those, so sending it twice sends it once. It records nothing and holds no cause.
+
+   :asked is refused in every turn, and the verb takes no run option. A process whose NIDO_CORE_*
+   variables were removed reads as no turn. Exits 1 on any refusal, before anything is sent."
   [& args]
-  (let [[_ opts] (task-args/split-args args #{:body})
-        kind     (keyword (name (or (:kind opts) "")))]
+  (let [[_ opts] (task-args/split-args args #{:body :asked})
+        kind     (keyword (name (or (:kind opts) "")))
+        env      (turn-env)
+        refuse   (fn [why] (println (str "phonehome REFUSED · " why)) (exit! 1))]
     (when (contains? opts :run)
-      (println "phonehome REFUSED · :run is not taken — a defect is phoned home from the recovery run's own turn")
-      (exit! 1))
+      (refuse ":run is not taken — a defect is phoned home from the recovery run's own turn"))
+    (when (and (seq env) (contains? opts :asked))
+      (refuse ":asked is not taken in a turn the core runs — only a person reports a defect, from outside every turn"))
+    (when (and (= :defect kind) (seq env) (not (get env "NIDO_CORE_RUN")))
+      (refuse "a turn phones home only a recovery's defect, from that recovery run's own turn — this turn runs no run"))
+    (when (and (= :defect kind) (empty? env))
+      (when (str/blank? (str (:asked opts)))
+        (refuse "a person's report needs their words, :asked \"…\" — report a defect only when the person asks"))
+      (when (str/blank? (str (:body opts)))
+        (refuse "a person's report needs a :body saying what is wrong")))
     (try
-      (if (= :defect kind)
+      (cond
+        (and (= :defect kind) (seq env))
         (let [{:keys [id failures release]} (restore/phone-home! (str (:body opts)))]
           (println "phoned home ·" id "· for" (count failures) "failure(s) under release" release))
+
+        (= :defect kind)
+        (let [{:keys [id]} (phonehome/send! (persons-report (str (:asked opts)) (str (:body opts))))]
+          (println "phoned home ·" id "· the person's report"))
+
+        :else
         (let [{:keys [id]} (phonehome/send! {:kind kind :body (str (:body opts))})]
           (println "phoned home ·" id)))
       (catch clojure.lang.ExceptionInfo e

@@ -124,9 +124,14 @@
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [clutch/clutches clutch/child-env clutch/move-away! lifecycle/uninstall!]})
   (Operation phonehome-cmd
-    "`bb nido:phonehome :kind <k> :body <text>`: phone a message home. A :defect goes to
-     lane-restore's phone-home!, which acts for the recovery run the calling turn runs in and
-     refuses outside one; the verb takes no run option. A :daily-report is handed to phonehome's
-     send!; any other kind send! refuses."
+    "`bb nido:phonehome :kind <k> :body <text> [:asked <the person's words>]`: phone a message
+     home. A :defect sent in a turn the core runs goes to lane-restore's phone-home!, which acts
+     for the recovery run that turn runs in; in any other turn it is refused, and :asked is refused
+     in every turn. Sent in no turn — the operator chat, a person's shell — a :defect is a person's
+     report: it needs the person's words under :asked, and is handed to phonehome's send! under an
+     id derived from the origin clutch, those words and the body, behind a header naming it a
+     person's report, their words, the origin clutch and the release it runs; it records nothing
+     and holds no cause. The verb takes no run option. A :daily-report is handed to send!; any
+     other kind send! refuses."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [restore/phone-home! phonehome/send!]}))
+     :delegates [restore/phone-home! phonehome/send! phonehome/origin start-failures/running-release]}))

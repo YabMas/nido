@@ -831,23 +831,109 @@
             (is (not (str/includes? out "c (")) "a project on another source is not named")
             (is (not @moved?) "it refuses before anything is kept or moved")))))))
 
+;; A recovery run's turn: the core gives its process NIDO_CORE_RUN beside NIDO_CORE_TURN.
+(def ^:private recovery-turn {"NIDO_CORE_RUN" "run:nido/rec-1" "NIDO_CORE_TURN" "t-1"})
+
+(defn- phonehome!
+  "Run nido:phonehome with `args` in a process whose turn environment is `env`, every send landing
+   in a legacy home under `home`. Answers {:out :exited :phoned :inbox} — the exit code, what
+   phone-home! was handed, and the messages the inbox holds."
+  [home env & args]
+  (let [exited (atom nil) phoned (atom [])]
+    (with-redefs [nc/turn-env                                (constantly env)
+                  nc/exit!                                   (fn [c] (reset! exited c) (throw (ex-info "exited" {})))
+                  clutch/current                             (constantly [:legacy home])
+                  sf/running-release                         (constantly "20261203-abc123")
+                  nido.coordinator.lane.restore/phone-home!  (fn [& as] (swap! phoned conj (vec as))
+                                                               {:id "defect-1" :failures [:f] :release "r"})]
+      (let [out (with-out-str (try (apply nc/phonehome-cmd args)
+                                   (catch clojure.lang.ExceptionInfo e
+                                     (when-not (= "exited" (ex-message e)) (throw e)))))
+            dir (fs/path home "phonehome" "inbox")]
+        {:out out :exited @exited :phoned @phoned
+         :inbox (if (fs/exists? dir) (mapv #(edn/read-string (slurp (str %))) (fs/glob dir "*.edn")) [])}))))
+
 (deftest phonehome-sends-a-defect-for-the-calling-turns-run-alone
   ;; A :run option would let a person's shell or another run's turn send a defect for a recovery it
   ;; is not; the verb takes none, and phone-home! finds its run from the calling turn.
-  (let [exited (atom nil) phoned (atom [])]
-    (with-redefs [nc/exit!                                            (fn [c] (reset! exited c) (throw (ex-info "exited" {})))
-                  nido.coordinator.lane.restore/phone-home!           (fn [& args] (swap! phoned conj (vec args))
-                                                                        {:id "defect-1" :failures [:f] :release "r"})]
-      (let [out (with-out-str (try (nc/phonehome-cmd ":kind" "defect" ":body" "b" ":run" "rec-1")
-                                   (catch clojure.lang.ExceptionInfo _)))]
-        (is (= 1 @exited))
+  (with-parent
+    (fn [h]
+      (let [{:keys [out exited phoned]} (phonehome! h recovery-turn ":kind" "defect" ":body" "b" ":run" "rec-1")]
+        (is (= 1 exited))
         (is (str/includes? out ":run is not taken"))
-        (is (empty? @phoned) "nothing is sent for a named run"))
-      (reset! exited nil)
-      (let [out (with-out-str (nc/phonehome-cmd ":kind" "defect" ":body" "b"))]
-        (is (nil? @exited))
-        (is (= [["b"]] @phoned) "phone-home! is handed the body alone")
+        (is (empty? phoned) "nothing is sent for a named run"))
+      (let [{:keys [out exited phoned inbox]} (phonehome! h recovery-turn ":kind" "defect" ":body" "b")]
+        (is (nil? exited))
+        (is (= [["b"]] phoned) "phone-home! is handed the body alone")
+        (is (empty? inbox) "the verb itself hands nothing to send!")
         (is (str/includes? out "phoned home · defect-1"))))))
+
+(deftest phonehome-refuses-asked-in-a-recovery-runs-turn
+  ;; A turn's agent cannot pass its own report off as a person's.
+  (with-parent
+    (fn [h]
+      (let [{:keys [out exited phoned inbox]}
+            (phonehome! h recovery-turn ":kind" "defect" ":asked" "please report it" ":body" "b")]
+        (is (= 1 exited))
+        (is (str/includes? out ":asked is not taken"))
+        (is (empty? phoned))
+        (is (empty? inbox))))))
+
+(deftest phonehome-refuses-a-defect-from-a-turn-that-runs-no-run
+  ;; A conductor's or a unit's turn: NIDO_CORE_WS and NIDO_CORE_TURN, no NIDO_CORE_RUN.
+  (with-parent
+    (fn [h]
+      (doseq [env [{"NIDO_CORE_WS" "nido/ws-1" "NIDO_CORE_TURN" "conductor-1"}
+                   {"NIDO_CORE_WS" "nido/ws-1" "NIDO_CORE_TURN" "u-1" "NIDO_CORE_UNIT" "u"}]]
+        (let [{:keys [out exited phoned inbox]} (phonehome! h env ":kind" "defect" ":body" "b")]
+          (is (= 1 exited))
+          (is (str/includes? out "a turn phones home only a recovery's defect"))
+          (is (empty? phoned) "phone-home! is never reached")
+          (is (empty? inbox) "nothing is sent"))
+        (let [{:keys [exited phoned inbox]} (phonehome! h env ":kind" "defect" ":asked" "report it" ":body" "b")]
+          (is (= 1 exited) ":asked does not make a turn a person")
+          (is (empty? phoned))
+          (is (empty? inbox)))))))
+
+(deftest phonehome-sends-a-persons-report-from-no-turn-once
+  (with-parent
+    (fn [h]
+      (let [args [":kind" "defect" ":asked" "report this to the mothership" ":body" "the board shows no runs"]
+            {:keys [out exited phoned inbox]} (apply phonehome! h {} args)
+            [m] inbox]
+        (is (nil? exited))
+        (is (empty? phoned) "a person's report records nothing on any run")
+        (is (str/includes? out "phoned home · report-"))
+        (is (= 1 (count inbox)))
+        (is (= :defect (:kind m)))
+        (is (= "legacy" (:origin m)))
+        (is (= #{:id :kind :body :origin :sent-at} (set (keys m))))
+        (is (str/starts-with? (:body m) "Reported at the person's request"))
+        (is (str/includes? (:body m) "The person asked: \"report this to the mothership\""))
+        (is (str/includes? (:body m) "Origin clutch: legacy"))
+        (is (str/includes? (:body m) "Release: 20261203-abc123"))
+        (is (str/ends-with? (:body m) "the board shows no runs"))
+        (is (not (fs/exists? (fs/path h "core"))) "nothing is held or recorded in the clutch")
+        (let [again (apply phonehome! h {} args)]
+          (is (nil? (:exited again)))
+          (is (= inbox (:inbox again)) "the same report sent twice arrives once"))
+        (let [other (phonehome! h {} ":kind" "defect" ":asked" "report this to the mothership" ":body" "another thing")]
+          (is (= 2 (count (:inbox other))) "a different report is a message of its own"))))))
+
+(deftest phonehome-refuses-a-persons-report-without-words-or-body
+  (with-parent
+    (fn [h]
+      (doseq [args [[":kind" "defect" ":body" "b"]
+                    [":kind" "defect" ":asked" "" ":body" "b"]
+                    [":kind" "defect" ":asked" "   " ":body" "b"]
+                    [":kind" "defect" ":asked" "report it"]
+                    [":kind" "defect" ":asked" "report it" ":body" ""]
+                    [":kind" "defect" ":asked" "report it" ":body" "  "]]]
+        (let [{:keys [out exited phoned inbox]} (apply phonehome! h {} args)]
+          (is (= 1 exited) (pr-str args))
+          (is (str/includes? out "phonehome REFUSED") (pr-str args))
+          (is (empty? phoned))
+          (is (empty? inbox) (str "nothing is sent for " (pr-str args))))))))
 
 (deftest split-moves-whole-only-what-is-kept-for-the-moved-projects-alone
   (with-parent

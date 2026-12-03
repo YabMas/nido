@@ -105,7 +105,7 @@
 
   nido:phonehome
   {:requires ([tasks.nido-clutch :as nido-clutch])
-   :doc "Hand a message to the mothership. :kind defect|daily-report :body <text>"
+   :doc "Hand a message to the mothership. :kind defect|daily-report :body <text> [:asked <the person's words>]. In a core turn a defect is the calling recovery run's (any other turn is refused, and :asked is refused); in no turn — the operator chat, a person's shell — a defect is the person's report and needs :asked: sent once, it holds nothing."
    :task (apply nido-clutch/phonehome-cmd *command-line-args*)}
 
   nido:core:status

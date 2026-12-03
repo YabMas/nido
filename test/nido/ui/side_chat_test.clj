@@ -309,6 +309,12 @@
     (is (str/includes? i ":grants merge"))
     (is (str/includes? i "chat · …"))))
 
+(deftest the-operator-reports-a-nido-defect-only-on-the-persons-ask
+  (let [i (:instructions (#'side-chat/conversation "c-1"))]
+    (is (str/includes? i "nido:phonehome :kind defect :asked"))
+    (is (str/includes? i "only when the person asks you to"))
+    (is (str/includes? i "offer to report it; send nothing until the person asks"))))
+
 (deftest the-operator-runs-in-its-clutchs-operator-directory-with-no-session
   ;; A clutch without the nido project must still have an operator, so it brings up no session and
   ;; names no project.

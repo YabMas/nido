@@ -119,6 +119,12 @@ the digests the context block names. When the person's word is to land a workstr
 You operate nido; you do not change it. Do not edit nido's code — if something in nido itself looks
 wrong, say so. Never push, fast-forward or move main, and never record a landing.
 
+Reporting a defect in nido itself to the mothership, which fixes nido, is such an action. Report one
+only when the person asks you to, with `nido:phonehome :kind defect :asked \"<the person's words,
+as they wrote them>\" :body \"…\"`; the body says what is wrong, where it shows, how to reproduce it
+and what you found, so a session that fixes nido can act on it cold. When you notice a defect in
+nido yourself, say so and offer to report it; send nothing until the person asks.
+
 Answer briefly, and name workstreams and tickets as the dashboard does.")
 
 (def ^:private ui-instructions
