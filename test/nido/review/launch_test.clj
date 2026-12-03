@@ -119,8 +119,10 @@
           (is (= :read-only (:tools @seen)))
           (is (= :claude (:agent @seen)))
           (is (= "{}" (:schema @seen)) "the schema's text")
-          (is (contains? (set (:readable @seen)) wt) "the second repo's worktree")
-          (is (contains? (set (:readable @seen)) projects) "the workstream's ledger entries"))))))
+          ;; compared canonically, as the roots are above: git names a worktree by its real path,
+          ;; which on macOS is under /private/tmp where the temp dir is /tmp
+          (is (contains? (set (map canon (:readable @seen))) (canon wt)) "the second repo's worktree")
+          (is (contains? (set (map canon (:readable @seen))) (canon projects)) "the workstream's ledger entries"))))))
 
 (deftest a-reviewer-whose-log-cannot-be-reset-is-a-failed-launch-not-a-throw
   (let [dir  (fs/create-temp-dir)
