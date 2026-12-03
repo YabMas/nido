@@ -18,13 +18,16 @@
 
 (defonce ^:private !registry (atom {}))
 
-(defn ^{:malli/schema [:=> [:cat [:map [:type :keyword] [:schema :any] [:events :any] [:start! :any]]] :any]}
+(defn ^{:malli/schema [:=> [:cat [:map [:type :keyword] [:schema :any] [:events :any] [:start! :any]
+                                     [:clutch-wide? {:optional true} :boolean]]] :any]}
   register-source!
   "Register a source plugin {:type :schema :events :start!}: its config schema; its :events — the
    malli schema of the payloads it delivers, a union tagged by the payload's :kind with one
    variant per change it reports, each with its required fields (its slice of the Event union
    deliver! parses against); and start!, taking a source-config and deliver! and answering
-   {:stop!}. Idempotent (a re-registration replaces the previous entry — useful for REPL
+   {:stop!}. A plugin registered :clutch-wide? true is one source for the whole clutch — started
+   once, whatever project files the triggers on it — so its configs carry no :project, and
+   deliver! admits its events without one. Idempotent (a re-registration replaces the previous entry — useful for REPL
    development). The :events schema is compiled here, so a malformed one is refused at
    registration rather than at the first delivery."
   [{:keys [type schema events start!] :as src}]
@@ -32,7 +35,7 @@
   (assert (some? schema)         "source :schema is required")
   (assert (some? events)         "source :events is required")
   (assert (fn? start!)           "source :start! must be a function")
-  (swap! !registry assoc type (-> (select-keys src [:schema :events :start!])
+  (swap! !registry assoc type (-> (select-keys src [:schema :events :start! :clutch-wide?])
                                   (assoc :events-valid? (m/validator events))))
   type)
 
@@ -78,7 +81,7 @@
 
 (defn- event-problem
   "Why `event` is not an event the queue may trust, or nil when it is one: a registered :type, a
-   :source-config map carrying its :type and :project, a non-blank string :event-id, and a
+   :source-config map carrying its :type and — unless its plugin is clutch-wide — its :project, a non-blank string :event-id, and a
    :payload its plugin's :events union accepts. This is the one parse an event gets: nothing
    after deliver! checks one again."
   [event]
@@ -88,7 +91,8 @@
       (nil? plugin)                                         :unregistered-type
       (not (and (map? (:source-config event))
                 (keyword? (get-in event [:source-config :type]))
-                (some? (get-in event [:source-config :project])))) :no-source-config
+                (or (:clutch-wide? plugin)
+                    (some? (get-in event [:source-config :project]))))) :no-source-config
       (not (and (string? (:event-id event)) (not (str/blank? (:event-id event))))) :no-event-id
       (not (map? (:payload event)))                         :no-payload
       (not ((:events-valid? plugin) (:payload event)))

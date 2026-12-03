@@ -44,7 +44,8 @@
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []
   (sources/register-source!
-   {:type   :phonehome
+   {:clutch-wide? true
+    :type   :phonehome
     :schema [:map [:type [:= :phonehome]] [:poll {:optional true} string?]]
     :events [:map [:id string?] [:kind string?]]
     :start! start-instance!}))

@@ -430,7 +430,8 @@
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []
   (sources/register-source!
-   {:type   :session-failure
+   {:clutch-wide? true
+    :type   :session-failure
     :schema [:map
              [:type    [:= :session-failure]]
              [:project {:optional true} keyword?]

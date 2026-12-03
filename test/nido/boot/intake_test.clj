@@ -482,3 +482,11 @@
   (testing "no sweep leg is supplied where the sweep does not run"
     (is (not-any? #(= :improvement-sweep (-> % :source :type))
                   (with-builtins :nido [] {:nido? true :sweep? false})))))
+
+(deftest every-source-the-clutch-reserves-is-registered-clutch-wide
+  ;; intake starts a reserved source once for the clutch, with no :project on its config;
+  ;; deliver! admits such an event only from a plugin registered clutch-wide, so the two must agree
+  ;; or every event of the source is quarantined as :no-source-config.
+  (#'intake/register-sources!)
+  (doseq [t @#'intake/reserved-sources]
+    (is (:clutch-wide? (sources/lookup t)) (str t " is reserved for the clutch but not registered clutch-wide"))))

@@ -73,6 +73,18 @@
         (is (= 2 (count (filter :payload whys)))
             "a payload its plugin's :events union refuses is rejected, with malli's explanation")))))
 
+(deftest a-clutch-wide-sources-event-names-no-project
+  (with-tmp
+    (fn []
+      (sources/register-source! {:clutch-wide? true :type :clutch-src :schema [:map]
+                                 :events [:map [:kind [:= "seen"]]]
+                                 :start! (fn [_ _] {:stop! (fn [])})})
+      (is (= :delivered (sources/emit-broadcast! {:type :clutch-src :source-config {:type :clutch-src :poll "1m"}
+                                                  :event-id "c1" :payload {:kind "seen"}}))
+          "one source for the whole clutch carries no project, and its events are admitted")
+      (is (= :rejected (sources/emit-broadcast! (update (event "p1") :source-config dissoc :project)))
+          "a per-project source's event without its project is still refused"))))
+
 (deftest a-delivery-that-writes-nothing-answers-failed-and-does-not-throw
   (with-tmp
     (fn []

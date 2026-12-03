@@ -23,8 +23,9 @@
    by a stable hash of itself, which is how its poll state survives a restart without anyone
    naming it. A trigger's :source map with the trigger's :project added: a map carrying its
    plugin's :type and its :project, and beside them whatever keys that type needs, which the
-   plugin's own :schema states (the map is open)."
-  [:map [:type :keyword] [:project ProjectName]])
+   plugin's own :schema states (the map is open). A clutch-wide plugin's config — one source
+   started once for the clutch, whatever project files the triggers on it — carries no :project."
+  [:map [:type :keyword] [:project {:optional true} ProjectName]])
 
 ;; ---------------------------------------------------------------------------------------------
 ;; The event and its payload union — the one schema deliver! parses against.
@@ -223,8 +224,10 @@
      the malli schema of its payloads, its slice of the union [Event] writes out (GithubPayload
      for :github, and so on), tagged by :kind with one variant per change it reports, each with
      its required fields — and start!, taking a source-config and deliver! and answering
-     {:stop!}. Idempotent."
-    {:signature [:=> [:catn [:plugin [:map [:type :keyword] [:schema :any] [:events :any] [:start! :any]]]] :any]})
+     {:stop!}. A plugin registered :clutch-wide? is started once for the clutch, its configs
+     carrying no :project, and deliver! admits its events without one. Idempotent."
+    {:signature [:=> [:catn [:plugin [:map [:type :keyword] [:schema :any] [:events :any] [:start! :any]
+                                            [:clutch-wide? {:optional true} :boolean]]]] :any]})
   (Operation lookup "The plugin for a source type, or nil."
     {:signature [:=> [:catn [:type :keyword]] [:maybe :map]]})
   (Operation config-hash

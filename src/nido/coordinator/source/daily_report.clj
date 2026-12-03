@@ -157,7 +157,8 @@
 (defn ^{:malli/schema [:=> [:cat] :any]}
   register! []
   (sources/register-source!
-   {:type   :daily-report
+   {:clutch-wide? true
+    :type   :daily-report
     :schema [:map [:type [:= :daily-report]] [:poll {:optional true} string?]]
     :events [:map]
     :start! start-instance!}))
