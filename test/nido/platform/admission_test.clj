@@ -532,3 +532,24 @@
             (catch Exception _ nil))
        (swap! after inc)))
     (is (= 1 @after) "the step after the request ran only in the leased pass")))
+
+(deftest macos-memorystatus-is-read-on-the-gates-scales
+  (testing "available is the kernel's free percentage of physical memory"
+    (is (= {:available-bytes (quot (* 48 GiB 87) 100) :pressure 0.0}
+           (admission/darwin-reading (str (* 48 GiB) "\n87\n1\n")))))
+  (testing "a warn or critical level is over any threshold; normal is none"
+    (is (= 100.0 (:pressure (admission/darwin-reading (str (* 48 GiB) "\n20\n2\n")))))
+    (is (= 100.0 (:pressure (admission/darwin-reading (str (* 48 GiB) "\n5\n4\n"))))))
+  (testing "a line it cannot read is that reading untaken, never a guess"
+    (is (= {:available-bytes nil :pressure nil} (admission/darwin-reading "")))
+    (is (= {:available-bytes nil :pressure 0.0} (admission/darwin-reading (str (* 48 GiB) "\nx\n1\n"))))
+    (is (nil? (:pressure (admission/darwin-reading (str (* 48 GiB) "\n87\n3\n")))))))
+
+(deftest on-macos-the-live-gate-is-measured
+  ;; on macOS the gate used to read neither memory nor pressure, admit every start blind and
+  ;; write "could not read memory or pressure" into each started command's stderr
+  (when (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac")
+    (let [{:keys [measured? available-bytes pressure]} (admission/status)]
+      (is measured?)
+      (is (pos? available-bytes))
+      (is (number? pressure)))))

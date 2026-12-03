@@ -5,7 +5,9 @@
 
    A start of kind k is admitted when MemAvailable, less what every live lease still owes, covers
    k's measured cost plus `headroom-bytes`, and while memory pressure is at or below
-   `pressure-threshold`. A reading the host will not give waives only its own condition: the
+   `pressure-threshold`. On Linux both come from /proc (MemAvailable, PSI); on macOS, which has
+   neither, from the kernel's memorystatus (`darwin-reading`). A reading the host will not give
+   waives only its own condition: the
    start goes ahead with a warning on stderr, and `status` says the gate is unmeasured. Nothing
    here stops, signals or throttles a process that is already running.
 
@@ -80,7 +82,8 @@
 (def ^:private pressure-threshold
   "/proc/pressure/memory `some avg10`, in percent, above which nothing new is admitted. Idle, this
    host reads 0.00; ten percent of wall time stalled on memory is well past ordinary reclaim and
-   short of the thrashing that preceded the 2026-11-27 OOM."
+   short of the thrashing that preceded the 2026-11-27 OOM. macOS reports a level, not a share of
+   time, and `darwin-reading` puts it on this scale: normal reads 0.0, warn or critical 100.0."
   10.0)
 
 (def wrapper-end-grace-ms
@@ -142,13 +145,42 @@
       (some-> (re-find #"(?m)^some\s+avg10=([0-9.]+)" s) second parse-double))
     (catch Exception _ nil)))
 
+(defn ^{:malli/schema [:=> [:cat :string] [:map [:available-bytes [:maybe :int]] [:pressure [:maybe :double]]]]}
+  darwin-reading
+  "The memory reading macOS gives, from what `sysctl -n hw.memsize kern.memorystatus_level
+   kern.memorystatus_vm_pressure_level` prints: `{:available-bytes :pressure}`, each nil where its
+   line is missing or not a number. Available is the kernel's own free percentage
+   (memorystatus_level, what `memory_pressure` reports) of physical memory; pressure is the
+   kernel's level (1 normal, 2 warn, 4 critical) on the gate's PSI scale — 0.0 at normal, 100.0 at
+   warn or critical, over any threshold the gate declares."
+  [text]
+  (let [[total pct level] (map #(some-> % str/trim parse-long) (str/split-lines (str text)))]
+    {:available-bytes (when (and total pct (<= 0 pct 100)) (quot (* total pct) 100))
+     :pressure        (case level 1 0.0 (2 4) 100.0 nil)}))
+
+(defn- read-darwin
+  "`darwin-reading` of this host, or nil off macOS or where sysctl cannot be run. One short
+   process per reading — the gate reads once per start, and once a second only while one waits."
+  []
+  (when (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac")
+    (try
+      (let [p   (.start (doto (ProcessBuilder. ^java.util.List
+                                               ["/usr/sbin/sysctl" "-n" "hw.memsize" "kern.memorystatus_level"
+                                                "kern.memorystatus_vm_pressure_level"])
+                          (.redirectErrorStream false)))
+            out (slurp (.getInputStream p))]
+        (when (zero? (.waitFor p)) (darwin-reading out)))
+      (catch Exception _ nil))))
+
 (defn- ^:dynamic *read-host*
   "One reading: `{:available-bytes :pressure :processes}` — each nil where the host will not
-   give it. `:processes` is `[{:pid :ppid :rss-bytes}]`."
+   give it. `:processes` is `[{:pid :ppid :rss-bytes}]`, read from /proc and so nil on macOS:
+   there no lease is netted off what it covers, and each owes its whole cost while it lives."
   []
-  (let [h (host/read-host {:path (System/getProperty "user.home")})]
-    {:available-bytes (get-in h [:memory :available-bytes])
-     :pressure        (read-pressure)
+  (let [h (host/read-host {:path (System/getProperty "user.home")})
+        d (when-not (get-in h [:memory :available-bytes]) (read-darwin))]
+    {:available-bytes (or (get-in h [:memory :available-bytes]) (:available-bytes d))
+     :pressure        (or (read-pressure) (:pressure d))
      :processes       (:processes h)}))
 
 ;; ---------------------------------------------------------------------------

@@ -83,6 +83,13 @@
    the lease it is nested in; the admission arithmetic, the pressure reading and its threshold,
    and the order waiters are admitted in."
   {:child [JobCost Lease Waiter GateStatus]}
+  (Operation darwin-reading
+    "The memory reading macOS gives, from the output of one sysctl of hw.memsize,
+     kern.memorystatus_level and kern.memorystatus_vm_pressure_level: available bytes as the
+     kernel's own free percentage of physical memory, and its pressure level put on the gate's
+     PSI scale — normal 0.0, warn or critical 100.0. Each nil where its line is missing."
+    {:signature [:=> [:catn [:text :string]]
+                 [:map [:available-bytes [:maybe :int]] [:pressure [:maybe :double]]]]})
   (Operation admit!
     "Wait until a start of `kind` is admitted, then return its lease; a kind with no measured
      cost is refused at once, unless the start is the cost bench's first measurement of it."
