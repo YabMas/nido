@@ -530,11 +530,15 @@
              (some :partial ps) (assoc :partial true :why (str/join "; " (point-whys ps))))))))
 
 (defn- summed
-  "Points of several series summed at each time any of them holds. A series is expected at every
-   time from its first point to its last; a sum missing one expected there is partial, saying how
-   many — an unread series is never counted as 0."
-  [seqs]
-  (let [spans (keep #(when (seq %) [(:t (first %)) (:t (peek %))]) (map vec seqs))]
+  "The series `derive` makes of each of the source series `srcs`, summed at each time any of them
+   holds. Which constituents a sum expects is read from the sources, never from what was derived
+   from them: a source is expected at every time from its first reading to its last, so one whose
+   derived series holds nothing there — a single reading has no rate — is missing, not 0, and a
+   sum missing one is partial, saying how many."
+  [derive srcs]
+  (let [srcs (keep #(when (seq %) (vec %)) srcs)
+        spans (map #(vector (:t (first %)) (:t (peek %))) srcs)
+        seqs (map derive srcs)]
     (->> (apply concat seqs)
          (group-by :t)
          (sort-by key)
@@ -590,8 +594,8 @@
            :mem-available (gauge (host-s series :host/mem-available-bytes))
            :mem-total (gauge (host-s series :host/mem-total-bytes))
            :swap-used (gauge (host-s series :host/swap-used-bytes))
-           :disk-read (summed (map counter-rates (physical-disks series :disk/read-bytes)))
-           :disk-write (summed (map counter-rates (physical-disks series :disk/write-bytes)))}
+           :disk-read (summed counter-rates (physical-disks series :disk/read-bytes))
+           :disk-write (summed counter-rates (physical-disks series :disk/write-bytes))}
           mounts)))
 
 (defn- cores-from

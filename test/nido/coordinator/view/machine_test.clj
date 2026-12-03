@@ -926,3 +926,13 @@
     (is (some #(and (= (t 24) (:t %)) (close? 1e6 (:v %))) (:points tr)) "only sda was read at t24")
     (is (str/includes? (str (:partial (:max tr))) "1 of 2 have no reading at this time")
         "sdb was read before and after t24, so its share there is missing, not 0")))
+
+(deftest a-disk-read-once-is-missing-from-the-total
+  (let [disks {["sda" :disk/read-bytes nil] [{:t (t 24) :v 0} {:t (t 25) :v 15e6}]
+               ["sdb" :disk/read-bytes nil] [{:t (t 25) :v 9e6}]}
+        m (sut/model (assoc input :series disks :history disks))
+        f (get-in m [:host :now :disk-read])]
+    (is (close? 1e6 (fig-v f)) "sda's 1 MB/s; sdb's first reading has no rate yet")
+    (is (str/includes? (str (:partial f)) "1 of 2 have no reading at this time")
+        "sdb is present and cannot contribute, so the total is not whole")
+    (is (str/includes? (str (:partial (:max (trend m :disk-read)))) "1 of 2 have no reading at this time"))))
