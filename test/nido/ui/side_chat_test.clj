@@ -694,3 +694,21 @@
              (post! (str "/_chat/unlink/" id) "/structure?scope=brian")
              (is (= {:path "/structure" :project "brian"} (:anchor (#'side-chat/where (log-of id)))))
              (is (= "brian" (side-chat/kept-for (slurp (str (#'side-chat/log-file id))))))))))))
+
+(deftest an-explorer-send-after-its-close-starts-nothing
+  (with-projects
+    #(let [before (set (chats-shown "/structure?scope=nido"))
+           _      (side-chat/handle! {:request-method :post :uri "/_chat/new" :query-string "role=explorer"
+                                      :headers (at "/structure?scope=nido")})
+           id     (first (remove before (chats-shown "/structure?scope=nido")))
+           ;; a send that found the chat live, its acceptance not yet run when the close lands
+           h      (#'side-chat/chat-host id)]
+       (with-redefs [chat/reset! (constantly true)
+                     snapshot/release! (fn [& _])]
+         (post! (str "/_chat/close/" id) "/structure?scope=nido"))
+       (is (= :closed (:event (last (log-of id)))))
+       (nido.ui.chat-host/handle!
+        h {:request-method :post :uri (str "/_chat/c/" id "/send") :headers (at "/structure?scope=nido")
+           :body (java.io.ByteArrayInputStream.
+                  (.getBytes ^String (json/generate-string {"chat" {(str "chat_" (str/replace id "-" "_")) {"text" "still there?"}}})))})
+       (is (empty? @sent) "no turn starts, so nothing makes its copy of main again"))))

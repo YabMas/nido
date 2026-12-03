@@ -38,7 +38,9 @@
      read-only copy of that project's main that `nido.session.snapshot` makes for the chat alone —
      no repository behind it — is told the Explore guideline nido ships, and is denied Bash and every
      file-editing tool on top of the deny list every chat has. Closing it ends its conversation and
-     deletes the copy — refused while a turn runs. The Explore tab starts one through `new` with
+     deletes the copy — refused while a turn runs — decided under a lock its sends are accepted
+     under too, and a send is accepted only while the chat is live, so none makes the copy again
+     after the close. The Explore tab starts one through `new` with
      `?role=explorer`, announcing `nido-chat-open` on the window so the panel opens on it.
 
    Every chat of either role is a `nido.session.chat` conversation, denied, like every chat, the
@@ -698,13 +700,26 @@ consequence of a chat message.")))
 
 (defn- bar-event [id] (wire/patch-elements-event (host/html (bar id))))
 
+(defonce ^:private explorer-locks (atom {}))
+
+(defn- explorer-lock
+  "The one lock an Explorer chat's send acceptance and its close are each decided under, interned
+   per chat so every thread asking about `id` gets the same object."
+  [id]
+  (or (get @explorer-locks id)
+      (get (swap! explorer-locks update id #(or % (Object.))) id)))
+
 (defn- chat-host
   "The host serving chat `id`'s conversation under /_chat/c/<id>. A UI specialist's send is
    accepted inside its session's worktree lock, and a stream opening on it rejoins main — a
-   dashboard restarted after a landing does that when the chat is opened — and draws its bar."
+   dashboard restarted after a landing does that when the chat is opened — and draws its bar. An
+   Explorer's send is accepted under its chat's lock, which its close is decided under too, and
+   only while the chat is live — so no send starts a turn, and makes its copy of main again, after
+   the close deleted it."
   [id]
   (let [p   (fn [req] (place/place req))
-        ui? (= :ui (role-of (read-log id)))
+        role (role-of (read-log id))
+        ui? (= :ui role)
         h   (host/host (conversation id) (view-of id) ["_chat" "c" id]
                        (fn [req]
                          (let [pl (p req)]
@@ -714,7 +729,9 @@ consequence of a chat message.")))
                                    (when ui? (change/outcome-refs (desk id)))))))]
     (cond-> h
       ui? (assoc :guard   (fn [f] (change/guard (desk id) f))
-                 :opening (fn [] (change/rejoin! (desk id)) [(bar-event id)])))))
+                 :opening (fn [] (change/rejoin! (desk id)) [(bar-event id)]))
+      (= :explorer role)
+      (assoc :guard (fn [f] (locking (explorer-lock id) (when (live-chat? id) (f))))))))
 
 (defn- desk
   "A UI specialist's session as `nido.ui.chat-change` holds it: its conversation takes the notes,
@@ -980,14 +997,17 @@ consequence of a chat message.")))
 
 (defn- close-explorer!
   "Close the Explorer chat `id` at `at`: its conversation ended and its copy of main deleted —
-   refused, said in the conversation, while a turn runs."
+   refused, said in the conversation, while a turn runs. Decided under the chat's lock, which a
+   send's acceptance holds too (`chat-host`), so no send falls between the close and the copy's
+   deletion, and none is accepted after it."
   [id at]
-  (let [c (conversation id)]
-    (if-not (chat/reset! c)
-      (do (chat/note! c "The chat was not closed: a turn is running; stop it first.") false)
-      (do (append! id :closed at)
-          (snapshot/release! (explored (read-log id)) id)
-          true))))
+  (locking (explorer-lock id)
+    (let [c (conversation id)]
+      (if-not (chat/reset! c)
+        (do (chat/note! c "The chat was not closed: a turn is running; stop it first.") false)
+        (do (append! id :closed at)
+            (snapshot/release! (explored (read-log id)) id)
+            true)))))
 
 (defn- ui-request
   "One request of a UI specialist chat's own beyond its conversation's: publishing the change its
