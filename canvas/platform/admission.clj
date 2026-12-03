@@ -65,23 +65,28 @@
     [:leases [:vector Lease]] [:waiters [:vector Waiter]]]])
 
 (Module platform-admission
-  "Admit memory-heavy starts against one host-wide set of leases: where available memory can be
-   read, a start is admitted only when it, less what every live lease still owes, covers its kind's
-   cost plus a declared headroom; where pressure can be read, nothing is admitted while it is above
-   a declared threshold. A start made from inside a leased process is nested in that lease and
-   draws on it first. Waiters are admitted strictly in one order: every nested start before every
-   start that is not, then the caller's priority within each, then arrival. A kind with no
-   measured cost is admitted only as the cost bench's first measurement of it, only once no lease
-   is live and the readings allow, reserving nothing; while it holds, only starts nested in it are
-   admitted. A reading that cannot
-   be taken waives only its own condition, and the status says the gate is unmeasured; a reading
-   that can be taken still refuses. It never stops, signals or throttles a running process.
+  "The one place that decides whether a start nido makes may run now. Every admitted start runs
+   as an allocation — on a host that places (Linux), a cgroup of its own whose first process is
+   the start's wrapper — and holds capacity exactly while that cgroup holds a process; where
+   nothing places (macOS), while its wrapper lives. Admission writes no end of a start and reads none.
+   Each waiting start decides for itself under one host-wide file lock: it is admitted while
+   memory pressure is at or below its threshold and MemAvailable, less what each admitted live
+   allocation's request still exceeds its cgroup's current memory by, covers its kind's request
+   plus a declared headroom. A kind's request is its cost-table entry, else its allocation's cap.
+   Waiters go strictly by class (person, unit, background), then arrival. A process started
+   inside an allocation is never admitted again: it runs in that allocation's cgroup. Admission
+   happens only where a process begins outside any allocation, before its first lock. It never
+   stops, signals or throttles a running process.
 
-   HIDES how outstanding reservations are kept across processes (a Lease or Waiter record per
-   start, held under an OS lock by its holder so it ends when the holder does) and where those
-   records and the cost table are parsed into Lease, Waiter and JobCost values; how a start learns
-   the lease it is nested in; the admission arithmetic, the pressure reading and its threshold,
-   and the order waiters are admitted in."
+   HIDES how a waiting start and an allocation describe themselves across processes (a
+   description per start, meaningful only while its cgroup or wrapper lives, parsed at one
+   boundary here into a trusted description — kind, class, request bytes, arrival, cgroup or
+   wrapper pid, waiting or admitted — where one that does not parse orders no waiter and adds no
+   request beyond the memory its cgroup already uses, and the status names it; a cgroup whose
+   population cannot be read counts as held), how liveness and
+   current memory are read off cgroups or processes, the admission arithmetic, the pressure
+   readings and thresholds, the class order, and how a process learns it is inside an
+   allocation."
   {:child [JobCost Lease Waiter GateStatus]}
   (Operation darwin-reading
     "The memory reading macOS gives, from the output of one sysctl of hw.memsize,
