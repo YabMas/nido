@@ -98,9 +98,11 @@
          (finally (fs/delete-tree h)))))
 
 (defn- local-sh
-  "phonehome's ssh seam run here: the script in bash, as the host would run it."
-  [_host script]
-  (babashka.process/shell {:continue true :out :string :err :string :in ""} "bash" "-c" script))
+  "phonehome's ssh seam run here: the command line in a login shell as the host's may be — zsh,
+   whose nomatch makes an unmatched glob an error, where this machine has it."
+  [_host command]
+  (babashka.process/shell {:continue true :out :string :err :string :in ""}
+                          (if (fs/which "zsh") "zsh" "bash") "-c" command))
 
 (deftest a-message-to-a-mothership-on-another-machine-waits-in-the-outbox-until-fetched
   (let [far  (str (fs/create-temp-dir {:prefix "ph-far-"}))
@@ -114,7 +116,7 @@
         as-mother (fn [g] (with-redefs [clutch/current    (constantly [:clutch mother])
                                         clutch/mothership (constantly [:here mother])
                                         clutch/remotes    (constantly [{:host "devbox" :machine far}])
-                                        phonehome/remote-sh! (fn [h sc] (if @up? (local-sh h sc)
+                                        phonehome/ssh! (fn [h sc] (if @up? (local-sh h sc)
                                                                           {:exit 255 :out "" :err "no route"}))]
                             (g)))]
     (try
@@ -140,5 +142,11 @@
             (is (= [] (as-mother phonehome/pending)))
             (reset! up? true)
             (is (fs/exists? (fs/path outbox "r-1.edn")))
-            (is (= ["r-1"] (map :id (as-mother phonehome/pending)))))))
+            (is (= ["r-1"] (map :id (as-mother phonehome/pending)))))
+          (testing "with every outbox empty a pass fetches nothing and warns of nothing"
+            (as-mother #(phonehome/ack! "r-1"))
+            (let [err (java.io.StringWriter.)]
+              (binding [*err* err]
+                (is (= [] (as-mother phonehome/pending))))
+              (is (= "" (str err)) "an outbox glob matching nothing is no failure to read")))))
       (finally (fs/delete-tree far) (fs/delete-tree near)))))

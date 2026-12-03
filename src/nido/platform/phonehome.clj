@@ -109,12 +109,20 @@
 
 (defn- sh-quote [s] (str "'" (str/replace (str s) "'" "'\\''") "'"))
 
-(defn- remote-sh!
-  "Run shell `script` on ssh host `host`, answering {:exit :out :err}. Never prompts: a host that
-   would ask for a password or an unknown key answers a non-zero exit instead."
-  [host script]
+(defn- ssh!
+  "Run the command line `command` on ssh host `host` — in that user's login shell, whichever it is —
+   answering {:exit :out :err}. Never prompts: a host that would ask for a password or an unknown
+   key answers a non-zero exit instead."
+  [host command]
   (p/shell {:continue true :out :string :err :string :in ""}
-           "ssh" "-o" "BatchMode=yes" "-o" "ConnectTimeout=15" host script))
+           "ssh" "-o" "BatchMode=yes" "-o" "ConnectTimeout=15" host command))
+
+(defn- remote-sh!
+  "Run POSIX shell `script` on ssh host `host`, answering {:exit :out :err}. The script is handed to
+   sh rather than to the login shell ssh runs it in: under zsh's default nomatch, a glob matching no
+   outbox file is an error, where sh leaves it as written for the script to skip."
+  [host script]
+  (ssh! host (str "sh -c " (sh-quote script))))
 
 (defn- warn! [& parts]
   (binding [*out* *err*] (println (apply str "[phonehome] " parts))))
