@@ -398,6 +398,21 @@
       (with-report (assoc a-run :reviewed-project :brian) #(analysis/enqueue! %))
       (is (= {:project :brian :trigger :review-analysis} (:target @seen))))))
 
+(deftest a-run-naming-no-project-is-filed-under-the-workstream-it-reviewed
+  ;; A loop that died before it named its project was aimed at :nido in the brian clutch, which
+  ;; holds no nido project: its envelope could never be routed, and intake retried it every pass.
+  (let [seen (atom nil)
+        run  (-> a-run (dissoc :reviewed-project) (assoc :reviewed-ws-id "ws-7"))]
+    (with-redefs [queue/enqueue! (fn [e] (reset! seen e) "/q/1.edn")
+                  nido.platform.project/list-projects (constantly {"babel" {} "brian" {}})
+                  nido.coordinator.record.workstream/read-ws (fn [p w] (when (and (= :brian p) (= "ws-7" w)) {:id w}))]
+      (with-report run #(analysis/enqueue! %))
+      (is (= {:project :brian :trigger :review-analysis} (:target @seen))
+          "the project holding the reviewed workstream takes it")
+      (reset! seen nil)
+      (with-report (dissoc run :reviewed-ws-id) #(is (nil? (analysis/enqueue! %))))
+      (is (nil? @seen) "with nothing to file it under, nothing is queued — never a project the clutch lacks"))))
+
 (deftest a-dry-run-writes-no-envelope-at-all
   (let [called (atom false)]
     (with-redefs [queue/enqueue! (fn [_] (reset! called true) "/q/1")]

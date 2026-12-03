@@ -490,3 +490,17 @@
   (#'intake/register-sources!)
   (doseq [t @#'intake/reserved-sources]
     (is (:clutch-wide? (sources/lookup t)) (str t " is reserved for the clutch but not registered clutch-wide"))))
+
+(deftest an-envelope-aimed-at-a-project-the-clutch-lacks-is-quarantined-not-retried
+  ;; The brian clutch held review-analysis envelopes aimed at :nido, which it does not register:
+  ;; each pass threw a NullPointerException on the routing error and left them claimed, 18k times.
+  (with-home
+    (fn [_]
+      (queue/enqueue! {:target {:project :nido :trigger :review-analysis} :payload {:id "review-1"}})
+      (let [out (with-out-str (binding [*err* *out*] (intake/dispatch-claims! {:brian []})))]
+        (is (empty? (queue/claimed)) "retired, not left claimed for the next pass")
+        (is (empty? (queue/refused)) "not counted as a thrown dispatch")
+        (is (str/includes? out "unknown-project"))
+        (let [kept (map #(clojure.edn/read-string (slurp (str %))) (fs/list-dir (queue/quarantine-dir)))]
+          (is (= [{:error :unknown-project :project :nido}] (map :why kept)) "kept, saying why")
+          (is (= {:id "review-1"} (:payload (:value (first kept))))))))))

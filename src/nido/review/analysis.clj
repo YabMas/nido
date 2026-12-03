@@ -29,6 +29,7 @@
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.triggers :as triggers]
+   [nido.coordinator.record.workstream :as ws]
    [nido.platform.project :as project]
    [nido.review.provenance :as provenance]
    [nido.review.retreat :as retreat]))
@@ -42,13 +43,20 @@
 (defn- target-for
   "Where the envelope for `run` is aimed: `target` in a clutch whose registry holds the nido
    project, and in any other clutch the reviewed project's `:review-analysis` trigger, which the
-   intake host's built-in triggers supply there. A run that names no reviewed project is aimed at
-   `target`."
-  [{:keys [reviewed-project]}]
-  (if (or (nil? reviewed-project)
-          (contains? (project/list-projects) "nido"))
-    target
-    (assoc target :project (keyword (name reviewed-project)))))
+   intake host's built-in triggers supply there. A run that died before it named its reviewed
+   project is filed under the registered project holding the workstream it reviewed; where none
+   does, it is aimed nowhere (nil) — never at a project the clutch does not hold, whose envelope no
+   intake host could route."
+  [{:keys [reviewed-project reviewed-ws-id]}]
+  (let [projects (project/list-projects)]
+    (if (contains? projects "nido")
+      target
+      (when-let [p (or (some-> reviewed-project name keyword)
+                       (when reviewed-ws-id
+                         (some #(when (try (ws/read-ws (keyword %) reviewed-ws-id) (catch Exception _ nil))
+                                  (keyword %))
+                               (sort (keys projects)))))]
+        (assoc target :project p)))))
 
 (defn- evidence-ref
   "How a payload names `path`, a run's evidence: as a reference the home rendering the analysis
@@ -787,8 +795,11 @@
                                                         (catch Exception _ nil)))))
     (try
       (cstate/ensure-dirs!)
-      (let [{p :project t :trigger} (target-for run)]
-        (control/fire! p t (payload run)))
+      (if-let [{p :project t :trigger} (target-for run)]
+        (control/fire! p t (payload run))
+        (binding [*out* *err*]
+          (println (str "review-loop: not queued for analysis — run " run-id
+                        " names no project this clutch holds"))))
       (catch Exception e
         (binding [*out* *err*]
           (println (str "review-loop: could not queue the run for analysis — "

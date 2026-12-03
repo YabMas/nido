@@ -621,7 +621,8 @@
   "Route one drained envelope: a drain source's fire to lane-drain, which no trigger names; an
    envelope of the retired run machinery — a ship, a run to submit, a restore's continuation — is
    dropped with a word, since the core runs every turn; everything else is a source event for
-   trigger matching, and — a GitHub or Notion page event — for its project's Lane consumers. A
+   trigger matching, and — a GitHub or Notion page event — for its project's Lane consumers. One
+   aimed at a project or trigger this clutch does not hold is quarantined with the routing error. A
    fire whose identity already holds a held record starts nothing and stores nothing; only
    `held-pass!` releases one."
   [env triggers-by-project]
@@ -639,7 +640,15 @@
       (ws/with-write-key k (applied-store k) #(work/drain-fire! payload)))
 
     :else (do (consume! env)
-              (doseq [routed (events/route env triggers-by-project)] (route-fire! routed)))))
+              (doseq [routed (events/route env triggers-by-project)]
+                (if (:error routed)
+                  ;; aimed at a project or trigger this clutch does not hold: no later pass can
+                  ;; route it either, so it is kept for a person, said once, and retired — never
+                  ;; dispatched again on every pass
+                  (let [at (queue/quarantine! (dissoc env :queue/claim) routed)]
+                    (warn "unroutable envelope " (or (:id env) "") " — " (name (:error routed)) " "
+                          (pr-str (dissoc routed :error)) " — kept at " at))
+                  (route-fire! routed))))))
 
 (defn- refusal-of
   "What a thrown dispatch is kept as: the message of `t`, each cause beneath it and each exception
