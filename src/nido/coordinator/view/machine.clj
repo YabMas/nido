@@ -702,14 +702,6 @@
     (vec (keep (fn [[a b]] (let [a (max lo (or a lo)) b (end b)] (when (< a b) [a b])))
                (if (seq lives) lives [[nil nil]])))))
 
-(defn- created-in?
-  "Whether a unit with lives `lives` was created in [from, to): live at no point just before
-   `from`, and a life beginning in it."
-  [lives from to]
-  (and (seq lives)
-       (not-any? (fn [[a b]] (and (or (nil? a) (< a from)) (or (nil? b) (>= b from)))) lives)
-       (some (fn [[a _]] (and a (<= from a) (< a to))) lives)))
-
 (defn- lifetime-why
   "Why a lifetime figure read from `p`, a unit's newest point or bucket of a counter, is partial:
    it ends more than two fast intervals before the unit vanished."
@@ -758,7 +750,7 @@
 
 (defn- covered-intervals
   "What memory series `pts` measured, as disjoint intervals in time order, each
-   [start end memory-time covered-time]. A raw reading stands for the fast interval it ends, or
+   [start end memory-time covered-time bucket?]. A raw reading stands for the fast interval it ends, or
    back to the reading before it where that came at most `late-reading-ms` before it; a bucket
    for its width, holding its readings' memory-time and as many fast intervals as it folds
    readings — a bucket a late pass left a reading short and the next one a reading over still sum
@@ -779,7 +771,7 @@
                 [mt ct] (if (bucket? p)
                           [(* fast-ms (:sum p)) (* fast-ms (:count p))]
                           [(* (:v p) (- b a)) (- b a)])]
-            (recur more (max b (or prev b)) (conj out [a' b (* f mt) (* f ct)]))))))))
+            (recur more (max b (or prev b)) (conj out [a' b (* f mt) (* f ct) (bucket? p)]))))))))
 
 (defn- seconds-words [ms] (if (< ms 120000) (str (Math/round (/ ms 1000.0)) " s") (minutes-words ms)))
 
@@ -796,15 +788,20 @@
 (defn- mem-coverage
   "What memory series `pts` measured while the unit was live inside [lo, hi] — the `live-spans` of
    its `lives`: {:mt memory-time :ct covered-time :why}, from `covered-intervals`, so no time is
-   counted twice. Both are clipped to those live-and-in-span stretches, so a reading's interval
-   reaching back before the unit appeared, or past its vanishing, neither adds memory it never
-   held nor covers a gap in its life; :why from `shortfall-why`, the stretches' length against
-   what covered them."
+   counted twice. A raw reading's interval is an assumption — the fast interval it ends — so it is
+   clipped to those live-and-in-span stretches: reaching back before the unit appeared, or past
+   its vanishing, it neither adds memory the unit never held nor covers a gap in its life. A
+   bucket holds only readings taken while the unit was live, so it is clipped to [lo, hi] alone
+   (a no-op where the span is widened to the buckets its ends fall in) and never again to a life.
+   :why from `shortfall-why`, the stretches' length against what covered them."
   [pts lo hi lives newest-pass]
   (let [spans (live-spans lives lo hi newest-pass)
-        inside (fn [a b] (reduce + 0 (for [[a0 b0] spans] (max 0 (- (min b b0) (max a a0))))))
-        [mt ct] (reduce (fn [[mt ct] [a b m c]]
-                          (let [f (/ (inside a b) (double (- b a)))] [(+ mt (* f m)) (+ ct (* f c))]))
+        overlap (fn [a b a0 b0] (max 0 (- (min b b0) (max a a0))))
+        inside (fn [a b bucket?] (if bucket?
+                                   (overlap a b lo hi)
+                                   (reduce + 0 (for [[a0 b0] spans] (overlap a b a0 b0)))))
+        [mt ct] (reduce (fn [[mt ct] [a b m c bucket?]]
+                          (let [f (/ (inside a b bucket?) (double (- b a)))] [(+ mt (* f m)) (+ ct (* f c))]))
                         [0.0 0.0] (covered-intervals pts))
         live (reduce + 0 (for [[a b] spans] (- b a)))]
     {:mt mt :ct ct :why (shortfall-why (- live ct) live "memory reading")}))
@@ -819,35 +816,41 @@
         mean (/ mt (double (max 1 (- hi lo))))]
     (if why (partial-fig mean why) mean)))
 
-(defn- counter-increase
-  "A counter's growth over [from, to] from its points or buckets `pts`: {:increase :partial :why},
-   nil where none is read in the span. Whether the unit was created in the span is decided first,
-   from its `lives` (`created-in?`): then its counter counts from 0 at its creation, which came
-   before its first reading even where both were recorded at one time — so every reading from
-   `from` on is counted from a 0 placed before them, a reading at `from` itself included, and
-   never a baseline taken from a reading. Otherwise the growth into the span's first reading is
-   counted from the reading before it; a scope recreated under the same name later in the span
-   starts its counter again, which `series/increase` reads as a reset from 0. Readings are those
-   `span-split` takes: a raw reading taken after `to` is never counted, so growth after a landing
-   is never charged to it. :why from `shortfall-why` where the unit's `live-spans` in the span
-   reach before its first reading (a bucket is read at its end) with nothing before it, or past
-   its last."
-  [pts from to lives newest-pass]
-  (let [created? (created-in? lives from to)
+(defn- life-increase
+  "One life's share of a counter's growth over [from, to]: `pts` its readings, `[a b]` the life.
+   Created in the span — `a` in [from, to) — its counter counts from 0 at its creation, which came
+   before its first reading even where both were recorded at one time, so every reading from
+   `from` on is counted from a 0 placed before them; otherwise from its reading before the span.
+   A raw reading taken after `to` is never counted (`span-split`). nil where it holds no reading
+   in the span."
+  [pts [a b] from to newest-pass]
+  (let [created? (and a (<= from a) (< a to))
         [before in] (if created? [nil (second (span-split pts (dec from) to))] (span-split pts from to))]
     (when (seq in)
-      (let [spans (live-spans lives from to newest-pass)
-            lf (or (ffirst spans) from)
-            lt (or (second (peek spans)) lf)
-            born (some (fn [[a _]] (when (and a (<= from a) (< a to)) a)) lives)
-            ps (cond created? (into [{:t (min born (dec (:t (first in)))) :v 0}] in)
+      (let [[lf lt] (or (first (live-spans [[a b]] from to newest-pass)) [from from])
+            ps (cond created? (into [{:t (min a (dec (:t (first in)))) :v 0}] in)
                      before (into [before] in)
                      :else in)
             {:keys [increase partial]} (series/increase ps)
             head (if (or before created?) 0 (max 0 (- (p-end (first in)) lf)))
             tail (max 0 (- lt (p-end (peek in))))]
-        {:increase increase :partial partial
-         :why (shortfall-why (+ head tail) (reduce + 0 (for [[a b] spans] (- b a))) "reading of its counter")}))))
+        {:increase increase :partial partial :missing (+ head tail) :live (- lt lf)}))))
+
+(defn- counter-increase
+  "A counter's growth over [from, to] from its points or buckets `pts`: {:increase :partial :why},
+   nil where none is read in the span. Each of the unit's `lives` is counted on its own
+   (`life-increase`) from the readings taken in it and summed — a recorded recreation restarts
+   the counter from 0 whether or not its first value falls below the last life's — and a unit
+   with no recorded life is one life throughout. :why from `shortfall-why` where a life's live
+   stretch in the span reaches before its first reading (a bucket is read at its end) with
+   nothing before it, or past its last."
+  [pts from to lives newest-pass]
+  (let [in-life (fn [[a b]] (filterv #(and (or (nil? a) (>= (:t %) a)) (or (nil? b) (<= (:t %) b))) pts))
+        parts (keep #(life-increase (in-life %) % from to newest-pass) (if (seq lives) lives [[nil nil]]))]
+    (when (seq parts)
+      {:increase (reduce + (map :increase parts))
+       :partial (boolean (some :partial parts))
+       :why (shortfall-why (reduce + (map :missing parts)) (reduce + (map :live parts)) "reading of its counter")})))
 
 (defn- window-increase
   "A counter's increase over the window [from, to] from its points as a Figure, through `g`."
@@ -1008,9 +1011,9 @@
              ;; A unit present in the span — any series of it holds a reading there, or its
              ;; lifecycle has it live through part of it — is a contributor even where a figure's
              ;; own series has no reading, so the total says it misses it.
-             ran? (fn [{:keys [unit appeared vanished]}]
+             ran? (fn [{:keys [unit lives]}]
                     (or (some #(seq (second (span-split (get history %) from to))) (series-of unit))
-                        (and appeared (<= appeared to) (or (nil? vanished) (> vanished from)))))
+                        (and (seq lives) (seq (live-spans lives from to newest-pass)))))
              incs (fn [m g none]
                     (sum-figs (keep (fn [{:keys [unit] :as uf}]
                                       (let [{:keys [increase partial why]}

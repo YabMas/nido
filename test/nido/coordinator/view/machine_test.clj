@@ -708,3 +708,33 @@
     (is (str/includes? (:partial (:mean-mem row)) "no memory reading covers 15 s of the 30 s it was live")
         "the reading at its appearance reaches back before it existed; that time covers no gap")
     (is (str/includes? (:partial (:largest-unit-peak row)) "no memory reading covers 15 s"))))
+
+(deftest a-bucket-s-readings-are-not-clipped-to-a-life-again
+  (let [B (* 60000 (quot (t 10) 60000))
+        m (sut/model (-> input
+                         (assoc :history {[run-scope :unit/mem-bytes nil]
+                                          [{:t B :width 60000 :min 1e9 :max 1e9 :sum 2e9 :count 2 :last 1e9}]}
+                                :events [{:at B :unit run-scope :event :appeared}
+                                         {:at (+ B 45000) :unit run-scope :event :vanished}])
+                         (assoc-in [:records :workstreams 0 :landings]
+                                   [{:at B :landed-as "a" :title "a"} {:at (+ B 60000) :landed-as "b" :title "b"}])))
+        row (first (get-in m [:landed :rows]))]
+    (is (close? 0.5e9 (fig-v (:mean-mem row)))
+        "two 1 GB readings taken while it lived, 30 GB·s over the minute — not cut again to its 45 s life")))
+
+(deftest an-earlier-life-in-the-span-is-a-contributor
+  (let [row (cpu-landing (t 10) (t 14) service [{:t (t 10) :v 0} {:t (t 14) :v 4e6}]
+                         [{:at (t 1) :unit service :event :appeared}
+                          {:at (t 11) :unit unread-scope :event :appeared}
+                          {:at (t 12) :unit unread-scope :event :vanished}
+                          {:at (t 20) :unit unread-scope :event :appeared}])]
+    (is (close? 4 (fig-v (:cpu-seconds row))))
+    (is (str/includes? (str (:partial (:cpu-seconds row))) "hold no reading of it")
+        "its earlier life ran in the span unread; the total is not whole")))
+
+(deftest each-recreation-counts-its-counter-from-zero
+  (let [row (cpu-landing (t 9) (t 15) run-scope [{:t (t 11) :v 10e6} {:t (t 14) :v 20e6}]
+                         [{:at (t 10) :unit run-scope :event :appeared}
+                          {:at (t 12) :unit run-scope :event :vanished}
+                          {:at (t 13) :unit run-scope :event :appeared}])]
+    (is (close? 30 (fig-v (:cpu-seconds row))) "10 in its first life, 20 in its second — no fall needed to see the restart")))
