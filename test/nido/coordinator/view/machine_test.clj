@@ -891,3 +891,28 @@
     (is (= "brian" (:label db)))
     (is (str/includes? (str (:unavailable (get-in db [:figures :size]))) "not read since it appeared again")
         "its size was read in the cluster's earlier life")))
+
+(deftest a-landing-after-the-newest-pass-counts-its-unread-tail
+  (let [from (t 20) to (t 24)
+        m (sut/model (-> input
+                         (assoc :history {[service :unit/cpu-usec nil] [{:t (t 20) :v 0} {:t (t 21) :v 1e6} {:t (t 22) :v 2e6}]
+                                          [service :unit/mem-bytes nil] [{:t (t 21) :v 1e9} {:t (t 22) :v 1e9}]}
+                                :events [{:at (t 20) :unit service :event :appeared}])
+                         (assoc-in [:records :workstreams 0 :landings]
+                                   [{:at from :landed-as "a" :title "a"} {:at to :landed-as "b" :title "b"}])))
+        row (first (get-in m [:landed :rows]))]
+    (is (= "b" (:landed-as row)))
+    (is (close? 2 (fig-v (:cpu-seconds row))))
+    (is (str/includes? (str (:partial (:cpu-seconds row))) "no reading of its counter covers 30 s of the 60 s")
+        "the collector read nothing after t22; the 30 s to the merge are unread, not idle")
+    (is (str/includes? (str (:partial (:mean-mem row))) "no memory reading covers 30 s of the 60 s"))))
+
+(deftest a-rate-across-a-tier-handover-is-taken-from-each-value-s-end
+  (let [B (- T 120000)
+        m (sut/model (assoc input :history {["nvme0n1" :disk/read-bytes nil]
+                                            [{:t B :width 60000 :min 0 :max 6e6 :sum 6e6 :count 4 :last 6e6}
+                                             {:t T :v 12e6}]}))
+        f (get-in m [:host :now :disk-read])]
+    (is (close? 1e5 (fig-v f)) "6 MB over the 60 s from the bucket's end to the raw reading — not over 120 s from its start")
+    (is (str/includes? (str (:partial f)) "not retained")
+        "when the bucket's last reading was taken is not kept, so the rate is not whole")))

@@ -469,16 +469,29 @@
   [p] (if (contains? p :v) (:v p) (:last p)))
 (defn- p-end [p] (if (bucket? p) (+ (:t p) (:width p)) (:t p)))
 
+(def ^:private rate-grain-why
+  (str "a bucket keeps its last reading but not when it was taken, so the time between this reading "
+       "and the one before it is not retained"))
+
 (defn- counter-rates
-  "Per-second rates of a counter series at each point after the first ({:t :v [:width]}), a fall
-   read as a reset — `series/rates`' rule, also over buckets read at their last."
+  "Per-second rates of a counter series at each point after the first ({:t :v [:width] [:why]}),
+   a fall read as a reset — `series/rates`' rule, also over buckets read at their last. Each value
+   is taken as measured at its end — a raw point at its time, a bucket's last at its end — so a
+   stitched series never divides by the distance between a bucket's start and a reading. The time
+   between two readings is known where both are raw, or both are buckets of one width, the later
+   starting where the earlier ends; anywhere else — a tier handing over, a gap between buckets —
+   the rate is partial, saying so."
   [pts]
   (vec (for [[a b] (partition 2 1 pts)
-             :let [dt (/ (- (double (:t b)) (double (:t a))) 1000.0)]
+             :let [dt (/ (- (double (p-end b)) (double (p-end a))) 1000.0)
+                   known? (if (bucket? a)
+                            (and (bucket? b) (= (:width a) (:width b)) (= (:t b) (p-end a)))
+                            (not (bucket? b)))]
              :when (pos? dt)]
          (cond-> {:t (:t b) :v (/ (if (< (pv b) (pv a)) (double (pv b)) (- (double (pv b)) (double (pv a)))) dt)}
            (bucket? b) (assoc :width (:width b))
-           (or (:partial a) (:partial b)) (assoc :partial true)))))
+           (or (:partial a) (:partial b) (not known?)) (assoc :partial true)
+           (not known?) (assoc :why rate-grain-why)))))
 
 (defn- gauge-points
   "A gauge's series as trend points: a raw value, or a bucket's mean."
@@ -509,7 +522,8 @@
                :when (number-ok? v)]
            (cond-> {:t t :v v}
              (:width (first ps)) (assoc :width (:width (first ps)))
-             (some :partial ps) (assoc :partial true))))))
+             (some :partial ps) (assoc :partial true)
+             (some :why ps) (assoc :why (some :why ps)))))))
 
 (defn- summed
   "Points of several series summed at each time any of them holds."
@@ -519,7 +533,8 @@
        (sort-by key)
        (mapv (fn [[t ps]] (cond-> {:t t :v (reduce + (map :v ps))}
                             (:width (first ps)) (assoc :width (:width (first ps)))
-                            (some :partial ps) (assoc :partial true))))))
+                            (some :partial ps) (assoc :partial true)
+                            (some :why ps) (assoc :why (some :why ps)))))))
 
 ;; ── the host ─────────────────────────────────────────────────────────────────
 
@@ -601,7 +616,7 @@
   (if-let [p (peek pts)]
     (let [stale (when (> (- now (p-end p)) (* 2 minute))
                   (str "the newest reading is from " (iso (:t p))))
-          whys (cond-> [] stale (conj stale) (:partial p) (conj "the reading missed part of what it counts"))]
+          whys (cond-> [] stale (conj stale) (:partial p) (conj (or (:why p) "the reading missed part of what it counts")))]
       (if (seq whys) (partial-fig (pv p) (str/join "; " whys)) (pv p)))
     (unavailable why)))
 
@@ -622,7 +637,8 @@
    partial, saying why, where a reading is or the window outruns its newest hour bucket."
   [pts values tier now max-why]
   (let [st (series/window-stats values)
-        whys (remove nil? [(when (some :partial pts) "some readings missed part of what they count")
+        whys (remove nil? [(when (some #(and (:partial %) (not (:why %))) pts) "some readings missed part of what they count")
+                           (some #(when (:partial %) (:why %)) pts)
                            (unaggregated-why tier now (some->> (seq pts) (map p-end) (apply max)))])
         f (fn [k] (cond (zero? (:n st)) (unavailable "no reading in this window")
                         (seq whys) (partial-fig (k st) (str/join "; " whys))
@@ -704,12 +720,20 @@
       (update-vals (fn [l] (-> (cond-> l (contains? l :open) (update :lives conj [(:open l) nil]))
                                (dissoc :open))))))
 
+(def ^:private late-reading-ms
+  "How long after the one before it a raw reading may come and still cover back to it: a pass read
+   a little late leaves no gap, while one a whole pass missed does."
+  (* 3/2 fast-ms))
+
 (defn- live-spans
-  "The stretches of [lo, hi] a unit with lives `lives` (`lifecycles`) was live in, in time order:
-   a life open at its end live until `newest-pass` — what no pass has read yet is never unread —
-   and a unit with no recorded life live through all of it, to that pass."
+  "The stretches of [lo, hi] a unit with lives `lives` (`lifecycles`) was live in, in time order,
+   and a unit with no recorded life live through all of it. A life open at its end is live to
+   `hi`, except where `hi` lies so soon after `newest-pass` that the next pass was not yet due
+   (`late-reading-ms`), where it is live until that pass: what no pass could have read yet is
+   never unread, while a tail a missed or paused pass left unread is."
   [lives lo hi newest-pass]
-  (let [end (fn [b] (min hi (or b newest-pass hi)))]
+  (let [open-end (if (and newest-pass (<= (- hi newest-pass) late-reading-ms)) (min hi newest-pass) hi)
+        end (fn [b] (min hi (or b open-end)))]
     (vec (keep (fn [[a b]] (let [a (max lo (or a lo)) b (end b)] (when (< a b) [a b])))
                (if (seq lives) lives [[nil nil]])))))
 
@@ -753,11 +777,6 @@
   [pts from to]
   (let [[before in] (span-split pts from to)]
     (if before (into [before] in) in)))
-
-(def ^:private late-reading-ms
-  "How long after the one before it a raw reading may come and still cover back to it: a pass read
-   a little late leaves no gap, while one a whole pass missed does."
-  (* 3/2 fast-ms))
 
 (defn- covered-intervals
   "What memory series `pts` measured, as disjoint intervals in time order, each
