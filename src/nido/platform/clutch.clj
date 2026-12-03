@@ -2,9 +2,12 @@
   "Which clutches exist on this machine, and which one a process acts for.
 
    A clutch is one nido instance running a group of related projects, with a home of its own
-   derived from its name: <machine directory>-<name>. The machine directory is ~/.nido unless
+   derived from its name: <machine directory>/homes/<name>. The machine directory is ~/.nido unless
    NIDO_MACHINE names another, as a test run's does; it lists the machine's clutches in
-   clutches.edn, and once a machine is adopted that file is all it holds:
+   clutches.edn, and once a machine is adopted that file and homes/ are all it holds. The homes
+   live inside the machine directory, never beside it, so they share its filesystem: where ~/.nido
+   is a volume of its own (cheap clones of clusters on XFS), adopt and split move a home's files by
+   renaming them, and every cluster a home clones lands on that volume.
 
      {:mothership \"mothership\"
       :clutches   [{:name \"mothership\" :band [8800 9000]} …]
@@ -58,11 +61,12 @@
   ([] (clutches-file (machine-dir)))
   ([machine] (str machine "/clutches.edn")))
 
-(defn- ^{:malli/schema [:=> [:cat :string :string] :string]}
+(defn ^{:malli/schema [:=> [:cat :string :string] :string]}
   home-of
-  "The home of clutch `name` in machine directory `machine`: <machine>-<name>."
+  "The home of clutch `name` in machine directory `machine`: <machine>/homes/<name>, inside the
+   machine directory so it shares its filesystem."
   [machine name]
-  (str machine "-" name))
+  (str machine "/homes/" name))
 
 ;; ── the parse point: clutches.edn becomes a registry value here ──────────────
 
@@ -134,7 +138,7 @@
 (defn ^{:malli/schema [:=> [:cat] [:sequential :map]]}
   clutches
   "Every clutch the current machine directory registers: {:name :home :machine :band [lo hi]
-   :mothership?}, its home derived as <machine directory>-<name> and :mothership? whether
+   :mothership?}, its home derived as <machine directory>/homes/<name> and :mothership? whether
    clutches.edn names it the mothership. Empty on a machine not yet adopted."
   []
   (clutches-in (machine-dir)))
@@ -205,7 +209,9 @@
    later never held one of them, since split moves records only into the clutch it registers.
    Only a whole value is rebased: a path inside a longer text — a diagnosis, a prompt, an error —
    is kept as written, and so is a path under any other home, which only another clutch's
-   evidence (a phoned-home message) names. Reads only the machine's list, once, when made. It
+   evidence (a phoned-home message) names. Every home lies inside the machine directory, so a path
+   under a registered home — this one's included — is never read as one under the machine
+   directory itself. Reads only the machine's list, once, when made. It
    answers a value as it is on a machine not yet adopted, for a process acting for no clutch, and
    for anything not a string."
   []
@@ -213,16 +219,21 @@
     (if (not= :clutch tag)
       identity
       (let [here    (:home c)
-            foreign (->> (cons (:machine c) (map :home (take-while #(not= (:name c) (:name %))
-                                                                   (clutches-in (:machine c)))))
+            all     (clutches-in (:machine c))
+            ;; homes/ holds only homes, registered or not: nothing under it was the legacy home's
+            homes   (conj (mapv :home all) (str (:machine c) "/homes"))
+            earlier (->> (map :home (take-while #(not= (:name c) (:name %)) all))
                          (remove #(= (canonical here) (canonical %)))
                          distinct
-                         vec)]
+                         vec)
+            rebase  (fn [h text] (when-let [rel (path-under h text here)]
+                                   (if (= "" rel) here (str here "/" rel))))]
         (fn [text]
-          (or (some (fn [h] (when-let [rel (path-under h text here)]
-                              (if (= "" rel) here (str here "/" rel))))
-                    foreign)
-              text))))))
+          (cond
+            ;; a path under a registered home is that home's, whatever lies above it
+            (some #(path-under % text here) earlier) (some #(rebase % text) earlier)
+            (some #(path-under % text here) homes)   text
+            :else (or (rebase (:machine c) text) text)))))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:maybe :string]]}
   rehome

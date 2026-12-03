@@ -10,8 +10,8 @@
    call by `as`."
   [f]
   (let [m (str (fs/create-temp-dir {:prefix "ph-"}))
-        mother {:name "mothership" :home (str m "-mothership") :mothership? true}
-        other  {:name "brian" :home (str m "-brian")}]
+        mother {:name "mothership" :home (str m "/homes/mothership") :mothership? true}
+        other  {:name "brian" :home (str m "/homes/brian")}]
     (try (with-redefs [clutch/clutches (constantly [mother other])]
            (f (fn [c g] (with-redefs [clutch/current (constantly [:clutch c])] (g)))
               mother other))

@@ -29,7 +29,7 @@
     (fn [m]
       (let [a (clutch/register! {:name "mothership" :band [9000 9099]} m)
             b (clutch/register! {:name "brian" :band [9100 9199]} m)]
-        (is (= (str m "-mothership") (:home a)) "the home is derived, never stored")
+        (is (= (str m "/homes/mothership") (:home a)) "the home is derived, never stored")
         (is (:mothership? a))
         (is (not (:mothership? b)) "a later clutch never is")
         (let [raw (edn/read-string (slurp (clutch/clutches-file m)))]
@@ -108,8 +108,8 @@
     (fn [m]
       (clutch/register! {:name "a" :band [9000 9099]} m)
       (clutch/register! {:name "b" :band [9100 9199]} m)
-      (is (= "b" (:name (second (resolve-current {:machine m :home (str m "-b") :cwd "/"})))))
-      (is (= "a" (:name (second (resolve-current {:machine m :home nil :cwd (str m "-a/sessions/x")})))))
+      (is (= "b" (:name (second (resolve-current {:machine m :home (str m "/homes/b") :cwd "/"})))))
+      (is (= "a" (:name (second (resolve-current {:machine m :home nil :cwd (str m "/homes/a/sessions/x")})))))
       (testing "an unregistered NIDO_HOME is refused as data, listing the clutches"
         (let [[tag {:keys [why clutches]}] (resolve-current {:machine m :home "/tmp/elsewhere" :cwd "/"})]
           (is (= :refused tag))
@@ -162,7 +162,7 @@
     (fn [m]
       (clutch/register! {:name "mothership" :band [9000 9099]} m)
       (clutch/register! {:name "brian" :band [9100 9199]} m)
-      (let [here (str m "-brian")]
+      (let [here (str m "/homes/brian")]
         (with-redefs [clutch/current (constantly [:clutch {:name "brian" :home here :machine m}])]
           (is (= (str here "/runs/r/_run-status.edn")
                  (clutch/rehome (str m "/runs/r/_run-status.edn")))
@@ -170,16 +170,17 @@
           (is (= (str "status " m "/runs/r/_run-status.edn")
                  (clutch/rehome (str "status " m "/runs/r/_run-status.edn")))
               "a path inside a longer text is kept as written")
-          (is (= (str here "/runs/r") (clutch/rehome (str m "-mothership/runs/r")))
-              "the home split moved it out of")
+          (is (= (str here "/runs/r") (clutch/rehome (str m "/homes/mothership/runs/r")))
+              "the home split moved it out of — a home inside the machine directory, not the legacy home")
           (is (= (str here "/runs/r") (clutch/rehome (str here "/runs/r"))) "its own home stays")
-          (is (= (str m "-brianx/x") (clutch/rehome (str m "-brianx/x"))) "a home it is no prefix of")
+          (is (= (str m "/homes/brianx/x") (clutch/rehome (str m "/homes/brianx/x")))
+              "a home it is no prefix of: under homes/, so never the legacy home's either")
           (is (= "/elsewhere/x" (clutch/rehome "/elsewhere/x"))))
         (with-redefs [clutch/current (constantly [:legacy m])]
           (is (= (str m "/runs/r") (clutch/rehome (str m "/runs/r"))) "not adopted: as it is"))
         ;; A defect another clutch phones home names its own home: evidence, never a record the
         ;; mothership was carried — split moves only into the clutch it registers.
-        (let [mother (str m "-mothership")]
+        (let [mother (str m "/homes/mothership")]
           (with-redefs [clutch/current (constantly [:clutch {:name "mothership" :home mother :machine m}])]
             (is (= (str "failed under " here "/state/brian--x/pg.log")
                    (clutch/rehome (str "failed under " here "/state/brian--x/pg.log")))
@@ -192,7 +193,7 @@
     (fn [m]
       (clutch/register! {:name "mothership" :band [9000 9099]} m)
       (clutch/register! {:name "brian" :band [9100 9199]} m)
-      (let [mother (str m "-mothership") here (str m "-brian")
+      (let [mother (str m "/homes/mothership") here (str m "/homes/brian")
             rec    {:cwd (str mother "/sessions/nido/s") :home mother
                     :why (str "failed under " mother "/state/x.log")
                     :logs {(str mother "/state/x.log") "tail"}
@@ -221,7 +222,7 @@
       (let [m (str m0 "/nido data")]
         (clutch/register! {:name "mothership" :band [9000 9099]} m)
         (clutch/register! {:name "brian" :band [9100 9199]} m)
-        (let [mother (str m "-mothership") here (str m "-brian")
+        (let [mother (str m "/homes/mothership") here (str m "/homes/brian")
               rec    {:status (str mother "/failures/f.status")
                       :why    (str mother "/state/x.log could not be read")}]
           (is (= {:status {:home-relative "failures/f.status"}
@@ -242,7 +243,7 @@
     (fn [m]
       (clutch/register! {:name "mothership" :band [9000 9099]} m)
       (clutch/register! {:name "brian" :band [9100 9199]} m)
-      (let [mother (str m "-mothership") here (str m "-brian")
+      (let [mother (str m "/homes/mothership") here (str m "/homes/brian")
             rel    "runs/r/artifacts/final report.md"]
         (doseq [h [mother here]]
           (fs/create-dirs (fs/parent (fs/path h rel)))

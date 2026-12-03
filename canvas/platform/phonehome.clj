@@ -3,7 +3,7 @@
    mothership, or, on a machine not yet adopted, to the legacy home, which holds the nido project.
 
    How the message travels is this module's secret. Today it is a spool in the destination's
-   home, which that home's intake host drains; adoption carries it into ~/.nido-mothership with
+   home, which that home's intake host drains; adoption carries it into ~/.nido/homes/mothership with
    the rest of the legacy home. A message stays pending until it is acknowledged, so the reader
    emits before it acknowledges and a crash in between costs nothing but a second emit. A
    mothership on another machine would want another backing, and send!, pending and ack! are the

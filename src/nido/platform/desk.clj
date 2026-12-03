@@ -202,7 +202,7 @@
    expands $HOME."
   [name machine]
   (let [m (or machine "$HOME/.nido")]
-    (apply str (for [[k v] (sort (clutch/child-env {:home (str m "-" name) :machine m}))]
+    (apply str (for [[k v] (sort (clutch/child-env {:home (clutch/home-of m name) :machine m}))]
                  (str k "=\"" (str/replace v #"[\\\"`]" #(str "\\" %)) "\" ")))))
 
 (defn ^{:malli/schema [:=> [:cat :string :Effect] :Effect]}

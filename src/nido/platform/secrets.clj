@@ -39,7 +39,7 @@
    <service>@<clutch>@<home>, or `service` itself for the legacy home. A clutch's name is unique
    only in its machine directory, and the login Keychain is the user's across all of them — a test
    run's machine directory registers `t` beside whatever the person's does — so the item carries
-   the clutch's home too, <machine directory>-<name>, which names one clutch on the machine —
+   the clutch's home too, <machine directory>/homes/<name>, which names one clutch on the machine —
    canonical, so two spellings of one home (a NIDO_MACHINE through a link) are one item."
   [service]
   (let [[tag c] (clutch/current)]

@@ -68,9 +68,9 @@
             (is (= [:core :intake :dashboard] @units))
             (is (= ["nido--s"] @removed) "a runtime's checkout is removed through session-checkout")
             (is (= [["nido" "s"]] @homes) "a session home pinned to the legacy home is removed through the launcher")
-            (is (= #{"clutches.edn"} (set (map (comp str fs/file-name) (fs/list-dir m))))
-                "the machine directory holds nothing but clutches.edn")
-            (let [h (str parent "/.nido-mothership")]
+            (is (= #{"clutches.edn" "homes"} (set (map (comp str fs/file-name) (fs/list-dir m))))
+                "the machine directory holds nothing but clutches.edn and the homes, inside it")
+            (let [h (str parent "/.nido/homes/mothership")]
               (is (fs/exists? (fs/path h "projects.edn")))
               (is (fs/exists? (fs/path h "projects" "nido" "session.edn")))
               (is (fs/exists? (fs/path h "archive" "projects" "stray" "session.edn"))
@@ -80,7 +80,7 @@
                    (edn-at m "clutches.edn")))
             (is (= 1 (count @children)) "the waiting analyses move with the home; no child refires them")
             (is (str/includes? (second (first @children)) "adopt-legacy-secrets!"))
-            (is (every? #(= (str parent "/.nido-mothership") (:home (first %))) @children)
+            (is (every? #(= (str parent "/.nido/homes/mothership") (:home (first %))) @children)
                 "the credentials are adopted by a child acting for the mothership"))
           (testing "adopting again is refused"
             (nc/adopt ":install" "false")
@@ -113,7 +113,7 @@
           (let [[dir env args] (last @shelled)]
             (is (= src dir) "nido:core:install runs in the nido checkout the legacy registry named")
             (is (= "nido:core:install" (last args)))
-            (is (= (str parent "/.nido-mothership") (get env "NIDO_HOME")))
+            (is (= (str parent "/.nido/homes/mothership") (get env "NIDO_HOME")))
             (is (= m (get env "NIDO_MACHINE")))))))))
 
 (deftest adopt-refuses-when-a-unit-cannot-be-removed
@@ -244,7 +244,7 @@
             (let [out (with-out-str (nc/adopt ":secrets" "true"))]
               (is (nil? @exited))
               (is (str/includes? out "adopt ok")))
-            (is (= [(str parent "/.nido-mothership") (str parent "/.nido-mothership")] (map first @children)))
+            (is (= [(str parent "/.nido/homes/mothership") (str parent "/.nido/homes/mothership")] (map first @children)))
             (is (every? #(str/includes? (second %) "adopt-legacy-secrets!") @children))
             (is (= 1 @installed) "and nothing else")))))))
 
@@ -255,12 +255,17 @@
             src  (str (fs/create-dirs (fs/path parent "src")))
             sh   (fn [& args] (apply babashka.process/shell {:dir src :out :string :err :string} args))
             tree (str (fs/path m "runs" "baseline-loop-1" "tree"))
+            orphan (str (fs/path m "runs" "baseline-loop-2" "tree"))
             exited (atom nil)]
         (sh "jj" "git" "init" "--colocate")
         (spit (str (fs/path src "f.txt")) "x\n")
         (sh "jj" "commit" "-m" "base")
         (fs/create-dirs (fs/parent tree))
         (sh "jj" "workspace" "add" "--name" "baseline-loop-1" tree)
+        ;; a reading tree its repository has already forgotten: nothing records it, so it is deleted
+        (fs/create-dirs (fs/parent orphan))
+        (sh "jj" "workspace" "add" "--name" "baseline-loop-2" orphan)
+        (sh "jj" "workspace" "forget" "baseline-loop-2")
         (put-file! m "projects.edn" (pr-str {"nido" {:directory src}}))
         (with-redefs [nc/machine                (constantly m)
                       clutch/current            (constantly [:legacy m])
@@ -276,8 +281,10 @@
           (is (nil? @exited))
           (is (not (str/includes? (:out (sh "jj" "workspace" "list")) "baseline-loop-1"))
               "a review's reading tree is forgotten by the repository that records it")
-          (is (not (fs/exists? (fs/path parent ".nido-mothership" "runs" "baseline-loop-1" "tree")))
-              "and not moved with the home"))))))
+          (is (not (fs/exists? (fs/path parent ".nido" "homes" "mothership" "runs" "baseline-loop-1" "tree")))
+              "and not moved with the home")
+          (is (not (fs/exists? (fs/path parent ".nido" "homes" "mothership" "runs" "baseline-loop-2" "tree")))
+              "a tree its repository no longer names is deleted, not refused on"))))))
 
 (deftest adopt-refuses-a-legacy-home-with-anything-running
   (with-parent
@@ -373,7 +380,7 @@
                       nc/run-child!   (fn [c form _] (swap! children conj [c form]) (pr-str [:moved {:moved [] :failed {}}]))
                       nc/exit!        (fn [c] (throw (ex-info "exited" {:code c})))]
           (nc/adopt ":install" "false")
-          (is (fs/directory? (str parent "/.nido-mothership")))
+          (is (fs/directory? (str parent "/.nido/homes/mothership")))
           (is (= "mothership" (:mothership (edn-at m "clutches.edn"))))
           (is (str/includes? (second (first @children)) "nido.platform.project/add!")
               "the nido project is registered by a child acting for the new home"))))))
@@ -396,7 +403,7 @@
             (is (str/includes? out "a band is"))
             (is (empty? @units) "no unit was removed")
             (is (fs/exists? (str m "/projects.edn")) "the legacy home was not moved")
-            (is (not (fs/exists? (str parent "/.nido-mothership"))))))))))
+            (is (not (fs/exists? (str parent "/.nido/homes/mothership"))))))))))
 
 (deftest adopt-refuses-a-legacy-home-with-no-projects-registry
   (with-parent
@@ -412,7 +419,7 @@
             (is (= 1 @exited))
             (is (str/includes? out "lacks the nido project")
                 "an existing legacy home is never taken for a fresh machine")
-            (is (not (fs/exists? (str parent "/.nido-mothership"))))
+            (is (not (fs/exists? (str parent "/.nido/homes/mothership"))))
             (is (not (fs/exists? (str m "/clutches.edn"))))
             (is (fs/exists? (str m "/phonehome/inbox/1.edn")) "what waits there stays where it was")
             (is (empty? @children))))))))
@@ -572,7 +579,7 @@
           (breakers/record-failure! :a :t 1)
           (nc/split ":name" "x" ":projects" "[a]" ":install" "false")
           (is (nil? @exited))
-          (let [x (str m "-x")]
+          (let [x (str m "/homes/x")]
             (testing "the new clutch is registered, owning the group's Slack source"
               (is (= {:name "x" :band [12801 16800]} (last (:clutches (edn-at m "clutches.edn"))))
                   "the 4000 ports above the mothership's, both ends in it")
@@ -714,6 +721,9 @@
     (with-parent
       (fn [h]
         (put-file! h "state" "a--s2" "repl.pid" (str (.pid (java.lang.ProcessHandle/current))))
+        ;; a link whose target is gone, as a session home's `.claude/` mirror can hold, is no record
+        (fs/create-dirs (fs/path h "sessions" "a" "s2" ".claude"))
+        (fs/create-sym-link (fs/path h "sessions" "a" "s2" ".claude" "gone.md") (fs/path h "nowhere.md"))
         (with-redefs [nc/services-running (constantly [])
                       sstate/read-registry (constantly {})]
           (is (str/includes? (second (run [:clutch {:name "m" :home h :machine "/m"}] ":name" "x" ":projects" "[a]"))
@@ -918,7 +928,7 @@
             (is (= 1 @exited))
             (is (str/includes? out "images") out))
           (is (fs/exists? (fs/path h "state" "a--s1")) "nothing moved")
-          (is (not (fs/exists? (str h "-x"))) "no clutch made"))))))
+          (is (not (fs/exists? (clutch/home-of "/m" "x"))) "no clutch made"))))))
 
 (deftest adopt-removes-a-checkout-of-a-repository-no-project-registers
   (with-parent
@@ -957,8 +967,8 @@
           (is (nil? @exited))
           (is (not (str/includes? (:out (sh src "jj" "workspace" "list")) "review-1"))
               "the reading tree is forgotten by the repository that records it")
-          (is (not (fs/exists? (fs/path parent ".nido-mothership" "runs" "review-1" "tree")))
+          (is (not (fs/exists? (fs/path parent ".nido" "homes" "mothership" "runs" "review-1" "tree")))
               "and not moved with the home")
           (is (not (str/includes? (:out (sh gsrc "git" "worktree" "list")) "r1"))
               "the git worktree is pruned from its repository")
-          (is (not (fs/exists? (fs/path parent ".nido-mothership" "run-checkouts" "x" "r1")))))))))
+          (is (not (fs/exists? (fs/path parent ".nido" "homes" "mothership" "run-checkouts" "x" "r1")))))))))

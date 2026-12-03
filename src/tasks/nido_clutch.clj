@@ -353,8 +353,11 @@
                                                (or (fs/exists? (fs/path d ".jj")) (fs/exists? (fs/path d ".git")))
                                                :skip-subtree
                                                :else :continue))
+                            ;; a link is never a record — a session home's `.claude/` mirror holds
+                            ;; links whose target may be gone, which a size read would throw on
                             :visit-file (fn [f _]
-                                          (when (some #(recorded-process-runs? % f) (recorded-pids f))
+                                          (when (and (fs/regular-file? f {:nofollow-links true})
+                                                     (some #(recorded-process-runs? % f) (recorded-pids f)))
                                             (swap! found conj (rel (fs/parent f))))
                                           :continue)
                             :visit-file-failed (fn [_ _] :continue)}))
@@ -489,7 +492,7 @@
    of a project since removed, or never registered, included: read from the tree itself, not from
    the projects registered. A jj workspace (a `.jj` whose `repo` is a pointer to another's store)
    is named by its own repository's list, run in the tree, and removed through review-tree's
-   remove-reading! run there; a git worktree (a `.git` file) is deleted and pruned in the repository
+   remove-reading! run there, or deleted when that list no longer names it; a git worktree (a `.git` file) is deleted and pruned in the repository
    its common directory is. A runtime's checkout is session-checkout's, removed before this runs.
    A repository itself (a `.jj/repo` or `.git` directory) is no checkout: it moves with the rest.
    Links are not followed, and no cluster's data is entered. Refuses on the first that fails."
@@ -511,12 +514,16 @@
                            (some (fn [l] (let [[n root] (str/split l #"\t" 2)]
                                            (when (and root (= here (canonical root))) n)))
                                  (str/split-lines (:out r))))]
-                (when-not n
+                (when-not (zero? (:exit r))
                   (refuse! (str "the jj workspace at " d " names no workspace of its repository: "
                                 (str/trim (str (:err r))))))
-                (try (review-tree/remove-reading! (str d) n (str d))
-                     (catch Exception e
-                       (refuse! (str "removing the reading tree " d " failed: " (ex-message e)))))
+                (if n
+                  (try (review-tree/remove-reading! (str d) n (str d))
+                       (catch Exception e
+                         (refuse! (str "removing the reading tree " d " failed: " (ex-message e)))))
+                  ;; its repository, read whole, has already forgotten it: no record names the
+                  ;; tree, so only its files are left to delete
+                  (fs/delete-tree d))
                 :skip-subtree)
               (fs/regular-file? git)
               (let [r (p/shell {:continue true :dir (str d) :out :string :err :string}
@@ -623,12 +630,15 @@
 
 (defn- move-home!
   "Move every file of the legacy home `from` to `to`, a directory under projects/ whose project
-   `registered` does not hold to archive/projects/ instead."
+   `registered` does not hold to archive/projects/ instead. `to` lies inside `from` (the machine
+   directory's homes/), so the entry holding it stays where it is, and every move is a rename on
+   one filesystem."
   [from to registered]
   (fs/create-dirs to)
   (doseq [f (fs/list-dir from)
           :let [n (str (fs/file-name f))]
-          :when (not= "clutches.edn" n)]
+          :when (not= "clutches.edn" n)
+          :when (not (str/starts-with? (str (fs/canonicalize to) "/") (str (fs/canonicalize f) "/")))]
     (if (= "projects" n)
       (do (fs/create-dirs (fs/path to "projects"))
           (doseq [d (fs/list-dir f)
@@ -642,7 +652,7 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   adopt
-  "`bb nido:clutch:adopt`: make the machine's mothership at <machine directory>-mothership — from
+  "`bb nido:clutch:adopt`: make the machine's mothership at <machine directory>/homes/mothership — from
    the legacy ~/.nido where there is one, else as a new home whose registry holds the nido project
    at the checkout adopt runs in. Refused once clutches.edn exists, while any session, turn or
    shared cluster of the legacy home runs, and while a first turn queued before specs kept their
@@ -654,7 +664,7 @@
     (try
       (let [m      (machine)
             band   (or (:band opts) default-mothership-band)
-            home   (str m "-mothership")
+            home   (clutch/home-of m "mothership")
             legacy (and (fs/exists? m) m)]
         (if (and (:secrets opts) (fs/exists? (clutch/clutches-file m)))
           ;; the one step of an adoption that may be run again: the credential move it left undone
@@ -966,7 +976,7 @@
             registry (project/list-projects)
             known    (map str (keys registry))
             home     (:home src)
-            to-home  (str (:machine src) "-" nm)]
+            to-home  (clutch/home-of (:machine src) nm)]
         (when (or (nil? nm) (empty? projects)) (refuse! "name the clutch and its projects: :name <clutch> :projects [<p> …]"))
         (when (ps "nido") (refuse! "the nido project stays in the mothership"))
         (when-let [missing (seq (remove registry projects))]

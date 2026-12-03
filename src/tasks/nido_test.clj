@@ -158,11 +158,24 @@
    run is started from."
   400)
 
+(defn- short-machine-dir!
+  "A new machine directory for one run, /tmp/nt-<6 hex>: the home lies inside it, at homes/t, and a
+   Unix socket a test binds in a temp directory nested below that home must stay under the path
+   cap, so the name is kept as short as a collision-free one can be — create-temp-dir's would
+   spend nineteen digits on it. Taken by creating it, so two runs never share one."
+  []
+  (loop [n 0]
+    (let [d (format "/tmp/nt-%06x" (rand-int 0x1000000))]
+      (if (try (fs/create-dir d) true
+               (catch java.nio.file.FileAlreadyExistsException _ (when (> n 100) (throw (ex-info "no free test machine directory" {}))) false))
+        d
+        (recur (inc n))))))
+
 (defn- run-in-fresh-home!
-  "The parent: make a machine directory for the run and, beside it, the home of the one clutch it
-   registers — <machine>-t, seeded before it is registered, with a band reserve-band! holds for it
+  "The parent: make a machine directory for the run and, in it, the home of the one clutch it
+   registers — <machine>/homes/t, seeded before it is registered, with a band reserve-band! holds for it
    in the clutch the run is started from — run the suite in a child bb whose NIDO_MACHINE is that
-   directory and NIDO_HOME that home, then remove the machine directory before the home, release
+   directory and NIDO_HOME that home, then remove the machine directory, the home with it, release
    the band, and exit with the child's code.
 
    Two more roots move into the home with NIDO_HOME. CODEX_HOME, because the
@@ -175,8 +188,8 @@
    capped near 104 bytes, macOS's temp dir alone leaves no room for one, and
    tests bind sockets in temp dirs nested two levels below the home."
   [args]
-  (let [machine (str (fs/create-temp-dir {:dir "/tmp" :prefix "nt-"}))
-        home    (str machine "-t")
+  (let [machine (short-machine-dir!)
+        home    (clutch/home-of machine "t")
         tmp     (str (fs/path home "tmp"))
         root    (core/nido-source-dir)
         env     (merge (clutch/child-env {:home home :machine machine})

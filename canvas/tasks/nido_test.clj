@@ -24,7 +24,7 @@
      remove-machine! removes the machine directory, with what register! kept beside it, then the
      home is removed and release-ports! drops the band."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [clutch/register! clutch/child-env clutch/remove-machine!
+     :delegates [clutch/register! clutch/home-of clutch/child-env clutch/remove-machine!
                  process/reserve-band! process/release-ports!]})
   (Operation home-refusal
     "Why the suite must not run against a home, or nil when it may: only the home made for this

@@ -221,10 +221,10 @@
   (let [opts    (merge {:project "nido" :synthetic 2000 :runs 5} (parse-opts args))
         opts    (update opts :project name)
         ;; The children's machine directory, and the homes of the two clutches it registers:
-        ;; each written whole before it is registered, and removed after the machine directory.
+        ;; each written whole before it is registered, and removed with the machine directory, which holds them.
         machine (str (fs/create-temp-dir {:dir "/tmp" :prefix "nb-"}))
-        home    (str machine "-live")
-        bhome   (str machine "-big")]
+        home    (clutch/home-of machine "live")
+        bhome   (clutch/home-of machine "big")]
     (try
       (println "cloning the store into" home "and" bhome "…")
       (clone-store! home)

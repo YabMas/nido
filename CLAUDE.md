@@ -643,8 +643,11 @@ what `bb nido:land` does for the mothership after a landing.
 
 ### Clutches
 
-A **clutch** is a named nido instance with its own home, `~/.nido-<name>`, and a
-disjoint port band. `~/.nido/clutches.edn` lists them (`bb nido:clutch:list`); a
+A **clutch** is a named nido instance with its own home, `~/.nido/homes/<name>`, and a
+disjoint port band. The homes live inside the machine directory, never beside it, so
+they share its filesystem: where `~/.nido` is a volume of its own (an XFS volume for
+cheap cluster clones), adopt and split move a home by renaming its files, and every
+cluster a home clones stays on that volume. `~/.nido/clutches.edn` lists them (`bb nido:clutch:list`); a
 machine without it runs the legacy `~/.nido` home as today. `NIDO_HOME` names a
 clutch's home, and a session home's hooks and briefing commands carry it, so
 they run against their own clutch whatever the agent's environment holds. The

@@ -80,7 +80,7 @@
 
   nido:clutch:adopt
   {:requires ([tasks.nido-clutch :as nido-clutch])
-   :doc "Make the machine's mothership: the legacy ~/.nido moved to ~/.nido-mothership, or a fresh one. [:band [lo hi]] [:install false]"
+   :doc "Make the machine's mothership: the legacy ~/.nido moved to ~/.nido/homes/mothership, or a fresh one. [:band [lo hi]] [:install false]"
    :task (apply nido-clutch/adopt *command-line-args*)}
 
   nido:clutch:split

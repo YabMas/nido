@@ -7,7 +7,7 @@
    destination's intake host reads them with pending and, once it has emitted each, acknowledges it
    with ack!, which moves it to received/. So a
    send never waits on, or fails because of, the destination's services, and adoption carries what
-   waits into ~/.nido-mothership with the rest of the legacy home. A mothership on another machine
+   waits into ~/.nido/homes/mothership with the rest of the legacy home. A mothership on another machine
    would want another backing (a GitHub issue, say); send!, pending and ack! are the only things
    that would change."
   (:require

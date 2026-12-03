@@ -30,7 +30,7 @@
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [clutch/clutches clutch/current]})
   (Operation adopt
-    "`bb nido:clutch:adopt`: make a machine's mothership at <machine directory>-mothership — from
+    "`bb nido:clutch:adopt`: make a machine's mothership at <machine directory>/homes/mothership — from
      the legacy ~/.nido where there is one, else as a new home whose registry holds the nido
      project at the checkout adopt runs in. Refused once clutches.edn exists, and, before it
      changes anything, while a first turn a release before specs kept their paths queued still
@@ -49,7 +49,7 @@
      it again, and nothing else; on a fresh machine the nido project is added with platform-project's add!, and the services
      are installed by nido:core:install, each in that child too."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [clutch/register! clutch/current clutch/child-env secrets/adopt-legacy-secrets!
+     :delegates [clutch/register! clutch/current clutch/home-of clutch/child-env secrets/adopt-legacy-secrets!
                  lifecycle/uninstall! provisioning/remove! review-tree/remove-reading! project/add!]})
   (Operation split
     "`bb nido:clutch:split :name <clutch> :projects [<p> …]`: move a project group out of the
@@ -88,7 +88,7 @@
      for the moved projects alone it moves whole, a side chat's directory being one when
      side-chat's kept-for names a moved project."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [clutch/register! clutch/current clutch/check-registration! clutch/child-env
+     :delegates [clutch/register! clutch/current clutch/home-of clutch/check-registration! clutch/child-env
                  intake/sources-for side-chat/kept-for
                  secrets/read-secret secrets/store-secret!
                  project/get-project project/remove! project/add! provisioning/remove!

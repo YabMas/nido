@@ -3,9 +3,12 @@
    process acts for.
 
    A clutch is one nido instance running a group of related projects, with a home of its own,
-   derived from its name: <machine directory>-<name>. The machine directory is ~/.nido unless
-   NIDO_MACHINE names another, as a test run's does; it lists the machine's clutches in
-   clutches.edn, and that file is all it holds once a machine is adopted. Everything that names an
+   derived from its name: <machine directory>/homes/<name>, inside the machine directory so it
+   shares its filesystem — where ~/.nido is a volume of its own, adopt and split move a home's
+   files by renaming them, and the clusters a home clones stay on that volume. The machine
+   directory is ~/.nido unless NIDO_MACHINE names another, as a test run's does; it lists the
+   machine's clutches in clutches.edn, and that file and homes/ are all it holds once a machine is
+   adopted. Everything that names an
    instance to the machine — its home, its supervised units, its port band, its credential names,
    the Slack sources it owns — is derived here from the clutch, so no other module knows there is
    more than one. This module is the only reader of NIDO_HOME and NIDO_MACHINE.
@@ -37,10 +40,14 @@
                  [:=> [:catn [:machine :string]] :string]]})
   (Operation clutches
     "Every registered clutch: {:name :home :band <Band> :mothership? bool}, its
-     :home derived as <machine directory>-<name> and its :mothership? whether clutches.edn names
-     it the mothership."
+     :home derived by home-of and its :mothership? whether clutches.edn names it the mothership."
     {:signature [:=> [:catn] [:sequential :map]]
-     :delegates [clutches-file]})
+     :delegates [clutches-file home-of]})
+  (Operation home-of
+    "The home of a named clutch in a machine directory: <machine directory>/homes/<name>, the one
+     way a home is derived — by clutches, and by adopt, split and every verb that makes a machine
+     directory of its own for a child."
+    {:signature [:=> [:catn [:machine :string] [:name :string]] :string]})
   (Operation current
     "The clutch this process acts for: the registered one whose home NIDO_HOME names, else the
      one whose home holds the working directory, as [:clutch <clutch>]. When none resolves it

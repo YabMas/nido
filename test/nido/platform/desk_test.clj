@@ -161,8 +161,8 @@
 
 (deftest the-remote-stream-is-given-its-clutchs-home-with-the-machine-directory-registering-it
   (let [env (#'desk/remote-env "w" "/srv/m")]
-    (is (= "/srv/m /srv/m-w\n"
+    (is (= "/srv/m /srv/m/homes/w\n"
            (sh-eval (str env "sh -c 'echo \"$NIDO_MACHINE $NIDO_HOME\"'")))))
   (testing "by default the host's own ~/.nido, expanded there"
-    (is (= (str (System/getenv "HOME") "/.nido " (System/getenv "HOME") "/.nido-w\n")
+    (is (= (str (System/getenv "HOME") "/.nido " (System/getenv "HOME") "/.nido/homes/w\n")
            (sh-eval (str (#'desk/remote-env "w" nil) "sh -c 'echo \"$NIDO_MACHINE $NIDO_HOME\"'"))))))
