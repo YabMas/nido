@@ -1,6 +1,7 @@
 (ns nido.platform.phonehome-test
   (:require
    [babashka.fs :as fs]
+   [babashka.process]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.clutch :as clutch]
    [nido.platform.phonehome :as phonehome]))
@@ -95,3 +96,49 @@
            (is (= ["whole"] (map :body (phonehome/pending)))
                "so a hand-off under the id of one moved aside is made again"))
          (finally (fs/delete-tree h)))))
+
+(defn- local-sh
+  "phonehome's ssh seam run here: the script in bash, as the host would run it."
+  [_host script]
+  (babashka.process/shell {:continue true :out :string :err :string :in ""} "bash" "-c" script))
+
+(deftest a-message-to-a-mothership-on-another-machine-waits-in-the-outbox-until-fetched
+  (let [far  (str (fs/create-temp-dir {:prefix "ph-far-"}))
+        near (str (fs/create-temp-dir {:prefix "ph-near-"}))
+        up?    (atom true)
+        brian  {:name "brian" :home (str far "/homes/brian") :machine far}
+        mother {:name "mothership" :home (str near "/homes/mothership") :machine near :mothership? true}
+        as-brian  (fn [g] (with-redefs [clutch/current    (constantly [:clutch brian])
+                                        clutch/mothership (constantly [:remote {:host "laptop" :home (:home mother)}])]
+                            (g)))
+        as-mother (fn [g] (with-redefs [clutch/current    (constantly [:clutch mother])
+                                        clutch/mothership (constantly [:here mother])
+                                        clutch/remotes    (constantly [{:host "devbox" :machine far}])
+                                        phonehome/remote-sh! (fn [h sc] (if @up? (local-sh h sc)
+                                                                          {:exit 255 :out "" :err "no route"}))]
+                            (g)))]
+    (try
+      (let [{:keys [id]} (as-brian #(phonehome/send! {:kind :defect :body "line one\nline\ttwo" :id "d-1"}))
+            outbox (fs/path (:home brian) "phonehome" "outbox")]
+        (is (fs/exists? (fs/path outbox "d-1.edn")) "a send is a local write into the sender's own outbox")
+        (is (not (fs/exists? (fs/path (:home mother) "phonehome"))) "nothing reaches the mothership by itself")
+        (spit (str (fs/path outbox "junk.edn")) "not a message")
+        (let [got (as-mother phonehome/pending)]
+          (is (= [{:id id :kind :defect :body "line one\nline\ttwo" :origin "brian"}]
+                 (map #(dissoc % :sent-at) got)) "fetched whole, newlines and tabs kept")
+          (is (not (fs/exists? (fs/path outbox "d-1.edn"))) "deleted from the outbox once held here")
+          (is (= 1 (count (fs/glob (fs/path (:home brian) "phonehome" "rejected") "junk.edn.*")))
+              "what is no message is moved aside, never fetched")
+          (as-mother #(phonehome/ack! id))
+          (testing "sent again under its id after it was received, it is fetched and skipped"
+            (as-brian #(phonehome/send! {:kind :defect :body "again" :id "d-1"}))
+            (is (= [] (as-mother phonehome/pending)))
+            (is (not (fs/exists? (fs/path outbox "d-1.edn")))))
+          (testing "an unreachable machine leaves its outbox for the next pass"
+            (as-brian #(phonehome/send! {:kind :daily-report :body "r" :id "r-1"}))
+            (reset! up? false)
+            (is (= [] (as-mother phonehome/pending)))
+            (reset! up? true)
+            (is (fs/exists? (fs/path outbox "r-1.edn")))
+            (is (= ["r-1"] (map :id (as-mother phonehome/pending)))))))
+      (finally (fs/delete-tree far) (fs/delete-tree near)))))
