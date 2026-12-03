@@ -18,6 +18,22 @@
      :out (str/trim (:out result))
      :err (str/trim (:err result))}))
 
+(defn ^{:malli/schema [:=> [:cat :Path] :boolean]}
+  repo?
+  "Whether `dir` is a jj repository: the repository's own directory, whose `.jj/repo` holds jj's
+   data, or any workspace of one, whose `.jj/repo` is a file pointing there — colocated or not."
+  [dir]
+  (fs/directory? (str (fs/path dir ".jj"))))
+
+(defn ^{:malli/schema [:=> [:cat :Path] [:maybe :string]]}
+  git-store
+  "The git store behind the jj repository at `dir` — a workspace's included, whose own directory
+   holds none — as jj itself names it (`jj git root`), or nil when jj answers none. Reads no
+   working copy."
+  [dir]
+  (let [{:keys [exit out]} (jj! (str dir) "--ignore-working-copy" "git" "root")]
+    (when (zero? exit) (not-empty out))))
+
 (defn ^{:malli/schema [:=> [:cat :any] :string]}
   base-revset
   "`base` widened to its remote-tracking copy on origin, as a revset: what a branch counts as

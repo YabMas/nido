@@ -79,6 +79,7 @@
             [nido.libraries.ui.wire :as wire]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
+            [nido.platform.jj :as jj]
             [nido.platform.project :as project]
             [nido.session.chat :as chat]
             [nido.session.lifecycle :as lifecycle]
@@ -320,15 +321,29 @@ consequence of a chat message.")))
   [id]
   (str (fs/path (store-dir) id "history.edn")))
 
+(defonce ^:private stores (atom {}))
+
+(defn- store-of
+  "The git store behind the jj checkout `dir` (`jj/git-store`), asked of jj once per directory —
+   a conversation is made for every request — and kept only once jj answers one."
+  [dir]
+  (or (get @stores dir)
+      (when-let [s (jj/git-store dir)] (swap! stores assoc dir s) s)))
+
 (defn- repository-denials
   "The read rules that keep an Explorer on project `p` out of the repository behind its copy of
    main: its agent's read tools (Read, and Grep and Glob, which Claude Code holds to Read's rules)
-   are denied the project's checkout and its sessions' worktrees by absolute path, since a path
-   named outright reaches them whatever directory the agent runs in."
+   are denied the project's checkout, its sessions' worktrees and — a checkout that is a jj
+   workspace keeping none of its own — the git store jj keeps it in, with the source checkout
+   around a colocated one, by absolute path, since a path named outright reaches them whatever
+   directory the agent runs in."
   [p]
   (when-let [dir (get-in (project/list-projects) [(str p) :directory])]
-    (vec (for [d (distinct [dir (lifecycle/worktrees-dir (str p) dir)])]
-           (str "Read(/" (fs/normalize (fs/absolutize d)) "/**)")))))
+    (let [store (when (jj/repo? dir) (store-of dir))]
+      (vec (for [d (distinct (remove nil? [dir (lifecycle/worktrees-dir (str p) dir) store
+                                           (when (and store (= ".git" (str (fs/file-name store))))
+                                             (fs/parent store))]))]
+             (str "Read(/" (fs/normalize (fs/absolutize d)) "/**)"))))))
 
 (defn- conversation-file
   "Where chat `id` keeps its ACP conversation id: in its own directory, so whatever moves the chat

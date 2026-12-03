@@ -70,3 +70,29 @@
         (is (not (fs/exists? (fs/path dir "beside") {:nofollow-links true}))
             "the link into a sibling whose name begins with the copy's is gone, dangling or not")
         (is (= "(ns a)" (slurp (str (fs/path dir "here")))) "a link within the copy stays")))))
+
+(defn- jj! [dir & args]
+  (let [r (apply process/shell {:dir (str dir) :out :string :err :string :continue true} "jj" args)]
+    (assert (zero? (:exit r)) (str args (:err r)))
+    r))
+
+(deftest a-jj-workspace-is-read-through-its-repositorys-store
+  (let [tmp (fs/create-temp-dir)
+        repo (fs/path tmp "repo")
+        ws   (fs/path tmp "ws")]
+    (try
+      (fs/create-dirs (fs/path repo "src"))
+      (jj! repo "git" "init" "--no-colocate")
+      (spit (str (fs/path repo "src" "a.clj")) "(ns a)")
+      (jj! repo "describe" "-m" "one")
+      (jj! repo "bookmark" "create" "main" "-r" "@")
+      (jj! repo "workspace" "add" "--name" "other" (str ws))
+      (is (fs/regular-file? (fs/path ws ".jj" "repo")) "the workspace's .jj/repo points at the repository")
+      (is (not (fs/exists? (fs/path ws ".git"))) "and no git checkout stands behind it")
+      (with-redefs [core/nido-root        (constantly (str (fs/path tmp "home")))
+                    project/list-projects (constantly {"p" {:directory (str ws)}})]
+        (let [{:keys [dir]} (snapshot/checkout! "p" "chat-1")]
+          (is (= "(ns a)" (slurp (str (fs/path dir "src" "a.clj")))))))
+      (finally
+        (process/shell {:continue true} "chmod" "-R" "u+w" (str tmp))
+        (fs/delete-tree tmp)))))

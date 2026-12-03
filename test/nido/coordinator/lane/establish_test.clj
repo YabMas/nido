@@ -223,3 +223,19 @@
           (is (#'lane/on-main? p (subs a 0 8)) "the commit's own prefix is on main")
           (is (not (#'lane/on-main? p hex-name)) "a branch named in hex, pointing at main, is not")))
       (finally (fs/delete-tree dir)))))
+
+(deftest a-commit-on-main-is-read-from-a-jj-workspace-too
+  (let [tmp  (fs/create-temp-dir)
+        repo (fs/path tmp "repo")
+        ws   (fs/path tmp "ws")]
+    (try
+      (fs/create-dirs repo)
+      (sh! repo "jj" "git" "init" "--no-colocate")
+      (sh! repo "jj" "describe" "-m" "on main")
+      (sh! repo "jj" "bookmark" "create" "main" "-r" "@")
+      (let [a (sh! repo "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id")]
+        (sh! repo "jj" "workspace" "add" "--name" "other" (str ws))
+        (with-redefs [project/list-projects (constantly {"nido" {:directory (str ws)}})]
+          (is (#'lane/on-main? p (subs a 0 8))
+              "a workspace, whose .jj/repo is a pointer, is read through jj")))
+      (finally (fs/delete-tree tmp)))))

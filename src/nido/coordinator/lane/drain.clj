@@ -47,6 +47,7 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.report :as report]
    [nido.coordinator.source.drain :as source-drain]
+   [nido.platform.jj :as jj]
    [nido.platform.project :as project]
    [nido.session.lifecycle :as lifecycle]))
 
@@ -58,7 +59,10 @@
 (defn- project-dir [project]
   (get-in (project/list-projects) [(name project) :directory]))
 
-(defn- jj-repo? [dir] (fs/directory? (str (fs/path dir ".jj" "repo"))))
+(defn- jj-repo?
+  "Whether `dir` is a jj repository or any workspace of one (`jj/repo?`)."
+  [dir]
+  (jj/repo? dir))
 
 (defn- sh
   "Run `argv` in `dir`, answering {:exit :out :err}; never throws on a non-zero exit."

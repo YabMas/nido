@@ -714,3 +714,19 @@
            :body (java.io.ByteArrayInputStream.
                   (.getBytes ^String (json/generate-string {"chat" {(str "chat_" (str/replace id "-" "_")) {"text" "still there?"}}})))})
        (is (empty? @sent) "no turn starts, so nothing makes its copy of main again"))))
+
+(deftest an-explorer-is-denied-the-store-behind-a-workspace-checkout
+  (let [tmp  (fs/create-temp-dir)
+        repo (fs/path tmp "repo")
+        ws   (fs/path tmp "ws")
+        jj!  (fn [& args] (apply babashka.process/shell {:dir (str repo) :out :string :err :string} "jj" args))]
+    (try
+      (fs/create-dirs repo)
+      (jj! "git" "init" "--no-colocate")
+      (jj! "workspace" "add" "--name" "other" (str ws))
+      (let [store (str/trim (:out (jj! "--ignore-working-copy" "git" "root")))]
+        (with-redefs [project/list-projects (constantly {"p" {:directory (str ws)}})]
+          (is (some #{(str "Read(/" (fs/normalize (fs/absolutize store)) "/**)")}
+                    (#'side-chat/repository-denials "p"))
+              "the git store jj keeps the workspace in is denied, though the checkout holds none")))
+      (finally (fs/delete-tree tmp)))))

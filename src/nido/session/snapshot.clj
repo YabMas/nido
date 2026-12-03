@@ -19,6 +19,7 @@
             [babashka.process :as process]
             [clojure.string :as str]
             [nido.platform.core :as core]
+            [nido.platform.jj :as jj]
             [nido.platform.project :as project]))
 
 (defn- dir-of [project owner]
@@ -30,18 +31,17 @@
   (apply process/shell {:dir (str dir) :out :string :err :string :continue true} argv))
 
 (defn- git-dir
-  "The git store behind the repository at `dir`: a jj repository's backing store (colocated or
-   not), else the repository's own .git."
+  "The git store behind the repository at `dir`: a jj repository's, or any workspace's of one, as
+   jj names it (`jj/git-store`), else the repository's own .git."
   [dir]
-  (let [target (fs/path dir ".jj" "repo" "store" "git_target")]
-    (if (fs/exists? target)
-      (str (fs/normalize (fs/path dir ".jj" "repo" "store" (str/trim (slurp (str target))))))
-      (str (fs/path dir ".git")))))
+  (if (jj/repo? dir)
+    (jj/git-store dir)
+    (str (fs/path dir ".git"))))
 
 (defn- main-commit
   "The commit the repository at `dir` names main, or nil when it names none."
   [dir]
-  (let [r (if (fs/exists? (fs/path dir ".jj" "repo"))
+  (let [r (if (jj/repo? dir)
             (sh dir ["jj" "--ignore-working-copy" "log" "--no-graph" "-r" "main" "-T" "commit_id"])
             (sh dir ["git" "rev-parse" "--verify" "--quiet" "main^{commit}"]))]
     (when (zero? (:exit r)) (not-empty (str/trim (:out r))))))
