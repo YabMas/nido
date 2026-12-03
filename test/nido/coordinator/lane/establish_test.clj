@@ -1,0 +1,109 @@
+(ns nido.coordinator.lane.establish-test
+  "lane-establish: an Establish workstream is started with its unit opened on the guideline; only
+   its own session proposes, and a proposal that does not parse is refused :invalid; confirming an
+   established proposal waits for what it leverages to be on main, then concludes and closes the
+   workstream; a rejection is told to the conductor once; and an established conclusion is worded
+   for a drain's coordinator."
+  (:require
+   [babashka.fs :as fs]
+   [clojure.string :as str]
+   [clojure.test :refer [deftest is testing]]
+   [nido.coordinator.lane.establish :as lane]
+   [nido.coordinator.record.establish :as est]
+   [nido.coordinator.record.workstream :as ws]
+   [nido.platform.core :as core]))
+
+(def ^:private p :nido)
+
+(defn- fake-core []
+  (let [states (atom {}) opened (atom [])]
+    {:states  states
+     :opened  opened
+     :open!   (fn [_ ws-id brief] (swap! opened conj [ws-id brief]))
+     :state   (fn [_ ws-id] (get @states ws-id {}))
+     :notice! (fn [_ ws-id k text]
+                (when-not (get-in @states [ws-id :notices k])
+                  (swap! states assoc-in [ws-id :notices k] text)))
+     :close!  (fn [_ ws-id] (swap! states assoc-in [ws-id :closed?] true))}))
+
+(defn- with-tmp [f]
+  (let [tmp (fs/create-temp-dir)]
+    (try (with-redefs [core/nido-root (constantly (str tmp))]
+           (f (fake-core)))
+         (finally (fs/delete-tree tmp)))))
+
+(defn- as-session
+  "Run `f` as if from `ws-id`'s own session."
+  [ws-id f]
+  (with-redefs-fn {#'lane/calling-ws (fn [] [(name p) ws-id])} f))
+
+(def ^:private established
+  "{:outcome :established :pattern \"every reader goes through the door\"
+    :edge-cases [\"a reader inside the door\"]
+    :leverages {:own-landing? false :commits [\"abcdef1\"]}
+    :counter {:command \"bb countdown\"}}")
+
+(deftest start-opens-the-unit-on-the-guideline
+  (with-tmp
+    (fn [core]
+      (let [id (lane/start! core p "readers go through the door")
+            [[opened brief]] @(:opened core)]
+        (is (est/establish? (ws/read-ws p id)))
+        (is (= id opened))
+        (is (str/includes? brief "nido:establish:propose") "the guideline names the propose verb")
+        (is (str/includes? brief "readers go through the door") "and the candidate is told")))))
+
+(deftest only-the-workstreams-own-session-proposes
+  (with-tmp
+    (fn [core]
+      (let [id (lane/start! core p "candidate")]
+        (with-redefs-fn {#'lane/calling-ws (constantly nil)}
+          #(is (thrown-with-msg? clojure.lang.ExceptionInfo #"own session"
+                                 (lane/propose! p id established))))
+        (as-session id
+                    #(do (is (= :invalid (:refused (lane/propose! p id "{:outcome :established}"))))
+                         (is (= :invalid (:refused (lane/propose! p id "{:outcome"))))
+                         (is (pos-int? (:seq (lane/propose! p id established))))))))))
+
+(deftest confirm-waits-for-the-leverage-on-main
+  (with-tmp
+    (fn [core]
+      (let [id (lane/start! core p "candidate")
+            n  (:seq (as-session id #(lane/propose! p id established)))]
+        (with-redefs-fn {#'lane/on-main? (constantly false)}
+          #(let [r (lane/confirm! core p id n)]
+             (is (= :not-on-main (:refused r)))
+             (is (= ["abcdef1"] (:missing r)))
+             (is (nil? (est/conclusion (ws/read-ws p id))))))
+        (with-redefs-fn {#'lane/on-main? (constantly true)}
+          #(is (pos-int? (:seq (lane/confirm! core p id n)))))
+        (let [w (ws/read-ws p id)]
+          (is (= :established (est/establish-position w)))
+          (is (ws/closure w) "confirming closes the workstream on its ledger")
+          (is (get-in @(:states core) [id :closed?]) "and in the core"))
+        (testing "the conclusion as a drain's coordinator is told it"
+          (let [t (lane/conclusion-text p id)]
+            (is (str/includes? t "every reader goes through the door"))
+            (is (str/includes? t "a reader inside the door"))
+            (is (str/includes? t "abcdef1"))
+            (is (str/includes? t "bb countdown"))))))))
+
+(deftest an-invalidated-conclusion-gives-no-drain-text
+  (with-tmp
+    (fn [core]
+      (let [id (lane/start! core p "candidate")
+            n  (:seq (as-session id #(lane/propose! p id "{:outcome :invalidated :counterexample \"the cache\"}")))]
+        (is (pos-int? (:seq (lane/confirm! core p id n))))
+        (is (= :invalidated (est/establish-position (ws/read-ws p id))))
+        (is (nil? (lane/conclusion-text p id)))))))
+
+(deftest a-rejection-is-told-to-the-conductor-once
+  (with-tmp
+    (fn [core]
+      (let [id (lane/start! core p "candidate")
+            n  (:seq (as-session id #(lane/propose! p id established)))]
+        (is (thrown? clojure.lang.ExceptionInfo (lane/reject! core p id n "  ")))
+        (is (pos-int? (:seq (lane/reject! core p id n "the counter misses generated code"))))
+        (is (str/includes? (get-in @(:states core) [id :notices (str "establish-rejected-" n)])
+                           "the counter misses generated code"))
+        (is (= :not-pending (:refused (lane/reject! core p id n "again"))))))))

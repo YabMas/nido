@@ -25,6 +25,7 @@
    [nido.coordinator.report :as report]
    [nido.coordinator.report.ask :as ask]
    [nido.coordinator.lane.drain :as drain-lane]
+   [nido.coordinator.lane.establish :as establish-lane]
    [nido.coordinator.record.session :as csession]
    [nido.coordinator.lane.start :as start]
    [nido.coordinator.record.phase :as phase]
@@ -5356,6 +5357,54 @@
                         (drain-lane/reject! project ws-id (parse-long n) reason))
              :land    (:slice (drain-land! project (str arg)))
              :close   (drain-lane/close! drain-core project ws-id))}
+      (catch clojure.lang.ExceptionInfo e
+        {:refused (ex-message e)}))))
+
+(def ^:private establish-core
+  "How lane-establish reaches the core: an Establish workstream activated and its unit opened on
+   its session's brief, a notice to its conductor keyed by its event, its state, and its closing —
+   the last three as a drain's are."
+  {:open!   (fn [project ws-id brief]
+              (activate! project ws-id {:brief brief
+                                        :unit  (str "establish-" (last (str/split ws-id #"-")))}))
+   :notice! (:notice! drain-core)
+   :state   (:state drain-core)
+   :close!  (:close! drain-core)})
+
+(defn ^{:malli/schema [:=> [:cat :string :map] :map]}
+  start-establish!
+  "The person's start of an Establish workstream on `:candidate`, a candidate pattern, in
+   `project` — from the Establish tab or the establish start verb — through lane-establish's start
+   with the core reached. Answers {:ok ws-id} or {:refused message}."
+  [project {:keys [candidate]}]
+  (cond
+    (str/blank? (str project))   {:refused "Name the project the pattern is in."}
+    (str/blank? (str candidate)) {:refused "Name the candidate pattern to stress-test."}
+    :else
+    (try
+      {:ok (establish-lane/start! establish-core (keyword (name project)) (str/trim (str candidate)))}
+      (catch clojure.lang.ExceptionInfo e
+        {:refused (ex-message e)}))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword [:maybe :string]] :map]}
+  establish-act!
+  "Carry out one of the person's acts on Establish workstream `ws-id` — from the Establish tab or
+   the establish verbs: :confirm the pending proposal whose seq is `arg`, or :reject the proposal
+   `arg` names as `<seq> <reason>`. Answers {:ok {:seq n}} or {:refused message}: a refusal names
+   what the workstream's records, or main, did not support."
+  [project ws-id act arg]
+  (let [project (keyword (name project))]
+    (try
+      (let [r (case act
+                :confirm (if-let [n (some-> arg str str/trim parse-long)]
+                           (establish-lane/confirm! establish-core project ws-id n)
+                           {:refused :invalid :why "Name the proposal to confirm"})
+                :reject  (let [[_ n reason] (re-matches #"(?s)\s*(\d+)\s*(.*)" (str arg))]
+                           (cond
+                             (nil? n)               {:refused :invalid :why "Name the proposal to reject, then the reason"}
+                             (str/blank? reason)    {:refused :invalid :why "A rejection gives its reason"}
+                             :else (establish-lane/reject! establish-core project ws-id (parse-long n) reason))))]
+        (if (:refused r) {:refused (:why r)} {:ok r}))
       (catch clojure.lang.ExceptionInfo e
         {:refused (ex-message e)}))))
 

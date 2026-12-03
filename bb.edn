@@ -902,6 +902,26 @@
    :doc "What this worktree's workstream owes, and whether a person owes it. A reading: exits 0 whatever it finds. [:cwd <dir>]"
    :task (apply nido-owed/owed-cmd *command-line-args*)}
 
+  nido:establish:start
+  {:requires ([tasks.nido-establish :as nido-establish])
+   :doc "The person starts an Establish workstream stress-testing a candidate pattern; its session is opened in the core, told the Establish guideline. :project <p> :candidate \"…\""
+   :task (apply nido-establish/start-cmd *command-line-args*)}
+
+  nido:establish:propose
+  {:requires ([tasks.nido-establish :as nido-establish])
+   :doc "An Establish session proposes its outcome — invalidated or established — for the person to confirm. :file <proposal.edn> or :proposal '<edn>'; the workstream resolves from cwd, or :project <p> :ws-id <id>"
+   :task (apply nido-establish/propose-cmd *command-line-args*)}
+
+  nido:establish:confirm
+  {:requires ([tasks.nido-establish :as nido-establish])
+   :doc "The person confirms an Establish workstream's pending proposal, concluding it and closing the workstream; refused while what an established one leverages is not on main. :proposal <seq> [:project <p> :ws-id <id>]"
+   :task (apply nido-establish/confirm-cmd *command-line-args*)}
+
+  nido:establish:reject
+  {:requires ([tasks.nido-establish :as nido-establish])
+   :doc "The person rejects an Establish workstream's pending proposal with their reason, told to its conductor. :proposal <seq> :reason \"…\" [:project <p> :ws-id <id>]"
+   :task (apply nido-establish/reject-cmd *command-line-args*)}
+
   nido:drain:start
   {:requires ([tasks.nido-drain :as nido-drain])
    :doc "The person starts a drain rolling an established pattern out in slices. :project <p> :exit \"…\" and :established-by-ws <ws-id> or :established-by-commit <rev>"
