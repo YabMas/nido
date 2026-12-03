@@ -34,6 +34,10 @@
       (is (str/includes? page "partial: read from its live members"))
       (is (str/includes? page "figure-unavailable"))
       (is (str/includes? page "unavailable: the memory admission gate keeps no history")))
+    (testing "the gate's status, naming the reading it could not take"
+      (is (str/includes? page "unmeasured — cannot read pressure")))
+    (testing "a database cluster's connections, once, on its unit's row"
+      (is (str/includes? page "12</span> of ")))
     (testing "the gate's leases and waiters"
       (is (str/includes? page "session-start"))
       (is (str/includes? page "Waiting, in the order they will start")))

@@ -30,7 +30,9 @@
       (is (str/includes? out "owner/repo#5") "a landed change, named by its pull request")
       (is (str/includes? out "nido/feat") "the idle-resident session")
       (is (str/includes? out "appeared review loop loop-7") "a spike, with the events beside it")
-      (is (str/includes? out "its turn failed")))
+      (is (str/includes? out "its turn failed"))
+      (is (str/includes? out "unmeasured — cannot read pressure") "the gate's status")
+      (is (str/includes? out "12 of 100") "a database cluster's connections on its unit's row"))
     (testing "a partial figure is marked and its note says why; an unavailable one is a dash with why"
       (is (re-find #"≈\d" out))
       (is (str/includes? out "read from its live members' /proc/<pid>/io"))

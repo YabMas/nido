@@ -843,13 +843,17 @@
                                       (when (ran? uf) (unavailable "no memory reading in this span"))))
                                   ufs))
              grain (some #(some bucket? %) (concat mems (keep (fn [{:keys [unit]}] (seq (within unit :unit/cpu-usec))) ufs)))
+             ;; The span the memory readings counted: [from, to] widened to the whole of each bucket
+             ;; an end falls in, the same for every unit so their means still sum.
+             mem-buckets (filter bucket? (apply concat mems))
+             counted (- (reduce max to (map p-end mem-buckets)) (reduce min from (map :t mem-buckets)))
              none "no unit of this workstream holds a reading in this span"]
          (cond-> (merge base
                         {:cpu-seconds (mark (incs :unit/cpu-usec #(/ % 1e6) none))
                          :io-read (mark (incs :unit/io-read-bytes identity none))
                          :io-write (mark (incs :unit/io-write-bytes identity none))
                          :largest-unit-peak (mark (max-figs (mem-of (fn [ps] (apply max (map #(if (bucket? %) (:max %) (:v %)) ps)))) none))
-                         :mean-mem (mark (sum-figs (mem-of #(mem-mean % (max 1 (- to from)))) none))})
+                         :mean-mem (mark (sum-figs (mem-of #(mem-mean % (max 1 counted))) none))})
            grain (assoc :grain "read from buckets: use in the bucket each end of the span falls in is counted whole"))))))))
 
 ;; ── waste and saturation ─────────────────────────────────────────────────────
@@ -978,7 +982,13 @@
           idx (if records-ok? (indexes records) {})
           lcs (lifecycles events)
           ctx {:history history :series series :tier tier :now now :events-of #(get lcs % {})
-               :window-span (get-in windows [window :span])}
+               ;; The span the window's memory readings counted: the window itself over raw points;
+               ;; over buckets, the buckets it holds — none starts before the window, and the newest
+               ;; ends before its end — the same for every unit so their means still sum.
+               :window-span (let [bs (filter bucket? (apply concat (vals series)))]
+                              (if (seq bs)
+                                (max 1 (- (reduce max (map p-end bs)) (reduce min (map :t bs))))
+                                (get-in windows [window :span])))}
           ;; Every unit the store knows existed: any series of it, or a lifecycle event — a pass
           ;; that found a scope and could not read it records its appearance and no series.
           units (sort (distinct (filter cgroup-unit? (concat (map first (keys history))

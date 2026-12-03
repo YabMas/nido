@@ -544,3 +544,29 @@
            (cov {["host" :host/load1 nil] [b]} [{:at (+ (t 1) 30000) :unit service :event :appeared}]))
         "an event inside the bucket gives an exact pass")
     (is (= {:store-from (t 1) :store-begun-by (t 1)} (cov {["host" :host/load1 nil] [{:t (t 1) :v 1.0}]} [])))))
+
+(deftest a-landing-s-mean-memory-is-over-the-buckets-it-counted
+  (let [h 3600000
+        h0 (* h (quot (- T (* 3 h)) h))
+        b {:t h0 :width h :min 1e9 :max 1e9 :sum 240e9 :count 240 :last 1e9}
+        m (sut/model (-> input
+                         (assoc :history {[service :unit/mem-bytes nil] [b]}
+                                :store-from h0 :store-begun-by h0)
+                         (assoc-in [:records :workstreams 0 :first-at] (+ h0 60000))
+                         (assoc-in [:records :workstreams 0 :landings]
+                                   [{:at (+ h0 600000) :landed-as "a" :title "a"}
+                                    {:at (+ h0 660000) :landed-as "b" :title "b"}])))
+        [second-landing] (get-in m [:landed :rows])]
+    (is (= "b" (:landed-as second-landing)))
+    (is (close? 1e9 (:mean-mem second-landing))
+        "240 readings of 1 GB across the whole hour bucket counted, over that hour — not over the 60 s between landings")
+    (is (close? 1e9 (:largest-unit-peak second-landing)))))
+
+(deftest a-window-s-mean-memory-is-over-the-buckets-it-counted
+  (let [h 3600000
+        b (fn [i] {:t (- (* h (quot T h)) (* i h)) :width h :min 1e9 :max 1e9 :sum 240e9 :count 240 :last 1e9})
+        m (sut/model (assoc input :window :24h :tier :1h
+                            :series {[service :unit/mem-bytes nil] [(b 3) (b 2)]}))
+        f (:mem-mean-window (unit-row m service))]
+    (is (close? 1e9 (:value f)) "two hour buckets of 1 GB over the two hours they cover, not the whole day")
+    (is (str/includes? (:partial f) "not yet aggregated"))))

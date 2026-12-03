@@ -2782,8 +2782,16 @@
         (< ms (* 2 86400000))    (str (quot ms 3600000) " h")
         :else                    (str (quot ms 86400000) " days")))
 
+(defn- gate-readings
+  "The readings the gate took, each beside its name; a reading it could not take is named in
+   `gate-line`, never written here as a value."
+  [{:keys [available-bytes pressure]}]
+  (str/join " · " (remove nil? [(when available-bytes (str (process/human-bytes available-bytes) " available"))
+                                (when pressure (format "memory pressure %.1f%%" (double pressure)))])))
+
 (defn- gate-section
-  "The gate on the Machine page: each lease and each waiter, the waiters in the order they will be
+  "The gate on the Machine page: whether it measured, naming each reading it could not take, the
+   readings it took, then each lease and each waiter, the waiters in the order they will be
    admitted."
   [{:keys [gate] :as host}]
   (when (contains? host :gate)
@@ -2792,6 +2800,8 @@
      (if-not gate
        [:p.ops-empty "The memory gate could not be read."]
        (list
+        [:div.meta (gate-line host)
+         (let [r (gate-readings gate)] (when (seq r) (str " · " r)))]
         (when (and (empty? (:leases gate)) (empty? (:waiters gate)))
           [:p.ops-empty "Nothing holds a lease, and nothing waits."])
         (when (seq (:leases gate))
@@ -3097,15 +3107,20 @@
    [:h3 "Top consumers by owner"]
    [:div.meta (str (count owners) " units; the " (min top-consumers (count owners)) " holding the most memory now:")]
    [:table
-    [:tr [:th "owner"] [:th "workstream"] [:th "memory now"] [:th "peak"] [:th "CPU in window"]
-     [:th "CPU lifetime"] [:th "read"] [:th "written"]]
-    (for [{:keys [unit owner workstream mem-now mem-peak cpu-seconds-window cpu-seconds io-read io-write]}
+    [:tr [:th "owner"] [:th "workstream"] [:th "memory now"] [:th "peak"] [:th "mean memory in window"]
+     [:th "CPU in window"] [:th "CPU lifetime"] [:th "read in window"] [:th "written in window"]
+     [:th "read"] [:th "written"] [:th "connections"]]
+    (for [{:keys [unit owner workstream mem-now mem-peak mem-mean-window cpu-seconds-window cpu-seconds
+                  io-read-window io-write-window io-read io-write] :as row}
           (take top-consumers owners)]
       [:tr [:td {:title unit} (owner-label owner)]
        [:td.mono (when workstream (str/join "/" workstream))]
-       [:td (fig mem-now fmt-bytes)] [:td (fig mem-peak fmt-bytes)]
+       [:td (fig mem-now fmt-bytes)] [:td (fig mem-peak fmt-bytes)] [:td (fig mem-mean-window fmt-bytes)]
        [:td (fig cpu-seconds-window fmt-secs)] [:td (fig cpu-seconds fmt-secs)]
-       [:td (fig io-read fmt-bytes)] [:td (fig io-write fmt-bytes)]])]))
+       [:td (fig io-read-window fmt-bytes)] [:td (fig io-write-window fmt-bytes)]
+       [:td (fig io-read fmt-bytes)] [:td (fig io-write fmt-bytes)]
+       [:td (when (contains? row :connections)
+              (list (fig (:connections row) str) " of " (fig (:max-connections row) str)))]])]))
 
 (defn- rollup-table [label rows key-label]
   [:table
@@ -3157,12 +3172,12 @@
                  (if (empty? rows)
                    [:p.ops-empty "Nothing has landed."]
                    [:table
-                    [:tr [:th "landed"] [:th "change"] [:th "workstream"] [:th "CPU"] [:th "read"] [:th "written"]
-                     [:th "largest unit's peak"] [:th "mean memory"] [:th "disk"]]
-                    (for [{:keys [at landed-as landing-title title project ws-id cpu-seconds io-read io-write
+                    [:tr [:th "since"] [:th "landed"] [:th "change"] [:th "workstream"] [:th "units"] [:th "CPU"]
+                     [:th "read"] [:th "written"] [:th "largest unit's peak"] [:th "mean memory"] [:th "disk"]]
+                    (for [{:keys [from at landed-as landing-title title project ws-id units cpu-seconds io-read io-write
                                   largest-unit-peak mean-mem disk grain]} rows]
-                      [:tr [:td (clock-time at)] [:td.mono {:title (or landing-title "")} landed-as]
-                       [:td {:title (str project "/" ws-id)} (or title ws-id)]
+                      [:tr [:td (clock-time from)] [:td (clock-time at)] [:td.mono {:title (or landing-title "")} landed-as]
+                       [:td {:title (str project "/" ws-id)} (or title ws-id)] [:td units]
                        [:td (fig cpu-seconds fmt-secs) (when grain [:span.meta {:title grain} " ·"])]
                        [:td (fig io-read fmt-bytes)] [:td (fig io-write fmt-bytes)]
                        [:td (fig largest-unit-peak fmt-bytes)] [:td (fig mean-mem fmt-bytes)]

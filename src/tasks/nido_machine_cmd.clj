@@ -145,12 +145,19 @@
 
 (defn- print-owners [{:keys [owners]}]
   (section (str "Top consumers by owner (" (min top-consumers (count owners)) " of " (count owners) " units)")
-    (table ["owner" "workstream" "mem now" "peak" "CPU window" "CPU life" "read" "written"]
-           (for [{:keys [owner workstream mem-now mem-peak cpu-seconds-window cpu-seconds io-read io-write]}
+    (table ["owner" "workstream" "mem now" "peak" "mean mem window" "CPU window" "CPU life"
+            "read window" "written window" "read" "written" "connections"]
+           (for [{:keys [owner workstream mem-now mem-peak mem-mean-window cpu-seconds-window cpu-seconds
+                         io-read-window io-write-window io-read io-write] :as row}
                  (take top-consumers owners)]
              [(owner-label owner) (if workstream (str/join "/" workstream) "")
-              (fig mem-now fmt-bytes) (fig mem-peak fmt-bytes) (fig cpu-seconds-window fmt-secs)
-              (fig cpu-seconds fmt-secs) (fig io-read fmt-bytes) (fig io-write fmt-bytes)]))))
+              (fig mem-now fmt-bytes) (fig mem-peak fmt-bytes) (fig mem-mean-window fmt-bytes)
+              (fig cpu-seconds-window fmt-secs) (fig cpu-seconds fmt-secs)
+              (fig io-read-window fmt-bytes) (fig io-write-window fmt-bytes)
+              (fig io-read fmt-bytes) (fig io-write fmt-bytes)
+              (if (contains? row :connections)
+                (str (fig (:connections row) str) " of " (fig (:max-connections row) str))
+                "")]))))
 
 (defn- print-live-sessions [{:keys [live-sessions]}]
   (section "Live sessions and their service scopes (read each with systemctl --user status <unit>)"
@@ -201,9 +208,11 @@
              (fn [rows]
                (if (empty? rows)
                  (println "  nothing has landed")
-                 (table ["landed" "change" "workstream" "CPU" "read" "written" "largest peak" "mean mem" "disk"]
-                        (for [{:keys [at landed-as project ws-id cpu-seconds io-read io-write largest-unit-peak mean-mem disk grain]} rows]
-                          [(clock at) landed-as (str project "/" ws-id)
+                 (table ["since" "landed" "change" "workstream" "units" "CPU" "read" "written" "largest peak" "mean mem" "disk"]
+                        (for [{:keys [from at landed-as landing-title title project ws-id units cpu-seconds io-read io-write
+                                      largest-unit-peak mean-mem disk grain]} rows]
+                          [(clock from) (clock at) (str landed-as (when landing-title (str " " landing-title)))
+                           (str project "/" ws-id (when title (str " " title))) units
                            (str (fig cpu-seconds fmt-secs) (when grain (str " ·" (note! grain))))
                            (fig io-read fmt-bytes) (fig io-write fmt-bytes)
                            (fig largest-unit-peak fmt-bytes) (fig mean-mem fmt-bytes) (fig disk fmt-bytes)])))))))
@@ -227,12 +236,15 @@
     (if-not gate
       (println "  the memory gate could not be read")
       (do (println (str "  " (if (:measured? gate) "measured" (str "unmeasured — cannot read " (str/join " or " (map name (sort (:unmeasured gate))))))
+                        (when-let [b (:available-bytes gate)] (str " · " (proc/human-bytes b) " available"))
+                        (when-let [pr (:pressure gate)] (format " · memory pressure %.1f%%" (double pr)))
                         " · " (count (:leases gate)) " leases · " (count (:waiters gate)) " waiting"))
           (doseq [{:keys [kind cost-bytes holder nested-in]} (:leases gate)]
             (println (str "  lease " (name kind) " " (if cost-bytes (proc/human-bytes cost-bytes) "first measurement")
                           " pid " holder (when nested-in (str " nested in " nested-in)))))
-          (doseq [{:keys [kind priority holder]} (:waiters gate)]
-            (println (str "  waiting " (name kind) " priority " priority " pid " holder))))))
+          (doseq [{:keys [kind priority holder nested-in]} (:waiters gate)]
+            (println (str "  waiting " (name kind) " priority " priority " pid " holder
+                          (when nested-in (str " nested in " nested-in))))))))
   (section "Spent on failed or redone work"
     (println (str "  CPU of run scopes whose turn failed or was cancelled, and of agents of review loops that ended interrupted or failed: "
                   (fig (:failed-or-redone-cpu waste) fmt-secs)))
