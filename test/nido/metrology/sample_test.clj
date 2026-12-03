@@ -331,7 +331,7 @@
                               (str "case \"$2\" in */hung) echo $$ > " bin "/pid; exec sleep 30;; esac\n"
                                    "printf '4\\t%s\\n' \"$2\""))]
         (with-redefs [sut/tool (fn [n] (when (= "du" n) du))]
-          (let [[r ms] (elapsed-ms #(sut/sample! :dirs {:home home :tool-limits-ms {"du" 400}}))]
+          (let [[r ms] (elapsed-ms #(sut/sample! :dirs {:home home :tool-limits-ms {"du" 1000}}))]
             (is (< ms 3000) "the pass ends at the hung call's limit, not when the call would")
             (is (= :dirs (:kind r)) "the pass is not failed")
             (is (= #{(str home "/core") (str home "/state")} (:covered r)))
@@ -342,7 +342,7 @@
           (with-redefs [sut/tool (fn [n] (when (= "du" n) du))]
             (fs/delete-tree (fs/path home "core"))
             (fs/delete-tree (fs/path home "state"))
-            (let [[r ms] (elapsed-ms #(sut/sample! :dirs {:home home :tool-limits-ms {"du" 400}}))]
+            (let [[r ms] (elapsed-ms #(sut/sample! :dirs {:home home :tool-limits-ms {"du" 1000}}))]
               (is (< ms 3000))
               (is (= {:kind :dirs :covered #{} :points []} (dissoc r :at)))))))
       (finally (fs/delete-tree tmp)))))
@@ -362,6 +362,9 @@
                 "no free-space point, never a zero"))))
       (finally (fs/delete-tree tmp)))))
 
+;; A limit here must leave room for the calls that do NOT hang: a fixture tool is a shell script,
+;; and under a loaded suite — macOS spawns slowly — one that answers at once has taken over 300 ms,
+;; read as hung and left its unit uncovered.
 (deftest a-hung-jstat-costs-only-its-jvms-points
   (let [tmp (str (fs/create-temp-dir)) procs (str tmp "/proc")]
     (try
@@ -376,7 +379,7 @@
                                       "cat " (fs/absolutize (str fx "/jstat-gc-snap.txt"))))]
         (with-redefs [sut/tool (fn [n] (when (= "jstat" n) jstat))]
           (let [[r ms] (elapsed-ms #(sut/sample! :jvm {:proc-root procs :cgroup-root cgroup-root
-                                                       :tool-limits-ms {"jstat" 300}}))]
+                                                       :tool-limits-ms {"jstat" 1000}}))]
             (is (< ms 4000) "two hung calls, each ended at its limit")
             (is (= #{svc-unit} (:covered r)) "the hung JVM's unit is not covered")
             (is (= 7 (v (:points r) svc-unit :jvm/threads "301")))
@@ -394,7 +397,7 @@
         (with-redefs [sut/tool (fn [n] (when (= "psql" n) psql))]
           (let [[r ms] (elapsed-ms #(sut/sample! :pg {:cgroup-root cg :home home
                                                       :db-user-by-home (zipmap (keys units) (repeat "user"))
-                                                      :tool-limits-ms {"psql" 300}}))]
+                                                      :tool-limits-ms {"psql" 1000}}))]
             (is (< ms 3000))
             (is (= (disj (set (vals units)) (units "shared")) (:covered r)))
             (is (= 6 (v (:points r) (units "test-pg") :pg/connections))))))
