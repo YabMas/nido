@@ -841,12 +841,21 @@
    nil where none is read in the span. Each of the unit's `lives` is counted on its own
    (`life-increase`) from the readings taken in it and summed — a recorded recreation restarts
    the counter from 0 whether or not its first value falls below the last life's — and a unit
-   with no recorded life is one life throughout. :why from `shortfall-why` where a life's live
+   with no recorded life is one life throughout. A bucket overlapping two lives is counted in
+   neither; the older life's stretch it held reads as unread. :why from `shortfall-why` where a life's live
    stretch in the span reaches before its first reading (a bucket is read at its end) with
    nothing before it, or past its last."
   [pts from to lives newest-pass]
-  (let [in-life (fn [[a b]] (filterv #(and (or (nil? a) (>= (:t %) a)) (or (nil? b) (<= (:t %) b))) pts))
-        parts (keep #(life-increase (in-life %) % from to newest-pass) (if (seq lives) lives [[nil nil]]))]
+  (let [lives (if (seq lives) lives [[nil nil]])
+        overlaps? (fn [[a b] p] (and (or (nil? a) (< a (p-end p))) (or (nil? b) (> b (:t p)))))
+        ;; A raw reading is its life's by its time. A bucket is a life's only where no other
+        ;; life overlaps it: one straddling a recreation keeps the newer life's last value, so
+        ;; read as either life's it would count the newer one's growth twice or the older's wrong.
+        mine? (fn [life p] (if (bucket? p)
+                             (and (overlaps? life p) (= 1 (count (filter #(overlaps? % p) lives))))
+                             (let [[a b] life] (and (or (nil? a) (>= (:t p) a)) (or (nil? b) (<= (:t p) b))))))
+        in-life (fn [life] (filterv #(mine? life %) pts))
+        parts (keep #(life-increase (in-life %) % from to newest-pass) lives)]
     (when (seq parts)
       {:increase (reduce + (map :increase parts))
        :partial (boolean (some :partial parts))

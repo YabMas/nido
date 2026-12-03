@@ -184,16 +184,69 @@
         (is (close? 0.125 (:p50 l)))
         (is (close? 0.125 (:p95 l)))
         (is (close? 1.125 (:max l))))
-      (doseq [[k v] {:cpu-busy 0.375 :psi-io-some 0.2 :mem-available 50e9 :disk-write 2e6 :load15-per-core 0.5}]
+      (doseq [[k v] {:cpu-busy 0.375 :load5-per-core 0.25 :load15-per-core 0.5
+                     :psi-cpu-some 0.1 :psi-memory-some 0.05 :psi-memory-full 0.0
+                     :psi-io-some 0.2 :psi-io-full 0.1
+                     :mem-available 50e9 :mem-total 100e9 :swap-used 1e9
+                     :disk-read 1e6 :disk-write 2e6 :disk-free 200e9}]
         (let [tr (trend m k)]
+          (is (some? tr) k)
           (is (close? v (:p50 tr)) k)
           (is (close? v (:p95 tr)) k)
-          (is (close? v (:max tr)) k))))
+          (is (close? v (:max tr)) k)))
+      (is (= "mapper/vg" (:unit (trend m :disk-free))) "free space is a trend per mount"))
     (testing "a spike carries the lifecycle events of its own span"
       (is (= [{:t (t 25) :v 1.125
                :events [{:at (t 25) :unit agent-scope :event :appeared :owner {:lane :review-loop :loop "loop-7"}}]}]
              (:spikes (trend m :load1-per-core))))
       (is (empty? (:spikes (trend m :cpu-busy)))))))
+
+(def ^:private host-hour-buckets
+  "Every host series as three hour buckets ending at T. A counter grows by the same amount each
+   hour, so its rate is constant; a gauge's buckets have one mean and a larger maximum."
+  (let [b (fn [i mean mx last] {:t (- T (* i 3600000)) :width 3600000 :min 0.0 :max mx
+                                :sum (* 240 mean) :count 240 :last last})
+        counter (fn [per-hour] (mapv (fn [i] (b i 0.0 0.0 (* per-hour (- 4 i)))) [3 2 1]))
+        gauge (fn [mean mx] (mapv (fn [i] (b i mean mx mean)) [3 2 1]))]
+    {["host" :host/cpu-user-seconds nil] (counter 7200)
+     ["host" :host/cpu-system-seconds nil] (counter 3600)
+     ["host" :host/cpu-idle-seconds nil] (counter 16800)
+     ["host" :host/cpu-iowait-seconds nil] (counter 1200)
+     ["host" :host/load1 nil] (gauge 8.0 16.0)
+     ["host" :host/load5 nil] (gauge 4.0 8.0)
+     ["host" :host/load15 nil] (gauge 2.0 4.0)
+     ["host" :host/psi-cpu-some-us nil] (counter 3.6e8)
+     ["host" :host/psi-memory-some-us nil] (counter 1.8e8)
+     ["host" :host/psi-memory-full-us nil] (counter 0)
+     ["host" :host/psi-io-some-us nil] (counter 7.2e8)
+     ["host" :host/psi-io-full-us nil] (counter 3.6e8)
+     ["host" :host/mem-available-bytes nil] (gauge 50e9 60e9)
+     ["host" :host/mem-total-bytes nil] (gauge 100e9 100e9)
+     ["host" :host/swap-used-bytes nil] (gauge 1e9 2e9)
+     ["nvme0n1" :disk/read-bytes nil] (counter 3.6e9)
+     ["dm-0" :disk/read-bytes nil] (counter 3.6e9)
+     ["nvme0n1" :disk/write-bytes nil] (counter 7.2e9)
+     ["mapper/vg" :disk/free-bytes nil] (gauge 200e9 250e9)}))
+
+(deftest every-host-trend-over-hour-buckets
+  (doseq [window [:24h :7d]]
+    (let [m (sut/model (assoc input :window window :tier :1h :series host-hour-buckets))]
+      (testing (str window ": a rate's p50 and p95 are its hourly rate, its maximum not retained")
+        (doseq [[k v] {:cpu-busy 0.375 :psi-cpu-some 0.1 :psi-memory-some 0.05 :psi-memory-full 0.0
+                       :psi-io-some 0.2 :psi-io-full 0.1 :disk-read 1e6 :disk-write 2e6}]
+          (let [tr (trend m k)]
+            (is (close? v (:p50 tr)) [window k])
+            (is (close? v (:p95 tr)) [window k])
+            (is (nil? (:value (:max tr))) [window k])
+            (is (str/includes? (str (:unavailable (:max tr))) "not retained") [window k]))))
+      (testing (str window ": a gauge's p50 and p95 are of its bucket means, its maximum the largest bucket maximum")
+        (doseq [[k [mean mx]] {:load1-per-core [1.0 2.0] :load5-per-core [0.5 1.0] :load15-per-core [0.25 0.5]
+                               :mem-available [50e9 60e9] :mem-total [100e9 100e9] :swap-used [1e9 2e9]
+                               :disk-free [200e9 250e9]}]
+          (let [tr (trend m k)]
+            (is (close? mean (:p50 tr)) [window k])
+            (is (close? mean (:p95 tr)) [window k])
+            (is (close? mx (:max tr)) [window k])))))))
 
 (deftest a-24h-window-says-its-last-hour-is-not-aggregated
   (let [b (fn [i v] {:t (- T (* i 3600000)) :width 3600000 :min v :max v :sum (* 240 v) :count 240 :last v})
@@ -738,3 +791,15 @@
                           {:at (t 12) :unit run-scope :event :vanished}
                           {:at (t 13) :unit run-scope :event :appeared}])]
     (is (close? 30 (fig-v (:cpu-seconds row))) "10 in its first life, 20 in its second — no fall needed to see the restart")))
+
+(deftest a-bucket-holding-two-lives-is-charged-to-neither
+  (let [B (t 1)
+        b (fn [i last] {:t (+ B (* i 60000)) :width 60000 :min 0 :max last :sum last :count 4 :last last})
+        row (cpu-landing B (+ B 180000) run-scope [(b 0 10e6) (b 1 3e6) (b 2 8e6)]
+                         [{:at B :unit run-scope :event :appeared}
+                          {:at (+ B 70000) :unit run-scope :event :vanished}
+                          {:at (+ B 90000) :unit run-scope :event :appeared}])]
+    (is (close? 18 (fig-v (:cpu-seconds row)))
+        "10 in its first life, 8 in its second: the middle bucket's last is the second life's, so it is neither's")
+    (is (str/includes? (str (:partial (:cpu-seconds row))) "reading of its counter")
+        "the first life's last 10 s are unread once that bucket is set aside")))
