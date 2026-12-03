@@ -5526,6 +5526,12 @@
                     {:where "other.clj:1" :what "in no range"}]
                    (stages/written-by dir final rows))
                 "a skipped layer's line is its own, and a line the branch did not write is nobody's")
+            (let [link (str dir "-link")]
+              (try
+                (fs/create-sym-link link dir)
+                (is (= "a" (:written-by (first (stages/written-by link final rows))))
+                    "reached through a symlink — a session home's worktree/ — the line is still blamed")
+                (finally (fs/delete-if-exists link))))
             (is (= "stack"
                    (:written-by (first (stages/written-by
                                         dir {:reviews [{:target {:label "stack" :stack? true

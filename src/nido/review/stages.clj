@@ -2736,11 +2736,17 @@
                                      :changes (if (zero? exit) (set (str/split-lines (str out))) #{})
                                      :files   (pass/changed-files cwd from to)}))
                                 (blamed-ranges final)))
+            ;; the file under jj's own root, not under `cwd`: jj names its root by the real path,
+            ;; and refuses as outside the repo a path spelled through a symlink — a session home's
+            ;; worktree/ link, macOS's /var → /private/var
+            root   (delay (let [{:keys [exit out]} (jj/jj! cwd "root")]
+                            (when (zero? exit) (str/trim (str out)))))
             blame  (memoize (fn [path]
-                              (let [{:keys [exit out]} (jj/jj! cwd "file" "annotate" "-r" "@"
-                                                               "-T" "commit.change_id() ++ \"\\n\""
-                                                               (str (fs/path (str cwd) path)))]
-                                (when (zero? exit) (str/split-lines (str out))))))]
+                              (when-let [r @root]
+                                (let [{:keys [exit out]} (jj/jj! cwd "file" "annotate" "-r" "@"
+                                                                 "-T" "commit.change_id() ++ \"\\n\""
+                                                                 (str (fs/path r path)))]
+                                  (when (zero? exit) (str/split-lines (str out)))))))]
         (mapv (fn [{:keys [where] :as row}]
                 (let [line  (verdict-row-line where)
                       paths (when line
