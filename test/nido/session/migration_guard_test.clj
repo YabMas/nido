@@ -17,7 +17,8 @@
    [nido.session.services.eval :as eval-svc]
    [nido.session.services.postgresql :as pg]
    [nido.session.shared-pg :as shared-pg]
-   [nido.session.state :as state]))
+   [nido.session.state :as state]
+   [nido.test.repos :as repos]))
 
 (def ^:private mig "resources/db/migrations")
 
@@ -29,28 +30,34 @@
     (fs/create-dirs (fs/parent f))
     (spit (str f) content)))
 
+(defn- build-repo!
+  "A colocated jj repo at `tmp`/src whose main@origin holds V1 and V2 migrations, its bare origin
+   beside it, and two workspaces `a` and `b` of it."
+  [tmp]
+  (let [src (fs/path tmp "src")]
+    (fs/create-dirs src)
+    (sh tmp "git" "init" "-q" "--bare" "origin.git")
+    (sh src "jj" "git" "init" "--colocate")
+    (put! src (str mig "/V1__one.sql") "create table one ();\n")
+    (put! src (str mig "/V2__two.sql") "create table two ();\n")
+    (put! src "f.txt" "base\n")
+    (sh src "jj" "commit" "-m" "base")
+    (sh src "jj" "git" "remote" "add" "origin" (str (fs/path tmp "origin.git")))
+    (sh src "jj" "bookmark" "set" "main" "-r" "@-")
+    (sh src "jj" "git" "push" "-b" "main")
+    (sh src "jj" "workspace" "add" "--name" "a" (str (fs/path tmp "a")))
+    (sh src "jj" "workspace" "add" "--name" "b" (str (fs/path tmp "b")))))
+
 (defn- with-repo
-  "Run `f` with a colocated jj repo whose main@origin holds V1 and V2 migrations, two workspaces
-   `a` and `b` of it, and the nido home in the same temp dir; `f` gets the source and the two
-   workspace paths."
+  "Run `f` with a copy of the namespace's one starting repo (`build-repo!`) — a colocated jj repo
+   whose main@origin holds V1 and V2 migrations and two workspaces `a` and `b` of it — and the
+   nido home in the same temp dir; `f` gets the source and the two workspace paths."
   [f]
-  (let [tmp (fs/create-temp-dir)
+  (let [tmp (repos/copy! ::repo build-repo!)
         src (fs/path tmp "src")
         a   (str (fs/path tmp "a"))
         b   (str (fs/path tmp "b"))]
     (try
-      (fs/create-dirs src)
-      (sh tmp "git" "init" "-q" "--bare" "origin.git")
-      (sh src "jj" "git" "init" "--colocate")
-      (put! src (str mig "/V1__one.sql") "create table one ();\n")
-      (put! src (str mig "/V2__two.sql") "create table two ();\n")
-      (put! src "f.txt" "base\n")
-      (sh src "jj" "commit" "-m" "base")
-      (sh src "jj" "git" "remote" "add" "origin" (str (fs/path tmp "origin.git")))
-      (sh src "jj" "bookmark" "set" "main" "-r" "@-")
-      (sh src "jj" "git" "push" "-b" "main")
-      (sh src "jj" "workspace" "add" "--name" "a" a)
-      (sh src "jj" "workspace" "add" "--name" "b" b)
       (with-redefs [core/nido-home (constantly (str tmp))]
         (f (str src) a b))
       (finally (fs/delete-tree tmp)))))

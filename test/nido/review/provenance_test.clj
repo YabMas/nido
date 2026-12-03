@@ -9,7 +9,8 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is]]
    [nido.review.provenance :as provenance]
-   [nido.platform.jj :as jj]))
+   [nido.platform.jj :as jj]
+   [nido.test.repos :as repos]))
 
 (deftest names-the-tree-the-running-loop-came-from
   (let [{:keys [root]} (provenance/loaded-from)]
@@ -40,27 +41,31 @@
 (defn- commit-id [dir rev]
   (:out (jj/jj! dir "log" "--no-graph" "-r" rev "-T" "commit_id")))
 
+(defn- build-checkout!
+  "In `dir`, a jj repo shaped like nido's: machinery at `old`, and a `main` that has since gained
+   one commit changing the loop and one that does not. `@` is left an empty working-copy commit
+   on `old`, which is what a root checkout nobody rebased looks like."
+  [dir]
+  (jj/jj! dir "git" "init" ".")
+  (write! dir "src/nido/review/report.clj" "(ns r)\n")
+  (write! dir "src/tasks/nido_review.clj" "(ns t)\n")
+  (write! dir "resources/review/findings_schema.json" "{}\n")
+  (write! dir "src/nido/other.clj" "(ns o)\n")
+  (jj/jj! dir "commit" "-m" "old")
+  (let [old (commit-id dir "@-")]
+    (write! dir "src/nido/review/report.clj" "(ns r) ;; fixed\n")
+    (jj/jj! dir "commit" "-m" "fix the loop")
+    (write! dir "src/nido/other.clj" "(ns o) ;; elsewhere\n")
+    (jj/jj! dir "commit" "-m" "unrelated")
+    (jj/jj! dir "bookmark" "create" "main" "-r" "@-")
+    (jj/jj! dir "new" old)))
+
 (defn- a-checkout
-  "A jj repo shaped like nido's: machinery at `old`, and a `main` that has
-   since gained one commit changing the loop and one that does not. `@` is
-   left an empty working-copy commit on `old`, which is what a root checkout
-   nobody rebased looks like."
+  "A copy of the namespace's starting repo (`build-checkout!`), answered with `old`, the commit
+   its `@` sits on — main's grandparent. The caller removes `:dir`."
   []
-  (let [dir (str (fs/create-temp-dir {:prefix "nido-provenance"}))]
-    (jj/jj! dir "git" "init" ".")
-    (write! dir "src/nido/review/report.clj" "(ns r)\n")
-    (write! dir "src/tasks/nido_review.clj" "(ns t)\n")
-    (write! dir "resources/review/findings_schema.json" "{}\n")
-    (write! dir "src/nido/other.clj" "(ns o)\n")
-    (jj/jj! dir "commit" "-m" "old")
-    (let [old (commit-id dir "@-")]
-      (write! dir "src/nido/review/report.clj" "(ns r) ;; fixed\n")
-      (jj/jj! dir "commit" "-m" "fix the loop")
-      (write! dir "src/nido/other.clj" "(ns o) ;; elsewhere\n")
-      (jj/jj! dir "commit" "-m" "unrelated")
-      (jj/jj! dir "bookmark" "create" "main" "-r" "@-")
-      (jj/jj! dir "new" old)
-      {:dir dir :old old})))
+  (let [dir (repos/copy! ::checkout build-checkout!)]
+    {:dir dir :old (commit-id dir "main--")}))
 
 (deftest a-copy-behind-main-names-the-loop-commits-it-lacks
   (let [{:keys [dir old]} (a-checkout)]

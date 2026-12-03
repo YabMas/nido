@@ -6,27 +6,34 @@
    [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
    [nido.session.checkout :as checkout]
-   [nido.session.state :as state]))
+   [nido.session.state :as state]
+   [nido.test.repos :as repos]))
 
 (defn- sh [dir & args]
   (apply shell {:dir (str dir) :out :string :err :string} args))
 
+(defn- build-repo!
+  "A colocated jj repo at `tmp`/src holding `f.txt` and `g.edn` in one commit, and two workspaces
+   `a` and `b` of it beside it."
+  [tmp]
+  (let [src (fs/path tmp "src")]
+    (fs/create-dirs src)
+    (sh src "jj" "git" "init" "--colocate")
+    (spit (str (fs/path src "f.txt")) "base\n")
+    (spit (str (fs/path src "g.edn")) "{}\n")
+    (sh src "jj" "commit" "-m" "base")
+    (sh src "jj" "workspace" "add" "--name" "a" (str (fs/path tmp "a")))
+    (sh src "jj" "workspace" "add" "--name" "b" (str (fs/path tmp "b")))))
+
 (defn- with-two-workspaces
-  "Run `f` with a colocated jj repo holding `f.txt` and `g.edn`, two workspaces `a` and `b` of it,
-   and the nido home in the same temp dir; `f` gets the two workspace paths."
+  "Run `f` with a copy of the namespace's one starting repo (`build-repo!`) — a colocated jj repo
+   holding `f.txt` and `g.edn` and two workspaces `a` and `b` of it — and the nido home in the
+   same temp dir; `f` gets the two workspace paths."
   [f]
-  (let [tmp (fs/create-temp-dir)
-        src (fs/path tmp "src")
+  (let [tmp (repos/copy! ::repo build-repo!)
         a   (str (fs/path tmp "a"))
         b   (str (fs/path tmp "b"))]
     (try
-      (fs/create-dirs src)
-      (sh src "jj" "git" "init" "--colocate")
-      (spit (str (fs/path src "f.txt")) "base\n")
-      (spit (str (fs/path src "g.edn")) "{}\n")
-      (sh src "jj" "commit" "-m" "base")
-      (sh src "jj" "workspace" "add" "--name" "a" a)
-      (sh src "jj" "workspace" "add" "--name" "b" b)
       (with-redefs [core/nido-home (constantly (str tmp))]
         (f a b))
       (finally (fs/delete-tree tmp)))))

@@ -5,11 +5,12 @@
             [babashka.process :as p]
             [clojure.edn]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is testing]]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [nido.review.layers :as layers]
             [nido.platform.jj :as jj]
             [babashka.http-client :as http]
             [nido.platform.process :as proc]
+            [nido.test.repos :as repos]
             [tasks.nido-land :as land]))
 
 ;; ── a real repository with a real origin ─────────────────────────────────────
@@ -23,12 +24,11 @@
 
 (defn- rev [dir r] (jj dir "log" "--no-graph" "-r" r "-T" "commit_id"))
 
-(defn- repo!
-  "A jj repository whose origin is a bare git repository holding main = one commit, and a
-   worktree holding change `A` (adds a.txt) with an empty working copy on top. Returns its dir."
-  []
-  (let [root (fs/create-temp-dir {:prefix "land-gate-test"})
-        bare (str (fs/path root "origin.git"))
+(defn- build-repo!
+  "In `root`: a jj repository `wt` whose origin is the bare git repository `origin.git` holding
+   main = one commit, and `wt` holding change `A` (adds a.txt) with an empty working copy on top."
+  [root]
+  (let [bare (str (fs/path root "origin.git"))
         wt   (str (fs/path root "wt"))]
     (sh! root "git" "init" "--bare" "-q" bare)
     (sh! root "jj" "git" "init" wt)
@@ -40,8 +40,31 @@
     (jj wt "git" "push" "-b" "main")
     (spit (str (fs/path wt "a.txt")) "a\n")
     (jj wt "describe" "-m" "A")
-    (jj wt "new")
-    wt))
+    (jj wt "new")))
+
+(def ^:private made
+  "The copies handed out during the running test, removed after it."
+  (atom []))
+
+(use-fixtures :each
+  (fn [t]
+    (try (t)
+         (finally
+           (doseq [d @made] (fs/delete-tree d))
+           (reset! made [])))))
+
+(defn- copy-of!
+  "A copy of the template `k` (built by `build!`), removed after the test; answers its `wt`."
+  [k build!]
+  (let [root (repos/copy! k build!)]
+    (swap! made conj root)
+    (str (fs/path root "wt"))))
+
+(defn- repo!
+  "A copy of the namespace's starting repository (`build-repo!`), removed after the test.
+   Returns its worktree dir."
+  []
+  (copy-of! ::repo build-repo!))
 
 (defn- main-moves!
   "Another landing reaches origin while `wt` is not looking: a commit writing `path` with `text`."
@@ -284,11 +307,13 @@
   (is (= ["a/c" "a/b/c"] (#'land/summary-paths "R a/{ => b}/c")))
   (is (= ["keep"] (#'land/summary-paths "M keep"))))
 
-(defn- surface-repo!
-  "A repository like `repo!` whose main declares a Surface band (app.ui.) and holds a Surface
-   namespace, a core one and a test reaching Surface; its worktree's change `A` writes `path`."
-  [path text]
-  (let [wt (repo!)
+(defn- build-surface-repo!
+  "In `root`: `build-repo!`'s repository whose main has since gained a commit declaring a Surface
+   band (app.ui.) and holding a Surface namespace, a core one and a test reaching Surface; its
+   change `A` abandoned and its empty working copy on that main."
+  [root]
+  (build-repo! root)
+  (let [wt (str (fs/path root "wt"))
         files {"canvas/bands.clj" "(ns canvas.bands)\n(Band Surface \"ui\" {:prefix [\"app.ui.\"]})\n(Band Tasks \"t\" {:prefix [\"tasks.\"]})\n"
                "src/app/ui/page.clj" "(ns app.ui.page)\n(def v 1)\n"
                "src/app/core/model.clj" "(ns app.core.model)\n"
@@ -305,9 +330,16 @@
       (jj other "git" "push" "-b" "main")
       (jj wt "workspace" "forget" (str (fs/file-name other)))
       (jj wt "git" "fetch"))
-    ;; `repo!`'s own change writes a.txt, which is in no band: start A afresh on the new main.
+    ;; `build-repo!`'s own change writes a.txt, which is in no band: start A afresh on the new main.
     (jj wt "abandon" "@-")
-    (jj wt "rebase" "-b" "@" "-d" "main@origin")
+    (jj wt "rebase" "-b" "@" "-d" "main@origin")))
+
+(defn- surface-repo!
+  "A repository like `repo!` whose main declares a Surface band (app.ui.) and holds a Surface
+   namespace, a core one and a test reaching Surface (`build-surface-repo!`, copied); its
+   worktree's change `A` writes `path`."
+  [path text]
+  (let [wt (copy-of! ::surface-repo build-surface-repo!)]
     (fs/create-dirs (fs/parent (fs/path wt path)))
     (spit (str (fs/path wt path)) text)
     (jj wt "describe" "-m" "A")

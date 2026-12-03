@@ -14,15 +14,14 @@
    [nido.review.layers :as layers]
    [nido.review.settled :as settled]
    [nido.review.tree :as tree]
-   [nido.platform.jj :as jj]))
+   [nido.platform.jj :as jj]
+   [nido.test.repos :as repos]))
 
-(defn- repo!
-  "A real repo whose `main` holds src/a.clj and canvas/d.clj, and a session-like
-   workspace `work` on top of it that has written nothing yet. Answers
-   {:root :home :work :base}, `:base` being main's commit."
-  []
-  (let [root (fs/create-temp-dir {:prefix "nido-tree"})
-        home (str (fs/path root "repo"))
+(defn- build-repo!
+  "In `root`: a real repo `repo` whose `main` holds src/a.clj and canvas/d.clj, and a
+   session-like workspace `work` on top of it that has written nothing yet."
+  [root]
+  (let [home (str (fs/path root "repo"))
         work (str (fs/path root "work"))]
     (jj/jj! (str root) "git" "init" "repo")
     (fs/create-dirs (fs/path home "src"))
@@ -31,8 +30,18 @@
     (spit (str (fs/path home "canvas" "d.clj")) "base declaration\n")
     (jj/jj! home "commit" "-m" "base")
     (jj/jj! home "bookmark" "create" "main" "-r" "@-")
-    (jj/jj! home "workspace" "add" "--name" "work" work)
-    {:root (str root) :home home :work work
+    (jj/jj! home "workspace" "add" "--name" "work" work)))
+
+(defn- repo!
+  "A copy of the namespace's starting repo (`build-repo!`): a real repo whose `main` holds
+   src/a.clj and canvas/d.clj, and a session-like workspace `work` on top of it that has written
+   nothing yet. Answers {:root :home :work :base}, `:base` being main's commit; the caller
+   removes `:root`."
+  []
+  (let [root (repos/copy! ::repo build-repo!)
+        home (str (fs/path root "repo"))
+        work (str (fs/path root "work"))]
+    {:root root :home home :work work
      :base (:out (jj/jj! home "log" "--no-graph" "-r" "main" "-T" "commit_id"))}))
 
 (defmacro ^:private with-spec-dirs

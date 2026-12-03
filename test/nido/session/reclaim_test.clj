@@ -8,7 +8,8 @@
    [nido.platform.io :as io]
    [nido.platform.process :as proc]
    [nido.session.reclaim :as reclaim]
-   [nido.session.state :as state]))
+   [nido.session.state :as state]
+   [nido.test.repos :as repos]))
 
 (defn- mk-dir! [root id mtime-ms]
   (let [d (str (fs/path root id))]
@@ -171,22 +172,30 @@
       (throw (ex-info (str (str/join " " args) ": " (:err r)) {})))
     (:out r)))
 
-(defn- colocated-repo!
-  "A colocated jj repo at <root>/repo with one commit, and workspaces `kept` and `lost` beside
-   it, `lost` holding a file nobody committed. Answers {:root :repo :kept :lost}."
-  []
-  (let [root (str (fs/create-temp-dir {:prefix "nido-reclaim"}))
-        repo (str (fs/path root "repo"))
-        kept (str (fs/path root "kept"))
+(defn- build-colocated-repo!
+  "At `root`: a colocated jj repo `repo` with one commit, and workspaces `kept` and `lost` beside
+   it, `lost` holding a file nobody committed."
+  [root]
+  (let [repo (str (fs/path root "repo"))
         lost (str (fs/path root "lost"))]
     (sh! root "jj" "git" "init" "--colocate" "repo")
     (spit (str (fs/path repo "a.txt")) "a\n")
     (sh! repo "jj" "commit" "-m" "base")
-    (sh! repo "jj" "workspace" "add" "--name" "kept" kept)
+    (sh! repo "jj" "workspace" "add" "--name" "kept" (str (fs/path root "kept")))
     (sh! repo "jj" "workspace" "add" "--name" "lost" lost)
     (spit (str (fs/path lost "written.txt")) "work nobody committed\n")
-    (sh! lost "jj" "status")
-    {:root root :repo repo :kept kept :lost lost}))
+    (sh! lost "jj" "status")))
+
+(defn- colocated-repo!
+  "A copy of the namespace's one starting repo (`build-colocated-repo!`): a colocated jj repo at
+   <root>/repo with one commit, and workspaces `kept` and `lost` beside it, `lost` holding a file
+   nobody committed. Answers {:root :repo :kept :lost}; the caller removes `root`."
+  []
+  (let [root (repos/copy! ::colocated-repo build-colocated-repo!)]
+    {:root root
+     :repo (str (fs/path root "repo"))
+     :kept (str (fs/path root "kept"))
+     :lost (str (fs/path root "lost"))}))
 
 (defn- workspace-names [repo]
   (set (str/split-lines (sh! repo "jj" "workspace" "list" "-T" "name ++ \"\\n\""))))

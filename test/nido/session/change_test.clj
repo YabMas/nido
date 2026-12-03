@@ -7,6 +7,7 @@
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
             [nido.session.change :as change]
+            [nido.test.repos :as repos]
             [nido.ui.chat-change :as chat-change]))
 
 (defn- sh! [dir & args]
@@ -18,11 +19,11 @@
 
 (defn- rev [dir r] (jj dir "log" "--no-graph" "-r" r "-T" "commit_id"))
 
-(defn- repo!
-  "A worktree whose origin's main is one commit, and whose working copy writes a.txt, described."
-  []
-  (let [root (fs/create-temp-dir {:prefix "change-test"})
-        bare (str (fs/path root "origin.git"))
+(defn- build-repo!
+  "At `root`: a bare origin, and a worktree `wt` whose origin's main is one commit and whose
+   working copy writes a.txt, described."
+  [root]
+  (let [bare (str (fs/path root "origin.git"))
         wt   (str (fs/path root "wt"))]
     (sh! root "git" "init" "--bare" "-q" bare)
     (sh! root "jj" "git" "init" wt)
@@ -33,8 +34,14 @@
     (jj wt "git" "remote" "add" "origin" bare)
     (jj wt "git" "push" "-b" "main")
     (spit (str (fs/path wt "a.txt")) "a\n")
-    (jj wt "describe" "-m" "Write a")
-    wt))
+    (jj wt "describe" "-m" "Write a")))
+
+(defn- repo!
+  "A copy of the namespace's one starting repo (`build-repo!`): a worktree whose origin's main is
+   one commit, and whose working copy writes a.txt, described. Its parent is the copy, which the
+   caller removes."
+  []
+  (str (fs/path (repos/copy! ::repo build-repo!) "wt")))
 
 (defn- land-copy!
   "What a landing does to origin: main gains a copy of `r`'s arc. Returns the copy's commit."
@@ -47,8 +54,10 @@
 
 (defmacro with-wt [[wt] & body]
   `(let [~wt (repo!)]
-     (with-redefs [change/worktree (fn [_# _#] ~wt)]
-       ~@body)))
+     (try
+       (with-redefs [change/worktree (fn [_# _#] ~wt)]
+         ~@body)
+       (finally (fs/delete-tree (fs/parent ~wt))))))
 
 (deftest a-change-is-read-with-the-revision-it-was-read-at
   (with-wt [wt]

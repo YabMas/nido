@@ -5,7 +5,8 @@
    [cheshire.core :as json]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
-   [nido.session.commit-gate :as gate]))
+   [nido.session.commit-gate :as gate]
+   [nido.test.repos :as repos]))
 
 (deftest checks-reads-what-a-command-would-publish
   (testing "a push carries its own arguments, to be asked of jj"
@@ -145,13 +146,11 @@
     (when-not (zero? (:exit r)) (throw (ex-info (str cmd " failed: " (:err r)) r)))
     (:out r)))
 
-(defn- repo!
-  "A jj repo backed by a git repo with a bare `origin`. `main` holds a pushed
-   commit whose description NO hook accepts — so a check that reached past the
-   remote would always block — and the tracked bookmark `b` an unpushed commit
-   described `description`. When `hook`, that text is the executable
-   commit-msg hook."
-  [tmp description hook]
+(defn- build-repo!
+  "At `tmp`: a jj repo `repo` backed by a git repo with a bare `origin`. `main` holds a pushed
+   commit whose description NO hook accepts — so a check that reached past the remote would
+   always block — and the tracked bookmark `b` an unpushed commit described `description`."
+  [tmp description]
   (let [dir    (fs/path tmp "repo")
         remote (fs/path tmp "origin.git")]
     (fs/create-dirs dir)
@@ -168,7 +167,18 @@
     (sh! dir "jj" "describe" "-m" description)
     (sh! dir "jj" "bookmark" "create" "b" "-r" "@")
     (sh! dir "jj" "bookmark" "track" "b@origin")
-    (sh! dir "jj" "new")
+    (sh! dir "jj" "new")))
+
+(defn- repo-copy!
+  "A directory of the caller's own holding a copy of the starting repo `build-repo!` makes for
+   `description`, built once per description. The caller removes it."
+  [description]
+  (repos/copy! [::repo description] #(build-repo! % description)))
+
+(defn- repo!
+  "The repo in `tmp`, a `repo-copy!`. When `hook`, that text is its executable commit-msg hook."
+  [tmp hook]
+  (let [dir (fs/path tmp "repo")]
     (when hook
       (let [h (fs/path dir ".git" "hooks" "commit-msg")]
         (fs/create-dirs (fs/parent h))
@@ -180,9 +190,9 @@
   {:tool_name "Bash" :cwd cwd :tool_input {:command command}})
 
 (deftest verdict-borrows-the-projects-commit-msg-hook
-  (let [tmp (fs/create-temp-dir)]
+  (let [tmp (repo-copy! "Remove the note")]
     (try
-      (let [dir (repo! tmp "Remove the note" conventional-hook)]
+      (let [dir (repo! tmp conventional-hook)]
         (testing "a push whose range holds a description the hook rejects is blocked with the hook's output"
           (let [v (gate/verdict (bash dir "jj git push -b b"))]
             (is (str/includes? v "Remove the note"))
@@ -204,10 +214,10 @@
       (finally (fs/delete-tree tmp)))))
 
 (deftest verdict-fails-open
-  (let [tmp (fs/create-temp-dir)]
+  (let [tmp (repo-copy! "Remove the note")]
     (try
       (testing "a project with no commit-msg hook is unaffected"
-        (let [dir (repo! tmp "Remove the note" nil)]
+        (let [dir (repo! tmp nil)]
           (is (nil? (gate/commit-msg-hook dir)))
           (is (nil? (gate/verdict (bash dir "jj git push -b b"))))))
       (testing "a directory that is no repository"

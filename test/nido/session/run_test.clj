@@ -8,7 +8,8 @@
    [nido.platform.core]
    [nido.session.run :as run]
    [nido.session.engine :as engine]
-   [nido.session.lifecycle :as lifecycle]))
+   [nido.session.lifecycle :as lifecycle]
+   [nido.test.repos :as repos]))
 
 (deftest session-context-shape
   (is (= {:project {:name "brian" :dir "/x"}
@@ -65,23 +66,30 @@
 (defn- sh [dir & args]
   (apply babashka.process/shell {:dir (str dir) :out :string :err :string} args))
 
+(defn- build-nested-workspace!
+  "In `tmp`: a colocated jj repo `src` holding committed `f.txt`, and a jj workspace of it nested
+   at src/.worktrees/feat — the shape of a nido session worktree, where bare git binds to `src`."
+  [tmp]
+  (let [src (fs/path tmp "src")
+        wt  (str (fs/path src ".worktrees" "feat"))]
+    (fs/create-dirs src)
+    (sh src "jj" "git" "init" "--colocate")
+    (spit (str (fs/path src ".gitignore")) ".worktrees/\n")
+    (spit (str (fs/path src "f.txt")) "base\n")
+    (sh src "jj" "commit" "-m" "base")
+    (fs/create-dirs (fs/parent wt))
+    (sh src "jj" "workspace" "add" "--name" "feat" wt)))
+
 (defn- with-nested-workspace
-  "Call (f src worktree) with a colocated jj repo `src` holding committed
-   `f.txt`, a jj workspace of it nested at src/.worktrees/feat — the shape of a
-   nido session worktree, where bare git binds to `src` — and the nido home in
-   the same temp dir."
+  "Call (f src worktree) with a copy of the namespace's starting repo (`build-nested-workspace!`):
+   a colocated jj repo `src` holding committed `f.txt`, a jj workspace of it nested at
+   src/.worktrees/feat — the shape of a nido session worktree, where bare git binds to `src` —
+   and the nido home in the same temp dir."
   [f]
-  (let [tmp (fs/canonicalize (fs/create-temp-dir))
+  (let [tmp (fs/canonicalize (repos/copy! ::nested-workspace build-nested-workspace!))
         src (fs/path tmp "src")
         wt  (str (fs/path src ".worktrees" "feat"))]
     (try
-      (fs/create-dirs src)
-      (sh src "jj" "git" "init" "--colocate")
-      (spit (str (fs/path src ".gitignore")) ".worktrees/\n")
-      (spit (str (fs/path src "f.txt")) "base\n")
-      (sh src "jj" "commit" "-m" "base")
-      (fs/create-dirs (fs/parent wt))
-      (sh src "jj" "workspace" "add" "--name" "feat" wt)
       (with-redefs [nido.platform.core/nido-home (constantly (str (fs/path tmp "home")))]
         (f (str src) wt))
       (finally (fs/delete-tree tmp)))))
