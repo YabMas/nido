@@ -57,3 +57,9 @@
     (is (str/includes? page "href=\"/operations/machine?window=7d\""))
     (is (re-find #"aria-current=\"page\"[^>]*>24h|tab-current[^>]*href=\"/operations/machine\?window=24h\"" page))
     (is (str/includes? page "/_fragment/operations/machine?window=24h") "its poll asks for the same window")))
+
+(deftest every-trend-s-spikes-are-listed-charted-or-not
+  (let [s (into {} [[["host" :host/load5 nil]
+                     (mapv (fn [i] {:t (- (:now fixture/input) (* (- 25 i) 15000)) :v (if (= i 25) 9.0 2.0)}) (range 1 26))]])
+        page (views/machine-fragment (model #(-> % (update :series merge s) (update :history merge s))))]
+    (is (str/includes? page "spike load5-per-core") "load 5 is not charted, and its spike is still listed with its events")))

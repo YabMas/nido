@@ -75,7 +75,21 @@
   [root k span from to]
   (filter (fn [[s _]] (and (< s to) (> (+ s span) from))) (segments root k)))
 
-(defn- ->num [s] (if (re-find #"[.eE]|NaN|Inf" s) (parse-double s) (parse-long s)))
+(defn- ->num
+  "A column as a number, or nil where it is absent or not one — never a throw: a reader of the
+   store parses what it is handed (`nido.coordinator.view.machine/gather`), so a row is kept with
+   what it holds rather than dropped here."
+  [s]
+  (when (string? s) (if (re-find #"[.eE]|NaN|Inf" s) (parse-double s) (parse-long s))))
+
+(defn- ->long [s] (when (string? s) (parse-long s)))
+
+(defn- in-span?
+  "Whether a row stamped `t` falls in [from, to): never where `t` is not an integer. With
+   `untimed?`, a row whose time is not an integer is kept too, for a reader that parses rows
+   itself to leave out and list — no comparison is made on it here."
+  ([t from to] (and (int? t) (<= from t) (< t to)))
+  ([t from to untimed?] (or (and untimed? (not (int? t))) (in-span? t from to))))
 
 (def ^:private parsed
   "The last few parsed segment files, keyed by path, size and mtime: a file only grows, so a reader
@@ -109,7 +123,7 @@
 
 (defn- esc [s] (str/replace (str s) #"[\\\t\n\r]" escapes))
 
-(defn- unesc [s] (str/replace s #"\\(.)" (fn [[_ c]] (case c "t" "\t" "n" "\n" "r" "\r" c))))
+(defn- unesc [s] (when (string? s) (str/replace s #"\\(.)" (fn [[_ c]] (case c "t" "\t" "n" "\n" "r" "\r" c)))))
 
 (defn- label-col [label] (if (some? label) (str "=" (esc label)) ""))
 
@@ -128,15 +142,18 @@
 
 (defn- parse-point [line]
   (let [[t unit metric v partial label] (str/split line #"\t")]
-    (cond-> (with-label {:t (parse-long t) :unit (unesc unit) :metric (keyword (unesc metric)) :v (->num v)}
+    (cond-> (with-label {:t (->long t) :unit (unesc unit) :metric (some-> (unesc metric) keyword) :v (->num v)}
               (col-label label))
       (= "1" partial) (assoc :partial true))))
 
-(defn- raw-points [root from to]
-  (for [[_ p] (overlapping root :raw (get-in tiers [:raw :segment]) from to)
-        pt (read-lines p parse-point)
-        :when (and (<= from (:t pt)) (< (:t pt) to))]
-    pt))
+(defn- raw-points
+  "The raw points in [from, to); with `untimed?`, those whose time is not an integer as well."
+  ([root from to] (raw-points root from to false))
+  ([root from to untimed?]
+   (for [[_ p] (overlapping root :raw (get-in tiers [:raw :segment]) from to)
+         pt (read-lines p parse-point)
+         :when (in-span? (:t pt) from to untimed?)]
+     pt)))
 
 ;; ── buckets ──────────────────────────────────────────────────────────────────
 
@@ -145,16 +162,20 @@
 
 (defn- parse-bucket [line]
   (let [[t unit metric mn mx sum n last partial label] (str/split line #"\t")]
-    (cond-> (with-label {:t (parse-long t) :unit (unesc unit) :metric (keyword (unesc metric))
-                         :min (->num mn) :max (->num mx) :sum (->num sum) :count (parse-long n) :last (->num last)}
+    (cond-> (with-label {:t (->long t) :unit (unesc unit) :metric (some-> (unesc metric) keyword)
+                         :min (->num mn) :max (->num mx) :sum (->num sum) :count (->long n) :last (->num last)}
               (col-label label))
       (= "1" partial) (assoc :partial true))))
 
-(defn- tier-buckets [root tier from to]
-  (for [[_ p] (overlapping root tier (get-in tiers [tier :segment]) from to)
-        b (read-lines p parse-bucket)
-        :when (and (<= from (:t b)) (< (:t b) to))]
-    b))
+(defn- tier-buckets
+  "`tier`'s buckets starting in [from, to); with `untimed?`, those whose start is not an integer
+   as well."
+  ([root tier from to] (tier-buckets root tier from to false))
+  ([root tier from to untimed?]
+   (for [[_ p] (overlapping root tier (get-in tiers [tier :segment]) from to)
+         b (read-lines p parse-bucket)
+         :when (in-span? (:t b) from to untimed?)]
+     b)))
 
 (defn- aggregate
   "One bucket per series — unit, metric and label — of `width` from `xs`, each either a point ({:t :v}) or a finer
@@ -176,6 +197,16 @@
                   (some :partial ys) (assoc :partial true)))))
        (sort-by (juxt :t :unit #(metric-str (:metric %)) #(str (:label %))))))
 
+(defn- whole-row?
+  "Whether row `x` names its series and holds a number for every value — what the store's own
+   uses (`aggregate`, `latest`, `read-window`) need. A row that is not stays where it was written, never folded
+   upward; `read-span` and `events` hand it on for their reader to list."
+  [x]
+  (and (string? (:unit x)) (keyword? (:metric x))
+       (if (contains? x :count)
+         (and (int? (:count x)) (every? number? (map x [:min :max :sum :last])))
+         (number? (:v x)))))
+
 (def ^:private watermarks
   "The newest bucket each tier has written, per root, once read: {[root tier] bucket-start}."
   (atom {}))
@@ -186,7 +217,7 @@
   (let [k [root tier]]
     (if (contains? @watermarks k)
       (get @watermarks k)
-      (let [w (some->> (segments root tier) peek second (#(read-lines % parse-bucket)) (map :t) seq (apply max))]
+      (let [w (some->> (segments root tier) peek second (#(read-lines % parse-bucket)) (map :t) (filter int?) seq (apply max))]
         (swap! watermarks assoc k w)
         w))))
 
@@ -207,7 +238,7 @@
         to (when from (min (floor-to until width) (+ from (catch-up tier))))]
     (when (and from (< from to))
       (let [xs (if (= source :raw) (raw-points root from to) (tier-buckets root :1m from to))
-            bs (aggregate xs width)]
+            bs (aggregate (filter whole-row? xs) width)]
         (doseq [[seg group] (group-by #(floor-to (:t %) span) bs)]
           (append-lines! (seg-path root tier span seg ".tsv") (map bucket-line group)))
         (swap! watermarks assoc [root tier] (- to width))))))
@@ -328,12 +359,14 @@
 
 (defn ^{:malli/schema [:=> [:cat :string :int :int] [:vector :map]]}
   events
-  "Unit lifecycle events in [from, to): {:at :unit :event :appeared|:vanished}, oldest first."
+  "Unit lifecycle events in [from, to): {:at :unit :event :appeared|:vanished}, oldest first — and,
+   in each segment overlapping it, one whose time is not an integer, with whatever it holds, for
+   the reader to leave out and list."
   [root from to]
   (vec (for [[_ p] (overlapping root :events (get-in side-logs [:events :segment]) from to)
              e (read-lines p (fn [l] (let [[at unit ev] (str/split l #"\t")]
-                                       {:at (parse-long at) :unit (unesc unit) :event (keyword ev)})))
-             :when (and (<= from (:at e)) (< (:at e) to))]
+                                       {:at (->long at) :unit (unesc unit) :event (some-> ev keyword)})))
+             :when (in-span? (:at e) from to true)]
          e)))
 
 ;; ── reading ──────────────────────────────────────────────────────────────────
@@ -353,7 +386,7 @@
   ([root unit metric from to] (read-window root unit metric from to nil))
   ([root unit metric from to label]
    (let [tier (or (tier-for from (System/currentTimeMillis)) :1h)
-         this? #(and (= unit (:unit %)) (= metric (:metric %)) (= label (:label %)))
+         this? #(and (= unit (:unit %)) (= metric (:metric %)) (= label (:label %)) (whole-row? %))
          pts (if (= :raw tier)
                (->> (raw-points root from to) (filter this?) (map #(select-keys % [:t :v :partial])))
                (->> (tier-buckets root tier from to) (filter this?) (map #(dissoc % :unit :metric :label))))]
@@ -381,13 +414,15 @@
   "Every series over [from, to) from one tier, each segment of that tier overlapping the window
    read once for all of them: {:tier t :series {[unit metric label] [point …]}}, each series in
    time order — raw points {:t :v} (:partial true where one is) on the raw tier, else that tier's
-   bucket aggregates {:t :min :max :sum :count :last}, a bucket's :t its start. The tier is the
+   bucket aggregates {:t :min :max :sum :count :last}, a bucket's :t its start. Rows are handed on
+   as the segment holds them: a field that is absent or not a number is nil, and a row whose time
+   is not an integer is kept, ahead of the others in its series, for the reader to parse. The tier is the
    finest whose retention still covers the window, unless `opts` asks for one by `:tier`. Like
    every read of the store it names no owner: a series is a unit name, a metric and a label."
   ([root from to] (read-span root from to nil))
   ([root from to opts]
    (let [tier (or (:tier opts) (tier-for from (System/currentTimeMillis)) :1h)
-         xs (if (= :raw tier) (raw-points root from to) (tier-buckets root tier from to))
+         xs (if (= :raw tier) (raw-points root from to true) (tier-buckets root tier from to true))
          strip (if (= :raw tier)
                  #(select-keys % [:t :v :partial])
                  #(dissoc % :unit :metric :label))]
@@ -406,7 +441,7 @@
   [root from to]
   (let [tier (or (tier-for from (System/currentTimeMillis)) :1h)
         xs (if (= :raw tier) (raw-points root from to) (tier-buckets root tier from to))]
-    (vec (sort (distinct (map :unit xs))))))
+    (vec (sort (distinct (keep :unit xs))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :int] [:map-of :string [:map-of :keyword [:map-of [:maybe :string] :map]]]]}
   latest
@@ -425,9 +460,9 @@
         from (fn [tier] (- now (get-in tiers [tier :keep])))
         bucket-pt (fn [tier b] (cond-> {:unit (:unit b) :metric (:metric b) :label (:label b) :t (:t b) :v (:last b) :tier tier}
                                  (:partial b) (assoc :partial true)))
-        raw (reduce newest {} (map #(assoc % :tier :raw) (raw-points root (from :raw) (inc now))))
+        raw (reduce newest {} (map #(assoc % :tier :raw) (filter whole-row? (raw-points root (from :raw) (inc now)))))
         m1 (reduce newest {} (map #(bucket-pt :1m %)
-                                  (tier-buckets root :1m (from :1m) (+ (from :raw) (get-in tiers [:1m :segment])))))
+                                  (filter whole-row? (tier-buckets root :1m (from :1m) (+ (from :raw) (get-in tiers [:1m :segment]))))))
         h1 (reduce newest {} (map #(bucket-pt :1h %)
-                                  (tier-buckets root :1h (from :1h) (+ (from :1m) (get-in tiers [:1h :segment])))))]
+                                  (filter whole-row? (tier-buckets root :1h (from :1h) (+ (from :1m) (get-in tiers [:1h :segment]))))))]
     (merge-with (partial merge-with merge) h1 m1 raw)))

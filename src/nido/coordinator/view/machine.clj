@@ -232,7 +232,9 @@
           (keep (fn [[[u m l :as k] pts]]
                   (let [ps (into []
                                  (keep (fn [p]
-                                         (if-let [why (point-flaw p width)]
+                                         (if-let [why (if (and (string? u) (keyword? m) (or (nil? l) (string? l)))
+                                                        (point-flaw p width)
+                                                        "its row names no unit or metric")]
                                            (do (swap! bad conj (malformed (str "store " (name tier) " " u " " m (when l (str " " l))
                                                                                " at " (:t p))
                                                                           why))
@@ -290,10 +292,16 @@
       {:store-from (apply min (map first spans)) :store-begun-by (apply min (map second spans))}
       {:store-from nil :store-begun-by nil})))
 
-(defn- parse-events [evs]
+(defn- parse-events
+  "The store's lifecycle events as MachineInput's: one with no integer time, no unit or another
+   kind of event left out and listed in `bad`, with why."
+  [evs bad]
   (into [] (keep (fn [{:keys [at unit event]}]
-                   (when (and (int? at) (string? unit) (#{:appeared :vanished} event))
-                     {:at at :unit unit :event event})))
+                   (if (and (int? at) (string? unit) (#{:appeared :vanished} event))
+                     {:at at :unit unit :event event}
+                     (do (swap! bad conj (malformed (str "store event " (or unit "?") " at " at)
+                                                    "an event with no integer time, no unit, or neither appeared nor vanished"))
+                         nil))))
         evs))
 
 (defn- ws-facts
@@ -424,8 +432,8 @@
     (try
       (let [{:keys [span tier]} (windows window)
             w (store/read-span root (- now span) (inc now) {:tier tier})
-            events (parse-events (store/events root 0 (inc now)))
             bad (atom [])
+            events (parse-events (store/events root 0 (inc now)) bad)
             series (parse-points (:series w) (:tier w) bad)
             history (read-history root now bad)]
         (merge
@@ -775,7 +783,8 @@
   "A counter's growth over [from, to] from its points or buckets `pts`: {:increase :partial :why},
    nil where none covers the span. The growth into the span's first reading is counted from the
    reading before the span, or from 0 where the unit appeared in the span — its counter counts
-   from its creation. :why from `shortfall-why` where the unit was live — from `live-from` (or
+   from its creation, which came before its first reading even where its appearance was recorded
+   at that reading's own time, so the 0 is placed before it and its step is always counted. :why from `shortfall-why` where the unit was live — from `live-from` (or
    from) to `live-to` (or to) — longer than its readings span: before its first (a bucket is read
    at its end) with nothing before it, or after its last."
   [pts from to live-from live-to]
@@ -785,7 +794,7 @@
             lt (min to (or live-to to))
             created? (and (nil? before) live-from (>= live-from from))
             ps (cond before (into [before] in)
-                     created? (into [{:t (min live-from (:t (first in))) :v 0}] in)
+                     created? (into [{:t (min live-from (dec (:t (first in)))) :v 0}] in)
                      :else in)
             {:keys [increase partial]} (series/increase ps)
             head (if (or before created?) 0 (max 0 (- (p-end (first in)) lf)))

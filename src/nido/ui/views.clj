@@ -3058,7 +3058,8 @@
    :disk-read fmt-rate :disk-write fmt-rate :disk-free fmt-bytes})
 
 (def ^:private charted
-  "The trends drawn as charts; every trend's p50, p95 and max is in the table beneath."
+  "The trends drawn as charts; every trend's spikes are listed beneath them, and its p50, p95 and
+   max are in the table."
   [:cpu-busy :load1-per-core :psi-cpu-some :psi-memory-some :psi-io-some :mem-available :swap-used
    :disk-read :disk-write])
 
@@ -3090,9 +3091,11 @@
         [:div.meta (name k)]
         (c/chart {:label (name k)
                   :series [{:label (name k) :points (mapv (juxt :t :v) points)}]
-                  :marks (for [sp spikes] {:x (:t sp) :label (str "spike at " (clock-time (:t sp)) ": " (spike-events sp))})})
-        (for [sp spikes]
-          [:div.meta (str "spike " (clock-time (:t sp)) " · " ((trend-format k fmt-ratio) (:v sp)) " — " (spike-events sp))])))
+                  :marks (for [sp spikes] {:x (:t sp) :label (str "spike at " (clock-time (:t sp)) ": " (spike-events sp))})})))
+     ;; Every trend the model carries, charted or not, with each of its spikes and the events beside it.
+     (for [{:keys [metric spikes] :as tr} (:trends host), sp spikes]
+       [:div.meta (str "spike " (trend-name tr) " " (clock-time (:t sp)) " · "
+                       ((trend-format metric fmt-ratio) (:v sp)) " — " (spike-events sp))])
      [:table
       [:tr [:th "trend"] [:th "p50"] [:th "p95"] [:th "max"] [:th "spikes"]]
       (for [{:keys [metric p50 p95 max spikes] :as tr} (:trends host)

@@ -634,3 +634,28 @@
     (is (close? 10 (fig-v f)) "20 − 10 over the readings the window holds")
     (is (str/includes? (:partial f) "no reading of its counter covers")
         "it was live the whole hour, and its counter was first read 56 min into it")))
+
+(deftest growth-from-creation-counts-where-the-appearance-is-the-first-reading
+  (let [m (sut/model (assoc input :events (conj (vec (remove #(= run-scope (:unit %)) events))
+                                                {:at (t 24) :unit run-scope :event :appeared})))
+        f (:cpu-seconds-window (unit-row m run-scope))]
+    (is (close? 8 (fig-v f)) "0 at its creation, 5 at its first reading and 8 at its second — not 8 − 5")))
+
+(deftest gather-lists-a-stored-row-whose-time-does-not-parse
+  (let [root (str (fs/create-temp-dir))
+        now (System/currentTimeMillis)
+        a (- now (* 5 60000))]
+    (try
+      (store/append! root {:kind :fast :at a :covered #{service}
+                           :points [(pt service :unit/mem-bytes a 100)]})
+      (doseq [f (fs/glob root "raw/*.tsv")]
+        (spit (str f) (str "not-a-time\t" service "\tunit/mem-bytes\t5\t0\t\n") :append true))
+      (doseq [f (fs/glob root "events/*.tsv")]
+        (spit (str f) (str "not-a-time\t" service "\tappeared\n") :append true))
+      (with-redefs [project/list-projects (constantly {})]
+        (let [in (sut/gather root now :1h {:fleet nil :gate nil})]
+          (is (nil? (:unreadable in)) "one bad row leaves the store readable")
+          (is (= [{:t a :v 100}] (get-in in [:series [service :unit/mem-bytes nil]])))
+          (is (some #(str/includes? (:why %) "time is not an integer") (:malformed in)))
+          (is (some #(str/starts-with? (:source %) "store event") (:malformed in)))))
+      (finally (fs/delete-tree root)))))

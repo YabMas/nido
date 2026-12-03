@@ -91,7 +91,8 @@
    or why they could not be read;
    and what it was handed: the fleet's snapshot rows and the gate's status. Facts only, already
    parsed: gather is where untrusted shape becomes trusted, and each stored point or bucket that
-   is not a SeriesPoint is left out and listed, with its series and why, in :malformed."
+   is not a SeriesPoint, and each stored event that is not one, is left out and listed, with
+   where it was and why, in :malformed."
   [:or Unreadable
    [:map {:closed true}
     [:now :int] [:window MachineWindow] [:tier [:enum :raw :1m :1h]] [:store-from [:maybe :int]] [:store-begun-by [:maybe :int]]
