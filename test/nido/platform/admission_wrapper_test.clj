@@ -3,8 +3,31 @@
    lease it holds while it does."
   (:require
    [babashka.fs :as fs]
-   [clojure.test :refer [deftest is]]
+   [clojure.test :refer [deftest is use-fixtures]]
    [nido.platform.admission :as admission]))
+
+(def ^:private root-env
+  "The variable a wrapper process reads its records' directory from."
+  @#'admission/root-env)
+
+(def ^:dynamic ^:private *root*
+  "The records this namespace's wrappers wait on and its lease checks read: a directory of each
+   test's own, so neither the host's leases nor another test's hold one back."
+  nil)
+
+(use-fixtures :each
+  (fn [t]
+    (let [dir (str (fs/create-temp-dir {:prefix "nido-admission-records"}))]
+      (try (binding [*root* dir]
+             (with-redefs-fn {#'admission/*root* (fn [] (java.io.File. ^String dir))} t))
+           (finally (fs/delete-tree dir))))))
+
+(defn- wrapped
+  "A ProcessBuilder for `argv`, its wrapper reading this test's records."
+  ^ProcessBuilder [argv]
+  (let [pb (ProcessBuilder. ^java.util.List argv)]
+    (.put (.environment pb) root-env *root*)
+    pb))
 
 (defn- alive? [pid] (boolean (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive)))
 
@@ -19,7 +42,7 @@
   ;; ignores SIGTERM is killed before the wrapper exits, never left running unleased.
   (let [dir  (fs/create-temp-dir {:prefix "nido-admission-wrapper"})
         pidf (str (fs/path dir "pid"))
-        pb   (doto (ProcessBuilder. ^java.util.List
+        pb   (doto (wrapped
                                     (admission/wrap-command
                                      :agent-run ["sh" "-c" (str "trap '' TERM; echo $$ > " pidf "; exec sleep 60")]))
                (.redirectErrorStream true)
@@ -44,7 +67,7 @@
   ;; does.
   (let [dir  (fs/create-temp-dir {:prefix "nido-admission-descendant"})
         pidf (str (fs/path dir "pid"))
-        pb   (doto (ProcessBuilder. ^java.util.List
+        pb   (doto (wrapped
                                     (admission/wrap-command
                                      :agent-run ["sh" "-c" (str "(trap '' TERM; exec sh -c 'echo $$ > " pidf
                                                                 "; exec sleep 60') & wait")]
@@ -75,7 +98,7 @@
            lease #(some (fn [l] (when (and (= :agent-run (:kind l))
                                                      (= (.pid (java.lang.ProcessHandle/current)) (:holder l)))
                                             l)) (:leases (admission/status)))
-           p     (.start (doto (ProcessBuilder. ^java.util.List argv) (.redirectErrorStream true)))]
+           p     (.start (doto (wrapped argv) (.redirectErrorStream true)))]
        (is (some #{":held"} argv))
        (is (= 7 (.waitFor p)) "the command ran, and its exit code is the wrapper's")
        (is (some? (lease)) "the scope's lease is still held")
@@ -94,7 +117,7 @@
         (str "a grace outside 0–" admission/wrapper-end-grace-ms "ms is refused: " bad)))
   (let [dir  (fs/create-temp-dir {:prefix "nido-admission-grace"})
         pidf (str (fs/path dir "pid"))
-        pb   (doto (ProcessBuilder. ^java.util.List
+        pb   (doto (wrapped
                                     (admission/wrap-command
                                      :agent-run ["sh" "-c" (str "trap '' TERM; echo $$ > " pidf "; exec sleep 60")]
                                      {:end-grace-ms 200}))

@@ -16,9 +16,16 @@
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 
+(def ^:private admission-root
+  "The admission records this namespace's runs wait on: a directory of its own, in the temp dir —
+   under bb nido:test, inside the run's home — so a run of the host's, or of another of the suite's
+   children, never holds one of these back."
+  (str (Files/createTempDirectory "nido-conducting-admission-" (make-array FileAttribute 0))))
+
 (def fake
   {:launch  (fn [{:keys [run spec]}]
-              {:argv ["sh" "-c" (if (= 1 run) (:instructions spec) (:on-resume spec "echo '{:outcome :completed}'"))]})
+              {:argv ["sh" "-c" (if (= 1 run) (:instructions spec) (:on-resume spec "echo '{:outcome :completed}'"))]
+               :env  {"NIDO_ADMISSION_ROOT" admission-root}})
    :outcome (fn [rdir]
               (let [f (io/file rdir "out")]
                 (when (.exists f)

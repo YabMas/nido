@@ -22,13 +22,20 @@
 
 (defn- temp-dir [] (str (Files/createTempDirectory "nido-outside-" (make-array FileAttribute 0))))
 
+(def ^:private admission-root
+  "The admission records this namespace's runs wait on: a directory of its own, in the temp dir —
+   under bb nido:test, inside the run's home — so a run of the host's, or of another of the suite's
+   children, never holds one of these back."
+  (temp-dir))
+
 (def fake
   "An executor whose run is `sh -c` of the spec's instructions on the first run, and of
    :on-resume (given the resolution in $RESOLUTION) on later ones. Its outcome is the last line of
-   output read as EDN, or nil when that is not an EDN map."
+   output read as EDN, or nil when that is not an EDN map. Its run's admission wrapper reads the
+   namespace's own records (`admission-root`)."
   {:launch  (fn [{:keys [run spec resolution]}]
               {:argv ["sh" "-c" (if (= 1 run) (:instructions spec) (:on-resume spec))]
-               :env  {"RESOLUTION" (pr-str resolution)}})
+               :env  {"RESOLUTION" (pr-str resolution) "NIDO_ADMISSION_ROOT" admission-root}})
    :outcome (fn [rdir]
               (let [f (io/file rdir "out")]
                 (when (.exists f)
@@ -83,8 +90,8 @@
 (def ^:private starved
   "An executor whose runs the memory gate can never admit: their launch declares a headroom no host
    has, so the wrapper waits."
-  (assoc fake :launch (fn [ctx] (assoc ((:launch fake) ctx)
-                                       :env {"NIDO_ADMISSION_HEADROOM_BYTES" "1000000000000000"}))))
+  (assoc fake :launch (fn [ctx] (update ((:launch fake) ctx)
+                                       :env assoc "NIDO_ADMISSION_HEADROOM_BYTES" "1000000000000000"))))
 
 (deftest a-run-waits-for-memory-inside-itself-and-reads-waiting
   (testing "admitted: the agent runs under its lease"

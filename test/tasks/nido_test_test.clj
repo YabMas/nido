@@ -56,10 +56,14 @@
       (when (and (fs/exists? "/private/tmp")
                  (= "/private/tmp" (str (fs/canonicalize "/tmp"))))
         (testing "the marked home is accepted named through /tmp while NIDO_HOME names it through /private/tmp"
-          (let [made (fs/create-dirs (fs/path "/tmp" (str "nido-test-refusal-" (random-uuid))))
+          ;; made in this child's temp dir, which bb nido:test names through /tmp — inside its home
+          (let [made        (fs/create-temp-dir {:prefix "nido-test-refusal-"})
                 via-tmp     (str made)
                 via-private (str "/private" via-tmp)]
             (try
+              (is (.startsWith via-tmp "/tmp/") "the temp dir is named through /tmp")
+              (is (= (str (fs/canonicalize via-tmp)) (str (fs/canonicalize via-private)))
+                  "both names are the one directory")
               (is (not= via-tmp via-private))
               (is (re-find #"was not made by bb nido:test" (nido-test/home-refusal via-tmp via-private))
                   "unmarked, it is refused under either name")

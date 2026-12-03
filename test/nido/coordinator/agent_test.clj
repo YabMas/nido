@@ -78,7 +78,9 @@
 (deftest launch!-captures-session-id-and-answers
   (with-home [tmp "r1"]
     (let [r (binding [agent/*admit* (:admit unset)]
-              (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_SESSION_ID" "session-xyz"})))]
+              ;; its wrapper waits on records of its own, not the host's
+              (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_SESSION_ID" "session-xyz"
+                                                  "NIDO_ADMISSION_ROOT" (str (fs/path tmp "admission"))})))]
       (is (= :answered (:status r)))
       (is (= :claude (:agent r)) "a call naming no agent runs on the one a turn runs on by default")
       (is (= 0 (:exit-code r)))
