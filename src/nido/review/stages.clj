@@ -3945,10 +3945,13 @@
 
    The reporter is the FIXER whose account named it, or the REVIEWER whose
    set-aside did, and the two refusals here are what hold that line.
-   An entry with no `title` or no `file` names no place anything read, and an
-   entry whose coordinates are a finding this round already holds is that
-   finding — ruling it is what the warden is for, and promoting it as well would
-   put one defect in front of two fixers under two ids.
+   An entry with no `title` names nothing, and an entry whose coordinates are a
+   finding this round already holds is that finding — ruling it is what the
+   warden is for, and promoting it as well would put one defect in front of two
+   fixers under two ids. An entry with a title and no `file` gives a fixer no
+   place to start from, so it is standing too: a set-aside the reviewer placed
+   nowhere reaches the warden as a promotion it cannot complete, and dropped
+   here it would reach no reader at all.
 
    The id is derived exactly as a reviewer's is, from file, line and title. So a
    sibling promoted from the same account in a later round lands on the same id
@@ -3977,8 +3980,15 @@
             named (:owner_layer p)
             owner (if (seq toc) (placed-on cwd toc named file) named)]
         (cond
-          (or (str/blank? title) (str/blank? file) (contains? seen id))
+          (or (str/blank? title) (contains? seen id))
           acc
+
+          (str/blank? file)
+          (-> acc
+              (update :seen conj id)
+              (update :standing conj
+                      {:what           (str title " — promoted by the warden out of a fixer's account or a reviewer's set-aside")
+                       :why-no-finding "it carries no file for a fixer to start from"}))
 
           (and (seq toc) (nil? owner))
           (-> acc

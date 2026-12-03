@@ -648,3 +648,22 @@
   (is (= [] (:set-aside (pass/parse-output
                          (json/generate-string {:findings [] :overall_correctness "correct" :prior_open []}))))
       "an output written before the field existed reads as none"))
+
+(deftest a-set-aside-keeps-the-place-the-reviewer-gave-it
+  ;; The warden promotes a set-aside through a file; with no place to read it
+  ;; off, it carried design departures in `standing` until no fixer was left.
+  (let [out (pass/parse-output
+             (json/generate-string
+              {:findings [] :overall_correctness "correct" :prior_open []
+               :set_aside [{:observation "gather drops invalid nested sessions"
+                            :why "unproven reachability" :where " src/x/machine.clj:311 "}
+                           {:observation "fixture covers some metrics"
+                            :why "coverage" :where nil}]}))]
+    (is (= [{:observation "gather drops invalid nested sessions"
+             :why "unproven reachability" :where "src/x/machine.clj:311"}
+            {:observation "fixture covers some metrics" :why "coverage"}]
+           (:set-aside out))
+        "a null place is absent, not a key holding nil"))
+  (let [schema (json/parse-string (pass/schema-json false) true)]
+    (is (some #{"where"} (get-in schema [:properties :set_aside :items :required]))
+        "strict structured output demands it be required, and it is nullable")))

@@ -128,7 +128,8 @@
         "additionalProperties": false,
         "required": [
           "observation",
-          "why"
+          "why",
+          "where"
         ],
         "properties": {
           "observation": {
@@ -136,6 +137,12 @@
           },
           "why": {
             "type": "string"
+          },
+          "where": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }

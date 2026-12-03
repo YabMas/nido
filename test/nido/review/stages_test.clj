@@ -2321,6 +2321,20 @@
     (is (str/includes? (:why-no-finding (first standing))
                        "no layer of this stack touches its file"))))
 
+(deftest a-promotion-with-no-file-is-standing-rather-than-dropped
+  ;; A set-aside the reviewer placed nowhere can reach the warden's `promote`
+  ;; with no file. No fixer has a place to start from, and dropped it would
+  ;; reach no reader at all.
+  (let [{:keys [findings standing]}
+        (stages/promoted-findings
+         "/w" registry-toc {} []
+         [(promotion {:owner_layer "top" :file nil :line nil})])]
+    (is (empty? findings))
+    (is (= 1 (count standing)))
+    (is (str/includes? (:what (first standing)) (:title (promotion {}))))
+    (is (= "it carries no file for a fixer to start from"
+           (:why-no-finding (first standing))))))
+
 (deftest a-promotion-with-no-layer-holds-the-layer-its-file-is-in-open
   ;; The same run, through the warden stage and into the cache that outlives it:
   ;; names-from-the-registry was read, raised nothing itself, and was written

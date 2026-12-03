@@ -1326,6 +1326,25 @@ layers, it is not yours"))
     (is (str/includes? out "STAYS set aside")
         "a set-aside departing from nothing in the design is not a lower bar for findings")))
 
+(deftest a-set-aside-is-shown-to-the-warden-where-the-reviewer-placed-it
+  ;; review-05def67f: two set-asides that departed from named claims named no
+  ;; file, and the warden, told a set-aside naming none goes to `standing`,
+  ;; carried them there for four rounds; the verdict then confirmed both.
+  (let [out (prompts/warden-prompt
+             {:findings findings :history [] :design design
+              :set-aside [{:layer "route" :round 1
+                           :where "/w/src/route.clj:42"
+                           :observation "the route assembles the goal portion inline"
+                           :why "could not establish impact"}
+                          {:layer "route" :round 1
+                           :observation "no place given" :why "a doubt"}]})]
+    (is (str/includes? out "- route (at /w/src/route.clj:42): the route assembles the goal portion inline")
+        "the file and line the reviewer gave are what a promotion's `file` is taken from")
+    (is (str/includes? out "- route: no place given")
+        "a row the reviewer placed nowhere is still shown")
+    (is (not (str/includes? out "you cannot\nplace it"))
+        "and the warden is not told a set-aside naming no file is standing")))
+
 (deftest a-set-aside-with-no-design-to-hold-it-against-offers-the-warden-nothing
   ;; The promotion's ground is a departure from the design; with no record
   ;; there is nothing to depart from, and the field would be an invitation to

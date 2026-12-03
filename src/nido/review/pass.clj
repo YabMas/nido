@@ -100,18 +100,21 @@
    was asked about.
 
    `:set-aside` is what the reviewer saw and judged below the bar,
-   `{:observation :why}`, rows with no observation dropped. Absent from an
-   output written before the field existed, which reads as none."
+   `{:observation :why :where}`, rows with no observation dropped. `:where` is
+   the file[:line] the reviewer placed it at, nil when it gave none. Absent from
+   an output written before the field existed, which reads as none."
   [json-str]
   (let [m (json/parse-string json-str true)]
     {:findings            (mapv (comp with-id normalize-finding) (:findings m))
      :overall-correctness (:overall_correctness m)
      :prior-open-answers  (vec (:prior_open m))
      :set-aside           (into []
-                                (keep (fn [{:keys [observation why]}]
+                                (keep (fn [{:keys [observation why where]}]
                                         (when-not (str/blank? (str observation))
-                                          {:observation (str/trim (str observation))
-                                           :why         (str/trim (str why))})))
+                                          (cond-> {:observation (str/trim (str observation))
+                                                   :why         (str/trim (str why))}
+                                            (not (str/blank? (str where)))
+                                            (assoc :where (str/trim (str where)))))))
                                 (:set_aside m))}))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}

@@ -2543,8 +2543,10 @@
     (str "SEEN AND SET ASIDE BY A REVIEWER THIS ROUND — below its bar for a\n"
          "finding, with why:\n"
          (->> rows
-              (map (fn [{:keys [layer observation why]}]
-                     (str "- " (or layer "the branch") ": " observation
+              (map (fn [{:keys [layer observation why where]}]
+                     (str "- " (or layer "the branch")
+                          (when where (str " (at " where ")"))
+                          ": " observation
                           (when-not (str/blank? (str why)) (str " — set aside: " why)) "\n")))
               (apply str))
          "A reviewer is not shown the design's rejected alternatives, so code built\n"
@@ -2554,8 +2556,6 @@
          "rejection gives is its impact — PROMOTE it, naming the claim or the\n"
          "rejection in `because`, so a fixer repairs it while the run still has\n"
          "rounds. After the last round it reaches only the verdict, and no fixer.\n"
-         "Give the file the observation names; where it names none you cannot\n"
-         "place it, and it goes in `standing`.\n"
          "One that departs from nothing the design says STAYS set aside: this is\n"
          "not a second bar for findings. Do not promote what a finding below\n"
          "already reports.\n\n")))
