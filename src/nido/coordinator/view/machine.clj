@@ -710,12 +710,13 @@
   "Metrology samples memory, CPU and I/O per unit, not per JVM or database; its unit's row carries them")
 
 (defn- span-split
-  "[before in]: `in` the points or buckets of `pts` that cover part of [from, to] — a bucket over
-   its width, a raw reading over the fast interval it ends, so use in the bucket or reading each
-   end falls in is counted whole — and `before` the one before the first of them, or nil."
+  "[before in]: `in` the points or buckets of `pts` measured in (from, to] — a raw reading at its
+   time, a bucket over its width, so the bucket each end falls in is counted whole while a raw
+   reading taken after `to` never is — and `before` the one before the first of them, or nil.
+   What memory a reading's interval covers past an end is `mem-coverage`'s, which clips it."
   [pts from to]
   (let [i (first (keep-indexed (fn [i p] (when (> (p-end p) from) i)) pts))
-        in (when i (vec (take-while #(if (bucket? %) (<= (:t %) to) (< (- (:t %) fast-ms) to)) (drop i pts))))]
+        in (when i (vec (take-while #(<= (:t %) to) (drop i pts))))]
     (if (seq in) [(when (pos? i) (nth pts (dec i))) in] [nil []])))
 
 (defn- span-points
@@ -792,20 +793,24 @@
 
 (defn- counter-increase
   "A counter's growth over [from, to] from its points or buckets `pts`: {:increase :partial :why},
-   nil where none covers the span. The growth into the span's first reading is counted from the
-   reading before the span, or from 0 where the unit appeared in the span — its counter counts
-   from its creation, which came before its first reading even where its appearance was recorded
-   at that reading's own time, so the 0 is placed before it and its step is always counted. :why from `shortfall-why` where the unit was live — from `live-from` (or
-   from) to `live-to` (or to) — longer than its readings span: before its first (a bucket is read
-   at its end) with nothing before it, or after its last."
+   nil where none is read in the span. Whether the unit was created in the span is decided first,
+   from its appearance `live-from` in [from, to): then its counter counts from 0 at its creation,
+   which came before its first reading even where both were recorded at one time — so every
+   reading from `from` on is counted from a 0 placed before them, a reading at `from` itself
+   included, and never a baseline taken from a reading. Otherwise the growth into the span's first
+   reading is counted from the reading before it. Readings are those `span-split` takes: a raw
+   reading taken after `to` is never counted, so growth after a landing is never charged to it.
+   :why from `shortfall-why` where the unit was live — from `live-from` (or from) to `live-to` (or
+   to) — longer than its readings span: before its first (a bucket is read at its end) with
+   nothing before it, or after its last."
   [pts from to live-from live-to]
-  (let [[before in] (span-split pts from to)]
+  (let [created? (and live-from (<= from live-from) (< live-from to))
+        [before in] (if created? [nil (second (span-split pts (dec from) to))] (span-split pts from to))]
     (when (seq in)
       (let [lf (max from (or live-from from))
             lt (min to (or live-to to))
-            created? (and (nil? before) live-from (>= live-from from))
-            ps (cond before (into [before] in)
-                     created? (into [{:t (min live-from (dec (:t (first in)))) :v 0}] in)
+            ps (cond created? (into [{:t (min live-from (dec (:t (first in)))) :v 0}] in)
+                     before (into [before] in)
                      :else in)
             {:keys [increase partial]} (series/increase ps)
             head (if (or before created?) 0 (max 0 (- (p-end (first in)) lf)))

@@ -673,3 +673,23 @@
         f (:mean-mem row)]
     (is (close? 1e9 (fig-v f)) "a reading 2 s late covers back to the one before it")
     (is (not (str/includes? (str (:partial f)) "no memory reading covers")))))
+
+(defn- cpu-landing [from to unit pts evs]
+  (let [m (sut/model (-> input
+                         (assoc :history {[unit :unit/cpu-usec nil] pts} :events evs)
+                         (assoc-in [:records :workstreams 0 :landings]
+                                   [{:at from :landed-as "a" :title "a"} {:at to :landed-as "b" :title "b"}])))]
+    (first (get-in m [:landed :rows]))))
+
+(deftest creation-at-the-span-s-start-counts-from-zero
+  (let [row (cpu-landing (t 20) (t 22) run-scope [{:t (t 20) :v 5e6} {:t (t 21) :v 8e6}]
+                         [{:at (t 20) :unit run-scope :event :appeared}])]
+    (is (close? 8 (fig-v (:cpu-seconds row))) "0 at its creation, then 5 and 8 — not the first reading as baseline")))
+
+(deftest a-raw-reading-after-a-landing-is-not-charged-to-it
+  (let [pts [{:t (t 20) :v 0} {:t (t 21) :v 15e6}]
+        evs [{:at (t 1) :unit service :event :appeared}]
+        first-row (cpu-landing (t 20) (+ (t 20) 5000) service pts evs)
+        second-row (cpu-landing (+ (t 20) 5000) (+ (t 20) 10000) service pts evs)]
+    (is (not (close? 15 (fig-v (:cpu-seconds first-row)))) "growth read at t21 is after this landing")
+    (is (not (close? 15 (fig-v (:cpu-seconds second-row)))) "nor after this one: neither charges it")))
