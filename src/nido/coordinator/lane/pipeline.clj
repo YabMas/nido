@@ -30,6 +30,7 @@
    [nido.coordinator.lane.landing :as landing]
    [nido.coordinator.lane.reentry :as reentry]
    [nido.coordinator.record.drain :as drain]
+   [nido.coordinator.record.establish :as establish]
    [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.standing :as standing]
@@ -115,6 +116,11 @@
    :slice-implemented
    :slice-reviewed
    :slice-cleared
+   ;; An Establish workstream's session proposed an outcome the person can decide now
+   ;; (record-establish's `establish-position`): ranked above every halt but a blocker or open
+   ;; findings, and above its close, so a landed workstream awaiting confirmation is the person's
+   ;; move rather than shipped. Every other Establish position leaves it on the standard arc.
+   :establish-proposed
    :intake
    :unplaceable])
 
@@ -206,7 +212,9 @@
     :review :review-analysis :improvement-decision :improvement-landed
     :blocker :blocker-answered :retraction
     :findings :pr-opened :ship-submitted :landing :merged :phase-gate :layer-completed
-    :qa-plan :qa-walk :sent-back})
+    :qa-plan :qa-walk :sent-back
+    ;; An Establish workstream's records: the standard arc places it while it stress-tests.
+    :establish :establish-proposed :establish-rejected :establish-concluded})
 
 (def ^:private stage-of-kind
   "Which stage of the arc each entry kind belongs to.
@@ -654,7 +662,7 @@
    a position is always answerable by pointing at an entry."
   [{:keys [closed? closed-outcome findings-open? blocker-seq retraction ks decided? approved?
            cleared? re-entry trail-records layers triage-unaccepted? class-position
-           merge-granted? review-passed? lands-pr? qa-state qa-product?]}]
+           merge-granted? review-passed? lands-pr? qa-state qa-product? establish-position]}]
   ;; THE CLAMP. The four trail clauses below place a stage by whether a kind is
   ;; present in the index, and an index is append-only — so each of them, once
   ;; true, is true for ever. `re-entry` is the reading that says how far up the
@@ -698,6 +706,12 @@
         ;; or a caller that read none — the fold places what it always placed.
         qa-holds?      (contains? #{:owed :failed} qa-state)]
     (cond
+    ;; An Establish workstream whose decidable proposal awaits the person is theirs to decide,
+    ;; whatever else its records say — its own landing closed it, and the proposal waited for
+    ;; that — unless a question is already put to them or findings stand open.
+    (and (= :establish-proposed establish-position) (not blocker-seq) (not findings-open?))
+    :establish-proposed
+
     ;; :closed is the authority on `done`, and a :merged entry is NOT: every
     ;; :merged stays in the ledger for ever, while a phase plan and a findings
     ;; round both reopen a workstream after one. The close's OUTCOME is what
@@ -810,7 +824,8 @@
 
    Read from the same facts `place` read, so the record a gate asks from is the one that put
    the workstream there — never a second, per-kind reading of the ledger."
-  [pos {:keys [blocker-seq re-entry trail-records verdict-seq drain-records lands-pr?]}]
+  [pos {:keys [blocker-seq re-entry trail-records verdict-seq drain-records lands-pr?
+              establish-records]}]
   (case pos
     :blocked            blocker-seq
     :design-invalidated (get-in re-entry [:because :seq])
@@ -823,6 +838,7 @@
     :release-candidate  (:seq (last (filter #(= :review (:kind %)) trail-records)))
     :recipe-proposed    (:proposal drain-records)
     :drain-exhausted    (:census drain-records)
+    :establish-proposed (:proposal establish-records)
     nil))
 
 (def ^:private next-by-position
@@ -902,6 +918,8 @@
    ;; owing it read stalled, its Wake reaching the one conductor that cannot clear it.
    :slice-reviewed    {:stage :land                  :mode :human}
    :slice-cleared     {:stage :land                  :mode :human}
+   ;; An Establish proposal: the person confirms or rejects it on the Establish tab.
+   :establish-proposed {:stage :decide-establish     :mode :human}
    :shipped           nil
    :unplaceable       nil})
 
@@ -1335,6 +1353,11 @@
                   :drain-records  (when (drain/drain? whole)
                                     {:proposal (:seq (last (drain/pending-proposals whole)))
                                      :census   (:seq (drain/newest-census whole))})
+                  ;; record-establish's one reading of where an Establish workstream stands, and
+                  ;; the proposal that placed it there.
+                  :establish-position (establish/establish-position whole)
+                  :establish-records  (when (establish/establish? whole)
+                                        {:proposal (:seq (establish/pending-proposal whole))})
                   :closed?        (some? (or closed settled))
                          :closed-outcome (:outcome closed)
                          :trail-records  trail

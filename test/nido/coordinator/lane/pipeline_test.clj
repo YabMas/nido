@@ -13,6 +13,7 @@
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.lane.reentry :as reentry]
    [nido.coordinator.lane.pipeline :as p]
+   [nido.coordinator.record.establish :as establish]
    [nido.platform.project :as project]))
 
 (defn- with-tmp [f]
@@ -1668,3 +1669,36 @@
     (is (p/activated? (update slice :entries conj {:seq 2 :kind :deactivated} {:seq 3 :kind :activated}))))
   (is (not (p/activated? {:entries [{:seq 1 :kind :scratch}]})) "anything else needs an :activated entry")
   (is (p/activated? {:entries [{:seq 1 :kind :scratch} {:seq 2 :kind :activated}]})))
+
+;; ── an Establish workstream ─────────────────────────────────────────────────
+
+(def ^:private an-established-outcome
+  {:outcome    :established
+   :pattern    "every reader goes through the door"
+   :edge-cases ["a reader inside the door"]
+   :leverages  {:own-landing? true :commits []}
+   :counter    {:command "bb countdown"}})
+
+(deftest an-establish-workstream-is-placed-by-the-standard-arc-until-a-proposal-is-decidable
+  (with-tmp
+    (fn [_]
+      (let [id (establish/start-establish! :nido "readers go through the door")]
+        (is (= :intake (:at (p/of :nido id))) "stress-testing: the standard arc places it")
+        (let [n (:seq (establish/propose-outcome! :nido id an-established-outcome))]
+          (is (= :intake (:at (p/of :nido id)))
+              "a proposal leveraging a landing not yet recorded is not the person's to decide")
+          (ws/append-entry! :nido id {:kind :merged}
+                            (pr-str {:format :merged :commit "abcdef1234" :url "u" :title "t"}))
+          (ws/close! :nido id :done)
+          (let [pos (p/of :nido id)]
+            (is (= :establish-proposed (:at pos))
+                "landed and closed, its decidable proposal is the person's move, not shipped")
+            (is (= {:stage :decide-establish :mode :human} (select-keys (:next pos) [:stage :mode])))
+            (is (= n (:placed-by pos)))))))))
+
+(deftest no-other-workstream-reads-establish-proposed
+  (with-tmp
+    (fn [_]
+      (let [id (:id (ws/create! :nido {:external-refs []}))]
+        (ws/close! :nido id :done)
+        (is (= :shipped (:at (p/of :nido id))))))))
