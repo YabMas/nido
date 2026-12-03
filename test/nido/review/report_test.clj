@@ -1234,6 +1234,24 @@
     (is (= ["f1" "f2"] (mapv :id rulings))
         "a finding the warden passed over was still decided, so it is still a ruling")))
 
+(deftest a-ruling-names-the-class-the-warden-put-it-in
+  ;; Which findings the warden read as one class is what a sweep's scope is
+  ;; judged against. Absent from the report, a reader rebuilds it from the
+  ;; warden's prompt.
+  (let [r (drive
+           [{:event :run-started :run-id "r" :cwd "/w" :base "main" :at "t0"}
+            {:event :phase-started :iter 1 :phase :review :at "t1"}
+            {:event :phase-finished :iter 1 :phase :review :at "t2" :ctx {:findings []}}
+            {:event :phase-started :iter 1 :phase :warden :at "t3"}
+            {:event :phase-finished :iter 1 :phase :warden :at "t4"
+             :ctx {:warden   {:decision :continue}
+                   :findings [{:id "f1" :title "one envelope" :handle "f1"
+                               :disposition :fix :sweep true}
+                              {:id "f2" :title "another envelope" :handle "f2"
+                               :disposition :fix :class-of "f1"}]}}])
+        rulings (-> r :rounds first :phases (nth 1) :rulings)]
+    (is (= [nil "f1"] (mapv :class-of rulings)))))
+
 (deftest a-warden-that-could-not-rule-rules-on-nothing
   ;; A rate-limited or unparseable warden leaves the round's findings exactly as
   ;; the reviewers raised them — undecided. Listing them as rulings would report

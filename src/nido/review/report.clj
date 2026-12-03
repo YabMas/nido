@@ -542,6 +542,10 @@
    sweep's scope being wrong, and an instance reported next round is the sweep
    not having happened.
 
+   :class-of is the handle of the finding the warden named this one a sibling
+   of — the class a sweep's scope is read against. Without it, which findings
+   the warden counted as one class is recoverable only from its prompt.
+
    :duplicate-of is the finding a `duplicate` close repeats. The close holds its
    layer open for as long as that finding is owed, so whether the layer should
    have converged is answered by the target's ruling, and this is how a reader
@@ -552,7 +556,7 @@
    branch arrived with from ones the loop made — see
    `verdict/settled-the-loop-made`."
   [:id :handle :same-as :owner-layer :disposition :authority :of :duplicate-of
-   :because :sweep :introduced-by-round])
+   :because :sweep :class-of :introduced-by-round])
 
 (defn- rulings
   "One entry per finding the warden's decision was applied to, projected to
