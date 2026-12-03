@@ -854,3 +854,40 @@
           (is (= {:t held :v 300} (peek h))
               "13 minutes old and not yet aggregated — an open pass can hold its minute back — so read raw")))
       (finally (fs/delete-tree root)))))
+
+(deftest memory-now-is-read-from-the-current-life-alone
+  (let [m (sut/model (assoc input
+                            :history {[service :unit/mem-bytes nil] [{:t (t 20) :v 1e9}]}
+                            :events [{:at (t 1) :unit service :event :appeared}
+                                     {:at (t 21) :unit service :event :vanished}
+                                     {:at (t 23) :unit service :event :appeared}]))
+        f (:mem-now (unit-row m service))]
+    (is (str/includes? (str (:unavailable f)) "not read since it appeared again")
+        "the 1 GB was read in its earlier life; nothing has read what it holds now")
+    (is (nil? (:value f)))))
+
+(deftest a-landing-read-from-io-buckets-says-its-grain
+  (let [B (* 60000 (quot (t 10) 60000))
+        m (sut/model (-> input
+                         (assoc :history {[service :unit/cpu-usec nil] [{:t (+ B 15000) :v 0} {:t (+ B 45000) :v 3e6}]
+                                          [service :unit/io-read-bytes nil]
+                                          [{:t B :width 60000 :min 0 :max 100 :sum 100 :count 4 :last 100}]})
+                         (assoc-in [:records :workstreams 0 :landings]
+                                   [{:at (+ B 10000) :landed-as "a" :title "a"} {:at (+ B 50000) :landed-as "b" :title "b"}])))
+        row (first (get-in m [:landed :rows]))]
+    (is (= "b" (:landed-as row)))
+    (is (str/includes? (str (:grain row)) "counted whole")
+        "its I/O is read from a minute bucket, so the bucket each end falls in is counted whole")))
+
+(deftest a-recreated-cluster-s-gauges-are-read-from-its-current-life
+  (let [m (sut/model (assoc input
+                            :history {[pg-scope :pg/connections nil] [{:t (t 20) :v 12}]
+                                      [pg-scope :pg/db-size-bytes "brian"] [{:t (t 20) :v 5e9}]}
+                            :events [{:at (t 1) :unit pg-scope :event :appeared}
+                                     {:at (t 21) :unit pg-scope :event :vanished}
+                                     {:at (t 23) :unit pg-scope :event :appeared}]))
+        [db] (:databases m)]
+    (is (str/includes? (str (:unavailable (:connections (unit-row m pg-scope)))) "not read since it appeared again"))
+    (is (= "brian" (:label db)))
+    (is (str/includes? (str (:unavailable (get-in db [:figures :size]))) "not read since it appeared again")
+        "its size was read in the cluster's earlier life")))

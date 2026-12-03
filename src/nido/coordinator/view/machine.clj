@@ -885,6 +885,17 @@
       (if (seq whys) (partial-fig (g increase) (str/join "; " whys)) (g increase)))
     (unavailable "no reading in this window")))
 
+(defn- current-life-start
+  "Where a live unit's current life began, when an earlier life of the same scope name came before
+   it: a reading taken before then — or a bucket starting before it, which may hold the earlier
+   life's — is not a value it holds now. nil where it is not running or has only one life."
+  [lives live?]
+  (when (and live? (> (count lives) 1)) (first (peek lives))))
+
+(defn- in-current-life [pts cur-a] (if cur-a (filterv #(>= (:t %) cur-a) pts) pts))
+
+(defn- since-why [cur-a what] (str what " was not read since it appeared again at " (iso cur-a)))
+
 (defn- unit-figures [unit {:keys [history series events-of tier now window-from window-bounds newest-pass]}]
   (let [h (fn [m] (get history [unit m nil] []))
         w (fn [m] (get series [unit m nil] []))
@@ -908,12 +919,17 @@
                   (boolean (some-> (peek (h :unit/mem-bytes)) p-end (> (- now (* 2 fast-ms))))))
         vanished (when-not live? vanished)
         mem (h :unit/mem-bytes)
+        ;; Its memory now is read only from its current life: a recreated scope's readings from
+        ;; an earlier life, or a bucket reaching back into one, are not what it holds now.
+        cur-a (current-life-start lives live?)
+        cur-mem (in-current-life mem cur-a)
         win-mem (w :unit/mem-bytes)
         owner (owner-of unit)]
     (cond-> {:unit unit :owner owner :live? live? :appeared appeared :vanished vanished :lives lives
              :mem-now (cond (not live?) (unavailable (str "not running" (when vanished (str " — it vanished at " (iso vanished)))))
                             (empty? mem) (unavailable "memory.current was never read")
-                            :else (now-figure mem now "memory.current was never read"))
+                            (empty? cur-mem) (unavailable (since-why cur-a "memory.current"))
+                            :else (now-figure cur-mem now "memory.current was never read"))
              :mem-peak (lifetime (h :unit/mem-peak-bytes) vanished identity "memory.peak was never read for it")
              :cpu-seconds (lifetime (h :unit/cpu-usec) vanished #(/ % 1e6) "cpu.stat was never read for it")
              :cpu-seconds-window (window-increase (w :unit/cpu-usec) #(/ % 1e6) tier now nil window-from (second window-bounds) lives newest-pass)
@@ -931,8 +947,10 @@
                                     (partial-fig (figure-value m) (str/join "; " whys))
                                     m)))}
       (= :database (:lane owner))
-      (assoc :connections (lifetime (h :pg/connections) nil identity "its connections were never read")
-             :max-connections (lifetime (h :pg/max-connections) nil identity "its connection limit was never read")))))
+      (assoc :connections (lifetime (in-current-life (h :pg/connections) cur-a) nil identity
+                                    (if (and cur-a (seq (h :pg/connections))) (since-why cur-a "its connections") "its connections were never read"))
+             :max-connections (lifetime (in-current-life (h :pg/max-connections) cur-a) nil identity
+                                        (if (and cur-a (seq (h :pg/max-connections))) (since-why cur-a "its connection limit") "its connection limit was never read"))))))
 
 (def ^:private jvm-metrics
   {:heap-used :jvm/heap-used-bytes :heap-capacity :jvm/heap-capacity-bytes
@@ -943,17 +961,23 @@
 (defn- labelled-rows
   "One row per member of a unit — a JVM by its pid, a database by its name — each with the
    newest value of its own series for every metric in `metrics` (unavailable where its series
-   holds none), and its memory, CPU and I/O unavailable: those are its unit's."
-  [history metrics]
+   holds none, or none since its unit appeared again — `current-life-start`), and its memory, CPU
+   and I/O unavailable: those are its unit's."
+  [history metrics events-of]
   (let [ms (set (vals metrics))
         members (sort (distinct (for [[u m l] (keys history) :when (and l (ms m))] [u l])))]
-    (vec (for [[u l] members]
+    (vec (for [[u l] members
+               :let [{:keys [live? lives]} (events-of u)
+                     cur-a (current-life-start lives live?)]]
            {:unit u :owner (owner-of u) :label l
             :figures (merge
-                      (into {} (for [[k m] metrics]
-                                 [k (if-let [p (peek (get history [u m l]))]
+                      (into {} (for [[k m] metrics
+                                     :let [all (get history [u m l] [])]]
+                                 [k (if-let [p (peek (in-current-life all cur-a))]
                                       (if (:partial p) (partial-fig (pv p) "the reading missed part of what it counts") (pv p))
-                                      (unavailable (str "no " (subs (str m) 1) " reading for this member")))]))
+                                      (unavailable (if (and cur-a (seq all))
+                                                     (since-why cur-a (str "its " (subs (str m) 1)))
+                                                     (str "no " (subs (str m) 1) " reading for this member"))))]))
                       (zipmap [:mem-now :mem-peak :cpu-seconds :io-read :io-write]
                               (repeat (unavailable member-why))))}))))
 
@@ -1055,7 +1079,9 @@
                                     ufs)
                               none))
              mems (keep (fn [{:keys [unit]}] (seq (inside unit :unit/mem-bytes))) ufs)
-             grain (some #(some bucket? %) (concat mems (keep (fn [{:keys [unit]}] (seq (within unit :unit/cpu-usec))) ufs)))
+             grain (some #(some bucket? %) (concat mems (for [{:keys [unit]} ufs
+                                                               m [:unit/cpu-usec :unit/io-read-bytes :unit/io-write-bytes]]
+                                                           (within unit m))))
              ;; The span the memory readings counted: [from, to] widened to the whole of each bucket
              ;; an end falls in, the same for every unit so their means still sum.
              mem-buckets (filter bucket? (apply concat mems))
@@ -1239,8 +1265,8 @@
        :owners (vec (sort-by (juxt #(- (or (figure-value (:mem-now %)) -1))
                                    #(- (or (figure-value (:cpu-seconds-window %)) 0)))
                              ufs))
-       :jvms (labelled-rows history jvm-metrics)
-       :databases (labelled-rows history db-metrics)
+       :jvms (labelled-rows history jvm-metrics (:events-of ctx))
+       :databases (labelled-rows history db-metrics (:events-of ctx))
        :rollups {:workstreams (if records-ok?
                                 {:rows (vec (sort-by #(- (or (figure-value (:cpu-seconds %)) 0))
                                                      (for [[k us] by-ws
