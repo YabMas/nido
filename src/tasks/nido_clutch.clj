@@ -5,6 +5,9 @@
      bb nido:clutch:list
      bb nido:clutch:adopt [:band [lo hi]] [:install false]
      bb nido:clutch:split :name <clutch> :projects [<p> …] [:band [lo hi]] [:install false]
+     bb nido:clutch:export :to <dir>
+     bb nido:clutch:import :from <dir> [:name <c>] [:band [lo hi]] [:projects {<p> <dir>}] [:remote-host <h>] [:install false]
+     bb nido:clutch:moved-away :name <clutch> [:host <ssh host> :home <its home there>]
      bb nido:phonehome :kind defect|daily-report :body <text>
 
    A COMPOSITION ROOT. What adopt and split change that another module keeps, they change through
@@ -20,6 +23,7 @@
    [babashka.process :as p]
    [cheshire.core :as json]
    [clojure.edn :as edn]
+   [clojure.pprint]
    [clojure.string :as str]
    [clojure.walk]
    [nido.boot.intake :as intake]
@@ -1108,6 +1112,359 @@
       (catch clojure.lang.ExceptionInfo e
         (if (:refused (ex-data e))
           (do (println (str "split REFUSED · " (ex-message e))) (exit! 1))
+          (throw e))))))
+
+;; ── export / import: carrying a clutch to another machine ────────────────────
+
+(def ^:private dropped-on-export
+  "What of a home is machine-local and made again where it runs, relative to the home: export
+   leaves it behind. Session homes (session:up writes them), the installed releases (import
+   installs one), the core's socket and its record of the release that served and of the host's
+   boot, the casualties of this host's boots, locks, the desk's record of where the person sits
+   relative to this host, the tab titles and the cd hand-off. Credentials leave the home separately
+   (`export`'s secrets/), for the target's own backend."
+  ["sessions" "core/releases" "core/current" "core/previous" "core/core.sock" "core/release.edn"
+   "core/host-boot.edn" "casualties" "locks" "desk" "secrets" "tab-titles.tsv" ".last-cd"])
+
+(defn- export-exclusions
+  "Every path under `home` export leaves behind, relative to it: `dropped-on-export`, every
+   checkout found under it (a jj workspace's or git worktree's root, which its repository on this
+   machine records and none on another would), every cluster's data directory (a cluster's files
+   are not portable between hosts), and every pid, lock and socket file. Read by walking the home
+   without following links."
+  [home]
+  (let [found (atom (set dropped-on-export))
+        rel   #(str (fs/relativize home %))]
+    (fs/walk-file-tree
+     home {:pre-visit-dir (fn [d _]
+                            (let [r (when (not= (str d) (str home)) (rel d))]
+                              (cond
+                                (and r (@found r)) :skip-subtree
+                                (= "pg-data" (str (fs/file-name d))) (do (swap! found conj r) :skip-subtree)
+                                (or (fs/regular-file? (fs/path d ".jj" "repo")) (fs/regular-file? (fs/path d ".git")))
+                                (do (swap! found conj r) :skip-subtree)
+                                (or (fs/directory? (fs/path d ".jj")) (fs/directory? (fs/path d ".git"))) :skip-subtree
+                                :else :continue)))
+           :visit-file (fn [f _]
+                         (let [n (str (fs/file-name f))]
+                           (when (or (= "pid" n) (re-find #"\.(pid|lock|sock)$" n))
+                             (swap! found conj (rel f))))
+                         :continue)
+           :visit-file-failed (fn [_ _] :continue)})
+    (vec (sort @found))))
+
+(defn- under-dir? [dir path]
+  (let [d (str (fs/canonicalize dir)) p (str (fs/canonicalize path))]
+    (or (= d p) (str/starts-with? p (str d "/")))))
+
+(defn- hostname []
+  (str/trim (:out (p/sh "hostname"))))
+
+(defn- rsync!
+  "Copy directory `from`'s contents into `to` with rsync, leaving out `excludes`, each a path
+   relative to `from`. Refuses when rsync fails."
+  [from to excludes]
+  (let [ex (fs/create-temp-file {:prefix "nido-export-" :suffix ".txt"})]
+    (try
+      (spit (str ex) (str/join "\n" (map #(str "/" %) excludes)))
+      (fs/create-dirs to)
+      (let [r (p/shell {:continue true :out :string :err :string}
+                       "rsync" "-a" (str "--exclude-from=" ex) (str from "/") (str to "/"))]
+        (when-not (zero? (:exit r))
+          (refuse! (str "copying " from " failed: " (str/trim (str (:err r)))))))
+      (finally (fs/delete-if-exists ex)))))
+
+(defn- du [dir]
+  (some-> (p/shell {:continue true :out :string :err :string} "du" "-sh" (str dir)) :out
+          str/trim (str/split #"\s+") first))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  export-cmd
+  "`bb nido:clutch:export :to <dir>`, acting for the clutch to carry (NIDO_HOME): write into `dir`,
+   which must not exist, everything another machine's `bb nido:clutch:import` needs to run this
+   clutch there — `home/`, a copy of the home less what is machine-local and made again where it
+   runs (`export-exclusions`); `secrets/`, each credential the clutch keeps, one 0600 file per
+   service; and `manifest.edn`, the clutch's name, band, sources and whether it is the mothership,
+   where it was (host, user home, machine directory, home) and each project's checkout and
+   worktrees directory here. Changes nothing of the clutch itself: it keeps running here until
+   another machine's import is verified and `bb nido:clutch:moved-away` records it gone. Refused
+   while the clutch's services, sessions or any process recorded under its home run. Exits 1 on a
+   refusal."
+  [& args]
+  (let [[_ opts] (task-args/split-args args)]
+    (try
+      (let [[tag c] (clutch/current)
+            _    (case tag
+                   :legacy  (refuse! "this machine is not yet adopted — adopt it first (bb nido:clutch:adopt), or set NIDO_HOME to the clutch to carry")
+                   :refused (refuse! (:why c))
+                   nil)
+            to   (some-> (:to opts) str fs/absolutize str)
+            home (:home c)]
+        (when-not to (refuse! "name where the export goes: :to <dir>"))
+        (when (fs/exists? to) (refuse! (str to " exists — name a directory that does not")))
+        (when (under-dir? home (fs/parent to)) (refuse! (str to " lies inside the home it would copy")))
+        (when-let [running (seq (services-running))]
+          (refuse! (str (:name c) "'s services run: " (str/join ", " (map name running))
+                        " — bb nido:halt, then stop them (bb nido:core:stop, and the intake and dashboard)")))
+        (when-let [sessions (seq (running-sessions nil))]
+          (refuse! (str "sessions run: " (str/join ", " sessions) " — bring them down first")))
+        (when-let [running (seq (running-in home [home]))]
+          (refuse! (str "processes run out of " (str/join ", " running)
+                        " — bring their sessions down, let their turns end and stop their clusters first")))
+        (let [registry (project/list-projects)
+              projects (into (sorted-map)
+                             (for [[pn e] registry :let [dir (str (:directory e))]]
+                               [(str pn) {:directory dir
+                                          :worktrees (str (lifecycle/worktrees-dir (str pn) dir))}]))
+              creds    (into (sorted-map) (keep (fn [svc] (some->> (secrets/read-secret svc) (vector svc)))) legacy-secrets)
+              excludes (export-exclusions home)
+              owned    (vec (for [[src owner] (:sources (edn/read-string (slurp (clutch/clutches-file (:machine c)))))
+                                  :when (= owner (:name c))]
+                              src))]
+          (println "export ·" (:name c) "from" home "→" to)
+          (rsync! home (str (fs/path to "home")) excludes)
+          (let [sd (fs/path to "secrets")]
+            (fs/create-dirs sd {:posix-file-permissions (fs/str->posix "rwx------")})
+            (doseq [[svc v] creds]
+              (fs/create-file (fs/path sd svc) {:posix-file-permissions (fs/str->posix "rw-------")})
+              (spit (str (fs/path sd svc)) v)))
+          (spit (str (fs/path to "manifest.edn"))
+                (with-out-str
+                  (clojure.pprint/pprint
+                   {:clutch      (:name c)
+                    :band        (:band c)
+                    :mothership? (boolean (:mothership? c))
+                    :sources     owned
+                    :source      {:host      (hostname)
+                                  :user-home (System/getProperty "user.home")
+                                  :machine   (str (:machine c))
+                                  :home      (str home)}
+                    :projects    projects
+                    :secrets     (vec (keys creds))
+                    :left-behind excludes
+                    :exported-at (str (java.time.Instant/now))})))
+          (println "export ·" (count excludes) "machine-local path(s) left behind ·" (count creds) "credential(s)")
+          (println "export ok ·" (du to) "in" to)))
+      (catch clojure.lang.ExceptionInfo e
+        (if (:refused (ex-data e))
+          (do (println (str "export REFUSED · " (ex-message e))) (exit! 1))
+          (throw e))))))
+
+(defn- rebased-dir
+  "Directory `dir` of the source machine as it lies on this one: the same path under this user's
+   home where it lay under the source user's home `src-user-home`, else the same path."
+  [src-user-home dir]
+  (let [here (System/getProperty "user.home")]
+    (if (or (= dir src-user-home) (str/starts-with? dir (str src-user-home "/")))
+      (str here (subs dir (count src-user-home)))
+      dir)))
+
+(defn- moves-for
+  "The relocation an import makes, {source directory → directory here}: the source home to `home`,
+   each project's checkout to `dirs`' (project → its checkout here) and its worktrees directory to
+   the one session.edn's default or relative form names here — any other, under this user's home as
+   it lay under the source user's — and the source machine directory to `home` too — a path written
+   before the home had a clutch's name, as the source's rehomer reads it — less its homes/, which
+   holds other clutches' homes, kept as written."
+  [{:keys [source projects]} home dirs]
+  (let [{src-home :home src-machine :machine} source]
+    (into {(str src-machine "/homes") (str src-machine "/homes")
+           src-machine                home
+           src-home                   home}
+          (for [[pn {:keys [directory worktrees]}] projects
+                :let [to (get dirs pn)]
+                :when (and directory to)
+                [from dst] [[directory to]
+                            [worktrees
+                             (cond
+                               ;; the default, <parent>/<project>-worktrees, beside the checkout here
+                               (= worktrees (str (fs/path (fs/parent directory) (str pn "-worktrees"))))
+                               (str (fs/path (fs/parent to) (str pn "-worktrees")))
+                               (or (= worktrees directory) (str/starts-with? worktrees (str directory "/")))
+                               (str to (subs worktrees (count directory)))
+                               :else (rebased-dir (:user-home source) worktrees))]]
+                :when from]
+            [from dst]))))
+
+(def ^:private kept-binary
+  "Directories under a home whose files are never text: the image stores and the core's store, which
+   `relocate-store!` rewrites row by row."
+  #{"core/images" "chats/images" "qa/screenshots" "core"})
+
+(defn- relocate-files!
+  "Rewrite, in place, every text file under `home` that names a path `moves` relocates, through
+   platform-clutch's relocator: a regular file, not under `kept-binary`'s image stores, not the core
+   store, holding no NUL in its first 8 KiB. Its modification time is kept. Answers how many it
+   rewrote."
+  [home moves]
+  (let [r     (clutch/relocator moves)
+        ks    (keys moves)
+        n     (atom 0)
+        skip? (fn [f] (let [rel (str (fs/relativize home f))]
+                        (or (some #(str/starts-with? rel (str % "/")) (disj kept-binary "core"))
+                            (re-find #"^core/core\.db" rel))))]
+    (fs/walk-file-tree
+     home {:visit-file
+           (fn [f _]
+             (when (and (fs/regular-file? f {:nofollow-links true}) (not (skip? f)))
+               (let [bs (fs/read-all-bytes f)]
+                 (when-not (some zero? (take 8192 bs))
+                   (let [s (String. ^bytes bs "UTF-8")]
+                     (when (some #(str/includes? s %) ks)
+                       (let [s' (r s)]
+                         (when (not= s s')
+                           (let [t (fs/last-modified-time f)]
+                             (spit (str f) s')
+                             (fs/set-last-modified-time f t)
+                             (swap! n inc)))))))))
+             :continue)
+           :visit-file-failed (fn [_ _] :continue)})
+    @n))
+
+(defn- relocate-store!
+  "Rewrite, in a JVM, every text column of the core store under `home` that names a path `moves`
+   relocates, through platform-clutch's relocator, in one transaction, and fold the write-ahead log
+   back into the store. Answers {table rows rewritten}."
+  [home moves]
+  (let [db   (str home "/core/core.db")
+        form (pr-str
+              `(do (require 'nido.platform.clutch 'next.jdbc)
+                   (let [r#    ((resolve 'nido.platform.clutch/relocator) ~moves)
+                         ks#   ~(vec (keys moves))
+                         c#    ((resolve 'next.jdbc/get-connection) {:dbtype "sqlite" :dbname ~db})
+                         ex#   (resolve 'next.jdbc/execute!)
+                         cols# [["events" "data"] ["commands" "outcome"] ["workstreams" "state"]
+                                ["entries" "content"] ["records" "content"] ["summaries" "data"]]
+                         done# (atom {})]
+                     (try
+                       (.setAutoCommit c# false)
+                       (doseq [[t# col#] cols#
+                               k# ks#
+                               row# (ex# c# [(str "SELECT rowid AS id, " col# " AS v FROM " t# " WHERE instr(" col# ", ?) > 0") k#]
+                                         {:builder-fn (resolve 'next.jdbc.result-set/as-unqualified-lower-maps)})
+                               :let [v# (:v row#) v2# (r# v#)]
+                               :when (not= v# v2#)]
+                         (ex# c# [(str "UPDATE " t# " SET " col# " = ? WHERE rowid = ?") v2# (:id row#)])
+                         (swap! done# update t# (fnil inc 0)))
+                       (.commit c#)
+                       (ex# c# ["PRAGMA wal_checkpoint(TRUNCATE)"])
+                       (prn @done#)
+                       (finally (.close c#))))))
+        r    (p/shell {:continue true :dir (core/nido-source-dir) :out :string :err :string}
+                      "clojure" "-M" "-e" form)]
+    (when-not (zero? (:exit r))
+      (refuse! (str "relocating the core store's rows failed: " (str/trim (str (:err r))))))
+    (edn/read-string (last (str/split-lines (str/trim (:out r)))))))
+
+(defn- store-secrets-child!
+  "The child's half of an import, acting for the imported clutch: store each credential read from
+   stdin ({service value}) through platform-secrets, in this machine's backend."
+  []
+  (doseq [[svc v] (edn/read-string (slurp *in*))]
+    (let [r (secrets/store-secret! svc v)]
+      (when-not (zero? (:exit r)) (throw (ex-info (str "storing " svc " failed: " (:err r)) {})))))
+  (println "import · stored the clutch's credentials"))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  import-cmd
+  "`bb nido:clutch:import :from <dir> [:name <c>] [:band [lo hi]] [:projects {<p> <checkout> …}]
+   [:remote-host <ssh host>] [:install false]`: run here a clutch another machine's
+   `bb nido:clutch:export` wrote into `dir` (copied here whole). Its home is moved into this machine
+   directory's homes/ — under its own name unless given another — every path its files and core
+   store name under the source's home or a project's checkout or worktrees relocated to this
+   machine's (`moves-for`; each checkout here is given, else the source's under this user's home),
+   the clutch registered with its band and sources — as the mothership where it was one and this
+   machine has none — its credentials stored in this machine's backend, and its services installed
+   from the nido checkout its projects name. With :remote-host, the host this machine reaches the
+   source by, an imported mothership lists the source machine as one whose clutches phone it home.
+   Refused on a machine whose directory still holds a home not yet adopted, where the home or the
+   name exists, for a band register! would refuse and for a checkout that does not exist here.
+   Exits 1 on a refusal."
+  [& args]
+  (let [[_ opts] (task-args/split-args args)]
+    (try
+      (let [from (some-> (:from opts) str fs/absolutize str)
+            _    (when-not (and from (fs/exists? (fs/path from "manifest.edn")) (fs/directory? (fs/path from "home")))
+                   (refuse! (str "name an export: :from <dir> holding manifest.edn and home/ (bb nido:clutch:export)")))
+            man  (edn/read-string (slurp (str (fs/path from "manifest.edn"))))
+            m    (machine)
+            nm   (or (some-> (:name opts) name) (:clutch man))
+            band (or (:band opts) (:band man))
+            home (clutch/home-of m nm)
+            adopted? (fs/exists? (clutch/clutches-file m))
+            given (into {} (map (fn [[k v]] [(name k) (str v)])) (:projects opts))
+            dirs  (into (sorted-map) (for [[pn {:keys [directory]}] (:projects man)]
+                                       [pn (or (get given pn) (rebased-dir (get-in man [:source :user-home]) directory))]))]
+        (when (and (not adopted?) (fs/exists? m) (seq (remove #(= "homes" (str (fs/file-name %))) (fs/list-dir m))))
+          (refuse! (str m " holds a home not yet adopted — adopt it (bb nido:clutch:adopt), or move it aside, first")))
+        (when (fs/exists? home) (refuse! (str home " exists")))
+        (when-let [missing (seq (for [[pn d] dirs :when (not (fs/directory? d))] (str pn " (" d ")")))]
+          (refuse! (str "no checkout here for " (str/join ", " missing) " — clone it, or name it with :projects {<p> <dir>}")))
+        (when (and (:mothership? man) adopted? (clutch/mothership))
+          (refuse! (str "this machine already has a mothership (" (pr-str (clutch/mothership)) ")")))
+        (clutch/check-registration! {:name nm :band band :sources (set (:sources man))} m)
+        (let [moves (moves-for man home dirs)]
+          (fs/create-dirs (fs/parent home))
+          (fs/move (fs/path from "home") home)
+          (println "import ·" (:clutch man) "moved to" home)
+          (println "import · relocated" (relocate-files! home moves) "file(s)")
+          (when (fs/exists? (fs/path home "core" "core.db"))
+            (println "import · relocated store rows" (pr-str (relocate-store! home moves))))
+          (let [c (clutch/register! {:name nm :band band :sources (set (:sources man))} m)]
+            (println "import · registered" nm "band" (pr-str band) (if (:mothership? c) "as the mothership" ""))
+            (when (and (:mothership? man) (not (:mothership? c)))
+              (println "import · NOTE" nm "was the mothership where it came from, and is not one here"))
+            (let [creds (into {} (for [svc (:secrets man)
+                                       :let [f (fs/path from "secrets" svc)] :when (fs/exists? f)]
+                                   [svc (str/trim (slurp (str f)))]))]
+              (when (seq creds)
+                (print (run-child! c "(require 'tasks.nido-clutch) (#'tasks.nido-clutch/store-secrets-child!)" (pr-str creds)))
+                (fs/delete-tree (fs/path from "secrets"))))
+            (when-let [host (some-> (:remote-host opts) str)]
+              (if (:mothership? c)
+                (do (clutch/add-remote! {:host host :machine (get-in man [:source :machine])} m)
+                    (println "import · the clutches of" host (str "(" (get-in man [:source :machine]) ")") "phone this mothership"))
+                (println "import · :remote-host ignored —" nm "is not this machine's mothership")))
+            (when-not (false? (:install opts))
+              (install-services! c (or (get dirs "nido") (core/nido-source-dir))))
+            (println "import ok ·" nm "at" home))))
+      (catch clojure.lang.ExceptionInfo e
+        (if (:refused (ex-data e))
+          (do (println (str "import REFUSED · " (ex-message e))) (exit! 1))
+          (throw e))))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  moved-away-cmd
+  "`bb nido:clutch:moved-away :name <c> [:host <ssh host> :home <its home there>]`: record on this
+   machine that clutch <c> now runs on another, once its import there is verified — its units here
+   are removed and it leaves clutches.edn (platform-clutch's move-away!), and where it was the
+   mothership, :host and :home say where it lives now, which every clutch here then phones home to.
+   Its home is left on disk; removing it is the person's call. Refused while its services run.
+   Exits 1 on a refusal."
+  [& args]
+  (let [[_ opts] (task-args/split-args args)]
+    (try
+      (let [nm (some-> (:name opts) name)
+            c  (some #(when (= nm (:name %)) %) (clutch/clutches))
+            to (when (:host opts) {:host (str (:host opts)) :home (str (:home opts))})]
+        (when-not c (refuse! (str "no clutch named " (pr-str nm) " is registered here")))
+        (when (and (:mothership? c) (not (and to (str/starts-with? (:home to) "/"))))
+          (refuse! (str nm " is the mothership: say where it runs now, :host <ssh host> :home <its home there>")))
+        (let [out (run-child! c "(require 'tasks.nido-clutch) (prn (#'tasks.nido-clutch/services-running))" nil)
+              running (edn/read-string (last (str/split-lines (str/trim out))))]
+          (when (seq running)
+            (refuse! (str nm "'s services run: " (str/join ", " (map name running)) " — stop them first"))))
+        (print (run-child! c (str "(require 'tasks.nido-clutch 'nido.coordinator.daemon.supervisor) "
+                                  "(#'tasks.nido-clutch/units! \"removing its units\" nido.coordinator.daemon.supervisor/uninstall!) "
+                                  "(println \"moved-away · its units removed\")")
+                           nil))
+        (let [r (clutch/move-away! nm to)]
+          (println "moved-away ·" nm "left" (clutch/clutches-file)
+                   (if (map? (:mothership r)) (str "· the mothership is on " (get-in r [:mothership :host]) " at " (get-in r [:mothership :home])) ""))
+          (println "moved-away ok · its home" (:home c) "is left on disk")))
+      (catch clojure.lang.ExceptionInfo e
+        (if (:refused (ex-data e))
+          (do (println (str "moved-away REFUSED · " (ex-message e))) (exit! 1))
           (throw e))))))
 
 ;; ── phonehome ────────────────────────────────────────────────────────────────

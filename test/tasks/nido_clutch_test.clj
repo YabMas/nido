@@ -972,3 +972,84 @@
           (is (not (str/includes? (:out (sh gsrc "git" "worktree" "list")) "r1"))
               "the git worktree is pruned from its repository")
           (is (not (fs/exists? (fs/path parent ".nido" "homes" "mothership" "run-checkouts" "x" "r1")))))))))
+
+(deftest export-then-import-carries-a-clutch-to-another-machine
+  (with-parent
+    (fn [parent]
+      (let [src-m   (str parent "/devbox/.nido")
+            src-u   (str parent "/devbox")
+            mother  (clutch/register! {:name "mothership" :band [8800 12799]} src-m)
+            brian   (clutch/register! {:name "brian" :band [12800 16799]} src-m)
+            h       (:home mother)
+            src-dir (str src-u "/Code/nido")
+            dst-u   (str parent "/laptop")
+            dst-m   (str dst-u "/.nido")
+            dst-dir (str (fs/create-dirs (fs/path dst-u "Code" "nido")))
+            out     (str parent "/export")
+            children (atom [])
+            installs (atom [])]
+        (fs/create-dirs src-dir)
+        (put-file! h "projects.edn" (pr-str {"nido" {:directory src-dir :landing :push-main}}))
+        (put-file! h "projects" "nido" "ws.edn" (pr-str {:worktree (str src-u "/Code/nido-worktrees/s1")
+                                                          :log (str h "/runs/r1/log") :other (str (:home brian) "/x")
+                                                          :legacy (str src-m "/runs/r0")}))
+        (put-file! h "runs" "r1" "report.json" (str "{\"target\":{\"cwd\":\"" src-dir "\"}}"))
+        (put-file! h "core" "images" "ab" (str "binary " src-dir))
+        (put-file! h "sessions" "nido" "s1" "CLAUDE.md" "pinned to the source")
+        (put-file! h "core" "releases" "r" "x" "a release")
+        (put-file! h "core" "turns" "t" "pid" "123")
+        (put-file! h "desk" "desk.edn" "{:person :elsewhere}")
+        (put-file! h "secrets" "nido-notion" "tok")
+        (put-file! h "run-checkouts" "w" ".git" "gitdir: /elsewhere")
+        (put-file! h "run-checkouts" "w" "f" "checked out")
+        (with-redefs [clutch/current           (constantly [:clutch mother])
+                      nc/services-running      (constantly [])
+                      nc/running-sessions      (constantly [])
+                      secrets/read-secret      {"nido-notion" "tok"}
+                      nc/exit!                 (fn [c] (throw (ex-info "exited" {:code c})))]
+          (nc/export-cmd ":to" out))
+        (testing "export leaves the machine-local behind and the clutch as it was"
+          (is (fs/exists? (fs/path out "home" "runs" "r1" "report.json")))
+          (doseq [gone [["sessions"] ["core" "releases"] ["core" "turns" "t" "pid"] ["desk"] ["secrets"] ["run-checkouts" "w"]]]
+            (is (not (fs/exists? (apply fs/path out "home" gone))) (str gone)))
+          (is (= "tok" (slurp (str (fs/path out "secrets" "nido-notion")))))
+          (is (fs/exists? (fs/path h "sessions" "nido" "s1" "CLAUDE.md")) "the source home is untouched")
+          (is (= {:directory src-dir :worktrees (str src-u "/Code/nido-worktrees")}
+                 (get-in (edn-at out "manifest.edn") [:projects "nido"]))))
+        (with-redefs [nc/machine            (constantly dst-m)
+                      clutch/current        (constantly [:legacy dst-m])
+                      nc/run-child!         (fn [c form in] (swap! children conj [(:name c) form in]) "")
+                      nc/install-services!  (fn [c dir] (swap! installs conj [(:name c) dir]))
+                      nc/exit!              (fn [c] (throw (ex-info "exited" {:code c})))
+                      clutch/machine-dir    (constantly dst-m)]
+          (binding [*out* (java.io.StringWriter.)]
+            (with-redefs [nc/rebased-dir (fn [_ d] (str/replace d src-u dst-u))]
+              (nc/import-cmd ":from" out ":remote-host" "devbox"))))
+        (let [home (str dst-m "/homes/mothership")
+              ws   (edn-at home "projects" "nido" "ws.edn")]
+          (is (= {"nido" {:directory dst-dir :landing :push-main}} (edn-at home "projects.edn")))
+          (is (= (str dst-u "/Code/nido-worktrees/s1") (:worktree ws)))
+          (is (= (str home "/runs/r1/log") (:log ws)))
+          (is (= (str home "/runs/r0") (:legacy ws)) "a legacy path, as the source's rehomer read it")
+          (is (= (str (:home brian) "/x") (:other ws)) "another clutch's path is kept as written")
+          (is (str/includes? (slurp (str (fs/path home "runs" "r1" "report.json"))) dst-dir))
+          (is (= (str "binary " src-dir) (slurp (str (fs/path home "core" "images" "ab")))) "an image store is never rewritten")
+          (let [reg (edn-at dst-m "clutches.edn")]
+            (is (= "mothership" (:mothership reg)))
+            (is (= [{:host "devbox" :machine src-m}] (:remotes reg))))
+          (is (= [["mothership" dst-dir]] @installs))
+          (is (= {"nido-notion" "tok"} (edn/read-string (nth (first @children) 2))))
+          (is (not (fs/exists? (fs/path out "secrets"))) "the exported credentials are gone once stored"))))))
+
+(deftest import-refuses-a-machine-holding-a-home-not-yet-adopted
+  (with-parent
+    (fn [parent]
+      (let [m (str parent "/.nido") out (str parent "/export")]
+        (put-file! m "projects.edn" "{}")
+        (put-file! out "manifest.edn" (pr-str {:clutch "mothership" :band [8800 12799] :projects {} :source {}}))
+        (fs/create-dirs (fs/path out "home"))
+        (with-redefs [nc/machine (constantly m)
+                      clutch/current (constantly [:legacy m])
+                      nc/exit! (fn [c] (throw (ex-info "exited" {:code c})))]
+          (is (re-find #"holds a home not yet adopted"
+                       (with-out-str (try (nc/import-cmd ":from" out) (catch Exception _ nil))))))))))

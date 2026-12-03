@@ -308,3 +308,20 @@
       (spit (clutch/clutches-file m) (pr-str {:mothership {:host "h" :home "/x"} :clutches [{:name "b" :band [1 2]}]}))
       (is (= :clutch (first (resolve-current {:machine m :home (str m "/homes/b") :cwd "/"})))))))
 
+(deftest a-relocator-moves-whole-paths-wherever-they-are-written
+  (let [r (clutch/relocator {"/home/y/Code/nido"           "/Users/y/Code/nido"
+                             "/home/y/Code/nido-worktrees" "/Users/y/Code/nido-worktrees"
+                             "/home/y/.nido/homes"         "/home/y/.nido/homes"
+                             "/home/y/.nido/homes/mother"  "/Users/y/.nido/homes/mother"
+                             "/home/y/.nido"               "/Users/y/.nido/homes/mother"})]
+    (is (= "/Users/y/Code/nido" (r "/home/y/Code/nido")))
+    (is (= "{:dir \"/Users/y/Code/nido\", :wt \"/Users/y/Code/nido-worktrees/s/x\"}"
+           (r "{:dir \"/home/y/Code/nido\", :wt \"/home/y/Code/nido-worktrees/s/x\"}")))
+    (is (= "cd /Users/y/Code/nido && run in /Users/y/.nido/homes/mother/runs/1." (r "cd /home/y/Code/nido && run in /home/y/.nido/homes/mother/runs/1.")))
+    (is (= "/home/y/Code/nido.bak /home/y/Code/nidox /x/home/y/Code/nido" (r "/home/y/Code/nido.bak /home/y/Code/nidox /x/home/y/Code/nido"))
+        "a key matches only as whole path components")
+    (is (= "/home/y/.nido/homes/brian/runs/2" (r "/home/y/.nido/homes/brian/runs/2"))
+        "a longer key kept as itself keeps another clutch's paths")
+    (is (= "/Users/y/.nido/homes/mother/runs/3" (r "/home/y/.nido/runs/3")) "a legacy path, as the rehomer reads it")
+    (is (= "C:\\$1" ((clutch/relocator {"/a" "C:\\$1"}) "/a")) "a replacement is literal")
+    (is (= 7 (r 7)))))

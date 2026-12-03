@@ -99,6 +99,30 @@
                  casualties/take-projects! casualties/put!
                  start-failures/recoveries start-failures/discharged-ids
                  start-failures/keep-settled! start-failures/keep-held!]})
+  (Operation export-cmd
+    "`bb nido:clutch:export :to <dir>`: acting for a clutch whose services, sessions and recorded
+     processes are stopped, write into a new directory a copy of its home less what is
+     machine-local, its credentials read with read-secret, and a manifest of where it was and each
+     project's checkout — what another machine's import needs. Changes nothing of the clutch."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [clutch/current secrets/read-secret]})
+  (Operation import-cmd
+    "`bb nido:clutch:import :from <dir>`: run here a clutch another machine exported — its home
+     moved into this machine directory, every path it names under the source's home or a
+     project's checkout relocated with relocator in its files and core-store rows, the clutch
+     registered with register! after check-registration!, its credentials stored with store-secret!
+     in a child given its child-env, an imported mothership given the source machine as a remote
+     with add-remote!, and its services installed. Refused on a machine whose directory holds a
+     home not yet adopted."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [clutch/home-of clutch/check-registration! clutch/register! clutch/relocator
+                 clutch/child-env clutch/add-remote! clutch/mothership secrets/store-secret!]})
+  (Operation moved-away-cmd
+    "`bb nido:clutch:moved-away :name <c>`: once a clutch runs on another machine, remove its
+     units here with the supervisor's uninstall!, in a child given its child-env, and drop it from
+     this machine's list with move-away! — for the mothership, naming where it runs now."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [clutch/clutches clutch/child-env clutch/move-away! lifecycle/uninstall!]})
   (Operation phonehome-cmd
     "`bb nido:phonehome :kind <k> :body <text>`: phone a message home. A :defect goes to
      lane-restore's phone-home!, which acts for the recovery run the calling turn runs in and

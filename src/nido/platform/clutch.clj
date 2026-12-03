@@ -590,3 +590,26 @@
                                     (update :departed (fnil conj []) name)
                                     (cond-> mother? (assoc :mothership (select-keys to [:host :home])))))))))))
 
+;; ── carrying a clutch to another machine ─────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :string]] fn?]}
+  relocator
+  "A function answering a string with every path under a key of `moves` ({old directory → new
+   directory}, each absolute) named under that key's directory instead, anywhere in it — inside
+   prose, serialized data or a JSON document too, as a clutch carried to another machine must name
+   that machine's checkouts and home wherever its records wrote them. A key matches only as whole
+   path components: not preceded by a character a path name holds, and followed by `/`, the end,
+   or a character no file name of nido's holds — so /x/nido never matches /x/nido-worktrees or
+   /x/nido.bak. The longest matching key wins, so a key may map a directory inside another key's
+   to itself and keep what lies there. Anything not a string is answered as it is."
+  [moves]
+  (let [ks (sort-by count > (keys moves))]
+    (if (empty? ks)
+      identity
+      (let [re (re-pattern (str "(?<![\\w.~/-])("
+                                (str/join "|" (map #(java.util.regex.Pattern/quote %) ks))
+                                ")(?![\\w.~-])"))]
+        (fn [s]
+          (if (and (string? s) (some #(str/includes? s %) ks))
+            (str/replace s re #(get moves (second %)))
+            s))))))

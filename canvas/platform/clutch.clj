@@ -163,6 +163,12 @@
                  [:=> [:catn [:name :string] [:to [:maybe :map]]] :map]
                  [:=> [:catn [:name :string] [:to [:maybe :map]] [:machine :string]] :map]]
      :delegates [clutches-file]})
+  (Operation relocator
+    "A function answering a string with every path under a key of a relocation ({old directory →
+     new directory}) named under that key's directory instead, wherever in the string it is
+     written — how a clutch carried to another machine comes to name that machine's checkouts and
+     home. A key matches only as whole path components, the longest first."
+    {:signature [:=> [:catn [:moves [:map-of :string :string]]] fn?]})
   (Operation claim-source!
     "Make a Slack source — a channel, or a Slack app's Socket Mode intake — the current clutch's
      in clutches.edn, refusing one another clutch owns. An intake host claims an enabled trigger's

@@ -660,6 +660,45 @@ new clutch. Other clutches reach the mothership only through **phonehome**
 review-loop analyses. Each Slack source has exactly one owning clutch; an intake
 host never starts a source another clutch owns.
 
+**A mothership on another machine.** The mothership may run on a different
+machine than the other clutches. That machine's `clutches.edn` lists it as usual,
+plus `:remotes [{:host <ssh host> :machine <machine directory there>}]`, the
+machines whose clutches phone it home. Each of those machines lists no local
+mothership. Instead it has `:mothership {:host … :home …}`, so `:mothership?` is
+false for every clutch there. The checks that ask "is this the mothership"
+(landing nido, the improvement sweep, registering the nido project) refuse there
+as they do in any other clutch. Phonehome stays a local write: a clutch whose
+mothership is remote spools into its own `<home>/phonehome/outbox/`. The
+mothership's intake fetches every remote's outboxes over ssh on each pass
+(`ssh -o BatchMode=yes <host>`, so the mothership's machine must reach the
+others without a prompt; the reverse is never needed). It publishes each message
+into its inbox, skipping an id already in `inbox/` or `received/`, and only then
+deletes it from the outbox.
+
+Carry a clutch to another machine in three steps:
+
+```
+# on the source, acting for the clutch, with its services stopped
+NIDO_HOME=~/.nido/homes/<c> bb nido:clutch:export :to <dir>
+rsync -a <source>:<dir>/ <dir>/                 # on the target
+bb nido:clutch:import :from <dir> [:remote-host <ssh host of the source>]
+# once the target serves, on the source
+bb nido:clutch:moved-away :name <c> [:host <ssh host of the target> :home <its home there>]
+```
+
+Export copies the home without what is machine-local (session homes, releases,
+the socket, pid/lock files, checkouts, cluster data, the desk's record of where
+the person sits). It writes the credentials and a manifest beside the copy and
+changes nothing at the source. Import moves the home in and rewrites every path
+it names under the source's home or a project's checkout or worktrees, in files
+and core-store rows, to this machine's (`clutch/relocator`). It then registers
+the clutch, stores the credentials in this machine's backend and installs the
+services. `moved-away` removes the clutch's units and its entry at the source and
+keeps its name under `:departed`. The rehomer therefore still reads that home as
+one the remaining clutches' records can have come from. The home itself stays on
+disk until a person removes it. Conversation transcripts (`~/.claude/projects/`)
+live outside every home and do not move.
+
 **Where an out-of-memory kill lands (Linux).** Three placements, ranked. The core's unit
 carries `OOMPolicy=continue` (a kernel OOM kill of a child — a Chrome renderer, a leftover shell
 — no longer stops the core), `OOMScoreAdjust=100` and `MemoryLow=8G`; the intake's and the

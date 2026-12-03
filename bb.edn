@@ -88,6 +88,21 @@
    :doc "Move a project group out of the current clutch into a new one. :name <clutch> :projects [<p> …] [:band [lo hi]] [:install false]"
    :task (apply nido-clutch/split *command-line-args*)}
 
+  nido:clutch:export
+  {:requires ([tasks.nido-clutch :as nido-clutch])
+   :doc "Write what another machine's nido:clutch:import needs to run the current clutch there — its home less what is machine-local, its credentials, a manifest — into a new directory. Changes nothing here. :to <dir>"
+   :task (apply nido-clutch/export-cmd *command-line-args*)}
+
+  nido:clutch:import
+  {:requires ([tasks.nido-clutch :as nido-clutch])
+   :doc "Run here a clutch another machine exported: move its home in, relocate the paths it names to this machine's checkouts and home, register it, store its credentials and install its services. :from <dir> [:name <c>] [:band [lo hi]] [:projects {<p> <dir>}] [:remote-host <ssh host>] [:install false]"
+   :task (apply nido-clutch/import-cmd *command-line-args*)}
+
+  nido:clutch:moved-away
+  {:requires ([tasks.nido-clutch :as nido-clutch])
+   :doc "Record that a clutch now runs on another machine: remove its units and its entry here; for the mothership, say where it lives now. Its home is left on disk. :name <c> [:host <ssh host> :home <its home there>]"
+   :task (apply nido-clutch/moved-away-cmd *command-line-args*)}
+
   nido:phonehome
   {:requires ([tasks.nido-clutch :as nido-clutch])
    :doc "Hand a message to the mothership. :kind defect|daily-report :body <text>"
