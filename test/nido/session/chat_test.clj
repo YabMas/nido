@@ -630,3 +630,28 @@
           (is (not (fs/exists? hf)))
           (reset! @#'chat/chats {})
           (is (empty? (:items (chat/transcript c)))))))))
+
+(deftest a-note-written-while-a-kept-conversation-replays-is-kept
+  ;; A load hands the agent the conversation and puts back the transcript the chat keeps; a note
+  ;; written meanwhile — a publish's, said as the panel opened — is not discarded with the replay.
+  (let [{:keys [redefs]} (fake-acp "done")
+        hf (str (fs/path *home* "side-chats" "c-2" "history.edn"))
+        c  (assoc c :history-file hf)]
+    (with-redefs-fn redefs
+      (fn []
+        (chat/send! c "hi" [] [])
+        (await-idle c)
+        (Thread/sleep 50)
+        (reset! @#'chat/chats {})
+        (with-redefs-fn (update redefs #'acp/load-session!
+                                (fn [g] (fn [& args] (chat/note! c "said while it replayed") (apply g args))))
+          (fn []
+            (chat/send! c "again" [] [])
+            (await-idle c)
+            (Thread/sleep 50)))
+        (let [items (:items (chat/transcript c))]
+          (is (some #(and (= :note (:kind %)) (= "said while it replayed" (:text %))) items)
+              (pr-str (map (juxt :kind :text) items)))
+          (is (= [[:user "hi"] [:agent "done"] [:user "again"]]
+                 (take 3 (map (juxt :kind :text) (remove #(= :note (:kind %)) items))))
+              "the kept history is left as it was"))))))

@@ -246,6 +246,16 @@
        (when (not= (:busy? old) (:busy? new))
          [(busy-event view new)])))))
 
+(defn- opening-locks
+  "Run `f` holding the host's stage lock `staged`, then the stream's own lock `ch` — the one order
+   every lock a stream's path takes is taken in: the stage first (a reset, an attach, a send's
+   acceptance and an opening hold it), the chat's notify lock next (a change told while the stage is
+   held — a reset's — takes it inside), the stream's last (the subscriber takes it inside the
+   notify lock, and nothing is taken inside it). So a stream is opened only here, and its
+   subscriber takes nothing but its own lock."
+  [staged ch f]
+  (locking staged (locking ch (f))))
+
 (defn- stream [{:keys [chat view streams opening staged] :as h} req]
   (http/as-channel
    req
@@ -274,19 +284,18 @@
                     ;; Closed while it subscribed: nothing will unsubscribe it but this.
                     (when-not (contains? before ch) (unsub)))
                   (let [opened (apply str (when opening (opening)))]
-                    (locking ch
-                      (let [t (read)]
-                        ;; Under the stage's lock, which every stage change broadcasts under: the
-                        ;; staged images this stream opens with are current until it is registered.
-                        (locking staged
-                          (http/send! ch (str (wire/patch-elements-event
-                                               (html (log-of view (:items t))))
-                                              (status-event view t)
-                                              (busy-event view t)
-                                              (when (:attach? view) (attachments-event h))
-                                              opened)
-                                      false)
-                          (swap! streams #(cond-> % (contains? % ch) (assoc-in [ch :sent] t)))))))))
+                    ;; Under the stage's lock, which every stage change broadcasts under: the staged
+                    ;; images this stream opens with are current until it is registered.
+                    (opening-locks staged ch
+                      #(let [t (read)]
+                         (http/send! ch (str (wire/patch-elements-event
+                                              (html (log-of view (:items t))))
+                                             (status-event view t)
+                                             (busy-event view t)
+                                             (when (:attach? view) (attachments-event h))
+                                             opened)
+                                     false)
+                         (swap! streams (fn [m] (cond-> m (contains? m ch) (assoc-in [ch :sent] t)))))))))
     :on-close (fn [ch _]
                 (let [[before] (swap-vals! streams dissoc ch)]
                   (when-let [unsub (:unsubscribe (get before ch))] (unsub))))}))

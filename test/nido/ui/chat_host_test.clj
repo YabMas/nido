@@ -39,3 +39,31 @@
         (chat/note! c "a later note")
         (is (some #(str/includes? (str %) "a later note") @sent) "and the stream hears what follows")
         (finally ((:on-close @handlers) :ch nil))))))
+
+(deftest a-stream-opening-while-a-reset-is-told-does-not-deadlock
+  ;; A reset holds the stage and tells the change to every stream at once; a stream opening at that
+  ;; moment takes the same locks in the same order, so each waits for the other only to finish.
+  (let [sub      (atom nil)
+        entered  (promise)
+        release  (promise)
+        first?   (atom true)
+        handlers (atom nil)
+        c        {:project "p" :session "s" :name "n"
+                  :backend {:subscribe! (fn [_ f] (reset! sub f) (fn []))
+                            :transcript (fn [_]
+                                          (when (compare-and-set! first? true false)
+                                            (deliver entered true)
+                                            (deref release 2000 nil))
+                                          {:items []})
+                            :reset!     (fn [_] (@sub nil) true)}}
+        h        (host/host c view ["_t"] (constantly []))]
+    (with-redefs [http/as-channel (fn [_ hs] (reset! handlers hs) ((:on-open hs) :ch) {})
+                  http/send!      (fn [& _] true)]
+      (let [opening (future (host/handle! h {:request-method :get :uri "/_t/stream"}))
+            _       (deref entered 2000 nil)
+            reset   (future (host/handle! h {:request-method :post :uri "/_t/reset"}))]
+        (Thread/sleep 100)
+        (deliver release true)
+        (is (not= ::stuck (deref opening 3000 ::stuck)) "the stream opens")
+        (is (not= ::stuck (deref reset 3000 ::stuck)) "and the reset ends")
+        (some-> @handlers :on-close (apply [:ch nil]))))))

@@ -264,6 +264,20 @@
   (let [items (vec (:items transcript))]
     (when (every? #(= :note (:kind %)) items) items)))
 
+(defn- reloaded
+  "The transcript a load that replaced `replaced` leaves, given `replayed`, what the load folded —
+   the agent's history and the notes and errors this process wrote outside any turn while it ran,
+   which are the only notes or errors it holds. A chat that keeps its transcript (`kept?`, and
+   `replaced` is it) keeps `replaced`; one that does not takes the replay. Either way every note and error written while the
+   load ran goes in again after it, and so do the notes `replaced` held when nothing had been
+   loaded into it (`unloaded-items`), which the agent's history never held."
+  [kept? replaced replayed]
+  (let [during (filter #(#{:note :error} (:kind %)) (:items replayed))
+        refold (fn [t items] (reduce transcript/fold t (for [{:keys [kind text]} items] {:local kind :text text})))]
+    (if kept?
+      (refold (or replaced (transcript/empty-transcript)) during)
+      (refold replayed (unloaded-items replaced)))))
+
 (defn- ensure-agent!
   "The chat's connection, ACP session id and the token of the process holding them, starting the
    agent — and loading the conversation, when one was started before in the directory it runs in
@@ -298,29 +312,29 @@
                    meta   (session-meta chat)
                    kept   (read-kept chat)
                    known  (resumable-id chat kept cwd)
-                   ;; the transcript the chat keeps, which a load gives the agent and leaves as it is
-                   prior  (when (read-history chat) (:transcript (state k)))
-                   ;; What this process said outside any turn before anything was loaded — a note
-                   ;; written as the panel opened — goes in again after the replay, which never held it.
-                   carried (when-not prior (unloaded-items (:transcript (state k))))
+                   ;; Whether the chat keeps its transcript in its :history-file: then the one this
+                   ;; process holds is what a load gives the agent and leaves as it is.
+                   kept-t? (some? (read-history chat))
                    acp-id (if known
                             ;; The replay is the whole conversation, so it is folded into an
-                            ;; empty transcript, and subscribers hear once, when it is done.
-                            (do (swap! chats update k #(cond-> (-> %
-                                                                   (assoc-in [:held owner]
-                                                                             (into [] (mapcat :images) (:items (:transcript %))))
-                                                                   (assoc :loading? true
-                                                                          :transcript (transcript/empty-transcript)))
-                                                         (not prior) (update :loads (fnil inc 0))))
+                            ;; empty transcript, and subscribers hear once, when it is done. What the
+                            ;; transcript held is read from the swap that empties it, so no note falls
+                            ;; between the reading and the emptying; and one written while the replay
+                            ;; runs is folded into the replay's transcript, which holds no note of the
+                            ;; agent's — both are put back in `reloaded`.
+                            (let [[before] (swap-vals! chats update k #(cond-> (-> %
+                                                                                   (assoc-in [:held owner]
+                                                                                             (into [] (mapcat :images) (:items (:transcript %))))
+                                                                                   (assoc :loading? true
+                                                                                          :transcript (transcript/empty-transcript)))
+                                                                         (not (and kept-t? (:transcript %)))
+                                                                         (update :loads (fnil inc 0))))
+                                  replaced (get-in before [k :transcript])
+                                  kept?    (and kept-t? (some? replaced))]
                                 (try (acp/load-session! conn known {:cwd cwd :meta meta}) known
-                                     (finally (swap! chats update k #(cond-> (-> % (assoc :loading? false)
-                                                                                 (update :held dissoc owner))
-                                                                       prior (assoc :transcript prior)
-                                                                       (seq carried)
-                                                                       (update :transcript
-                                                                               (fn [t] (reduce transcript/fold t
-                                                                                               (for [{:keys [text]} carried]
-                                                                                                 {:local :note :text text}))))))
+                                     (finally (swap! chats update k #(-> % (assoc :loading? false)
+                                                                         (update :held dissoc owner)
+                                                                         (update :transcript (fn [replayed] (reloaded kept? replaced replayed)))))
                                               (notify! k)
                                               (keep-history! chat))))
                             (let [id (acp/new-session! conn {:cwd cwd :meta meta})]
