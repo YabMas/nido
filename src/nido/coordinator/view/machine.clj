@@ -821,12 +821,16 @@
    Created in the span — `a` in [from, to) — its counter counts from 0 at its creation, which came
    before its first reading even where both were recorded at one time, so every reading from
    `from` on is counted from a 0 placed before them; otherwise from its reading before the span.
-   A raw reading taken after `to` is never counted (`span-split`). nil where it holds no reading
-   in the span."
+   A raw reading taken after `to` is never counted (`span-split`). Where it holds no reading in
+   the span, no :increase and the whole of its live stretch in the span as :missing, so its
+   unread time is still counted against what the other lives measured; nil where it was never
+   live in the span."
   [pts [a b] from to newest-pass]
   (let [created? (and a (<= from a) (< a to))
         [before in] (if created? [nil (second (span-split pts (dec from) to))] (span-split pts from to))]
-    (when (seq in)
+    (if-not (seq in)
+      (when-let [[lf lt] (first (live-spans [[a b]] from to newest-pass))]
+        {:missing (- lt lf) :live (- lt lf)})
       (let [[lf lt] (or (first (live-spans [[a b]] from to newest-pass)) [from from])
             ps (cond created? (into [{:t (min a (dec (:t (first in)))) :v 0}] in)
                      before (into [before] in)
@@ -844,7 +848,7 @@
    with no recorded life is one life throughout. A bucket overlapping two lives is counted in
    neither; the older life's stretch it held reads as unread. :why from `shortfall-why` where a life's live
    stretch in the span reaches before its first reading (a bucket is read at its end) with
-   nothing before it, or past its last."
+   nothing before it, or past its last, or where a life live in the span holds no reading in it."
   [pts from to lives newest-pass]
   (let [lives (if (seq lives) lives [[nil nil]])
         overlaps? (fn [[a b] p] (and (or (nil? a) (< a (p-end p))) (or (nil? b) (> b (:t p)))))
@@ -856,8 +860,8 @@
                              (let [[a b] life] (and (or (nil? a) (>= (:t p) a)) (or (nil? b) (<= (:t p) b))))))
         in-life (fn [life] (filterv #(mine? life %) pts))
         parts (keep #(life-increase (in-life %) % from to newest-pass) lives)]
-    (when (seq parts)
-      {:increase (reduce + (map :increase parts))
+    (when (some :increase parts)
+      {:increase (reduce + (keep :increase parts))
        :partial (boolean (some :partial parts))
        :why (shortfall-why (reduce + (map :missing parts)) (reduce + (map :live parts)) "reading of its counter")})))
 
@@ -993,6 +997,9 @@
                ufs (units-of [project ws-id])
                within (fn [u m] (span-points (get history [u m nil] []) from to))
                inside (fn [u m] (second (span-split (get history [u m nil] []) from to)))
+               ;; What a span's memory coverage may read: every bucket starting by the landing
+               ;; (whole), and no raw reading taken after it — one would cover time back into the span.
+               by-landing (fn [u m] (filterv #(<= (:t %) to) (get history [u m nil] [])))
                begun? (and store-begun-by (< from store-begun-by))
                base {:project project :ws-id ws-id :title title :landed-as landed-as
                      :landing-title (:title l) :at at :from from :units (count ufs)
@@ -1047,7 +1054,7 @@
                          :largest-unit-peak (mark (max-figs (keep (fn [{:keys [unit] :as uf}]
                                                                 (if-let [ps (seq (inside unit :unit/mem-bytes))]
                                                                   (let [peak (apply max (map #(if (bucket? %) (:max %) (:v %)) ps))
-                                                                        {:keys [why]} (mem-coverage (get history [unit :unit/mem-bytes nil] [])
+                                                                        {:keys [why]} (mem-coverage (by-landing unit :unit/mem-bytes)
                                                                                                     lo hi (:lives uf) newest-pass)]
                                                                     (if why (partial-fig peak why) peak))
                                                                   (when (ran? uf) (unavailable "no memory reading in this span"))))
@@ -1055,7 +1062,7 @@
                                                         none))
                          :mean-mem (mark (sum-figs (keep (fn [{:keys [unit] :as uf}]
                                                            (if (seq (inside unit :unit/mem-bytes))
-                                                             (mem-mean (get history [unit :unit/mem-bytes nil] []) lo hi (:lives uf) newest-pass)
+                                                             (mem-mean (by-landing unit :unit/mem-bytes) lo hi (:lives uf) newest-pass)
                                                              (when (ran? uf) (unavailable "no memory reading in this span"))))
                                                          ufs)
                                                    none))})

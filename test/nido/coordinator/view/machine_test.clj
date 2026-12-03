@@ -636,8 +636,10 @@
                                     {:at at :landed-as "b" :title "b"}])))
         [second-landing] (get-in m [:landed :rows])]
     (is (= "b" (:landed-as second-landing)))
-    (is (close? 1e9 (fig-v (:mean-mem second-landing)))
-        "1 GB readings over the one second of the span they cover — each counted only for its part inside it, not for its whole 15 s interval")
+    (is (close? 0.5e9 (fig-v (:mean-mem second-landing)))
+        "the reading at t20 counted only for the half second of its interval inside the span; the one at t21, taken after the landing, for none of it")
+    (is (str/includes? (:partial (:mean-mem second-landing)) "no memory reading covers")
+        "the half second after t20 nothing taken by the landing read")
     (is (close? 1e9 (fig-v (:largest-unit-peak second-landing))))))
 
 (deftest gather-leaves-out-and-lists-a-point-that-is-not-one
@@ -803,3 +805,20 @@
         "10 in its first life, 8 in its second: the middle bucket's last is the second life's, so it is neither's")
     (is (str/includes? (str (:partial (:cpu-seconds row))) "reading of its counter")
         "the first life's last 10 s are unread once that bucket is set aside")))
+
+(deftest a-wholly-unread-life-is-counted-against-the-span
+  (let [from (t 20) to (+ (t 20) 60000)
+        row (cpu-landing from to run-scope [{:t (+ from 45000) :v 3e6} {:t (+ from 60000) :v 6e6}]
+                         [{:at from :unit run-scope :event :appeared}
+                          {:at (+ from 15000) :unit run-scope :event :vanished}
+                          {:at (+ from 30000) :unit run-scope :event :appeared}])]
+    (is (close? 6 (fig-v (:cpu-seconds row))) "0 at its second creation, then 3 and 6")
+    (is (str/includes? (str (:partial (:cpu-seconds row))) "no reading of its counter covers 15 s of the 45 s")
+        "its first life ran 15 s in the span and nothing read it")))
+
+(deftest a-reading-after-a-landing-covers-none-of-its-mean
+  (let [from (t 16) to (+ from 5000)
+        row (landing-between from to [{:t (+ from 1000) :v 1e9} {:t (+ from 16000) :v 2e9}])]
+    (is (close? 1e9 (fig-v (:largest-unit-peak row))))
+    (is (close? 0.2e9 (fig-v (:mean-mem row)))
+        "1 s of 1 GB over the 5 s span; the 2 GB reading taken after the landing covers none of it")))
