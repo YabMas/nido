@@ -17,7 +17,11 @@
    the conversation; and, across sessions, that a publish runs, so publishes run one at a time;
    that a turn's end rejoins; that the session's preview is refreshed and the bar redrawn once the
    change moves — at a turn's end, and at a publish's or a revert's end unless a turn runs; and how
-   a landing's printed lines become the bar's step, its landing, or its refusal. A caller names the
+   a landing's printed lines become the bar's step, and how the session's newest kept output is
+   read, at each read of the bar, into how its last landing run went — each refusal block a verb
+   prints read whole, headline, detail and way-out; when a publish's note is owed because its
+   publisher ended first; and how the outcome is worded for the conversation's agent. A caller
+   names the
    session, the conversation notes go to, and what to do when the change or the preview moved; the
    page around the bar is its own."
   (Operation guard
@@ -32,9 +36,10 @@
      :delegates [chat/onto-main! chat/refresh! chat/note! chat/note-error!]})
   (Operation rejoin!
     "Bring the session's worktree onto main when neither a turn nor a publish runs — now, or when
-     whoever holds the lock releases it."
+     whoever holds the lock releases it — and write the note owed for a publish whose publisher
+     ended before its landing did."
     {:signature [:=> [:catn [:desk :map]] :any]
-     :delegates [chat/onto-main! chat/note!]})
+     :delegates [chat/onto-main! chat/note! chat/latest-output chat/transcript]})
   (Operation publish!
     "Seal the change the bar showed as a revision and land it through the landing verb, unless a
      turn on the session or a publish of any session runs, or the change is another revision by
@@ -47,6 +52,19 @@
     {:signature [:=> [:catn [:desk :map]] :any]
      :delegates [chat/revert! chat/refresh! chat/note! chat/note-error!]})
   (Operation bar
-    "What the session's change bar renders: its unlanded change, and how its last publish went."
-    {:signature [:=> [:catn [:desk :map]] :map]
-     :delegates [chat/pending chat/landing control/latest-landing]}))
+    "What the session's change bar renders: its unlanded change, and how its last landing run went —
+     its `:outcome`, read at this read from the session's newest kept output: the output's path,
+     the exit code once one is recorded (none while the publish is unended), the commit of any
+     push, and every refusal block in the order printed."
+    {:signature [:=> [:catn [:desk :map]]
+                 [:map [:publishing [:map [:outcome {:optional true}
+                                           [:map [:log :string] [:exit {:optional true} :int]
+                                            [:pushed {:optional true} :string]
+                                            [:blocks [:vector [:vector :string]]]]]]]]]
+     :delegates [chat/pending chat/landing control/latest-landing chat/latest-output]})
+  (Operation outcome-refs
+    "How the session's last landing run went, read from its newest kept output as `bar` reads its
+     `:outcome`, and worded as the references a send carries to the conversation's agent; empty
+     when the session has no kept output."
+    {:signature [:=> [:catn [:desk :map]] [:vector :map]]
+     :delegates [chat/latest-output]}))

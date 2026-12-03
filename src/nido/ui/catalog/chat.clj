@@ -63,6 +63,14 @@ worktree for you to resolve in your next turn. Cancel throws every unlanded edit
 worktree on main. Check `jj st` and `jj log -r 'main@origin..@'` before building on what you did
 earlier.
 
+Once a landing has run, each message's <nido-context> block carries how the last landing run of this
+session's change went (\"publish · …\"), read from its kept output when the message was sent: landed
+with its commit, or refused, with every refusal block bb nido:land printed — what refused it and how
+to clear it — and the path of its whole output. When the person asks why a Publish did not land,
+read that, and the file it names. This session's kept landing outputs, newest last, are in
+publishes/nido/<this worktree's directory name>/ under nido's home ($NIDO_HOME, or ~/.nido when it
+is unset).
+
 Never push, fast-forward or move main, and never record a landing: landing is the person's own
 deliberate act — Publish in the catalog, or a terminal — never a consequence of a chat message.")
 
@@ -146,7 +154,9 @@ deliberate act — Publish in the catalog, or a terminal — never a consequence
 
 (def ^:private chat-host
   (assoc (host/host design-chat view ["_catalog" "chat"]
-                    (fn [{:keys [fields]}] (mapv pick-ref (parse-picks (:picks fields)))))
+                    (fn [{:keys [fields]}]
+                      ;; read under the worktree lock the send is accepted in
+                      (into (mapv pick-ref (parse-picks (:picks fields))) (change/outcome-refs desk))))
          ;; A sent message took its picks with it.
          :on-sent (fn [] [(wire/patch-signals-event (host/signals-patch panel-id {:picks "[]"}))
                           (picks-event [])])

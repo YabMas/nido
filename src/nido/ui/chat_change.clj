@@ -11,7 +11,11 @@
    a time and no two of them set and push main at once. And when things follow: a turn's end
    rejoins and refreshes the session's preview; a publish's or a revert's end refreshes it unless a
    turn runs (the turn's own end will); and every move of the change redraws the bar. How a
-   landing's printed lines become the bar's step, its landing or its refusal is here too.
+   landing's printed lines become the bar's step is here too, and how the session's newest kept
+   output is read, at each read of the bar, into how its last landing run went — every refusal
+   block a verb printed read whole (`read-outcome`); when a publish's note is owed because its
+   publisher ended before its landing did; and how that outcome is worded for the conversation's
+   agent (`outcome-refs`).
 
    A caller names its session in a desk — `{:project :session :chat :on-change :on-preview :open?}`: the
    conversation (`:chat`, a `nido.session.chat` chat) notes go to and whose turn is read as running,
@@ -24,8 +28,10 @@
    The lock is a semaphore, not a monitor: a Publish takes it on one thread and its landing
    releases it from another, as soon as the landing verb has loaded its code from the sealed tree.
    State lives in this process: a dashboard restart forgets a sealed revision, after which the bar
-   shows one pending change until the next rejoin."
-  (:require [clojure.string :as str]
+   shows one pending change until the next rejoin, and a Publish that started no landing. How the
+   last landing run went is not state here: it is read from the output the run kept."
+  (:require [babashka.fs :as fs]
+            [clojure.string :as str]
             [nido.coordinator.control :as control]
             [nido.session.change :as change]
             [nido.session.chat :as chat]
@@ -39,7 +45,9 @@
 
 (defonce ^:private publishing
   ;; [project session] -> what the change bar says beside the change: {:running? :step :sealed},
-  ;; {:landed :sealed}, {:refused}, {:reverted? true} or {} — see nido.ui.components.chat/change-bar.
+  ;; {:sealed} once a landing pushed, {:refused} for a Publish that started no landing,
+  ;; {:reverted? true} or {} — see nido.ui.components.chat/change-bar. How a landing run went is
+  ;; not held here: `bar` reads it from the session's newest kept output.
   ;; :sealed is the revision a publish fixed, held from its seal until the worktree is back on main.
   (atom {}))
 
@@ -99,7 +107,7 @@
 
 (defn- changed! [{:keys [on-change]}] (when on-change (on-change)))
 
-(declare rejoin!)
+(declare rejoin! say-owed!)
 
 (defn- release-worktree!
   "Release the session's worktree lock, then make a rejoin that found it held."
@@ -149,7 +157,8 @@
     (when (try-acquire! desk)
       (swap! rejoin-deferred assoc k false)
       (try (when-not (or (busy? desk) (:running? (state-of desk)))
-             (onto-main! desk))
+             (onto-main! desk)
+             (say-owed! desk))
            (finally (release-worktree! desk))))))
 
 (defn- refresh-preview!
@@ -185,44 +194,145 @@
   (changed! desk))
 
 (def ^:private step-line #"^land · (.+)$")
-(def ^:private refused-line #"^(?:land|land:record) REFUSED · (.+)$")
 (def ^:private pushed-line #"^land pushed · ([0-9a-f]+)$")
-(def ^:private failed-line #"^land · coordinator no restart owed · FAILED · (.+)$")
+(def ^:private failed-line #"^land · .*FAILED · (.+)$")
+(def ^:private refusal-line #"^\S+ REFUSED · ")
+(def ^:private verdict-line #"^\S+ (?:ok|REFUSED) · ")
+(def ^:private exit-line
+  ;; The line session-change's publish! appends once the landing exited — its own, never the
+  ;; landing's: `publish exited · <code>`.
+  #"^publish exited · (-?\d+)$")
+
+(defn- trim-blank-end [lines]
+  (vec (reverse (drop-while str/blank? (reverse lines)))))
+
+(defn- read-outcome
+  "How a landing went, read from the lines of its output: `{:blocks :exit :pushed :failed}`.
+   Every refusal block in the order printed — a block opened by a line `<verb> REFUSED · …`, for
+   any verb, holding every line after it up to the next verdict (`<verb> ok · …` or
+   `<verb> REFUSED · …`), step (`land · …`), push (`land pushed · …`) or the output's end, less
+   blank lines at its end, each a vector of its lines; `:exit`, the code the landing's own
+   session recorded once it exited, absent while none is; `:pushed`, the commit origin's main
+   took, absent when none; `:failed`, what failed after the push, absent when nothing did."
+  [lines]
+  (let [close (fn [acc] (if-let [b (:open acc)]
+                          (-> acc (update :blocks conj (trim-blank-end b)) (dissoc :open))
+                          acc))]
+    (close
+     (reduce (fn [acc line]
+               (let [exit (some-> (re-find exit-line line) second parse-long)]
+                 (cond
+                   (:exit acc)                  acc
+                   exit                         (assoc (close acc) :exit exit)
+                   (re-find refusal-line line)  (assoc (close acc) :open [line])
+                   (or (re-find verdict-line line) (re-find step-line line) (re-find pushed-line line))
+                   (cond-> (close acc)
+                     (re-find pushed-line line) (assoc :pushed (second (re-find pushed-line line)))
+                     (re-find failed-line line) (assoc :failed (second (re-find failed-line line))))
+                   (:open acc)                  (update acc :open conj line)
+                   :else                        acc)))
+             {:blocks []}
+             lines))))
+
+(defonce ^:private read-outputs
+  ;; path -> [[size modified] outcome]: the last reading of each kept output, so a bar drawn again
+  ;; over an output that has not changed does not read it again.
+  (atom {}))
+
+(defn- outcome-of
+  "How the landing run whose output is kept at `log` went (`read-outcome`), with `:log`; nil when
+   the file cannot be read."
+  [log]
+  (try (let [f   (fs/file log)
+             sig [(.length f) (.lastModified f)]
+             [seen o] (get @read-outputs log)]
+         (if (= seen sig)
+           o
+           (let [o (assoc (read-outcome (str/split-lines (slurp f))) :log log)]
+             (swap! read-outputs assoc log [sig o])
+             o)))
+       (catch Exception _ nil)))
+
+(defn- latest-outcome
+  "How the session's last landing run went, read now from its newest kept output; nil for none."
+  [{:keys [project session]}]
+  (some-> (try (change/latest-output project session) (catch Exception _ nil)) outcome-of))
+
+(defn- blocks-text [blocks] (str/join "\n\n" (map #(str/join "\n" %) blocks)))
+
+(defn- outcome-text
+  "A landing run's outcome in words, its kept output named last: the note a publish ends with, and
+   what the conversation's agent is told."
+  [{:keys [blocks exit pushed failed log]}]
+  (let [kept (str "The landing's full output is kept at " log ".")]
+    (cond
+      (and pushed (= 0 exit))
+      (str "Published to main as " pushed ". " kept)
+
+      pushed
+      (str "Published to main as " pushed ". What followed the push did not complete"
+           (when failed (str ": " failed)) " (bb nido:land exited " exit ")."
+           (when (seq blocks) (str "\n\n" (blocks-text blocks)))
+           "\n\n" kept)
+
+      exit
+      (str "Not published"
+           (if (seq blocks) (str ":\n\n" (blocks-text blocks)) (str ": bb nido:land exited " exit "."))
+           "\n\n" kept " Nothing was pushed, and every edit, the ones made since Publish included, "
+           "is still in the worktree.")
+
+      :else
+      (str "The landing has recorded no end yet: it is still running, or it ended without "
+           "recording one. " kept))))
+
+(defn- said?
+  "Whether the conversation already holds a note naming the kept output `log`."
+  [{c :chat} log]
+  (boolean (some #(and (= :note (:kind %)) (str/includes? (str (:text %)) log))
+                 (:items (chat/transcript c)))))
+
+(defn- say-outcome!
+  "Put the landing run's outcome `o` into the conversation, unless a note naming its kept output is
+   already there."
+  [{c :chat :as desk} o]
+  (when-not (said? desk (:log o))
+    (chat/note! c (outcome-text o))))
+
+(defn- say-owed!
+  "Holding the worktree lock with no turn and no publish running: say the outcome of the session's
+   last landing run once its output records an end, when no note names it — a publish whose
+   publisher, the dashboard, ended before its landing did."
+  [desk]
+  (when-let [o (latest-outcome desk)]
+    (when (:exit o) (say-outcome! desk o))))
 
 (defn- land!
   "Land the sealed revision `sealed` — the worktree lock held, and released here as soon as the
    landing verb prints its first `land · ` line, by which it has loaded its code from the sealed
-   tree. The bar follows its steps; a push origin's main took is a landing, whatever went wrong
-   after it, and anything before it is a refusal that leaves every edit where it was."
+   tree. The bar follows its steps; how it ended is read from its kept output (`read-outcome`), and
+   the conversation is told so, the kept output named. A push origin's main took is a landing,
+   whatever went wrong after it, and anything before it is a refusal that leaves every edit where
+   it was. A publish whose output could not be kept starts no landing, and says so."
   [{:keys [project session] c :chat :as desk} sealed]
-  (let [seen     (atom {})
-        released (atom false)
+  (let [released (atom false)
         release! #(when (compare-and-set! released false true) (release-worktree! desk))
-        exit     (try (change/publish! project session sealed
+        result   (try (change/publish! project session sealed
                                        (fn [line]
                                          (when-let [[_ st] (re-find step-line line)]
                                            (release!)
                                            (swap! publishing update (k-of desk) assoc :step st)
-                                           (changed! desk))
-                                         (when-let [[_ why] (re-find refused-line line)]
-                                           (swap! seen update :refused #(or % why)))
-                                         (when-let [[_ why] (re-find failed-line line)]
-                                           (swap! seen assoc :failed why))
-                                         (when-let [[_ c] (re-find pushed-line line)]
-                                           (swap! seen assoc :landed c))))
-                      (catch Exception e (swap! seen assoc :refused (ex-message e)) -1)
-                      (finally (release!)))
-        {:keys [landed refused failed]} @seen]
-    (if landed
-      (do (set-state! desk {:landed landed :sealed sealed})
-          (chat/note! c (str "Published to main as " landed "."
-                             (when-not (zero? exit)
-                               (str " What followed the push did not complete: "
-                                    (or failed refused (str "bb nido:land exited " exit)) ".")))))
-      (let [why (or refused (str "bb nido:land exited " exit))]
+                                           (changed! desk))))
+                      (catch Exception e {:error (or (ex-message e) (str e))})
+                      (finally (release!)))]
+    (if-let [err (:error result)]
+      (let [why (str "the publish could not start: " err)]
         (set-state! desk {:refused why})
-        (chat/note! c (str "Not published: " why ". Nothing was pushed, and every edit, "
-                           "the ones made since Publish included, is still in the worktree."))))
+        (chat/note! c (str "Not published: " why ". Nothing was pushed, and every edit is still in the "
+                           "worktree.")))
+      (let [o (update (or (outcome-of (:log result)) {:blocks [] :log (:log result)})
+                      :exit #(or % (:exit result)))]
+        (say-outcome! desk o)
+        (set-state! desk (if (:pushed o) {:sealed sealed} {}))))
     (rejoin! desk)
     (after-change! desk)))
 
@@ -242,32 +352,67 @@
   "Publish the change the bar showed as `rev`: under the worktree lock, unless a turn on the
    session runs, bring the worktree onto main if a landing left it behind, then seal `rev` and land
    it through the landing verb, refreshing the preview once it ends unless a turn runs. Refused —
-   nil, nothing sealed — while a turn on the session runs; and while a publish of any session runs,
-   which the bar then says, keeping the change for a Publish once that one has ended. A change that
+   nil, nothing sealed — while a turn on the session runs, and while a publish of any session runs,
+   which the bar and the conversation then say, keeping the change for a Publish once it has ended. A change that
    is no longer `rev` by then — the agent changed it, or the rejoin moved it — is not sealed, and
-   the bar is redrawn to show what it is now. True when it started."
+   the bar is redrawn to show what it is now. Every Publish that starts no landing says why in the
+   bar, and in the conversation unless the chat has closed. True when it started."
   [desk rev]
-  (when (and rev (not (busy? desk)))
-    (if-not (claim-publish! desk)
-      (do (when (settle! desk {:refused (str "another chat's change is being published; publish this "
-                                             "one once that has ended — nothing here was touched")})
-            (changed! desk))
-          nil)
+  (when rev
+    (cond
+      (busy? desk)
+      (let [why "a turn of this chat runs; publish once it has ended — nothing here was touched"]
+        (when (settle! desk {:refused why})
+          (chat/note! (:chat desk) (str "Not published: " why "."))
+          (changed! desk))
+        nil)
+
+      (not (claim-publish! desk))
+      (let [why (str "another chat's change is being published; publish this one once that has "
+                     "ended — nothing here was touched")]
+        (when (settle! desk {:refused why})
+          (chat/note! (:chat desk) (str "Not published: " why "."))
+          (changed! desk))
+        nil)
+
+      :else
       (do
         (future
           (acquire! desk)
           (let [{:keys [project session] c :chat} desk
-                sealed (try (when (and (open? desk) (not (busy? desk)))
-                              (onto-main! desk)
-                              (change/seal! project session rev))
+                unsealed (atom nil)
+                ;; Every way this starts no landing says why, in the bar and — while the chat is
+                ;; still open to read it — in the conversation.
+                sealed (try (cond
+                              (not (open? desk))
+                              (do (reset! unsealed "the chat was closed before its change was sealed")
+                                  nil)
+                              (busy? desk)
+                              (do (reset! unsealed (str "a turn started before the change was sealed; "
+                                                        "nothing was pushed"))
+                                  (chat/note! c (str "Not published: " @unsealed "."))
+                                  nil)
+                              :else
+                              (do (onto-main! desk)
+                                  (or (change/seal! project session rev)
+                                      (do (reset! unsealed
+                                                  (str "the change could not be sealed: it is no longer "
+                                                       "the one Publish was pressed on, it does not sit on "
+                                                       "main, or it holds conflicts or nothing to land; "
+                                                       "nothing was pushed, and every edit is still in "
+                                                       "the worktree"))
+                                          (chat/note! c (str "Not published: " @unsealed "."))
+                                          nil))))
                             (catch Exception e
-                              (chat/note-error! c (str "The change could not be sealed: " (ex-message e)))
+                              (reset! unsealed (str "the change could not be sealed: " (ex-message e)))
+                              (chat/note-error! c (str "Not published: " @unsealed "."))
                               nil))]
             (if sealed
               (do (set-state! desk {:running? true :sealed sealed})
                   (changed! desk)
                   (land! desk sealed))
-              (do (swap! publishing update (k-of desk) dissoc :running?)
+              (do (swap! publishing update (k-of desk)
+                         #(cond-> {:refused @unsealed} (:sealed %) (assoc :sealed (:sealed %))))
                   (release-worktree! desk)
                   (changed! desk)))))
         true))))
@@ -288,7 +433,36 @@
     (after-change! desk)
     true))
 
-(defn ^{:malli/schema [:=> [:cat :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :map] [:vector :map]]}
+  outcome-refs
+  "How the session's last landing run went, read now from its newest kept output and worded as the
+   reference a send carries to the conversation's agent — the output's path, whether the run has
+   recorded an end and its exit code, the commit of any push, and every refusal block; empty when
+   the session keeps no output."
+  [desk]
+  (if-let [{:keys [exit pushed blocks log]} (latest-outcome desk)]
+    [{:label  (str "publish · the last landing run of this chat's change "
+                   (cond (and pushed (= 0 exit)) (str "landed " pushed)
+                         pushed                  (str "landed " pushed ", then exited " exit)
+                         exit                    (str "was refused, exit " exit)
+                         :else                   "has recorded no end"))
+      ;; Every refusal block, whether or not it pushed: the note and the bar leave a landed
+      ;; exit-zero run's out, the agent is told what the output holds.
+      :detail (str "How the last landing run of this chat's change went, read from its kept output "
+                   "when this message was sent.\n"
+                   "Output: " log "\n"
+                   (if exit (str "Ended: exit " exit) "Ended: not yet — no exit is recorded") "\n"
+                   (if pushed (str "Pushed: " pushed " is on origin's main") "Pushed: nothing") "\n"
+                   (if (seq blocks)
+                     (str "Refusals, as printed:\n\n" (blocks-text blocks))
+                     "Refusals: none printed"))}]
+    []))
+
+(defn ^{:malli/schema [:=> [:cat :map]
+                       [:map [:publishing [:map [:outcome {:optional true}
+                                                 [:map [:log :string] [:exit {:optional true} :int]
+                                                  [:pushed {:optional true} :string]
+                                                  [:blocks [:vector [:vector :string]]]]]]]]]}
   bar
   "What the session's change bar renders — `{:change :publishing}`, see
    `nido.ui.components.chat/change-bar`: its unlanded change (only what the worktree holds above a
@@ -303,6 +477,9 @@
                                  (catch Exception e [nil (or (ex-message e) (str e))]))]
     (cond-> {:change     change
              :publishing (cond-> (assoc (dissoc p :sealed) :restart (control/latest-landing))
+                           ;; Read from the kept output at every read, so a dashboard that
+                           ;; restarted since the landing ran shows it as the one that ran it did.
+                           true (into (when-let [o (latest-outcome desk)] {:outcome o}))
                            ;; As long as the sealed revision is held — after it lands too, until
                            ;; the worktree rejoins.
                            sealed (assoc :landing (try (change/landing project session sealed)

@@ -156,6 +156,14 @@ worktree for you to resolve in your next turn. Cancel throws every unlanded edit
 worktree on main. Check `jj st` and `jj log -r 'main@origin..@'` before building on what you did
 earlier.
 
+Once a landing has run, each message's <nido-context> block carries how the last landing run of this
+chat's change went (\"publish · …\"), read from its kept output when the message was sent: landed
+with its commit, or refused, with every refusal block bb nido:land printed — what refused it and how
+to clear it — and the path of its whole output. When the person asks why a Publish did not land,
+read that, and the file it names. This session's kept landing outputs, newest last, are in
+publishes/nido/<this worktree's directory name>/ under nido's home ($NIDO_HOME, or ~/.nido when it
+is unset).
+
 You change the dashboard; you do not operate nido's work. Do not change workstreams, tickets,
 sessions, triggers or breakers, and post nothing to Slack, Notion or GitHub. Never push,
 fast-forward or move main, and never record a landing: landing is the person's own deliberate act —
@@ -568,7 +576,9 @@ Publish in the chat, or a terminal — never a consequence of a chat message.")
                        (fn [req]
                          (let [pl (p req)]
                            (when ui? (swap! sent-from assoc id (get-in pl [:page :path])))
-                           (concat (place/references pl) (anchor-refs id)))))]
+                           (concat (place/references pl) (anchor-refs id)
+                                   ;; read under the worktree lock the send is accepted in
+                                   (when ui? (change/outcome-refs (desk id)))))))]
     (cond-> h
       ui? (assoc :guard   (fn [f] (change/guard (desk id) f))
                  :opening (fn [] (change/rejoin! (desk id)) [(bar-event id)])))))

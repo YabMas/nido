@@ -21,6 +21,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.platform.clutch :as clutch]
+            [nido.platform.core :as core]
             [nido.session.lifecycle :as lifecycle]))
 
 (def ^:private unlanded "main@origin..@")
@@ -154,9 +155,92 @@
     nil))
 
 (def ^:private own-session
-  "Becomes the command in its argv: a session and process group of its own, so neither a signal to
-   the publisher's group nor a supervisor ending the publisher's process group reaches it."
-  "import os,sys\nos.setsid()\nos.execvp(sys.argv[1],sys.argv[1:])\n")
+  "Becomes a process in a session and process group of its own — so neither a signal to the
+   publisher's group nor a supervisor ending the publisher's process group reaches it — that runs
+   the command in its argv after the output file's path, waits for it, appends the exit line to
+   that file — on a line of its own, after whatever the command left unfinished — and exits with
+   the command's code. The line is written whether or not the publisher still runs, and on every
+   way it ends but SIGKILL: a command that cannot be started writes why and an exit of -1; a
+   SIGTERM, SIGHUP or SIGINT it receives is passed to the command, whose exit it still waits for;
+   an exception of its own waits for the command, if it started, before the line is written."
+  (str "import os,signal,subprocess,sys\n"
+       "p=None\n"
+       "def fwd(n,_):\n"
+       "  if p is None: raise SystemExit(128+n)\n"
+       "  try: p.send_signal(n)\n"
+       "  except OSError: pass\n"
+       "for s in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT): signal.signal(s,fwd)\n"
+       "code=-1\n"
+       "try:\n"
+       "  os.setsid()\n"
+       "  p=subprocess.Popen(sys.argv[2:])\n"
+       "  code=p.wait()\n"
+       "except BaseException as e:\n"
+       "  if p is None:\n"
+       "    sys.stderr.write('The landing could not be started: %r\\n' % (e,))\n"
+       "    sys.stderr.flush()\n"
+       "  else:\n"
+       "    code=p.wait()\n"
+       "finally:\n"
+       "  f=open(sys.argv[1],'ab+')\n"
+       "  f.seek(0,2)\n"
+       "  n=f.tell()\n"
+       "  f.seek(max(n-1,0))\n"
+       "  nl=b'' if n==0 or f.read(1)==b'\\n' else b'\\n'\n"
+       "  f.write(nl+('publish exited \\u00b7 %d\\n' % code).encode('utf-8'))\n"
+       "  f.close()\n"
+       "sys.exit(code)\n"))
+
+(def ^:private exit-line #"^publish exited · (-?\d+)$")
+
+(def ^:private kept
+  "How many publish outputs a session keeps."
+  10)
+
+(defn- outputs-dir
+  "Where `session`'s publish outputs are kept: under the home, outside every worktree."
+  [project session]
+  (fs/path (core/nido-root) "publishes" (name project) session))
+
+(defn- outputs
+  "The session's kept publish outputs, oldest first: their names sort by when each publish started."
+  [project session]
+  (let [dir (outputs-dir project session)]
+    (if (fs/directory? dir)
+      (vec (sort-by #(str (fs/file-name %)) (fs/glob dir "*.log")))
+      [])))
+
+(defn ^{:malli/schema [:=> [:cat :any :string] [:maybe :string]]}
+  latest-output
+  "The path of `session`'s newest kept publish output — the one a publish running now writes — or
+   nil when none is kept."
+  [project session]
+  (some-> (peek (outputs project session)) str))
+
+(defn- exit-of
+  "The exit code `line` records when it is the line a landing's own session appends to its output
+   once the landing exited, else nil."
+  [line]
+  (some-> (re-find exit-line line) second parse-long))
+
+(defn- new-output!
+  "Make the file a publish of `rev` writes its output to, named for now and the revision, then
+   delete the session's outputs beyond its newest `kept`. Throws when the file cannot be made."
+  [project session rev]
+  (let [dir   (outputs-dir project session)
+        stamp (.format (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss-SSS")
+                       (java.time.LocalDateTime/now))
+        f     (fs/path dir (str stamp "-" (subs rev 0 (min 12 (count rev))) ".log"))]
+    ;; Said without the path: a Publish whose output could not be kept starts no landing and names
+    ;; no output — a filesystem exception's message is usually the path it could not make.
+    (try (fs/create-dirs dir)
+         (fs/create-file f)
+         (catch Exception e
+           (throw (ex-info (str "its output could not be kept (" (.getSimpleName (class e)) ")")
+                           {:dir (str dir)} e))))
+    (doseq [old (drop-last kept (outputs project session))]
+      (fs/delete-if-exists old))
+    (str f)))
 
 (defn- own-scope
   "On Linux under a user systemd manager, what to run in front of a command so it is in a transient
@@ -174,31 +258,48 @@
         []))
     []))
 
-(defn ^{:malli/schema [:=> [:cat :any :string :string :any] :int]}
+(defn ^{:malli/schema [:=> [:cat :any :string :string :any] [:map [:exit :int] [:log :string]]]}
   publish!
   "Land `session`'s sealed revision `rev` on origin's main by running `bb nido:land :rev <rev>` in
-   its worktree, calling `on-line` with each line it prints as it prints it; returns its exit code
-   once it has finished. The verb is the worktree's own and loads before it prints its first line,
-   so its code is the tree the worktree held then. Zero is not the sign of a landing: a landing
-   whose recording, core upgrade or dashboard reload failed exits non-zero after printing `land pushed · `.
-   It acts for this process's clutch, which the worktree, outside the home, would not resolve from
-   its cwd.
+   its worktree, calling `on-line` with each line it prints as it prints it; once it has finished,
+   `{:exit :log}` — its exit code, and the path of the file its whole output went to. The verb is
+   the worktree's own and loads before it prints its first line, so its code is the tree the
+   worktree held then. Zero is not the sign of a landing: a landing whose recording, core upgrade or
+   dashboard reload failed exits non-zero after printing `land pushed · `. It acts for this
+   process's clutch, which the worktree, outside the home, would not resolve from its cwd.
+
+   The output is kept: the file is made under the home's publishes/<project>/<session>/ before the
+   landing starts — the session's newest ten are kept — and once the landing exits its own session
+   appends `publish exited · <code>` to it, which `on-line` is never handed. A landing that cannot
+   be started writes why and an exit line of -1 there. Throws, starting nothing, only when the file
+   cannot be made.
 
    The landing outlives the process that publishes it — the dashboard, which the landing itself
-   restarts or ends after the push: it runs in a session and scope of its own and writes to a file
-   this follows, so the end of its publisher neither kills it nor breaks the pipe it prints to."
+   restarts or ends after the push: it runs in a session and scope of its own and writes to the
+   file this follows, so the end of its publisher neither kills it nor breaks the pipe it prints to."
   [project session rev on-line]
-  (let [log (fs/file (fs/create-temp-file {:prefix "nido-publish-" :suffix ".log"}))]
-    (try
-      (let [proc (p/process (into (into ["python3" "-c" own-session] (own-scope))
-                                  ["bb" "nido:land" ":rev" rev])
-                            {:dir (worktree project session) :in :inherit :out :write :out-file log :err :out
-                             :extra-env (clutch/child-env)})]
+  (let [log  (new-output! project session rev)
+        ;; The scope in front of the process that writes the exit line, so that it too outlives a
+        ;; publisher whose cgroup systemd empties.
+        proc (try (p/process (into (own-scope)
+                                   ["python3" "-c" own-session log "bb" "nido:land" ":rev" rev])
+                             {:dir (worktree project session) :in :inherit :out :append :out-file (fs/file log)
+                              :err :out :extra-env (clutch/child-env)})
+                  (catch Exception e
+                    (spit log (str "The landing could not be started: " (or (ex-message e) (str e)) "\n"
+                                   "publish exited · -1\n")
+                          :append true)
+                    nil))]
+    (if-not proc
+      {:exit -1 :log log}
+      (let [recorded (atom false)]
         ;; Bytes, decoded a whole line at a time: a character the landing has half written when the
         ;; file's end is reached is read whole on the next pass.
         (with-open [in (io/input-stream log)]
           (let [line (java.io.ByteArrayOutputStream.)
-                emit! #(do (on-line (.toString line "UTF-8")) (.reset line))]
+                emit! #(let [l (.toString line "UTF-8")]
+                         (.reset line)
+                         (if (exit-of l) (reset! recorded true) (on-line l)))]
             (loop []
               (let [ended? (not (p/alive? proc))
                     b      (.read in)]
@@ -208,5 +309,15 @@
                              (do (Thread/sleep 100) (recur)))
                   (= b 10) (do (emit!) (recur))
                   :else    (do (.write line (int b)) (recur)))))))
-        (:exit @proc))
-      (finally (fs/delete-if-exists log)))))
+        ;; The wrapper that writes the exit line never ran — what puts it in a scope of its own
+        ;; refused, or found no python3 — when the process ended unsignalled and left none: no
+        ;; landing started, so the publisher records the end. A SIGKILLed wrapper (exit ≥ 128)
+        ;; may have left its landing running, and gets no line it could not vouch for.
+        (let [code (:exit @proc)]
+          (when (and (not @recorded) (< -1 code 128))
+            (let [f (fs/file log)
+                  nl (if (and (pos? (.length f)) (not (str/ends-with? (slurp f) "\n"))) "\n" "")]
+              (spit log (str nl "The landing could not be started (exit " code ")\n"
+                             "publish exited · -1\n")
+                    :append true)))
+          {:exit code :log log})))))

@@ -1,5 +1,6 @@
 (ns nido.ui.chat-change-test
-  (:require [clojure.string :as str]
+  (:require [babashka.fs :as fs]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [nido.coordinator.control :as control]
             [nido.session.change :as change]
@@ -22,11 +23,22 @@
     (while (and (:running? (state session)) (< (System/currentTimeMillis) deadline))
       (Thread/sleep 10))))
 
+(defn- kept!
+  "A kept output holding `lines`, then the exit line when `exit` is given; its path."
+  [lines exit]
+  (let [f (str (fs/create-temp-file {:prefix "publish-" :suffix ".log"}))]
+    (spit f (str (str/join "\n" (cond-> (vec lines) exit (conj (str "publish exited · " exit)))) "\n"))
+    f))
+
 (defmacro ^:private quietly
-  "No turn running anywhere, worktrees already on main, notes collected in `notes`."
+  "No turn running anywhere, worktrees already on main, no output kept, notes collected in `notes`
+   — and read back as the conversation's transcript."
   [[notes] & body]
   `(let [~notes (atom [])]
-     (with-redefs [chat/transcript   (constantly {:items [] :busy? false})
+     (with-redefs [chat/transcript   (fn [c#] {:items (vec (for [[s# t#] @~notes :when (= s# (:session c#))]
+                                                             {:kind :note :text t#}))
+                                               :busy? false})
+                   change/latest-output (constantly nil)
                    chat/note!        (fn [c# text#] (swap! ~notes conj [(:session c#) text#]))
                    chat/note-error!  (fn [c# text#] (swap! ~notes conj [(:session c#) text#]))
                    change/pending    (constantly nil)
@@ -60,14 +72,19 @@
           a       (desk "ui-a" moved)
           b       (desk "ui-b" moved)
           release (promise)
-          landed  (atom [])]
+          landed  (atom [])
+          outputs (atom {})]
       (with-redefs [change/seal!    (fn [_ s rev] (str s "-" rev))
+                    change/latest-output (fn [_ s] (get @outputs s))
                     change/publish! (fn [_ s _ on-line]
                                       (on-line "land · fetching origin")
                                       (when (= "ui-a" s) @release)
                                       (swap! landed conj s)
-                                      (on-line (str "land pushed · " (if (= s "ui-a") "aaaa" "bbbb")))
-                                      0)]
+                                      (let [pushed (str "land pushed · " (if (= s "ui-a") "aaaa" "bbbb"))
+                                            log    (kept! ["land · fetching origin" pushed] 0)]
+                                        (on-line pushed)
+                                        (swap! outputs assoc s log)
+                                        {:exit 0 :log log}))]
         (is (chat-change/publish! a "r1"))
         (testing "while one session's publish runs, another's is refused, its change untouched"
           (is (nil? (chat-change/publish! b "r2")))
@@ -78,9 +95,13 @@
           (is (chat-change/publish! b "r2"))
           (settle "ui-b"))
         (is (= ["ui-a" "ui-b"] @landed))
-        (is (= "aaaa" (:landed (state "ui-a"))))
-        (is (= "bbbb" (:landed (state "ui-b"))))
-        (is (some #(= ["ui-b" "Published to main as bbbb."] %) @notes)))))
+        (is (= "aaaa" (get-in (chat-change/bar a) [:publishing :outcome :pushed])))
+        (is (= "bbbb" (get-in (chat-change/bar b) [:publishing :outcome :pushed])))
+        (is (some (fn [[s t]] (and (= "ui-b" s) (str/starts-with? t "Published to main as bbbb.")))
+                  @notes))
+        (is (some (fn [[s t]] (and (= "ui-b" s) (str/includes? t "another chat's change is being published")))
+                  @notes)
+            "a Publish refused because another runs is said in the conversation too"))))
   (forget! "ui-a" "ui-b"))
 
 (deftest a-worktree-that-cannot-be-read-says-so-in-the-bar
@@ -143,3 +164,176 @@
       (is (= [[:preview "ui-r"] [:change "ui-r"]] @moved))
       (testing "and the lock is free again after"
         (is (= :again (deref (future (chat-change/guard d (constantly :again))) 3000 :deadlocked)))))))
+
+;; ── How a landing run went, read from its kept output ───────────────────────
+
+(def ^:private refused-output
+  ["land · fetching origin"
+   "land · running bb nido:land:check at abc"
+   "land:check ok · design at entry 4 stands, cleared at entry 6, resting on no survey claim"
+   "land:check REFUSED · no-design"
+   "  nido's recipe runs on this workstream, and it holds no design record."
+   ""
+   "How to clear it:"
+   "  write what it owes, then land."
+   ""
+   "land:check ok · the code obeys nido's declared design"
+   "land REFUSED · bb nido:land:check refused the tip"
+   ""
+   "How to clear it:"
+   "  clear what it names above, then run it again"
+   ""])
+
+(deftest every-refusal-block-is-read-whole-in-the-order-printed
+  (let [o (#'chat-change/read-outcome (conj refused-output "publish exited · 1" "land REFUSED · after the end"))]
+    (is (= [["land:check REFUSED · no-design"
+             "  nido's recipe runs on this workstream, and it holds no design record."
+             ""
+             "How to clear it:"
+             "  write what it owes, then land."]
+            ["land REFUSED · bb nido:land:check refused the tip"
+             ""
+             "How to clear it:"
+             "  clear what it names above, then run it again"]]
+           (:blocks o))
+        "a verdict closes a block, blank lines at a block's end are dropped, nothing after the exit line is read")
+    (is (= 1 (:exit o)))
+    (is (nil? (:pushed o))))
+  (testing "a step and a push close a block too, and a run with no exit line has recorded no end"
+    (let [o (#'chat-change/read-outcome ["land pushed · abc123" "land:record REFUSED · the design no longer stands"
+                                       "  detail" "land · core not upgraded · FAILED · release did not serve"
+                                       "  way out"])]
+      (is (= [["land:record REFUSED · the design no longer stands" "  detail"]] (:blocks o)))
+      (is (= "abc123" (:pushed o)))
+      (is (= "release did not serve" (:failed o)))
+      (is (not (contains? o :exit))))))
+
+(deftest a-refused-publish-says-every-block-and-where-its-output-is
+  (forget! "ui-r")
+  (quietly [notes]
+    (let [d   (desk "ui-r" (atom []))
+          log (kept! refused-output 1)]
+      (with-redefs [change/seal!         (constantly "s1")
+                    change/latest-output (constantly log)
+                    change/publish!      (fn [_ _ _ on-line] (on-line "land · fetching origin") {:exit 1 :log log})]
+        (is (chat-change/publish! d "r1"))
+        (settle "ui-r")
+        (let [[[_ note] & more] @notes]
+          (is (empty? more) "said once — the rejoin after it finds the note")
+          (is (str/starts-with? note "Not published:"))
+          (doseq [l (remove str/blank? refused-output) :when (or (str/includes? l "REFUSED")
+                                                                 (str/starts-with? l " ")
+                                                                 (str/starts-with? l "How"))]
+            (is (str/includes? note l) l))
+          (is (str/includes? note log)))
+        (testing "the bar reads the same, from the output, once this process has forgotten the publish"
+          (forget! "ui-r")
+          (let [{:keys [outcome refused]} (:publishing (chat-change/bar d))]
+            (is (nil? refused))
+            (is (= log (:log outcome)))
+            (is (= 1 (:exit outcome)))
+            (is (= 2 (count (:blocks outcome)))))))))
+  (forget! "ui-r"))
+
+(deftest an-exit-with-no-block-is-said-by-its-code
+  (forget! "ui-x")
+  (quietly [notes]
+    (let [log (kept! ["land · fetching origin" "Exception in thread main"] 137)]
+      (with-redefs [change/seal!         (constantly "s1")
+                    change/latest-output (constantly log)
+                    change/publish!      (fn [& _] {:exit 137 :log log})]
+        (chat-change/publish! (desk "ui-x" (atom [])) "r1")
+        (settle "ui-x")
+        (is (str/includes? (second (first @notes)) "bb nido:land exited 137"))
+        (is (str/includes? (second (first @notes)) log)))))
+  (forget! "ui-x"))
+
+(deftest a-landed-publish-says-its-commit-and-no-refusal
+  (forget! "ui-l")
+  (quietly [notes]
+    (let [log (kept! ["land pushed · 0123456789ab" "land ok · 0123456789ab is on origin's main"] 0)]
+      (with-redefs [change/seal!         (constantly "s1")
+                    change/latest-output (constantly log)
+                    change/publish!      (fn [& _] {:exit 0 :log log})]
+        (chat-change/publish! (desk "ui-l" (atom [])) "r1")
+        (settle "ui-l")
+        (is (str/starts-with? (second (first @notes)) "Published to main as 0123456789ab."))
+        (is (not (str/includes? (second (first @notes)) "REFUSED"))))))
+  (forget! "ui-l"))
+
+(deftest a-publish-that-starts-no-landing-names-no-output
+  (forget! "ui-n")
+  (quietly [notes]
+    (let [d (desk "ui-n" (atom []))]
+      (testing "its output file cannot be made"
+        (with-redefs [change/seal!    (constantly "s1")
+                      change/publish! (fn [& _] (throw (ex-info "publishes/: permission denied" {})))]
+          (chat-change/publish! d "r1")
+          (settle "ui-n"))
+        (is (str/includes? (:refused (state "ui-n")) "permission denied"))
+        (is (str/includes? (second (last @notes)) "permission denied"))
+        (is (not (str/includes? (second (last @notes)) ".log"))))
+      (testing "the change cannot be sealed"
+        (with-redefs [change/seal! (fn [& _] (throw (ex-info "jj: no such revision" {})))]
+          (chat-change/publish! d "r1")
+          (settle "ui-n"))
+        (is (str/includes? (:refused (state "ui-n")) "could not be sealed")))
+      (testing "the change no longer meets what sealing asks"
+        (forget! "ui-n")
+        (reset! notes [])
+        (with-redefs [change/seal! (constantly nil)]
+          (chat-change/publish! d "r1")
+          (settle "ui-n"))
+        (is (str/includes? (str (:refused (state "ui-n"))) "could not be sealed"))
+        (is (str/includes? (str (second (last @notes))) "Not published"))
+        (is (not (str/includes? (str (second (last @notes))) ".log"))))
+      (testing "a turn of the chat runs"
+        (forget! "ui-n")
+        (reset! notes [])
+        (with-redefs [chat/transcript (constantly {:items [] :busy? true})
+                      change/seal!    (fn [& _] (is false "nothing is sealed"))]
+          (is (nil? (chat-change/publish! d "r1"))))
+        (is (str/includes? (str (:refused (state "ui-n"))) "a turn of this chat runs"))
+        (is (str/includes? (str (second (last @notes))) "Not published")))))
+  (forget! "ui-n"))
+
+(deftest a-note-owed-by-a-publisher-that-ended-is-said-at-the-next-rejoin
+  (forget! "ui-o")
+  (quietly [notes]
+    (let [d   (desk "ui-o" (atom []))
+          log (kept! refused-output nil)]
+      (with-redefs [change/latest-output (constantly log)]
+        (chat-change/rejoin! d)
+        (is (empty? @notes) "not while the output records no end")
+        (spit log "publish exited · 1\n" :append true)
+        (chat-change/rejoin! d)
+        (is (= 1 (count @notes)))
+        (is (str/includes? (second (first @notes)) log))
+        (chat-change/rejoin! d)
+        (is (= 1 (count @notes)) "a note naming the output is never said again"))))
+  (forget! "ui-o"))
+
+(deftest a-send-carries-how-the-last-landing-run-went
+  (quietly [_]
+    (let [d (desk "ui-s" (atom []))]
+      (is (= [] (chat-change/outcome-refs d)) "none with no kept output")
+      (testing "a refused run: its path, its exit and every block"
+        (let [log (kept! refused-output 1)]
+          (with-redefs [change/latest-output (constantly log)]
+            (let [[{:keys [label detail]} & more] (chat-change/outcome-refs d)]
+              (is (nil? more))
+              (is (str/includes? label "refused, exit 1"))
+              (is (str/includes? detail log))
+              (is (str/includes? detail "Ended: exit 1"))
+              (is (str/includes? detail "land:check REFUSED · no-design"))
+              (is (str/includes? detail "  clear what it names above, then run it again"))))))
+      (testing "a landed run that printed a refusal still carries it, with its commit"
+        (let [log (kept! ["land pushed · abc123" "land:record REFUSED · the design no longer stands"] 1)]
+          (with-redefs [change/latest-output (constantly log)]
+            (let [[{:keys [detail]}] (chat-change/outcome-refs d)]
+              (is (str/includes? detail "Pushed: abc123"))
+              (is (str/includes? detail "land:record REFUSED · the design no longer stands"))))))
+      (testing "a run still going has recorded no end"
+        (let [log (kept! ["land · fetching origin"] nil)]
+          (with-redefs [change/latest-output (constantly log)]
+            (is (str/includes? (:detail (first (chat-change/outcome-refs d))) "Ended: not yet"))))))))

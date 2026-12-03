@@ -87,6 +87,17 @@
 (def ^:private a-change {:description "Name the thing\n\nbody" :files [{:path "a.clj" :status :modified}]
                          :rev "r1" :conflicts []})
 
+(def ^:private kept-log "/h/publishes/nido/s/20261202-201200-000-0123456789ab.log")
+
+(defn- landed [commit] {:log kept-log :blocks [] :exit 0 :pushed commit})
+
+(def ^:private check-refusal
+  ["land:check REFUSED · no-design"
+   "  nido's recipe runs on this workstream, and it holds no design record."
+   ""
+   "How to clear it:"
+   "  write what it owes, then land."])
+
 (defn- bar [change publishing]
   (html (block/render chat/change-bar "p" {:change change :publishing publishing} {} router)))
 
@@ -116,7 +127,7 @@
       (is (not (str/includes? out "data-attr:disabled=\"$chat.p.busy\"")) "nothing can be published or thrown away meanwhile")))
   (testing "a landed publish keeps what it landed apart from what was made since, until the worktree rejoins"
     (let [out (bar (assoc a-change :description "Newer")
-                   {:landed "0123456789abcdef"
+                   {:outcome (landed "0123456789abcdef")
                     :landing {:description "Landing it" :files [{:path "b.clj" :status :added}]}})]
       (is (str/includes? out "Published <code>0123456789ab"))
       (is (str/includes? out "1 file landed"))
@@ -128,15 +139,41 @@
       (is (str/includes? out "Conflicts with main in <code>a.clj</code>"))
       (is (not (re-find #"btn-primary\" data-attr:disabled=\"\$chat\.p\.busy" out)))))
   (testing "how the last publish ended"
-    (is (str/includes? (bar nil {:landed "0123456789abcdef"}) "0123456789ab<"))
-    (is (str/includes? (bar a-change {:refused "red"}) "Not published: red"))))
+    (let [out (bar nil {:outcome (landed "0123456789abcdef")})]
+      (is (str/includes? out "0123456789ab<"))
+      (is (not (str/includes? out "chat-change-refused")) "a clean landing says no refusal"))
+    (is (str/includes? (bar a-change {:refused "red"}) "Not published: red"))
+    (is (not (str/includes? (bar a-change {:refused "red"}) "publishes/"))
+        "a Publish that started no landing names no output"))
+  (testing "a refused landing shows every line of every refusal block, as printed, and where its output is kept"
+    (let [out (bar a-change {:outcome {:log kept-log :exit 1
+                                       :blocks [check-refusal ["land REFUSED · bb nido:land:check refused the tip"]]}})]
+      (is (str/includes? out "Not published"))
+      (doseq [l (concat check-refusal ["land REFUSED · bb nido:land:check refused the tip"])
+              :when (not (str/blank? l))]
+        (is (str/includes? out (-> l (str/replace "'" "&apos;"))) l))
+      (is (str/includes? out kept-log))
+      (is (not (str/includes? out "style=")) "no inline style")))
+  (testing "a refused landing that printed no block says its exit code instead"
+    (let [out (bar a-change {:outcome {:log kept-log :exit 2 :blocks []}})]
+      (is (str/includes? out "bb nido:land exited 2"))
+      (is (str/includes? out kept-log))))
+  (testing "a landing that pushed and then failed says so beside the landing, with its blocks and path"
+    (let [out (bar nil {:outcome (assoc (landed "0123456789abcdef") :exit 1 :failed "release did not serve"
+                                        :blocks [["land:record REFUSED · origin's main lacks the tip"]])})]
+      (is (str/includes? out "Published <code>0123456789ab"))
+      (is (str/includes? out "release did not serve"))
+      (is (str/includes? out "land:record REFUSED · origin&apos;s main lacks the tip"))
+      (is (str/includes? out kept-log))))
+  (testing "a landing with no end recorded yet names its output"
+    (is (str/includes? (bar nil {:outcome {:log kept-log :blocks []}}) kept-log))))
 
 (deftest the-change-bar-carries-the-latest-landing-whatever-else-it-shows
   (let [owed    {:landing {:state :owed :commit "0123456789abcdef" :owed-at "t" :by-pid 1}
                  :waits ["1 run(s) to finish: r1"]}
         running {:landing {:state :running :commit "0123456789abcdef" :owed-at "t" :since "s1" :pid 2}}]
     (testing "owed: the commit and what it waits for, beside a publish result"
-      (let [out (bar nil {:landed "0123456789abcdef" :restart owed})]
+      (let [out (bar nil {:outcome (landed "0123456789abcdef") :restart owed})]
         (is (str/includes? out "restarts onto"))
         (is (str/includes? out "1 run(s) to finish: r1"))))
     (testing "running: shown with no change and no publish result"

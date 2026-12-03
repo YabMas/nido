@@ -85,5 +85,5 @@
      path."
     {:signature [:=> [:catn [:req :map]] [:maybe :map]]
      :delegates [host/host host/handle! place/place place/references write-operator!
-                 change/guard change/after-turn! change/publish! change/revert! change/rejoin!
+                 change/guard change/after-turn! change/publish! change/revert! change/rejoin! change/outcome-refs
                  chat/url chat/stop! chat/previewing?]}))

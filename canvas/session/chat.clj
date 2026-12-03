@@ -136,7 +136,14 @@
     {:signature [:=> [:catn [:project :any] [:session :string]] :any]})
   (Operation publish!
     "Land a sealed revision of the session through bb nido:land run in its worktree, calling
-     `on-line` with each line it prints; its exit code. The landing runs in a session and scope of
+     `on-line` with each line it prints; `{:exit :log}` — its exit code, and the path of the file
+     its whole output was written to, kept outside the worktree under the home's publishes/ with
+     the session's newest ten. The landing runs in a session and scope of
      its own, so the end of the process that publishes it — the dashboard the landing restarts or
      ends after its push — does not end it."
-    {:signature [:=> [:catn [:project :any] [:session :string] [:rev :string] [:on-line :any]] :int]}))
+    {:signature [:=> [:catn [:project :any] [:session :string] [:rev :string] [:on-line :any]]
+                 [:map [:exit :int] [:log :string]]]})
+  (Operation latest-output
+    "The path of the session's newest kept publish output, which a publish running now is writing,
+     or nil when none is kept."
+    {:signature [:=> [:catn [:project :any] [:session :string]] [:maybe :string]]}))

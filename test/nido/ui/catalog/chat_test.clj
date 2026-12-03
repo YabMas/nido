@@ -1,5 +1,6 @@
 (ns nido.ui.catalog.chat-test
-  (:require [clojure.string :as str]
+  (:require [babashka.fs :as fs]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [cheshire.core]
             [nido.coordinator.control :as control]
@@ -172,13 +173,31 @@
 (defn- publish-req [rev]
   {:request-method :post :uri "/_catalog/chat/publish" :query-string (str "rev=" rev)})
 
+(def ^:private kept-output
+  ;; The design session's newest kept output, as the stubbed publish! last wrote it.
+  (atom nil))
+
+(defn- landing!
+  "A stub publish! that prints `lines` through on-line, keeps them as its output with the exit line,
+   and answers as session-change's does."
+  [lines exit]
+  (fn [_ _ _ on-line]
+    (doseq [l lines] (on-line l))
+    (let [f (str (fs/create-temp-file {:prefix "publish-" :suffix ".log"}))]
+      (spit f (str (str/join "\n" (conj (vec lines) (str "publish exited · " exit))) "\n"))
+      (reset! kept-output f)
+      {:exit exit :log f})))
+
 (defmacro ^:private with-catalog
-  "A quiet catalog: no turn running, the worktree already on main, notes collected in `notes`."
+  "A quiet catalog: no turn running, the worktree already on main, no output kept but what a stubbed
+   publish! keeps, notes collected in `notes` — and read back as the conversation's transcript."
   [[notes] & body]
   `(let [~notes (atom [])]
      (set-publishing! {})
+     (reset! kept-output nil)
      (swap! @#'chat-change/noted-conflicts dissoc design-key)
-     (with-redefs [chat/transcript   (constantly {:items [] :busy? false})
+     (with-redefs [chat/transcript   (fn [_#] {:items (mapv (fn [t#] {:kind :note :text t#}) @~notes) :busy? false})
+                   change/latest-output (fn [& _#] @kept-output)
                    chat/note!        (fn [_# text#] (swap! ~notes conj text#))
                    change/pending    (constantly nil)
                    change/landing    (constantly nil)
@@ -192,19 +211,22 @@
       (with-catalog [notes]
         (let [landed-rev (atom nil)]
           (with-redefs [change/seal!    (fn [_ _ rev] (when (= "abc1" rev) "s1"))
-                        change/publish! (fn [_ _ rev on-line]
-                                          (reset! landed-rev rev)
-                                          (doseq [l ["land · fetching origin" "land · running bb nido:test at abc"
-                                                     "Ran 12 tests" "land pushed · 0123456789ab"
-                                                     "land ok · 0123456789ab is on origin's main"]]
-                                            (on-line l))
-                                          0)]
+                        change/publish! (let [land (landing! ["land · fetching origin" "land · running bb nido:test at abc"
+                                                              "Ran 12 tests" "land pushed · 0123456789ab"
+                                                              "land ok · 0123456789ab is on origin's main"]
+                                                             0)]
+                                          (fn [p s rev on-line]
+                                            (reset! landed-rev rev)
+                                            (land p s rev on-line)))]
             (is (= 204 (:status (catalog-chat/handle! (publish-req "abc1")))))
             (settle-publish))
           (is (= "s1" @landed-rev) "the verb is told the sealed revision")
-          (is (= {:landed "0123456789ab"} (publishing)) "back on main, the seal is forgotten")
+          (is (= {} (publishing)) "back on main, the seal is forgotten")
+          (is (= "0123456789ab" (get-in (chat-change/bar (desk)) [:publishing :outcome :pushed])))
           (is (some #(str/includes? % "running bb nido:test") @sent) "each step reaches the bar as it starts")
-          (is (= ["Published to main as 0123456789ab."] @notes)))))))
+          (is (= 1 (count @notes)))
+          (is (str/starts-with? (first @notes) "Published to main as 0123456789ab."))
+          (is (str/includes? (first @notes) @kept-output)))))))
 
 (deftest a-change-that-moved-since-the-bar-showed-it-is-not-sealed
   (with-open-panel
@@ -212,7 +234,7 @@
       (with-catalog [_]
         (let [published (atom 0)]
           (with-redefs [change/seal!    (constantly nil)
-                        change/publish! (fn [& _] (swap! published inc) 0)]
+                        change/publish! (fn [& _] (swap! published inc) {:exit 0 :log "/nowhere.log"})]
             (catalog-chat/handle! (publish-req "dead"))
             (settle-publish))
           (is (zero? @published))
@@ -231,12 +253,11 @@
               accepted (atom [])
               guard    (:guard @#'catalog-chat/chat-host)]
           (with-redefs [change/seal!    (constantly "s1")
-                        change/publish! (fn [_ _ _ on-line]
+                        change/publish! (fn [p s r on-line]
                                           (swap! accepted conj [:before-load (.tryAcquire lock)])
                                           (on-line "land · fetching origin")
                                           (swap! accepted conj [:after-load (guard (constantly :sent))])
-                                          (on-line "land pushed · abc")
-                                          0)]
+                                          ((landing! ["land pushed · abc"] 0) p s r on-line))]
             (catalog-chat/handle! (publish-req "abc1"))
             (settle-publish))
           (is (= [[:before-load false] [:after-load :sent]] @accepted)
@@ -247,12 +268,19 @@
     (fn [_]
       (with-catalog [notes]
         (with-redefs [change/seal!    (constantly "s1")
-                      change/publish! (fn [_ _ _ on-line]
-                                        (on-line "land · fetching origin")
-                                        (on-line "land REFUSED · bb nido:test is red at the tip") 1)]
+                      change/publish! (landing! ["land · fetching origin"
+                                                 "land REFUSED · bb nido:test is red at the tip"
+                                                 "" "How to clear it:"
+                                                 "  fix what it reports; a red landing is a red main for everyone"]
+                                                1)]
           (catalog-chat/handle! (publish-req "abc1"))
           (settle-publish))
-        (is (= {:refused "bb nido:test is red at the tip"} (publishing)))
+        (is (= [["land REFUSED · bb nido:test is red at the tip" "" "How to clear it:"
+                 "  fix what it reports; a red landing is a red main for everyone"]]
+               (get-in (chat-change/bar (desk)) [:publishing :outcome :blocks])))
+        (is (= 1 (count @notes)))
+        (is (str/includes? (first @notes) "land REFUSED · bb nido:test is red at the tip\n\nHow to clear it:\n  fix what it reports"))
+        (is (str/includes? (first @notes) @kept-output))
         (is (str/includes? (first @notes) "Nothing was pushed"))
         (is (str/includes? (first @notes) "the ones made since Publish included"))))))
 
@@ -261,12 +289,13 @@
     (fn [_]
       (with-catalog [notes]
         (with-redefs [change/seal!    (constantly "s1")
-                      change/publish! (fn [_ _ _ on-line]
-                                        (on-line "land pushed · 0123456789ab")
-                                        (on-line "land:record REFUSED · the design no longer stands") 1)]
+                      change/publish! (landing! ["land pushed · 0123456789ab"
+                                                 "land:record REFUSED · the design no longer stands"]
+                                                1)]
           (catalog-chat/handle! (publish-req "abc1"))
           (settle-publish))
-        (is (= "0123456789ab" (:landed (publishing))))
+        (is (= "0123456789ab" (get-in (chat-change/bar (desk)) [:publishing :outcome :pushed])))
+        (is (str/includes? (first @notes) @kept-output))
         (is (str/includes? (first @notes) "Published to main as 0123456789ab."))
         (is (str/includes? (first @notes) "the design no longer stands"))))))
 
@@ -274,10 +303,10 @@
   (with-catalog [_]
     (with-redefs [change/landing          (fn [_ _ sealed] {:description (str "landing " sealed) :files []})
                   control/latest-landing  (constantly nil)]
-      (doseq [p [{:running? true :step "pushing main" :sealed "s1"} {:landed "0123456789ab" :sealed "s1"}]]
+      (doseq [p [{:running? true :step "pushing main" :sealed "s1"} {:sealed "s1"}]]
         (set-publishing! p)
         (is (= {:description "landing s1" :files []} (:landing (:publishing (chat-change/bar (desk))))) (pr-str p)))
-      (set-publishing! {:landed "0123456789ab"})
+      (set-publishing! {})
       (is (nil? (:landing (:publishing (chat-change/bar (desk))))) "back on main, nothing is shown as landing"))))
 
 (deftest a-rejoin-waits-for-the-turn-and-says-its-conflicts-once
@@ -322,7 +351,7 @@
     (set-publishing! {})
     (with-redefs [chat/transcript (constantly {:items [] :busy? true})
                   change/seal!    (fn [& _] (swap! touched conj :seal) "s")
-                  change/publish! (fn [& _] (swap! touched conj :publish) 0)
+                  change/publish! (fn [& _] (swap! touched conj :publish) {:exit 0 :log "/nowhere.log"})
                   change/revert!  (fn [& _] (swap! touched conj :revert))]
       (catalog-chat/handle! (publish-req "abc1"))
       (catalog-chat/handle! {:request-method :post :uri "/_catalog/chat/revert"}))

@@ -33,4 +33,5 @@
     {:signature [:=> [:catn [:req :map]] [:maybe :map]]
      :delegates [host/host host/handle! host/broadcast! host/sse host/html host/router host/part
                  host/signals-patch host/decode patch-signals-event render chat/forward!
-                 change/guard change/after-turn! change/rejoin! change/publish! change/revert! change/bar]}))
+                 change/guard change/after-turn! change/rejoin! change/publish! change/revert! change/bar
+                 change/outcome-refs]}))

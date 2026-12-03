@@ -537,10 +537,45 @@
     (list (files-summary label (:files landing))
           [:p.chat-change-desc (or (first-line (:description landing)) [:em "Not described."])])))
 
+(defn- refusal-blocks
+  "Each refusal block of a landing run's output, every line as printed, then where its whole output
+   is kept."
+  [blocks log]
+  (list
+   (for [b blocks] [:pre.chat-change-block (str/join "\n" b)])
+   [:p.chat-change-kept "Full output: " [:code log]]))
+
+(defn- outcome-lines
+  "How the last landing run went (`nido.ui.chat-change/read-outcome`, with its `:log`), as the bar
+   says it: published, with what failed after the push; not published, with every refusal block;
+   or no end recorded yet."
+  [{:keys [blocks exit pushed failed log]} landing]
+  (let [short (fn [c] [:code (subs c 0 (min 12 (count c)))])]
+    (cond
+      (and pushed (= 0 exit))
+      (list [:p.chat-change-done {:role "status"} "Published " (short pushed) " to main."]
+            (landing-summary "landed" landing))
+
+      pushed
+      (list [:p.chat-change-done {:role "status"} "Published " (short pushed) " to main."]
+            (landing-summary "landed" landing)
+            [:p.chat-change-refused {:role "alert"} "What followed the push did not complete"
+             (when failed (str ": " failed)) " (exit " exit ")."]
+            (refusal-blocks blocks log))
+
+      exit
+      (list [:p.chat-change-refused {:role "alert"} "Not published"
+             (if (seq blocks) ":" (str ": bb nido:land exited " exit "."))]
+            (refusal-blocks blocks log))
+
+      :else
+      (list [:p.chat-change-status {:role "status"} "The last landing has recorded no end yet."]
+            [:p.chat-change-kept "Its output: " [:code log]]))))
+
 (defn- render-change-bar
   [{:keys [id props part signal action]}]
   (let [{:keys [change publishing]} props
-        {:keys [running? step landing landed refused reverted? restart]} publishing
+        {:keys [running? step landing refused reverted? restart outcome]} publishing
         busy      (names/signal scope id :busy)
         confirm   (signal :confirm)
         desc      (first-line (:description change))
@@ -556,17 +591,14 @@
          "Publishing · " (or step "starting")]
         (landing-summary "landing" landing))
 
-       landed
-       (list
-        [:p.chat-change-done {:role "status"} "Published " [:code (subs landed 0 (min 12 (count landed)))]
-         " to main."]
-        (landing-summary "landed" landing))
-
        refused
        [:p.chat-change-refused {:role "alert"} "Not published: " refused]
 
        reverted?
-       [:p.chat-change-done {:role "status"} "Edits thrown away. The preview shows main."])
+       [:p.chat-change-done {:role "status"} "Edits thrown away. The preview shows main."]
+
+       outcome
+       (outcome-lines outcome landing))
      (landing-line restart)
      (when change
        (list
@@ -656,6 +688,24 @@ for the text and keep the tint, so it still reads as **yours** without competing
   {:description "Give the composer's Send a quieter border"
    :files [{:path "src/nido/ui/stylesheet.clj" :status :modified}]
    :rev "fedcba9876543210"})
+
+(def ^:private landed-outcome
+  {:log "/home/me/.nido/publishes/nido/c-17961-c48855d4/20261202-201200-000-0123456789ab.log"
+   :blocks [] :exit 0 :pushed "0123456789abcdef"})
+
+(def ^:private refused-outcome
+  {:log "/home/me/.nido/publishes/nido/c-17961-c48855d4/20261202-201200-000-0123456789ab.log"
+   :exit 1
+   :blocks [["land:check REFUSED · no-design"
+             "  nido's recipe runs on this workstream, and it holds no design record."
+             ""
+             "How to clear it:"
+             "  This workstream is owed a design — write what it owes (the /design skill), let"
+             "  bb nido:review:design clear the design, then land."]
+            ["land REFUSED · bb nido:land:check refused the tip"
+             ""
+             "How to clear it:"
+             "  clear what it names above, then run it again"]]})
 
 ;; ---------------------------------------------------------------------------
 ;; The registrations
@@ -820,10 +870,14 @@ for the text and keep the tint, so it still reads as **yours** without competing
               while that panel's turn runs. Props: `:change` — `{:description :files :rev
               :conflicts}`, see `nido.session.change`, or nil for none — and `:publishing`:
               `{:running? :step :landing}` while a publish runs, `:landing` the change being
-              landed; `{:landed <commit> :landing}` or `{:refused <why>}` for how the last ended,
-              `:landing` shown until the worktree is back on main; `{:reverted? true}` after a
-              throw-away; or {} — each beside `:restart`, the latest landing as
-              `nido.coordinator.control/latest-landing` answers it. While a change lands,
+              landed; `{:refused <why>}` for a Publish that started no landing; `{:reverted? true}`
+              after a throw-away; or {} — each beside `:restart`, the latest landing as
+              `nido.coordinator.control/latest-landing` answers it, and `:outcome`, how the last
+              landing run went as its kept output reads (`{:log :blocks :exit :pushed :failed}`,
+              see `nido.ui.chat-change/read-outcome`), shown when nothing above is: published, with
+              what failed after the push and every refusal block; or not published, with every
+              refusal block — headline, detail and way-out as printed — and the path of the whole
+              output; `:landing` shown beside a publish until the worktree is back on main. While a change lands,
               `:change` is what the conversation made since, listed apart. Publish posts the
               change's `:rev` as its query, so it lands only the change the bar showed; it is
               withheld while a publish runs, while the change has no description (it would land
@@ -863,15 +917,27 @@ for the text and keep the tint, so it still reads as **yours** without competing
       :props {:change (assoc a-newer-change :conflicts ["src/nido/ui/stylesheet.clj"])
               :publishing {}}}
      {:title "refused"
-      :note  "Why it did not land, with the change still there to fix and publish again."
-      :props {:change a-change :publishing {:refused "bb nido:test is red at the tip"}}}
+      :note  "Why it did not land — every refusal block the landing printed, with its way out —
+              where its whole output is kept, and the change still there to fix and publish again."
+      :props {:change a-change :publishing {:outcome refused-outcome}}}
+     {:title "refused before it started"
+      :note  "A Publish that started no landing says why, and names no output."
+      :props {:change a-change
+              :publishing {:refused (str "another chat's change is being published; publish this "
+                                         "one once that has ended — nothing here was touched")}}}
      {:title "published"
       :note  "Landed: the commit it landed as, and nothing made since."
-      :props {:change nil :publishing {:landed "0123456789abcdef"}}}
+      :props {:change nil :publishing {:outcome landed-outcome}}}
+     {:title "published, then failed"
+      :note  "Main took the push, and what followed it did not complete: said beside the
+              landing, with the whole output's path."
+      :props {:change nil
+              :publishing {:outcome (assoc landed-outcome :exit 1
+                                           :failed "the core upgrade refused: release did not serve")}}}
      {:title "published, restart owed"
       :note  "The landing's restart is owed, and the bar names what the daemon waits for."
       :props {:change nil
-              :publishing {:landed  "0123456789abcdef"
+              :publishing {:outcome landed-outcome
                            :restart {:landing {:state :owed :commit "0123456789abcdef"
                                                :owed-at "2026-11-17T12:00:00Z" :by-pid 4242}
                                      :waits ["1 run(s) to finish: 2026-11-17-nido-review-1a2b"]}}}}

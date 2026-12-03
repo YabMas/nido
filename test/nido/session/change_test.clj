@@ -5,7 +5,9 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [nido.platform.clutch :as clutch]
-            [nido.session.change :as change]))
+            [nido.platform.core :as core]
+            [nido.session.change :as change]
+            [nido.ui.chat-change :as chat-change]))
 
 (defn- sh! [dir & args]
   (let [{:keys [exit out err]} (apply p/shell {:dir (str dir) :out :string :err :string :continue true} args)]
@@ -147,27 +149,107 @@
 (defn- wait-for [f ms]
   (loop [n 0] (cond (fs/exists? f) true (>= n ms) false :else (do (Thread/sleep 50) (recur (+ n 50))))))
 
-(deftest publish-forwards-each-line-and-the-exit
-  (let [dir (fake-land!) lines (atom [])]
-    (with-redefs [change/worktree (fn [_ _] dir)]
-      (is (= 3 (change/publish! :p "s" "rev" #(swap! lines conj %)))))
-    (is (= ["land · één" "land last"] @lines))))
+(deftest publish-forwards-each-line-and-keeps-the-output
+  (let [dir (fake-land!) lines (atom []) home (str (fs/create-temp-dir {:prefix "publish-home"}))]
+    (with-redefs [change/worktree (fn [_ _] dir)
+                  core/nido-root  (constantly home)]
+      (let [{:keys [exit log]} (change/publish! :p "s" "0123456789abcdef" #(swap! lines conj %))]
+        (is (= 3 exit))
+        (is (= ["land · één" "land last"] @lines) "the exit line is the output's, never a line of the landing")
+        (is (= (str (fs/path home "publishes" "p" "s")) (str (fs/parent log))) "kept under the home, outside the worktree")
+        (is (str/includes? (str (fs/file-name log)) "0123456789ab") "named for the revision it lands")
+        (is (= ["land · één" "land last" "publish exited · 3"] (str/split-lines (slurp log)))
+            "the whole output, then the exit its own session recorded")
+        (is (= log (change/latest-output :p "s")))
+        (is (= 3 (:exit (#'chat-change/read-outcome (str/split-lines (slurp log)))))
+            "the exit line it writes is the one the chat reads an end from")))))
+
+(deftest a-session-keeps-its-newest-ten-outputs
+  (let [home (str (fs/create-temp-dir {:prefix "publish-home"}))]
+    (with-redefs [core/nido-root (constantly home)]
+      (is (nil? (change/latest-output :p "s")))
+      (let [made (vec (for [i (range 12)]
+                        (do (Thread/sleep 2) (#'change/new-output! :p "s" (format "%016x" i)))))]
+        (is (= (subvec made 2) (mapv str (#'change/outputs :p "s"))) "the oldest go, at a publish's start")
+        (is (= (peek made) (change/latest-output :p "s")))))))
+
+(deftest a-publish-whose-output-cannot-be-kept-starts-nothing-and-names-no-path
+  (let [home (str (fs/create-temp-dir {:prefix "publish-home"}))
+        started (atom false)]
+    ;; A file where the outputs' directory would go: the directory cannot be made.
+    (fs/create-dirs (fs/path home "publishes" "p"))
+    (spit (str (fs/path home "publishes" "p" "s")) "")
+    (with-redefs [core/nido-root  (constantly home)
+                  change/worktree (fn [_ _] home)
+                  p/process       (fn [& _] (reset! started true) nil)]
+      (let [e (try (change/publish! :p "s" "0123456789abcdef" (fn [_])) nil
+                   (catch clojure.lang.ExceptionInfo e e))]
+        (is (some? e) "it throws")
+        (is (not (str/includes? (ex-message e) home)) "naming no path")
+        (is (not @started) "and starts no landing")))))
 
 (deftest a-landing-outlives-the-process-that-published-it
   (testing "the dashboard a landing ends is its publisher: ending it does not end the landing"
     (let [dir (fake-land!)
           cp  (str/join ":" [(str/trim (:out (p/sh "bb" "print-deps" "--format" "classpath"))) "src"])
+          home (str (fs/create-temp-dir {:prefix "publish-home"}))
           publisher (p/process ["bb" "-cp" cp "-e"
-                                (pr-str (list 'do '(require 'nido.session.change)
+                                (pr-str (list 'do '(require 'nido.session.change 'nido.platform.core)
                                               (list 'alter-var-root '#'nido.session.change/worktree
                                                     (list 'constantly (list 'constantly dir)))
+                                              (list 'alter-var-root '#'nido.platform.core/nido-root
+                                                    (list 'constantly (list 'constantly home)))
                                               '(nido.session.change/publish! :p "s" "rev" println)))]
                                {:out :discard :err :discard})]
       (is (wait-for (fs/path dir "started") 60000) "the landing started")
       (p/destroy publisher)
       (deref publisher 10000 nil)
       (is (not (p/alive? publisher)) "its publisher has ended")
-      (is (wait-for (fs/path dir "finished") 10000) "and the landing ran on to its end"))))
+      (is (wait-for (fs/path dir "finished") 10000) "and the landing ran on to its end")
+      (let [log (with-redefs [core/nido-root (constantly home)] (change/latest-output :p "s"))
+            deadline (+ (System/currentTimeMillis) 10000)]
+        (while (and (not (str/includes? (slurp log) "publish exited")) (< (System/currentTimeMillis) deadline))
+          (Thread/sleep 50))
+        (is (str/ends-with? (slurp log) "publish exited · 3\n")
+            "and its own session recorded its exit, with no publisher left to")))))
+
+(defn- exit-recorded
+  "The exit code `log`'s last line records, or nil when it records none."
+  [log]
+  (some->> (last (str/split-lines (slurp log))) (re-find #"^publish exited · (-?\d+)$") second parse-long))
+
+(deftest every-way-a-landing-ends-records-an-end
+  (let [home (str (fs/create-temp-dir {:prefix "publish-home"}))]
+    (testing "a bb the wrapper cannot launch"
+      ;; A PATH that holds python3 and no bb.
+      (let [bin (fs/create-temp-dir {:prefix "publish-bin"})]
+        (fs/create-sym-link (fs/path bin "python3") (fs/which "python3"))
+        (with-redefs [core/nido-root   (constantly home)
+                      change/worktree  (fn [_ _] (str (fake-land!)))
+                      clutch/child-env (constantly {"PATH" (str bin)})
+                      change/own-scope (constantly [])]
+          (let [{:keys [log]} (change/publish! :p "s" "aaaaaaaaaaaaaaaa" (fn [_]))]
+          (is (= -1 (exit-recorded log)) (slurp log))
+            (is (str/includes? (slurp log) "could not be started"))))))
+    (testing "a wrapper that never runs"
+      (with-redefs [core/nido-root  (constantly home)
+                    change/worktree (fn [_ _] (str (fake-land!)))
+                    change/own-scope (constantly ["false"])]
+        (let [{:keys [log]} (change/publish! :p "s" "bbbbbbbbbbbbbbbb" (fn [_]))]
+          (is (= -1 (exit-recorded log)) (slurp log)))))
+    (testing "a wrapper that is signalled while its landing runs"
+      (let [dir  (fake-land!)
+            proc (promise)
+            real p/process]
+        (with-redefs [core/nido-root  (constantly home)
+                      change/worktree (fn [_ _] dir)
+                      p/process       (fn [& args] (let [r (apply real args)] (deliver proc r) r))]
+          (let [run (future (change/publish! :p "s" "cccccccccccccccc" (fn [_])))]
+            (is (wait-for (fs/path dir "started") 60000))
+            (.destroy ^Process (:proc @proc))
+            (let [{:keys [log]} (deref run 20000 nil)]
+              (is (some? log))
+              (is (some? (exit-recorded log)) (slurp log)))))))))
 
 (deftest publishing-acts-for-the-clutch-that-asks-for-it
   ;; bb nido:land runs in the session's worktree, outside the home: it is handed the clutch.
@@ -175,9 +257,10 @@
         opts (atom nil)
         real p/process]
     (with-redefs [clutch/current               (constantly [:clutch {:name "m" :home "/tmp/x-m" :machine "/tmp/x"}])
+                  core/nido-root               (constantly (str (fs/create-temp-dir {:prefix "publish-home"})))
                   change/worktree              (fn [_ _] dir)
                   p/process                    (fn [& [cmd o :as args]]
                                                  (when (some #{"nido:land"} cmd) (reset! opts o))
                                                  (apply real args))]
-      (is (= 3 (change/publish! :p "s" "abc" (fn [_]))))
+      (is (= 3 (:exit (change/publish! :p "s" "abc" (fn [_])))))
       (is (= {"NIDO_HOME" "/tmp/x-m" "NIDO_MACHINE" "/tmp/x"} (:extra-env @opts))))))

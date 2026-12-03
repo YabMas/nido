@@ -633,6 +633,12 @@
         .chat-change-status { display:flex; gap:var(--space-6); align-items:center; color:var(--text); }
         .chat-change-done { color:var(--text-muted); }
         .chat-change-refused { color:var(--failed-strong); }
+        /* A refusal block as the landing printed it — headline, detail, way out — and where the
+           landing's whole output is kept. */
+        .chat-change-block { margin:0; padding:var(--space-6) var(--space-8); border-radius:var(--radius-4);
+                             background:var(--failed-bg); color:var(--text); font-size:var(--fs-xs);
+                             white-space:break-spaces; overflow-wrap:anywhere; max-height:240px; overflow-y:auto; }
+        .chat-change-kept { color:var(--text-muted); overflow-wrap:anywhere; }
         .chat-compose { display:flex; flex-direction:column; gap:var(--space-6); }
         /* The composer's one line: the attach control, the field, then Send or Stop. */
         .chat-field { display:flex; gap:var(--space-6); align-items:flex-end; }

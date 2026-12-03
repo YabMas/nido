@@ -15,6 +15,7 @@
    [nido.session.change :as change]
    [nido.session.lifecycle :as lifecycle]
    [nido.platform.jj :as jj]
+   [nido.ui.chat-change :as chat-change]
    [tasks.nido-design :as nido-design]
    [tasks.nido-land :as land]))
 
@@ -200,6 +201,29 @@
     (let [[code out] (run {:session? true :design nil :activation :deactivated})]
       (is (zero? code))
       (is (str/includes? out "deactivated")))))
+
+(deftest the-chat-reads-a-check-refusal-as-the-check-printed-it
+  ;; The dashboard's reader and the gate share a grammar only by what one prints and the other
+  ;; reads: fed what check itself printed, the outcome carries the refusal's headline, its detail
+  ;; and its way out.
+  (let [[code out] (run {:session? true :design nil :activation :activated :owed :write-baseline})
+        lines      (str/split-lines out)
+        {:keys [blocks]} (#'chat-change/read-outcome (conj lines "publish exited · 1"))
+        block      (some #(when (= "land:check REFUSED · no-design" (first %)) %) blocks)
+        printed    #(some (fn [l] (when (str/includes? l %) l)) lines)]
+    (is (= 1 code))
+    (is (some? block) "the headline opens a block")
+    (doseq [part ["nido's recipe runs on this workstream" "How to clear it:" "owed write-baseline"
+                  "bb nido:review:design clear the design" "bb nido:deactivate"]]
+      (is (some #{(printed part)} block) part))))
+
+(deftest the-chat-reads-what-failed-after-a-push-as-the-landing-printed-it
+  (let [out (with-out-str
+              (#'land/report-restart! {:failed "the release did not serve" :way-out "bb nido:core:upgrade"}))
+        o   (#'chat-change/read-outcome (conj (vec (cons "land pushed · 0123456789ab" (str/split-lines out)))
+                                            "publish exited · 1"))]
+    (is (= "0123456789ab" (:pushed o)))
+    (is (= "the release did not serve" (:failed o)))))
 
 (deftest a-cwd-that-is-no-session-lands
   (let [[code _] (run {:session? false})]
