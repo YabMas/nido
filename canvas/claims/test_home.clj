@@ -9,7 +9,7 @@
             [canvas.platform.core :refer [nido-home nido-root]]))
 
 (Claim suite-runs-in-own-home
-  "Every `bb nido:test` runs its tests in a child bb whose NIDO_MACHINE is a machine directory made for that run under /tmp, whose clutches.edn registers one clutch, and whose NIDO_HOME is that clutch's home, <machine directory>-<name>, short enough that a Unix socket bound in a temp directory nested inside it stays under the platform's path cap, and whose CODEX_HOME and temp directory (TMPDIR and java.io.tmpdir) lie inside it, so every nido-home read, every legacy-registry read and every temp home a test makes for itself resolves inside that home, as does each process the child starts that inherits its environment; the home and the machine directory are removed when the child exits, and the parent exits with the child's code."
+  "Every `bb nido:test` runs its tests only in child processes — its bb shards and its JVM suite — and each child's NIDO_MACHINE is a machine directory made for that child under /tmp, whose clutches.edn registers one clutch, and whose NIDO_HOME is that clutch's home, <machine directory>/homes/<name>, short enough that a Unix socket bound in a temp directory nested inside it stays under the platform's path cap, and whose CODEX_HOME and temp directory (TMPDIR and java.io.tmpdir) lie inside it, so every nido-home read, every legacy-registry read and every temp home a test makes for itself resolves inside that child's home, as does each process the child starts that inherits its environment; no two children share a home or a port band, each home and machine directory is removed once every child has exited, and the parent exits with the worst child's code."
   {:about [run] :evidence "test"})
 
 (Claim foreign-home-refused

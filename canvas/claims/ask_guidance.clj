@@ -70,7 +70,7 @@
    cap ask.md states; a test reads it from ask.md and holds both checks to it."
   {:about [validate-event ask-problems] :evidence "round"})
 
-(Claim suite-green
+(Claim suite-green-for-asks
   "bb nido:test is green on the change, with the tests and fixtures that carry asks brought to the
    new schemas and form."
   {:about [core-ask-tool decide hook-decision brief] :evidence "round"})

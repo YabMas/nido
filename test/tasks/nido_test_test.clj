@@ -33,11 +33,71 @@
         (is (nil? (nido-test/home-refusal home home))))
       (testing "no home was made — the suite was not started through bb nido:test"
         (is (re-find #"no test home" (nido-test/home-refusal nil home))))
+      (testing "a blank expected home is no home made"
+        (is (re-find #"no test home" (nido-test/home-refusal "" home)))
+        (is (re-find #"no test home" (nido-test/home-refusal "  " home))))
       (testing "NIDO_HOME was pointed somewhere other than the home made for the run"
-        (is (re-find #"is not the one made" (nido-test/home-refusal home real-home))))
+        (is (re-find #"is not the one made" (nido-test/home-refusal home real-home)))
+        (let [other (fs/create-temp-dir)]
+          (try
+            (spit (str (fs/path other ".nido-test-home")) "")
+            (is (re-find #"is not the one made" (nido-test/home-refusal home (str other)))
+                "another marked home is still not the one made for this run")
+            (finally (fs/delete-tree other)))))
       (testing "the real home is refused by name, marker or not"
         (is (re-find #"is the real one" (nido-test/home-refusal real-home real-home))))
+      (testing "the marked home is accepted named through a symlink on either side"
+        (let [link (str (fs/path (fs/create-temp-dir) "link"))]
+          (try
+            (fs/create-sym-link link home)
+            (is (nil? (nido-test/home-refusal link home)))
+            (is (nil? (nido-test/home-refusal home link)))
+            (finally (fs/delete-tree (fs/parent link))))))
+      (when (and (fs/exists? "/private/tmp")
+                 (= "/private/tmp" (str (fs/canonicalize "/tmp"))))
+        (testing "the marked home is accepted named through /tmp while NIDO_HOME names it through /private/tmp"
+          (let [made (fs/create-dirs (fs/path "/tmp" (str "nido-test-refusal-" (random-uuid))))
+                via-tmp     (str made)
+                via-private (str "/private" via-tmp)]
+            (try
+              (is (not= via-tmp via-private))
+              (is (re-find #"was not made by bb nido:test" (nido-test/home-refusal via-tmp via-private))
+                  "unmarked, it is refused under either name")
+              (spit (str (fs/path made ".nido-test-home")) "")
+              (is (nil? (nido-test/home-refusal via-tmp via-private)))
+              (is (nil? (nido-test/home-refusal via-private via-tmp)))
+              (finally (fs/delete-tree made))))))
       (finally (fs/delete-tree tmp)))))
+
+(deftest shard-plan-is-longest-first
+  (let [plan nido-test/shard-plan
+        every-once? (fn [nses shards] (= (sort (map str nses)) (sort (map str (apply concat shards)))))]
+    (testing "heaviest first, each onto the lightest shard so far, ties to the lowest-numbered"
+      (is (= '[[a d] [b c]]
+             (plan '[a b c d] '{a 10 b 8 c 5 d 2} 2))
+          "a(10)→0, b(8)→1, c(5)→1 (8<10), d(2)→0 (10<13)"))
+    (testing "ties in weight are broken by name, ties in total by the lowest-numbered shard"
+      (is (= '[[x] [y] [z]] (plan '[z y x] '{x 5 y 5 z 5} 3))))
+    (testing "no recorded time: every namespace weighs 1, placed in name order round the shards"
+      (is (= '[[a c e] [b d]] (plan '[e d c b a] {} 2))))
+    (testing "a namespace with no recorded time weighs the median of the others'"
+      ;; recorded 2, 6, 100 → median 6: n weighs 6, ties with c by weight and goes after it by name
+      (is (= '[[big] [c n s]] (plan '[big c s n] '{big 100 c 6 s 2} 2))))
+    (testing "no more shards than namespaces, and none empty"
+      (let [p (plan '[a b] {} 5)]
+        (is (= 2 (count p)))
+        (is (every? seq p)))
+      (is (= [] (plan [] {} 4)) "no namespace, no shard")
+      (is (every? seq (plan '[a b c] '{a 0 b 0 c 0} 3)) "a recorded 0 still weighs something"))
+    (testing "every namespace in exactly one shard, and the same arguments give the same plan"
+      (let [nses    (mapv #(symbol (str "ns-" %)) (range 40))
+            timings (into {} (map (fn [n] [n (mod (hash (str n)) 97)])) (take 30 nses))
+            p       (plan nses timings 7)]
+        (is (= 7 (count p)))
+        (is (every? seq p))
+        (is (every-once? nses p))
+        (is (= p (plan nses timings 7)))
+        (is (= p (plan (reverse nses) timings 7)) "the order the namespaces arrive in does not matter")))))
 
 (deftest a-named-set-narrows-the-suite
   (let [narrow    #'tasks.nido-test/narrow
