@@ -285,9 +285,13 @@
         (let [noted (future (#'front/note-jvm! {:instance-id "p--s" :service :repl} 4242))
               _     @read-it
               ;; A join elsewhere records its member while the front holds what it read.
-              join  (future (state/write-session! "p--s" {:instance-id "p--s"
+              joiner (promise)
+              join  (future (deliver joiner (Thread/currentThread))
+                            (state/write-session! "p--s" {:instance-id "p--s"
                                                           :members {"/wt" "s" "/wt2" "t"}}))]
-          (Thread/sleep 300)
+          ;; released only once the join waits on the lock the front holds
+          (is (wait-until #(= Thread$State/BLOCKED (.getState ^Thread @joiner)))
+              "the join's write is in flight, waiting on the front's lock")
           (deliver go-on true)
           @noted @join)))
     (is (= {"/wt" "s" "/wt2" "t"} (:members (state/read-session "p--s")))
@@ -446,7 +450,9 @@
                   w    (future (try (let [b (byte-array 65536)]
                                       (dotimes [_ 1024] (.write out b) (swap! sent + 65536)))
                                     (catch Exception _ nil)))]
-              (Thread/sleep 1000)
+              ;; settled once the client's writes stop moving: blocked on a front that has
+              ;; stopped reading it, or all written to one that never did
+              (wait-until (fn [] (let [n @sent] (Thread/sleep 200) (or (realized? w) (= n @sent)))))
               (is (= :starting (:phase @front)))
               (is (< @sent (* 16 1024 1024))
                   "the front stops reading the client once it holds its limit, so the client's writes block")

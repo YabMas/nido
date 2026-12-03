@@ -5,7 +5,8 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is]]
    [nido.review.layers :as layers]
-   [nido.platform.jj :as jj]))
+   [nido.platform.jj :as jj]
+   [nido.test.repos :as repos]))
 
 (defn- log-out
   "Render rows the way the `row-template` does: commit \\t change \\t bookmarks."
@@ -580,25 +581,34 @@
 
 ;; ---- a working copy jj refuses -------------------------------------------
 
-(defn- edited-workspace!
-  "A real repo and a secondary workspace `work` parked on top of it, the way a
-   session worktree is, whose files then take three edits jj never records: a
-   changed file, a new one and a deleted one. Answers {:root :work :home :from},
-   `:from` being the commit the edits were made on."
-  []
-  (let [root (fs/create-temp-dir {:prefix "nido-layers-stale"})
-        home (str (fs/path root "repo"))
+(defn- build-edited-workspace!
+  "Into `root`: a real repo and a secondary workspace `work` parked on top of it, the way a
+   session worktree is, whose files then take three edits jj never records: a changed file, a new
+   one and a deleted one. The commit the edits were made on is kept in `root`/from, read before
+   them, since a jj call in `work` after them would record them."
+  [root]
+  (let [home (str (fs/path root "repo"))
         work (str (fs/path root "work"))]
     (jj/jj! (str root) "git" "init" "repo")
     (doseq [f ["base" "keep" "fix"]] (spit (str (fs/path home (str f ".txt"))) (str f "\n")))
     (jj/jj! home "commit" "-m" "base")
     (jj/jj! home "bookmark" "create" "main" "-r" "@-")
     (jj/jj! home "workspace" "add" "--name" "work" work)
-    (let [from (layers/resolve-rev work "@")]
-      (spit (str (fs/path work "fix.txt")) "fixed\n")
-      (spit (str (fs/path work "added.txt")) "new\n")
-      (fs/delete (fs/path work "keep.txt"))
-      {:root (str root) :work work :home home :from from})))
+    (spit (str (fs/path root "from")) (layers/resolve-rev work "@"))
+    (spit (str (fs/path work "fix.txt")) "fixed\n")
+    (spit (str (fs/path work "added.txt")) "new\n")
+    (fs/delete (fs/path work "keep.txt"))))
+
+(defn- edited-workspace!
+  "A copy of the namespace's one edited workspace (`build-edited-workspace!`), at a directory of
+   the caller's own. Answers {:root :work :home :from}, `:from` being the commit the edits were
+   made on; the caller removes `:root`."
+  []
+  (let [root (repos/copy! ::edited-workspace build-edited-workspace!)]
+    {:root root
+     :work (str (fs/path root "work"))
+     :home (str (fs/path root "repo"))
+     :from (slurp (str (fs/path root "from")))}))
 
 (defn- rewrite-under!
   "Change `main`'s content from the default workspace, which rebases `work`'s

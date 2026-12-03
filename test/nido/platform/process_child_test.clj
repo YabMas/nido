@@ -7,6 +7,7 @@
    running, billing, and writing an answer nothing would read."
   (:require
    [babashka.process :as p]
+   [clojure.java.io :as io]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.admission :as admission]
    [nido.platform.process :as nprocess]))
@@ -15,19 +16,20 @@
   (:proc (p/process {:out :inherit} "sleep" "120")))
 
 (deftest a-registered-child-is-stopped
-  (let [proc (sleeper)]
-    (future (nprocess/with-child-registered proc #(Thread/sleep 10000)))
-    (Thread/sleep 300)
+  (let [proc       (sleeper)
+        registered (promise)]
+    (future (nprocess/with-child-registered proc #(do (deliver registered true) (Thread/sleep 10000))))
+    @registered
     (is (.isAlive proc) "still running while the work is in flight")
     (is (pos? (nprocess/stop-live-children!)))
-    (Thread/sleep 300)
+    (.waitFor proc 10 java.util.concurrent.TimeUnit/SECONDS)
     (is (not (.isAlive proc)) "and stopped when this process would stop")))
 
 (deftest a-finished-child-is-deregistered
   ;; The registry must not grow across a long run, and a reaper must not sit
   ;; waiting on processes that ended rounds ago.
   (let [proc (:proc (p/process {:out :inherit} "true"))]
-    (nprocess/with-child-registered proc #(Thread/sleep 200))
+    (nprocess/with-child-registered proc #(.waitFor proc))
     (is (zero? (nprocess/stop-live-children!)))))
 
 (deftest a-child-is-deregistered-even-when-the-work-throws
@@ -46,24 +48,27 @@
 ;; command its whole grace before it kills what lives on of it, and only then ends — so it is
 ;; never killed alone while that may still be under way, or the command outlives its lease.
 (defn- slow-to-stop
-  "A child that, asked to stop, takes the wrapper's whole grace and a second more, then exits 0."
+  "A child that, asked to stop, takes the wrapper's whole grace and a second more, then exits 0.
+   Returned once its trap is set, so a stop sent at once finds it."
   []
-  (let [secs (inc (quot admission/wrapper-end-grace-ms 1000))]
-    (:proc (p/process {:out :inherit} "sh" "-c"
-                      (str "trap 'sleep " secs "; exit 0' TERM; while :; do sleep 0.1; done")))))
+  (let [secs (inc (quot admission/wrapper-end-grace-ms 1000))
+        proc (:proc (p/process {:err :inherit} "sh" "-c"
+                               (str "trap 'sleep " secs "; exit 0' TERM; echo ready; while :; do sleep 0.1; done")))]
+    (.readLine (io/reader (.getInputStream ^Process proc)))
+    proc))
 
 (deftest a-wrapper-ending-what-it-runs-is-not-killed-under-it
   ;; The two stops share nothing — only the first child is registered — so they wait out the
   ;; wrapper's grace side by side rather than one after the other.
   (let [at-exit   (future
-                    (let [proc (slow-to-stop)]
-                      (future (nprocess/with-child-registered proc #(Thread/sleep 60000)))
-                      (Thread/sleep 300)
+                    (let [proc       (slow-to-stop)
+                          registered (promise)]
+                      (future (nprocess/with-child-registered proc #(do (deliver registered true) (Thread/sleep 60000))))
+                      @registered
                       (nprocess/stop-live-children!)
                       (.waitFor proc)))
         on-budget (future
                     (let [proc (slow-to-stop)]
-                      (Thread/sleep 300)
                       (:exit (nprocess/wait-within! proc 100))))]
     (testing "stopped at this process's exit"
       (is (= 0 @at-exit) "it ended on its own, not killed"))
@@ -94,13 +99,15 @@
 (deftest a-note-that-throws-does-not-take-the-hook-down-with-it
   ;; Shutdown is the one moment where an exception costs more than what it was
   ;; reporting: the hook thread dies with the children still running.
-  (let [ran (atom 0)
-        ok? (promise)]
+  (let [ran    (atom 0)
+        ok?    (promise)
+        one    (promise)
+        two    (promise)]
     (future (nprocess/with-exit-note #(throw (ex-info "boom" {}))
-              (fn [] @ok?)))
-    (Thread/sleep 100)
-    (future (nprocess/with-exit-note #(swap! ran inc) (fn [] @ok?)))
-    (Thread/sleep 100)
+              (fn [] (deliver one true) @ok?)))
+    @one
+    (future (nprocess/with-exit-note #(swap! ran inc) (fn [] (deliver two true) @ok?)))
+    @two
     (is (= 1 (nprocess/run-exit-notes!)) "only the note that returned is counted")
     (is (= 1 @ran) "and the one after it still ran")
     (deliver ok? true)))
@@ -111,10 +118,13 @@
   ;; that thread does would land on top of a note written afterwards.
   (let [proc  (sleeper)
         alive (atom nil)
-        go    (promise)]
-    (future (nprocess/with-child-registered proc #(deref go)))
-    (future (nprocess/with-exit-note #(reset! alive (.isAlive proc)) #(deref go)))
-    (Thread/sleep 300)
+        go    (promise)
+        child (promise)
+        note  (promise)]
+    (future (nprocess/with-child-registered proc #(do (deliver child true) (deref go))))
+    (future (nprocess/with-exit-note #(reset! alive (.isAlive proc)) #(do (deliver note true) (deref go))))
+    @child
+    @note
     (nprocess/at-exit!)
     (is (true? @alive)
         "the note ran with the child still alive — i.e. before the reap")

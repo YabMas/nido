@@ -9,25 +9,32 @@
    [nido.platform.core]
    [nido.session.engine :as engine]
    [nido.session.lifecycle :as lifecycle]
+   [nido.test.repos :as repos]
    [tasks.nido-session-provision :as provision]))
 
 (defn- jj! [dir & args]
   (apply p/shell {:dir (str dir) :out :string :err :string} "jj" "--quiet" args))
 
+(defn- build-layout!
+  "Into `root`: a project `proj` — a colocated jj checkout, `.jj/repo` and `.git` both
+   directories, holding unpushed work — and its default worktrees dir beside it."
+  [root]
+  (let [proj (fs/path root "proj")]
+    (fs/create-dirs proj)
+    (fs/create-dirs (fs/path root "proj-worktrees"))
+    (jj! proj "git" "init" "--colocate")
+    (spit (str (fs/path proj "precious.txt")) "unpushed work")))
+
 (defn- with-layout
-  "Call `(f {:root :proj :wts :touched})` with a temp project `proj` — a colocated jj checkout,
-   `.jj/repo` and `.git` both directories — and its default worktrees dir beside it, nido's home
-   and engine pointed at the temp dir, and `touched` collecting every stop the destroy made."
+  "Call `(f {:root :proj :wts :touched})` with a copy of the namespace's one layout
+   (`build-layout!`) at a temp dir of the test's own, nido's home and engine pointed at it, and
+   `touched` collecting every stop the destroy made."
   [f]
-  (let [root    (fs/create-temp-dir {:prefix "nido-destroy-"})
+  (let [root    (fs/path (repos/copy! ::layout build-layout!))
         proj    (fs/path root "proj")
         wts     (fs/path root "proj-worktrees")
         touched (atom [])]
     (try
-      (fs/create-dirs proj)
-      (fs/create-dirs wts)
-      (jj! proj "git" "init" "--colocate")
-      (spit (str (fs/path proj "precious.txt")) "unpushed work")
       (with-redefs [nido.platform.core/nido-home          (constantly (str (fs/path root "home")))
                     nido.platform.core/log-step           (constantly nil)
                     lifecycle/resolve-project             (constantly ["proj" {:directory (str proj)}])

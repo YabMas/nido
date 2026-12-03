@@ -693,14 +693,14 @@
       (fn []
         (chat/send! c "hi" [] [])
         (await-idle c)
-        (Thread/sleep 50)
+        (is (within #(history-kept? c)) "the turn's last write has landed")
         (reset! @#'chat/chats {})
         (with-redefs-fn (update redefs #'acp/load-session!
                                 (fn [g] (fn [& args] (chat/note! c "said while it replayed") (apply g args))))
           (fn []
             (chat/send! c "again" [] [])
             (await-idle c)
-            (Thread/sleep 50)))
+            (is (within #(history-kept? c)) "the replayed turn's last write has landed")))
         (let [items (:items (chat/transcript c))]
           (is (some #(and (= :note (:kind %)) (= "said while it replayed" (:text %))) items)
               (pr-str (map (juxt :kind :text) items)))

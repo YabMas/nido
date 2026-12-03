@@ -409,16 +409,20 @@
         (when refused
           (binding [*out* *err*] (println (str "bb nido:test refused: " refused)))
           (System/exit 2))
-        (let [t0   (System/currentTimeMillis)
+        (let [t0    (System/currentTimeMillis)
+              ;; every child process as it starts, so no exit from here releases a home or a
+              ;; band while one still runs
+              procs (atom [])
+              begun (fn [c] (swap! procs conj (:proc c)) c)
               exit (try
                      (let [made    (mapv make-child! children)
                            shards  (mapv (fn [i c ns]
-                                           (assoc (start-bb-shard! root c ns)
+                                           (assoc (begun (start-bb-shard! root c ns))
                                                   :label (str "bb shard " (inc i) "/" (count plan))))
                                          (range) made plan)
                            started (cond-> shards
                                      (not= ::none jvm)
-                                     (conj (assoc (start-jvm-suite! root (peek made) only jvm)
+                                     (conj (assoc (begun (start-jvm-suite! root (peek made) only jvm))
                                                   :label "JVM suite")))
                            ;; each child's time is taken as it exits, not as this thread reaches it
                            waits   (mapv (fn [{:keys [proc]}]
@@ -447,7 +451,18 @@
                          (println (str "  " label " · " (secs ms) " · exit " exit)))
                        (reduce max 0 (map :exit outputs)))
                      (finally
-                       (doseq [{:keys [machine]} children] (remove-child! machine))))]
+                       ;; a launch that failed part-way, a wait that threw or an interrupt leaves
+                       ;; children running: end them, and wait for each to exit, before anything
+                       ;; they live in is removed
+                       ;; an interrupt that brought us here would cut each wait short: set aside
+                       ;; while they run, and put back after
+                       (let [interrupted? (Thread/interrupted)]
+                         (doseq [proc @procs]
+                           (try (when (p/alive? proc) (p/destroy-tree proc)) (catch Exception _ nil))
+                           (try (deref proc) (catch Exception _ nil)))
+                         (doseq [{:keys [machine]} children]
+                           (try (remove-child! machine) (catch Exception _ nil)))
+                         (when interrupted? (.interrupt (Thread/currentThread))))))]
           (System/exit exit))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
