@@ -209,19 +209,38 @@
 
 (defn- number-ok? [x] (and (number? x) (not (and (double? x) (Double/isNaN x)))))
 
+(defn- malformed [source why] {:source source :why why})
+
+(defn- point-flaw
+  "Why stored point or bucket `p` is not a SeriesPoint — nil where it is one: a time that is an
+   integer, every value the model reads a number, a bucket folding at least one reading, and a
+   partial mark that is true or absent."
+  [p bucket?]
+  (cond
+    (not (int? (:t p))) "its time is not an integer"
+    (not (contains? #{nil true false} (:partial p))) "its partial mark is not true or false"
+    bucket? (cond (not (every? number-ok? (map p [:min :max :sum :last]))) "a bucket whose min, max, sum or last is not a number"
+                  (not (pos-int? (:count p))) "a bucket whose count of readings is not a positive integer")
+    :else (when-not (number-ok? (:v p)) "its value is not a number")))
+
 (defn- parse-points
-  "A store read's series as SeriesPoints: each bucket carrying its tier's width; a row whose
-   values are not numbers left out."
-  [series tier]
+  "A store read's series as SeriesPoints: each bucket carrying its tier's width; a point or bucket
+   that is not one left out, and listed in `bad` with its series and why."
+  [series tier bad]
   (let [width (get-in store/tiers [tier :bucket])]
     (into {}
-          (keep (fn [[k pts]]
+          (keep (fn [[[u m l :as k] pts]]
                   (let [ps (into []
                                  (keep (fn [p]
-                                         (if width
-                                           (when (every? number-ok? (map p [:min :max :sum :last]))
-                                             (assoc (select-keys p [:t :min :max :sum :count :last :partial]) :width width))
-                                           (when (number-ok? (:v p)) (select-keys p [:t :v :partial])))))
+                                         (if-let [why (point-flaw p width)]
+                                           (do (swap! bad conj (malformed (str "store " (name tier) " " u " " m (when l (str " " l))
+                                                                               " at " (:t p))
+                                                                          why))
+                                               nil)
+                                           (cond-> (if width
+                                                     (assoc (select-keys p [:t :min :max :sum :count :last]) :width width)
+                                                     (select-keys p [:t :v]))
+                                             (true? (:partial p)) (assoc :partial true)))))
                                  pts)]
                     (when (seq ps) [k ps]))))
           series)))
@@ -231,13 +250,13 @@
    hours and ten minutes ago, 1-minute buckets from there to ten minutes ago, raw points since —
    the coarser tier wherever a finer one also holds the span, for what a read costs — each
    series' parts in time order."
-  [root now]
+  [root now bad]
   (let [b2 (* minute (quot (- now history-raw) minute))
         b1 (* hour (quot (- b2 history-1m) hour))
         parts [[(- now (get-in store/tiers [:1h :keep])) b1 :1h] [b1 b2 :1m] [b2 (inc now) :raw]]]
     (apply merge-with into
            (for [[from to tier] parts]
-             (parse-points (:series (store/read-span root from to {:tier tier})) tier)))))
+             (parse-points (:series (store/read-span root from to {:tier tier})) tier bad)))))
 
 (def ^:private fast-metric-namespaces
   "The metric namespaces only a :fast pass writes (`nido.metrology.sample`): the host's, its disks'
@@ -277,8 +296,6 @@
                      {:at at :unit unit :event event})))
         evs))
 
-(defn- malformed [source why] {:source source :why why})
-
 (defn- ws-facts
   "One workstream of `project` as WorkFacts holds it, from what Record's `project-work` answered
    for it, or nil with a malformed entry added to `bad`. Its stage is what the records choose:
@@ -300,23 +317,44 @@
                                      (cond
                                        (nil? e) (do (swap! bad conj (malformed (str src " entry " seq) "a :merged entry that does not read")) nil)
                                        (nil? t) (do (swap! bad conj (malformed (str src " entry " seq) "a :merged entry with no time")) nil)
+                                       (not (string? (or (:pr e) (:commit e))))
+                                       (do (swap! bad conj (malformed (str src " entry " seq) "a :merged entry naming neither its pull request nor its commit")) nil)
+                                       (not (or (nil? (:title e)) (string? (:title e))))
+                                       (do (swap! bad conj (malformed (str src " entry " seq) "a :merged entry whose title is not text")) nil)
                                        :else {:at t :landed-as (or (:pr e) (:commit e)) :title (:title e)}))))
                            merged-rows)
             stage (if (workstream/closure record)
                     :done
                     (or (standing/chosen-stage (keyword project) ws-id record) :in-progress))]
         {:project project :ws-id ws-id :stage stage
-         :title (let [t (:title record)] (if (map? t) (:text t) t))
+         :title (let [t (:title record) t (if (map? t) (:text t) t)]
+                  (if (or (nil? t) (string? t))
+                    t
+                    (do (swap! bad conj (malformed src "a workstream title that is not text; read as none")) nil)))
          :first-at (or (some-> (first entries) :at iso->ms) (iso->ms (:created-at record)))
-         :sessions (into [] (keep (fn [{:keys [name cwd]}] (when (string? name) {:name name :cwd cwd}))) sessions)
+         :sessions (into [] (keep (fn [{:keys [name cwd]}]
+                                    (if (and (string? name) (or (nil? cwd) (string? cwd)))
+                                      {:name name :cwd cwd}
+                                      (do (swap! bad conj (malformed (str src " session " (or name "?"))
+                                                                     "a session with no name, or a path that is not text"))
+                                          nil))))
+                         sessions)
          :turns (into [] (keep (fn [{:keys [id unit status]}]
-                                 (when (and (string? id) (keyword? status)) {:id id :unit unit :status status})))
+                                 (if (and (string? id) (keyword? status) (or (nil? unit) (string? unit)))
+                                   {:id id :unit unit :status status}
+                                   (do (swap! bad conj (malformed (str src " turn " (or id "?"))
+                                                                  "a turn with no id or status, or a unit that is not text"))
+                                       nil))))
                       turns)
          :landings (vec (sort-by :at landings))}))))
 
 (defn- loop-facts [project run-id {:keys [loop status]} bad]
-  (if-not (keyword? status)
+  (cond
+    (not (keyword? status))
     (do (swap! bad conj (malformed (str "loop " project "/" run-id) "a loop summary with no status")) nil)
+    (not (or (nil? (:ws loop)) (string? (:ws loop))))
+    (do (swap! bad conj (malformed (str "loop " project "/" run-id) "a loop whose workstream is not text")) nil)
+    :else
     {:run-id run-id :project project
      :ws-id (some-> (:ws loop) (split-once "/") second)
      :kind (if (keyword? (:kind loop)) (:kind loop) :unknown)
@@ -327,7 +365,12 @@
     (do (swap! bad conj (malformed (str "run " project "/" id) "a run summary with no id or status")) nil)
     {:id id :project project :trigger (str (or (:trigger run) "?")) :status status
      :fired-at (iso->ms (:fired-at run))
-     :turns (into [] (keep (fn [{:keys [id status]}] (when (and (string? id) (keyword? status)) {:id id :status status})))
+     :turns (into [] (keep (fn [t]
+                             (if (and (string? (:id t)) (keyword? (:status t)))
+                               {:id (:id t) :status (:status t)}
+                               (do (swap! bad conj (malformed (str "run " project "/" id " turn " (or (:id t) "?"))
+                                                              "a turn with no id or status"))
+                                   nil))))
                   turns)}))
 
 (defn- read-records
@@ -382,11 +425,14 @@
       (let [{:keys [span tier]} (windows window)
             w (store/read-span root (- now span) (inc now) {:tier tier})
             events (parse-events (store/events root 0 (inc now)))
-            history (read-history root now)]
+            bad (atom [])
+            series (parse-points (:series w) (:tier w) bad)
+            history (read-history root now bad)]
         (merge
          {:now now :window window :tier (:tier w)
-          :series (parse-points (:series w) (:tier w))
+          :series series
           :history history
+          :malformed (vec (distinct @bad))
           :events events
           :records (read-records)
           :fleet (parse-fleet fleet)
@@ -656,11 +702,17 @@
   "Metrology samples memory, CPU and I/O per unit, not per JVM or database; its unit's row carries them")
 
 (defn- mem-mean
-  "The mean memory `pts` held over `span` ms — every reading standing for one fast interval, a
-   bucket for as many as it folds — so a unit absent for part of it counts nothing there, and the
-   means of several units sum to the mean of their total."
-  [pts span]
-  (/ (* fast-ms (reduce + 0.0 (map #(if (bucket? %) (:sum %) (:v %)) pts))) (double span)))
+  "The mean memory `pts` held over [lo, hi]: each reading stands for the fast interval it ends, a
+   bucket's readings for its width evenly, and only the part of that inside [lo, hi] is counted —
+   so what is summed and what it is divided by are one span. A unit absent for part of it counts
+   nothing there, and the means of several units over one span sum to the mean of their total."
+  [pts lo hi]
+  (let [inside (fn [a b] (max 0 (- (min b hi) (max a lo))))]
+    (/ (reduce + 0.0 (for [p pts]
+                       (if (bucket? p)
+                         (* fast-ms (:sum p) (/ (inside (:t p) (p-end p)) (double (:width p))))
+                         (* (:v p) (inside (- (:t p) fast-ms) (:t p))))))
+       (double (max 1 (- hi lo))))))
 
 (defn- window-increase
   "A counter's increase over the window's points as a Figure, through `g`."
@@ -672,7 +724,7 @@
           (seq whys) (partial-fig (g increase) (str/join "; " whys))
           :else (g increase))))
 
-(defn- unit-figures [unit {:keys [history series events-of tier now window-span]}]
+(defn- unit-figures [unit {:keys [history series events-of tier now window-bounds]}]
   (let [h (fn [m] (get history [unit m nil] []))
         w (fn [m] (get series [unit m nil] []))
         {:keys [appeared vanished live?]} (events-of unit)
@@ -695,7 +747,7 @@
              :io-write-window (window-increase (w :unit/io-write-bytes) identity tier now io-partial-why)
              :mem-mean-window (if (empty? win-mem)
                                 (unavailable "no memory reading in this window")
-                                (let [m (mem-mean win-mem window-span)]
+                                (let [m (apply mem-mean win-mem window-bounds)]
                                   (if-let [why (unaggregated-why tier now (some->> (seq win-mem) (map p-end) (apply max)))]
                                     (partial-fig m why)
                                     m)))}
@@ -846,14 +898,20 @@
              ;; The span the memory readings counted: [from, to] widened to the whole of each bucket
              ;; an end falls in, the same for every unit so their means still sum.
              mem-buckets (filter bucket? (apply concat mems))
-             counted (- (reduce max to (map p-end mem-buckets)) (reduce min from (map :t mem-buckets)))
+             lo (reduce min from (map :t mem-buckets))
+             hi (reduce max to (map p-end mem-buckets))
              none "no unit of this workstream holds a reading in this span"]
          (cond-> (merge base
                         {:cpu-seconds (mark (incs :unit/cpu-usec #(/ % 1e6) none))
                          :io-read (mark (incs :unit/io-read-bytes identity none))
                          :io-write (mark (incs :unit/io-write-bytes identity none))
                          :largest-unit-peak (mark (max-figs (mem-of (fn [ps] (apply max (map #(if (bucket? %) (:max %) (:v %)) ps)))) none))
-                         :mean-mem (mark (sum-figs (mem-of #(mem-mean % (max 1 counted))) none))})
+                         :mean-mem (mark (sum-figs (keep (fn [{:keys [unit] :as uf}]
+                                                           (if (seq (inside unit :unit/mem-bytes))
+                                                             (mem-mean (get history [unit :unit/mem-bytes nil] []) lo hi)
+                                                             (when (ran? uf) (unavailable "no memory reading in this span"))))
+                                                         ufs)
+                                                   none))})
            grain (assoc :grain "read from buckets: use in the bucket each end of the span falls in is counted whole"))))))))
 
 ;; ── waste and saturation ─────────────────────────────────────────────────────
@@ -985,10 +1043,10 @@
                ;; The span the window's memory readings counted: the window itself over raw points;
                ;; over buckets, the buckets it holds — none starts before the window, and the newest
                ;; ends before its end — the same for every unit so their means still sum.
-               :window-span (let [bs (filter bucket? (apply concat (vals series)))]
-                              (if (seq bs)
-                                (max 1 (- (reduce max (map p-end bs)) (reduce min (map :t bs))))
-                                (get-in windows [window :span])))}
+               :window-bounds (let [bs (filter bucket? (apply concat (vals series)))]
+                                (if (seq bs)
+                                  [(reduce min (map :t bs)) (reduce max (map p-end bs))]
+                                  [(- now (get-in windows [window :span])) now]))}
           ;; Every unit the store knows existed: any series of it, or a lifecycle event — a pass
           ;; that found a scope and could not read it records its appearance and no series.
           units (sort (distinct (filter cgroup-unit? (concat (map first (keys history))
@@ -1046,7 +1104,7 @@
                     :turn-queue-wait (unavailable "no turn records when it was asked for: the core stamps when a run starts, not when its turn was queued")
                     :admission-wait (unavailable "the memory admission gate keeps no history of who waited, or for how long")
                     :slot-occupancy (unavailable "nido declares no host-wide cap on concurrent runs, so there are no slots to occupy")}
-       :malformed (vec (concat (when records-ok? (:malformed records)) (:malformed fleet)))
+       :malformed (vec (concat (:malformed input) (when records-ok? (:malformed records)) (:malformed fleet)))
        :gate gate
        :unattributed {:units (count unattributed-ufs)
                       :mem-now (if (seq unattributed-ufs)

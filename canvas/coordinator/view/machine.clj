@@ -90,12 +90,14 @@
    their paths, turns, ledger landings and stage, review loops, trigger runs with their turns —
    or why they could not be read;
    and what it was handed: the fleet's snapshot rows and the gate's status. Facts only, already
-   parsed: gather is where untrusted shape becomes trusted."
+   parsed: gather is where untrusted shape becomes trusted, and each stored point or bucket that
+   is not a SeriesPoint is left out and listed, with its series and why, in :malformed."
   [:or Unreadable
    [:map {:closed true}
     [:now :int] [:window MachineWindow] [:tier [:enum :raw :1m :1h]] [:store-from [:maybe :int]] [:store-begun-by [:maybe :int]]
     [:series [:map-of [:tuple :string :keyword [:maybe :string]] [:vector SeriesPoint]]]
     [:history [:map-of [:tuple :string :keyword [:maybe :string]] [:vector SeriesPoint]]]
+    [:malformed [:vector [:map {:closed true} [:source :string] [:why :string]]]]
     [:events [:vector [:map {:closed true} [:at :int] [:unit :string] [:event [:enum :appeared :vanished]]]]]
     [:records [:or Unreadable WorkFacts]]
     [:fleet [:maybe [:map {:closed true} [:readable? :boolean] [:rows [:vector FleetRow]]

@@ -133,7 +133,7 @@
 (def input
   (let [s (merge host-series unit-series)]
     {:now T :window :1h :tier :raw :store-from (t 1) :store-begun-by (t 1)
-     :series s :history s :events events :records work :fleet fleet :gate nil}))
+     :series s :history s :malformed [] :events events :records work :fleet fleet :gate nil}))
 
 (defn- unit-row [m unit] (some #(when (= unit (:unit %)) %) (:owners m)))
 (defn- trend [m metric] (some #(when (= metric (:metric %)) %) (get-in m [:host :trends])))
@@ -570,3 +570,33 @@
         f (:mem-mean-window (unit-row m service))]
     (is (close? 1e9 (:value f)) "two hour buckets of 1 GB over the two hours they cover, not the whole day")
     (is (str/includes? (:partial f) "not yet aggregated"))))
+
+(deftest a-landing-s-mean-memory-counts-a-raw-reading-only-inside-its-span
+  (let [at (+ (t 20) 500)
+        m (sut/model (-> input
+                         (assoc :history {[service :unit/mem-bytes nil] [{:t (t 20) :v 1e9} {:t (t 21) :v 1e9}]})
+                         (assoc-in [:records :workstreams 0 :landings]
+                                   [{:at (- at 1000) :landed-as "a" :title "a"}
+                                    {:at at :landed-as "b" :title "b"}])))
+        [second-landing] (get-in m [:landed :rows])]
+    (is (= "b" (:landed-as second-landing)))
+    (is (close? 1e9 (fig-v (:mean-mem second-landing)))
+        "1 GB readings over the one second of the span they cover — each counted only for its part inside it, not for its whole 15 s interval")
+    (is (close? 1e9 (fig-v (:largest-unit-peak second-landing))))))
+
+(deftest gather-leaves-out-and-lists-a-point-that-is-not-one
+  (let [bad (atom [])
+        parsed (#'sut/parse-points {[service :unit/mem-bytes nil]
+                                    [{:t 0 :min 1.0 :max 1.0 :sum 1.0 :count nil :last 1.0}
+                                     {:t 3600000 :min 1.0 :max 1.0 :sum 1.0 :count 1 :last 1.0}]}
+                                   :1h bad)]
+    (is (= [{:t 3600000 :min 1.0 :max 1.0 :sum 1.0 :count 1 :last 1.0 :width 3600000}]
+           (get parsed [service :unit/mem-bytes nil])))
+    (is (= 1 (count @bad)))
+    (is (str/includes? (:why (first @bad)) "count of readings"))
+    (is (str/includes? (:source (first @bad)) service)))
+  (testing "a run's turn that does not parse is listed, not silently dropped"
+    (let [bad (atom [])
+          r (#'sut/run-facts "nido" {:id "r-9" :run {} :status :done :turns [{:id "x" :status :completed} {:id nil}]} bad)]
+      (is (= [{:id "x" :status :completed}] (:turns r)))
+      (is (= ["run nido/r-9 turn ?"] (map :source @bad))))))
