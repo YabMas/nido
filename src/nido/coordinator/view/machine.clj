@@ -677,14 +677,38 @@
 (defn- cgroup-unit? [u] (or (str/ends-with? u ".scope") (str/ends-with? u ".service")))
 
 (defn- lifecycles
-  "Each unit's newest appearance and vanishing, and whether it is live — its newest event an
-   appearance."
+  "Each unit's newest appearance and vanishing, whether it is live — its newest event an
+   appearance — and every life its events record, as :lives [[from to] …] in time order: from an
+   appearance to the vanishing after it, from nil (before the store's events) where a vanishing
+   comes first, to nil where it is live still. A name can be used by more than one scope in turn."
   [events]
-  (reduce (fn [m {:keys [at unit event]}]
-            (update m unit (fn [l] (-> (or l {})
-                                       (assoc event at)
-                                       (assoc :live? (= :appeared event))))))
-          {} (sort-by :at events)))
+  (-> (reduce (fn [m {:keys [at unit event]}]
+                (update m unit (fn [l]
+                                 (let [l (or l {:lives []})
+                                       l (-> l (assoc event at) (assoc :live? (= :appeared event)))]
+                                   (case event
+                                     :appeared (if (contains? l :open) l (assoc l :open at))
+                                     :vanished (-> l (update :lives conj [(:open l) at]) (dissoc :open)))))))
+              {} (sort-by :at events))
+      (update-vals (fn [l] (-> (cond-> l (contains? l :open) (update :lives conj [(:open l) nil]))
+                               (dissoc :open))))))
+
+(defn- live-spans
+  "The stretches of [lo, hi] a unit with lives `lives` (`lifecycles`) was live in, in time order:
+   a life open at its end live until `newest-pass` — what no pass has read yet is never unread —
+   and a unit with no recorded life live through all of it, to that pass."
+  [lives lo hi newest-pass]
+  (let [end (fn [b] (min hi (or b newest-pass hi)))]
+    (vec (keep (fn [[a b]] (let [a (max lo (or a lo)) b (end b)] (when (< a b) [a b])))
+               (if (seq lives) lives [[nil nil]])))))
+
+(defn- created-in?
+  "Whether a unit with lives `lives` was created in [from, to): live at no point just before
+   `from`, and a life beginning in it."
+  [lives from to]
+  (and (seq lives)
+       (not-any? (fn [[a b]] (and (or (nil? a) (< a from)) (or (nil? b) (>= b from)))) lives)
+       (some (fn [[a _]] (and a (<= from a) (< a to))) lives)))
 
 (defn- lifetime-why
   "Why a lifetime figure read from `p`, a unit's newest point or bucket of a counter, is partial:
@@ -770,15 +794,19 @@
          " it was live in this span")))
 
 (defn- mem-coverage
-  "What memory series `pts` measured inside [lo, hi]: {:mt memory-time :ct covered-time :why},
-   from `covered-intervals`, so no time is counted twice; :why from `shortfall-why` over the time
-   the unit was live there — from `live-from` (or lo) to `live-to` (or hi)."
-  [pts lo hi live-from live-to]
-  (let [inside (fn [a b] (max 0 (- (min b hi) (max a lo))))
+  "What memory series `pts` measured while the unit was live inside [lo, hi] — the `live-spans` of
+   its `lives`: {:mt memory-time :ct covered-time :why}, from `covered-intervals`, so no time is
+   counted twice. Both are clipped to those live-and-in-span stretches, so a reading's interval
+   reaching back before the unit appeared, or past its vanishing, neither adds memory it never
+   held nor covers a gap in its life; :why from `shortfall-why`, the stretches' length against
+   what covered them."
+  [pts lo hi lives newest-pass]
+  (let [spans (live-spans lives lo hi newest-pass)
+        inside (fn [a b] (reduce + 0 (for [[a0 b0] spans] (max 0 (- (min b b0) (max a a0))))))
         [mt ct] (reduce (fn [[mt ct] [a b m c]]
                           (let [f (/ (inside a b) (double (- b a)))] [(+ mt (* f m)) (+ ct (* f c))]))
                         [0.0 0.0] (covered-intervals pts))
-        live (inside (or live-from lo) (or live-to hi))]
+        live (reduce + 0 (for [[a b] spans] (- b a)))]
     {:mt mt :ct ct :why (shortfall-why (- live ct) live "memory reading")}))
 
 (defn- mem-mean
@@ -786,42 +814,45 @@
    [lo, hi] over hi − lo, so what is summed and what it is divided by are one span. A unit absent
    for part of it counts nothing there, and the means of several units over one span sum to the
    mean of their total; partial where it was live and unread."
-  [pts lo hi live-from live-to]
-  (let [{:keys [mt why]} (mem-coverage pts lo hi live-from live-to)
+  [pts lo hi lives newest-pass]
+  (let [{:keys [mt why]} (mem-coverage pts lo hi lives newest-pass)
         mean (/ mt (double (max 1 (- hi lo))))]
     (if why (partial-fig mean why) mean)))
 
 (defn- counter-increase
   "A counter's growth over [from, to] from its points or buckets `pts`: {:increase :partial :why},
    nil where none is read in the span. Whether the unit was created in the span is decided first,
-   from its appearance `live-from` in [from, to): then its counter counts from 0 at its creation,
-   which came before its first reading even where both were recorded at one time — so every
-   reading from `from` on is counted from a 0 placed before them, a reading at `from` itself
-   included, and never a baseline taken from a reading. Otherwise the growth into the span's first
-   reading is counted from the reading before it. Readings are those `span-split` takes: a raw
-   reading taken after `to` is never counted, so growth after a landing is never charged to it.
-   :why from `shortfall-why` where the unit was live — from `live-from` (or from) to `live-to` (or
-   to) — longer than its readings span: before its first (a bucket is read at its end) with
-   nothing before it, or after its last."
-  [pts from to live-from live-to]
-  (let [created? (and live-from (<= from live-from) (< live-from to))
+   from its `lives` (`created-in?`): then its counter counts from 0 at its creation, which came
+   before its first reading even where both were recorded at one time — so every reading from
+   `from` on is counted from a 0 placed before them, a reading at `from` itself included, and
+   never a baseline taken from a reading. Otherwise the growth into the span's first reading is
+   counted from the reading before it; a scope recreated under the same name later in the span
+   starts its counter again, which `series/increase` reads as a reset from 0. Readings are those
+   `span-split` takes: a raw reading taken after `to` is never counted, so growth after a landing
+   is never charged to it. :why from `shortfall-why` where the unit's `live-spans` in the span
+   reach before its first reading (a bucket is read at its end) with nothing before it, or past
+   its last."
+  [pts from to lives newest-pass]
+  (let [created? (created-in? lives from to)
         [before in] (if created? [nil (second (span-split pts (dec from) to))] (span-split pts from to))]
     (when (seq in)
-      (let [lf (max from (or live-from from))
-            lt (min to (or live-to to))
-            ps (cond created? (into [{:t (min live-from (dec (:t (first in)))) :v 0}] in)
+      (let [spans (live-spans lives from to newest-pass)
+            lf (or (ffirst spans) from)
+            lt (or (second (peek spans)) lf)
+            born (some (fn [[a _]] (when (and a (<= from a) (< a to)) a)) lives)
+            ps (cond created? (into [{:t (min born (dec (:t (first in)))) :v 0}] in)
                      before (into [before] in)
                      :else in)
             {:keys [increase partial]} (series/increase ps)
             head (if (or before created?) 0 (max 0 (- (p-end (first in)) lf)))
             tail (max 0 (- lt (p-end (peek in))))]
         {:increase increase :partial partial
-         :why (shortfall-why (+ head tail) (max 0 (- lt lf)) "reading of its counter")}))))
+         :why (shortfall-why (+ head tail) (reduce + 0 (for [[a b] spans] (- b a))) "reading of its counter")}))))
 
 (defn- window-increase
   "A counter's increase over the window [from, to] from its points as a Figure, through `g`."
-  [pts g tier now partial-why from to live-from live-to]
-  (if-let [{:keys [increase partial why]} (counter-increase pts from to live-from live-to)]
+  [pts g tier now partial-why from to lives newest-pass]
+  (if-let [{:keys [increase partial why]} (counter-increase pts from to lives newest-pass)]
     (let [whys (remove nil? [(when partial partial-why) why
                              (unaggregated-why tier now (some->> (seq pts) (map p-end) (apply max)))])]
       (if (seq whys) (partial-fig (g increase) (str/join "; " whys)) (g increase)))
@@ -830,28 +861,39 @@
 (defn- unit-figures [unit {:keys [history series events-of tier now window-from window-bounds newest-pass]}]
   (let [h (fn [m] (get history [unit m nil] []))
         w (fn [m] (get series [unit m nil] []))
-        {:keys [appeared vanished live?]} (events-of unit)
+        {:keys [appeared vanished live? lives]} (events-of unit)
+        ;; A reading shows the unit live at its own time: a first recorded life that begins after
+        ;; the unit's earliest reading began no later than that reading — the events do not reach
+        ;; back as far as the readings do.
+        earliest (some->> (for [read [h w]
+                                m [:unit/mem-bytes :unit/mem-peak-bytes :unit/cpu-usec :unit/io-read-bytes :unit/io-write-bytes]
+                                :let [p (first (read m))] :when p]
+                            (:t p))
+                          seq (apply min))
+        lives (if-let [[a b] (first lives)]
+                (if (and a earliest (< earliest a)) (assoc lives 0 [earliest b]) lives)
+                lives)
         live? (if (some? live?) live?
                   (boolean (some-> (peek (h :unit/mem-bytes)) p-end (> (- now (* 2 fast-ms))))))
         vanished (when-not live? vanished)
         mem (h :unit/mem-bytes)
         win-mem (w :unit/mem-bytes)
         owner (owner-of unit)]
-    (cond-> {:unit unit :owner owner :live? live? :appeared appeared :vanished vanished
+    (cond-> {:unit unit :owner owner :live? live? :appeared appeared :vanished vanished :lives lives
              :mem-now (cond (not live?) (unavailable (str "not running" (when vanished (str " — it vanished at " (iso vanished)))))
                             (empty? mem) (unavailable "memory.current was never read")
                             :else (now-figure mem now "memory.current was never read"))
              :mem-peak (lifetime (h :unit/mem-peak-bytes) vanished identity "memory.peak was never read for it")
              :cpu-seconds (lifetime (h :unit/cpu-usec) vanished #(/ % 1e6) "cpu.stat was never read for it")
-             :cpu-seconds-window (window-increase (w :unit/cpu-usec) #(/ % 1e6) tier now nil window-from (second window-bounds) appeared (or vanished newest-pass))
+             :cpu-seconds-window (window-increase (w :unit/cpu-usec) #(/ % 1e6) tier now nil window-from (second window-bounds) lives newest-pass)
              :io-read (lifetime (h :unit/io-read-bytes) vanished identity "its I/O was never read" io-partial-why)
              :io-write (lifetime (h :unit/io-write-bytes) vanished identity "its I/O was never read" io-partial-why)
-             :io-read-window (window-increase (w :unit/io-read-bytes) identity tier now io-partial-why window-from (second window-bounds) appeared (or vanished newest-pass))
-             :io-write-window (window-increase (w :unit/io-write-bytes) identity tier now io-partial-why window-from (second window-bounds) appeared (or vanished newest-pass))
+             :io-read-window (window-increase (w :unit/io-read-bytes) identity tier now io-partial-why window-from (second window-bounds) lives newest-pass)
+             :io-write-window (window-increase (w :unit/io-write-bytes) identity tier now io-partial-why window-from (second window-bounds) lives newest-pass)
              :mem-mean-window (if (empty? win-mem)
                                 (unavailable "no memory reading in this window")
                                 (let [[lo hi] window-bounds
-                                      m (mem-mean win-mem lo hi appeared (or vanished newest-pass))
+                                      m (mem-mean win-mem lo hi lives newest-pass)
                                       whys (remove nil? [(figure-why m)
                                                          (unaggregated-why tier now (some->> (seq win-mem) (map p-end) (apply max)))])]
                                   (if (seq whys)
@@ -972,7 +1014,7 @@
              incs (fn [m g none]
                     (sum-figs (keep (fn [{:keys [unit] :as uf}]
                                       (let [{:keys [increase partial why]}
-                                            (counter-increase (get history [unit m nil] []) from to (:appeared uf) (or (:vanished uf) newest-pass))
+                                            (counter-increase (get history [unit m nil] []) from to (:lives uf) newest-pass)
                                             whys (remove nil? [(when partial io-partial-why) why])]
                                         (cond increase (if (seq whys) (partial-fig (g increase) (str/join "; " whys)) (g increase))
                                               (ran? uf) (unavailable "no two readings of its counter in this span"))))
@@ -994,14 +1036,14 @@
                                                                 (if-let [ps (seq (inside unit :unit/mem-bytes))]
                                                                   (let [peak (apply max (map #(if (bucket? %) (:max %) (:v %)) ps))
                                                                         {:keys [why]} (mem-coverage (get history [unit :unit/mem-bytes nil] [])
-                                                                                                    lo hi (:appeared uf) (or (:vanished uf) newest-pass))]
+                                                                                                    lo hi (:lives uf) newest-pass)]
                                                                     (if why (partial-fig peak why) peak))
                                                                   (when (ran? uf) (unavailable "no memory reading in this span"))))
                                                               ufs)
                                                         none))
                          :mean-mem (mark (sum-figs (keep (fn [{:keys [unit] :as uf}]
                                                            (if (seq (inside unit :unit/mem-bytes))
-                                                             (mem-mean (get history [unit :unit/mem-bytes nil] []) lo hi (:appeared uf) (or (:vanished uf) newest-pass))
+                                                             (mem-mean (get history [unit :unit/mem-bytes nil] []) lo hi (:lives uf) newest-pass)
                                                              (when (ran? uf) (unavailable "no memory reading in this span"))))
                                                          ufs)
                                                    none))})

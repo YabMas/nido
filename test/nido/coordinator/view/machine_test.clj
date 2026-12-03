@@ -693,3 +693,18 @@
         second-row (cpu-landing (+ (t 20) 5000) (+ (t 20) 10000) service pts evs)]
     (is (not (close? 15 (fig-v (:cpu-seconds first-row)))) "growth read at t21 is after this landing")
     (is (not (close? 15 (fig-v (:cpu-seconds second-row)))) "nor after this one: neither charges it")))
+
+(deftest coverage-before-a-unit-appeared-does-not-hide-a-gap-in-its-life
+  (let [from (t 16) to (+ (t 16) 60000)
+        appeared (+ from 30000)
+        m (sut/model (-> input
+                         (assoc :history {[run-scope :unit/mem-bytes nil] [{:t appeared :v 1e9} {:t (+ appeared 15000) :v 1e9}]}
+                                :events [{:at appeared :unit run-scope :event :appeared}
+                                         {:at to :unit run-scope :event :vanished}])
+                         (assoc-in [:records :workstreams 0 :landings]
+                                   [{:at from :landed-as "a" :title "a"} {:at to :landed-as "b" :title "b"}])))
+        row (first (get-in m [:landed :rows]))]
+    (is (close? 0.25e9 (fig-v (:mean-mem row))) "15 s of 1 GB inside its life, over the 60 s span")
+    (is (str/includes? (:partial (:mean-mem row)) "no memory reading covers 15 s of the 30 s it was live")
+        "the reading at its appearance reaches back before it existed; that time covers no gap")
+    (is (str/includes? (:partial (:largest-unit-peak row)) "no memory reading covers 15 s"))))
