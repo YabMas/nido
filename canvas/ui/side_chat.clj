@@ -18,9 +18,12 @@
   "One entry of a side chat's anchor log, which only grows: `started` where the chat was begun,
    `unlinked` at the anchor the person took it from, `pinned` at the anchor they pinned it to, or
    `closed` where they ended it — each with when. A `started` entry also says the chat's role,
-   `operator` or `ui`; one that says none is an operator, as every chat begun before roles is. An
+   `operator`, `ui` or `explorer` — an explorer's naming the project it explores; one that says
+   none is an operator, as every chat begun before roles is. An
    anchor is a workstream by project and id when
-   the place has one open, else the page's path. A `pinned` and an `unlinked` entry always name
+   the place has one open, else the page's path — together with the project the page shows when
+   it is one of the Structure slice's, whose path does not name it — so a workstream anchor is
+   told from a page anchor by its id, never by its project. A `pinned` and an `unlinked` entry always name
    one; a `started` entry names one — pinned there — or none, following the person, as a start
    from an unknown place does; a `closed` entry names none when closed from an unknown place. The
    first entry is where the chat came from; the last says where it is: `started` or `pinned` at
@@ -46,7 +49,9 @@
    its own judgment; a UI specialist in a session of its own, named from its chat, whose change is
    previewed, published and thrown away through ui-chat-change, told at each agent start the
    command that runs nido's verbs for the dashboard's clutch, through which it may start a
-   workstream when the person asks for one — each chat's anchor log, where it
+   workstream when the person asks for one; an Explorer in a read-only copy of
+   its project's main that session-snapshot makes for the chat and releases when it closes, told
+   the Explore guideline and denied Bash and every file-editing tool, so it reads and writes nothing — each chat's anchor log, where it
    is kept and the one parse through which a stored chat becomes a trusted log or is refused, when
    the person last had each chat open and when each of its permission requests began, the paths a
    chat's actions are served under,
@@ -58,8 +63,9 @@
   {:child [AnchorEntry]}
   (Operation kept-for
     "The project a chat is kept for, from its stored anchor log: the project of the anchor it is at
-     now, its log's last entry, or for a closed chat the one it was closed at; nothing for a chat
-     following the person, at a page, or whose log does not parse."
+     now, its log's last entry, or for a closed chat the one it was closed at — a workstream's, or
+     the project a Structure page shows; nothing for a chat following the person, at a page that
+     shows no one project, or whose log does not parse."
     {:signature [:=> [:catn [:log-text :string]] [:maybe :string]]})
   (Operation write-operator!
     "Write the clutch's operator directory before an agent start: a briefing naming the current
@@ -75,8 +81,8 @@
     {:signature [:=> [:catn [:req :map] [:open? :boolean]] :any]
      :delegates [render signal host/router chat/transcript place/page-place change/bar chat/previewing?]})
   (Operation unseen
-    "The anchors with a chat pinned to them whose turn ended, or which waits on a permission, since
-     the person last had it open."
+    "The workstream anchors with a chat pinned to them whose turn ended, or which waits on a
+     permission, since the person last had it open."
     {:signature [:=> [:catn] [:set :map]]
      :delegates [chat/transcript]})
   (Operation handle!

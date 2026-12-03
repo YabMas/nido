@@ -23,7 +23,8 @@
    transcript: a conversation whose process is gone is loaded again by id, and its history
    replays through the same fold. A chat given a :history-file keeps the history it shows there. Its ACP session id is kept in the file the chat's :id-file names when it has
    one, so a caller can keep a conversation's id beside what else it keeps for it, and otherwise
-   under the home's chats/."
+   under the home's chats/. A chat given :denied is started under every rule of the deny list
+   and those too, so a caller can take tools from its agent that no other chat loses."
   (Operation transcript "A chat's transcript as it stands."
     {:signature [:=> [:catn [:chat :map]] acp/Conversation]})
   (Operation image

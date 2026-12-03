@@ -9,7 +9,8 @@
    the rest of the map is how to start it (`:instructions`, appended to the agent's system prompt;
    `:id-file`, the file its ACP session id is kept in, instead of under the home's chats/;
    `:history-file`, the file its transcript is kept in, so the chat's history is read from there
-   rather than replayed from the agent;
+   rather than replayed from the agent; `:denied`, deny rules its agent starts under on top of the
+   deny list every chat has, so a caller can take tools from its agent that no other chat loses;
    `:ready!`, a function of the chat that brings its session up its caller's way before each agent
    start, in place of this namespace's own bringing it up on the project's defaults — what it
    throws is the conversation's error; or `:dir`, the directory the agent runs in instead of the
@@ -221,7 +222,7 @@
       (fold! k msg))))
 
 (defn- session-meta [chat]
-  (cond-> {:claudeCode {:options {:disallowedTools denied-tools}}}
+  (cond-> {:claudeCode {:options {:disallowedTools (into denied-tools (:denied chat))}}}
     (:instructions chat) (assoc :systemPrompt {:append (:instructions chat)})))
 
 (defn- worktree!

@@ -12,6 +12,7 @@
             [nido.session.change :as change]
             [nido.session.chat :as chat]
             [nido.session.lifecycle :as lifecycle]
+            [nido.session.snapshot :as snapshot]
             [nido.test.fake-core :as fake-core]
             [nido.ui.server :as server]
             [nido.ui.side-chat :as side-chat]
@@ -631,3 +632,49 @@
           (is (str/includes? i w) w)))
       (testing "it is told what the publish reference says"
         (is (str/includes? i "publish · …"))))))
+
+;; ── the Explorer ────────────────────────────────────────────────────────────
+
+(defn- with-projects [f]
+  (with-redefs [project/list-projects (constantly {"nido" {:directory "/src/nido"}
+                                                   "brian" {:directory "/src/brian"}})]
+    (f)))
+
+(deftest a-structure-page-anchors-with-the-project-it-shows
+  (with-projects
+    #(let [id (new-chat! "/structure?scope=brian")]
+       (is (= {:path "/structure" :project "brian"} (:anchor (first (log-of id)))))
+       (is (= [id] (chats-shown "/structure?scope=brian")))
+       (is (empty? (chats-shown "/structure?scope=nido")) "another project's Explore tab lists it not")
+       (is (= "brian" (side-chat/kept-for (slurp (str (#'side-chat/log-file id)))))
+           "it is kept for the project it was pinned at")
+       (is (empty? (side-chat/unseen)) "a page anchor naming a project is no workstream's"))))
+
+(deftest an-explorer-is-offered-and-starts-only-where-a-page-shows-one-project
+  (with-projects
+    #(do
+       (is (str/includes? (page-panel "/structure?scope=nido") "Explorer"))
+       (is (not (str/includes? (page-panel "/operations") ">Explorer<")))
+       (is (nil? (new-chat-in! "/operations" "explorer")) "nothing starts where no one project is shown")
+       (let [before (set (chats-shown "/structure?scope=nido"))
+             _      (side-chat/handle! {:request-method :post :uri "/_chat/new" :query-string "role=explorer"
+                                        :headers (at "/structure?scope=nido")})
+             id     (first (remove before (chats-shown "/structure?scope=nido")))]
+         (is id "the Explore tab's start, by ?role=explorer")
+         (is (= {:event :started :anchor {:path "/structure" :project "nido"} :role :explorer :project "nido"}
+                (dissoc (first (log-of id)) :at))
+             "its started entry names the project it explores")
+         (let [c (#'side-chat/conversation id)]
+           (testing "it reads a copy of main made for it alone, denied Bash and every edit"
+             (is (fn? (:dir c)))
+             (is (= ["Bash" "Edit" "Write" "MultiEdit" "NotebookEdit"] (:denied c)))
+             (is (str/includes? (:instructions c) "read-only copy of the project's main")
+                 "told the Explore guideline")
+             (is (str/includes? (:instructions c) "The project you explore is nido")))
+           (testing "closing it ends its conversation and deletes its copy"
+             (let [released (atom nil)]
+               (with-redefs [chat/reset! (constantly true)
+                             snapshot/release! (fn [p o] (reset! released [p o]))]
+                 (post! (str "/_chat/close/" id) "/structure?scope=nido"))
+               (is (= ["nido" id] @released))
+               (is (= :closed (:event (last (log-of id))))))))))))
