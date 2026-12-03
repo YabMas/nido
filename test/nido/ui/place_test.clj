@@ -24,7 +24,7 @@
   ["/" "/workstreams" "/workstreams?sel=nido:ws-1" "/workstreams/nido/ws-1"
    "/domain" "/functionality" "/structure" "/structure/establish" "/structure/drains" "/structure/drains/nido/ws-1" "/presentation"
    "/operations" "/operations/improvements" "/operations/recovery" "/operations/review-queue" "/operations/machine"
-   "/development"])
+   "/operations/spend" "/development"])
 
 (deftest every-page-carrying-the-chat-has-a-declared-place
   (with-redefs [work/workstream (fn [p w _] {:label "a workstream" :stage :design :project p :ws-id w})]

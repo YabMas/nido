@@ -2943,6 +2943,11 @@
          (review-queue-card [{:stage nil}])
          (review-queue-card queues)))
      (host-card host)
+     (ops-card
+      {:href     "/operations/spend"
+       :title    "Spend"
+       :headline "tokens · wall clock"
+       :lines    ["where nido's work spent them, by workstream, stage and role"]})
      (when (seq casualties) (casualties-notice casualties))
      (let [refused (:refused notices [])]
        (when (or (nil? refused) (seq refused)) (refused-notice refused)))]))
@@ -3295,6 +3300,150 @@
       (c/tabs {} (for [k ["1h" "24h" "7d"]]
                    {:label k :href (str "/operations/machine?window=" k) :current? (= k w)}))
       (h/raw (machine-fragment machine))])))
+
+;; ---------------------------------------------------------------------------
+;; Spend — where tokens and wall clock went. Every figure is the spend model's
+;; (`nido.coordinator.view.spend/model`); the page lays them out and computes none.
+
+(defn- spend-number [n] (if (integer? n) (format "%,d" n) (str n)))
+
+(defn- spend-duration [ms]
+  (let [s (quot (long ms) 1000)]
+    (cond (< s 120) (str s "s")
+          (< s 7200) (str (quot s 60) "m")
+          :else (format "%dh%02dm" (quot s 3600) (quot (mod s 3600) 60)))))
+
+(defn- spend-figure
+  "A SpendFigure as a cell's content: its number, or why it is partial or unavailable."
+  [f fmt]
+  (cond
+    (number? f)          (fmt f)
+    (:unavailable f)     [:span.meta {:title (:unavailable f)} (str "— " (:unavailable f))]
+    (contains? f :value) (list (fmt (:value f)) " " [:span.meta {:title (:partial f)} (str "(partial: " (:partial f) ")")])
+    :else                (pr-str f)))
+
+(defn- spend-instant [ms] (when ms (str (java.time.Instant/ofEpochMilli ms))))
+
+(def ^:private spend-kind-order {:input 0 :output 1 :cache-read 2 :cache-write 3})
+
+(defn- spend-tokens-table
+  "SpendTokens as a table: one row per kind and model."
+  [toks]
+  (if (empty? toks)
+    [:p.meta "No spend."]
+    [:table
+     [:tr [:th "kind"] [:th "model"] [:th "tokens"]]
+     (for [[[k m] f] (sort-by (fn [[[k m]]] [(spend-kind-order k 9) m]) toks)]
+       [:tr [:td (name k)] [:td.mono m] [:td (spend-figure f spend-number)]])]))
+
+(defn- spend-wall-clock [{:keys [span working waiting neither admission]}]
+  (list
+   [:div.meta (list "span " (spend-figure span spend-duration)
+                    " · agent working " (spend-figure working spend-duration)
+                    " · waiting on a person " (spend-figure waiting spend-duration)
+                    " · neither " (spend-figure neither spend-duration))]
+   [:div.meta (str "admission wait — " (:unavailable admission))]))
+
+(defn- spend-owner [{:keys [role] :as o}]
+  (str (name role)
+       (case role
+         :operator     (str " of " (:clutch o))
+         :unattributed (str " — " (:why o))
+         (str " · " (:project o) "/" (:ws o)
+              (cond (:turn o) (str " · turn " (:turn o))
+                    (:loop o) (str " · loop " (:loop o))
+                    (:session o) (str " · session " (:session o))
+                    (:parent o) (str " · of " (:parent o) " (" (:agent-type o) ")"))))))
+
+(defn- spend-breakdown [title by]
+  (when (seq by)
+    (list [:h4 title]
+          (for [[k toks] (sort-by (comp str key) by)]
+            (list [:div.meta (if (keyword? k) (name k) (str k))] (spend-tokens-table toks))))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :SpendModel]] :string]}
+  spend-fragment
+  "The Spend page's body, patched under #spend by its poll: the model's sections — the operator's
+   and the unattributed totals, each workstream's tokens by stage, role and turn, its wall clock
+   split and its repeated or wasted spend, every conversation, the daily totals and a comparison —
+   each partial or unavailable figure saying why. Nil while the model is still being read."
+  [spend]
+  (str
+   (h/html
+    [:div {:id "spend"}
+     (if (nil? spend)
+       [:p.ops-empty "Reading spend… the model is computed off the request, at most once a minute."]
+       (let [{:keys [window since conversations workstreams operator unattributed days compare unreadable]} spend]
+         (list
+          [:div.meta (str (spend-instant (:from window)) " → " (spend-instant (:to window))
+                          " · tier " (name (:tier window)))]
+          [:div.meta (if since
+                       (str "Agent series kept since " (spend-instant since) ".")
+                       "No :agents pass has run on this machine: the agent series have not begun.")]
+          (when (seq unreadable)
+            (list [:h3 "Could not be read"]
+                  (for [{:keys [source why]} unreadable] [:div.meta (str source " — " why)])))
+          (when (:sides compare)
+            (list [:h3 "Comparison"]
+                  (for [{:keys [subject tokens wall-clock waste-tokens]} (:sides compare)]
+                    (list [:h4 (if (:ws subject) (:ws subject)
+                                   (str (spend-instant (:from subject)) " → " (spend-instant (:to subject))))]
+                          (spend-tokens-table tokens)
+                          (spend-wall-clock wall-clock)
+                          [:div.meta "repeated or wasted"]
+                          (spend-tokens-table waste-tokens)))))
+          [:h3 "Operator (clutch-wide)"]
+          (spend-tokens-table (:tokens operator))
+          [:h3 "Unattributed"]
+          (spend-tokens-table (:tokens unattributed))
+          (for [{:keys [project ws tokens by-stage by-role by-turn wall-clock waste]} workstreams]
+            (list [:h3 (str project "/" ws)]
+                  (spend-wall-clock wall-clock)
+                  (spend-tokens-table tokens)
+                  (spend-breakdown "By stage" by-stage)
+                  (spend-breakdown "By role" by-role)
+                  (spend-breakdown "By turn" by-turn)
+                  (when (seq waste)
+                    (list [:h4 "Repeated or wasted"]
+                          (for [{:keys [why ref tokens wall-ms]} waste]
+                            (list [:div.meta (list (name why) " · " ref " · wall "
+                                                   (spend-figure wall-ms spend-duration))]
+                                  (spend-tokens-table tokens)))))))
+          [:h3 "Daily"]
+          (if (empty? days)
+            [:p.meta "No workstream spend in this window."]
+            [:table
+             [:tr [:th "day"] [:th "project"] [:th "working"] [:th "tokens"]]
+             (for [{:keys [day project tokens working-ms]} days]
+               [:tr [:td day] [:td project] [:td (spend-figure working-ms spend-duration)]
+                [:td (spend-tokens-table tokens)]])])
+          [:h3 (str "Conversations — " (count conversations))]
+          [:table
+           [:tr [:th "conversation"] [:th "owner"] [:th "began"] [:th "busy"] [:th "tokens"]]
+           (for [{:keys [unit owner started-at busy-ms tokens]} conversations]
+             [:tr [:td.mono unit] [:td (spend-owner owner)] [:td (or (spend-instant started-at) "—")]
+              [:td (spend-figure busy-ms spend-duration)] [:td (spend-tokens-table tokens)]])])))])))
+
+(def ^:private spend-windows [[1 "1 day"] [7 "7 days"] [30 "30 days"]])
+
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :SpendModel]] :any]}
+  spend-page
+  "Where tokens and wall clock went, on its own page under Operations: the window and subject
+   kept in the URL — `?days=n`, `?ws=<id>` — over the model's body. `ctx` carries the page's
+   `:spend-query`, the query string its poll asks the fragment with."
+  [ctx spend]
+  (let [q (:spend-query ctx)]
+    (shell
+     (assoc ctx :active :operations :title "Spend")
+     [:div.ops-col {:data-on-interval__duration.30s
+                    (when-visible (str "@get('/_fragment/operations/spend" (when (seq q) (str "?" q)) "')"))}
+      (ops-crumb "Spend")
+      [:div.ops-head
+       (for [[n label] spend-windows]
+         (c/link-button {:href (str "/operations/spend?days=" n
+                                    (when-let [w (:spend-ws ctx)] (str "&ws=" w)))}
+                        label))]
+      (h/raw (spend-fragment spend))])))
 
 (defn ^{:malli/schema [:=> [:cat :map [:maybe :map]] :any]}
   recovery-page

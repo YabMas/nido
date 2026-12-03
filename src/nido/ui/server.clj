@@ -8,6 +8,7 @@
             [nido.notion.client :as client]
             [nido.coordinator.view.host :as host-view]
             [nido.coordinator.view.machine :as machine-view]
+            [nido.coordinator.view.spend :as spend-view]
             [nido.platform.admission :as admission]
             [nido.platform.core :as core]
             [nido.platform.host :as host]
@@ -509,6 +510,48 @@
         (let [model (compute-machine window)]
           (swap! machine-models update window assoc :model model :computing? false))))
     (get-in @machine-models [window :model])))
+
+;; ── spend ────────────────────────────────────────────────────────────────────
+;; The Spend page reads a model computed off the request path, at most once a minute per window
+;; and subject: a request that finds it older starts one read in the background and is answered
+;; with the model it holds, or with none while the first is still being read.
+
+(def ^:private spend-max-age-ms 60000)
+
+(defonce ^:private spend-models
+  ;; {[days ws] {:at <ms the model was asked for> :model <SpendModel or nil> :reading? bool}}
+  (atom {}))
+
+(defn- spend-subject
+  "The window and subject the Spend page's query asks for: `days` back from now (1 unless it
+   names 1 to 400) and the workstream `ws`, if any."
+  [req]
+  (let [q    (str (:query-string req))
+        days (some-> (re-find #"(?:^|&)days=(\d{1,3})(?:&|$)" q) second parse-long)
+        ws   (some-> (re-find #"(?:^|&)ws=([A-Za-z0-9-]+)" q) second)]
+    [(if (and days (<= 1 days 400)) days 1) ws]))
+
+(defn- spend-query [[days ws]] (str "days=" days (when ws (str "&ws=" ws))))
+
+(defn- spend-model
+  "The spend model for `subject` as last read — nil until a first read finishes — starting a read
+   in the background when the one held is older than `spend-max-age-ms` and none is running."
+  [[days ws :as subject]]
+  (let [now   (System/currentTimeMillis)
+        due?  (fn [h] (and (not (:reading? h))
+                           (or (nil? h) (> (- now (:at h 0)) spend-max-age-ms))))
+        [before _] (swap-vals! spend-models
+                               (fn [m] (if (due? (get m subject)) (assoc-in m [subject :reading?] true) m)))
+        held  (get before subject)]
+    (when (due? held)
+      (future
+        (let [m (try (spend-view/model
+                      (spend-view/gather (str (core/nido-home)) now
+                                         (cond-> {:from (- now (* days 86400000)) :to now}
+                                           ws (assoc :ws ws))))
+                     (catch Throwable _ nil))]
+          (swap! spend-models assoc subject {:at now :model (or m (:model held)) :reading? false}))))
+    (:model held)))
 
 (defn- operations-home-cards []
   ;; Notices are no workstream's question, so they are here rather than in the needs-you list. An
@@ -1249,6 +1292,18 @@
 
       ["_fragment" "operations" "machine"]
       (sse-response (sse-fragment (views/machine-fragment (machine-model (machine-window req)))))
+
+      ;; GET /operations/spend — where tokens and wall clock went
+      ["operations" "spend"]
+      (let [subject (spend-subject req)]
+        (html-response 200 (views/spend-page
+                            (let [vs (view-state req)]
+                              (assoc (rail-ctx req :operations (:scope vs) (needs-screen vs))
+                                     :spend-query (spend-query subject) :spend-ws (second subject)))
+                            (spend-model subject))))
+
+      ["_fragment" "operations" "spend"]
+      (sse-response (sse-fragment (views/spend-fragment (spend-model (spend-subject req)))))
 
       ;; GET /operations/recovery — session recovery and its activity feed
       ["operations" "recovery"]
