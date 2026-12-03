@@ -1005,7 +1005,8 @@
    an exit code: non-zero, naming the way out, whenever nothing was pushed, a pushed landing could
    not be recorded, or the upgrade was refused. The step follows any push, recorded or not."
   [& args]
-  (let [[_ opts] (task-args/split-args args)
+  ;; :rev verbatim: EDN reads a hex commit id such as 59e79580 as a number (Infinity)
+  (let [[_ opts] (task-args/split-args args #{:rev})
         given (or (some-> (:cwd opts) str) (System/getProperty "user.dir"))
         cwd   (or (lifecycle/worktree-from-cwd given) given)
         {:keys [landed refused way-out footprint]} (if-let [r (some-> (:rev opts) str)] (gate! cwd r) (gate! cwd))

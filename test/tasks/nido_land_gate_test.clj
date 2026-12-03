@@ -405,3 +405,11 @@
     (is (re-find #"(?m)^land · dashboard reloaded in place .*core not upgraded$" (line {:reloaded '[a b]})))
     (is (re-find #"(?m)^land · dashboard reload not confirmed · boom · ended dashboard pid 9 · core upgraded onto tip$"
                  (line {:upgraded "tip" :unconfirmed "boom" :ended 9})))))
+
+(deftest a-hex-commit-id-reaches-the-gate-as-written
+  ;; EDN reads 59e79580 as a number — Infinity — and the landing refused "could not be read".
+  (doseq [rev ["59e79580" "c6573047" "qkrxzlww"]]
+    (let [seen (atom nil)]
+      (with-redefs [land/gate! (fn [& args] (reset! seen (vec args)) {:refused "stop here" :way-out "w"})]
+        (with-out-str (land/land ":cwd" "/nowhere" ":rev" rev)))
+      (is (= rev (second @seen)) rev))))
