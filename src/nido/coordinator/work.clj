@@ -5248,12 +5248,20 @@
    ;; a close refused while a unit was open, or a notice refused while the drain was closed, after
    ;; the state moved. A retry over the same state is answered once; the domain keeps a notice once.
    ;; A notice the core committed nothing for is thrown (`wcore/committed!`), so the fire that
-   ;; posted it is dispatched again.
+   ;; posted it is dispatched again. One the core already holds under id `k` is posted: the write
+   ;; key hashes the state, which the post itself changed, so a fire dispatched again after a post
+   ;; whose answer was lost asks under a new key and is refused :notice-exists — retried on every
+   ;; pass, and never retired, until this read it as done.
    :notice!     (fn [project ws-id k text]
-                  (wcore/committed!
-                   (wcore/act! project ws-id {:command :post-notice :notice k :text text}
-                               {:key (str "drain/" (name project) "/" ws-id "/" k "@"
-                                          (hash (wcore/state project ws-id)))})))
+                  (try
+                    (wcore/committed!
+                     (wcore/act! project ws-id {:command :post-notice :notice k :text text}
+                                 {:key (str "drain/" (name project) "/" ws-id "/" k "@"
+                                            (hash (wcore/state project ws-id)))}))
+                    (catch clojure.lang.ExceptionInfo e
+                      (let [r (get-in (ex-data e) [:outcome :refused])]
+                        (when-not (and (= :notice-exists (:reason r)) (= k (:notice r)))
+                          (throw e))))))
    ;; A close retried — by the person, or by a wakes pass finding the ledger closed and the core
    ;; open — over the same state closes it once.
    :close!      (fn [project ws-id]

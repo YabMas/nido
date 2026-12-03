@@ -3675,6 +3675,24 @@
         (is (= :notice-exists (get-in (notice! :brian "ws-d" "wake:census:9" "census") [:refused :reason]))
             "and once only")))))
 
+(deftest a-drain-notice-the-core-already-holds-under-its-id-is-posted
+  ;; The write key hashes the state the post changes, so a census-failed fire dispatched again
+  ;; asked under a new key; the core refused :notice-exists, the throw left the envelope claimed,
+  ;; and brian's intake retried it every pass from 2026-12-03 14:02.
+  (let [{:keys [notice!]} @#'work/drain-core
+        refusal (fn [n] (ex-info "The core refused post-notice on ws-d"
+                                 {:ws-id "ws-d" :command :post-notice
+                                  :outcome {:refused {:reason :notice-exists :notice n}}}))]
+    (with-redefs [nido.coordinator.work.core/state (constantly {})
+                  nido.coordinator.work.core/act! (fn [_ _ _ _] (throw (refusal "wake:ws-d/census-failed/13")))]
+      (is (nil? (notice! :brian "ws-d" "wake:ws-d/census-failed/13" "census")) "its own id: already posted")
+      (is (thrown? clojure.lang.ExceptionInfo (notice! :brian "ws-d" "wake:ws-d/census-failed/14" "census"))
+          "another notice's id is still a refusal"))
+    (with-redefs [nido.coordinator.work.core/state (constantly {})
+                  nido.coordinator.work.core/act! (fn [_ _ _ _] (throw (ex-info "The core refused post-notice"
+                                                                                {:outcome {:refused {:reason :workstream-closed}}})))]
+      (is (thrown? clojure.lang.ExceptionInfo (notice! :brian "ws-d" "wake:x" "t")) "any other refusal is thrown as before"))))
+
 ;; ── a silent stall needs the person; their answer and their Wake reach the conductor ──────────
 
 
