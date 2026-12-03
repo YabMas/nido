@@ -785,3 +785,45 @@
           (is (str/starts-with? (str (:out-of-scope b)) "the new validation logic"))
           (is (= "lane-malli" (:lane b)))))
       (finally (fs/delete-tree root)))))
+
+;; ---- read-only layers -----------------------------------------------------
+
+(defn- two-layer-repo!
+  "A repo with `main`, and above it the layers `s--lower` and `s--upper`, the working copy on
+   top."
+  []
+  (let [root (fs/create-temp-dir {:prefix "nido-layers-immutable"})
+        repo (str (fs/path root "repo"))
+        put! (fn [f] (spit (str (fs/path repo f)) (str f "\n")))]
+    (jj/jj! (str root) "git" "init" "repo")
+    (put! "base") (jj/jj! repo "commit" "-m" "base")
+    (jj/jj! repo "bookmark" "create" "main" "-r" "@-")
+    (put! "lower") (jj/jj! repo "commit" "-m" "lower")
+    (jj/jj! repo "bookmark" "create" "s--lower" "-r" "@-")
+    (put! "upper") (jj/jj! repo "commit" "-m" "upper")
+    (jj/jj! repo "bookmark" "create" "s--upper" "-r" "@-")
+    {:root root :repo repo}))
+
+(deftest no-layer-is-read-only-on-a-branch-jj-holds-nothing-of
+  (let [{:keys [root repo]} (two-layer-repo!)]
+    (try
+      (is (= {} (layers/read-only repo (layers/stack repo "s" "main") "main")))
+      (finally (fs/delete-tree root)))))
+
+(deftest a-layer-under-an-immutable-head-is-read-only-with-jjs-reason
+  ;; Two review runs ended `:stack-unmovable` on jj's "Commit … is immutable"
+  ;; for one layer, leaving a mutable layer's findings unattempted beside it.
+  ;; The layer is named before any fixer is positioned, and only it.
+  (let [{:keys [root repo]} (two-layer-repo!)]
+    (try
+      (jj/jj! repo "config" "set" "--repo" "revset-aliases.\"immutable_heads()\"" "s--lower")
+      (let [ro (layers/read-only repo (layers/stack repo "s" "main") "main")]
+        (is (= #{"lower"} (set (keys ro))) "the layer above it stays writable")
+        (is (str/includes? (get ro "lower") "is immutable"))
+        (is (str/includes? (get ro "lower") "s--lower")
+            "the reason names the immutable head that holds it"))
+      (finally (fs/delete-tree root)))))
+
+(deftest read-only-is-empty-when-jj-cannot-answer
+  (with-redefs [jj/jj! (fn [& _] {:exit 1 :out "" :err "no"})]
+    (is (= {} (layers/read-only "/w" [{:bookmark "s--a" :slug "a" :tip "c1"}] "main")))))

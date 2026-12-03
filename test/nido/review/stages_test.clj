@@ -883,6 +883,45 @@
         (is (= [{:layer "upper" :handed ["bb22"]}] (:unattempted ctx))
             "the layer the stop never reached is owed, not forgotten")))))
 
+(deftest a-read-only-layer-is-owed-with-jjs-reason-while-the-others-are-fixed
+  ;; jj refusing to rewrite one immutable layer was thrown as :stack-unmovable
+  ;; for the whole fix phase, so a mutable layer's findings went unattempted
+  ;; beside it.
+  (let [launches (atom [])
+        why      "Commit e848548925a5 is immutable"]
+    (with-redefs [agent/launch! (fn [m] (swap! launches conj m)
+                                  {:num-turns 4 :result-error? false :result-text "done"})
+                  stages/working-copy-dirty? (fn [_] true)
+                  stages/session-stack (fn [_ _] two-layer-stack)
+                  layers/read-only (fn [& _] {"lower" why})
+                  layers/position-for-fix! (fn [_ layer]
+                                             (when (= "lower" (:slug layer))
+                                               (throw (ex-info why {:reason :stack-unmovable}))))
+                  jj/jj! (jj-scripted [[] []])]
+      (let [ctx ((:run stages/fix-stage)
+                 {:config {:cwd "/w" :run-id "r1" :base "main"} :iter 2
+                  :findings [{:id "aa11" :title "x" :disposition :fix :owner-layer "lower"}
+                             {:id "bb22" :title "y" :disposition :fix :owner-layer "upper"}]})]
+        (is (= ["upper"] (fixers-run @launches)) "no fixer is positioned on the read-only layer")
+        (is (= ["upper"] (mapv :layer (:fixes ctx))))
+        (is (= [{:layer "lower" :handed ["aa11"] :reason why}] (:unattempted ctx)))
+        (is (nil? (:control ctx)) "the round goes on")))))
+
+(deftest a-round-owed-only-on-read-only-layers-stops-stack-unmovable
+  (let [launches (atom [])]
+    (with-redefs [agent/launch! (fn [m] (swap! launches conj m) {:num-turns 1})
+                  stages/session-stack (fn [_ _] two-layer-stack)
+                  layers/read-only (fn [& _] {"lower" "Commit e848 is immutable"})
+                  jj/jj! (jj-scripted [])]
+      (let [ctx ((:run stages/fix-stage)
+                 {:config {:cwd "/w" :run-id "r1" :base "main"} :iter 3
+                  :findings [{:id "aa11" :title "x" :disposition :fix :owner-layer "lower"}]})]
+        (is (empty? @launches))
+        (is (= [:stop :stack-unmovable] [(:control ctx) (:status ctx)])
+            "returned, not thrown: the rulings stand and the round is over")
+        (is (= [{:layer "lower" :handed ["aa11"] :reason "Commit e848 is immutable"}]
+               (:unattempted ctx)))))))
+
 (deftest every-fixer-is-launched-knowing-the-session-services-are-up
   ;; A fixer's cwd is the WORKTREE, so the only nido guidance it can discover
   ;; is whatever the project ships at that root — and `agent-guidance/write!`

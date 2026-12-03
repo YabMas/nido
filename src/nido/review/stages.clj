@@ -45,8 +45,9 @@
    `:unresolved` is in both for the same shape of reason — the engine reaches it
    when a round stops holding something, and the review stage reaches it over a
    round that found nothing while the last run's `:open` list still names a
-   layer nobody answered for. `:stack-unmovable` is reached by a throw rather
-   than returned — see `terminal-reasons`. `:usage-limited` is the warden's or a
+   layer nobody answered for. `:stack-unmovable` is reached by a throw — see
+   `terminal-reasons` — and returned by the fix stage when every layer owed a
+   repair is one jj will not rewrite (`layers/read-only`). `:usage-limited` is the warden's or a
    fixer's launch refused by the account — see `usage-limited`.
    `:stratum-undeclared` is a layer naming a stratum the governing design does
    not declare, refused before a reviewer reads it — see `undeclared-strata`."
@@ -62,7 +63,9 @@
 
    `:stack-unmovable` is jj refusing a step the loop needed on the stack AFTER
    the reviewers had read it and the warden had ruled — see
-   `nido.review.layers/refusal`. That round's review stands; filed under
+   `nido.review.layers/refusal`. A layer that is immutable is not such a step:
+   the fix stage reads it first and routes only that layer's rulings to
+   `:unattempted`. That round's review stands; filed under
    `:review-failed` it would read as one that never happened, and send its
    reader to check a quota first. It is thrown rather than returned because the
    throw is what records the phase that met the refusal as errored, with jj's
@@ -6060,9 +6063,11 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                         suffix))))
 
 (defn- unattempted-tail
-  "The plan entries from `from` on: layers a fixer was owed and never launched
-   for, because the stage stopped before reaching them — on a conflict it could
-   not roll back, or on the workspace moving under it.
+  "The plan entries from `from` on, and every entry marked `:read-only` wherever
+   it sits: layers a fixer was owed and never launched for, because the stage
+   stopped before reaching them — on a conflict it could not roll back, or on the
+   workspace moving under it — or because jj will not rewrite the layer
+   (`layers/read-only`), whose row carries jj's reason as `:reason`.
 
    The one thing that recorded a skipped layer before this was the ABSENCE of
    its `fix-<layer>-round-N.err.log` from the run dir. In the report a finding
@@ -6075,9 +6080,12 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
    are one account of every :fix ruling the round held, and they only read as one
    if the finding ids are under one key."
   [plan from]
-  (mapv (fn [{:keys [label findings]}]
-          {:layer label :handed (handed-ids findings)})
-        (subvec plan from)))
+  (into []
+        (keep-indexed (fn [i {:keys [label findings read-only]}]
+                        (when (or read-only (>= i from))
+                          (cond-> {:layer label :handed (handed-ids findings)}
+                            read-only (assoc :reason read-only)))))
+        plan))
 
 (defn- workspace-moved
   "How the working copy has left `pin`, the place the stage last held it — or
@@ -6438,7 +6446,12 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
           ;; stands in the same worktree, so the answer cannot differ between
           ;; them and the registry read is not worth repeating.
           sys-prompt (fixer-system-prompt cwd (or (:repl (:config ctx)) (session-repl cwd)))
-          plan  (fix-plan stack (with-sweep-memory to-fix (:history ctx)))
+          ;; A layer jj will not rewrite is owed its findings but launched no
+          ;; fixer: its rows go to `:unattempted` with jj's reason, and every
+          ;; other layer's fixer still runs.
+          frozen (if (seq stack) (layers/read-only cwd stack base) {})
+          plan  (mapv #(if-let [why (get frozen (:label %))] (assoc % :read-only why) %)
+                      (fix-plan stack (with-sweep-memory to-fix (:history ctx))))
           ;; The round's own rulings are conjoined on because the warden runs
           ;; inside it: the decision a fixer is about to walk into is usually
           ;; one taken minutes ago, and `:history` does not hold this round
@@ -6485,6 +6498,11 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
         ;; "the fixer never started" and "the fixer read it and said no", and a
         ;; reader could not tell which had happened.
         (assoc ctx :control :stop :status :fix-unrouted)
+        (if (every? :read-only plan)
+        ;; Every layer owed a repair is one jj will not rewrite, so no fixer can
+        ;; run: the round's rulings stand, and what is owed is named with why.
+        (assoc ctx :control :stop :status :stack-unmovable
+               :unattempted (unattempted-tail plan (count plan)))
         (let [;; The round as the plan last knew it, for a throw to carry out of
               ;; the stage — see `with-round-carried`. `left!` records `a` with
               ;; every plan entry from `from` on still owed, and answers `a`.
@@ -6516,6 +6534,12 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                ;; Indexed, because where in the plan the stage stopped is the
                ;; only thing that says which fixers it never reached.
                (fn [acc [i {:keys [label layer findings]}]]
+                 (if-let [why (get frozen label)]
+                   ;; Read-only, so never positioned: inserting a fix after it
+                   ;; is the step jj refuses. Marked here too, for an entry a
+                   ;; fixer's answer rerouted onto it this stage.
+                   (do (vswap! !plan assoc-in [i :read-only] why)
+                       (left! acc (inc i)))
                  (let [;; Owed, with nothing launched for it yet.
                        _      (left! acc i)
                        ;; The point this attempt rolls back to, taken BEFORE the
@@ -6871,9 +6895,16 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                          (vswap! !plan plan-with-rerouted stack i to fs))
                        (left! acc (inc i))
                        (layers/restore-top! cwd stack)
-                       acc))))))
+                       acc)))))))
                  ) ctx !plan))))
-              ctx' (with-round-history ctx')]
+              ctx' (with-round-history ctx')
+              ;; A plan that ran through carries no `:unattempted` of its own, and
+              ;; one that stopped already names the read-only rows in its tail.
+              ctx' (if (some :read-only @!plan)
+                     (assoc ctx' :unattempted
+                            (vec (distinct (concat (:unattempted ctx')
+                                                   (unattempted-tail @!plan (count @!plan))))))
+                     ctx')]
           (cond
             ;; The plan stopped itself on a moved workspace, and the stop it
             ;; built is the account: every reading below would restate a round
@@ -6953,7 +6984,7 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                              (some :timed-out? (:declined ctx')) :fix-timed-out
                              :else                               :fix-declined))
 
-            :else ctx')))))))
+            :else ctx'))))))))
 
 (def fix-stage
   "Fixes run only after every finding has an owner, one layer at a time,

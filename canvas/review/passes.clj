@@ -305,6 +305,13 @@
      remedy, since until it has run every jj command fails the same way."
     {:signature [:=> [:catn [:what :string] [:result :map] [:data :map]
                             [:then [:? [:maybe :string]]]] :any]})
+  (Operation read-only
+    "The layers jj will not rewrite — a commit of theirs in `immutable()` — each with jj's
+     reason. No fix can be positioned on one, so the fix stage owes its findings instead of
+     letting the refusal stop every other layer's repair."
+    {:signature [:=> [:catn [:cwd Path] [:stack [:sequential :map]] [:base :any]]
+                 [:map-of :string :string]]
+     :delegates [ranges]})
   (Operation position-for-fix! "Put the working copy on a layer so a fix lands in it."
     {:signature [:=> [:catn [:cwd Path] [:layer :map]] :any]})
   (Operation land-fix! "Turn the working copy into the layer's new content."

@@ -489,6 +489,52 @@
       r
       (throw (refusal (str "could not " what) r {:cwd cwd :layer layer})))))
 
+(def ^:private head-row
+  "One immutable head per line: its short commit id, then every bookmark on it, remote ones
+   included — a remote bookmark is what usually makes a session's commit immutable."
+  "commit_id.short(12) ++ \" \" ++ bookmarks.join(\" \") ++ \"\\n\"")
+
+(defn- immutable-why
+  "jj's reason the commits `revs` revset names are immutable: the first of them, and the
+   immutable heads it is an ancestor of — at most three named, the rest counted."
+  [cwd revs]
+  (let [{:keys [exit out]} (jj/jj! cwd "log" "-r" revs "--no-graph" "-T" "commit_id.short(12) ++ \"\\n\"")
+        commit (when (zero? exit) (first (remove str/blank? (str/split-lines out))))]
+    (when commit
+      (let [{:keys [exit out]} (jj/jj! cwd "log" "-r" (str "immutable_heads() & " commit "::")
+                                        "--no-graph" "-T" head-row)
+            heads (when (zero? exit) (mapv str/trim (remove str/blank? (str/split-lines out))))]
+        (str "Commit " commit " is immutable"
+             (when (seq heads)
+               (str ": it is an ancestor of " (str/join ", " (take 3 heads))
+                    (when (> (count heads) 3) (str " and " (- (count heads) 3) " more"))
+                    ", which jj's immutable_heads() holds")))))))
+
+(defn ^{:malli/schema [:=> [:cat :Path [:sequential :map] :any] [:map-of :string :string]]}
+  read-only
+  "The layers of `stack` jj will not rewrite, as `{<label> <jj's reason>}`: those with a commit in
+   `immutable()`. `<label>` is the slug, else the bookmark.
+
+   No fix can land on such a layer — `position-for-fix!` inserts a commit after its tip, and jj
+   refuses to rebase what descends from an immutable commit — so its findings are owed by a
+   layer nobody can repair from here. Asked once for the whole branch first, since a branch
+   holding no immutable commit is the common case and costs one call.
+
+   Empty when jj cannot answer: a layer then reads as writable, and a refusal on it is thrown as
+   `position-for-fix!` throws it."
+  [cwd stack base]
+  (let [branch (str "(" (jj/base-revset base) "..@) & immutable()")
+        {:keys [exit out]} (try (jj/jj! cwd "log" "-r" branch "--no-graph" "-T" "commit_id ++ \"\\n\"")
+                                (catch Exception _ {:exit -1}))]
+    (if (or (not (zero? exit)) (str/blank? out))
+      {}
+      (into {}
+            (keep (fn [{:keys [from to] :as layer}]
+                    (let [revs (str "(" from ".." to ") & immutable()")]
+                      (when-let [why (immutable-why cwd revs)]
+                        [(or (:slug layer) (:bookmark layer)) why]))))
+            (ranges (mapv #(assoc % :tip (or (rev-of %) (:tip %))) stack) (jj/base-revset base))))))
+
 (defn ^{:malli/schema [:=> [:cat :Path :map] :any]}
   position-for-fix!
   "Put the working copy on `layer` so a fixer's edits land there rather than on

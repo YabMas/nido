@@ -1689,7 +1689,7 @@
    :usage-limited "the account's usage limit refused an agent the run needed, so nothing past that point was decided — no relaunch was attempted, since it meets the same limit; re-run after the reset named above"
 
    ;; ── the branch was judged, and jj would not let the loop act on it ──
-   :stack-unmovable "jj refused a step the loop needed on the stack after the review and the rulings, which both stand, as do the repairs that landed first — the error above names the step and what jj said; clear that before re-running, or the re-run reviews whatever jj left"})
+   :stack-unmovable "jj refused a step the loop needed on the stack after the review and the rulings, which both stand, as do the repairs that landed first — the error above names the step and what jj said, or every layer still owed a repair is immutable and `never attempted` says why; clear that before re-running, or the re-run reviews whatever jj left"})
 
 (defn ^{:malli/schema [:=> [:cat :map :map :any] [:sequential :string]]}
   outcome-lines
@@ -1789,7 +1789,8 @@
       ;; sessions — printed bare it is an empty gap where a name should be.
       (seq (:unattempted final))
       (conj (str "  never attempted: "
-                 (str/join ", " (map #(or (:layer %) "the branch")
+                 (str/join ", " (map #(str (or (:layer %) "the branch")
+                                          (when (:reason %) (str " (" (:reason %) ")")))
                                      (:unattempted final)))))
 
       ;; The layers claude would not start a fixer on. The remedy line says the
