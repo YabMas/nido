@@ -690,11 +690,11 @@ for the text and keep the tint, so it still reads as **yours** without competing
    :rev "fedcba9876543210"})
 
 (def ^:private landed-outcome
-  {:log "/home/me/.nido/publishes/nido/c-17961-c48855d4/20261202-201200-000-0123456789ab.log"
+  {:log "/home/me/.nido/publishes/nido/c-17961-c48855d4/20261202-191200-000000Z-0123456789ab.log"
    :blocks [] :exit 0 :pushed "0123456789abcdef"})
 
 (def ^:private refused-outcome
-  {:log "/home/me/.nido/publishes/nido/c-17961-c48855d4/20261202-201200-000-0123456789ab.log"
+  {:log "/home/me/.nido/publishes/nido/c-17961-c48855d4/20261202-191200-000000Z-0123456789ab.log"
    :exit 1
    :blocks [["land:check REFUSED · no-design"
              "  nido's recipe runs on this workstream, and it holds no design record."

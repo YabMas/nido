@@ -108,7 +108,8 @@
   (let [sent (atom [])
         streams (:streams @#'catalog-chat/chat-host)
         ch (Object.)]
-    (swap! streams assoc ch {})
+    ;; A stream that has opened: it was sent its log.
+    (swap! streams assoc ch {:sent {:items []}})
     (try
       (with-redefs [http/send! (fn [_ e _] (swap! sent conj e))]
         (f sent))

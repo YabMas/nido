@@ -256,6 +256,14 @@
   [e]
   (when-not (::told (ex-data e)) e))
 
+(defn- unloaded-items
+  "The items of `transcript` when nothing has been loaded, sent or failed into it — every one a note
+   this process wrote outside any turn (`note!`), empty when it has none — else nil. A failed load
+   leaves an error, so a panel opened after it does not load again."
+  [transcript]
+  (let [items (vec (:items transcript))]
+    (when (every? #(= :note (:kind %)) items) items)))
+
 (defn- ensure-agent!
   "The chat's connection, ACP session id and the token of the process holding them, starting the
    agent — and loading the conversation, when one was started before in the directory it runs in
@@ -292,6 +300,9 @@
                    known  (resumable-id chat kept cwd)
                    ;; the transcript the chat keeps, which a load gives the agent and leaves as it is
                    prior  (when (read-history chat) (:transcript (state k)))
+                   ;; What this process said outside any turn before anything was loaded — a note
+                   ;; written as the panel opened — goes in again after the replay, which never held it.
+                   carried (when-not prior (unloaded-items (:transcript (state k))))
                    acp-id (if known
                             ;; The replay is the whole conversation, so it is folded into an
                             ;; empty transcript, and subscribers hear once, when it is done.
@@ -304,7 +315,12 @@
                                 (try (acp/load-session! conn known {:cwd cwd :meta meta}) known
                                      (finally (swap! chats update k #(cond-> (-> % (assoc :loading? false)
                                                                                  (update :held dissoc owner))
-                                                                       prior (assoc :transcript prior)))
+                                                                       prior (assoc :transcript prior)
+                                                                       (seq carried)
+                                                                       (update :transcript
+                                                                               (fn [t] (reduce transcript/fold t
+                                                                                               (for [{:keys [text]} carried]
+                                                                                                 {:local :note :text text}))))))
                                               (notify! k)
                                               (keep-history! chat))))
                             (let [id (acp/new-session! conn {:cwd cwd :meta meta})]
@@ -514,7 +530,8 @@
   "Put a note about something done to the chat's worktree from outside a turn — a change published
    or reverted — into the transcript, so every subscriber shows it. It does not reach the agent,
    and like every transcript item it lasts as long as this process's transcript, or the one the
-   chat keeps in its :history-file."
+   chat keeps in its :history-file — a note written before this process first loads the
+   conversation goes in again after the history that load replays."
   [chat text]
   (seed! chat)
   (fold! (chat-key chat) {:local :note :text text})
@@ -524,15 +541,16 @@
   subscribe!
   "Call `f` with the chat's transcript each time it changes, from whichever thread changed it.
    Returns a function that unsubscribes. Subscribing to a conversation this process has not
-   opened yet loads it, so its history arrives as one change — unless the chat keeps its history
-   in its :history-file, which is shown from there and leaves the load to the next send."
+   opened yet — whose transcript holds nothing but notes — loads it, so its history arrives as one
+   change — unless the chat keeps its history in its :history-file, which is shown from there and
+   leaves the load to the next send."
   [chat f]
   (let [k     (chat-key chat)
         token (Object.)]
     (swap! chats update-in [k :subs] assoc token f)
     ;; A conversation started before this process is loaded as soon as someone looks at it, so
     ;; its history is on the panel before the next message rather than after it.
-    (when (and (not (:conn (state k))) (empty? (:items (transcript chat))) (read-acp-id chat))
+    (when (and (not (:conn (state k))) (unloaded-items (transcript chat)) (read-acp-id chat))
       @reaper
       (swap! chats update k assoc :last-used (System/currentTimeMillis))
       ;; A failed load tells its failure itself, under the start lock (`failed!`).

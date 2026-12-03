@@ -251,6 +251,52 @@
               (is (some? log))
               (is (some? (exit-recorded log)) (slurp log)))))))))
 
+(deftest an-output-is-named-for-the-instant-it-started
+  ;; Named in a local time, a fall-back would sort a later publish before an earlier one.
+  (let [home (str (fs/create-temp-dir {:prefix "publish-home"}))
+        tz   (java.util.TimeZone/getDefault)]
+    (try
+      (java.util.TimeZone/setDefault (java.util.TimeZone/getTimeZone "GMT+05:00"))
+      (with-redefs [core/nido-root (constantly home)]
+        (let [before (java.time.Instant/now)
+              f      (#'change/new-output! :p "s" "0123456789abcdef")
+              stamp  (subs (str (fs/file-name f)) 0 15)
+              utc    #(.format (.withZone (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss")
+                                          java.time.ZoneOffset/UTC) %)]
+          (is (<= (compare (utc before) stamp) 0) f)
+          (is (<= (compare stamp (utc (java.time.Instant/now))) 0) f)))
+      (finally (java.util.TimeZone/setDefault tz)))))
+
+(deftest an-output-that-cannot-be-pruned-does-not-stop-the-publish
+  (let [home (str (fs/create-temp-dir {:prefix "publish-home"}))]
+    (with-redefs [core/nido-root (constantly home)]
+      (dotimes [i 10] (Thread/sleep 1) (#'change/new-output! :p "s" (format "%016x" i)))
+      (with-redefs [fs/delete-if-exists (fn [_] (throw (java.io.IOException. "busy")))]
+        (let [f (#'change/new-output! :p "s" "ffffffffffffffff")]
+          (is (= f (change/latest-output :p "s")) "the file is made, and is the newest"))))))
+
+(deftest a-signal-before-the-landing-is-held-waits-for-its-exit
+  ;; The signal lands as Popen returns, before the wrapper holds the landing's handle.
+  (let [dir  (fs/create-temp-dir {:prefix "publish-signal"})
+        log  (str (fs/path dir "out.log"))
+        hook (str "import subprocess,os,signal\n"
+                  "_P=subprocess.Popen\n"
+                  "class P(_P):\n"
+                  "  def __init__(s,*a,**k):\n"
+                  "    _P.__init__(s,*a,**k)\n"
+                  "    os.kill(os.getpid(),signal.SIGTERM)\n"
+                  "subprocess.Popen=P\n")
+        _    (spit log "")
+        r    @(p/process ["python3" "-c" (str hook @#'change/own-session) log
+                          "sh" "-c" "sleep 1; echo late; exit 4"]
+                         {:out :append :out-file (fs/file log) :err :out})]
+    ;; Long enough for a landing left running to print after the line.
+    (Thread/sleep 1500)
+    (let [lines (str/split-lines (slurp log))]
+      (is (re-find #"^publish exited · " (str (last lines))) (str "nothing follows the exit line: " (pr-str lines)))
+      (is (not= "publish exited · -1" (last lines)) "the landing started, and its exit is the one recorded")
+      (is (not (p/alive? r))))))
+
 (deftest publishing-acts-for-the-clutch-that-asks-for-it
   ;; bb nido:land runs in the session's worktree, outside the home: it is handed the clutch.
   (let [dir  (fake-land!)

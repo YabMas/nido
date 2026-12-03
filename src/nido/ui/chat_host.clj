@@ -24,7 +24,8 @@
    thunk that runs the send's acceptance inside whatever exclusion the caller needs and returns
    what it returned — a guard that waits delays a send, and one that returns nil without running
    it refuses the send; `:opening`, events a
-   new stream gets after the log, status and busy signal. What
+   new stream gets after the log, status and busy signal — called once the stream is subscribed
+   and before its log is read, so what it writes into the transcript is in the log it opens with. What
    the page around the panel is, and any request beyond the five it answers, stay its caller's."
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
@@ -126,9 +127,9 @@
 
 (defn ^{:malli/schema [:=> [:cat :map :string] :any]}
   broadcast!
-  "Send `event` down every stream the host has open."
+  "Send `event` down every stream the host has open that has been sent its log."
   [{:keys [streams]} event]
-  (doseq [ch (keys @streams)] (http/send! ch event false)))
+  (doseq [[ch {:keys [sent]}] @streams :when sent] (http/send! ch event false)))
 
 (defn ^{:malli/schema [:=> [:cat [:* :string]] :map]}
   sse
@@ -251,29 +252,44 @@
    {:on-open  (fn [ch]
                 (http/send! ch {:status 200 :headers {"Content-Type"  "text/event-stream"
                                                       "Cache-Control" "no-cache"}} false)
-                (let [t ((via chat :transcript chat/transcript) chat)]
-                  ;; Under the stage's lock, which every stage change broadcasts under: the
-                  ;; staged images this stream opens with are current until it is registered.
-                  (locking staged
-                    (http/send! ch (str (wire/patch-elements-event
-                                         (html (log-of view (:items t))))
-                                        (status-event view t)
-                                        (busy-event view t)
-                                        (when (:attach? view) (attachments-event h))
-                                        (apply str (when opening (opening))))
-                                false)
-                    (swap! streams assoc ch {:sent t}))
+                (let [read #((via chat :transcript chat/transcript) chat)]
+                  ;; Subscribed before anything is read or written: subscribing is what loads a
+                  ;; conversation this process has not opened yet, which it decides on the
+                  ;; transcript as it stands, before `opening` writes into it. A change is told
+                  ;; only once the stream has been sent its log, under the stream's own lock,
+                  ;; diffed from what it was last sent to the transcript as it is then — so one
+                  ;; made before the log is read is in the log, and one after is told, in order.
+                  ;; `opening` runs outside that lock: what it writes is told under the chat's
+                  ;; notify lock, which a subscriber holds while it waits for this one.
+                  (swap! streams assoc ch {})
                   (let [unsub ((via chat :subscribe! chat/subscribe!)
                                chat
-                               (fn [t']
-                                 (let [{:keys [sent]} (get @streams ch)]
-                                   (when sent
-                                     (swap! streams assoc-in [ch :sent] t')
-                                     (doseq [e (changed-events view sent t')] (http/send! ch e false))))))]
-                    (swap! streams assoc-in [ch :unsubscribe] unsub))))
+                               (fn [_]
+                                 (locking ch
+                                   (when-let [sent (get-in @streams [ch :sent])]
+                                     (let [t' (read)]
+                                       (swap! streams assoc-in [ch :sent] t')
+                                       (doseq [e (changed-events view sent t')] (http/send! ch e false)))))))
+                        [before] (swap-vals! streams #(cond-> % (contains? % ch) (assoc-in [ch :unsubscribe] unsub)))]
+                    ;; Closed while it subscribed: nothing will unsubscribe it but this.
+                    (when-not (contains? before ch) (unsub)))
+                  (let [opened (apply str (when opening (opening)))]
+                    (locking ch
+                      (let [t (read)]
+                        ;; Under the stage's lock, which every stage change broadcasts under: the
+                        ;; staged images this stream opens with are current until it is registered.
+                        (locking staged
+                          (http/send! ch (str (wire/patch-elements-event
+                                               (html (log-of view (:items t))))
+                                              (status-event view t)
+                                              (busy-event view t)
+                                              (when (:attach? view) (attachments-event h))
+                                              opened)
+                                      false)
+                          (swap! streams #(cond-> % (contains? % ch) (assoc-in [ch :sent] t)))))))))
     :on-close (fn [ch _]
-                (when-let [unsub (:unsubscribe (get @streams ch))] (unsub))
-                (swap! streams dissoc ch))}))
+                (let [[before] (swap-vals! streams dissoc ch)]
+                  (when-let [unsub (:unsubscribe (get before ch))] (unsub))))}))
 
 (defn- send-message
   "Send the posted draft with its references and the conversation's staged images. Sent, the

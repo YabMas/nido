@@ -87,7 +87,7 @@
 (def ^:private a-change {:description "Name the thing\n\nbody" :files [{:path "a.clj" :status :modified}]
                          :rev "r1" :conflicts []})
 
-(def ^:private kept-log "/h/publishes/nido/s/20261202-201200-000-0123456789ab.log")
+(def ^:private kept-log "/h/publishes/nido/s/20261202-191200-000000Z-0123456789ab.log")
 
 (defn- landed [commit] {:log kept-log :blocks [] :exit 0 :pushed commit})
 

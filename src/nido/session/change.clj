@@ -159,29 +159,37 @@
    publisher's group nor a supervisor ending the publisher's process group reaches it — that runs
    the command in its argv after the output file's path, waits for it, appends the exit line to
    that file — on a line of its own, after whatever the command left unfinished — and exits with
-   the command's code. The line is written whether or not the publisher still runs, and on every
-   way it ends but SIGKILL: a command that cannot be started writes why and an exit of -1; a
-   SIGTERM, SIGHUP or SIGINT it receives is passed to the command, whose exit it still waits for;
-   an exception of its own waits for the command, if it started, before the line is written."
+   the command's code. The line is written whether or not the publisher still runs, on every way
+   it ends but SIGKILL, and never while a command it started runs: a SIGTERM, SIGHUP or SIGINT it
+   receives never ends it — one that arrives before the command's handle is held is kept and
+   passed on once it is, one after is passed on at once — and the line waits for the command's
+   exit whatever else went wrong. A command that cannot be started, or a signal before its start,
+   writes why and an exit of -1."
   (str "import os,signal,subprocess,sys\n"
        "p=None\n"
+       "pending=[]\n"
        "def fwd(n,_):\n"
-       "  if p is None: raise SystemExit(128+n)\n"
+       "  if p is None: pending.append(n); return\n"
        "  try: p.send_signal(n)\n"
        "  except OSError: pass\n"
        "for s in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT): signal.signal(s,fwd)\n"
        "code=-1\n"
        "try:\n"
        "  os.setsid()\n"
+       "  if pending: raise SystemExit(128+pending[0])\n"
        "  p=subprocess.Popen(sys.argv[2:])\n"
+       "  for n in pending:\n"
+       "    try: p.send_signal(n)\n"
+       "    except OSError: pass\n"
        "  code=p.wait()\n"
        "except BaseException as e:\n"
        "  if p is None:\n"
        "    sys.stderr.write('The landing could not be started: %r\\n' % (e,))\n"
        "    sys.stderr.flush()\n"
-       "  else:\n"
-       "    code=p.wait()\n"
        "finally:\n"
+       "  while p is not None and p.returncode is None:\n"
+       "    try: code=p.wait()\n"
+       "    except Exception: break\n"
        "  f=open(sys.argv[1],'ab+')\n"
        "  f.seek(0,2)\n"
        "  n=f.tell()\n"
@@ -228,8 +236,11 @@
    delete the session's outputs beyond its newest `kept`. Throws when the file cannot be made."
   [project session rev]
   (let [dir   (outputs-dir project session)
-        stamp (.format (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss-SSS")
-                       (java.time.LocalDateTime/now))
+        ;; UTC, to the microsecond: a local time runs backwards across a fall-back, and the
+        ;; names are what orders the outputs.
+        stamp (.format (.withZone (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss-SSSSSS'Z'")
+                                  java.time.ZoneOffset/UTC)
+                       (java.time.Instant/now))
         f     (fs/path dir (str stamp "-" (subs rev 0 (min 12 (count rev))) ".log"))]
     ;; Said without the path: a Publish whose output could not be kept starts no landing and names
     ;; no output — a filesystem exception's message is usually the path it could not make.
@@ -238,8 +249,10 @@
          (catch Exception e
            (throw (ex-info (str "its output could not be kept (" (.getSimpleName (class e)) ")")
                            {:dir (str dir)} e))))
-    (doseq [old (drop-last kept (outputs project session))]
-      (fs/delete-if-exists old))
+    ;; Once the file is made a publish starts whatever pruning does: an output that cannot be
+    ;; deleted is kept, and goes at a later publish's start.
+    (doseq [old (try (drop-last kept (outputs project session)) (catch Exception _ nil))]
+      (try (fs/delete-if-exists old) (catch Exception _ nil)))
     (str f)))
 
 (defn- own-scope

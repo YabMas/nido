@@ -1,8 +1,10 @@
 (ns nido.ui.chat-host-test
   (:require [cheshire.core :as json]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [nido.session.chat :as chat]
-            [nido.ui.chat-host :as host]))
+            [nido.ui.chat-host :as host]
+            [org.httpkit.server :as http]))
 
 (def ^:private view {:id "t-chat" :router (host/router "/_t")})
 
@@ -19,3 +21,21 @@
                               (.getBytes (json/generate-string {"chat" {"t_chat" {"text" "hello" "extra" 1}}})))}))
     (is (= {:text "hello"} (:fields @seen)) "the decoded fields ride along, and only the declared ones")
     (is (= ["hello" [{:label "from" :detail "http://localhost:8800/workstreams?sel=nido:ws-1"}]] @sent))))
+
+(deftest what-opening-writes-is-in-the-log-a-stream-opens-with
+  ;; A note the opening hook writes — the one a publish owes, said at the panel's first rejoin —
+  ;; reaches the person in the log the stream opens with, and the stream hears what follows.
+  (let [c        {:project "p" :session (str "s-" (random-uuid)) :name "n"}
+        sent     (atom [])
+        handlers (atom nil)
+        h        (assoc (host/host c view ["_t"] (constantly []))
+                        :opening (fn [] (chat/note! c "Not published: owed note.") []))]
+    (with-redefs [http/as-channel (fn [_ hs] (reset! handlers hs) ((:on-open hs) :ch) {})
+                  http/send!      (fn [_ e _] (swap! sent conj e))]
+      (try
+        (host/handle! h {:request-method :get :uri "/_t/stream"})
+        (is (some #(str/includes? (str %) "owed note") @sent) "the note is in the log the stream opens with")
+        (reset! sent [])
+        (chat/note! c "a later note")
+        (is (some #(str/includes? (str %) "a later note") @sent) "and the stream hears what follows")
+        (finally ((:on-close @handlers) :ch nil))))))
