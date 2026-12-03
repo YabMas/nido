@@ -3149,7 +3149,7 @@
   (list
    [:h3 "JVMs"]
    (if (empty? jvms)
-     [:p.ops-empty "No JVM was read."]
+     [:p.ops-empty "No JVM is running."]
      [:table
       [:tr [:th "unit owner"] [:th "pid"] [:th "heap used"] [:th "heap capacity"] [:th "GC"] [:th "threads"]
        [:th "metaspace"] [:th "memory"]]
@@ -3160,7 +3160,7 @@
          [:td (fig (:metaspace-used figures) fmt-bytes)] [:td (fig (:mem-now figures) fmt-bytes)]])])
    [:h3 "Databases"]
    (if (empty? databases)
-     [:p.ops-empty "No database was read."]
+     [:p.ops-empty "No database is running."]
      [:table
       [:tr [:th "cluster"] [:th "database"] [:th "size"] [:th "memory"]]
       (for [{:keys [unit owner label figures]} databases]

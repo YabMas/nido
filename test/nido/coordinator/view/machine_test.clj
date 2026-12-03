@@ -316,6 +316,33 @@
     (doseq [row [jvm db] k [:mem-now :mem-peak :cpu-seconds :io-read :io-write]]
       (is (str/includes? (:unavailable (get-in row [:figures k])) "samples memory, CPU and I/O per unit") k))))
 
+(deftest a-jvm-or-database-that-stopped-is-not-shown-as-current
+  ;; The session's service restarted: its old scope — the same owner, another scope name — ran
+  ;; JVM 1111 and vanished; the live scope runs 4242 and ran 3333, which exited before the newest
+  ;; JVM pass. An old cluster scope that vanished kept its database's size.
+  (let [old-service (process/scope-name {:kind :service :parts ["nido--feat" "repl"]})
+        old-pg (process/scope-name {:kind :pg :parts ["state" "nido--feat"]})
+        stale (into {}
+                    [(series old-service :unit/mem-bytes [[2 1e9] [8 1e9]])
+                     (series old-service :jvm/heap-used-bytes [[8 5e8]] "1111")
+                     (series old-service :jvm/threads [[8 30]] "1111")
+                     (series service :jvm/heap-used-bytes [[20 7e8]] "3333")
+                     (series service :jvm/threads [[20 12]] "3333")
+                     (series old-pg :pg/db-size-bytes [[8 2e9]] "old")])
+        m (sut/model (-> input
+                         (update :history merge stale)
+                         (update :series merge stale)
+                         (update :events into [{:at (t 1) :unit old-service :event :appeared}
+                                               {:at (t 9) :unit old-service :event :vanished}
+                                               {:at (t 1) :unit old-pg :event :appeared}
+                                               {:at (t 9) :unit old-pg :event :vanished}])))]
+    (is (= [[service "4242"]] (mapv (juxt :unit :label) (:jvms m)))
+        "only the JVM running now: not the stopped scope's, nor the one that exited in a live scope")
+    (is (= [[pg-scope "app"]] (mapv (juxt :unit :label) (:databases m)))
+        "only the running cluster's database")
+    (is (not (:live? (unit-row m old-service))) "the stopped scope stays an owner, read as not running")
+    (is (str/includes? (str (:unavailable (:mem-now (unit-row m old-service)))) "not running"))))
+
 (deftest rollups-per-workstream-lane-and-stage
   (let [m (sut/model input)
         [ws] (get-in m [:rollups :workstreams :rows])

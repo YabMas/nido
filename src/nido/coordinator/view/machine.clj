@@ -1014,13 +1014,21 @@
 (def ^:private db-metrics {:size :pg/db-size-bytes})
 
 (defn- labelled-rows
-  "One row per member of a unit — a JVM by its pid, a database by its name — each with the
+  "One row per member running now — a JVM by its pid, a database by its name — each with the
    newest value of its own series for every metric in `metrics` (unavailable where its series
    holds none, or none since its unit appeared again — `current-life-start`), and its memory, CPU
-   and I/O unavailable: those are its unit's."
-  [history metrics events-of]
+   and I/O unavailable: those are its unit's. A member is running where its unit is in
+   `live-units` and the newest pass that read any member of that unit read it too: a member of a
+   stopped scope — a restarted service's old one included, which carries another scope name — or
+   one that exited while its scope runs on has no row, since its last values are not current."
+  [history metrics events-of live-units]
   (let [ms (set (vals metrics))
-        members (sort (distinct (for [[u m l] (keys history) :when (and l (ms m))] [u l])))]
+        newest (fn [ks] (some->> (seq (keep #(some-> (peek (get history %)) p-end) ks)) (apply max)))
+        keys-of (group-by (fn [[u _ l]] [u l])
+                          (for [[u m l :as k] (keys history) :when (and l (ms m) (live-units u))] k))
+        member-at (update-vals keys-of newest)
+        unit-at (reduce-kv (fn [acc [u _] at] (cond-> acc at (update u (fnil max at) at))) {} member-at)
+        members (sort (for [[[u _ :as ul] at] member-at :when (and at (= at (unit-at u)))] ul))]
     (vec (for [[u l] members
                :let [{:keys [live? lives]} (events-of u)
                      cur-a (current-life-start lives live?)]]
@@ -1277,7 +1285,7 @@
   model
   "The machine model of one window — a pure function of what `gather` read. The host now and over
    the window, with spikes and the lifecycle events beside them; every unit with its owner and
-   figures, top consumers first; each JVM and database by label; rollups per workstream, lane and
+   figures, top consumers first; each running JVM and database by label; rollups per workstream, lane and
    stage; each landed change's cost; the idle-resident sessions and spend on failed or redone
    work; saturation; what could not be parsed; and the unattributed total. A section that needs
    nido's records is {:unreadable why} when they could not be read; the whole model is, when the
@@ -1310,6 +1318,7 @@
                               (assoc uf :workstream (when records-ok? (ws-of (:owner uf) idx)))))
                     units)
           by-ws (group-by :workstream (filter :workstream ufs))
+          live-units (into #{} (comp (filter :live?) (map :unit)) ufs)
           live-services (group-by #(instance-of (:owner %))
                                   (filter #(and (:live? %) (= :runtime-service (:lane (:owner %)))) ufs))
           window-from (- now (get-in windows [window :span]))
@@ -1320,8 +1329,8 @@
        :owners (vec (sort-by (juxt #(- (or (figure-value (:mem-now %)) -1))
                                    #(- (or (figure-value (:cpu-seconds-window %)) 0)))
                              ufs))
-       :jvms (labelled-rows history jvm-metrics (:events-of ctx))
-       :databases (labelled-rows history db-metrics (:events-of ctx))
+       :jvms (labelled-rows history jvm-metrics (:events-of ctx) live-units)
+       :databases (labelled-rows history db-metrics (:events-of ctx) live-units)
        :rollups {:workstreams (if records-ok?
                                 {:rows (vec (sort-by #(- (or (figure-value (:cpu-seconds %)) 0))
                                                      (for [[k us] by-ws

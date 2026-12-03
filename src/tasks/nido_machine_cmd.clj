@@ -189,7 +189,7 @@
 (defn- print-members [{:keys [jvms databases]}]
   (section "JVMs"
     (if (empty? jvms)
-      (println "  no JVM was read")
+      (println "  no JVM is running")
       (table ["owner" "pid" "heap used" "heap cap" "GC" "threads" "metaspace" "memory"]
              (for [{:keys [owner label figures]} jvms]
                [(owner-label owner) label (fig (:heap-used figures) fmt-bytes) (fig (:heap-capacity figures) fmt-bytes)
@@ -197,7 +197,7 @@
                 (fig (:metaspace-used figures) fmt-bytes) (fig (:mem-now figures) fmt-bytes)]))))
   (section "Databases"
     (if (empty? databases)
-      (println "  no database was read")
+      (println "  no database is running")
       (table ["cluster" "database" "size" "memory"]
              (for [{:keys [owner label figures]} databases]
                [(owner-label owner) label (fig (:size figures) fmt-bytes) (fig (:mem-now figures) fmt-bytes)])))))
