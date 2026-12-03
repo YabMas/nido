@@ -154,3 +154,54 @@
         r (fp/footprint t ["src/app/ui/split.cljc"])]
     (is (false? (:surface-only? r)))
     (is (str/includes? (str (:why r)) "src/app/ui/split.cljc"))))
+
+(def ^:private surface-canvas
+  "A canvas file declaring only Surface modules: a Kind its Module holds, an Operation inside."
+  (str "(ns canvas.ui.page (:require [fukan.common.vocab.code.module :refer [Module]]))\n"
+       "(Kind Look \"a look\")\n"
+       "(Module ui-page \"the page\" {:child [Look]}\n  (Operation render \"render\" {:signature [:=> [:catn] :any]}))\n"))
+
+(deftest a-canvas-file-declaring-only-surface-modules-is-surface-only
+  (let [t (tree! (assoc base
+                        "canvas/ui/page.clj"     surface-canvas
+                        "canvas/other/style.clj" "(ns canvas.other.style)\n(Module ui-style \"style\")"))]
+    (testing "beside a Surface source, it seeds only that source's namespace"
+      (is (= {:surface-only? true :seeds '[app.ui.style] :tests '[app.ui.page-test]}
+             (fp/footprint t ["src/app/ui/style.clj" "canvas/ui/page.clj"]))))
+    (testing "alone, it seeds nothing"
+      (is (= {:surface-only? true :seeds [] :tests '[app.ui.page-test]}
+             (fp/footprint t ["canvas/ui/page.clj"]))))
+    (testing "its path below canvas/ plays no part: one outside canvas/ui/ is Surface-only too"
+      (is (true? (:surface-only? (fp/footprint t ["canvas/other/style.clj"])))))))
+
+(deftest any-other-canvas-file-is-not-surface-only-and-names-its-path
+  (doseq [[label rel text]
+          [["a Module realized outside Surface, under canvas/ui/"
+            "canvas/ui/model.clj" "(ns canvas.ui.model)\n(Module core-model \"m\")"]
+           ["a nested Module realized outside Surface"
+            "canvas/ui/nest.clj" "(ns canvas.ui.nest)\n(Module ui-page \"p\" (Module core-model \"m\"))"]
+           ["a Module realized outside Surface, nested deeper than a Module's body"
+            "canvas/ui/deep.clj" "(ns canvas.ui.deep)\n(Module ui-page \"p\" [(Module core-model \"m\")])"]
+           ["a Band form" "canvas/ui/bands2.clj"
+            "(ns canvas.ui.bands2)\n(Module ui-page \"p\")\n(Band Extra \"x\" {:prefix [\"app.x.\"]})"]
+           ["a nil top-level form ahead of a Band" "canvas/ui/nilband.clj"
+            "(ns canvas.ui.nilband)\nnil\n(Band Extra \"x\" {:prefix [\"app.extra.\"]})\n(Module ui-page \"p\")"]
+           ["a false top-level form ahead of a Band" "canvas/ui/falseband.clj"
+            "(ns canvas.ui.falseband)\nfalse\n(Band Extra \"x\" {:prefix [\"app.extra.\"]})\n(Module ui-page \"p\")"]
+           ["a nameless Kind no Module holds" "canvas/ui/nameless.clj"
+            "(ns canvas.ui.nameless)\n(Kind)\n(Module ui-page \"p\")"]
+           ["a Claim form" "canvas/claims/page.clj"
+            "(ns canvas.claims.page)\n(Claim page-renders \"it renders\" {:about [ui-page]})"]
+           ["no Module" "canvas/ui/empty.clj" "(ns canvas.ui.empty)"]
+           ["a Kind no Module holds" "canvas/ui/loose.clj"
+            "(ns canvas.ui.loose)\n(Kind Stray \"s\")\n(Module ui-page \"p\")"]
+           ["a Module that pairs with no namespace" "canvas/ui/gone.clj"
+            "(ns canvas.ui.gone)\n(Module ui-gone \"g\")"]
+           ["a Module that pairs with two namespaces" "canvas/ui/twice.clj"
+            "(ns canvas.ui.twice)\n(Module style \"s\")"]
+           ["a file that cannot be read" "canvas/ui/bad.clj" "(ns canvas.ui.bad)\n(Module ui-page"]
+           ["a file that is no .clj declaration" "canvas/README.md" "# notes"]]]
+    (let [t (tree! (assoc base rel text "src/app/ui/extra/style.clj" "(ns app.ui.extra.style)"))
+          r (fp/footprint t ["src/app/ui/style.clj" rel])]
+      (is (false? (:surface-only? r)) label)
+      (is (str/includes? (str (:why r)) rel) label))))

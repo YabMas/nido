@@ -11,7 +11,9 @@
    names. A test-tree file belongs to the scoped set only when it is the source of a test namespace
    whose requires reach a Surface source namespace. A resource, and any other test-tree file — a
    fixture, a helper namespace — is never Surface-only: who reads it cannot be told from the ns
-   forms, and a read attributed from the forms' text cannot be shown complete."
+   forms, and a read attributed from the forms' text cannot be shown complete. A canvas/ file is
+   attributed by the Modules its forms declare: Surface-only when every one pairs, by name, with a
+   Surface source namespace and it declares nothing else but the Kinds they hold."
   (:require [babashka.fs :as fs]
             [clojure.set :as set]
             [clojure.string :as str]
@@ -93,7 +95,9 @@
   [tree]
   (into {}
         (for [f (fs/glob (fs/path tree "canvas") "**.clj")
-              form (e/parse-string-all (slurp (str f)) parse-opts)
+              form (try (e/parse-string-all (slurp (str f)) parse-opts)
+                        (catch Exception ex
+                          (throw (ex-info (str (fs/relativize tree f) ": " (ex-message ex)) {}))))
               :when (and (seq? form) (= 'Band (first form)))
               :let [opts (first (filter map? form))]
               :when (seq (:prefix opts))]
@@ -171,9 +175,70 @@
     {:surface surface :tasks (or tasks []) :idx idx :by-ns by-ns :reach reach
      :surface? surface? :src-surface? src-surface? :reaches-surface? reaches-surface? :scoped scoped}))
 
+(defn- pairs-with?
+  "Whether the namespace `n` realizes a canvas Module named `module-name`, as the declaration
+   pairs them: the module's name is a dotted suffix of the namespace's, - and . alike."
+  [module-name n]
+  (let [norm #(str/replace (str %) "-" ".")
+        m    (norm module-name)
+        ns   (norm n)]
+    (or (= ns m) (str/ends-with? ns (str "." m)))))
+
+(defn- module-forms
+  "Every Module form in `form`, itself included, at any depth."
+  [form]
+  (filter #(and (seq? %) (= 'Module (first %)))
+          (tree-seq coll? seq form)))
+
+(defn- canvas-attribution
+  "How a changed canvas/ file stands, read from its forms at `tree`: {:ok true :seeds #{}} when it
+   declares at least one Module, holds after its ns form only Module forms and Kind forms some
+   Module form in it holds as :child, and every Module form, at any depth, pairs with exactly one
+   src namespace and that namespace is a Surface one; else {:why \"…\"} naming the path. Its
+   path below canvas/ plays no part, and it seeds nothing: no service loads it."
+  [{:keys [by-ns src-surface?]} tree path]
+  (let [no    (fn [why] {:why (str path " is a canvas file that " why ", and only one declaring only Surface modules is Surface-only")})
+        forms (when (str/ends-with? path ".clj")
+                (try (e/parse-string-all (slurp (str (fs/path tree path))) parse-opts)
+                     (catch Exception _ ::unreadable)))]
+    (cond
+      (nil? forms)             (no "is not a .clj declaration")
+      (= ::unreadable forms)   (no "cannot be read")
+      (not (and (seq? (first forms)) (= 'ns (ffirst forms))))
+      (no "does not open with an ns form")
+      :else
+      (let [decls   (rest forms)
+            others  (remove #(and (seq? %) ('#{Module Kind} (first %))) decls)
+            modules (mapcat module-forms decls)
+            held    (set (for [m modules
+                               opts (filter map? m)
+                               c (:child opts)]
+                           c))
+            looses  (for [d decls
+                          :when (and (seq? d) (= 'Kind (first d)) (not (held (second d))))]
+                      d)
+            srcs    (for [[n m] by-ns :when (contains? (:kinds m) :src)] n)
+            unpaired (first (for [m modules
+                                  :let [ns (filter #(pairs-with? (second m) %) srcs)]
+                                  :when (not= 1 (count ns))]
+                              [(second m) (count ns)]))
+            outside (first (for [m modules
+                                 :let [n (first (filter #(pairs-with? (second m) %) srcs))]
+                                 :when (not (src-surface? n))]
+                             [(second m) n]))]
+        (cond
+          (seq others) (let [other (first others)]
+                         (no (str "holds a top-level " (if (seq? other) (str "(" (first other) " …) form") "form other than a Module or a Kind"))))
+          (empty? modules) (no "declares no Module")
+          (seq looses) (no (str "declares the Kind " (second (first looses)) " no Module in it holds"))
+          unpaired (no (str "declares the Module " (first unpaired) ", which pairs with "
+                            (if (zero? (second unpaired)) "no src namespace" (str (second unpaired) " src namespaces"))))
+          outside  (no (str "declares the Module " (first outside) ", realized by " (second outside) " outside Surface"))
+          :else    {:ok true :seeds #{}})))))
+
 (defn- attribute
   "How one changed path stands: {:ok true :seeds #{…}} or {:why \"…\"}."
-  [{:keys [idx src-surface? scoped]} tree path]
+  [{:keys [idx src-surface? scoped] :as rd} tree path]
   (let [m    (get idx path)
         root (first (str/split path #"/"))]
     (cond
@@ -194,6 +259,9 @@
         (and (:ns m) (:test? m))       {:why (str path " is a test that reaches no Surface namespace")}
         :else {:why (str path " is a test-tree file that is no test reaching Surface, and only such a test is Surface-only")})
 
+      (= "canvas" root)
+      (canvas-attribution rd tree path)
+
       :else
       {:why (str path " is in no band")})))
 
@@ -209,8 +277,9 @@
   "The footprint of an arc changing `paths` (relative to `tree`) at `tree`: {:surface-only? true
    :seeds [ns …] :tests [ns …]}, or {:surface-only? false :why \"…\"}.
 
-   Surface-only exactly when every path is a Surface source file or the source of a test namespace
-   whose requires reach Surface — never a resource or any other test-tree file — and no source
+   Surface-only exactly when every path is a Surface source file, the source of a test namespace
+   whose requires reach Surface, or a canvas/ file declaring only Surface modules — never a resource
+   or any other test-tree file — and no source
    namespace outside Surface and Tasks requires its way to Surface. The seeds are the Surface
    namespaces whose source the arc changes. The tests are `reaching-tests`."
   [tree paths]

@@ -8,8 +8,9 @@
   "Whether an arc changes only the Surface band, read off the declaration in canvas/ and the ns
    forms at the landed tip, never off a label; anything it cannot read answers not Surface-only.
 
-   HIDES how a changed path is attributed to a band — the prefixes read from the declaration, and a
-   test-tree file attributed by the test namespace it is the source of — and how the namespace graph
+   HIDES how a changed path is attributed to a band — the prefixes read from the declaration, a
+   test-tree file attributed by the test namespace it is the source of, and a canvas/ file by the
+   Modules its forms declare and the namespaces their names pair with — and how the namespace graph
    is read from ns forms, and the test namespaces a Surface-only footprint carries are selected."
   (Operation footprint
     "The footprint of an arc at a tree: whether it is Surface-only, why not when it is not, and the
