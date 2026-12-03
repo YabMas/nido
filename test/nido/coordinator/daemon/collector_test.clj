@@ -90,3 +90,32 @@
               (is (= #{"state" "shared" "templates" "test-pg"} (set (keys (:db-user-by-home opts))))
                   "handing it the :db-user of every cluster home"))
             (finally (future-cancel f) (reset! @#'intake/!in-background? false))))))))
+
+(deftest an-agents-pass-reads-what-changed-since-the-last-one-kept
+  (with-tmp [root]
+    (let [t0 (- (System/currentTimeMillis) (* 5 60000))
+          sinces (atom [])
+          quiet {:fast 100000 :jvm 100000 :pg 100000 :dirs 100000}]
+      (store/append! root {:kind :agents :at t0 :covered #{"agent-pass"}
+                           :points [{:unit "agent-pass" :metric :agent/pass :t t0 :v 1}]})
+      (with-redefs [sample/sample! (fn [kind opts]
+                                     (if (= :agents kind)
+                                       (do (swap! sinces conj (:since-ms opts))
+                                           {:kind :agents :at (System/currentTimeMillis) :covered #{} :points []})
+                                       {:failed kind :at 0 :why "not under test"}))]
+        (let [stop! (binding [*err* (java.io.StringWriter.)]
+                      (sut/start! {:root root :agents? true :cadence (assoc quiet :agents 40)}))]
+          (try
+            (is (await-until #(<= 3 (count @sinces)) 5000))
+            (is (= t0 (first @sinces)) "after a restart, since the newest agent-pass the store holds")
+            (is (apply < (take 3 @sinces)) "each pass since the one before it")
+            (finally (stop!)))))
+      (testing "a clutch that does not read the agent conversations runs no :agents pass"
+        (let [kinds (atom #{})]
+          (with-redefs [sut/collect! (fn [kind _ _] (swap! kinds conj kind) {:kind kind})]
+            (let [stop! (sut/start! {:root root :agents? false :cadence (assoc quiet :agents 40)})]
+              (try
+                (is (await-until #(contains? @kinds :fast) 5000))
+                (Thread/sleep 200)
+                (is (not (contains? @kinds :agents)))
+                (finally (stop!))))))))))

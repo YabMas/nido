@@ -18,12 +18,16 @@
      events/<day start>.tsv    at unit appeared|vanished
    Text a person can read with less and grep.
 
-   It stores what the samplers read and knows nothing of work: a unit is a name."
+   It stores what the samplers read and knows nothing of work: a unit is a name. Which clutch's
+   store holds the machine's agent conversations — `agents-clutch?`, `agent-store-root` — is
+   answered here too, so the collector writing them and a reader of them agree on it."
   (:require
    [babashka.fs :as fs]
    [clojure.edn :as edn]
    [clojure.java.io :as io]
-   [clojure.string :as str]))
+   [clojure.string :as str]
+   [nido.platform.clutch :as clutch]
+   [nido.platform.core :as core]))
 
 (def ^:private minute 60000)
 (def ^:private hour (* 60 minute))
@@ -110,6 +114,22 @@
                                   (assoc (if (>= (count m) parsed-max) {} m) k v))))
           v))))
 
+(defn- unit-lines
+  "The rows of the segment at `path` whose unit begins with `prefix`, parsed with `parse`: every
+   other row is passed over before it is parsed, so a reader of a few series does not pay for the
+   machine's. Not kept in the parse cache — the rows a prefix keeps are a reader's, not the file's."
+  [path parse prefix]
+  (let [f (java.io.File. ^String path)
+        pre (str prefix)]
+    (if (.exists f)
+      (with-open [r (io/reader f)]
+        (into [] (keep (fn [^String l]
+                         (let [i (.indexOf l "\t")]
+                           (when (and (pos? i) (.startsWith l pre (inc i)))
+                             (try (parse l) (catch Exception _ nil))))))
+              (line-seq r)))
+      [])))
+
 ;; ── raw points ───────────────────────────────────────────────────────────────
 
 (defn- metric-str [m] (subs (str m) 1))
@@ -147,11 +167,13 @@
       (= "1" partial) (assoc :partial true))))
 
 (defn- raw-points
-  "The raw points in [from, to); with `untimed?`, those whose time is not an integer as well."
-  ([root from to] (raw-points root from to false))
-  ([root from to untimed?]
+  "The raw points in [from, to); with `untimed?`, those whose time is not an integer as well; with
+   `prefix`, only those whose unit begins with it, the others passed over unparsed."
+  ([root from to] (raw-points root from to false nil))
+  ([root from to untimed?] (raw-points root from to untimed? nil))
+  ([root from to untimed? prefix]
    (for [[_ p] (overlapping root :raw (get-in tiers [:raw :segment]) from to)
-         pt (read-lines p parse-point)
+         pt (if prefix (unit-lines p parse-point prefix) (read-lines p parse-point))
          :when (in-span? (:t pt) from to untimed?)]
      pt)))
 
@@ -169,11 +191,12 @@
 
 (defn- tier-buckets
   "`tier`'s buckets starting in [from, to); with `untimed?`, those whose start is not an integer
-   as well."
-  ([root tier from to] (tier-buckets root tier from to false))
-  ([root tier from to untimed?]
+   as well; with `prefix`, only those whose unit begins with it, the others passed over unparsed."
+  ([root tier from to] (tier-buckets root tier from to false nil))
+  ([root tier from to untimed?] (tier-buckets root tier from to untimed? nil))
+  ([root tier from to untimed? prefix]
    (for [[_ p] (overlapping root tier (get-in tiers [tier :segment]) from to)
-         b (read-lines p parse-bucket)
+         b (if prefix (unit-lines p parse-bucket prefix) (read-lines p parse-bucket))
          :when (in-span? (:t b) from to untimed?)]
      b)))
 
@@ -330,16 +353,16 @@
       (swap! last-fast assoc root c)
       c)))
 
-(defn ^{:malli/schema [:=> [:cat :string [:map [:kind [:enum :fast :jvm :pg :dirs]] [:at :int] [:covered [:set :string]] [:points [:vector :Point]]]] :any]}
+(defn ^{:malli/schema [:=> [:cat :string [:map [:kind [:enum :fast :jvm :pg :dirs :agents]] [:at :int] [:covered [:set :string]] [:points [:vector :Point]]]] :any]}
   append!
-  "Append one pass — {:kind :at :covered :points}: its kind (:fast, :jvm, :pg or :dirs), its time,
+  "Append one pass — {:kind :at :covered :points}: its kind (:fast, :jvm, :pg, :dirs or :agents), its time,
    what it covered and the points it read. For a :fast pass the unit lifecycle is derived here,
    against the newest :fast pass the store holds: each unit it covers that one did not is recorded
    appeared, each that one covered and it does not vanished, at this pass's :at — every unit, for
    the first :fast pass the store ever holds. Other passes record no lifecycle. Throws, appending
    nothing, on a pass without its kind, time or coverage."
   [root {:keys [kind at covered points] :as pass}]
-  (when-not (and (#{:fast :jvm :pg :dirs} kind) (int? at) (set? covered))
+  (when-not (and (#{:fast :jvm :pg :dirs :agents} kind) (int? at) (set? covered))
     (throw (ex-info "A pass carries its kind, time and coverage" {:pass (dissoc pass :points)})))
   (locking write-lock
     (doseq [[seg ps] (group-by #(floor-to (:t %) (get-in tiers [:raw :segment])) points)]
@@ -408,32 +431,6 @@
                   (group-by (juxt :unit :metric :label))
                   (into {} (map (fn [[k ys]] [k (vec (sort-by :t (map #(dissoc % :unit :metric :label) ys)))]))))}))
 
-(defn ^{:malli/schema [:=> [:cat :string :int :int [:? [:maybe [:map [:tier {:optional true} [:enum :raw :1m :1h]]]]]]
-                       [:map [:tier [:enum :raw :1m :1h]] [:series :map]]]}
-  read-span
-  "Every series over [from, to) from one tier, each segment of that tier overlapping the window
-   read once for all of them: {:tier t :series {[unit metric label] [point …]}}, each series in
-   time order — raw points {:t :v} (:partial true where one is) on the raw tier, else that tier's
-   bucket aggregates {:t :min :max :sum :count :last}, a bucket's :t its start. Rows are handed on
-   as the segment holds them: a field that is absent or not a number is nil, and a row whose time
-   is not an integer is kept, ahead of the others in its series, for the reader to parse. The tier is the
-   finest whose retention still covers the window, unless `opts` asks for one by `:tier`. Like
-   every read of the store it names no owner: a series is a unit name, a metric and a label."
-  ([root from to] (read-span root from to nil))
-  ([root from to opts]
-   (let [tier (or (:tier opts) (tier-for from (System/currentTimeMillis)) :1h)
-         xs (if (= :raw tier) (raw-points root from to true) (tier-buckets root tier from to true))
-         strip (if (= :raw tier)
-                 #(select-keys % [:t :v :partial])
-                 #(dissoc % :unit :metric :label))]
-     {:tier tier
-      :series (persistent!
-               (reduce (fn [m x]
-                         (let [k [(:unit x) (:metric x) (:label x)]]
-                           (assoc! m k (conj (get m k []) (strip x)))))
-                       (transient {})
-                       (sort-by :t xs)))})))
-
 (defn ^{:malli/schema [:=> [:cat :string :int :int] [:vector :string]]}
   units
   "The units the store holds points of in [from, to), from the tier `read-window` would read it
@@ -466,3 +463,87 @@
         h1 (reduce newest {} (map #(bucket-pt :1h %)
                                   (filter whole-row? (tier-buckets root :1h (from :1h) (+ (from :1m) (get-in tiers [:1h :segment]))))))]
     (merge-with (partial merge-with merge) h1 m1 raw)))
+
+(defn- shaped
+  "A raw point or a bucket as a series of its tier holds it: without its unit, metric and label."
+  [x]
+  (dissoc x :unit :metric :label))
+
+(defn- tier-xs
+  "Every point (`:raw`) or bucket of `tier` in [from, to) — with `untimed?`, those whose time is
+   not an integer as well; of the units beginning with `prefix` alone, when one is given."
+  [root tier from to untimed? prefix]
+  (if (= :raw tier) (raw-points root from to untimed? prefix) (tier-buckets root tier from to untimed? prefix)))
+
+(defn- last-before
+  "For every series any tier holds a point or bucket of before `from`, its newest — the latest
+   :t, a finer tier's on a tie — with :tier on it. Each tier is read from where its retention
+   begins at `now`; a coarser one only up to one of its segments past where the finer one's
+   retention begins, since within the finer one's span the finer is the newer."
+  [root from now prefix]
+  (let [order [:raw :1m :1h]
+        rank (zipmap order (range))
+        start (fn [tier] (- now (get-in tiers [tier :keep])))
+        upto (fn [tier] (if-let [finer (first (filter #(= tier (feeds %)) order))]
+                          (min from (+ (start finer) (get-in tiers [tier :segment])))
+                          from))
+        newer? (fn [a b] (or (> (:t a) (:t b)) (and (= (:t a) (:t b)) (< (rank (:tier a)) (rank (:tier b))))))]
+    (reduce (fn [m tier]
+              (let [lo (start tier) hi (upto tier)]
+                (if (< lo hi)
+                  (reduce (fn [m x]
+                            (let [k [(:unit x) (:metric x) (:label x)]
+                                  x (assoc (shaped x) :tier tier)
+                                  o (get m k)]
+                              (if (or (nil? o) (newer? x o)) (assoc m k x) m)))
+                          m (filter whole-row? (tier-xs root tier lo hi false prefix)))
+                  m)))
+            {} order)))
+
+(defn ^{:malli/schema [:=> [:cat :string :int :int [:? [:maybe [:map [:tier {:optional true} [:enum :raw :1m :1h]]]]]]
+                       [:map [:tier [:enum :raw :1m :1h]] [:series :map] [:before :map]]]}
+  read-span
+  "Every series over [from, to) from one tier — the finest whose retention covers `from`, unless
+   `(:tier opts)` asks for another — each of its segments read once for all series:
+   {:tier t :series {[unit metric label] [point-or-bucket …]} :before {[unit metric label] x}}.
+   A series' points are raw {:t :v [:partial]} or bucket aggregates {:t :min :max :sum :count :last
+   [:partial]}, oldest first, a bucket's :t its start. Rows are handed on as the segment holds
+   them: a field that is absent or not a number is nil, and a row whose time is not an integer is
+   kept, ahead of the others in its series, for the reader to parse. :before holds, for every series any tier holds a point of before
+   `from`, its newest one before it — a raw point or a bucket, as its tier holds it, saying which
+   in :tier — so a reader of a cumulative series knows where the window starts from.
+   `(:unit-prefix opts)` keeps only the series whose unit begins with it, and the rows of every
+   other unit are passed over unparsed. Like every read of the store it names no owner: a series
+   is a unit name, a metric and a label."
+  ([root from to] (read-span root from to nil))
+  ([root from to opts]
+   (let [now (System/currentTimeMillis)
+         tier (or (:tier opts) (tier-for from now) :1h)
+         series (reduce (fn [m x] (update m [(:unit x) (:metric x) (:label x)] (fnil conj []) (shaped x)))
+                        {} (tier-xs root tier from to true (:unit-prefix opts)))]
+     {:tier tier
+      :series (update-vals series #(vec (sort-by :t %)))
+      :before (last-before root from now (:unit-prefix opts))})))
+
+;; ── which store holds the agent conversations ────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :map] [:tuple :keyword :any]] :boolean]}
+  agents-clutch?
+  "Whether the clutch a process acts for — `current`, as `nido.platform.clutch/current` answers
+   it — is the one that reads the machine's agent conversations: the first clutch `clutches`, the
+   machine's clutch registry in its order, lists; or, on a machine with no registry, the legacy
+   home. The conversation logs are the machine's, not a clutch's, so exactly one store holds them."
+  [clutches [tag v]]
+  (if (empty? clutches)
+    (= :legacy tag)
+    (and (= :clutch tag) (= (:name (first clutches)) (:name v)))))
+
+(defn ^{:malli/schema [:function [:=> [:cat] :string]
+                       [:=> [:cat [:sequential :map] :string] :string]]}
+  agent-store-root
+  "The root of the store that holds the agent conversations' series, whichever clutch asks: the
+   metrology directory of the first clutch the registry lists, or, with no registry, of the
+   legacy home. Given `clutches` (each with its :home) and the legacy `home`, answers from them."
+  ([] (agent-store-root (clutch/clutches) (core/nido-home)))
+  ([clutches home]
+   (str (fs/path (or (:home (first clutches)) home) "metrology"))))

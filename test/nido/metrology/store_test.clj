@@ -354,3 +354,54 @@
         (is (= {["u" :unit/pids nil] [{:t base :min 2 :max 4 :sum 6 :count 2 :last 4}]} (:series r))))
       (is (= :1m (:tier (sut/read-span root base (+ base hour))))
           "unasked, the finest tier whose retention covers the window"))))
+
+(deftest an-agents-pass-is-appended-and-records-no-lifecycle
+  (with-root [root]
+    (forget!)
+    (let [t (- (System/currentTimeMillis) (* 10 minute))
+          u "agent/claude/c1"]
+      (sut/append! root {:kind :agents :at t :covered #{u "agent-pass"}
+                         :points [(assoc (pt u :agent/input-tokens t 12) :label "claude-opus-5-5")
+                                  (pt "agent-pass" :agent/pass t 1)]})
+      (is (= [{:t t :v 12}] (:points (sut/read-window root u :agent/input-tokens (- t minute) (+ t minute) "claude-opus-5-5"))))
+      (is (= [] (sut/events root (- t hour) (+ t hour))) "lifecycle stays the :fast passes' alone")
+      (is (= t (get-in (sut/latest root (+ t minute)) ["agent-pass" :agent/pass nil :t]))))))
+
+(deftest a-span-reads-every-series-from-one-tier-and-what-came-before-it
+  (with-root [root]
+    (forget!)
+    (let [now (System/currentTimeMillis)
+          old (* minute (quot (- now (* 3 day)) minute))      ; only the 1-minute tier keeps it
+          recent (- now hour)
+          inside (- now (* 10 minute))
+          m :agent/input-tokens
+          s1 ["agent/claude/a" m "opus"] s2 ["agent/claude/b" m "opus"] s3 ["agent/claude/a" :agent/busy-ms nil]
+          p (fn [[u metric label] t v] (cond-> (pt u metric t v) label (assoc :label label)))]
+      (sut/append! root {:kind :agents :at old :covered #{} :points [(p s1 old 1) (p s2 old 5)]})
+      (sut/append! root {:kind :agents :at recent :covered #{} :points [(p s1 recent 2) (p s3 recent 100)]})
+      (sut/append! root {:kind :agents :at inside :covered #{} :points [(p s1 inside 3) (assoc (p s3 inside 200) :partial true)]})
+      (dotimes [_ 100] (sut/downsample! root now))
+      (let [span (sut/read-span root (- now (* 30 minute)) now)]
+        (is (= :raw (:tier span)))
+        (is (= {s1 [{:t inside :v 3}] s3 [{:t inside :v 200 :partial true}]} (:series span))
+            "every series in the window, raw, keyed by unit, metric and label")
+        (is (= {s1 {:t recent :v 2 :tier :raw}
+                s3 {:t recent :v 100 :tier :raw}
+                s2 {:t old :min 5 :max 5 :sum 5 :count 1 :last 5 :tier :1m}}
+               (:before span))
+            "each series' newest point before the window, from the finest tier that holds it"))
+      (let [span (sut/read-span root (- now (* 4 day)) now)]
+        (is (= :1m (:tier span)) "a span older than raw keeps is read from the 1-minute tier")
+        (is (= [{:t old :min 1 :max 1 :sum 1 :count 1 :last 1}] (subvec (get (:series span) s1) 0 1)))
+        (is (= {} (:before span)) "nothing before it"))
+      (is (= :1h (:tier (sut/read-span root (- now hour) now {:tier :1h}))) "a coarser tier, asked for"))))
+
+(deftest one-clutch-per-machine-reads-the-agent-conversations
+  (let [cs [{:name "mothership" :home "/m/homes/mothership"} {:name "brian" :home "/m/homes/brian"}]]
+    (is (true? (sut/agents-clutch? cs [:clutch {:name "mothership"}])) "the first clutch the registry lists")
+    (is (false? (sut/agents-clutch? cs [:clutch {:name "brian"}])) "any other clutch")
+    (is (false? (sut/agents-clutch? cs [:refused {:why "x" :clutches cs}])))
+    (is (true? (sut/agents-clutch? [] [:legacy "/home/u/.nido"])) "a machine with no registry: the legacy home")
+    (is (= "/m/homes/mothership/metrology" (sut/agent-store-root cs "/m/homes/brian"))
+        "the store holding them is the first clutch's, whichever clutch asks")
+    (is (= "/home/u/.nido/metrology" (sut/agent-store-root [] "/home/u/.nido")))))

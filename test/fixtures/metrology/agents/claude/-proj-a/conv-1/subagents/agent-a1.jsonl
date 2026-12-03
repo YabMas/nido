@@ -1,0 +1,3 @@
+{"type": "user", "timestamp": "2026-12-01T10:00:07.000Z", "message": {"role": "user", "content": "hi"}}
+{"type": "assistant", "isSidechain": true, "timestamp": "2026-12-01T10:00:08.000Z", "uuid": "u-msg_S2026-12-01T10:00:08.000Z", "message": {"id": "msg_S", "model": "claude-opus-5-5", "role": "assistant", "usage": {"input_tokens": 1, "output_tokens": 2, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 4}}}
+{"type": "assistant", "isSidechain": true, "timestamp": "2026-12-01T10:00:38.000Z", "uuid": "u-msg_T2026-12-01T10:00:38.000Z", "message": {"id": "msg_T", "model": "claude-opus-5-5", "role": "assistant", "usage": {"input_tokens": 2, "output_tokens": 3, "cache_read_input_tokens": 40, "cache_creation_input_tokens": 0}}}

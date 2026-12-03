@@ -40,6 +40,8 @@
 (def ^:private dirs
   ;; du.txt records one `du -sk` answer per line, each for the path it names.
   (sut/dir-points (for [l (str/split-lines (recorded "du.txt"))] [(second (str/split l #"\t")) (str l "\n")]) 7))
+(def ^:private agent-roots {:claude (str fx "/agents/claude") :codex (str fx "/agents/codex")})
+(def ^:private agents (sut/agent-points agent-roots nil 7))
 
 (deftest host-figures-from-proc-and-cgroup
   (testing "CPU time from /proc/stat's cpu line, in USER_HZ"
@@ -168,10 +170,10 @@
 
 (deftest every-catalogued-metric-states-its-source-and-is-read-here
   (let [cat (sut/metric-catalog)
-        read (set (map :metric (concat host units jvms pg dirs)))
-        labelled (set (keep #(when (:label %) (:metric %)) (concat host units jvms pg dirs)))]
+        read (set (map :metric (concat host units jvms pg dirs agents)))
+        labelled (set (keep #(when (:label %) (:metric %)) (concat host units jvms pg dirs agents)))]
     (doseq [[m e] cat]
-      (is (#{:host :unit :jvm :pg :dir} (:layer e)) (str m " has a layer"))
+      (is (#{:host :unit :jvm :pg :dir :agent} (:layer e)) (str m " has a layer"))
       (is (#{:counter :gauge} (:kind e)) (str m " is a counter or a gauge"))
       (is (not (str/blank? (:uom e))) (str m " has a unit of measure"))
       (is (not (str/blank? (:source e))) (str m " has a source"))
@@ -465,3 +467,118 @@
 (deftest every-tool-has-a-limit
   (is (= #{"df" "jstat" "psql" "du"} (set (keys @#'sut/tool-limits))))
   (is (every? pos-int? (vals @#'sut/tool-limits))))
+
+;; ── agent conversations, from fixture transcripts and rollouts ──────────────
+
+(def ^:private conv-1 "agent/claude/conv-1")
+(def ^:private explore "agent/claude/conv-1/Explore/a1")
+(def ^:private no-meta "agent/claude/conv-1/unknown/a2")
+(def ^:private codex-1 "agent/codex/0199aaaa-bbbb-cccc-dddd-eeeeffff0000")
+(def ^:private codex-2 "agent/codex/0199aaaa-bbbb-cccc-dddd-eeeeffff0001")
+(def ^:private opus "claude-opus-5-5")
+(def ^:private sonnet "claude-sonnet-5")
+
+(defn- tokens [points unit label]
+  (into {} (for [[k m] {:in :agent/input-tokens :out :agent/output-tokens
+                        :cr :agent/cache-read-tokens :cw :agent/cache-write-tokens}
+                 :let [x (v points unit m label)] :when (some? x)]
+             [k x])))
+
+(deftest a-claude-message-counts-once-by-its-id
+  (testing "a message written across two lines counts once, at the most complete usage it shows"
+    (is (= {:in 10 :out 50 :cr 100 :cw 20} (tokens agents conv-1 opus))))
+  (testing "each model is a series of its own; the synthetic model is never counted"
+    (is (= {:in 3 :out 7 :cr 200 :cw 0} (tokens agents conv-1 sonnet)))
+    (is (= #{opus sonnet}
+           (set (keep #(when (and (= conv-1 (:unit %)) (:label %)) (:label %)) agents)))))
+  (testing "a message in both the parent transcript and a subagent's counts once, as the subagent's"
+    (is (= {:in 3 :out 5 :cr 70 :cw 4} (tokens agents explore opus))
+        "msg_S at its subagent copy (1 2 30 4) and msg_T (2 3 40 0); its parent copy (1 1 1 1) nowhere")
+    (is (= {:in 4 :out 4 :cr 4 :cw 4} (tokens agents no-meta opus))
+        "a subagent no meta file names is of agent type unknown"))
+  (testing "a line that does not parse costs only itself"
+    (is (= 8 (count (filter #(= conv-1 (:unit %)) (filter :label agents))))
+        "conv-1 holds an unreadable line, and still every figure of its two models")))
+
+(defn- at [s] (.toEpochMilli (java.time.Instant/parse s)))
+
+(deftest busy-time-counts-only-gaps-under-five-minutes
+  (is (= 60000 (v agents conv-1 :agent/busy-ms))
+      "5 s + 1 s + 2 s + 52 s; the 9-minute gap and the gap of exactly 5 minutes are not busy")
+  (is (= 31000 (v agents explore :agent/busy-ms)) "a subagent's busy time is its own messages'")
+  (is (= (at "2026-12-01T10:00:00.000Z") (v agents conv-1 :agent/first-message-ms)))
+  (is (= (at "2026-12-01T10:00:07.000Z") (v agents explore :agent/first-message-ms))))
+
+(deftest codex-cached-input-is-cache-read-and-never-input
+  (testing "usage records: each response once by its id; input less its cached part"
+    (is (= {:in 300 :out 70 :cr 1200 :cw 0} (tokens agents codex-1 "gpt-5-codex"))
+        "resp_1 (1000 in, 800 cached, 50 out) once though written twice, resp_2 (500, 400, 20); output_tokens as written, reasoning inside it"))
+  (testing "a rollout without usage records is counted from its token_count events"
+    (is (= {:in 100 :out 15 :cr 90} (tokens agents codex-2 "gpt-5"))
+        "a repeated running total counts once; no cache-write point where the rollout carries none"))
+  (is (= 10000 (v agents codex-1 :agent/busy-ms)) "its records' and events' times, 10:00:10 to 10:00:20"))
+
+(deftest every-agent-point-is-stamped-at-the-pass
+  (is (every? #(= 7 (:t %)) agents) "a point's time is the pass's, never a message's")
+  (is (= 1 (v agents "agent-pass" :agent/pass)) "one point marks that the pass ran")
+  (is (= 1 (count (filter #(= "agent-pass" (:unit %)) agents)))))
+
+(deftest only-conversations-changed-since-the-last-pass-are-read
+  (let [tmp (str (fs/create-temp-dir))]
+    (try
+      (fs/copy-tree (str fx "/agents") tmp)
+      (let [old 1000000 recent 2000000
+            touch (fn [p t] (fs/set-last-modified-time p (java.nio.file.attribute.FileTime/fromMillis t)))
+            roots {:claude (str tmp "/claude") :codex (str tmp "/codex")}]
+        (doseq [f (fs/glob tmp "**") :when (fs/regular-file? f)] (touch f old))
+        (touch (fs/path tmp "claude/-proj-a/conv-1/subagents/agent-a1.jsonl") recent)
+        (let [pts (sut/agent-points roots 1500000 9)]
+          (is (= #{conv-1 explore no-meta "agent-pass"} (set (map :unit pts)))
+              "a conversation one of whose files changed is read whole, its unchanged files included")
+          (is (= {:in 10 :out 50 :cr 100 :cw 20} (tokens pts conv-1 opus))
+              "and answers its full-life figures"))
+        (is (= ["agent-pass"] (map :unit (sut/agent-points roots recent 9)))
+            "nothing changed since: only the pass marker"))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-cold-read-and-a-resumed-one-agree
+  (let [tmp (str (fs/create-temp-dir))]
+    (try
+      (fs/copy-tree (str fx "/agents") tmp)
+      (let [roots {:claude (str tmp "/claude")}
+            f (str tmp "/claude/-proj-b/conv-2.jsonl")
+            line (slurp (str fx "/agents/claude/-proj-a/conv-1.jsonl"))
+            first-read (sut/agent-points roots nil 1)]
+        (is (= {:in 1 :out 2 :cr 3 :cw 4} (tokens first-read "agent/claude/conv-2" opus)))
+        (spit f (str (first (str/split-lines line)) "\n"
+                     "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T09:01:00.000Z\",\"message\":{\"id\":\"msg_D\",\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":5,\"output_tokens\":5,\"cache_read_input_tokens\":5,\"cache_creation_input_tokens\":5}}}\n")
+              :append true)
+        (let [resumed (sut/agent-points roots nil 2)]
+          (reset! @#'sut/file-cache {})
+          (let [cold (sut/agent-points roots nil 2)]
+            (is (= {:in 6 :out 7 :cr 8 :cw 9} (tokens resumed "agent/claude/conv-2" opus)))
+            (is (= (set resumed) (set cold)) "what is cached changes no figure"))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest an-agent-unit-reads-back-and-nothing-else-does
+  (is (= {:provider :claude :conversation "conv-1"} (sut/agent-unit conv-1)))
+  (is (= {:provider :claude :conversation "conv-1/a1" :parent "conv-1" :agent-type "Explore" :agent-id "a1"}
+         (sut/agent-unit explore)))
+  (is (= {:provider :codex :conversation "0199aaaa-bbbb-cccc-dddd-eeeeffff0000"} (sut/agent-unit codex-1)))
+  (testing "a part holding / or : or a space is encoded in the name and read back as itself"
+    (let [weird (->> agents (map :unit) (filter #(str/starts-with? % "agent/")) set)]
+      (is (every? sut/agent-unit weird)))
+    (let [u (str "agent/claude/" (java.net.URLEncoder/encode "a/b:c d" "UTF-8") "/"
+                 (java.net.URLEncoder/encode "type:x" "UTF-8") "/z")]
+      (is (= {:provider :claude :conversation "a/b:c d/z" :parent "a/b:c d" :agent-type "type:x" :agent-id "z"}
+             (sut/agent-unit u)))))
+  (doseq [u ["host" "agent-pass" run-unit "nvme0n1" "/home/x/.nido/runs" "agent/gemini/x" "agent/claude"
+             "agent/claude/a/b" "agent/claude//x/y" "agent/claude/%zz"]]
+    (is (nil? (sut/agent-unit u)) (str u " names no conversation"))))
+
+(deftest an-agents-pass-reads-the-roots-it-is-handed
+  (let [r (sut/sample! :agents {:agent-roots agent-roots :since-ms nil})]
+    (is (= :agents (:kind r)))
+    (is (every? #(= (:at r) (:t %)) (:points r)))
+    (is (= (set (map :unit (:points r))) (:covered r)))
+    (is (contains? (:covered r) conv-1))))

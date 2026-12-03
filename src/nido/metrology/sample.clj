@@ -1,14 +1,18 @@
 (ns nido.metrology.sample
-  "Read the host, nido's units, their JVMs, Postgres clusters and named directories as Points.
+  "Read the host, nido's units, their JVMs, Postgres clusters, named directories and the agent
+   conversations on the machine as Points.
 
    A Point is one measured value of a unit: {:unit :metric :t :v}, with :partial true where its
    source misses part of what it counts, and a :label where the unit holds several of what the
-   metric measures — a JVM's pid, a database's name — so each is a series of its own. Its unit is a unit name (a scope or service unit),
-   \"host\", a block device or a named directory — never a session, run or workstream: owners are
-   decoded only through `nido.platform.process/scope-owner`, by whoever reads the series. A counter
+   metric measures — a JVM's pid, a database's name, a model — so each is a series of its own. Its unit is a unit name (a scope or service unit),
+   \"host\", a block device, a named directory or an agent conversation — never a session, run or
+   workstream: owners are decoded only through `nido.platform.process/scope-owner`, and an agent
+   conversation's unit name through `agent-unit`, by whoever reads the series. A counter
    is stored as the cumulative value read; which a metric is lives in `metric-catalog`.
 
-   HIDES where each figure comes from and how its text is parsed: /proc's stat, loadavg, meminfo,
+   HIDES where each figure comes from and how its text is parsed: the providers' conversation logs
+   — Claude Code's transcripts and its subagents', Codex's rollouts — how a message's usage is told
+   apart from a repeat of it, and how long a gap between messages still counts as busy; /proc's stat, loadavg, meminfo,
    vmstat, diskstats, pressure, file-nr and per-pid io and comm; cgroup v2's memory, cpu, pids, io,
    pressure, memory.events and cgroup.controllers files; df's, jstat's, psql's and du's output — and which units
    exist, discovered from the cgroup tree at each pass. Every reader is a pure function of the
@@ -18,6 +22,7 @@
   (:require
    [babashka.fs :as fs]
    [babashka.process :as p]
+   [cheshire.core :as json]
    [clojure.string :as str]
    [nido.platform.core :as core]
    [nido.platform.process :as proc]))
@@ -71,11 +76,18 @@
    :pg/db-size-bytes           {:layer :pg :kind :gauge :uom "bytes" :label "the database's name" :source "psql catalog query: pg_database_size of each connectable database, its name hex-encoded"}
    :pg/connections             {:layer :pg :kind :gauge :uom "backends" :source "psql catalog query: count(*) from pg_stat_activity"}
    :pg/max-connections         {:layer :pg :kind :gauge :uom "backends" :source "psql catalog query: current_setting('max_connections')"}
-   :dir/size-bytes             {:layer :dir :kind :gauge :uom "bytes" :source "du -sk of the directory, one call each: the KiB it opens with × 1024"}})
+   :dir/size-bytes             {:layer :dir :kind :gauge :uom "bytes" :source "du -sk of the directory, one call each: the KiB it opens with × 1024"}
+   :agent/input-tokens         {:layer :agent :kind :counter :uom "tokens" :label "the model that spent them" :source "Claude transcripts: message.usage input_tokens, once per message id; Codex rollouts: input_tokens − cached_input_tokens − cache_write_input_tokens"}
+   :agent/output-tokens        {:layer :agent :kind :counter :uom "tokens" :label "the model that spent them" :source "Claude transcripts: message.usage output_tokens, once per message id; Codex rollouts: output_tokens (reasoning included)"}
+   :agent/cache-read-tokens    {:layer :agent :kind :counter :uom "tokens" :label "the model that spent them" :source "Claude transcripts: message.usage cache_read_input_tokens; Codex rollouts: cached_input_tokens"}
+   :agent/cache-write-tokens   {:layer :agent :kind :counter :uom "tokens" :label "the model that spent them" :source "Claude transcripts: message.usage cache_creation_input_tokens; Codex rollouts: cache_write_input_tokens, where the rollout carries it"}
+   :agent/busy-ms              {:layer :agent :kind :counter :uom "ms" :source "the conversation's message timestamps, in time order: the sum of every gap between consecutive ones shorter than 5 minutes"}
+   :agent/first-message-ms     {:layer :agent :kind :gauge :uom "epoch ms" :source "the conversation's earliest message timestamp"}
+   :agent/pass                 {:layer :agent :kind :gauge :uom "1 per pass" :source "one point per :agents pass, under unit agent-pass"}})
 
 (defn ^{:malli/schema [:=> [:cat] :map]}
   metric-catalog
-  "Every metric: its layer (:host, :unit, :jvm, :pg or :dir), whether it is a :counter or a
+  "Every metric: its layer (:host, :unit, :jvm, :pg, :dir or :agent), whether it is a :counter or a
    :gauge, its unit of measure and the source it is read from — and, for a metric whose points
    carry a :label, what the label names."
   []
@@ -378,6 +390,349 @@
              :when kib]
          (point path :dir/size-bytes t (* 1024 (parse-long kib))))))
 
+;; ── agent conversations ──────────────────────────────────────────────────────
+
+(def ^:private busy-gap
+  "The longest gap between consecutive messages that still counts as busy, exclusive."
+  (* 5 60000))
+
+(def ^:private pass-unit "The unit of the point marking that an :agents pass ran." "agent-pass")
+
+(defn- url-enc [s] (java.net.URLEncoder/encode (str s) "UTF-8"))
+
+(defn- url-dec [s] (java.net.URLDecoder/decode (str s) "UTF-8"))
+
+(defn- conversation-unit [provider id]
+  (str "agent/" (name provider) "/" (url-enc id)))
+
+(defn- subagent-unit [provider parent agent-type agent-id]
+  (str "agent/" (name provider) "/" (url-enc parent) "/" (url-enc agent-type) "/" (url-enc agent-id)))
+
+(defn ^{:malli/schema [:=> [:cat :string]
+                       [:maybe [:or
+                                [:map {:closed true} [:provider [:enum :claude :codex]] [:conversation :string]]
+                                [:map {:closed true} [:provider [:enum :claude :codex]] [:conversation :string]
+                                 [:parent :string] [:agent-type :string] [:agent-id :string]]]]]}
+  agent-unit
+  "An agent conversation's unit name read back: `agent/<provider>/<conversation>` as {:provider
+   :conversation}, `agent/<provider>/<parent>/<agent-type>/<agent-id>` — a subagent — as
+   {:provider :conversation :parent :agent-type :agent-id}, its conversation `<parent>/<agent-id>`;
+   every part URL-encoded in the name. Nil for every unit that names no conversation: the host, a
+   scope, a directory, `agent-pass`."
+  [unit]
+  (let [parts (str/split (str unit) #"/" -1)
+        provider ({"claude" :claude "codex" :codex} (second parts))]
+    (when (and (= "agent" (first parts)) provider (not-any? str/blank? (drop 2 parts)))
+      (try
+        (case (count parts)
+          3 {:provider provider :conversation (url-dec (nth parts 2))}
+          5 (let [[parent agent-type agent-id] (map url-dec (drop 2 parts))]
+              {:provider provider :conversation (str parent "/" agent-id)
+               :parent parent :agent-type agent-type :agent-id agent-id})
+          nil)
+        (catch Exception _ nil)))))
+
+(defn- epoch-ms
+  "The epoch ms an ISO-8601 time names, or nil."
+  [s]
+  (when (string? s)
+    (try (.toEpochMilli (java.time.Instant/parse s))
+         (catch Exception _
+           (try (.toEpochMilli (.toInstant (java.time.OffsetDateTime/parse s))) (catch Exception _ nil))))))
+
+(defn- count-of
+  "A token count as a source writes it: a non-negative integer, else nil (unknown)."
+  [x]
+  (when (and (integer? x) (not (neg? x))) (long x)))
+
+(def ^:private token-kinds [:input :output :cache-read :cache-write])
+
+(defn- merge-usage
+  "One message read from two of its copies: the largest count of each kind any copy shows — a
+   message written across several lines carries its usage on each, the last the most complete —
+   and the first model either names."
+  [a b]
+  (if (nil? a)
+    b
+    (reduce (fn [m k]
+              (let [x (get a k) y (get b k)]
+                (assoc m k (cond (nil? x) y (nil? y) x :else (max x y)))))
+            (assoc a :model (or (:model a) (:model b)))
+            token-kinds)))
+
+;; Each file is folded line by line into what its conversation's figures are made from. A file is
+;; read from where its last read ended while it only grew (`file-data`), so an active
+;; conversation costs the pass its new lines alone; a cold process reads every file from its start
+;; and folds the same lines to the same values.
+
+(defn- fold-claude
+  "A Claude transcript's line folded into {:msgs {message-id usage} :ts [epoch-ms …]}: a user or
+   assistant record's time, and an assistant record's usage under its message id — the
+   `<synthetic>` model's never."
+  [acc o _ord _path]
+  (let [ty (get o "type")
+        msg (get o "message")
+        ts (epoch-ms (get o "timestamp"))
+        acc (cond-> acc (and ts (#{"user" "assistant"} ty)) (update :ts conj ts))]
+    (if (and (= "assistant" ty) (map? msg) (string? (get msg "id")) (map? (get msg "usage"))
+             (not= "<synthetic>" (get msg "model")))
+      (let [u (get msg "usage")]
+        (update-in acc [:msgs (get msg "id")] merge-usage
+                   {:model (get msg "model")
+                    :input (count-of (get u "input_tokens"))
+                    :output (count-of (get u "output_tokens"))
+                    :cache-read (count-of (get u "cache_read_input_tokens"))
+                    :cache-write (count-of (get u "cache_creation_input_tokens"))}))
+      acc)))
+
+(defn- codex-usage
+  "A Codex usage object as the four kinds: input_tokens counts the cached and cache-written input
+   inside it, so they are taken out of it and counted only as what they are."
+  [u model]
+  (let [inp (count-of (get u "input_tokens"))
+        cr (count-of (get u "cached_input_tokens"))
+        cw (count-of (get u "cache_write_input_tokens"))]
+    {:model model
+     :input (when inp (max 0 (- inp (or cr 0) (or cw 0))))
+     :output (count-of (get u "output_tokens"))
+     :cache-read cr
+     :cache-write cw}))
+
+(defn- fold-codex
+  "A Codex rollout's line folded into {:id :model :records {response-id usage} :fallback [usage …]
+   :last-total :ts [epoch-ms …]}: each response's usage record, and — kept for a rollout that has
+   no usage records — each token_count's last usage where its running total moved."
+  [acc o ord path]
+  (let [ty (get o "type")
+        p (let [p (get o "payload")] (if (map? p) p {}))
+        ts (epoch-ms (get o "timestamp"))
+        acc (cond-> acc (and ts (#{"response_item" "event_msg" "token_usage_record"} ty)) (update :ts conj ts))]
+    (cond
+      (= "session_meta" ty)
+      (update acc :id #(or % (get p "id") (get p "session_id")))
+
+      (= "turn_context" ty)
+      (cond-> acc (string? (get p "model")) (assoc :model (get p "model")))
+
+      (= "token_usage_record" ty)
+      (let [u (get p "usage")]
+        (if (map? u)
+          (update-in acc [:records (or (get p "response_id") (str path "#" ord))] merge-usage
+                     (codex-usage u (:model acc)))
+          acc))
+
+      (and (= "event_msg" ty) (= "token_count" (get p "type")) (map? (get p "info")))
+      (let [info (get p "info")
+            tt (get-in info ["total_token_usage" "total_tokens"])
+            last-u (get info "last_token_usage")]
+        (if (and (some? tt) (not= tt (:last-total acc)) (map? last-u))
+          (-> acc (update :fallback conj (codex-usage last-u (:model acc))) (assoc :last-total tt))
+          acc))
+
+      :else acc)))
+
+(def ^:private folds
+  {:claude {:fold fold-claude :empty {:msgs {} :ts []}}
+   :codex  {:fold fold-codex :empty {:id nil :model nil :records {} :fallback [] :last-total nil :ts []}}})
+
+(defn- fold-lines
+  "`acc` with every complete line of `bytes` folded in by `fold`, line ordinals from `line`; a
+   line that does not parse is skipped. Answers [acc consumed-bytes lines-read]: a trailing line
+   with no newline yet is left for the next read."
+  [fold acc ^bytes bytes line path]
+  (let [n (alength bytes)
+        end (loop [i (dec n)] (cond (neg? i) -1 (= 10 (aget bytes i)) i :else (recur (dec i))))]
+    (if (neg? end)
+      [acc 0 0]
+      (let [text (String. bytes 0 (inc end) "UTF-8")
+            lines (str/split-lines text)]
+        [(reduce (fn [acc [i l]]
+                   (if (str/blank? l)
+                     acc
+                     (let [o (try (json/parse-string l) (catch Exception _ nil))]
+                       (if (map? o)
+                         (try (fold acc o (+ line i) path) (catch Exception _ acc))
+                         acc))))
+                 acc (map-indexed vector lines))
+         (inc end)
+         (count lines)]))))
+
+(defn- read-from
+  "The bytes of file `f` from byte `pos` on."
+  ^bytes [^java.io.File f pos]
+  (with-open [in (java.io.RandomAccessFile. f "r")]
+    (let [len (max 0 (- (.length in) pos))
+          buf (byte-array len)]
+      (.seek in pos)
+      (.readFully in buf)
+      buf)))
+
+(defn- tail-of
+  "The up to 64 bytes of file `f` before byte `pos`: what a later read checks the file still holds
+   before reading on from `pos`."
+  [^java.io.File f pos]
+  (let [from (max 0 (- pos 64))]
+    (with-open [in (java.io.RandomAccessFile. f "r")]
+      (let [buf (byte-array (- pos from))] (.seek in from) (.readFully in buf) (vec buf)))))
+
+(def ^:private file-cache
+  "What each recently read log file folded to, by path: {:size :mtime :pos :line :tail :data}. Only
+   a shortcut — a file found shrunk, rewritten or uncached is folded again from its start — and
+   bounded: `forget-idle!` drops a file idle past `cache-idle-ms`."
+  (atom {}))
+
+(def ^:private cache-idle-ms (* 6 60 60000))
+
+(def ^:private cache-max 4096)
+
+(defn- file-data
+  "What `kind`'s fold makes of file `path`, whole."
+  [kind path]
+  (let [{:keys [fold empty]} (folds kind)
+        f (java.io.File. ^String path)
+        size (.length f)
+        mtime (.lastModified f)
+        c (get @file-cache path)]
+    (if (and c (= size (:size c)) (= mtime (:mtime c)))
+      (:data c)
+      (let [resume? (and c (>= size (:pos c)) (pos? (:pos c))
+                         (= (:tail c) (try (tail-of f (:pos c)) (catch Exception _ nil))))
+            [pos line acc] (if resume? [(:pos c) (:line c) (:data c)] [0 0 empty])
+            [acc consumed lines] (fold-lines fold acc (read-from f pos) line path)
+            pos' (+ pos consumed)]
+        (swap! file-cache assoc path {:size size :mtime mtime :pos pos' :line (+ line lines)
+                                      :tail (when (pos? pos') (tail-of f pos')) :data acc})
+        acc))))
+
+(defn- forget-idle!
+  "Drop every cached file unchanged since `t` − `cache-idle-ms`, and the oldest past `cache-max`."
+  [t]
+  (swap! file-cache
+         (fn [m]
+           (let [m (into {} (filter (fn [[_ v]] (> (:mtime v) (- t cache-idle-ms)))) m)]
+             (if (> (count m) cache-max)
+               (into {} (take cache-max (sort-by (comp - :mtime val) m)))
+               m)))))
+
+(defn- conversation-points
+  "One unit's points at `t` from its messages' usages and their times: per model, each kind of
+   token summed — no point for a kind none of its messages carries — and, where it has any time,
+   its busy milliseconds and its first message's time."
+  [unit usages ts t]
+  (let [ts (sort ts)]
+    (concat
+     (for [[model us] (sort-by key (group-by #(or (:model %) "unknown") usages))
+           [k metric] [[:input :agent/input-tokens] [:output :agent/output-tokens]
+                       [:cache-read :agent/cache-read-tokens] [:cache-write :agent/cache-write-tokens]]
+           :let [vs (keep k us)]
+           :when (seq vs)]
+       (assoc (point unit metric t (reduce + vs)) :label model))
+     (when (seq ts)
+       [(point unit :agent/busy-ms t
+               (reduce + (keep (fn [[a b]] (let [g (- b a)] (when (< g busy-gap) g))) (partition 2 1 ts))))
+        (point unit :agent/first-message-ms t (first ts))]))))
+
+(defn- mtime [p] (.lastModified (java.io.File. (str p))))
+
+(defn- glob [root pat]
+  (try (when (fs/directory? root) (map str (fs/glob root pat))) (catch Exception _ nil)))
+
+(defn- claude-conversations
+  "Claude Code's conversations under `root` (~/.claude/projects): by session id, its transcripts —
+   <project>/<id>.jsonl — and its subagents' — <project>/<id>/subagents/agent-<agent-id>.jsonl,
+   each with the agent type its agent-<agent-id>.meta.json names."
+  [root]
+  (let [mains (for [p (glob root "*/*.jsonl")] [(str/replace (fs/file-name p) #"\.jsonl$" "") {:main [p]}])
+        subs (for [p (glob root "*/*/subagents/agent-*.jsonl")
+                   :let [id (-> p fs/parent fs/parent fs/file-name str)
+                         agent-id (str/replace (fs/file-name p) #"^agent-|\.jsonl$" "")]]
+               [id {:subagents {agent-id p}}])]
+    (reduce (fn [m [id x]] (update m id #(merge-with (fn [a b] (if (map? a) (merge a b) (into a b))) % x)))
+            {} (concat mains subs))))
+
+(defn- agent-type
+  "The agent type a subagent's meta file names, else \"unknown\"."
+  [path]
+  (let [meta-path (str/replace path #"\.jsonl$" ".meta.json")]
+    (or (try (let [t (get (json/parse-string (slurp meta-path)) "agentType")]
+               (when (and (string? t) (not (str/blank? t))) t))
+             (catch Exception _ nil))
+        "unknown")))
+
+(defn- claude-points
+  "One Claude conversation's points at `t`: a message whose id a subagent file holds is that
+   subagent's — the first, by agent id, that holds it — and never its parent's."
+  [id {:keys [main subagents]} t]
+  (let [subs (for [[agent-id p] (sort-by key subagents)]
+               [agent-id p (try (file-data :claude p) (catch Exception _ nil))])
+        [sub-units claimed]
+        (reduce (fn [[acc claimed] [agent-id p d]]
+                  (if d
+                    (let [mine (apply dissoc (:msgs d) claimed)]
+                      [(conj acc [(subagent-unit :claude id (agent-type p) agent-id) (vals mine) (:ts d)])
+                       (into claimed (keys mine))])
+                    [acc claimed]))
+                [[] #{}] subs)
+        mains (keep #(try (file-data :claude %) (catch Exception _ nil)) main)
+        msgs (apply dissoc (apply merge-with merge-usage {} (map :msgs mains)) claimed)
+        units (cond-> sub-units
+                (seq mains) (conj [(conversation-unit :claude id) (vals msgs) (mapcat :ts mains)]))]
+    (mapcat (fn [[unit usages ts]] (conversation-points unit usages ts t)) units)))
+
+(def ^:private rollout-id-re
+  #"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$")
+
+(defn- codex-conversations
+  "Codex's conversations under `root` (~/.codex/sessions): its rollout files, by the session id
+   their names end in."
+  [root]
+  (group-by (fn [p] (or (second (re-find rollout-id-re p)) (str/replace (fs/file-name p) #"\.jsonl$" "")))
+            (glob root "**/rollout-*.jsonl")))
+
+(defn- codex-points
+  "One Codex conversation's points at `t`: each response once by its id, across its rollouts; a
+   rollout with no usage records counted from its token_count events instead."
+  [key paths t]
+  (let [ds (keep #(try (file-data :codex %) (catch Exception _ nil)) (sort paths))
+        id (or (some :id ds) key)
+        final-model (some :model (reverse ds))
+        fill #(update % :model (fn [m] (or m final-model)))
+        records (apply merge-with merge-usage {} (map :records ds))
+        fallback (mapcat :fallback (remove (comp seq :records) ds))]
+    (when (seq ds)
+      (conversation-points (conversation-unit :codex id) (map fill (concat (vals records) fallback))
+                   (mapcat :ts ds) t))))
+
+(defn ^{:malli/schema [:=> [:cat [:map [:claude {:optional true} :string] [:codex {:optional true} :string]]
+                            [:maybe :int] :int]
+                       [:vector :Point]]}
+  agent-points
+  "The agent conversations' points at `t`, read from the provider logs under `roots` — {:claude
+   <Claude Code's projects directory> :codex <Codex's sessions directory>}, either absent. Every
+   conversation one of whose files changed after `since-ms` (all, where it is nil) is read whole,
+   and answers its full-life figures as of the pass: per unit — the conversation, and each of its
+   subagents as a unit of its own — cumulative input, output, cache-read and cache-write tokens
+   labelled by model, cumulative busy ms and the first message's time. A conversation unchanged
+   since `since-ms` answers nothing: its last figures are already kept. One point under
+   `agent-pass` marks that the pass ran. Every point is stamped `t`. Each Claude message counts once
+   by its message id across the conversation's files; a line or file that does not read costs only
+   its own figures."
+  [{:keys [claude codex]} since-ms t]
+  (let [changed? (fn [paths] (or (nil? since-ms) (some #(> (mtime %) since-ms) paths)))
+        claude-pts (when claude
+                     (for [[id {:keys [main subagents] :as c}] (sort-by key (claude-conversations claude))
+                           :when (changed? (concat main (vals subagents)))
+                           p (claude-points id c t)]
+                       p))
+        codex-pts (when codex
+                    (for [[k paths] (sort-by key (codex-conversations codex))
+                          :when (changed? paths)
+                          p (codex-points k paths t)]
+                      p))
+        pts (conj (into (vec claude-pts) codex-pts) (point pass-unit :agent/pass t 1))]
+    (forget-idle! t)
+    pts))
+
 ;; ── the live pass ────────────────────────────────────────────────────────────
 
 (def ^:private tool-limits
@@ -435,21 +790,25 @@
   [home-dir]
   (sort (map str (filter fs/directory? (try (fs/list-dir home-dir) (catch Exception _ []))))))
 
-(defn ^{:malli/schema [:=> [:cat [:enum :fast :jvm :pg :dirs] [:map [:db-user-by-home {:optional true} [:map-of :string :string]]
-                                                              [:tool-limits-ms {:optional true} [:map-of :string :int]]]]
-                       [:or [:map [:kind [:enum :fast :jvm :pg :dirs]] [:at :int] [:covered [:set :string]] [:points [:vector :Point]]]
-                        [:map [:failed [:enum :fast :jvm :pg :dirs]] [:at :int] [:why :string]]]]}
+(defn ^{:malli/schema [:=> [:cat [:enum :fast :jvm :pg :dirs :agents]
+                            [:map [:db-user-by-home {:optional true} [:map-of :string :string]]
+                             [:tool-limits-ms {:optional true} [:map-of :string :int]]]]
+                       [:or [:map [:kind [:enum :fast :jvm :pg :dirs :agents]] [:at :int] [:covered [:set :string]] [:points [:vector :Point]]]
+                        [:map [:failed [:enum :fast :jvm :pg :dirs :agents]] [:at :int] [:why :string]]]]}
   sample!
-  "Read the live host for one kind of pass — :fast (host and units), :jvm, :pg or :dirs — as
+  "Read the live host for one kind of pass — :fast (host and units), :jvm, :pg, :dirs or :agents — as
    {:kind :at :covered :points}: for a :fast pass :covered is every nido unit its complete walk of
    the cgroup tree found; for another the units, clusters or directories it read. A pass it could
    not read answers {:failed kind :at :why}. A :pg pass reads each cluster nido placed — a :pg
    scope, its home and id read from the scope's name by `scope-owner` — logging in as the :db-user
    `:db-user-by-home` hands for that home (`pg-login`); it reads no session state. Every tool call
    runs under its tool's limit (`tool-limits`, overridden per tool by `:tool-limits-ms`) and one
-   that overruns is killed and costs only the points that call would have read. `:proc-root`,
-   `:cgroup-root` and `:home` default to the host's own."
-  [pass {:keys [db-user-by-home proc-root cgroup-root home tool-limits-ms]
+   that overruns is killed and costs only the points that call would have read. An :agents pass
+   reads the conversations changed after `:since-ms` (every one, where it is nil) under
+   `:agent-roots` — by default ~/.claude/projects and ~/.codex/sessions — through `agent-points`,
+   covering every unit it answers a point of. `:proc-root`, `:cgroup-root` and `:home` default to
+   the host's own."
+  [pass {:keys [db-user-by-home proc-root cgroup-root home tool-limits-ms agent-roots since-ms]
          :or {proc-root "/proc" cgroup-root "/sys/fs/cgroup"}}]
   (let [t (System/currentTimeMillis)
         home (or home (str (core/nido-home)))
@@ -507,6 +866,13 @@
                 outs (concurrently #(call "du" [du "-sk" %] {:partial-ok? true}) dirs)
                 points (dir-points (filterv second (map vector dirs outs)) t)]
             {:kind :dirs :at t :covered (set (map :unit points)) :points points})
-          {:failed :dirs :at t :why "no du on PATH"}))
+          {:failed :dirs :at t :why "no du on PATH"})
+
+        :agents
+        (let [user-home (System/getProperty "user.home")
+              roots (or agent-roots {:claude (str (fs/path user-home ".claude" "projects"))
+                                     :codex (str (fs/path user-home ".codex" "sessions"))})
+              points (agent-points roots since-ms t)]
+          {:kind :agents :at t :covered (set (map :unit points)) :points points}))
       (catch Exception e
         {:failed pass :at t :why (str (.getSimpleName (class e)) ": " (ex-message e))}))))
