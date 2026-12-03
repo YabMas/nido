@@ -115,17 +115,18 @@
      through lane-landing — where that landing names a PR (landing/names-pr?), land! is handed the
      workstream's own :github refs as :prs and settles which one lands, or the ref :pr names, which
      is refused, landing nothing, when the workstream has no such ref. What land! answered is
-     recorded as the landing's :submitted or :refused step — a refusal's :words land!'s sentence,
-     then GitHub's words; a :push-main landing records none here, since bb nido:land records its
-     :merged."
+     recorded: an ok as the landing's :submitted step where it names a PR (a :push-main landing's
+     :merged is bb nido:land's to record), and every refusal, by any procedure, as one :refused
+     step — :words the refusal's sentence and way out, then GitHub's words — which leaves the
+     core's :merge grant held."
     {:signature [:=> [:catn [:opts :map]] :map]
-     :delegates [workstream/own-pr landing/names-pr? landing/land! workstream/append-entry!]})
+     :delegates [workstream/own-pr landing/names-pr? landing/land! workstream/append-entry! workstream/append-landing-refused!]})
   (Operation pr-land-cmd
     "bb nido:workstream:pr:land — the entry point for `pr-land*`."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation send-back*
     "Record that the person's word sent the workstream back for rework from a landing — placed
-     :release-candidate, :published or :land-granted — as its :sent-back, withdrawing in the same
+     :release-candidate, :published, :land-granted or :landing-refused — as its :sent-back, withdrawing in the same
      core commit the operator asks named and spending the :merge grant the core held when the
      position was read. Refused at any other position, sending the core nothing."
     {:signature [:=> [:catn [:opts :map]] :map]

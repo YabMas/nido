@@ -37,11 +37,49 @@
         (is (false? (sut/names-pr? :p)))
         (is (= :refused (:error (sut/land! :p "ws" {}))) "a push needs the worktree to run in")))))
 
+(defn- fake-run
+  "A finished `bb nido:land` process as babashka.process answers one: it printed `out` and `err`
+   and exited `exit`."
+  [exit out err]
+  (let [stream #(java.io.ByteArrayInputStream. (.getBytes (str %) "UTF-8"))
+        m      {:exit exit :out (stream out) :err (stream err)}]
+    (reify
+      clojure.lang.IDeref (deref [_] m)
+      clojure.lang.ILookup (valAt [_ k] (get m k)) (valAt [_ k d] (get m k d)))))
+
+(defn- push-run
+  "What land! answers for a :push-main run that printed `out` and `err` and exited `exit`, and what
+   it passed through to this process's output."
+  [exit out err]
+  (with-redefs [babashka.process/process (fn [_ _] (fake-run exit out err))]
+    (let [seen (java.io.StringWriter.)
+          r    (binding [*out* seen *err* seen]
+                 (with-landing :push-main #(sut/land! :p "ws" {:dir "/wt"})))]
+      [r (str seen)])))
+
+(deftest a-push-landing-is-answered-in-the-words-it-reported
+  (testing "a refusal is answered in its REFUSED line and its way out, passed through as it printed"
+    (let [out    (str "land · fetching\nland REFUSED · the copy conflicts with origin's main over 8 files\n"
+                      "\nHow to clear it:\n  jj rebase -b @ -d main@origin in the worktree, resolve the conflicts, then run it again\n")
+          [r seen] (push-run 1 out "")]
+      (is (= :refused (:error r)))
+      (is (= (str "land REFUSED · the copy conflicts with origin's main over 8 files\nHow to clear it:\n"
+                  "jj rebase -b @ -d main@origin in the worktree, resolve the conflicts, then run it again")
+             (:detail r)))
+      (is (re-find #"land · fetching" seen) "its output is passed through")))
+  (testing "a run that pushed is ok whatever its exit code"
+    (is (= {:status :ok :via :push :procedure :push-main}
+           (first (push-run 1 "land pushed · abc123\nland · the landing could not be recorded\n" "")))))
+  (testing "a run that failed before its gate answered is quoted by its last lines, error output included"
+    (let [[r] (push-run 1 "" "Syntax error compiling at (nido/x.clj:3:1).\nUnable to resolve symbol: foo\n")]
+      (is (re-find #"Unable to resolve symbol: foo" (:detail r)))
+      (is (not= "bb nido:land exited 1" (:detail r)) "never the exit code alone"))))
+
 (deftest a-push-landing-acts-for-the-clutch-that-asks-for-it
   ;; bb nido:land runs in the worktree, outside the home: it is handed the clutch, or resolves none.
   (let [opts (atom nil)]
     (with-redefs [nido.platform.clutch/current (constantly [:clutch {:name "m" :home "/tmp/x-m" :machine "/tmp/x"}])
-                  babashka.process/process     (fn [_ o] (reset! opts o) (delay {:exit 0}))]
+                  babashka.process/process     (fn [_ o] (reset! opts o) (fake-run 0 "" ""))]
       (with-landing :push-main
         #(is (= :ok (:status (sut/land! :p "ws" {:dir "/wt"})))))
       (is (= {"NIDO_HOME" "/tmp/x-m" "NIDO_MACHINE" "/tmp/x"} (:extra-env @opts))))))

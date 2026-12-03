@@ -2565,3 +2565,14 @@
   (is (report/validate-event :grant {:format :grant :grants [:merge] :words "/land" :session "chat"}))
   (is (thrown? Exception (report/validate-event :grant {:format :grant :grants [:merge] :words ""}))
       "a grant keeps the person's words"))
+
+(deftest a-refusal-is-quoted-in-one-reading
+  (is (= "conflicts over 8 files"
+         (report/landing-refusal-words {:format :landing :step :refused :words "conflicts over 8 files"})))
+  (is (= "The merge queue removed o/r#5 without merging it. GitHub's reason: CI failed"
+         (report/landing-refusal-words {:format :landing :step :ejected :pr "o/r#5" :reason "CI failed"
+                                        :event-id "e" :event-at "t"})))
+  (is (= "The merge queue removed o/r#5 without merging it. GitHub gave no reason."
+         (report/landing-refusal-words {:format :landing :step :ejected :pr "o/r#5" :event-id "e" :event-at "t"})))
+  (is (nil? (report/landing-refusal-words {:format :landing :step :submitted :pr "o/r#5" :via :auto})))
+  (is (m/validate report/Landing {:format :landing :step :renewed}) "Try again is a landing step"))

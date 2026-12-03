@@ -2185,6 +2185,8 @@
                  workstream records none to land
      :queued     the merge poller saw the PR added to its merge queue — GitHub's event :event-id
      :ejected    the merge poller saw the PR removed from its merge queue while it stayed unmerged
+     :renewed    the person pressed Try again at a refused landing: their Land stands, and the
+                 refusals in a row start again after it
 
    A queue step carries the GitHub timeline event it was read from, by id, which is what keeps
    it written once however many polls see it. Flat at rest, like Merged: the step is a field."
@@ -2211,7 +2213,26 @@
                 [:pr       [:string {:min 1}]]
                 [:event-id [:string {:min 1}]]
                 [:event-at [:string {:min 1}]]
-                [:reason   {:optional true} [:string {:min 1}]]]]])
+                [:reason   {:optional true} [:string {:min 1}]]]]
+   [:renewed   [:map {:closed true}
+                [:format [:= :landing]]
+                [:step   [:= :renewed]]]]])
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :string]]}
+  landing-refusal-words
+  "The words of a :landing record `r` that refuses a landing — the one reading the conductor's
+   brief and the board row both quote it in: a :refused step's :words; for an :ejected step, that
+   the merge queue removed its PR, then GitHub's :reason, or that GitHub gave none. nil for any
+   other record."
+  [{:keys [format step words pr reason]}]
+  (when (= :landing format)
+    (case step
+      :refused words
+      :ejected (str "The merge queue removed " pr " without merging it. "
+                    (if (str/blank? (str reason))
+                      "GitHub gave no reason."
+                      (str "GitHub's reason: " reason)))
+      nil)))
 
 (def PhaseGate
   "A phase's gate met, and the next phase of the plan opened on the strength of it.
@@ -5847,6 +5868,7 @@
     :refused   (str "Landing" (when pr (str " `" pr "`")) " refused: " words)
     :queued    (str "`" pr "` queued to merge")
     :ejected   (str "`" pr "` ejected from the merge queue" (when reason (str " (" reason ")")))
+    :renewed   "The person pressed Try again: their Land stands, and nido lands it again"
     (str (some-> step name) " `" pr "`")))
 
 (defn- landing->markdown [{:keys [event-at] :as report}]

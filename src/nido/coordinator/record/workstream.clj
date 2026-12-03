@@ -2279,6 +2279,25 @@
                                          (pr-str (:error o)))
                                     {:ws-id ws-id :outcome o})))))))))
 
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] [:or :int :map]]}
+  append-landing-refused!
+  "Append `refused` — a :landing :refused payload, its :words the words the refusal was answered
+   in — under the workstream's append lock. The core's :merge grant is left held: a refusal spends
+   nothing, so the person's Land stands while nido clears the refusal and lands again. Answers
+   the seq the core committed, or {:refused <why>} having written nothing — a payload that is no
+   :landing :refused, a workstream that is not there, or an append the checks or the core refused."
+  [project ws-id refused]
+  (if-not (and (= :landing (:format refused)) (= :refused (:step refused)))
+    {:refused :not-a-refusal}
+    (try
+      (locked project ws-id
+        (fn []
+          (if-let [w (read-ws project ws-id)]
+            (append-locked! project ws-id w {:kind :landing} (pr-str refused))
+            {:refused :no-such-workstream})))
+      (catch clojure.lang.ExceptionInfo e
+        {:refused (ex-message e)}))))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :Workstream]}
   open-phase!
   "Append `gate` — a `:phase-gate` payload — which reopens the workstream (`closure` stops at a

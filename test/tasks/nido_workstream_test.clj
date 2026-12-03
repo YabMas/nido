@@ -7,6 +7,7 @@
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.work]
+   [nido.coordinator.work.core :as wcore]
    [nido.test.fake-core :as fake-core]
    [tasks.nido-workstream :as task]))
 
@@ -347,7 +348,32 @@
         (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.github.client/land-pr! (fn [_ _] {:status :ok :via :auto})]
           (is (thrown? clojure.lang.ExceptionInfo (task/pr-land* {:pr "999"})))
-          (is (= 2 (count (steps))) "a PR refused before land! runs records nothing"))))))
+          (is (= 3 (count (steps))) "a PR refused before land! runs is a refusal recorded too")
+          (is (= {:format :landing :step :refused
+                  :words "PR \"999\" is not one workstream records as its own; its PRs: brian-study/brian#412"}
+                 (update (last (steps)) :words str/replace (str " " (:id w)) ""))
+              "in the words the refusal was answered in"))
+        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+                      nido.coordinator.lane.landing/names-pr? (constantly false)
+                      nido.coordinator.lane.landing/land!
+                      (fn [_ _ _] {:error :refused :detail "land REFUSED · the copy conflicts with origin's main\nHow to clear it:\njj rebase -b @ -d main@origin"})]
+          (let [r (task/pr-land* {})]
+            (is (= :refused (:error r)))
+            (is (= {:format :landing :step :refused
+                    :words "land REFUSED · the copy conflicts with origin's main\nHow to clear it:\njj rebase -b @ -d main@origin"}
+                   (last (steps)))
+                "a :push-main refusal is recorded, in bb nido:land's words, of no PR")))))))
+
+(deftest a-refusal-leaves-the-persons-land-held
+  (with-tmp
+    (fn [_]
+      (let [w (ws/create! :brian {})]
+        (wcore/act! :brian (:id w) {:command :give-grant :grant :merge :by "person"})
+        (is (int? (ws/append-landing-refused! :brian (:id w) {:format :landing :step :refused :words "no"})))
+        (is (contains? (:grants (wcore/state :brian (:id w))) :merge) "the grant stands after the refusal")
+        (is (= {:refused :not-a-refusal}
+               (ws/append-landing-refused! :brian (:id w) {:format :landing :step :submitted :pr "o/r#1" :via :auto}))
+            "only a refusal is appended by it")))))
 
 (deftest pr-land-records-the-refusal-of-a-workstream-with-no-pr
   (with-tmp

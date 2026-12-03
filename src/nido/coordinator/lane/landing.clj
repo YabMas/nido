@@ -8,6 +8,7 @@
    `project/landing` and nowhere else."
   (:require
    [babashka.process :as p]
+   [clojure.java.io :as io]
    [clojure.string :as str]
    [nido.github.client :as github]
    [nido.platform.clutch :as clutch]
@@ -25,19 +26,66 @@
   (let [l (project/landing project)]
     (if (map? l) l (not= :push-main l))))
 
+(def ^:private tail-lines
+  "How many of its last output lines a :push-main run that refused before its gate answered is
+   quoted in."
+  20)
+
+(defn- ^{:malli/schema [:=> [:cat [:sequential :string] :int] [:or [:map [:status [:= :ok]]] [:map [:error :keyword]]]]}
+  push-main-answer
+  "What a `bb nido:land` run that printed `lines` (its output and error output, in the order they
+   came) and exited `exit` answers: ok once it printed a `land pushed · ` line, whatever its exit
+   code — main took it, and a recording or upgrade that failed after the push is no refusal — or
+   exit zero; else a refusal in the words it reported: its `land REFUSED · ` line and the way out
+   it printed after it, or — a run that failed before the gate answered — its last lines, never
+   the exit code alone."
+  [lines exit]
+  (let [lines (vec lines)]
+    (cond
+      (or (zero? exit) (some #(str/starts-with? % "land pushed · ") lines))
+      {:status :ok :via :push}
+
+      :else
+      (let [at (last (keep-indexed #(when (str/starts-with? %2 "land REFUSED · ") %1) lines))]
+        (refusal
+         (if at
+           ;; The refusal, then everything up to and including the way out under "How to clear it:".
+           (let [after (subvec lines (inc at))
+                 how   (first (keep-indexed #(when (= "How to clear it:" (str/trim %2)) %1) after))
+                 way   (when how (first (filter (complement str/blank?) (drop (inc how) after))))]
+             (str/join "\n" (cond-> [(nth lines at)]
+                               way (conj "How to clear it:" (str/trim way)))))
+           (let [tail (take-last tail-lines (remove str/blank? lines))]
+             (str "bb nido:land exited " exit " before its gate answered"
+                  (if (seq tail)
+                    (str ". Its last lines:\n" (str/join "\n" tail))
+                    ", printing nothing")))))))))
+
+(defn- pass-through!
+  "Copy `in`'s lines to `out` as they arrive, keeping each in the `kept` atom."
+  [in ^java.io.Writer out kept]
+  (future
+    (with-open [r (io/reader in)]
+      (doseq [line (line-seq r)]
+        (swap! kept conj line)
+        (locking out (.write out (str line "\n")) (.flush out))))))
+
 (defn- push-main!
   "Run `bb nido:land` in `dir` — the worktree's own verb, so the gate that runs is the one the
-   change carries — answering its result. Its output is passed through as it prints. It acts for
-   this process's clutch: the worktree lies outside the home, so it would resolve none from its
-   cwd."
+   change carries — answering its result (`push-main-answer`). Its output and error output are
+   passed through as they print, and kept, so a refusal is answered in the words it reported. It
+   acts for this process's clutch: the worktree lies outside the home, so it would resolve none
+   from its cwd."
   [dir]
   (if (str/blank? (str dir))
     (refusal "a :push-main landing needs the workstream's worktree, and none was given")
-    (let [{:keys [exit]} @(p/process ["bb" "nido:land"] {:dir (str dir) :inherit true
-                                                              :extra-env (clutch/child-env)})]
-      (if (zero? exit)
-        {:status :ok :via :push}
-        (refusal (str "bb nido:land exited " exit " — its own output says why"))))))
+    (let [kept (atom [])
+          proc (p/process ["bb" "nido:land"] {:dir (str dir) :in :inherit
+                                               :extra-env (clutch/child-env)})
+          outs [(pass-through! (:out proc) *out* kept) (pass-through! (:err proc) *err* kept)]
+          {:keys [exit]} @proc]
+      (run! deref outs)
+      (push-main-answer @kept exit))))
 
 (defn- parse-ref
   "A :github ref `owner/repo#n` as {:id :repo :n}, or nil when it is not one. :id is the ref as

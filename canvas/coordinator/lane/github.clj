@@ -30,6 +30,8 @@
   (Operation on-queue-step!
     "Consume one merge-queue-step event of a project: on the workstream one of whose
      landings submitted that PR — whether or not a later phase opened or it was reopened since — append :landing :queued for an add and :ejected for a removal whose reason
-     is not the PR's merge, at most once per GitHub event id. Writes nothing outside the ledger."
+     is not the PR's merge, at most once per GitHub event id; an :ejected recorded on a workstream
+     whose core holds the :merge grant also posts a notice keyed by that event id to the
+     workstream's core ([refusal-heard-by-the-conductor])."
     {:signature [:=> [:catn [:project ProjectName] [:step :map]] :any]
      :delegates [workstream/append-entry-once!]}))

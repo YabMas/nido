@@ -894,22 +894,35 @@
   (let [sentence (if (str/blank? (str detail)) "refused, with no reason given" (str detail))]
     (if (str/blank? (str github)) sentence (str sentence " GitHub said: " (str/trim (str github))))))
 
+(defn- warn-unrecorded [why]
+  (binding [*out* *err*]
+    (println (str "pr:land · the landing step could not be recorded: " why))))
+
+(defn- record-refusal!
+  "Append the refusal land! — or pr-land* itself — answered `r` in, as the landing's :refused step
+   in `refusal-words`, of PR `pr` when there is one. The person's :merge grant is left held
+   (`ws/append-landing-refused!`). Best-effort, as `record-landing-step!` is."
+  [project ws-id pr r]
+  (try
+    (let [out (ws/append-landing-refused! project ws-id
+                                          (cond-> {:format :landing :step :refused :words (refusal-words r)}
+                                            pr (assoc :pr pr)))]
+      (when (map? out) (warn-unrecorded (pr-str (:refused out)))))
+    (catch Exception e (warn-unrecorded (ex-message e)))))
+
 (defn- record-landing-step!
   "Append what land! answered for PR `pr` as the landing's step: :submitted, with how the PR was
-   handed over, or :refused, in `refusal-words` — of no PR when `pr` is nil, since a workstream
+   handed over, or :refused (`record-refusal!`) — of no PR when `pr` is nil, since a workstream
    that records none is refused too. Best-effort — the landing has already happened or
    not, and a record that could not be written is warned about, never a reason to report it
-   otherwise. A :push-main landing records none here: bb nido:land records its :merged itself."
+   otherwise."
   [project ws-id pr {:keys [status via] :as r}]
-  (try
-    (ws/append-entry! project ws-id {:kind :landing}
-                      (pr-str (if (= :ok status)
-                                {:format :landing :step :submitted :pr pr :via via}
-                                (cond-> {:format :landing :step :refused :words (refusal-words r)}
-                                  pr (assoc :pr pr)))))
-    (catch Exception e
-      (binding [*out* *err*]
-        (println (str "pr:land · the landing step could not be recorded: " (ex-message e)))))))
+  (if (= :ok status)
+    (try
+      (ws/append-entry! project ws-id {:kind :landing}
+                        (pr-str {:format :landing :step :submitted :pr pr :via via}))
+      (catch Exception e (warn-unrecorded (ex-message e))))
+    (record-refusal! project ws-id pr r)))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   pr-land*
@@ -918,10 +931,16 @@
    (landing/names-pr?), land! is handed the workstream's own :github refs as :prs and settles
    which one lands; a :pr — `owner/repo#n`, or `n` when one ref has that number — names it
    instead, and must be the workstream's own PR (`ws/own-pr`): one it does not record is refused
-   before anything runs. The step is recorded against the PR land! answered for, else against the
-   refs it considered, else — a workstream with no PR — against none. A :push-main landing takes
-   no :pr and runs in the session's worktree. A directory in no session's workstream is refused.
-   The workstream is read from the directory and never named, so this lands no other workstream."
+   before anything runs. A :push-main landing takes no :pr and runs in the session's worktree.
+   A directory in no session's workstream is refused.
+
+   What land! answered is recorded on the workstream: an ok as the :submitted step where the
+   landing names a PR (a :push-main landing's :merged is bb nido:land's to record), and every
+   refusal — land!'s by any procedure, and this verb's own of a PR that is not the workstream's —
+   as one :refused step in the words it is answered in, which leaves the person's :merge grant
+   held. The step is recorded against the PR land! answered for, else against the refs it
+   considered, else — a workstream with no PR — against none. The workstream is read from the
+   directory and never named, so this lands no other workstream."
   [{:keys [pr]}]
   (let [cwd    (System/getProperty "user.dir")
         [p id] (or (stages/project+ws-from-cwd cwd)
@@ -937,14 +956,18 @@
             prs (mapv :id (filter #(= :github (:adapter %)) (:external-refs w)))
             ref (when (some? pr) (ws/own-pr w (str pr)))]
         (when (and (some? pr) (not ref))
-          (throw (ex-info (str "PR " (pr-str pr) " is not one workstream " id " records as its own; its PRs: "
-                               (or (some->> prs seq (str/join ", ")) "none"))
-                          {:reason :not-own :pr pr :ws-id id})))
+          (let [msg (str "PR " (pr-str pr) " is not one workstream " id " records as its own; its PRs: "
+                         (or (some->> prs seq (str/join ", ")) "none"))]
+            (record-refusal! p id nil {:error :refused :detail msg})
+            (throw (ex-info msg {:reason :not-own :pr pr :ws-id id}))))
         (let [r  (landing/land! p id (cond-> {:prs prs} ref (assoc :pr (:id ref))))
               on (or (:pr r) (some->> prs seq (str/join ", ")))]
           (record-landing-step! p id on r)
           r))
-      (landing/land! p id {:dir (worktree-of cwd)}))))
+      (let [r (landing/land! p id {:dir (worktree-of cwd)})]
+        (when-not (= :ok (:status r))
+          (record-refusal! p id nil r))
+        r))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   pr-land-cmd

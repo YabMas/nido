@@ -1,0 +1,57 @@
+(ns canvas.claims.land-refusal
+  "The claims the land-refusal design commits nido to: once the person presses Land, the landing is
+   nido's to finish. Every refused Land is recorded on the workstream whatever procedure it lands by
+   and keeps the person's grant; it takes the workstream off release candidate, to a unit turn that
+   rebases onto origin's main, re-runs the tests and checks and lands again — back to the person
+   only when the unit names the goal condition or design claim at stake, or at the third refusal in
+   a row, when the person is asked to try again or send it back — never offered Land again.
+
+   Each Claim's name is the claim's id, its docstring the statement, and its :about the elements
+   it is about — the same three the design record states, which the landing check compares."
+  (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.lane.drive :as drive]
+            [canvas.coordinator.lane.github :refer [lane-github-merge]]
+            [canvas.coordinator.lane.landing :refer [land!]]
+            [canvas.coordinator.lane.reentry :refer [lane-reentry]]
+            [canvas.coordinator.record.workstream :refer [append-landing-refused!]]
+            [canvas.coordinator.report :refer [coordinator-report]]
+            [canvas.coordinator.work :refer [coordinator-work]]
+            [canvas.core.buffer :refer [brief]]
+            [canvas.tasks.nido-land :as nido-land]
+            [canvas.tasks.nido-workstream :refer [pr-land* send-back*]]))
+
+(Claim refusal-recorded-for-every-procedure
+  "Every refusal pr-land* answers for the workstream it resolved — land!'s refusal by any procedure, :push-main included, and its own refusal of a PR that is not the workstream's own — is appended as one :landing :refused entry whose :words are the words that refusal was answered in."
+  {:about [pr-land* append-landing-refused!] :evidence "round"})
+
+(Claim push-main-refusal-carried
+  "For :push-main, land! runs bb nido:land passing its output through as it prints while keeping it. A run that printed a `land pushed · ` line is answered ok whatever its exit code — main took it, and a failed recording or core upgrade after the push is no refusal. Any other non-zero run is answered as a refusal in the words it reported: the `land REFUSED · ` and way-out lines it printed; else — a run that failed before the gate answered, such as the worktree's own code failing to load — the last lines of its output, error output included — never the exit code alone."
+  {:about [land! nido-land/land] :evidence "round"})
+
+(Claim refused-candidate-leaves-release
+  "lane-pipeline places :landing-refused where it would otherwise place :land-granted, :release-candidate or :published, while the workstream's current landing — its :refused entries written after its newest :merged, :phase-gate, :reopened and :sent-back, and its :ejected entries that name a PR a :submitted written after that boundary names and are written after that :submitted, which lane-pipeline reads off the ledger itself; a refusal outside it is history and places nothing — holds a refusal newer than its newest :submitted and than every :merge grant the ledger records unspent; that refusal is what placed it. The refusals in a row are those of the current landing written after its newest :renewed; a :submitted does not start them again. Its next is {:stage :clear-refusal :mode :working-copy} while fewer than three are in a row, and {:stage :answer-refusal :mode :human} from the third on."
+  {:about [drive/lane-pipeline drive/of lane-reentry] :evidence "round"})
+
+(Claim refusal-words
+  "coordinator-report answers the words of a :landing entry that places :landing-refused, the one reading both the brief and the row quote: a :refused entry's :words; for an :ejected entry, a sentence saying the merge queue removed its PR, followed by GitHub's :reason where the entry carries one, or saying GitHub gave no reason where it carries none."
+  {:about [coordinator-report] :evidence "round"})
+
+(Claim conductor-told-the-refusal
+  "At :landing-refused, a conductor's brief quotes the refusal's words [refusal-words] verbatim and never tells the conductor the workstream is a release candidate or that nothing is owed. With the core holding the :merge grant and fewer than three refusals in a row, it directs, without asking the person, the unit whose working copy holds the change to fetch, rebase onto main@origin — for a PR, rebase its branch onto its base and push it — resolve the conflicts, run bb nido:test and bb nido:land:check (for a PR project, the project's own checks), then run nido:workstream:pr:land again and report what it printed; and to ask the person through the core instead of landing only when it can name the intent's done-when condition or the design claim, by id, that clearing the refusal would break, naming it in the ask. From the third refusal in a row, or with no grant held, it says the move is the person's and directs no unit."
+  {:about [brief] :evidence "round"})
+
+(Claim person-sees-the-refusal
+  "coordinator-work places a refused workstream's row at :landing-refused, never :land-granted or :release-candidate, carrying the refusal's words [refusal-words] verbatim, and never offers Land on it while the core holds the :merge grant. With the grant held and fewer than three refusals in a row the row reads as nido clearing the refusal and does not need the person. From the third, with the grant held, it needs the person, quoting the words of each refusal in the row, and offers Try again — which appends a :landing :renewed, the person's act, leaving the grant held, so the refusals in a row start again — and Send back. With no grant held — a landing the person ran without pressing Land — the person owes the move and is offered Land."
+  {:about [coordinator-work] :evidence "round"})
+
+(Claim sent-back-restarts
+  "A :sent-back — written only from :release-candidate, :published, :land-granted or :landing-refused, by the conductor's send_back tool on the person's words — is a restart: no trail record before it is a stage passed, and in the same core commit it spends the :merge grant the core held."
+  {:about [send-back* lane-reentry] :evidence "round"})
+
+(Claim refused-landing-replayed
+  "A test replays ws-20261202-851db1 — a Land on a :push-main workstream refused because its copy conflicts with origin's main over eight files, the grant held — and finds that the next conductor brief directs a unit to rebase onto main@origin, resolve, re-check and run pr:land again, reads neither 'ready to land' nor 'Owed: nothing', and that the workstream's board row neither reads :release-candidate or :land-granted nor offers Land."
+  {:about [brief coordinator-work drive/of] :evidence "test"})
+
+(Claim refusal-heard-by-the-conductor
+  "Two landing records are followed by no unit turn's end, so each posts a notice to the workstream's core, keyed by that record, which wakes the conductor with no person's action: an :ejected that on-queue-step! records on a workstream whose core holds the :merge grant, keyed by GitHub's event id for the step; and the :renewed the person's Try again records, keyed by that entry."
+  {:about [lane-github-merge coordinator-work] :evidence "round"})

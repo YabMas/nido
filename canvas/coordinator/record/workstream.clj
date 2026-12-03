@@ -347,6 +347,11 @@
      seq committed, or a refusal — the ledger moved, or the core refused — having written nothing."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:expected-seq :int] [:sent-back :map] [:opts :map]] [:or :int :map]]
      :delegates [append-lock-path read-ws client/command! report/entry-payload]})
+  (Operation append-landing-refused!
+    "Append a :landing :refused, under the workstream's lock, leaving the core's :merge grant held.
+     Answers the seq committed, or a refusal, having written nothing."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:refused :map]] [:or :int :map]]
+     :delegates [append-lock-path read-ws report/entry-payload]})
   (Operation open-phase!
     "Append a :phase-gate and reopen the workstream, under its lock and in one write of the
      record — the kind's one writer. Refused unless the workstream is closed :between-phases, the evidence is not blank, and the
