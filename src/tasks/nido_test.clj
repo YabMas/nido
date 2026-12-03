@@ -229,20 +229,25 @@
   []
   (str (fs/path (core/nido-home) "test-timings.edn")))
 
+(defn- recorded-times
+  "The times record `m` holds, symbol → ms, or none when it is not a record of them."
+  [m]
+  (if (map? m)
+    (into {} (filter (fn [[k v]] (and (symbol? k) (int? v)))) m)
+    {}))
+
 (defn- read-timings
   "The recorded times, symbol → ms, or none when there is no record or it cannot be read."
   []
-  (let [m (try (io/read-edn (timings-path)) (catch Exception _ nil))]
-    (if (map? m)
-      (into {} (filter (fn [[k v]] (and (symbol? k) (int? v)))) m)
-      {})))
+  (recorded-times (try (io/read-edn (timings-path)) (catch Exception _ nil))))
 
 (defn- record-timings!
   "Keep `times` in the caller's record, over the times it held for the same namespaces, keeping
-   every other namespace's."
+   every other namespace's — read and written under the record's lock, so a run from the same home
+   ending meanwhile loses none of its own."
   [times]
   (when (seq times)
-    (try (io/write-edn! (timings-path) (merge (read-timings) times))
+    (try (io/update-edn! (timings-path) #(merge (recorded-times %) times))
          (catch Exception e
            (binding [*out* *err*]
              (println (str "bb nido:test: could not record the namespaces' times: " (ex-message e))))))))

@@ -798,12 +798,11 @@
 
 ;; ---- read-only layers -----------------------------------------------------
 
-(defn- two-layer-repo!
-  "A repo with `main`, and above it the layers `s--lower` and `s--upper`, the working copy on
-   top."
-  []
-  (let [root (fs/create-temp-dir {:prefix "nido-layers-immutable"})
-        repo (str (fs/path root "repo"))
+(defn- build-two-layer-repo!
+  "Into `root`: a repo with `main`, and above it the layers `s--lower` and `s--upper`, the
+   working copy on top."
+  [root]
+  (let [repo (str (fs/path root "repo"))
         put! (fn [f] (spit (str (fs/path repo f)) (str f "\n")))]
     (jj/jj! (str root) "git" "init" "repo")
     (put! "base") (jj/jj! repo "commit" "-m" "base")
@@ -811,8 +810,14 @@
     (put! "lower") (jj/jj! repo "commit" "-m" "lower")
     (jj/jj! repo "bookmark" "create" "s--lower" "-r" "@-")
     (put! "upper") (jj/jj! repo "commit" "-m" "upper")
-    (jj/jj! repo "bookmark" "create" "s--upper" "-r" "@-")
-    {:root root :repo repo}))
+    (jj/jj! repo "bookmark" "create" "s--upper" "-r" "@-")))
+
+(defn- two-layer-repo!
+  "A copy of the namespace's one two-layer repo (`build-two-layer-repo!`), at a directory of the
+   caller's own, which the caller removes: {:root :repo}."
+  []
+  (let [root (repos/copy! ::two-layer-repo build-two-layer-repo!)]
+    {:root root :repo (str (fs/path root "repo"))}))
 
 (deftest no-layer-is-read-only-on-a-branch-jj-holds-nothing-of
   (let [{:keys [root repo]} (two-layer-repo!)]

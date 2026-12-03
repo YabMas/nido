@@ -11,7 +11,8 @@
    [nido.review.digest :as digest]
    [nido.review.layers :as layers]
    [nido.review.settled :as settled]
-   [nido.platform.jj :as jj]))
+   [nido.platform.jj :as jj]
+   [nido.test.repos :as repos]))
 
 (def ^:private c1 {:id "c1" :property "only the aggregate sums lines"
                    :falsified-by "a second summing path"})
@@ -609,17 +610,21 @@
                "and which git step failed, since a tree with no identity settles nothing all run"))
          (finally (fs/delete-tree dir)))))
 
-(defn- jj-repo!
-  "A jj repository holding a.clj, committed, and a workspace `work` on it. Answers [root home work]."
-  []
-  (let [root (fs/create-temp-dir {:prefix "nido-settled"})
-        home (str (fs/path root "repo"))
-        work (str (fs/path root "work"))]
+(defn- build-jj-repo!
+  "Into `root`: a jj repository `repo` holding a.clj, committed, and a workspace `work` on it."
+  [root]
+  (let [home (str (fs/path root "repo"))]
     (jj/jj! (str root) "git" "init" "repo")
     (spit (str (fs/path home "a.clj")) "(ns a)")
     (jj/jj! home "commit" "-m" "base")
-    (jj/jj! home "workspace" "add" "--name" "work" work)
-    [(str root) home work]))
+    (jj/jj! home "workspace" "add" "--name" "work" (str (fs/path root "work")))))
+
+(defn- jj-repo!
+  "A copy of the namespace's one repository (`build-jj-repo!`), at a directory of the caller's
+   own, which the caller removes. Answers [root home work]."
+  []
+  (let [root (repos/copy! ::jj-repo build-jj-repo!)]
+    [root (str (fs/path root "repo")) (str (fs/path root "work"))]))
 
 (defn- loose-objects
   "Every loose object file in the git store behind the jj repository at `home`."
