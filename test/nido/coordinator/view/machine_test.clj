@@ -916,3 +916,13 @@
     (is (close? 1e5 (fig-v f)) "6 MB over the 60 s from the bucket's end to the raw reading — not over 120 s from its start")
     (is (str/includes? (str (:partial f)) "not retained")
         "when the bucket's last reading was taken is not kept, so the rate is not whole")))
+
+(deftest a-disk-total-missing-a-disk-is-partial
+  (let [disks {["sda" :disk/read-bytes nil] [{:t (t 23) :v 0} {:t (t 24) :v 15e6} {:t (t 25) :v 30e6}]
+               ["sdb" :disk/read-bytes nil] [{:t (t 22) :v 0} {:t (t 23) :v 15e6} {:t (t 25) :v 45e6}]}
+        m (sut/model (assoc input :series disks :history disks))
+        tr (trend m :disk-read)]
+    (is (close? 2e6 (fig-v (get-in m [:host :now :disk-read]))) "both disks at t25: 1 MB/s each")
+    (is (some #(and (= (t 24) (:t %)) (close? 1e6 (:v %))) (:points tr)) "only sda was read at t24")
+    (is (str/includes? (str (:partial (:max tr))) "1 of 2 have no reading at this time")
+        "sdb was read before and after t24, so its share there is missing, not 0")))

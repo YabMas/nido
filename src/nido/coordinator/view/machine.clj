@@ -510,6 +510,11 @@
                   p))
         pts))
 
+(defn- point-whys
+  "Why the partial points among `ps` missed part of what they count, each reason once."
+  [ps]
+  (vec (distinct (for [p ps :when (:partial p)] (or (:why p) "a reading missed part of what it counts")))))
+
 (defn- combine
   "Points of several series joined at the times every one of them holds, through `f` of their
    values in order."
@@ -522,19 +527,26 @@
                :when (number-ok? v)]
            (cond-> {:t t :v v}
              (:width (first ps)) (assoc :width (:width (first ps)))
-             (some :partial ps) (assoc :partial true)
-             (some :why ps) (assoc :why (some :why ps)))))))
+             (some :partial ps) (assoc :partial true :why (str/join "; " (point-whys ps))))))))
 
 (defn- summed
-  "Points of several series summed at each time any of them holds."
+  "Points of several series summed at each time any of them holds. A series is expected at every
+   time from its first point to its last; a sum missing one expected there is partial, saying how
+   many — an unread series is never counted as 0."
   [seqs]
-  (->> (apply concat seqs)
-       (group-by :t)
-       (sort-by key)
-       (mapv (fn [[t ps]] (cond-> {:t t :v (reduce + (map :v ps))}
-                            (:width (first ps)) (assoc :width (:width (first ps)))
-                            (some :partial ps) (assoc :partial true)
-                            (some :why ps) (assoc :why (some :why ps)))))))
+  (let [spans (keep #(when (seq %) [(:t (first %)) (:t (peek %))]) (map vec seqs))]
+    (->> (apply concat seqs)
+         (group-by :t)
+         (sort-by key)
+         (mapv (fn [[t ps]]
+                 (let [expected (count (filter (fn [[a b]] (<= a t b)) spans))
+                       missing (- expected (count ps))
+                       whys (cond-> (point-whys ps)
+                              (pos? missing) (conj (str missing " of " expected " have no reading at this time")))]
+                   (cond-> {:t t :v (reduce + (map :v ps))}
+                     (:width (first ps)) (assoc :width (:width (first ps)))
+                     (or (some :partial ps) (pos? missing)) (assoc :partial true)
+                     (seq whys) (assoc :why (str/join "; " whys)))))))))
 
 ;; ── the host ─────────────────────────────────────────────────────────────────
 
@@ -637,9 +649,8 @@
    partial, saying why, where a reading is or the window outruns its newest hour bucket."
   [pts values tier now max-why]
   (let [st (series/window-stats values)
-        whys (remove nil? [(when (some #(and (:partial %) (not (:why %))) pts) "some readings missed part of what they count")
-                           (some #(when (:partial %) (:why %)) pts)
-                           (unaggregated-why tier now (some->> (seq pts) (map p-end) (apply max)))])
+        whys (concat (point-whys pts)
+                     (remove nil? [(unaggregated-why tier now (some->> (seq pts) (map p-end) (apply max)))]))
         f (fn [k] (cond (zero? (:n st)) (unavailable "no reading in this window")
                         (seq whys) (partial-fig (k st) (str/join "; " whys))
                         :else (k st)))]
