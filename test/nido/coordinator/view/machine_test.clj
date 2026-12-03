@@ -979,3 +979,21 @@
     (is (close? 0.5e9 (fig-v f))
         "1 GB over its first life's 0–5 s and 2 GB over its second's 20–25 s, over 30 s — the 2 GB reading covers none of the first life")
     (is (str/includes? (str (:partial f)) "no memory reading covers 10 s of the 20 s it was live"))))
+
+(deftest a-creation-in-the-bucket-a-landing-ends-in-counts-from-zero
+  (let [H (- (* 3600000 (quot T 3600000)) (* 2 3600000))
+        m (fn [x] (+ H (* x 60000)))
+        b (fn [v] [{:t H :width 3600000 :min 0 :max v :sum v :count 1 :last v}])
+        row (-> (sut/model (-> input
+                               (assoc :history {[run-scope :unit/cpu-usec nil] (b 60e6)
+                                                [run-scope :unit/io-read-bytes nil] (b 500)}
+                                      :events [{:at (m 40) :unit run-scope :event :appeared}]
+                                      :store-from H :store-begun-by H)
+                               (assoc-in [:records :workstreams 0 :landings]
+                                         [{:at (m 20) :landed-as "a" :title "a"} {:at (m 30) :landed-as "b" :title "b"}])))
+                (get-in [:landed :rows])
+                first)]
+    (is (= "b" (:landed-as row)))
+    (is (close? 60 (fig-v (:cpu-seconds row)))
+        "created at 10:40, inside the 10:00 bucket the merge falls in and counts whole: its 60 s count from 0")
+    (is (close? 500 (fig-v (:io-read row))) "its I/O the same")))

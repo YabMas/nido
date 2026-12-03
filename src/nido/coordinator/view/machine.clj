@@ -876,25 +876,28 @@
 
 (defn- life-increase
   "One life's share of a counter's growth over [from, to]: `pts` its readings, `[a b]` the life.
-   Created in the span — `a` in [from, to), `from` moved back to the start of the bucket it falls
-   in where the span's first reading is a bucket — its counter counts from 0 at its creation, which came
+   The span is [from, to] widened to the whole of the bucket each end falls in, where the span's
+   first or last reading is a bucket, since that bucket is counted whole; every decision here — its
+   creation, its live time — reads that one widened span. Created in it — `a` in [lo, hi) — its
+   counter counts from 0 at its creation, which came
    before its first reading even where both were recorded at one time, so every reading from
-   `from` on is counted from a 0 placed before them; otherwise from its reading before the span.
+   `lo` on is counted from a 0 placed before them; otherwise from its reading before the span.
    A raw reading taken after `to` is never counted (`span-split`). Where it holds no reading in
    the span, no :increase and the whole of its live stretch in the span as :missing, so its
    unread time is still counted against what the other lives measured; nil where it was never
    live in the span."
   [pts [a b] from to newest-pass]
   (let [split (span-split pts from to)
-        ;; The span the growth is counted over: [from, to] widened to the start of the bucket
-        ;; `from` falls in, which is counted whole — so a creation inside that bucket is in it.
+        ;; The span the growth is counted over: [from, to] widened to the whole of the bucket each
+        ;; end falls in, which is counted whole — so a creation inside either bucket is in it.
         lo (if-let [p (first (second split))] (if (bucket? p) (min from (:t p)) from) from)
-        created? (and a (<= lo a) (< a to))
+        hi (if-let [p (peek (second split))] (if (bucket? p) (max to (p-end p)) to) to)
+        created? (and a (<= lo a) (< a hi))
         [before in] (if created? [nil (second (span-split pts (dec lo) to))] split)]
     (if-not (seq in)
-      (when-let [[lf lt] (first (live-spans [[a b]] from to newest-pass))]
+      (when-let [[lf lt] (first (live-spans [[a b]] lo hi newest-pass))]
         {:missing (- lt lf) :live (- lt lf)})
-      (let [[lf lt] (or (first (live-spans [[a b]] from to newest-pass)) [from from])
+      (let [[lf lt] (or (first (live-spans [[a b]] lo hi newest-pass)) [lo lo])
             ps (cond created? (into [{:t (min a (dec (:t (first in)))) :v 0}] in)
                      before (into [before] in)
                      :else in)
