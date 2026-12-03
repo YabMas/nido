@@ -112,6 +112,16 @@
    person hears the question rather than reading a status."
   3)
 
+(def class-history-members
+  "How many earlier swept members make a class a history rather than a finding:
+   at this count the class has been swept twice and comes back a third time,
+   and the warden's ruling on it is escalated (`nido.review.stages/repair-history`).
+
+   Two. Replayed over the diff runs recorded since 2026-10-15, three cut the
+   same clean runs at the same rounds and only delayed the runs that escalated
+   anyway, or let one run out its clock."
+  2)
+
 (def ^:private unfixable-after
   "How many rounds a finding may be raised in before the run gives up on it: the
    raising that follows `repair-budget` judged repairs."

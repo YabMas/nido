@@ -1790,8 +1790,10 @@ layers, it is not yours"))
     (is (str/includes? out "Name the class as the INVARIANT the defect breaks")
         "a sweep phrased by mechanism is searched by exactly that mechanism")
     (is (str/includes? out "FIX ACROSS A BOUNDARY"))
-    (is (str/includes? out "decide\n`escalate`")
-        "a park with a repair history behind it is the design in question, not one more decision")))
+    (is (str/includes? out "The loop counts these links. A finding whose class already has two swept")
+        "the links are what the escalation is counted from, so the warden is told they carry weight")
+    (is (not (str/includes? out "Before you `park`, count"))
+        "a count the warden makes only before a park is one it skips under every `fix`")))
 
 (deftest the-warden-sees-the-repair-history-of-what-it-already-raised
   (let [out (prompts/warden-prompt
@@ -1803,10 +1805,9 @@ layers, it is not yours"))
         "without the markers a warden cannot count the history it is told to count")))
 
 (deftest the-warden-counts-landed-repairs-and-last-rulings-off-the-rows
-  ;; A warden counted a PARTIAL hand-off and a fixer-named residual as failed
-  ;; repairs, and a closed false positive as one more member of a class, because
-  ;; the rows gave it titles to reconstruct a history from. The rows carry the
-  ;; count and the ruling, and the rule says which rows are left out.
+  ;; A warden counted a PARTIAL hand-off as a failed repair because the rows
+  ;; gave it titles to reconstruct a history from. The rows carry the count and
+  ;; the ruling.
   (let [out (prompts/warden-prompt
              {:findings findings :history [] :design design
               :seen [{:round 1 :id "aa11" :title "one" :repaired 2
@@ -1814,9 +1815,7 @@ layers, it is not yours"))
                      {:round 2 :id "bb22" :title "two" :class-of "aa11"
                       :last {:disposition :closed :authority "false-positive"}}]})]
     (is (str/includes? out "r1 aa11  one  [repaired 2×]  (last ruled fix)"))
-    (is (str/includes? out "[class of aa11]  (last ruled closed: false-positive)"))
-    (is (str/includes? out "Leave out a row last ruled `closed` as\nfalse-positive"))
-    (is (str/includes? out "residual, not one more member of its class"))))
+    (is (str/includes? out "[class of aa11]  (last ruled closed: false-positive)"))))
 
 (deftest recurrence-parks-on-the-loops-own-repair-budget
   ;; Ground (b) parked after one returned repair while saying "two fixes", and

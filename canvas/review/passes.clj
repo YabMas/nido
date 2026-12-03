@@ -888,6 +888,17 @@
      repair: a defect a swept fix on the same layer wrote is that sweep's class coming back,
      which needs no identity call from anyone."
     {:signature [:=> [:catn [:findings :any] [:history :any]] :any]})
+  (Operation repair-history
+    "The repair history a linked finding completes: a class with enough earlier swept, landed
+     members, or a repair of a defect a repair made on the same layer. Asked only of a finding
+     the warden gave a class link or a made-by mark."
+    {:signature [:=> [:catn [:f :any] [:history :any]] [:maybe :map]]})
+  (Operation with-repair-history
+    "Every fix or park ruling whose repair history is met, parked as a design question, with a
+     sentence each for the round's reason. The loop counts it rather than the warden, so a
+     ruling of `fix` does not set the count aside."
+    {:signature [:=> [:catn [:ruled :any] [:history :any]] :map]
+     :delegates [repair-history]})
   (Operation swept-claims
     "The design's claims a warden ruled a sweep for earlier in the run, as the reviewers are
      shown claims — a lens for the next round, so a sibling the sweep missed arrives as a

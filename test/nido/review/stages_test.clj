@@ -6904,6 +6904,85 @@
                              {:handle "b" :id "b" :sweep true :class-of "a"}]}]]
     (is (vector? (stages/with-sweep-memory [{:handle "c" :id "c" :class-of "a"}] history)))))
 
+(def ^:private class-swept-twice
+  "Two rounds each landed a swept repair of one member of a class: h1, then its
+   sibling h2."
+  [{:iter 1 :fixes [{:handed ["h1"]}]
+    :findings [{:handle "h1" :id "h1" :sweep true :disposition :fix}]}
+   {:iter 2 :fixes [{:handed ["h2"]}]
+    :findings [{:handle "h2" :id "h2" :sweep true :disposition :fix :class-of "h1"}]}])
+
+(deftest a-fix-on-a-class-swept-twice-is-escalated-not-fixed
+  ;; review-76418572: the warden named the fourth member of one class and ruled
+  ;; it `fix`, because its count was asked only before a park; seven members and
+  ;; eleven rounds later the run ended clean with the design question unasked.
+  (let [{[f] :findings escalated :escalated}
+        (stages/with-repair-history
+          [{:handle "h3" :id "h3" :disposition :fix :class-of "h2" :because "fix it"}]
+          class-swept-twice)]
+    (is (= :park (:disposition f)) "the class goes to a person, not a third fixer")
+    (is (= {:class "h1" :members ["h1" "h2"]} (:repair-history f)))
+    (is (str/includes? (:because f) "the class of h1 has 2 earlier swept members (h1, h2)")
+        "the person is told the count the escalation rests on")
+    (is (= 1 (count escalated)))))
+
+(deftest a-class-below-the-count-is-fixed-as-ruled
+  (let [ruled [{:handle "h3" :id "h3" :disposition :fix :class-of "h1"}]]
+    (is (= ruled (:findings (stages/with-repair-history ruled (subvec class-swept-twice 0 1)))))))
+
+(deftest a-member-closed-as-not-real-is-not-counted
+  (let [history (conj class-swept-twice
+                      {:iter 3 :findings [{:handle "h2" :id "h2" :disposition :closed
+                                           :authority "false-positive"}]})]
+    (is (nil? (stages/repair-history {:handle "h3" :class-of "h1"} history))
+        "a defect that was never this code's is no evidence the design produces it")))
+
+(deftest a-finding-with-no-link-or-mark-has-no-history-to-count
+  ;; A recurrence under its own handle is ground (b)'s, counted in landed repairs.
+  (is (nil? (stages/repair-history {:handle "h2" :id "h9"} class-swept-twice))))
+
+(deftest a-repair-of-a-repair-written-defect-is-escalated
+  ;; review-4aa6df82: a chain of repairs each writing the next defect was ruled
+  ;; `fix` at every link because no park was in view.
+  (let [history [{:iter 1 :fixes [{:handed ["g1"]}]
+                  :findings [{:handle "g1" :id "g1" :disposition :fix :owner-layer "a"}]}
+                 {:iter 2 :fixes [{:handed ["g2"]}]
+                  :findings [{:handle "g2" :id "g2" :disposition :fix :owner-layer "a"
+                              :introduced-by-round 1}]}]]
+    (is (= {:made-by-repair-of "g2"}
+           (stages/repair-history {:handle "g3" :introduced-by-round 2 :owner-layer "a"} history)))
+    (is (nil? (stages/repair-history {:handle "g3" :introduced-by-round 2 :owner-layer "b"} history))
+        "a repair on another layer did not write this defect")
+    (is (nil? (stages/repair-history {:handle "g3" :introduced-by-round 1 :owner-layer "a"} history))
+        "made by the repair of a defect the branch had before any fixer is one repair deep")))
+
+(deftest a-settled-ruling-is-not-reopened-by-its-history
+  (let [ruled [{:handle "h3" :id "h3" :disposition :declined :class-of "h2" :because "b"}]]
+    (is (= ruled (:findings (stages/with-repair-history ruled class-swept-twice))))))
+
+(deftest the-warden-round-escalates-on-a-met-repair-history
+  (with-redefs [agent/launch! (fn [_] {:num-turns 3 :result-error? false
+                                       :result-text (str "```json\n"
+                                                         (json/generate-string
+                                                          {:decision "continue" :reason "keep going"
+                                                           :findings [{:id "h3" :disposition "fix"
+                                                                       :sibling_of "h2" :sweep true}
+                                                                      {:id "bb22" :disposition "fix"}]})
+                                                         "\n```")})
+                stages/discover-design-record (fn [_] nil)
+                stages/project+ws-from-cwd (fn [_] nil)]
+    (let [ctx ((:run stages/warden-stage)
+               {:config {:cwd "/w" :run-id "r1"} :iter 3
+                :findings [{:id "h3" :title "a third member"} {:id "bb22" :title "unrelated"}]
+                :history class-swept-twice
+                :carry {:handles {"h1" "h1" "h2" "h2"}}})]
+      (is (= :escalate (:control ctx)) "the warden's `continue` does not outrank a met history")
+      (is (= :escalate (get-in ctx [:warden :decision])) "the report reads the round as escalated")
+      (is (str/includes? (get-in ctx [:warden :reason]) "Escalated h3 on its repair history"))
+      (is (contains? (get-in ctx [:carry :parks]) "h3") "the class is the question the person is asked")
+      (is (= [:park :fix] (map :disposition (:findings ctx)))
+          "the unrelated fix is still repaired before the run ends"))))
+
 (deftest reviewers-are-handed-the-claims-a-sweep-was-ruled-for
   ;; Three instances of one break: a sweep was ruled, two siblings were raised
   ;; by no round, and only the post-run verdict found them.

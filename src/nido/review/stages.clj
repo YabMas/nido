@@ -23,6 +23,7 @@
    [nido.review.conformance :as conformance]
    [nido.review.digest :as digest]
    [nido.review.layers :as layers]
+   [nido.review.loop :as loop]
    [nido.review.prompts :as prompts]
    [nido.session.launcher :as launcher]
    [nido.session.lifecycle :as lifecycle]
@@ -3914,6 +3915,8 @@
    contributes findings and is no layer of the stack."
   "warden")
 
+(declare with-repair-history)
+
 (defn ^{:malli/schema [:=> [:cat :Path :any :any :any :any] :map]}
   promoted-findings
   "The warden's `promote` entries as ruled findings of this round, under
@@ -4174,8 +4177,9 @@
   seen-findings
   "Every finding an earlier round raised, oldest first, as {:round :id :title},
    with `:swept`, `:made-by` (the round whose repair made it) and `:class-of`
-   where the round's ruling gave them — the repair history the warden counts
-   before it parks — and `:repaired` and `:last` where there is one.
+   where the round's ruling gave them — the repair history the warden reads
+   beside its `same_as` and `sibling_of` — and `:repaired` and `:last` where
+   there is one.
 
    `:repaired` is how many rounds landed a repair that reached the row's handle:
    `repaired-ids` of each round's fix rows, so a partial or residual hand-off,
@@ -4630,6 +4634,15 @@
                        (already-rewritten-above cwd (:toc ctx) (mapv :findings (:history ctx)))
                        ;; Last, so it sees the disposition every rule above settled on.
                        (mapv (partial designless-ruling design)))
+            {ruled :findings by-history :escalated} (with-repair-history ruled (:history ctx))
+            ;; A history met is a design question, whatever the warden decided
+            ;; about the rest of the round.
+            decision (cond-> decision
+                       (seq by-history)
+                       (assoc :decision :escalate
+                              :reason (str/join " " (remove str/blank?
+                                                            (cons (:reason decision)
+                                                                  by-history)))))
             parks (carried-parks (get-in ctx [:carry :parks] {}) ruled (:iter ctx))
             declines (carried-while-open (get-in ctx [:carry :fixer-declines] {}) ruled)
             ;; The same lifetime rule over the other channel a fixer leaves
@@ -5334,6 +5347,49 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
             k
             (recur next-k (conj seen k))))))))
 
+(defn- swept-classes
+  "The classes a landed sweep reached in `history`: `:key-of`, a finding's class
+   key (see `class-roots`); `:swept`, each class key mapped to its swept members
+   as `{:round :handle}`, oldest first; and `:by-repair`, each `[round owner-layer]`
+   mapped to the class keys that round's swept repair on that layer reached.
+
+   Only a sweep a landed fix commit named counts, so a round named here is one
+   whose sweep was carried out and survived. A round enters `:history` once its
+   warden rules, fixer or not — so a sweep ordered in a round whose fixer
+   declined, or that ran no fix stage at all, is in the history and was never
+   carried out. One that answered absent swept nothing and is skipped too, so
+   nothing here mistakes a refusal for a sweep that failed."
+  [history]
+  (let [root   (class-roots history)
+        key-of #(root (or (:class-of %) (:handle %) (:id %)))]
+    (assoc (reduce (fn [acc round]
+                     (let [repaired (into #{} (mapcat repaired-ids) (:fixes round))]
+                       (reduce (fn [a f]
+                                 (if (and (:sweep f)
+                                          (contains? repaired (or (:handle f) (:id f)))
+                                          (not (contains? fixer-close-authorities (:authority f))))
+                                   (-> a
+                                       (update-in [:swept (key-of f)] (fnil conj [])
+                                                  {:round (:iter round) :handle (or (:handle f) (:id f))})
+                                       (update-in [:by-repair [(:iter round) (:owner-layer f)]]
+                                                  (fnil conj #{}) (key-of f)))
+                                   a))
+                               acc
+                               (:findings round))))
+                   {:swept {} :by-repair {}}
+                   history)
+           :root root
+           :key-of key-of)))
+
+(defn- class-keys
+  "The swept classes `f` belongs to, by `swept-classes`: its own class key, the
+   key its handle roots to, and every class the swept repair that made it
+   reached on its owner layer."
+  [{:keys [root key-of by-repair]} f]
+  (let [n (:introduced-by-round f)]
+    (into (hash-set (key-of f) (root (or (:handle f) (:id f))))
+          (when n (get by-repair [n (:owner-layer f)])))))
+
 (defn ^{:malli/schema [:=> [:cat :any :any] :any]}
   with-sweep-memory
   "Mark each finding whose class a fixer has ALREADY swept in this run, with the
@@ -5360,42 +5416,104 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
      needs no judgement, so it carries the swept rounds of every class that
      round's fix on that layer repaired.
 
-   Only a sweep a landed fix commit named counts, so a round named here is one
-   whose sweep was carried out and survived. A round enters `:history` once its
-   warden rules, fixer or not — so a sweep ordered in a round whose fixer
-   declined, or that ran no fix stage at all, is in the history and was never
-   carried out. One that answered absent swept nothing and is skipped too, so
-   nothing here mistakes a refusal for a sweep that failed."
+   Which sweeps count is `swept-classes`'s rule."
   [findings history]
-  (let [root (class-roots history)
-        key-of #(root (or (:class-of %) (:handle %) (:id %)))
-        {:keys [swept by-repair]}
-        (reduce (fn [acc round]
-                  (let [repaired (into #{} (mapcat repaired-ids) (:fixes round))]
-                    (reduce (fn [a f]
-                              (if (and (:sweep f)
-                                       (contains? repaired (or (:handle f) (:id f)))
-                                       (not (contains? fixer-close-authorities (:authority f))))
-                                (-> a
-                                    (update-in [:swept (key-of f)] (fnil conj []) (:iter round))
-                                    (update-in [:by-repair [(:iter round) (:owner-layer f)]]
-                                               (fnil conj #{}) (key-of f)))
-                                a))
-                            acc
-                            (:findings round))))
-                {}
-                history)]
+  (let [classes (swept-classes history)]
     (mapv (fn [f]
-            (let [own     (concat (get swept (key-of f))
-                                  (get swept (root (or (:handle f) (:id f)))))
-                  n       (:introduced-by-round f)
-                  made-by (when-let [ks (and n (get by-repair [n (:owner-layer f)]))]
-                            (mapcat swept ks))
-                  rounds  (sort (distinct (concat own made-by)))]
+            (let [rounds (->> (class-keys classes f)
+                              (mapcat #(get-in classes [:swept %]))
+                              (map :round)
+                              distinct
+                              sort)]
               (if (seq rounds)
                 (assoc f :swept-before (vec rounds))
                 f)))
           findings)))
+
+(def ^:private not-a-member
+  "The authorities a close says the finding was never a defect of this code, so
+   it is no member of the class it was linked to."
+  #{"false-positive" absent-at-head "refuted-at-head" "duplicate"})
+
+(defn ^{:malli/schema [:=> [:cat :any :any] [:maybe :map]]}
+  repair-history
+  "The repair history `f` completes, or nil: `{:class <key> :members [handles]}`
+   when `loop/class-history-members` other members of a class it belongs to
+   were swept and landed in `history`, and `{:made-by-repair-of <handle>}` when the repair that
+   made `f` was the repair of a defect a repair made — on the same layer, since
+   one round repairs every layer.
+
+   Asked only of a finding that carries a class link or a made-by mark. Those
+   are the warden's own readings of where it came from; a finding with neither
+   has no history this could count."
+  [f history]
+  (when (or (:class-of f) (:introduced-by-round f))
+    (let [classes (swept-classes history)
+          own     (or (:handle f) (:id f))
+          lasts   (last-rulings history)
+          closed? #(let [r (get lasts %)]
+                     (and (= :closed (:disposition r))
+                          (contains? not-a-member (some-> (:authority r) name))))
+          [k members] (->> (class-keys classes f)
+                           (map (fn [k] [k (->> (get-in classes [:swept k])
+                                                (map :handle)
+                                                (remove #{own})
+                                                (remove closed?)
+                                                distinct
+                                                vec)]))
+                           (sort-by (comp - count second))
+                           first)
+          round   (when-let [n (:introduced-by-round f)]
+                    (some #(when (= n (:iter %)) %) history))
+          landed  (into #{} (mapcat repaired-ids) (:fixes round))
+          chain   (some (fn [g]
+                          (let [h (or (:handle g) (:id g))]
+                            (when (and (:introduced-by-round g)
+                                       (= (:owner-layer g) (:owner-layer f))
+                                       (contains? landed h))
+                              h)))
+                        (:findings round))]
+      (cond
+        (>= (count members) loop/class-history-members) {:class k :members members}
+        chain                                       {:made-by-repair-of chain}))))
+
+(defn- history-sentence
+  [{:keys [class members made-by-repair-of]}]
+  (if made-by-repair-of
+    (str "repair history: made by the repair of " made-by-repair-of
+         ", itself a defect a repair made.")
+    (str "repair history: the class of " class " has " (count members)
+         " earlier swept members (" (str/join ", " members) ").")))
+
+(defn ^{:malli/schema [:=> [:cat :any :any] :map]}
+  with-repair-history
+  "Escalate every `fix` or `park` ruling whose `repair-history` is met:
+   `{:findings ruled :escalated [sentences]}`, each escalated finding parked with
+   the history in `:repair-history` and said in `because`, and one sentence per
+   escalated finding for the round's reason.
+
+   A class that keeps coming back under sweeps is one the design keeps
+   producing, and another fixer only enumerates it again. Counted here rather
+   than by the warden, whose rulings are what the count is about: it reads the
+   count as a question about the disposition in front of it, and a `fix` it has
+   already chosen answers that question for it."
+  [ruled history]
+  (let [out (mapv (fn [f]
+                    (if-let [h (and (contains? #{:fix :park} (:disposition f))
+                                    (repair-history f history))]
+                      (assoc f
+                             :disposition :park
+                             :repair-history h
+                             :because (str/join " " (remove str/blank?
+                                                            [(:because f) (str "Its " (history-sentence h))
+                                                             "A design question, not one more repair."])))
+                      f))
+                  ruled)]
+    {:findings  out
+     :escalated (into [] (comp (filter :repair-history)
+                               (map #(str "Escalated " (or (:handle %) (:id %)) " on its "
+                                          (history-sentence (:repair-history %)))))
+                      out)}))
 
 (defn- owned-by
   "The label of the layer a finding is worked under: its `owner-layer` where

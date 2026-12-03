@@ -2197,15 +2197,14 @@
 
    The markers are the repair history, and they are here because the two
    questions the warden is asked beside `same_as` — `sibling_of`, and whether
-   a park has a history behind it — are about what earlier rounds DID to a
+   a recurrence has spent its repairs — are about what earlier rounds DID to a
    finding, which the titles do not carry. Without them a warden judged one
    class sibling, sibling, same across three rounds, and parked a sixth
    finding from one design gap as though it were the first.
 
    `repaired N×` is the count of landed repairs recurrence spends its budget
    against, and `last ruled` is how the row was left — so the count the warden
-   is asked to make is read off the rows rather than reconstructed, and a row
-   closed as not real is not counted as one more member of its class."
+   is asked to make is read off the rows rather than reconstructed."
   [seen inherited]
   (when (or (seq seen) (seq inherited))
     (str "ALREADY RAISED IN AN EARLIER ROUND — the pool `same_as` and\n"
@@ -2830,22 +2829,11 @@
    "A defect a repair wrote is the sweep's class when that repair was swept\n"
    "and it breaks the same invariant: give it `sibling_of` as well. The loop\n"
    "already reads that from the round number, so the link only has to be\n"
-   "right, not remembered.\n\n"
-   "A REPAIR HISTORY — when a park is not enough\n"
-   "ALREADY RAISED below marks each earlier finding that was swept, that a\n"
-   "repair made, the class it belongs to, how many repairs landed on it and how\n"
-   "it was last ruled. Before you `park`, count the findings there on the same\n"
-   "invariant or class as this one. Leave out a row last ruled `closed` as\n"
-   "false-positive, absent-at-head or duplicate: it is not a defect of this\n"
-   "code. Leave out a SIBLING a fixer named inside the finding it had just\n"
-   "repaired — same defect, a file that repair edited: it is that finding's\n"
-   "residual, not one more member of its class. Two or more,\n"
-   "or a defect a repair wrote while repairing a defect a repair wrote, is\n"
-   "a history the design keeps producing rather than one finding: decide\n"
-   "`escalate`, naming the invariant, instead of parking it as one more\n"
-   "decision. Say the count in your reason. A `last run` row whose layer has\n"
-   "changed since it was raised is a reading of code that may be gone: count\n"
-   "it only where this round's code still holds the defect.\n\n"
+   "right, not remembered.\n"
+   "The loop counts these links. A finding whose class already has "
+   (get {1 "one" 2 "two" 3 "three" 4 "four"} loop/class-history-members) " swept\n"
+   "members, or that a repair wrote while repairing a defect a repair wrote,\n"
+   "is escalated as a question about the design whatever you rule it.\n\n"
    (disposition-block)
    "Each finding carries a reach the reviewer assigned, and the reviewer was\n"
    "holding the same design record you are: local (the design settles it and the\n"
