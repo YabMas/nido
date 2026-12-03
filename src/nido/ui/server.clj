@@ -623,8 +623,14 @@
                                  (when status (str " " status)))
     nil))
 
+(def ^:dynamic *run-resolve*
+  "How gate-resolve! runs a resolve it started: handed the resolve as a function of no arguments,
+   it runs it off the request thread — a background future. A test seam: a test binds it to call
+   the function in place, so the resolve has settled when the request answers."
+  (fn [f] (future (f))))
+
 (defn- gate-resolve!
-  "Run work/resolve-gate! on a background thread, tracking optimistic state per
+  "Run work/resolve-gate! through `*run-resolve*` — on a background thread — tracking optimistic state per
    (project,ws-id) so the inbox/pane reflect 'working…' until it settles.
    Returns true if it actually started a resolve, false if the guard dropped it.
 
@@ -650,13 +656,14 @@
       (do
         (dev/set-app-state! k (if (or (= :reply action-id) (work/option-action? action-id))
                                 :resuming :resolving))
-        (future
-          (try
-            (if-let [msg (resolve-failure-msg (work/resolve-gate! project ws-id action-id input))]
-              (dev/set-app-state! k :failed msg)
-              (dev/clear-app-state! k))
-            (catch Exception e
-              (dev/set-app-state! k :failed (or (:reason (ex-data e)) (ex-message e))))))
+        (*run-resolve*
+         (fn []
+           (try
+             (if-let [msg (resolve-failure-msg (work/resolve-gate! project ws-id action-id input))]
+               (dev/set-app-state! k :failed msg)
+               (dev/clear-app-state! k))
+             (catch Exception e
+               (dev/set-app-state! k :failed (or (:reason (ex-data e)) (ex-message e)))))))
         true))))
 
 (defn- card-answers

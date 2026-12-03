@@ -1,6 +1,6 @@
 (ns nido.ui.server-test
   (:require [clojure.edn]
-            [clojure.test :refer [deftest is testing]]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [clojure.string :as str]
             [hiccup2.core]
             [nido.session.chat]
@@ -16,6 +16,21 @@
             [nido.platform.process :as proc]
             [nido.coordinator.work]
             [nido.platform.project :as project]))
+
+;; A gate resolve runs on a future of its own, as it does in the dashboard; each one a test starts
+;; is kept, so the test waits for the resolves themselves rather than for a guessed while.
+(def ^:private resolving (atom []))
+
+(use-fixtures :each
+  (fn [t]
+    (reset! resolving [])
+    (binding [server/*run-resolve* (fn [f] (let [fu (future (f))] (swap! resolving conj fu) fu))]
+      (t))))
+
+(defn- settled!
+  "Wait for every gate resolve this test has started to finish."
+  []
+  (doseq [f @resolving] (deref f 10000 nil)))
 
 (deftest slow-request-log-logs-only-what-crosses-the-threshold
   ;; The handler is timed, not stubbed with a fake clock: the threshold is read
@@ -131,7 +146,7 @@
     (with-redefs [nido.coordinator.work/resolve-gate! (fn [p w a & [in]] (swap! calls conj [p w a in]) {:decision :dropped})
                   nido.coordinator.work/read-gates    (fn [] {:gates [] :unavailable {}})]
       (let [resp (server/handle-request {:request-method :post :uri "/workstreams/brian/ws-1/gate/skip"})]
-        (Thread/sleep 50)   ; resolve runs on a background future
+        (settled!)
         (is (= [["brian" "ws-1" :skip nil]] @calls))
         (is (str/includes? (get-in resp [:headers "Content-Type"]) "text/event-stream"))))))
 
@@ -140,7 +155,7 @@
     (with-redefs [nido.coordinator.work/resolve-gate! (fn [p w a & [in]] (swap! calls conj [p w a in]) {:resumed "auto"})
                   nido.coordinator.work/read-gates    (fn [] {:gates [] :unavailable {}})]
       (let [resp (server/handle-request {:request-method :post :uri "/workstreams/brian/ws-1/gate/apply"})]
-        (Thread/sleep 50)   ; resolve runs on a background future
+        (settled!)
         (is (= 200 (:status resp)))
         (is (= [["brian" "ws-1" :apply nil]] @calls)
             "apply posts with no input — resolve-gate! supplies the canned verb")))))
@@ -151,7 +166,7 @@
                   nido.coordinator.work/read-gates    (fn [] {:gates [] :unavailable {}})]
       (let [body (java.io.ByteArrayInputStream. (.getBytes "{\"ask_bar\":{\"ws_1\":{\"reply\":\"do the fix\"}}}"))]
         (server/handle-request {:request-method :post :uri "/workstreams/brian/ws-1/gate/reply" :body body})
-        (Thread/sleep 50)
+        (settled!)
         (is (= [["brian" "ws-1" :reply "do the fix"]] @calls))))))
 
 (deftest post-gate-option-passes-the-rendered-entry-position
@@ -165,8 +180,8 @@
       (server/handle-request {:request-method :post
                               :uri "/workstreams/brian/ws-2/gate/option-b"
                               :query-string "entry=4"})
-      ;; Each resolves on a future of its own, so they finish in either order, and late under load.
-      (loop [n 100] (when (and (< (count @calls) 2) (pos? n)) (Thread/sleep 50) (recur (dec n))))
+      ;; Each resolves on a future of its own, so they finish in either order: both are awaited.
+      (settled!)
       (is (= #{["brian" "ws-1" :option-a 4] ["brian" "ws-2" :option-b 4]} (set @calls))
           "both gate routes forward the position the button was rendered at —
            resolve-gate! refuses a letter whose report the ledger has moved past"))))
@@ -175,7 +190,7 @@
   (with-redefs [nido.coordinator.work/resolve-gate! (fn [& _] {:resumed "auto"})]
     (let [body (java.io.ByteArrayInputStream. (.getBytes "{\"ask_bar\":{\"ws_1\":{\"reply\":\"apply\"}}}"))
           resp (server/handle-request {:request-method :post :uri "/workstreams/brian/ws-1/gate/reply" :body body})]
-      (Thread/sleep 50)
+      (settled!)
       (is (str/includes? (:body resp) "Resuming"))
       (is (str/includes? (:body resp) "ws-pane")))))
 
@@ -235,7 +250,7 @@
 (deftest post-gate-mutation-returns-confirm-pane-with-follow-links
   (with-redefs [nido.coordinator.work/resolve-gate! (fn [& _] {:decision :promote})]
     (let [resp (server/handle-request {:request-method :post :uri "/workstreams/brian/ws-1/gate/promote"})]
-      (Thread/sleep 50)
+      (settled!)
       (is (str/includes? (:body resp) "ws-pane"))
       (is (str/includes? (:body resp) "Promoting"))
       (is (str/includes? (:body resp) "/workstreams/brian/ws-1"))
@@ -248,7 +263,7 @@
   (with-redefs [nido.coordinator.work/resolve-gate! (fn [& _] {:decision :notion-failed :error :server})]
     (try
       (#'server/gate-resolve! "brian" "ws-notion-fail" :apply nil)
-      (Thread/sleep 50)   ; resolve runs on a background future
+      (settled!)
       (is (= {:state :failed :error-msg "Apply failed: server"}
              (dev/current-app-state "brian/ws-notion-fail")))
       (finally (dev/clear-app-state! "brian/ws-notion-fail")))))
@@ -259,7 +274,7 @@
   (with-redefs [nido.coordinator.work/resolve-gate! (fn [& _] {:decision :error :error :http :status 400})]
     (try
       (#'server/gate-resolve! "brian" "ws-http-fail" :apply nil)
-      (Thread/sleep 50)
+      (settled!)
       (is (= {:state :failed :error-msg "Apply failed: http 400"}
              (dev/current-app-state "brian/ws-http-fail")))
       (finally (dev/clear-app-state! "brian/ws-http-fail")))))
@@ -272,7 +287,7 @@
   (with-redefs [nido.coordinator.work/resolve-gate! (fn [& _] {:decision :no-workstream})]
     (try
       (#'server/gate-resolve! "brian" "pg-orphan" :restore nil)
-      (Thread/sleep 50)
+      (settled!)
       (is (= {:state :failed
               :error-msg "Nothing happened — no workstream or ticket behind this row."}
              (dev/current-app-state "brian/pg-orphan")))
@@ -315,7 +330,7 @@
   (with-redefs [nido.coordinator.work/resolve-gate! (fn [& _] {:decision :applied})]
     (try
       (#'server/gate-resolve! "brian" "ws-notion-ok" :apply nil)
-      (Thread/sleep 50)
+      (settled!)
       (is (nil? (dev/current-app-state "brian/ws-notion-ok")))
       (finally (dev/clear-app-state! "brian/ws-notion-ok")))))
 
@@ -599,7 +614,7 @@
                   nido.coordinator.work/read-gates    (fn [] {:gates [] :unavailable {}})]
       (let [resp (server/handle-request
                   {:request-method :post :uri "/workstreams/brian/ws-1/gate/promote"})]
-        (Thread/sleep 50)   ; resolve runs on a background future
+        (settled!)
         (is (= 200 (:status resp)))
         (is (= [["brian" "ws-1" :promote nil]] @calls))
         (is (str/includes? (:body resp) "ws-pane") "confirmation patches the overview pane")
@@ -610,7 +625,7 @@
     (with-redefs [nido.coordinator.work/resolve-gate! (fn [p w a & [in]] (swap! calls conj [p w a in]) {:decision :dismissed})
                   nido.coordinator.work/read-gates    (fn [] {:gates [] :unavailable {}})]
       (server/handle-request {:request-method :post :uri "/workstreams/brian/ws-1/gate/drop"})
-      (Thread/sleep 50)
+      (settled!)
       (is (= [["brian" "ws-1" :drop nil]] @calls)))))
 
 (deftest pending-resolve-keys-returns-slash-keys
@@ -697,7 +712,7 @@
                   nido.coordinator.work/read-gates    (fn [] {:gates [] :unavailable {}})]
       (let [body (java.io.ByteArrayInputStream. (.getBytes "{\"ask_bar\":{\"ws_1\":{\"reply\":\"do the fix\"}}}"))]
         (server/handle-request {:request-method :post :uri "/workstreams/brian/ws-1/gate/reply" :body body})
-        (Thread/sleep 50)
+        (settled!)
         (is (= [["brian" "ws-1" :reply "do the fix"]] @calls)
             "pane Reply resumes the parked agent with the textarea input")))))
 
@@ -731,7 +746,7 @@
       (let [resp (server/handle-request
                   {:request-method :post
                    :uri "/workstreams/brian/pg-bare/gate/start-triage"})]
-        (Thread/sleep 50)
+        (settled!)
         (is (= 200 (:status resp)) "still answers the POST")
         (is (zero? @calls) "but does not resolve a second time while one is in flight")))))
 
@@ -742,7 +757,7 @@
                   nido.coordinator.work/resolve-gate! (fn [& _] (swap! calls inc) {:decision :triaging})]
       (server/handle-request {:request-method :post
                               :uri "/workstreams/brian/pg-bare/gate/start-triage"})
-      (Thread/sleep 50)
+      (settled!)
       (is (= 1 @calls)))))
 
 ;; Fix 3: the in-flight guard is keyed per WORKSTREAM, not per action, so a
@@ -768,7 +783,7 @@
     (let [resp (server/handle-request
                 {:request-method :post
                  :uri "/workstreams/brian/pg-bare/gate/dismiss"})]
-      (Thread/sleep 50)
+      (settled!)
       (is (= 200 (:status resp)))
       (is (str/includes? (:body resp) "Dismissed — off your radar")
           "the normal path still shows the success confirmation"))))
@@ -796,7 +811,7 @@
                               :query-string "entry=6"
                               :body (java.io.ByteArrayInputStream.
                                      (.getBytes "{\"ask\":{\"ws_qc\":{\"step\":1,\"answers\":{\"q0\":\"B\",\"q1\":\"\",\"q2\":\"A\"}}}}"))})
-      (Thread/sleep 50)
+      (settled!)
       (is (= [["brian" "ws-qc" :apply {:seq 6 :answers ["B" nil "A"]}]] @calls)
           "the card's answers arrive one per question, in order, a blank kept as nil —
            and the body is read once, so the position and the answers both survive"))))
@@ -811,7 +826,7 @@
                                      (.getBytes (str "{\"ask\":{\"ws_qc\":{\"step\":2,"
                                                      "\"answers\":{\"q0\":\"A\",\"q1\":\"\",\"q2\":\"\"},"
                                                      "\"words\":{\"q0\":\"\",\"q1\":\"Yes, for now\",\"q2\":\"\"}}}}")))})
-      (Thread/sleep 50)
+      (settled!)
       (is (= [["brian" "ws-qc" :answer-questions {:seq 8 :answers [{:letter "A"} {:note "Yes, for now"} {}]}]]
              @calls)
           "one pick per question, in order: the letter chosen, the words written as its note, or left open"))))
@@ -826,7 +841,7 @@
                                      (.getBytes (str "{\"ask\":{\"ws_qc\":{\"step\":0,"
                                                      "\"answers\":{\"q0\":\"B\",\"q1\":\"\",\"q2\":\"A\",\"q3\":\"\"},"
                                                      "\"notes\":{\"q0\":\"  only after the demo \",\"q1\":\"the question misses the point\",\"q2\":\"   \",\"q3\":\"\"}}}}")))})
-      (Thread/sleep 50)
+      (settled!)
       (is (= [["brian" "ws-qc" :answer-questions
                {:seq 8 :answers [{:letter "B" :note "only after the demo"}
                                  {:note "the question misses the point"}
@@ -841,7 +856,7 @@
                   nido.coordinator.work/read-gates    (fn [] {:gates [] :unavailable {}})]
       (server/handle-request {:request-method :post :uri "/workstreams/brian/ws-old/gate/apply"
                               :query-string "entry=3"})
-      (Thread/sleep 50)
+      (settled!)
       (is (= [["brian" "ws-old" :apply 3]] @calls)))))
 
 (deftest every-page-carries-the-side-chats-of-its-place

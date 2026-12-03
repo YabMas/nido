@@ -114,6 +114,25 @@
         (is (map? conn) "answered once the agent starts, it connects")
         (when (map? conn) (acp/close! conn))))))
 
+(deftest await-answer-times-out-on-time
+  ;; The deadline ends the wait, not the next second's reading of held?.
+  (let [await-answer #'acp/await-answer
+        t0           (System/nanoTime)
+        r            (await-answer (promise) 200 (constantly false))
+        ms           (/ (- (System/nanoTime) t0) 1e6)]
+    (is (= ::acp/timeout r))
+    (is (<= 200 ms 300) (str "a 200ms wait timed out after " ms "ms"))))
+
+(deftest a-request-times-out-on-time
+  (let [{:keys [streams]} (fake-agent (constantly nil))]
+    (with-redefs [acp/request-timeout-ms 200
+                  acp/open-process       (fn [_] streams)]
+      (let [t0 (System/nanoTime)
+            e  (try (acp/connect! {:command ["x"]}) nil (catch clojure.lang.ExceptionInfo e e))
+            ms (/ (- (System/nanoTime) t0) 1e6)]
+        (is (re-find #"initialize timed out" (str (ex-message e))))
+        (is (<= 200 ms 300) (str "a 200ms request threw after " ms "ms"))))))
+
 (deftest a-connect-that-fails-destroys-its-process
   (let [{:keys [streams]} (fake-agent (constantly nil))
         destroyed (promise)]

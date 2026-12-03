@@ -1,7 +1,7 @@
 (ns tasks.nido-admission
   "Bb task entry points for the memory admission gate.
 
-     bb nido:admission:run :kind :fukan [:nested-in <lease-id> | :held <lease-id>] [:priority n] [:first-measurement true] -- <argv…>
+     bb nido:admission:run :kind :fukan [:nested-in <lease-id> | :held <lease-id>] [:priority n] [:first-measurement true] [:end-grace-ms n] -- <argv…>
      bb nido:admission:status
 
    `wrap-command` runs `run` as `bb --classpath <nido>/src:<nido>/resources -m tasks.nido-admission
@@ -36,20 +36,23 @@
   (doseq [s ["INT" "QUIT"]]
     (sun.misc.Signal/handle (sun.misc.Signal. s) (reify sun.misc.SignalHandler (handle [_ _] nil)))))
 
-(def ^:private end-grace-ms
-  "How long a command asked to stop has before it is killed: `admission/wrapper-end-grace-ms`,
-   inside the `admission/wrapper-stop-ms` every caller that stops the wrapper gives it before
-   killing the wrapper — so the wrapper has killed what it ran before it is killed."
-  admission/wrapper-end-grace-ms)
+(defn- end-grace-ms
+  "How long a command asked to stop has before it is killed: the `:end-grace-ms` its wrap-command
+   was given, else `admission/wrapper-end-grace-ms` — never longer, so it lies inside the
+   `admission/wrapper-stop-ms` every caller that stops the wrapper gives it before killing the
+   wrapper, and the wrapper has killed what it ran before it is killed."
+  [opts]
+  (let [g (some-> (:end-grace-ms opts) str parse-long)]
+    (if (and g (<= 0 g admission/wrapper-end-grace-ms)) g admission/wrapper-end-grace-ms)))
 
 (defn- end-tree!
   "Stop `p` and everything under it, as the wrapper is stopped: SIGTERM to the whole tree, then,
-   past `end-grace-ms`, a kill to whatever lives on — and return only once none does, so the
+   past `grace-ms`, a kill to whatever lives on — and return only once none does, so the
    wrapper, whose end ends the lease and any lock it holds, never ends before the command."
-  [^Process p]
+  [^Process p grace-ms]
   (when (.isAlive p)
     (let [tree     (cons (.toHandle p) (iterator-seq (.iterator (.descendants (.toHandle p)))))
-          deadline (+ (System/currentTimeMillis) end-grace-ms)]
+          deadline (+ (System/currentTimeMillis) grace-ms)]
       (doseq [^java.lang.ProcessHandle h tree] (.destroy h))
       (loop []
         (when (and (some #(.isAlive ^java.lang.ProcessHandle %) tree)
@@ -61,8 +64,8 @@
 
 (defn- run-started!
   "Hold `lease` over the started command `p` until it exits, and answer its exit code."
-  [lease ^Process p owns?]
-  (let [hook  (Thread. ^Runnable (fn [] (end-tree! p)))]
+  [lease ^Process p owns? grace-ms]
+  (let [hook  (Thread. ^Runnable (fn [] (end-tree! p grace-ms)))]
     (.addShutdownHook (Runtime/getRuntime) hook)
     (let [lease (admission/cover! lease #{(.pid p)})
           code  (.waitFor p)]
@@ -79,7 +82,7 @@
    the wrapper `owns?` ends with the command; one adopted from its caller's scope is the scope's
    to end. A command that cannot be started at all answers 127, its reason as the last line on
    stderr — what a caller reading the command's output reads as why it failed."
-  [lease argv owns?]
+  [lease argv owns? grace-ms]
   (hold-terminal-signals!)
   (let [pb    (doto (ProcessBuilder. ^java.util.List (vec argv)) (.inheritIO))
         env   (.environment pb)
@@ -92,7 +95,7 @@
                      nil))]
     (if-not p
       127
-      (run-started! lease p owns?))))
+      (run-started! lease p owns? grace-ms))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   run
@@ -114,7 +117,7 @@
         (when-not lease
           (err! (str "nido admission: the lease " id " this " (name kind) " was to run under has ended"))
           (System/exit 3))
-        (System/exit (run-holding! lease argv false))))
+        (System/exit (run-holding! lease argv false (end-grace-ms opts)))))
     (when wait-file (fs/create-dirs (fs/parent wait-file)) (spit wait-file (str (System/currentTimeMillis))))
     (let [lease (try
                   (admission/admit! kind (cond-> {:on-wait #(err! (str "nido admission: waiting to start "
@@ -126,7 +129,7 @@
       (if (:refused lease)
         (do (err! (admission/refusal-message kind))
             (System/exit 3))
-        (System/exit (run-holding! lease argv true))))))
+        (System/exit (run-holding! lease argv true (end-grace-ms opts)))))))
 
 (defn- gib [b] (when b (format "%.1f GiB" (/ (double b) 1073741824))))
 

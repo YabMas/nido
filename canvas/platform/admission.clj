@@ -121,13 +121,16 @@
      launched process. A start built inside a lease is nested in it, unless `:nest? false`: an
      argv run somewhere else, as a command typed into a person's terminal is, is inside none of
      the building process's leases. With `:first-measurement? true` the start is the cost bench's
-     sample of `kind`, as `with-first-measurement` says. A refused kind exits non-zero without
-     running `argv`."
+     sample of `kind`, as `with-first-measurement` says. With `:end-grace-ms` — from 0 to
+     `wrapper-end-grace-ms`, never longer, so `wrapper-stop-ms` still covers it — the wrapper gives
+     the command that long, once asked to stop, before it kills what lives on of it, instead of
+     `wrapper-end-grace-ms`. A refused kind exits non-zero without running `argv`."
     {:signature [:function
                  [:=> [:catn [:kind :keyword] [:argv [:vector :string]]] [:vector :string]]
                  [:=> [:catn [:kind :keyword] [:argv [:vector :string]]
                        [:opts [:map [:nest? {:optional true} :boolean]
-                               [:first-measurement? {:optional true} :boolean]]]]
+                               [:first-measurement? {:optional true} :boolean]
+                               [:end-grace-ms {:optional true} [:int {:min 0 :max 5000}]]]]]
                   [:vector :string]]]})
   (Operation with-admission-scope
     "Run a verb that takes locks and may start something under them so that no start in it waits

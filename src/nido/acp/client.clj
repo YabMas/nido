@@ -70,12 +70,17 @@
   (fail-pending! pending "the agent process exited")
   (try (on-message {:method "_nido/exited"}) (catch Throwable _ nil)))
 
+(def ^:private held-poll-ms
+  "The longest a request waits between two readings of `held?`."
+  1000)
+
 (defn- await-answer
   "`pr`'s answer, or ::timeout once `timeout-ms` has passed without one, counted from the last
-   moment `held?` said the agent's process was still waiting to start the agent."
+   moment `held?` said the agent's process was still waiting to start the agent. Each wait ends
+   at the deadline or after `held-poll-ms`, whichever comes first, so the timeout fires on time."
   [pr timeout-ms held?]
   (loop [deadline (+ (System/currentTimeMillis) timeout-ms)]
-    (let [resp (deref pr 1000 ::timeout)
+    (let [resp (deref pr (max 1 (min held-poll-ms (- deadline (System/currentTimeMillis)))) ::timeout)
           now  (System/currentTimeMillis)]
       (cond
         (not= ::timeout resp) resp

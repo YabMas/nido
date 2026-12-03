@@ -875,7 +875,8 @@
                        [:=> [:cat :keyword [:vector :string]] [:vector :string]]
                        [:=> [:cat :keyword [:vector :string]
                              [:map [:nest? {:optional true} :boolean]
-                              [:first-measurement? {:optional true} :boolean]]]
+                              [:first-measurement? {:optional true} :boolean]
+                              [:end-grace-ms {:optional true} [:int {:min 0 :max 5000}]]]]
                         [:vector :string]]]}
   wrap-command
   "The argv that runs `argv` once a start of `kind` is admitted, holding its lease for the
@@ -886,12 +887,18 @@
    command typed into a person's terminal is, and so is inside no lease of this one's. A refused
    kind exits non-zero without running `argv`. With `:first-measurement? true` — the default
    inside `with-first-measurement` of `kind` — the start is the cost bench's sample of `kind`, as
-   `with-first-measurement` says.
+   `with-first-measurement` says. With `:end-grace-ms` — from 0 to `wrapper-end-grace-ms`, never
+   longer, so `wrapper-stop-ms` still covers it — the wrapper gives the command that long, once
+   asked to stop, before it kills what lives on of it, instead of `wrapper-end-grace-ms`.
 
    While the command waits, the file `NIDO_ADMISSION_WAIT_FILE` names in the environment, when it
    names one, exists; the command does not inherit the variable."
   ([kind argv] (wrap-command kind argv {}))
-  ([kind argv {:keys [nest? first-measurement?] :or {nest? true}}]
+  ([kind argv {:keys [nest? first-measurement? end-grace-ms] :or {nest? true}}]
+   (when (some? end-grace-ms)
+     (when-not (and (int? end-grace-ms) (<= 0 end-grace-ms wrapper-end-grace-ms))
+       (throw (ex-info (str "an end grace is 0 to " wrapper-end-grace-ms "ms, not " (pr-str end-grace-ms))
+                       {:end-grace-ms end-grace-ms}))))
    (let [first? (if (some? first-measurement?) first-measurement? (contains? *measuring* kind))
          held   (when nest? (get-in (scope) [:leases kind]))
          dir    (nido-dir)]
@@ -906,6 +913,7 @@
              (concat (when held [":held" (pr-str (:id held))])
                      (when nested [":nested-in" (pr-str nested)])
                      (when (and first? (not held)) [":first-measurement" "true"])
+                     (when (some? end-grace-ms) [":end-grace-ms" (str end-grace-ms)])
                      ["--"] argv))))))
 
 (defn ^{:malli/schema [:=> [:cat] :GateStatus]}

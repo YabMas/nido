@@ -178,9 +178,21 @@
                 (>= (- now since) idle-ms)   (.isAlive proc)
                 :else                        (recur seen since)))))))
 
-(def ^:private drain-ms
-  "How long the call's stream may stay open once its process has exited."
+(def ^:dynamic *drain-ms*
+  "How long the call's stream may stay open once its process has exited. A test seam: only a test
+   binds it, to spend less of its run waiting out a drain it checks is bounded."
   10000)
+
+(def ^:dynamic *kill-grace-ms*
+  "How long an agent asked to stop at its budget or idle has before its whole tree is killed. A
+   test seam, as `*drain-ms*` is."
+  10000)
+
+(def ^:dynamic *admit*
+  "What launch! runs a call's argv through to be admitted: the argv that runs it, given it. Bound
+   to the admission wrapper of an :agent-run; a test seam, which a test binds to `identity` to run
+   its scripted agents without starting a wrapper process for each."
+  (fn [argv] (admission/wrap-command :agent-run argv)))
 
 (defn- stop!
   "SIGTERM `proc`, then a forcible kill of it alone `admission/wrapper-stop-ms` later if it is
@@ -329,8 +341,7 @@
                                 ;; kill and the lease's process cover both reach. Empty where the
                                 ;; host places nothing.
                                 owner    {:kind :agent :parts [(str (or run-id log-path))]}
-                                admitted (admission/wrap-command
-                                          :agent-run
+                                admitted (*admit*
                                           (into (nprocess/place :job nprocess/run-limits owner) argv))]
                             (assoc argv-of :cmd admitted :log-from log-from))))
                       (catch Exception e
@@ -368,12 +379,15 @@
         (if (instance? Exception proc)
           (failed -1 (str "could not start " (name agent) ": " (ex-message proc)))
           (let [jproc     ^Process (:proc proc)
+                ;; read once, on the caller's thread: the kill and the drain run on others
+                grace-ms  *kill-grace-ms*
+                drain-ms  *drain-ms*
                 timed-out (atom false)
                 lapsed    (atom false)
                 stalled   (atom nil)
                 kill!     (fn []
                             (p/destroy proc)
-                            (Thread/sleep 10000)
+                            (.waitFor jproc grace-ms java.util.concurrent.TimeUnit/MILLISECONDS)
                             (when (.isAlive jproc)
                               (p/destroy-tree proc)))
                 timer     (future

@@ -7,7 +7,8 @@
    [babashka.process :as p]
    [cheshire.core :as json]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
+   [nido.platform.admission :as admission]
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.coordinator.agent :as agent]
@@ -15,6 +16,22 @@
    [nido.coordinator.record.state :as cstate]
    [nido.core.client :as client]
    [nido.executor.registry :as registry]))
+
+(def ^:private unset
+  "The launcher's seams as nothing binds them — read at load, outside every fixture."
+  {:drain-ms agent/*drain-ms* :kill-grace-ms agent/*kill-grace-ms* :admit agent/*admit*})
+
+(use-fixtures :each
+  ;; The scripted agents here need no admission, and the waits these tests check are bounded, not
+  ;; how long the bounds are — so a launch starts no wrapper process, and the drain and the kill
+  ;; grace are short. `launch!-captures-session-id-and-answers` runs through the real wrapper.
+  (fn [t] (binding [agent/*admit* identity agent/*drain-ms* 1000 agent/*kill-grace-ms* 500] (t))))
+
+(deftest the-timing-seams-default-to-what-they-were
+  (is (= 10000 (:drain-ms unset)) "a 10000ms drain")
+  (is (= 10000 (:kill-grace-ms unset)) "a 10000ms kill grace")
+  (with-redefs [admission/wrap-command (fn [kind argv] (into [(str kind)] argv))]
+    (is (= [":agent-run" "x"] ((:admit unset) ["x"])) "the admission wrapper of an :agent-run")))
 
 (def fake-claude
   (str (fs/canonicalize "resources/test/fake-claude/claude")))
@@ -60,7 +77,8 @@
 
 (deftest launch!-captures-session-id-and-answers
   (with-home [tmp "r1"]
-    (let [r (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_SESSION_ID" "session-xyz"}))]
+    (let [r (binding [agent/*admit* (:admit unset)]
+              (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_SESSION_ID" "session-xyz"})))]
       (is (= :answered (:status r)))
       (is (= :claude (:agent r)) "a call naming no agent runs on the one a turn runs on by default")
       (is (= 0 (:exit-code r)))
@@ -340,20 +358,20 @@
         bin (script dir "cat >/dev/null; echo working; sleep 60")
         t0  (System/currentTimeMillis)
         r   (agent/launch! {:agent :codex :tools :read-only :cwd (str dir) :first-message "p"
-                            :bin bin :budget "60s" :idle "2s" :out-file log})]
+                            :bin bin :budget "60s" :idle "1s" :out-file log})]
     (is (= :unavailable (:status r)))
     (is (= :stalled (-> r :unavailable :signal)))
-    (is (str/includes? (-> r :unavailable :message) "wrote nothing for 2s"))
+    (is (str/includes? (-> r :unavailable :message) "wrote nothing for 1s"))
     (is (not (:timed-out? r)) "the budget did not stop it")
     (is (< (- (System/currentTimeMillis) t0) 30000) "stopped by its silence, long before its budget")))
 
 (deftest a-call-that-keeps-writing-is-not-stalled
   (let [dir (fs/create-temp-dir)
         log (str (fs/path dir "l.log"))
-        bin (script dir "cat >/dev/null; for i in 1 2 3 4 5 6 7 8; do echo tick $i; sleep 0.5; done")
+        bin (script dir "cat >/dev/null; for i in 1 2 3 4 5 6 7 8; do echo tick $i; sleep 0.25; done")
         r   (agent/launch! {:agent :codex :tools :read-only :cwd (str dir) :first-message "p"
-                            :bin bin :budget "60s" :idle "2s" :out-file log})]
-    (is (not= :stalled (-> r :unavailable :signal)) "4s of output, never 2s without")
+                            :bin bin :budget "60s" :idle "1s" :out-file log})]
+    (is (not= :stalled (-> r :unavailable :signal)) "2s of output, never 1s without")
     (is (str/includes? (slurp log) "tick 8") "ran to its end")))
 
 ;; ── a log read again ────────────────────────────────────────────────────────
@@ -409,7 +427,8 @@
   ;; its environment; and its pid is what adopt and split read to see it still running
   (with-home [tmp "r1"]
     (let [log (str (cstate/run-agent-log "r1"))
-          bin (script tmp (str "sleep 1\necho \"$NIDO_HOME $NIDO_MACHINE\" > " tmp "/env.txt\n"
+          bin (script tmp (str "until ls " log ".*.pid >/dev/null 2>&1; do sleep 0.05; done\n"
+                               "echo \"$NIDO_HOME $NIDO_MACHINE\" > " tmp "/env.txt\n"
                                "cat " log ".*.pid > " tmp "/pid.txt"))]
       (with-redefs [clutch/current (constantly [:clutch {:name "x" :home "/m-x" :machine "/m"}])]
         (agent/launch! (call tmp "r1" :bin bin)))
