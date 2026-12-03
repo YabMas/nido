@@ -14,6 +14,7 @@
    [nido.platform.project :as project]))
 
 (defn- close? [a b] (and (number? a) (number? b) (< (Math/abs (- (double a) (double b))) 1e-6)))
+(defn- fig-v [f] (if (map? f) (:value f) f))
 
 (def ^:private T 1800000000000)
 (def ^:private step 15000)
@@ -212,7 +213,8 @@
         (is (close? 20 (:cpu-seconds u)))
         (is (close? 300 (:io-read u)))
         (is (close? 80 (:io-write u)))
-        (is (close? 10 (:cpu-seconds-window u)) "the increase over the window's points: 20 − 10")))
+        (is (close? 20 (fig-v (:cpu-seconds-window u)))
+            "it appeared in the window, so its counter counts from 0 there: 20 − 0")))
     (testing "a core run"
       (let [u (unit-row m run-scope)]
         (is (close? 1e9 (:mem-now u)))
@@ -286,9 +288,11 @@
   (let [m (sut/model input)
         [second-landing first-landing] (get-in m [:landed :rows])]
     (is (= "owner/repo#5" (:landed-as second-landing)))
-    (is (close? 10 (:cpu-seconds second-landing))
-        "from the previous landing to this one: the service's 18 − 10 and the failed run's 6 − 4")
-    (is (close? 2e9 (:largest-unit-peak second-landing)) "the most memory one unit held in the span")
+    (is (close? 15 (fig-v (:cpu-seconds second-landing)))
+        "from the previous landing to this one: the service's 18 − 10, the failed run's 6 − 4, and the run that appeared in the span from 0 to 5")
+    (is (str/includes? (:partial (:cpu-seconds second-landing)) "no reading of its counter covers")
+        "the service and failed run were live through stretches no reading covers")
+    (is (close? 2e9 (fig-v (:largest-unit-peak second-landing))) "the most memory one unit held in the span")
     (is (str/includes? (:unavailable (:disk second-landing)) "measured whole"))
     (testing "a landing whose span began before the store did is partial, saying so"
       (is (= "abc123" (:landed-as first-landing)))
@@ -426,14 +430,14 @@
   (let [m (sut/model (assoc-in input [:history [service :unit/mem-bytes nil]]
                                (second (series service :unit/mem-bytes [[11 9e9] [24 2e9] [25 3e9]]))))
         [second-landing] (get-in m [:landed :rows])]
-    (is (close? 2e9 (:largest-unit-peak second-landing))
+    (is (close? 2e9 (fig-v (:largest-unit-peak second-landing)))
         "the reading before the span is the previous change's, never this one's peak")))
 
 (deftest a-landing-says-which-of-its-units-it-could-not-cost
   (let [m (sut/model (update input :history dissoc [failed-run :unit/cpu-usec nil]))
         [second-landing] (get-in m [:landed :rows])
         f (:cpu-seconds second-landing)]
-    (is (close? 8 (:value f)) "the service's 18 − 10; the failed run held memory and no CPU reading")
+    (is (close? 13 (:value f)) "the service's 18 − 10 and the new run's 5; the failed run held memory and no CPU reading")
     (is (str/includes? (:partial f) "hold no reading of it"))))
 
 (deftest load-over-hour-buckets-keeps-its-maximum
@@ -443,7 +447,6 @@
     (is (close? 2.0 (:value (:max tr))) "the largest load measured, 16, over 8 cores — not the hourly mean")
     (is (close? 0.5 (:value (:p50 tr))))))
 
-(defn- fig-v [f] (if (map? f) (:value f) f))
 
 (deftest a-rate-s-maximum-over-hour-buckets-is-not-retained
   (let [b (fn [i v] {:t (- T (* i 3600000)) :width 3600000 :min v :max v :sum (* 240 v) :count 240 :last v})
@@ -512,7 +515,7 @@
 (deftest a-landing-counts-a-unit-seen-only-through-another-series
   (let [m (sut/model (assoc-in input [:history [pids-only :unit/pids nil]] [{:t (t 20) :v 3}]))
         [second-landing] (get-in m [:landed :rows])]
-    (is (close? 10 (:value (:cpu-seconds second-landing))))
+    (is (close? 15 (:value (:cpu-seconds second-landing))))
     (is (str/includes? (:partial (:cpu-seconds second-landing)) "hold no reading of it"))))
 
 (def ^:private unread-scope (process/scope-name {:kind :run :parts ["nido/ws-1" "feat-unread" "1"]}))
@@ -521,7 +524,7 @@
   (let [m (sut/model (update input :events conj {:at (t 20) :unit unread-scope :event :appeared}))
         [second-landing] (get-in m [:landed :rows])]
     (is (some #(= unread-scope (:unit %)) (:owners m)) "a unit of its own, with no figure")
-    (is (close? 10 (:value (:cpu-seconds second-landing))))
+    (is (close? 15 (:value (:cpu-seconds second-landing))))
     (is (str/includes? (:partial (:cpu-seconds second-landing)) "hold no reading of it"))))
 
 (deftest a-store-start-known-only-to-its-bucket-is-said-so
@@ -600,3 +603,34 @@
           r (#'sut/run-facts "nido" {:id "r-9" :run {} :status :done :turns [{:id "x" :status :completed} {:id nil}]} bad)]
       (is (= [{:id "x" :status :completed}] (:turns r)))
       (is (= ["run nido/r-9 turn ?"] (map :source @bad))))))
+
+(defn- landing-between [from to hist]
+  (let [m (sut/model (-> input
+                         (assoc :history {[service :unit/mem-bytes nil] hist})
+                         (assoc-in [:records :workstreams 0 :landings]
+                                   [{:at from :landed-as "a" :title "a"} {:at to :landed-as "b" :title "b"}])))]
+    (first (get-in m [:landed :rows]))))
+
+(deftest a-landing-s-mean-memory-counts-no-time-twice-where-tiers-meet
+  (let [B (t 20)
+        row (landing-between (- B 60000) (+ B 15000)
+                             [{:t (- B 60000) :width 60000 :min 1e9 :max 1e9 :sum 4e9 :count 4 :last 1e9}
+                              {:t B :v 1e9} {:t (+ B 15000) :v 1e9}])]
+    (is (= "b" (:landed-as row)))
+    (is (close? 1e9 (fig-v (:mean-mem row)))
+        "a minute bucket ending at B and a raw reading at B cover [B − 15 s, B] once, not twice")))
+
+(deftest a-mean-over-time-no-reading-covers-is-partial
+  (let [row (landing-between (t 16) (t 20) [{:t (t 17) :v 1e9} {:t (t 18) :v 1e9}])
+        f (:mean-mem row)]
+    (is (close? 0.5e9 (fig-v f)) "30 s of 1 GB over the 60 s span")
+    (is (str/includes? (:partial f) "no memory reading covers 30 s of the 60 s it was live")
+        "the service was live throughout; the 30 s nothing read is not zero use")))
+
+(deftest a-window-increase-over-time-its-counter-was-not-read-is-partial
+  (let [m (sut/model (assoc input :events (into [{:at (- T 7200000) :unit service :event :appeared}]
+                                                (remove #(= service (:unit %)) events))))
+        f (:cpu-seconds-window (unit-row m service))]
+    (is (close? 10 (fig-v f)) "20 − 10 over the readings the window holds")
+    (is (str/includes? (:partial f) "no reading of its counter covers")
+        "it was live the whole hour, and its counter was first read 56 min into it")))

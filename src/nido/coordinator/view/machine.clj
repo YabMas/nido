@@ -701,30 +701,108 @@
 (def ^:private member-why
   "Metrology samples memory, CPU and I/O per unit, not per JVM or database; its unit's row carries them")
 
+(defn- span-split
+  "[before in]: `in` the points or buckets of `pts` that cover part of [from, to] — use in the
+   bucket each end falls in counted whole — and `before` the one before the first of them, or nil."
+  [pts from to]
+  (let [i (first (keep-indexed (fn [i p] (when (> (p-end p) from) i)) pts))
+        in (when i (vec (take-while #(<= (:t %) to) (drop i pts))))]
+    (if (seq in) [(when (pos? i) (nth pts (dec i))) in] [nil []])))
+
+(defn- span-points
+  "A counter's points or buckets covering part of [from, to], with the one before the first of
+   them, so the growth into the first is counted. Never a gauge's: its reading before the span is
+   not use within it."
+  [pts from to]
+  (let [[before in] (span-split pts from to)]
+    (if before (into [before] in) in)))
+
+(defn- covered-intervals
+  "What memory series `pts` measured, as disjoint intervals in time order, each
+   [start end memory-time covered-time]: a raw reading stands for the fast interval it ends, a
+   bucket's readings for its width evenly. `pts` may be stitched from several tiers, so each
+   interval is cut to begin where the one before it ended, its memory-time and covered time cut in
+   the same proportion — no span is counted twice where one tier hands over to the next."
+  [pts]
+  (loop [[p & more] (sort-by #(if (bucket? %) (:t %) (- (:t %) fast-ms)) pts), prev nil, out []]
+    (if-not p
+      out
+      (let [[a b] (if (bucket? p) [(:t p) (p-end p)] [(- (:t p) fast-ms) (:t p)])
+            a' (if prev (max a prev) a)]
+        (if (<= b a')
+          (recur more prev out)
+          (let [f (/ (- b a') (double (- b a)))
+                [mt ct] (if (bucket? p)
+                          [(* fast-ms (:sum p)) (min (:width p) (* fast-ms (:count p)))]
+                          [(* (:v p) fast-ms) fast-ms])]
+            (recur more (max b (or prev b)) (conj out [a' b (* f mt) (* f ct)]))))))))
+
+(defn- seconds-words [ms] (if (< ms 120000) (str (Math/round (/ ms 1000.0)) " s") (minutes-words ms)))
+
+(defn- shortfall-why
+  "Why a figure over a span is partial, or nil: where the time its unit was live in the span that
+   no `what` covers exceeds one fast interval — or a hundredth of that live time where that is more,
+   since a pass read a little late each time adds up over a day. That time held use nothing
+   measured, never zero."
+  [missing live what]
+  (when (> missing (max fast-ms (/ live 100.0)))
+    (str "no " what " covers " (seconds-words missing) " of the " (seconds-words live)
+         " it was live in this span")))
+
+(defn- mem-coverage
+  "What memory series `pts` measured inside [lo, hi]: {:mt memory-time :ct covered-time :why},
+   from `covered-intervals`, so no time is counted twice; :why from `shortfall-why` over the time
+   the unit was live there — from `live-from` (or lo) to `live-to` (or hi)."
+  [pts lo hi live-from live-to]
+  (let [inside (fn [a b] (max 0 (- (min b hi) (max a lo))))
+        [mt ct] (reduce (fn [[mt ct] [a b m c]]
+                          (let [f (/ (inside a b) (double (- b a)))] [(+ mt (* f m)) (+ ct (* f c))]))
+                        [0.0 0.0] (covered-intervals pts))
+        live (inside (or live-from lo) (or live-to hi))]
+    {:mt mt :ct ct :why (shortfall-why (- live ct) live "memory reading")}))
+
 (defn- mem-mean
-  "The mean memory `pts` held over [lo, hi]: each reading stands for the fast interval it ends, a
-   bucket's readings for its width evenly, and only the part of that inside [lo, hi] is counted —
-   so what is summed and what it is divided by are one span. A unit absent for part of it counts
-   nothing there, and the means of several units over one span sum to the mean of their total."
-  [pts lo hi]
-  (let [inside (fn [a b] (max 0 (- (min b hi) (max a lo))))]
-    (/ (reduce + 0.0 (for [p pts]
-                       (if (bucket? p)
-                         (* fast-ms (:sum p) (/ (inside (:t p) (p-end p)) (double (:width p))))
-                         (* (:v p) (inside (- (:t p) fast-ms) (:t p))))))
-       (double (max 1 (- hi lo))))))
+  "The mean memory `pts` held over [lo, hi], as a Figure: what `mem-coverage` measured inside
+   [lo, hi] over hi − lo, so what is summed and what it is divided by are one span. A unit absent
+   for part of it counts nothing there, and the means of several units over one span sum to the
+   mean of their total; partial where it was live and unread."
+  [pts lo hi live-from live-to]
+  (let [{:keys [mt why]} (mem-coverage pts lo hi live-from live-to)
+        mean (/ mt (double (max 1 (- hi lo))))]
+    (if why (partial-fig mean why) mean)))
+
+(defn- counter-increase
+  "A counter's growth over [from, to] from its points or buckets `pts`: {:increase :partial :why},
+   nil where none covers the span. The growth into the span's first reading is counted from the
+   reading before the span, or from 0 where the unit appeared in the span — its counter counts
+   from its creation. :why from `shortfall-why` where the unit was live — from `live-from` (or
+   from) to `live-to` (or to) — longer than its readings span: before its first (a bucket is read
+   at its end) with nothing before it, or after its last."
+  [pts from to live-from live-to]
+  (let [[before in] (span-split pts from to)]
+    (when (seq in)
+      (let [lf (max from (or live-from from))
+            lt (min to (or live-to to))
+            created? (and (nil? before) live-from (>= live-from from))
+            ps (cond before (into [before] in)
+                     created? (into [{:t (min live-from (:t (first in))) :v 0}] in)
+                     :else in)
+            {:keys [increase partial]} (series/increase ps)
+            head (if (or before created?) 0 (max 0 (- (p-end (first in)) lf)))
+            tail (max 0 (- lt (p-end (peek in))))]
+        {:increase increase :partial partial
+         :why (shortfall-why (+ head tail) (max 0 (- lt lf)) "reading of its counter")}))))
 
 (defn- window-increase
-  "A counter's increase over the window's points as a Figure, through `g`."
-  [pts g tier now partial-why]
-  (let [{:keys [increase partial]} (series/increase pts)
-        whys (remove nil? [(when partial partial-why)
-                           (unaggregated-why tier now (some->> (seq pts) (map p-end) (apply max)))])]
-    (cond (nil? increase) (unavailable "no reading in this window")
-          (seq whys) (partial-fig (g increase) (str/join "; " whys))
-          :else (g increase))))
+  "A counter's increase over the window [from, to] from its points as a Figure, through `g`."
+  [pts g tier now partial-why from to live-from live-to]
+  (if-let [{:keys [increase partial why]} (counter-increase pts from to live-from live-to)]
+    (let [whys (remove nil? [(when partial partial-why) why
+                             (unaggregated-why tier now (some->> (seq pts) (map p-end) (apply max)))])]
+      (if (seq whys) (partial-fig (g increase) (str/join "; " whys)) (g increase)))
+    (unavailable "no reading in this window")))
 
-(defn- unit-figures [unit {:keys [history series events-of tier now window-bounds]}]
+(defn- unit-figures [unit {:keys [history series events-of tier now window-from window-bounds]}]
   (let [h (fn [m] (get history [unit m nil] []))
         w (fn [m] (get series [unit m nil] []))
         {:keys [appeared vanished live?]} (events-of unit)
@@ -740,16 +818,19 @@
                             :else (now-figure mem now "memory.current was never read"))
              :mem-peak (lifetime (h :unit/mem-peak-bytes) vanished identity "memory.peak was never read for it")
              :cpu-seconds (lifetime (h :unit/cpu-usec) vanished #(/ % 1e6) "cpu.stat was never read for it")
-             :cpu-seconds-window (window-increase (w :unit/cpu-usec) #(/ % 1e6) tier now nil)
+             :cpu-seconds-window (window-increase (w :unit/cpu-usec) #(/ % 1e6) tier now nil window-from (second window-bounds) appeared vanished)
              :io-read (lifetime (h :unit/io-read-bytes) vanished identity "its I/O was never read" io-partial-why)
              :io-write (lifetime (h :unit/io-write-bytes) vanished identity "its I/O was never read" io-partial-why)
-             :io-read-window (window-increase (w :unit/io-read-bytes) identity tier now io-partial-why)
-             :io-write-window (window-increase (w :unit/io-write-bytes) identity tier now io-partial-why)
+             :io-read-window (window-increase (w :unit/io-read-bytes) identity tier now io-partial-why window-from (second window-bounds) appeared vanished)
+             :io-write-window (window-increase (w :unit/io-write-bytes) identity tier now io-partial-why window-from (second window-bounds) appeared vanished)
              :mem-mean-window (if (empty? win-mem)
                                 (unavailable "no memory reading in this window")
-                                (let [m (apply mem-mean win-mem window-bounds)]
-                                  (if-let [why (unaggregated-why tier now (some->> (seq win-mem) (map p-end) (apply max)))]
-                                    (partial-fig m why)
+                                (let [[lo hi] window-bounds
+                                      m (mem-mean win-mem lo hi appeared vanished)
+                                      whys (remove nil? [(figure-why m)
+                                                         (unaggregated-why tier now (some->> (seq win-mem) (map p-end) (apply max)))])]
+                                  (if (seq whys)
+                                    (partial-fig (figure-value m) (str/join "; " whys))
                                     m)))}
       (= :database (:lane owner))
       (assoc :connections (lifetime (h :pg/connections) nil identity "its connections were never read")
@@ -816,22 +897,6 @@
    :io-write (sum-figs (map :io-write ufs) "no unit's I/O was read")
    :mean-mem (sum-figs (map :mem-mean-window ufs) "no unit held memory in this window")})
 
-(defn- span-split
-  "[before in]: `in` the points or buckets of `pts` that cover part of [from, to] — use in the
-   bucket each end falls in counted whole — and `before` the one before the first of them, or nil."
-  [pts from to]
-  (let [i (first (keep-indexed (fn [i p] (when (> (p-end p) from) i)) pts))
-        in (when i (vec (take-while #(<= (:t %) to) (drop i pts))))]
-    (if (seq in) [(when (pos? i) (nth pts (dec i))) in] [nil []])))
-
-(defn- span-points
-  "A counter's points or buckets covering part of [from, to], with the one before the first of
-   them, so the growth into the first is counted. Never a gauge's: its reading before the span is
-   not use within it."
-  [pts from to]
-  (let [[before in] (span-split pts from to)]
-    (if before (into [before] in) in)))
-
 (defn- began-words
   "When the store began, as exactly as `store-coverage` knows it."
   [store-from store-begun-by]
@@ -881,19 +946,14 @@
                         (and appeared (<= appeared to) (or (nil? vanished) (> vanished from)))))
              incs (fn [m g none]
                     (sum-figs (keep (fn [{:keys [unit] :as uf}]
-                                      (let [pts (within unit m)
-                                            {:keys [increase partial]} (series/increase pts)]
-                                        (cond increase (if partial (partial-fig (g increase) io-partial-why) (g increase))
+                                      (let [{:keys [increase partial why]}
+                                            (counter-increase (get history [unit m nil] []) from to (:appeared uf) (:vanished uf))
+                                            whys (remove nil? [(when partial io-partial-why) why])]
+                                        (cond increase (if (seq whys) (partial-fig (g increase) (str/join "; " whys)) (g increase))
                                               (ran? uf) (unavailable "no two readings of its counter in this span"))))
                                     ufs)
                               none))
              mems (keep (fn [{:keys [unit]}] (seq (inside unit :unit/mem-bytes))) ufs)
-             ;; per unit that ran in the span: its memory readings there, or a missing contributor
-             mem-of (fn [f] (keep (fn [{:keys [unit] :as uf}]
-                                    (if-let [ps (seq (inside unit :unit/mem-bytes))]
-                                      (f ps)
-                                      (when (ran? uf) (unavailable "no memory reading in this span"))))
-                                  ufs))
              grain (some #(some bucket? %) (concat mems (keep (fn [{:keys [unit]}] (seq (within unit :unit/cpu-usec))) ufs)))
              ;; The span the memory readings counted: [from, to] widened to the whole of each bucket
              ;; an end falls in, the same for every unit so their means still sum.
@@ -905,10 +965,18 @@
                         {:cpu-seconds (mark (incs :unit/cpu-usec #(/ % 1e6) none))
                          :io-read (mark (incs :unit/io-read-bytes identity none))
                          :io-write (mark (incs :unit/io-write-bytes identity none))
-                         :largest-unit-peak (mark (max-figs (mem-of (fn [ps] (apply max (map #(if (bucket? %) (:max %) (:v %)) ps)))) none))
+                         :largest-unit-peak (mark (max-figs (keep (fn [{:keys [unit] :as uf}]
+                                                                (if-let [ps (seq (inside unit :unit/mem-bytes))]
+                                                                  (let [peak (apply max (map #(if (bucket? %) (:max %) (:v %)) ps))
+                                                                        {:keys [why]} (mem-coverage (get history [unit :unit/mem-bytes nil] [])
+                                                                                                    lo hi (:appeared uf) (:vanished uf))]
+                                                                    (if why (partial-fig peak why) peak))
+                                                                  (when (ran? uf) (unavailable "no memory reading in this span"))))
+                                                              ufs)
+                                                        none))
                          :mean-mem (mark (sum-figs (keep (fn [{:keys [unit] :as uf}]
                                                            (if (seq (inside unit :unit/mem-bytes))
-                                                             (mem-mean (get history [unit :unit/mem-bytes nil] []) lo hi)
+                                                             (mem-mean (get history [unit :unit/mem-bytes nil] []) lo hi (:appeared uf) (:vanished uf))
                                                              (when (ran? uf) (unavailable "no memory reading in this span"))))
                                                          ufs)
                                                    none))})
@@ -1043,6 +1111,7 @@
                ;; The span the window's memory readings counted: the window itself over raw points;
                ;; over buckets, the buckets it holds — none starts before the window, and the newest
                ;; ends before its end — the same for every unit so their means still sum.
+               :window-from (- now (get-in windows [window :span]))
                :window-bounds (let [bs (filter bucket? (apply concat (vals series)))]
                                 (if (seq bs)
                                   [(reduce min (map :t bs)) (reduce max (map p-end bs))]
