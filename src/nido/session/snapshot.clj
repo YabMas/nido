@@ -54,6 +54,12 @@
   (writable! path)
   (fs/delete-tree path))
 
+(defn- within?
+  "Whether `path` is `root` or lies under it, compared name by name — so a sibling whose name only
+   begins with root's (`tree-extra` beside `tree`) is outside it."
+  [root path]
+  (.startsWith ^java.nio.file.Path (fs/path path) ^java.nio.file.Path (fs/path root)))
+
 (defn- escaping-links!
   "Delete every symlink in `tree` that leads out of it — read from its own text, absolute or
    climbing above the tree, or, where it resolves, resolving outside — so the copy leads nowhere
@@ -69,8 +75,8 @@
     (vec (for [link @links
                :let [lexical  (fs/normalize (fs/path (fs/parent link) (str (fs/read-link link))))
                      resolved (try (fs/real-path link) (catch Exception _ nil))]
-               :when (or (not (str/starts-with? (str lexical) (str root)))
-                         (and resolved (not (str/starts-with? (str resolved) (str real)))))]
+               :when (or (not (within? root lexical))
+                         (and resolved (not (within? real resolved))))]
            (do (fs/delete link) (str (fs/relativize root link)))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :string]

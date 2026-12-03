@@ -60,10 +60,13 @@
     (fn [repo]
       (fs/create-sym-link (fs/path repo "live") (fs/absolutize repo))          ; absolute, to the checkout
       (fs/create-sym-link (fs/path repo "src" "up") (fs/path ".." ".."))       ; climbing above the tree
+      (fs/create-sym-link (fs/path repo "beside") (fs/path ".." "tree-extra" "secret")) ; a sibling sharing the root's name
       (fs/create-sym-link (fs/path repo "here") (fs/path "src" "a.clj"))       ; inside: kept
       (git! repo "add" ".")
       (git! repo "commit" "-q" "-m" "links")
       (let [{:keys [dir]} (snapshot/checkout! "p" "chat-1")]
         (is (not (fs/exists? (fs/path dir "live") {:nofollow-links true})) "the link to the live checkout is gone")
         (is (not (fs/exists? (fs/path dir "src" "up") {:nofollow-links true})) "the link above the copy is gone")
+        (is (not (fs/exists? (fs/path dir "beside") {:nofollow-links true}))
+            "the link into a sibling whose name begins with the copy's is gone, dangling or not")
         (is (= "(ns a)" (slurp (str (fs/path dir "here")))) "a link within the copy stays")))))
