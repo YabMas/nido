@@ -600,13 +600,18 @@
 
 (defn- cores-from
   "How many cores the host has, read from its CPU counters: the CPU-seconds all states accrued
-   over the newest raw stretch, per second of it. nil with fewer than two readings."
+   over the newest raw stretch after its latest reset, per second of it. nil with fewer than two
+   readings there."
   [history]
   (let [pts (fn [m] (filterv (complement bucket?) (host-s history m)))
         tot (combine + (map pts [:host/cpu-user-seconds :host/cpu-system-seconds
                                  :host/cpu-idle-seconds :host/cpu-iowait-seconds]))]
     (when (>= (count tot) 2)
-      (let [a (first tot) b (peek tot)
+      (let [;; The stretch after the newest reset — a fall in the total, as a reboot leaves —
+            ;; since a difference across it is no measure of anything.
+            reset (last (keep-indexed (fn [i [x y]] (when (< (:v y) (:v x)) (inc i))) (partition 2 1 tot)))
+            tot (if reset (subvec tot reset) tot)
+            a (first tot) b (peek tot)
             dt (/ (- (:t b) (:t a)) 1000.0)]
         (when (pos? dt)
           (let [n (Math/round (/ (- (:v b) (:v a)) dt))]
@@ -696,7 +701,7 @@
                         (cond (not (and src (= :1h tier))) (map :v pts)
                               (per-core-sources k) (map per-core (get series src []))
                               :else (get series src []))))]
-    {:cores (or cores (unavailable "the CPU counters hold fewer than two raw readings to derive them from"))
+    {:cores (or cores (unavailable "the CPU counters hold fewer than two raw readings since their latest reset to derive them from"))
      :now (into {} (for [[k pts] now-trends :when (keyword? k)]
                      [k (now-figure pts now (trend-why k (str "no " (name k) " reading")))]))
      :mounts (vec (for [[k pts] now-trends :when (vector? k)
@@ -863,7 +868,8 @@
 
 (defn- life-increase
   "One life's share of a counter's growth over [from, to]: `pts` its readings, `[a b]` the life.
-   Created in the span — `a` in [from, to) — its counter counts from 0 at its creation, which came
+   Created in the span — `a` in [from, to), `from` moved back to the start of the bucket it falls
+   in where the span's first reading is a bucket — its counter counts from 0 at its creation, which came
    before its first reading even where both were recorded at one time, so every reading from
    `from` on is counted from a 0 placed before them; otherwise from its reading before the span.
    A raw reading taken after `to` is never counted (`span-split`). Where it holds no reading in
@@ -871,8 +877,12 @@
    unread time is still counted against what the other lives measured; nil where it was never
    live in the span."
   [pts [a b] from to newest-pass]
-  (let [created? (and a (<= from a) (< a to))
-        [before in] (if created? [nil (second (span-split pts (dec from) to))] (span-split pts from to))]
+  (let [split (span-split pts from to)
+        ;; The span the growth is counted over: [from, to] widened to the start of the bucket
+        ;; `from` falls in, which is counted whole — so a creation inside that bucket is in it.
+        lo (if-let [p (first (second split))] (if (bucket? p) (min from (:t p)) from) from)
+        created? (and a (<= lo a) (< a to))
+        [before in] (if created? [nil (second (span-split pts (dec lo) to))] split)]
     (if-not (seq in)
       (when-let [[lf lt] (first (live-spans [[a b]] from to newest-pass))]
         {:missing (- lt lf) :live (- lt lf)})

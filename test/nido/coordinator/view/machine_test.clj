@@ -936,3 +936,29 @@
     (is (str/includes? (str (:partial f)) "1 of 2 have no reading at this time")
         "sdb is present and cannot contribute, so the total is not whole")
     (is (str/includes? (str (:partial (:max (trend m :disk-read)))) "1 of 2 have no reading at this time"))))
+
+(deftest a-creation-in-the-bucket-a-landing-begins-in-counts-from-zero
+  (let [H (- (* 3600000 (quot T 3600000)) (* 2 3600000))
+        m (fn [x] (+ H (* x 60000)))
+        row (-> (sut/model (-> input
+                               (assoc :history {[run-scope :unit/cpu-usec nil]
+                                                [{:t H :width 3600000 :min 0 :max 60e6 :sum 60e6 :count 1 :last 60e6}]}
+                                      :events [{:at (m 10) :unit run-scope :event :appeared}]
+                                      :store-from H :store-begun-by H)
+                               (assoc-in [:records :workstreams 0 :landings]
+                                         [{:at (m 20) :landed-as "a" :title "a"} {:at (m 50) :landed-as "b" :title "b"}])))
+                (get-in [:landed :rows])
+                first)]
+    (is (= "b" (:landed-as row)))
+    (is (close? 60 (fig-v (:cpu-seconds row)))
+        "created at 10:10, inside the 10:00 bucket the span's start falls in and counts whole: its 60 s count from 0")))
+
+(deftest cores-are-read-after-the-counters-reset
+  (let [cpu (fn [pts] (mapv (fn [[i v]] {:t (t i) :v v}) pts))
+        hist (merge (:history input)
+                    {["host" :host/cpu-user-seconds nil] (cpu [[10 10000] [20 0] [21 60]])
+                     ["host" :host/cpu-system-seconds nil] (cpu [[10 0] [20 0] [21 0]])
+                     ["host" :host/cpu-idle-seconds nil] (cpu [[10 0] [20 0] [21 0]])
+                     ["host" :host/cpu-iowait-seconds nil] (cpu [[10 0] [20 0] [21 0]])})
+        m (sut/model (assoc input :history hist))]
+    (is (= 4 (get-in m [:host :cores])) "60 CPU-seconds over the 15 s after the reboot — not a fall across it")))
