@@ -304,7 +304,7 @@
       (doseq [u ["a" "b" "c" "d"]
               c (sessions/ready {:command :open-unit :unit u :project "p" :goal "g"} "/tmp")]
         (cmd! c))
-      (cmd! {:command :start-turn :turn "still-running" :unit "a" :spec (spec "sleep 1; echo '{:outcome :completed}'")})
+      (cmd! {:command :start-turn :turn "still-running" :unit "a" :spec (spec "sleep 4; echo '{:outcome :completed}'")})
       (cmd! {:command :start-turn :turn "ended-meanwhile" :unit "b" :spec (spec "echo '{:outcome :completed}'")})
       (cmd! {:command :start-turn :turn "ended-mute" :unit "c" :spec (spec "true")})
       (turn/changed! dead [{:ws "ws" :state (store/state s "ws")}])
@@ -323,7 +323,7 @@
           (is (await-until #(= :failed (st "never-started")) 5000))
           (is (= {:reason :never-started} (get-in (store/state s "ws") [:turns "never-started" :detail])))
           (is (= :running (st "still-running")) "a run that still runs is reattached")
-          (is (await-until #(= :completed (st "still-running")) 5000) "and recorded when it ends")
+          (is (await-until #(= :completed (st "still-running")) 10000) "and recorded when it ends")
           (is (not (.exists (io/file (turn/run-dir (turn/turn-dir root "ws" "never-started") 1) "launched")))
               "nothing is started again")
           (finally (turn/stop! live))))
