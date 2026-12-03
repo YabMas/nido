@@ -778,6 +778,29 @@ then restart the user manager: log out of every session and back in — or, wher
 the manager running, reboot. Every scope is placed with `IOAccounting=yes`, so once `io` is listed
 in `nido.slice`'s `cgroup.controllers` each unit's I/O is read from its own `io.stat`.
 
+### Where tokens and wall clock went — Spend
+
+The collector also runs an **:agents** pass every 60 s, in one clutch per machine (the first its
+clutch registry lists, or the legacy home): it reads Claude Code's transcripts (subagents'
+included) and Codex's rollouts into per-conversation cumulative token counters — input, output,
+cache-read, cache-write, by model — and busy milliseconds, under units `agent/<provider>/<id>`,
+each message counted once by its id. The providers delete their logs (Claude after 30 days); the
+store keeps the series 400 days. Spend before the first :agents pass is in no figure, and every
+figure says so rather than reading 0. Every Claude call nido launches keeps its transcript, review
+judges included, so review-loop spend is counted from the same logs as everything else.
+
+`nido.coordinator.view.spend` joins those series to nido's records — a core turn's conversation,
+a review loop's `:agent-launch` records, a person's session by its directory, the operator chat —
+and `bb nido:spend:show` and the dashboard's **Spend** page (Operations → Spend) render the one
+model: tokens per workstream, stage, role, turn and conversation; wall clock split into working,
+waiting on a person and neither; repeated or wasted spend; daily totals and comparisons.
+
+```
+bb nido:spend:show                         # the last day
+bb nido:spend:show :days 7 :ws ws-…        # one workstream over a week
+bb nido:spend:show :compare ws-a,ws-b      # two workstreams side by side
+```
+
 Triggers live at `~/.nido/projects/<project>/triggers.edn`; envelopes hit
 `~/.nido/coordinator/queue/`.
 
