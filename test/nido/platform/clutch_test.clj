@@ -256,3 +256,55 @@
         (with-redefs [clutch/current (constantly [:clutch {:name "brian" :home here :machine m}])]
           (is (= (str here "/" rel) (clutch/rehome (str mother "/" rel)))
               "a value written before the encoding is rebased onto the file carried here"))))))
+
+(deftest a-mothership-may-live-on-another-machine
+  (with-machine
+    (fn [m]
+      (clutch/register! {:name "mothership" :band [9000 9099]} m)
+      (clutch/register! {:name "brian" :band [9100 9199] :sources #{{:slack-app "f"}}} m)
+      (testing "moving a clutch away needs, for the mothership, where it lives now"
+        (is (= :bad-mothership (refusal #(clutch/move-away! "mothership" nil m))))
+        (is (= :no-such-clutch (refusal #(clutch/move-away! "nope" nil m)))))
+      (let [to {:host "laptop" :home "/Users/y/.nido/homes/mothership"}
+            r  (clutch/move-away! "mothership" to m)]
+        (is (= to (:mothership r)))
+        (is (= ["mothership"] (:departed r)))
+        (is (= {{:slack-app "f"} "brian"} (:sources r)))
+        (with-redefs [clutch/machine-dir (constantly m)]
+          (is (= [:remote to] (clutch/mothership)))
+          (is (every? (complement :mothership?) (clutch/clutches)) "no local clutch is the mothership")
+          (is (= ["brian"] (map :name (clutch/clutches)))))
+        (is (= :name-taken (refusal #(clutch/register! {:name "mothership" :band [9200 9299]} m)))
+            "a departed name is not taken again")
+        (is (not (:mothership? (clutch/register! {:name "c" :band [9300 9399]} m)))
+            "a later clutch is never the mothership")
+        (testing "a departed clutch's home is still one brian's records can have been carried from"
+          (with-redefs [clutch/current (constantly [:clutch {:name "brian" :home (str m "/homes/brian") :machine m}])]
+            (is (= (str m "/homes/brian/runs/r") (clutch/rehome (str m "/homes/mothership/runs/r"))))))
+        (is (= :not-the-mothership (refusal #(clutch/add-remote! {:host "h" :machine "/m"} m)))
+            "a machine whose mothership is elsewhere takes no remotes")))))
+
+(deftest a-mothership-lists-the-machines-that-phone-it
+  (with-machine
+    (fn [m]
+      (clutch/register! {:name "mothership" :band [9000 9099]} m)
+      (is (= :bad-remote (refusal #(clutch/add-remote! {:host "h" :machine "rel"} m))))
+      (clutch/add-remote! {:host "devbox" :machine "/home/y/.nido"} m)
+      (is (= [{:host "devbox" :machine "/home/y/.nido"}] (clutch/add-remote! {:host "devbox" :machine "/home/y/.nido"} m))
+          "adding one listed changes nothing")
+      (with-redefs [clutch/machine-dir (constantly m)]
+        (is (= [{:host "devbox" :machine "/home/y/.nido"}] (clutch/remotes)))
+        (is (= :here (first (clutch/mothership))))))))
+
+(deftest a-malformed-remote-mothership-is-refused-at-its-parse-point
+  (with-machine
+    (fn [m]
+      (doseq [raw [{:mothership {:host "h"} :clutches []}
+                   {:mothership {:host "h" :home "rel"} :clutches []}
+                   {:mothership "a" :clutches [{:name "a" :band [1 2]}] :remotes [{:host "h"}]}
+                   {:mothership "a" :clutches [{:name "a" :band [1 2]}] :departed ["a"]}]]
+        (spit (clutch/clutches-file m) (pr-str raw))
+        (is (= :malformed-clutches (refusal #(resolve-current {:machine m :home nil :cwd "/"}))) (pr-str raw)))
+      (spit (clutch/clutches-file m) (pr-str {:mothership {:host "h" :home "/x"} :clutches [{:name "b" :band [1 2]}]}))
+      (is (= :clutch (first (resolve-current {:machine m :home (str m "/homes/b") :cwd "/"})))))))
+

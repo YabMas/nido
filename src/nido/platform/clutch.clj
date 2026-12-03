@@ -14,6 +14,13 @@
       :sources    {{:slack-channel \"C…\"} \"mothership\", {:slack-app \"<fingerprint>\"} \"brian\"}}
 
    A band is [lo hi], both ends in it: its first port is the clutch's dashboard's. A home is never stored.
+
+   The mothership may live on another machine. Then :mothership is {:host <ssh host> :home <its
+   home there>} and no clutch listed here is the mothership; a mothership's machine lists, as
+   :remotes [{:host <ssh host> :machine <machine directory there>} …], the machines whose clutches
+   phone it home. :departed names, oldest first, the clutches that once lived here and moved to
+   another machine (`move-away!`): their homes are still read as ones this machine's records can
+   have been carried from.
    Everything that names an instance to the machine — its home, its supervised units, its port band,
    the Slack sources it owns — is derived here, so no other module knows there is more than one.
    This namespace is the only reader of NIDO_HOME and NIDO_MACHINE.
@@ -77,6 +84,19 @@
   [b]
   (and (vector? b) (= 2 (count b)) (every? int? b) (< 0 (first b)) (<= (first b) (second b) 65535)))
 
+(defn- absolute? [p] (and (string? p) (str/starts-with? p "/")))
+
+(defn- remote-mothership?
+  "A mothership on another machine: {:host <ssh host> :home <absolute path of its home there>}."
+  [m]
+  (and (map? m) (string? (:host m)) (not (str/blank? (:host m))) (absolute? (:home m))))
+
+(defn- remote?
+  "A machine whose clutches phone this machine's mothership: {:host <ssh host> :machine <absolute
+   path of its machine directory there>}."
+  [r]
+  (and (map? r) (string? (:host r)) (not (str/blank? (:host r))) (absolute? (:machine r))))
+
 (defn- source?
   "A Slack source: {:slack-channel <channel id>} or {:slack-app <app fingerprint>}."
   [s]
@@ -91,22 +111,32 @@
   (let [bad (fn [why] (throw (ex-info (str path " is not a clutch list: " why)
                                       {:refused :malformed-clutches :path path})))]
     (when-not (map? raw) (bad "not a map"))
-    (let [{:keys [mothership clutches sources]} raw]
+    (let [{:keys [mothership clutches sources remotes departed]} raw]
       (when-not (vector? clutches) (bad ":clutches is not a vector"))
       (doseq [{:keys [name band] :as c} clutches]
         (when-not (and (map? c) (string? name) (re-matches name-re name)) (bad (str "bad clutch name " (pr-str name))))
         (when-not (band? band) (bad (str "bad band " (pr-str band) " of " name))))
       (when-not (= (count clutches) (count (distinct (map :name clutches)))) (bad "a name is listed twice"))
-      (when (and mothership (not (some #(= mothership (:name %)) clutches)))
+      (when (and (string? mothership) (not (some #(= mothership (:name %)) clutches)))
         (bad (str "mothership " (pr-str mothership) " is not listed")))
+      (when-not (or (nil? mothership) (string? mothership) (remote-mothership? mothership))
+        (bad (str "bad mothership " (pr-str mothership) " — a listed clutch's name, or {:host :home}")))
       (when (and (seq clutches) (not mothership)) (bad "no mothership named"))
+      (when-not (or (nil? remotes) (and (vector? remotes) (every? remote? remotes)))
+        (bad ":remotes is not a vector of {:host :machine}"))
+      (when-not (or (nil? departed) (and (vector? departed) (every? #(and (string? %) (re-matches name-re %)) departed)))
+        (bad ":departed is not a vector of clutch names"))
+      (when-let [both (seq (filter (set departed) (map :name clutches)))]
+        (bad (str (pr-str (first both)) " is both listed and departed")))
       (when-not (or (nil? sources) (map? sources)) (bad ":sources is not a map"))
       (doseq [[s owner] sources]
         (when-not (source? s) (bad (str "bad source " (pr-str s))))
         (when-not (some #(= owner (:name %)) clutches) (bad (str "source " (pr-str s) " owned by unlisted " (pr-str owner)))))
-      {:mothership mothership
+      {:mothership (if (map? mothership) (select-keys mothership [:host :home]) mothership)
        :clutches   (mapv #(select-keys % [:name :band]) clutches)
-       :sources    (or sources {})})))
+       :sources    (or sources {})
+       :remotes    (mapv #(select-keys % [:host :machine]) remotes)
+       :departed   (vec departed)})))
 
 (def ^:private cache (atom {}))
 
@@ -139,9 +169,32 @@
   clutches
   "Every clutch the current machine directory registers: {:name :home :machine :band [lo hi]
    :mothership?}, its home derived as <machine directory>/homes/<name> and :mothership? whether
-   clutches.edn names it the mothership. Empty on a machine not yet adopted."
+   clutches.edn names it the mothership — never, where the mothership lives on another machine.
+   Empty on a machine not yet adopted."
   []
   (clutches-in (machine-dir)))
+
+(defn ^{:malli/schema [:=> [:cat] [:maybe [:or [:tuple [:enum :here] :map]
+                                             [:tuple [:enum :remote] [:map [:host :string] [:home :string]]]]]]}
+  mothership
+  "Where the current machine's mothership lives: [:here <clutch, as `clutches` answers it>] when
+   this machine registers it, [:remote {:host :home}] when clutches.edn records it on another
+   machine — reached by `:host` over ssh, its home `:home` there — and nil on a machine not yet
+   adopted."
+  []
+  (let [m (machine-dir)]
+    (when-let [r (read-registry m)]
+      (if (map? (:mothership r))
+        [:remote (:mothership r)]
+        [:here (some #(when (:mothership? %) %) (with-homes m r))]))))
+
+(defn ^{:malli/schema [:=> [:cat] [:sequential [:map [:host :string] [:machine :string]]]]}
+  remotes
+  "The machines whose clutches phone the mothership this machine registers, each {:host <ssh host>
+   :machine <its machine directory there>}: what clutches.edn lists as :remotes. Empty on a machine
+   not yet adopted."
+  []
+  (:remotes (read-registry (machine-dir)) []))
 
 ;; ── which clutch this process acts for ───────────────────────────────────────
 
@@ -204,8 +257,8 @@
   "A function rebasing a value a record held before records named their home's files
    home-relatively: a string that is wholly a path under a home the current clutch's records can
    have been carried from — the machine directory itself, the legacy home adopt moved into the
-   mothership, and each clutch registered before the current one, which split may have moved it
-   out of — is answered as the same path under the current clutch's home. A clutch registered
+   mothership, each clutch registered before the current one, which split may have moved it
+   out of, and each clutch departed to another machine (`move-away!`) — is answered as the same path under the current clutch's home. A clutch registered
    later never held one of them, since split moves records only into the clutch it registers.
    Only a whole value is rebased: a path inside a longer text — a diagnosis, a prompt, an error —
    is kept as written, and so is a path under any other home, which only another clutch's
@@ -222,7 +275,8 @@
             all     (clutches-in (:machine c))
             ;; homes/ holds only homes, registered or not: nothing under it was the legacy home's
             homes   (conj (mapv :home all) (str (:machine c) "/homes"))
-            earlier (->> (map :home (take-while #(not= (:name c) (:name %)) all))
+            gone    (map #(home-of (:machine c) %) (:departed (read-registry (:machine c))))
+            earlier (->> (concat gone (map :home (take-while #(not= (:name c) (:name %)) all)))
                          (remove #(= (canonical here) (canonical %)))
                          distinct
                          vec)
@@ -380,7 +434,10 @@
   (let [target (io/file (clutches-file machine))
         tmp    (io/file (canonical machine) (str ".clutches.edn.tmp-" (System/nanoTime)))]
     (.mkdirs (.getParentFile target))
-    (spit tmp (with-out-str (binding [*print-namespace-maps* false] (prn r))))
+    (spit tmp (with-out-str (binding [*print-namespace-maps* false]
+                              (prn (cond-> r
+                                     (empty? (:remotes r))  (dissoc :remotes)
+                                     (empty? (:departed r)) (dissoc :departed))))))
     (Files/move (.toPath tmp) (.toPath target)
                 (into-array java.nio.file.CopyOption [StandardCopyOption/ATOMIC_MOVE StandardCopyOption/REPLACE_EXISTING]))
     (swap! cache dissoc (canonical target))
@@ -410,8 +467,11 @@
     (refuse! :bad-clutch (str "a band is [lo hi] of ports, both ends in it: " (pr-str band)) {:clutch c}))
   (doseq [s sources]
     (when-not (source? s) (refuse! :bad-clutch (str "not a Slack source: " (pr-str s)) {:clutch c})))
-  (let [r    (or (read-registry machine) {:mothership nil :clutches [] :sources {}})
+  (let [r    (or (read-registry machine) {:mothership nil :clutches [] :sources {} :remotes [] :departed []})
         mine (current-name-in machine)]
+    (when (some #{name} (:departed r))
+      (refuse! :name-taken (str "a clutch named " name " left this machine; its home may still lie at "
+                                (home-of machine name)) {:name name}))
     (when (some #(= name (:name %)) (:clutches r))
       (refuse! :name-taken (str "a clutch named " name " is already registered in " (clutches-file machine)) {:name name}))
     (when-let [o (some #(when (overlaps? band (:band %)) %) (:clutches r))]
@@ -440,7 +500,7 @@
    Every other source given — one no clutch owns there, or one this process's clutch owns, as a
    split hands over its moved projects' — becomes the registered clutch's in the same write, as its
    one owner. The first clutch a machine directory registers is named its mothership; a later one
-   never is."
+   never is, nor is any where the mothership lives on another machine."
   ([c] (register! c (machine-dir)))
   ([{:keys [name band sources] :as c} machine]
    (with-machine-lock machine
@@ -477,3 +537,56 @@
                                {:source source :owner owner})
                 :else (do (write-registry! machine (assoc-in r [:sources source] me))
                           {:source source :owner me})))))))))
+
+(defn ^{:malli/schema [:function [:=> [:cat :map] [:sequential :map]] [:=> [:cat :map :string] [:sequential :map]]]}
+  add-remote!
+  "Record, in a machine directory's clutches.edn — the current one unless given another — that the
+   clutches of machine {:host <ssh host> :machine <its machine directory there>} phone this
+   machine's mothership, answering the list's :remotes. Refuses (ex-data :refused) :bad-remote for
+   a malformed one and :not-the-mothership where this machine registers no mothership. Adding one
+   already listed changes nothing."
+  ([remote] (add-remote! remote (machine-dir)))
+  ([{:keys [host machine] :as remote} dir]
+   (when-not (remote? remote)
+     (refuse! :bad-remote (str "a remote is {:host <ssh host> :machine <absolute machine directory>}: " (pr-str remote))
+              {:remote remote}))
+   (with-machine-lock dir
+     (fn []
+       (let [r (read-registry dir)]
+         (when-not (and r (string? (:mothership r)))
+           (refuse! :not-the-mothership (str (clutches-file dir) " registers no mothership to phone home to")
+                    {:machine dir}))
+         (let [rm {:host host :machine machine}]
+           (if (some #{rm} (:remotes r))
+             (:remotes r)
+             (:remotes (write-registry! dir (update r :remotes (fnil conj []) rm))))))))))
+
+(defn ^{:malli/schema [:function [:=> [:cat :string [:maybe :map]] :map]
+                                  [:=> [:cat :string [:maybe :map] :string] :map]]}
+  move-away!
+  "Record, in a machine directory's clutches.edn — the current one unless given another — that
+   clutch `name` no longer lives here: it leaves the list, the Slack sources it owned are owned by
+   no clutch here, and its name is kept under :departed, so its home is still read as one this
+   machine's records can have been carried from and no new clutch takes it. Where it was the
+   mothership, `to` ({:host <ssh host> :home <its home there>}) is where it lives now, which
+   phonehome then sends to; for any other clutch `to` is not needed. Answers the new list. Its home
+   is left on disk: removing it is the person's call. Refuses (ex-data :refused) :no-such-clutch
+   for a name not listed and :bad-mothership for a mothership moved with no valid `to`."
+  ([name to] (move-away! name to (machine-dir)))
+  ([name to dir]
+   (with-machine-lock dir
+     (fn []
+       (let [r (read-registry dir)]
+         (when-not (some #(= name (:name %)) (:clutches r))
+           (refuse! :no-such-clutch (str "no clutch named " name " is registered in " (clutches-file dir)) {:name name}))
+         (let [mother? (= name (:mothership r))]
+           (when (and mother? (not (remote-mothership? to)))
+             (refuse! :bad-mothership (str name " is the mothership: name where it lives now, {:host <ssh host> :home <its home there>}, not "
+                                           (pr-str to))
+                      {:to to}))
+           (write-registry! dir (-> r
+                                    (update :clutches (fn [cs] (filterv #(not= name (:name %)) cs)))
+                                    (update :sources (fn [ss] (into {} (remove #(= name (val %))) ss)))
+                                    (update :departed (fnil conj []) name)
+                                    (cond-> mother? (assoc :mothership (select-keys to [:host :home])))))))))))
+

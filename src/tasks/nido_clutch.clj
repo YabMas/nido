@@ -553,12 +553,19 @@
   [& _]
   (let [cs (clutch/clutches)
         [tag cur] (clutch/current)]
-    (if (empty? cs)
+    (if (nil? (clutch/mothership))
       (println (str "not yet adopted: " (clutch/clutches-file) " does not exist; this process acts for "
                     (if (= :legacy tag) cur "nothing") " — run bb nido:clutch:adopt"))
-      (doseq [{:keys [name home band mothership?]} cs]
-        (println (format "%s %-12s %-40s band %s%s" (if (and (= :clutch tag) (= name (:name cur))) "*" " ")
-                         name home (pr-str band) (if mothership? "  mothership" "")))))
+      (do
+        (doseq [{:keys [name home band mothership?]} cs]
+          (println (format "%s %-12s %-40s band %s%s" (if (and (= :clutch tag) (= name (:name cur))) "*" " ")
+                           name home (pr-str band) (if mothership? "  mothership" ""))))
+        (let [[where m] (clutch/mothership)]
+          (when (= :remote where)
+            (println (str "  mothership on " (:host m) " at " (:home m)
+                          " — phoned home through each clutch's phonehome/outbox/, which it fetches"))))
+        (doseq [{:keys [host machine]} (clutch/remotes)]
+          (println (str "  phoned by the clutches of " host " (" machine ")")))))
     (when (= :refused tag) (println (:why cur)))))
 
 ;; ── adopt ────────────────────────────────────────────────────────────────────

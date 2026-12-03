@@ -133,6 +133,36 @@
      that is wholly serialized EDN data as well."
     {:signature [:=> [:catn [:home :string] [:x :any]] :any]
      :delegates [rehomer]})
+  (Operation mothership
+    "Where the current machine's mothership lives: [:here <clutch>] when this machine registers
+     it, [:remote {:host :home}] when clutches.edn records it on another machine — reached by
+     :host over ssh, its home :home there, and then no clutch listed here is the mothership — and
+     nil on a machine not yet adopted."
+    {:signature [:=> [:catn] [:maybe [:or [:tuple [:enum :here] :map]
+                                          [:tuple [:enum :remote] [:map [:host :string] [:home :string]]]]]]
+     :delegates [clutches-file home-of]})
+  (Operation remotes
+    "The machines whose clutches phone the mothership this machine registers, each {:host <ssh
+     host> :machine <its machine directory there>}, as clutches.edn lists them."
+    {:signature [:=> [:catn] [:sequential [:map [:host :string] [:machine :string]]]]
+     :delegates [clutches-file]})
+  (Operation add-remote!
+    "Record in a machine directory's clutches.edn — the current one unless given another — a
+     machine whose clutches phone this machine's mothership; refused where it registers no
+     mothership. Adding one already listed changes nothing."
+    {:signature [:function
+                 [:=> [:catn [:remote :map]] [:sequential :map]]
+                 [:=> [:catn [:remote :map] [:machine :string]] [:sequential :map]]]
+     :delegates [clutches-file]})
+  (Operation move-away!
+    "Record in a machine directory's clutches.edn that a clutch no longer lives on this machine:
+     it leaves the list with the Slack sources it owned, and its name is kept as departed — never
+     registered again, its home still one rehomer rebases from. Moving the mothership names where
+     it lives now. Its home is left on disk."
+    {:signature [:function
+                 [:=> [:catn [:name :string] [:to [:maybe :map]]] :map]
+                 [:=> [:catn [:name :string] [:to [:maybe :map]] [:machine :string]] :map]]
+     :delegates [clutches-file]})
   (Operation claim-source!
     "Make a Slack source — a channel, or a Slack app's Socket Mode intake — the current clutch's
      in clutches.edn, refusing one another clutch owns. An intake host claims an enabled trigger's
