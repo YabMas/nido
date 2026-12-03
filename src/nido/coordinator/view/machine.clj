@@ -44,8 +44,9 @@
    :7d  {:span (* 7 day)   :tier :1h}})
 
 (def ^:private history-raw
-  "How far back the history reads raw points; before it, 1-minute buckets for `history-1m`
-   more, and hour buckets for the rest of the store's retention."
+  "How far back the history reads raw points at least — further where the 1-minute tier has not
+   aggregated that far (`read-history`); before it, 1-minute buckets for `history-1m` more, and
+   hour buckets for the rest of the store's retention."
   (* 10 minute))
 
 (def ^:private history-1m (* 2 hour))
@@ -251,14 +252,24 @@
   "Every series over the store's whole retention: hour buckets up to the hour that began two
    hours and ten minutes ago, 1-minute buckets from there to ten minutes ago, raw points since —
    the coarser tier wherever a finer one also holds the span, for what a read costs — each
-   series' parts in time order."
+   series' parts in time order. Each boundary is drawn no later than the coarser tier has
+   aggregated through, read from its newest bucket's end: an open pass holds a minute's bucket
+   back (`store/hold-deadline`), and the span it has not yet aggregated is read from the finer tier."
   [root now bad]
   (let [b2 (* minute (quot (- now history-raw) minute))
         b1 (* hour (quot (- b2 history-1m) hour))
-        parts [[(- now (get-in store/tiers [:1h :keep])) b1 :1h] [b1 b2 :1m] [b2 (inc now) :raw]]]
-    (apply merge-with into
-           (for [[from to tier] parts]
-             (parse-points (:series (store/read-span root from to {:tier tier})) tier bad)))))
+        start (- now (get-in store/tiers [:1h :keep]))
+        read (fn [from to tier] (:series (store/read-span root from to {:tier tier})))
+        through (fn [series floor width]
+                  (reduce max floor (for [[_ ps] series p ps :when (int? (:t p))] (+ (:t p) width))))
+        s1h (read start b1 :1h)
+        w1h (min b1 (through s1h start hour))
+        s1m (read w1h b2 :1m)
+        w1m (min b2 (through s1m w1h minute))]
+    (merge-with into
+                (parse-points s1h :1h bad)
+                (parse-points s1m :1m bad)
+                (parse-points (read w1m (inc now) :raw) :raw bad))))
 
 (def ^:private fast-metric-namespaces
   "The metric namespaces only a :fast pass writes (`nido.metrology.sample`): the host's, its disks'
@@ -879,11 +890,15 @@
         w (fn [m] (get series [unit m nil] []))
         {:keys [appeared vanished live? lives]} (events-of unit)
         ;; A reading shows the unit live at its own time: a first recorded life that begins after
-        ;; the unit's earliest reading began no later than that reading — the events do not reach
-        ;; back as far as the readings do.
+        ;; a reading began no later than that reading — the events do not reach back as far as
+        ;; the readings do. A bucket shows it only where the whole bucket ends by the recorded
+        ;; appearance: its start bounds where its readings lie, not when the unit was created, so
+        ;; one merely holding the appearance leaves the recorded boundary where it is.
+        a0 (ffirst lives)
         earliest (some->> (for [read [h w]
                                 m [:unit/mem-bytes :unit/mem-peak-bytes :unit/cpu-usec :unit/io-read-bytes :unit/io-write-bytes]
-                                :let [p (first (read m))] :when p]
+                                :let [p (first (read m))]
+                                :when (and p a0 (if (bucket? p) (<= (p-end p) a0) (< (:t p) a0)))]
                             (:t p))
                           seq (apply min))
         lives (if-let [[a b] (first lives)]

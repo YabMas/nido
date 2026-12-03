@@ -822,3 +822,35 @@
     (is (close? 1e9 (fig-v (:largest-unit-peak row))))
     (is (close? 0.2e9 (fig-v (:mean-mem row)))
         "1 s of 1 GB over the 5 s span; the 2 GB reading taken after the landing covers none of it")))
+
+(deftest a-bucket-holding-the-appearance-leaves-it-where-it-was-recorded
+  (let [H (- (* 3600000 (quot T 3600000)) (* 2 3600000))
+        m (fn [x] (+ H (* x 60000)))
+        row (-> (sut/model (-> input
+                               (assoc :history {[run-scope :unit/cpu-usec nil]
+                                                [{:t H :width 3600000 :min 0 :max 60e6 :sum 60e6 :count 1 :last 60e6}]}
+                                      :events [{:at (m 30) :unit run-scope :event :appeared}]
+                                      :store-from H :store-begun-by H)
+                               (assoc-in [:records :workstreams 0 :landings]
+                                         [{:at (m 20) :landed-as "a" :title "a"} {:at (m 50) :landed-as "b" :title "b"}])))
+                (get-in [:landed :rows])
+                first)]
+    (is (= "b" (:landed-as row)))
+    (is (close? 60 (fig-v (:cpu-seconds row)))
+        "created at 10:30, inside the span: its 60 s count from 0 — the 10:00 bucket's start is not its creation")))
+
+(deftest history-reads-raw-where-the-minute-tier-has-not-aggregated
+  (let [root (str (fs/create-temp-dir))
+        now (System/currentTimeMillis)
+        old (- now (* 40 60000))
+        held (- now (* 13 60000))]
+    (try
+      (store/append! root {:kind :fast :at old :covered #{service} :points [(pt service :unit/mem-bytes old 100)]})
+      (store/downsample! root (- now (* 20 60000)))
+      (store/append! root {:kind :fast :at held :covered #{service} :points [(pt service :unit/mem-bytes held 300)]})
+      (with-redefs [project/list-projects (constantly {})]
+        (let [h (get-in (sut/gather root now :1h {:fleet nil :gate nil}) [:history [service :unit/mem-bytes nil]])]
+          (is (<= (:t (first h)) old) "the reading the minute tier aggregated is read from it")
+          (is (= {:t held :v 300} (peek h))
+              "13 minutes old and not yet aggregated — an open pass can hold its minute back — so read raw")))
+      (finally (fs/delete-tree root)))))
