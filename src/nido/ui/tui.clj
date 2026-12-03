@@ -237,6 +237,32 @@
    :description "d brings its sessions down"
    :data r})
 
+(defn- board-rows*
+  "`board-rows` once `project` is held: the list refresh, then its rows."
+  [project origin collapsed facet-filter]
+  (work/refresh-list! project)
+  (let [g    (work/grouped project)
+        keep #(->> (filter-origin origin %)
+                   (filterv (fn [r]
+                              (or (not (contains? facet-bearing-origins origin))
+                                  (work/facet-match? facet-filter r)))))
+        band (fn [k label rows] (band-rows k label (keep rows) (contains? collapsed k)))
+        rows (concat
+              (band :shipping         "Shipping"           (:shipping g))
+              (band :in-progress      "In progress"        (:in-progress g))
+              (band :awaiting-gate    "Awaiting gate"      (:awaiting-gate g))
+              (band :triage           "Triage"             (get-in g [:triage :in-flight]))
+              ;; Winding-down rows carry :origin (so the origin filter composes via
+              ;; `keep`) but no :facets — an ACTIVE facet selection hides them
+              ;; (facet-match? treats facet-less rows as non-matching then). Acceptable:
+              ;; the band only disappears while you're actively slicing by facet.
+              (band-rows :winding-down "Winding down" (keep (:winding-down g))
+                         (contains? collapsed :winding-down) winddown-item-row))]
+    (if (empty? rows)
+      [{:title "No workstreams here. [n] new · [s] ops · [f via ops] fire"
+        :description "" :data ::empty}]
+      (vec (strip-leading-blank rows)))))
+
 (defn- ^{:malli/schema [:=> [:cat :any :any [:? :any] [:? :any]] :any]} board-rows
   "Rows for the spine board: work/grouped, filtered by `origin` and `facet-filter`,
    as foldable bands with origin badges. A list refresh first (`work/refresh-list!`): the
@@ -244,28 +270,13 @@
   ([project origin] (board-rows project origin #{} {}))
   ([project origin collapsed] (board-rows project origin collapsed {}))
   ([project origin collapsed facet-filter]
-   (work/refresh-list! project)
-   (let [g    (work/grouped project)
-         keep #(->> (filter-origin origin %)
-                    (filterv (fn [r]
-                               (or (not (contains? facet-bearing-origins origin))
-                                   (work/facet-match? facet-filter r)))))
-         band (fn [k label rows] (band-rows k label (keep rows) (contains? collapsed k)))
-         rows (concat
-               (band :shipping         "Shipping"           (:shipping g))
-               (band :in-progress      "In progress"        (:in-progress g))
-               (band :awaiting-gate    "Awaiting gate"      (:awaiting-gate g))
-               (band :triage           "Triage"             (get-in g [:triage :in-flight]))
-               ;; Winding-down rows carry :origin (so the origin filter composes via
-               ;; `keep`) but no :facets — an ACTIVE facet selection hides them
-               ;; (facet-match? treats facet-less rows as non-matching then). Acceptable:
-               ;; the band only disappears while you're actively slicing by facet.
-               (band-rows :winding-down "Winding down" (keep (:winding-down g))
-                          (contains? collapsed :winding-down) winddown-item-row))]
-     (if (empty? rows)
-       [{:title "No workstreams here. [n] new · [s] ops · [f via ops] fire"
-         :description "" :data ::empty}]
-       (vec (strip-leading-blank rows))))))
+   (if (and (work/holding?) (not (work/held? project)))
+     ;; The first build runs on the sweep's thread; making it here would freeze the
+     ;; whole TUI for as long as it takes. The tick redraws once it is held.
+     [{:title       (str "Reading " project "'s workstreams…")
+       :description "the first read after an upgrade can take a minute"
+       :data        ::loading}]
+     (board-rows* project origin collapsed facet-filter))))
 
 ;; ---------------------------------------------------------------------------
 ;; charm list component
@@ -465,7 +476,10 @@
    rows, or unchanged when the board's inputs are unchanged and the backstop has
    not elapsed. Every other screen is cheap to read and is rebuilt every tick."
   [state now]
-  (if (not= :board (:screen state))
+  (if (or (not= :board (:screen state))
+          ;; Still being built on the sweep's thread: the placeholder, and no refresh
+          ;; that would make the build here.
+          (and (work/holding?) (not (work/held? (:project state)))))
     (refresh-list state (current-rows state))
     (let [stamp' (do (work/refresh-list! (:project state))
                      (work/board-stamp (:project state)))

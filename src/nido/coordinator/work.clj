@@ -2677,6 +2677,15 @@
   []
   (some? @model))
 
+(defn ^{:malli/schema [:=> [:cat :ProjectName] :boolean]}
+  held?
+  "Whether this process holds `project`'s rows yet. False until their first build has
+   finished — a full read when no usable snapshot seeds it, as after every upgrade, which
+   for a project of thousands of workstreams takes a minute. The sweep makes that build
+   on its own thread, so a render that must not wait asks this before it refreshes."
+  [project]
+  (some? (get-in @model [:projects (name project)])))
+
 (defn ^{:malli/schema [:=> [:cat [:? :ProjectName]] :any]}
   refresh-list!
   "The list refresh, for `project` or every registered project: what the gate inbox, the

@@ -621,6 +621,18 @@
   (is (= 2 (tick-builds [:a :a] [0 30000]))
       "what no stamp sees — a released lock, a dead port — still shows"))
 
+(deftest a-board-not-yet-held-waits-for-the-sweep-instead-of-building
+  ;; The first build of a project with thousands of workstreams takes a minute; made on
+  ;; the TUI's loop it froze the whole TUI the moment the project was opened.
+  (with-redefs [work/holding?      (constantly true)
+                work/held?         (constantly false)
+                work/refresh-list! (fn [& _] (throw (ex-info "built on the TUI's loop" {})))
+                work/board-stamp   (fn [& _] (throw (ex-info "built on the TUI's loop" {})))]
+    (let [s (#'tui/enter-board {} "nido")]
+      (is (= [::tui/loading] (mapv :data (#'tui/current-rows s))))
+      (is (= :board (:screen (#'tui/tick-rows s 1500)))
+          "a tick redraws the placeholder and refreshes nothing"))))
+
 (deftest entering-a-session-opens-a-tab-on-it
   (let [opened (atom [])]
     (with-redefs [lifecycle/warp?      (constantly true)

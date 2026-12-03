@@ -124,6 +124,10 @@
     {:signature [:=> [:catn] :any]})
   (Operation holding? "Whether this process holds its rows."
     {:signature [:=> [:catn] :boolean]})
+  (Operation held?
+    "Whether this process holds `project`'s rows yet: false until their first build — made on
+     the sweep's thread — has finished, so a render that must not wait on it asks first."
+    {:signature [:=> [:catn [:project ProjectName]] :boolean]})
   (Operation refresh-list!
     "The list refresh a list render makes first: every unsettled workstream, the rows whose own
      Notion page moved and any new workstream, each recomputed only when its stamp moved. Never
