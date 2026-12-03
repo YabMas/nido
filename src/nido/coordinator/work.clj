@@ -3993,18 +3993,22 @@
 (defn ^{:malli/schema [:=> [:cat :ProjectName :int :int] [:vector :string]]}
   expire-stale!
   "Drop every penned workstream of `project` still at :incoming and older than `max-age-ms` at
-   `now-ms`, in its work records and, where the core holds it, there. Answers their ids."
+   `now-ms`, in the core where it holds it open and then in its work records — one the core
+   refuses, or cannot be asked, to close is left open in both, for a later pass. Answers the ids
+   dropped."
   [project max-age-ms now-ms]
   (->> (cws/project-records project)
        (filter (fn [w] (and (nil? (cws/closure w))
                             (= :incoming (standing/chosen-stage project (:id w) w))
                             (>= (- now-ms (if-let [c (:created-at w)] (.toEpochMilli (java.time.Instant/parse c)) now-ms))
                                 max-age-ms))))
-       (mapv (fn [w]
-               (cws/close! project (:id w) :dropped)
-               (try (when (core-open? project (:id w)) (core-resolve! project (:id w) :drop nil))
-                    (catch Exception _ nil))
-               (:id w)))))
+       (keep (fn [w]
+               (let [r (try (when (core-open? project (:id w)) (core-resolve! project (:id w) :drop nil))
+                            (catch Exception _ {:decision :core-refused}))]
+                 (when-not (= :core-refused (:decision r))
+                   (cws/close! project (:id w) :dropped)
+                   (:id w)))))
+       vec))
 
 (defn- resolve-ref
   "Resolve `input` — a Notion URL, page id or BR-#### — to {:id :page-id :url :title}, or
@@ -5363,14 +5367,22 @@
 
 (def ^:private establish-core
   "How lane-establish reaches the core: an Establish workstream activated and its unit opened on
-   its session's brief, a notice to its conductor keyed by its event, its state, and its closing —
-   the last three as a drain's are."
+   its session's brief, a notice to its conductor keyed by its event and its state, as a drain's
+   are, and its closing: each unit still open retired, then the workstream closed, keyed as a
+   drain's close is — answering the outcome of the first command the core refused, else of the
+   close."
   {:open!   (fn [project ws-id brief]
               (activate! project ws-id {:brief brief
                                         :unit  (str "establish-" (last (str/split ws-id #"-")))}))
    :notice! (:notice! drain-core)
    :state   (:state drain-core)
-   :close!  (:close! drain-core)})
+   :close!  (fn [project ws-id]
+              (let [open    (->> (vals (:units (wcore/state project ws-id)))
+                                 (filter #(= :open (:status %)))
+                                 (map :id) sort)
+                    retired (mapv #(wcore/act! project ws-id {:command :retract-unit-goal :unit %}) open)]
+                (or (first (remove wcore/admitted? retired))
+                    ((:close! drain-core) project ws-id))))})
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:vector :map]]}
   establishes

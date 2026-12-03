@@ -678,3 +678,19 @@
                  (post! (str "/_chat/close/" id) "/structure?scope=nido"))
                (is (= ["nido" id] @released))
                (is (= :closed (:event (last (log-of id))))))))))))
+
+(deftest an-explorer-is-pinned-to-the-explore-tab-whichever-tab-starts-it
+  (with-projects
+    #(doseq [tab ["/structure/establish?scope=brian" "/structure/drains?scope=brian"]]
+       (let [before (set (chats-shown "/structure?scope=brian"))]
+         (side-chat/handle! {:request-method :post :uri "/_chat/new" :query-string "role=explorer"
+                             :headers (at tab)})
+         (let [id (first (remove before (chats-shown "/structure?scope=brian")))]
+           (is id (str "started from " tab ", the project's Explore tab lists it"))
+           (is (= {:path "/structure" :project "brian"} (:anchor (first (log-of id)))))
+           (is (empty? (chats-shown "/structure?scope=nido")) "another project's Explore tab lists it not")
+           (testing "neither pinned elsewhere nor unlinked"
+             (post! (str "/_chat/pin/" id) "/structure?scope=nido")
+             (post! (str "/_chat/unlink/" id) "/structure?scope=brian")
+             (is (= {:path "/structure" :project "brian"} (:anchor (#'side-chat/where (log-of id)))))
+             (is (= "brian" (side-chat/kept-for (slurp (str (#'side-chat/log-file id))))))))))))

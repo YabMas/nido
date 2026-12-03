@@ -24,7 +24,11 @@
      :notice! (fn [_ ws-id k text]
                 (when-not (get-in @states [ws-id :notices k])
                   (swap! states assoc-in [ws-id :notices k] text)))
-     :close!  (fn [_ ws-id] (swap! states assoc-in [ws-id :closed?] true))}))
+     ;; as the core decides :close-workstream: refused while a unit is open
+     :close!  (fn [_ ws-id]
+                (if-let [open (seq (get-in @states [ws-id :open-units]))]
+                  {:refused {:reason :units-not-landed :units (vec open)}}
+                  (do (swap! states assoc-in [ws-id :closed?] true) {:events [{:event :workstream-closed}]})))}))
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -107,3 +111,20 @@
         (is (str/includes? (get-in @(:states core) [id :notices (str "establish-rejected-" n)])
                            "the counter misses generated code"))
         (is (= :not-pending (:refused (lane/reject! core p id n "again"))))))))
+
+(deftest a-close-the-core-refuses-records-nothing
+  (with-tmp
+    (fn [core]
+      (let [id (lane/start! core p "candidate")
+            n  (:seq (as-session id #(lane/propose! p id "{:outcome :invalidated :counterexample \"the cache\"}")))]
+        (swap! (:states core) assoc-in [id :open-units] ["establish-1"])
+        (let [r (lane/confirm! core p id n)]
+          (is (= :core-refused (:refused r)))
+          (is (str/includes? (:why r) "units-not-landed")))
+        (let [w (ws/read-ws p id)]
+          (is (nil? (est/conclusion w)) "nothing concluded while the core stays open")
+          (is (nil? (ws/closure w)) "nor closed on the ledger"))
+        (swap! (:states core) update id dissoc :open-units)
+        (is (pos-int? (:seq (lane/confirm! core p id n))) "once the core closes, the confirm goes through")
+        (is (ws/closure (ws/read-ws p id)))
+        (is (get-in @(:states core) [id :closed?]))))))

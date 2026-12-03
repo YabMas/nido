@@ -25,7 +25,8 @@
    the work plane that calls it: {:open! (fn [project ws-id brief]) the workstream activated and its
    unit opened with `brief` as its first turn, :notice! (fn [project ws-id key text]) a notice to its
    conductor whose id is `key`, posted once, :state (fn [project ws-id]) the core's state of a
-   workstream or nil, :close! (fn [project ws-id]) the workstream closed in the core}."
+   workstream or nil, :close! (fn [project ws-id]) the workstream's open units retired and it closed
+   in the core, answering the core's outcome — {:events ...} once admitted}."
   (:require
    [babashka.fs :as fs]
    [babashka.process :as process]
@@ -178,32 +179,41 @@
       (conj (str "the landing of " (:id w)))
       true (into (remove #(on-main? project %) commits)))))
 
-(defn- close-where-open!
-  "Close `ws-id` in the core and on its ledger, each where it is still open."
+(defn- close-in-core!
+  "Close `ws-id` in the core where it is still open, its open units retired first: nil once the
+   core holds it closed, else the :core-refused refusal naming what the core answered."
   [core project ws-id]
   (let [st ((:state core) project ws-id)]
     (when (and st (not (:closed? st)))
-      ((:close! core) project ws-id)))
-  (when-not (ws/closure (ws/read-ws project ws-id))
-    (ws/close! project ws-id :done nil :person)))
+      (let [r ((:close! core) project ws-id)]
+        (when-not (or (contains? r :events) (= :workstream-closed (get-in r [:refused :reason])))
+          {:refused :core-refused
+           :why (str "The core did not close " ws-id ": " (pr-str (or (:refused r) (:error r))))})))))
 
 (defn ^{:malli/schema [:=> [:cat :map :ProjectName :WorkstreamId [:int {:min 1}]] :EstablishActed]}
   confirm!
   "The person confirming the pending proposal: refused (:not-on-main) for an established one that
    leverages its own landing while that landing is not recorded merged, or that names a commit main
-   does not hold; then concluded, and the workstream closed in the core and on its ledger where it
+   does not hold; refused (:core-refused) when the core will not close the workstream — a turn of
+   its unit still running, say — with nothing recorded; else the workstream closed in the core where
+   it is still open, its open units retired first, then concluded and closed on its ledger where it
    is still open."
   [core project ws-id proposal-seq]
   (let [w (ws/read-ws project ws-id)
         p (when (and w (est/establish? w)) (est/pending-proposal w))
         o (when (= proposal-seq (:seq p)) (:proposal p))
         missing (when (= :established (:outcome o)) (missing-leverage project w o))]
-    (if (seq missing)
-      {:refused :not-on-main :missing missing
-       :why (str "Not on main yet: " (str/join ", " missing))}
-      (let [r (est/conclude! project ws-id proposal-seq)]
-        (when (:seq r) (close-where-open! core project ws-id))
-        r))))
+    (cond
+      ;; not the pending proposal: record-establish's refusal says why, and the core is untouched
+      (nil? o)      (est/conclude! project ws-id proposal-seq)
+      (seq missing) {:refused :not-on-main :missing missing
+                     :why (str "Not on main yet: " (str/join ", " missing))}
+      :else
+      (or (close-in-core! core project ws-id)
+          (let [r (est/conclude! project ws-id proposal-seq)]
+            (when (and (:seq r) (not (ws/closure (ws/read-ws project ws-id))))
+              (ws/close! project ws-id :done nil :person))
+            r)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :ProjectName :WorkstreamId [:int {:min 1}] [:string {:min 1}]]
                        :EstablishActed]}

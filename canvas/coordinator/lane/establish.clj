@@ -11,8 +11,9 @@
 (Kind EstablishActed
   "What an act on an Establish workstream answers: what record-establish's append answered — the
    entry's seq or its refusal — or the lane's own refusal: :invalid for a proposal that does not
-   parse as an EstablishOutcome, or :not-on-main naming what an established proposal leverages
-   that is not on main."
+   parse as an EstablishOutcome, :not-on-main naming what an established proposal leverages
+   that is not on main, or :core-refused naming what the core answered when it would not close
+   the workstream a confirm concludes."
   [:or EstablishAppended
        [:map {:closed true}
         [:refused [:= :invalid]]
@@ -20,6 +21,9 @@
        [:map {:closed true}
         [:refused [:= :not-on-main]]
         [:missing [:vector {:min 1} [:string {:min 1}]]]
+        [:why [:string {:min 1}]]]
+       [:map {:closed true}
+        [:refused [:= :core-refused]]
         [:why [:string {:min 1}]]]])
 
 (Module lane-establish
@@ -62,8 +66,9 @@
   (Operation confirm!
     "The person confirming the pending proposal: refused (:not-on-main) for an established one
      that leverages its own landing while that landing is not recorded merged, or that names a
-     commit main does not hold; then concluded, and the workstream closed in the core and on its
-     ledger where it is still open."
+     commit main does not hold; refused (:core-refused), recording nothing, when the core will
+     not close the workstream; else closed in the core where it is still open, its open units
+     retired first, then concluded and closed on its ledger where it is still open."
     {:signature [:=> [:catn [:core :map] [:project ProjectName] [:ws-id WorkstreamId]
                             [:proposal-seq [:int {:min 1}]]]
                  EstablishActed]})

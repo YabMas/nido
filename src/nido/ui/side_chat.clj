@@ -32,7 +32,9 @@
      Closing it ends its conversation, stops its preview and destroys its session —
      refused while it holds a change main does not have, or while a publish or a turn runs.
    - The Explorer reads one project's code and changes nothing. It is offered only on a page of the
-     Structure slice, and its `started` entry names the project that page shows. Its agent runs in a
+     Structure slice, and its `started` entry names the project that page shows and pins it to that
+     project's Explore tab, whichever tab of the slice it was begun from; it is never pinned
+     elsewhere or unlinked, so only that tab lists it and it is kept for that project. Its agent runs in a
      read-only copy of that project's main that `nido.session.snapshot` makes for the chat alone —
      no repository behind it — is told the Explore guideline nido ships, and is denied Bash and every
      file-editing tool on top of the deny list every chat has. Closing it ends its conversation and
@@ -403,14 +405,20 @@ consequence of a chat message.")))
              (str (pr-str (merge {:event event :anchor anchor :at (System/currentTimeMillis)} more)) "\n")
              :append true)))))
 
+(defn- explore-anchor
+  "The anchor of project `p`'s Explore tab, where every Explorer on `p` is pinned."
+  [p]
+  {:path "/structure" :project p})
+
 (defn- start!
   "Begin chat `id` at `anchor` (nil to follow the person) in `role`, the person having it open,
    answering whether it began. An Explorer begins only at a page showing one project, which its
-   started entry names; anywhere else nothing begins."
+   started entry names, pinned to that project's Explore tab whichever tab it was begun from;
+   anywhere else nothing begins."
   [id anchor role]
   (if (= :explorer role)
     (when (and (:path anchor) (:project anchor))
-      (append! id :started anchor {:role role :project (:project anchor)})
+      (append! id :started (explore-anchor (:project anchor)) {:role role :project (:project anchor)})
       true)
     (do (append! id :started anchor {:role role}) true)))
 
@@ -1020,16 +1028,21 @@ consequence of a chat message.")))
           [:post "open"]   (when (live-chat? id) (swap! shown assoc id true) (seen! id) (redraw))
           [:post "shown"]  (when (live-chat? id) (swap! shown assoc id true) (seen! id) {:status 204})
           [:post "hidden"] (when (live-chat? id) (swap! shown assoc id false) {:status 204})
+          ;; An Explorer stays pinned to its project's Explore tab: it is neither moved nor
+          ;; unlinked, so no other place lists it and it is kept for the project it explores.
           [:post "pin"]    (when (live-chat? id)
-                             (when-let [a (now-at)] (append! id :pinned a))
+                             (when-let [a (when-not (= :explorer (role-of (read-log id))) (now-at))]
+                               (append! id :pinned a))
                              (redraw))
           [:post "unlink"] (when (live-chat? id)
-                             (when-let [a (:anchor (where (read-log id)))] (append! id :unlinked a))
+                             (when-let [a (when-not (= :explorer (role-of (read-log id)))
+                                            (:anchor (where (read-log id))))]
+                               (append! id :unlinked a))
                              (redraw))
           [:post "close"]  (when (live-chat? id)
                              (case (role-of (read-log id))
                                :ui       (close-ui! id (now-at))
-                               :explorer (close-explorer! id (now-at))
+                               :explorer (close-explorer! id (explore-anchor (explored (read-log id))))
                                (append! id :closed (now-at)))
                              (redraw))
           (when (and (= "c" verb) (live-chat? id) (seq more))
