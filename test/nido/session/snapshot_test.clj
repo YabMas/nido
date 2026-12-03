@@ -96,3 +96,47 @@
       (finally
         (process/shell {:continue true} "chmod" "-R" "u+w" (str tmp))
         (fs/delete-tree tmp)))))
+
+(defn- git-layout-snapshot
+  "A snapshot of main made where the project's checkout is the one `layout!` makes from a plain
+   git repository with main at one commit: answers the file main holds, read from the copy."
+  [layout!]
+  (let [tmp (fs/create-temp-dir)]
+    (try
+      (let [checkout (layout! tmp)]
+        (with-redefs [core/nido-root        (constantly (str (fs/path tmp "home")))
+                      project/list-projects (constantly {"p" {:directory (str checkout)}})]
+          (let [{:keys [dir]} (snapshot/checkout! "p" "chat-1")]
+            (slurp (str (fs/path dir "src" "a.clj"))))))
+      (finally
+        (process/shell {:continue true} "chmod" "-R" "u+w" (str tmp))
+        (fs/delete-tree tmp)))))
+
+(defn- committed! [repo]
+  (fs/create-dirs (fs/path repo "src"))
+  (spit (str (fs/path repo "src" "a.clj")) "(ns a)")
+  (git! repo "add" ".")
+  (git! repo "commit" "-q" "-m" "one"))
+
+(deftest a-git-checkout-whose-dot-git-is-a-pointer-is-read-through-its-store
+  (testing "a linked worktree"
+    (is (= "(ns a)"
+           (git-layout-snapshot
+            (fn [tmp]
+              (let [repo (fs/path tmp "repo") wt (fs/path tmp "wt")]
+                (fs/create-dirs repo)
+                (git! repo "init" "-q" "-b" "main")
+                (committed! repo)
+                (git! repo "worktree" "add" "-q" "-b" "other" (str wt) "main")
+                (is (fs/regular-file? (fs/path wt ".git")))
+                wt))))))
+  (testing "a checkout whose git directory is kept apart"
+    (is (= "(ns a)"
+           (git-layout-snapshot
+            (fn [tmp]
+              (let [repo (fs/path tmp "repo")]
+                (fs/create-dirs repo)
+                (git! repo "init" "-q" "-b" "main" (str "--separate-git-dir=" (fs/path tmp "store.git")))
+                (committed! repo)
+                (is (fs/regular-file? (fs/path repo ".git")))
+                repo)))))))

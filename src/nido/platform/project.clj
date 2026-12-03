@@ -1,9 +1,11 @@
 (ns nido.platform.project
   (:require [babashka.fs :as fs]
+            [babashka.process :as process]
             [clojure.string :as str]
             [nido.platform.clutch :as clutch]
             [nido.platform.config :as config]
-            [nido.platform.core :as core]))
+            [nido.platform.core :as core]
+            [nido.platform.jj :as jj]))
 
 (defn- nido-refusal
   "Why registering (`:add`) or removing (`:remove`) the nido project is refused in the clutch this
@@ -139,3 +141,22 @@
     (cond (nil? v)            nil
           (qa-declarations v) v
           :else               {:error :undeclared-qa :value v})))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:vector :string]]}
+  stores
+  "Every git store behind the checkout at `dir`, absolute, whatever its layout, asked of the tool
+   that keeps it rather than read from a pointer: for a jj repository or any workspace of one, the
+   store jj names (`jj git root`); for git — a repository of its own, a linked worktree or one
+   whose git directory is kept apart — its git directory and the common one it shares. Empty when
+   neither answers, or there is no such directory."
+  [dir]
+  (cond
+    (not (fs/directory? (str dir))) []
+    (jj/repo? dir)
+    (vec (remove nil? [(jj/git-store dir)]))
+    :else
+    (let [r (process/shell {:dir (str dir) :out :string :err :string :continue true}
+                           "git" "rev-parse" "--path-format=absolute" "--git-common-dir" "--git-dir")]
+      (if (zero? (:exit r))
+        (vec (distinct (remove str/blank? (str/split-lines (:out r)))))
+        []))))

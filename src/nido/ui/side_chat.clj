@@ -79,7 +79,6 @@
             [nido.libraries.ui.wire :as wire]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
-            [nido.platform.jj :as jj]
             [nido.platform.project :as project]
             [nido.session.chat :as chat]
             [nido.session.lifecycle :as lifecycle]
@@ -323,26 +322,26 @@ consequence of a chat message.")))
 
 (defonce ^:private stores (atom {}))
 
-(defn- store-of
-  "The git store behind the jj checkout `dir` (`jj/git-store`), asked of jj once per directory —
-   a conversation is made for every request — and kept only once jj answers one."
+(defn- stores-of
+  "The git stores behind the checkout `dir`, whatever its layout (`project/stores`), asked once per
+   directory — a conversation is made for every request — and kept only once one is answered."
   [dir]
   (or (get @stores dir)
-      (when-let [s (jj/git-store dir)] (swap! stores assoc dir s) s)))
+      (let [s (project/stores dir)] (when (seq s) (swap! stores assoc dir s)) s)))
 
 (defn- repository-denials
   "The read rules that keep an Explorer on project `p` out of the repository behind its copy of
    main: its agent's read tools (Read, and Grep and Glob, which Claude Code holds to Read's rules)
-   are denied the project's checkout, its sessions' worktrees and — a checkout that is a jj
-   workspace keeping none of its own — the git store jj keeps it in, with the source checkout
-   around a colocated one, by absolute path, since a path named outright reaches them whatever
-   directory the agent runs in."
+   are denied the project's checkout, its sessions' worktrees and every git store behind the
+   checkout, whatever its layout (`project/stores`) — one a jj workspace or a linked git worktree
+   shares with its source, or one kept apart — with the checkout around a store named `.git`, by
+   absolute path, since a path named outright reaches them whatever directory the agent runs in."
   [p]
   (when-let [dir (get-in (project/list-projects) [(str p) :directory])]
-    (let [store (when (jj/repo? dir) (store-of dir))]
-      (vec (for [d (distinct (remove nil? [dir (lifecycle/worktrees-dir (str p) dir) store
-                                           (when (and store (= ".git" (str (fs/file-name store))))
-                                             (fs/parent store))]))]
+    (let [ss (stores-of dir)]
+      (vec (for [d (distinct (concat [dir (lifecycle/worktrees-dir (str p) dir)]
+                                     ss
+                                     (for [s ss :when (= ".git" (str (fs/file-name s)))] (fs/parent s))))]
              (str "Read(/" (fs/normalize (fs/absolutize d)) "/**)"))))))
 
 (defn- conversation-file

@@ -730,3 +730,30 @@
                     (#'side-chat/repository-denials "p"))
               "the git store jj keeps the workspace in is denied, though the checkout holds none")))
       (finally (fs/delete-tree tmp)))))
+
+(deftest an-explorer-is-denied-the-store-behind-a-git-checkout-of-any-layout
+  (let [tmp  (fs/create-temp-dir)
+        git! (fn [dir & args]
+               (apply babashka.process/shell
+                      {:dir (str dir) :out :string :err :string
+                       :extra-env {"GIT_AUTHOR_NAME" "t" "GIT_AUTHOR_EMAIL" "t@t"
+                                   "GIT_COMMITTER_NAME" "t" "GIT_COMMITTER_EMAIL" "t@t"}}
+                      "git" args))
+        rule (fn [d] (str "Read(/" (fs/normalize (fs/absolutize (fs/real-path d))) "/**)"))
+        denied (fn [dir] (with-redefs [project/list-projects (constantly {"p" {:directory (str dir)}})]
+                           (set (#'side-chat/repository-denials "p"))))]
+    (try
+      (let [repo (fs/path tmp "repo") wt (fs/path tmp "wt")
+            apart (fs/path tmp "apart") store (fs/path tmp "store.git")]
+        (fs/create-dirs repo)
+        (git! repo "init" "-q" "-b" "main")
+        (git! repo "commit" "-q" "--allow-empty" "-m" "one")
+        (git! repo "worktree" "add" "-q" "-b" "other" (str wt) "main")
+        (fs/create-dirs apart)
+        (git! apart "init" "-q" "-b" "main" (str "--separate-git-dir=" store))
+        (testing "a linked worktree: the store it shares, and the source checkout around it"
+          (is (contains? (denied wt) (rule (fs/path repo ".git"))))
+          (is (contains? (denied wt) (rule repo))))
+        (testing "a checkout whose git directory is kept apart: that directory"
+          (is (contains? (denied apart) (rule store)))))
+      (finally (fs/delete-tree tmp)))))

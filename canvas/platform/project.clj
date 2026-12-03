@@ -46,6 +46,12 @@
      nido project in the mothership."
     {:signature [:=> [:catn [:name :string]] :boolean]
      :delegates [config/read-projects config/update-projects! core/log-step clutch/current]})
+  (Operation stores
+    "Every git store behind a checkout, absolute, whatever its layout — a jj repository or any
+     workspace of one, a git repository of its own, a linked worktree or one whose git directory is
+     kept apart — asked of the tool that keeps it. Empty when neither answers, or there is no such
+     directory."
+    {:signature [:=> [:catn [:dir :string]] [:vector :string]]})
   (Operation get-project
     "One project entry, or nil."
     {:signature [:=> [:catn [:name :string]] [:maybe :map]]

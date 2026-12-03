@@ -31,12 +31,10 @@
   (apply process/shell {:dir (str dir) :out :string :err :string :continue true} argv))
 
 (defn- git-dir
-  "The git store behind the repository at `dir`: a jj repository's, or any workspace's of one, as
-   jj names it (`jj/git-store`), else the repository's own .git."
+  "The git store behind the checkout at `dir`, whatever its layout (`project/stores`): the one it
+   shares with every other checkout of the repository."
   [dir]
-  (if (jj/repo? dir)
-    (jj/git-store dir)
-    (str (fs/path dir ".git"))))
+  (first (project/stores dir)))
 
 (defn- main-commit
   "The commit the repository at `dir` names main, or nil when it names none."
