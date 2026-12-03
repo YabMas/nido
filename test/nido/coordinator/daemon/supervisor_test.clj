@@ -113,3 +113,26 @@
          (is (false? (:ok? r)))
          (is (= "Failed to stop unit" (:err r)))))
      (is (sd/installed?)))))
+
+(deftest on-macos-a-failed-bootstrap-is-tried-once-more-after-the-label-is-let-go
+  ;; A refused upgrade's rollback reinstalled the intake host and the dashboard while launchd still
+  ;; held their labels: bootstrap failed with error 5 and both stayed down.
+  (let [tmp (fs/create-temp-dir) did (atom []) loaded (atom true)
+        tries (atom [{:exit 5 :err "Bootstrap failed: 5: Input/output error"} {:exit 0 :err ""}])]
+    (try
+      (with-redefs [sup/manager          (constantly :launchd)
+                    lc/launch-agents-dir (constantly (str tmp))
+                    lc/loaded?           (fn [] @loaded)
+                    lc/bootout!          (fn [] (swap! did conj :bootout) (reset! loaded false) {:exit 0 :err ""})
+                    lc/bootstrap!        (fn [] (swap! did conj :bootstrap)
+                                           (let [r (first @tries)] (swap! tries rest) r))]
+        (sup/with-service :intake
+          (fn []
+            (is (:ok? (sup/put-definition! "<plist/>")))
+            (is (= [:bootout :bootstrap :bootstrap] @did) "the second bootstrap is the one that takes")
+            (reset! did []) (reset! loaded true)
+            (reset! tries [{:exit 5 :err "Bootstrap failed: 5"} {:exit 5 :err "Bootstrap failed: 5"}])
+            (let [r (sup/put-definition! "<plist/>")]
+              (is (false? (:ok? r)) "twice refused is refused, in launchd's words")
+              (is (str/includes? (:err r) "Bootstrap failed"))))))
+      (finally (fs/delete-tree tmp)))))

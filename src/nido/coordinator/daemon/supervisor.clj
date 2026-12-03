@@ -64,6 +64,18 @@
 
 (declare uninstall!)
 
+(defn- bootstrap-once-more!
+  "A launchd bootstrap, tried a second time when the first fails — after a bootout when the label
+   is still loaded, since a bootstrap of a label launchd has not yet let go of fails with error 5.
+   A service whose bootstrap failed is not loaded and nothing starts it again, so a refused
+   upgrade's rollback that lost this race left the intake host and the dashboard down."
+  []
+  (let [r (lc/bootstrap!)]
+    (if (zero? (:exit r))
+      r
+      (do (when (lc/loaded?) (lc/bootout!))
+          (lc/bootstrap!)))))
+
 (defn- install-rendered!
   "Install the definition `text` — a rendered unit or plist — and start it, replacing one
    already installed."
@@ -71,7 +83,7 @@
   (case (manager)
     :launchd (do (when (lc/loaded?) (lc/bootout!))
                  (lc/write-plist! text)
-                 (outcome "launchctl bootstrap" (lc/bootstrap!)))
+                 (outcome "launchctl bootstrap" (bootstrap-once-more!)))
     :systemd (do (sd/write-unit! text)
                  (let [r (sd/daemon-reload!)]
                    (if (zero? (:exit r))
