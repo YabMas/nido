@@ -7,7 +7,8 @@
    named when it was made. Nothing in it is a repository, a workspace of one or a link into one:
    main's tree is read out of the repository's git store as an archive (`git archive`), which
    carries no repository metadata and writes each symlink as the link it is, never as the file it
-   points at; a link that leads out of the copy — absolute, climbing above it, or resolving
+   points at — read through a throwaway repository borrowing the store's objects, whose attributes
+   override the tree's, so no path is left out and no byte rewritten; a link that leads out of the copy — absolute, climbing above it, or resolving
    outside it — is deleted before the copy is answered. So nothing done in it, and nothing read
    through it, reaches the project's repository, its checkout or any session's worktree. Its owner
    releases it, which deletes it.
@@ -77,6 +78,27 @@
                          (and resolved (not (within? real resolved))))]
            (do (fs/delete link) (str (fs/relativize root link)))))))
 
+(def ^:private as-committed
+  "The attributes the archive is read under, over whatever the tree's own .gitattributes say: no
+   path left out (export-ignore), no placeholder filled in (export-subst), and no conversion of a
+   file's bytes on the way out (text, ident, filter, working-tree-encoding) — so the copy holds
+   main's tree exactly as it was committed."
+  "* -export-ignore -export-subst -text -ident -filter -working-tree-encoding\n")
+
+(defn- shadow!
+  "Make `shadow`, an empty bare repository that reads its objects from `store` — the project's git
+   store, borrowed and never written — and whose own info/attributes, which outrank every
+   .gitattributes a tree holds, are `as-committed`. The archive is read through it, so nothing is
+   written into the project's repository to make it faithful. Answers what git answered."
+  [shadow store]
+  (let [r (sh (str (fs/parent shadow)) ["git" "init" "-q" "--bare" shadow])]
+    (when (zero? (:exit r))
+      (spit (str (fs/path shadow "objects" "info" "alternates"))
+            (str (fs/path (str store) "objects") "\n"))
+      (fs/create-dirs (fs/path shadow "info"))
+      (spit (str (fs/path shadow "info" "attributes")) as-committed))
+    r))
+
 (defn ^{:malli/schema [:=> [:cat :string :string]
                        [:or [:map [:dir :string] [:commit :string]]
                         [:map [:refused [:= :no-main]] [:why :string]]]]}
@@ -98,10 +120,14 @@
             (when (fs/exists? base) (delete! base))
             (fs/create-dirs tree)
             (let [archive (str (fs/path base "main.tar"))
-                  r1      (sh repo ["git" "--git-dir" (git-dir repo) "archive" "--format=tar"
-                                    "-o" archive commit])
+                  shadow  (str (fs/path base "shadow.git"))
+                  r0      (shadow! shadow (git-dir repo))
+                  r1      (if (zero? (:exit r0))
+                            (sh base ["git" "--git-dir" shadow "archive" "--format=tar" "-o" archive commit])
+                            r0)
                   r2      (when (zero? (:exit r1)) (sh tree ["tar" "-xf" archive]))]
               (fs/delete-if-exists archive)
+              (when (fs/exists? shadow) (fs/delete-tree shadow))
               (when-not (and r2 (zero? (:exit r2)))
                 (delete! base)
                 (throw (ex-info (str "Could not copy " project "'s main: "

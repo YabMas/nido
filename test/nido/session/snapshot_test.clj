@@ -140,3 +140,18 @@
                 (committed! repo)
                 (is (fs/regular-file? (fs/path repo ".git")))
                 repo)))))))
+
+(deftest a-snapshot-holds-main-as-committed-whatever-its-attributes-say
+  (with-repo
+    (fn [repo]
+      (fs/create-dirs (fs/path repo "dev"))
+      (spit (str (fs/path repo "dev" "seed.clj")) "(ns seed)")
+      (spit (str (fs/path repo "version.txt")) "$Format:%H$\n")
+      (spit (str (fs/path repo ".gitattributes")) "dev export-ignore\nversion.txt export-subst\n")
+      (git! repo "add" ".")
+      (git! repo "commit" "-q" "-m" "attributes")
+      (let [{:keys [dir]} (snapshot/checkout! "p" "chat-1")]
+        (is (= "(ns seed)" (slurp (str (fs/path dir "dev" "seed.clj")))) "a path marked export-ignore is there")
+        (is (= "$Format:%H$\n" (slurp (str (fs/path dir "version.txt")))) "a file marked export-subst is unchanged")
+        (is (not (fs/exists? (fs/path (fs/parent dir) "shadow.git"))) "the repository it was read through is gone")
+        (is (not (fs/exists? (fs/path repo ".git" "info" "attributes"))) "and nothing was written into the project's")))))
