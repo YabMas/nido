@@ -198,6 +198,14 @@
     "Settle a workstream: append a :closed entry naming the outcome."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:outcome :keyword]] Workstream]
      :delegates [read-ws append-lock-path]})
+  (Operation close-when!
+    "Settle a workstream with the outcome, as close! does, when a decision on the workstream read
+     under its append lock answers truthy — the reading, the decision and the close one step, so
+     what the decision does on that reading is taken on a ledger no other append moves until the
+     close is written. Answers whether it closed."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:outcome :keyword]
+                            [:decide [:=> [:cat Workstream] :any]]] :boolean]
+     :delegates [read-ws append-lock-path]})
   (Operation reopen!
     "Un-settle a workstream: append a :reopened entry naming the stage chosen for it, after which
      its close no longer stands."
@@ -209,8 +217,11 @@
     {:signature [:=> [:catn [:w :any]] [:maybe [:enum :activated :deactivated]]]})
   (Operation activate!
     "Record a person's grant that nido's recipe runs on a workstream: an :activated entry, written
-     only while the recipe does not run and never on a closed workstream."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:session [:maybe :string]]] Workstream]
+     only while the recipe does not run and never on a closed workstream. Given a function, it runs
+     under the append lock once the grant stands, so a core command it issues follows from a ledger
+     no close has moved since."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:session [:maybe :string]]
+                            [:then [:? :any]]] Workstream]
      :delegates [read-ws closure activation append-lock-path]})
   (Operation pause
     "A person's standing pause on a workstream: its newest :paused index row with no :resumed
@@ -218,17 +229,21 @@
     {:signature [:=> [:catn [:w :any]] [:maybe :map]]})
   (Operation pause!
     "Record a person's choice not to push a workstream forward for now: a :paused entry with
-     their note, written only while no pause stands and never on a closed workstream."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:note [:maybe :string]]] Workstream]
+     their note, written only while no pause stands and never on a closed workstream. Given a
+     function, it runs under the append lock once the pause stands."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:note [:maybe :string]]
+                            [:then [:? :any]]] Workstream]
      :delegates [read-ws closure pause append-lock-path]})
   (Operation resume!
-    "Lift a person's pause: a :resumed entry, written only while a pause stands."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] Workstream]
+    "Lift a person's pause: a :resumed entry, written only while a pause stands. Given a function,
+     it runs under the append lock once the pause is lifted."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:then [:? :any]]] Workstream]
      :delegates [read-ws pause append-lock-path]})
   (Operation deactivate!
     "Record a person taking nido's recipe off a workstream: a :deactivated entry, written only
-     while the recipe runs."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:session [:maybe :string]]] Workstream]
+     while the recipe runs. Given a function, it runs under the append lock once the recipe is off."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:session [:maybe :string]]
+                            [:then [:? :any]]] Workstream]
      :delegates [read-ws activation append-lock-path]})
   (Operation append-lock-path
     "The lock serialising appends to ONE workstream — per workstream, so two unrelated ones

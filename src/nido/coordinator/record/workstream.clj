@@ -500,6 +500,21 @@
                              design-seq (assoc :design {:seq design-seq})
                              by         (assoc :by by))))))
 
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword [:=> [:cat :Workstream] :any]] :boolean]}
+  close-when!
+  "Settle a workstream with `outcome`, as `close!` does, when `decide` — a function of the
+   workstream read under its append lock — answers truthy, and answer whether it closed. The
+   reading, the decision and the close are one step, so what `decide` does on that reading — a core
+   command, say — is taken on a ledger no other append moves until the close is written. `decide`
+   must not append: the lock is not reentrant."
+  [project ws-id outcome decide]
+  (let [closed? (volatile! false)]
+    (record-status! project ws-id
+                    (fn [w] (when (decide w)
+                              (vreset! closed? true)
+                              {:format :closed :outcome outcome})))
+    @closed?))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword] :Workstream]}
   reopen!
   "Un-settle a workstream at `stage`: append a :reopened entry naming it — the close it follows
@@ -521,21 +536,24 @@
   [w]
   (->> (:entries w) (filter #(#{:activated :deactivated} (:kind %))) last :kind))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string]] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string] [:? :any]] :Workstream]}
   activate!
   "Append the person's :activated entry — the grant that nido's recipe runs on the workstream —
    naming `session` when it was given from one. Appends nothing while the recipe already runs; a
-   deactivated workstream is activated again. Throws if the workstream is absent or closed.
+   deactivated workstream is activated again. Throws if the workstream is absent or closed, as read
+   under the append lock. Given `then`, a function of the record, it runs under that lock once the
+   grant stands, so a core command it issues follows from a ledger no close has moved since.
    Returns the record."
-  [project ws-id session]
-  (let [w (or (read-ws project ws-id)
-              (throw (ex-info "Workstream not found" {:project project :ws-id ws-id})))]
-    (when (closure w)
-      (throw (ex-info (str "Workstream " ws-id " is closed: there is nothing to activate")
-                      {:reason :closed :ws-id ws-id}))))
-  (record-status! project ws-id
-                  (fn [w] (when-not (= :activated (activation w))
-                            (cond-> {:format :activated :by :person} session (assoc :session session))))))
+  ([project ws-id session] (activate! project ws-id session nil))
+  ([project ws-id session then]
+   (record-status! project ws-id
+                   (fn [w]
+                     (when (closure w)
+                       (throw (ex-info (str "Workstream " ws-id " is closed: there is nothing to activate")
+                                       {:reason :closed :ws-id ws-id})))
+                     (when-not (= :activated (activation w))
+                       (cond-> {:format :activated :by :person} session (assoc :session session))))
+                   then)))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :map]]}
   pause
@@ -546,42 +564,49 @@
   (let [p (->> (:entries w) (filter #(#{:paused :resumed} (:kind %))) last)]
     (when (= :paused (:kind p)) p)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string]] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string] [:? :any]] :Workstream]}
   pause!
   "Append the person's :paused entry, with `note` saying why when given. Appends nothing while a
-   pause already stands. Throws if the workstream is absent or closed. Returns the record."
-  [project ws-id note]
-  (let [w (or (read-ws project ws-id)
-              (throw (ex-info "Workstream not found" {:project project :ws-id ws-id})))]
-    (when (closure w)
-      (throw (ex-info (str "Workstream " ws-id " is closed: there is nothing to pause")
-                      {:reason :closed :ws-id ws-id}))))
-  (record-status! project ws-id
-                  (fn [w] (when-not (pause w)
-                            (cond-> {:format :paused :by :person}
-                              (not (str/blank? note)) (assoc :note note))))))
+   pause already stands. Throws if the workstream is absent or closed, as read under the append
+   lock. Given `then`, a function of the record, it runs under that lock once the pause stands, so
+   a core command it issues follows from a ledger no resume has moved since. Returns the record."
+  ([project ws-id note] (pause! project ws-id note nil))
+  ([project ws-id note then]
+   (record-status! project ws-id
+                   (fn [w]
+                     (when (closure w)
+                       (throw (ex-info (str "Workstream " ws-id " is closed: there is nothing to pause")
+                                       {:reason :closed :ws-id ws-id})))
+                     (when-not (pause w)
+                       (cond-> {:format :paused :by :person}
+                         (not (str/blank? note)) (assoc :note note))))
+                   then)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:? :any]] :Workstream]}
   resume!
   "Append the person's :resumed entry, lifting the standing pause. Appends nothing when none
-   stands. Throws if the workstream is absent. Returns the record."
-  [project ws-id]
-  (when-not (read-ws project ws-id)
-    (throw (ex-info "Workstream not found" {:project project :ws-id ws-id})))
-  (record-status! project ws-id
-                  (fn [w] (when (pause w) {:format :resumed :by :person}))))
+   stands. Throws if the workstream is absent. Given `then`, a function of the record, it runs
+   under the append lock once the pause is lifted, so a core command it issues follows from a
+   ledger no pause has moved since. Returns the record."
+  ([project ws-id] (resume! project ws-id nil))
+  ([project ws-id then]
+   (record-status! project ws-id
+                   (fn [w] (when (pause w) {:format :resumed :by :person}))
+                   then)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string]] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string] [:? :any]] :Workstream]}
   deactivate!
   "Append the person's :deactivated entry — nido's recipe stops running on the workstream: no
    conductor, nothing owed, and its designs no longer gate its landing. Appends nothing unless the
-   recipe runs. Throws if the workstream is absent. Returns the record."
-  [project ws-id session]
-  (when-not (read-ws project ws-id)
-    (throw (ex-info "Workstream not found" {:project project :ws-id ws-id})))
-  (record-status! project ws-id
-                  (fn [w] (when (= :activated (activation w))
-                            (cond-> {:format :deactivated :by :person} session (assoc :session session))))))
+   recipe runs. Throws if the workstream is absent. Given `then`, a function of the record, it runs
+   under the append lock once the recipe is off, so a core command it issues follows from a ledger
+   no activation has moved since. Returns the record."
+  ([project ws-id session] (deactivate! project ws-id session nil))
+  ([project ws-id session then]
+   (record-status! project ws-id
+                   (fn [w] (when (= :activated (activation w))
+                             (cond-> {:format :deactivated :by :person} session (assoc :session session))))
+                   then)))
 
 (defn ^{:malli/schema [:=> [:cat :any :int] [:maybe :string]]}
   entry-text
@@ -2044,16 +2069,22 @@
 (defn- record-status!
   "Append the status entry `entry-of` makes of the record, or nothing when it answers nil because
    there is nothing to record. Under the append lock, so the decision and its entry are one step:
-   two closes, or a close and a reopen, cannot both decide from the same reading."
-  [project ws-id entry-of]
-  (locked project ws-id
-    (fn []
-      (let [w (or (read-ws project ws-id)
-                  (throw (ex-info "Workstream not found" {:project project :ws-id ws-id})))]
-        (if-let [r (entry-of w)]
-          (do (append-locked! project ws-id w {:kind (:format r)} (pr-str r))
-              (read-ws project ws-id))
-          w)))))
+   two closes, or a close and a reopen, cannot both decide from the same reading. Given `after`, a
+   function of the record as it then stands, it runs under the same lock once the entry is written
+   (or found unneeded) — so what it does, a core command, say, follows from the record no other
+   append has moved since. `after` must not append: the lock is not reentrant."
+  ([project ws-id entry-of] (record-status! project ws-id entry-of nil))
+  ([project ws-id entry-of after]
+   (locked project ws-id
+     (fn []
+       (let [w  (or (read-ws project ws-id)
+                    (throw (ex-info "Workstream not found" {:project project :ws-id ws-id})))
+             w' (if-let [r (entry-of w)]
+                  (do (append-locked! project ws-id w {:kind (:format r)} (pr-str r))
+                      (read-ws project ws-id))
+                  w)]
+         (when after (after w'))
+         w')))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map :string] :int]}
   append-entry!

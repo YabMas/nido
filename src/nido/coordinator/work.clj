@@ -3994,21 +3994,27 @@
   expire-stale!
   "Drop every penned workstream of `project` still at :incoming and older than `max-age-ms` at
    `now-ms`, in the core where it holds it open and then in its work records — one the core
-   refuses, or cannot be asked, to close is left open in both, for a later pass. Answers the ids
-   dropped."
+   refuses, or cannot be asked, to close is left open in both, for a later pass. Whether it is
+   stale is decided again on the ledger read under its append lock, and the core's drop is taken
+   and the close written inside that same lock (`close-when!`), so a promote or any other append
+   cannot land between the decision and the close. Answers the ids dropped."
   [project max-age-ms now-ms]
-  (->> (cws/project-records project)
-       (filter (fn [w] (and (nil? (cws/closure w))
+  (let [stale? (fn [w] (and (nil? (cws/closure w))
                             (= :incoming (standing/chosen-stage project (:id w) w))
                             (>= (- now-ms (if-let [c (:created-at w)] (.toEpochMilli (java.time.Instant/parse c)) now-ms))
-                                max-age-ms))))
-       (keep (fn [w]
-               (let [r (try (when (core-open? project (:id w)) (core-resolve! project (:id w) :drop nil))
-                            (catch Exception _ {:decision :core-refused}))]
-                 (when-not (= :core-refused (:decision r))
-                   (cws/close! project (:id w) :dropped)
-                   (:id w)))))
-       vec))
+                                max-age-ms)))]
+    (->> (cws/project-records project)
+         (filter stale?)
+         (keep (fn [{:keys [id]}]
+                 (when (cws/close-when!
+                        project id :dropped
+                        (fn [w]
+                          (and (stale? w)
+                               (let [r (try (when (core-open? project id) (core-resolve! project id :drop nil))
+                                            (catch Exception _ {:decision :core-refused}))]
+                                 (not= :core-refused (:decision r))))))
+                   id)))
+         vec)))
 
 (defn- resolve-ref
   "Resolve `input` — a Notion URL, page id or BR-#### — to {:id :page-id :url :title}, or
@@ -4408,16 +4414,21 @@
    throws when the workstream is closed or the core refuses."
   [project ws-id & [{:keys [brief unit] :or {unit ws-id}}]]
   (let [p        (keyword (name project))
-        _        (cws/activate! p ws-id nil)
-        already? (contains? (:units (wcore/state p ws-id)) unit)
-        o        (when-not already?
-                   (wcore/act! p ws-id (cond-> {:command :open-unit :unit unit :project (name p)
-                                                :goal (intent-goal p ws-id)}
-                                         brief (assoc :first-turn {:spec {:instructions brief}}))))]
-    (when (and o (not (wcore/admitted? o)))
-      (throw (ex-info (str "the core refused — " (or (some-> (get-in o [:refused :reason]) name) (:error o)))
-                      {:ws-id ws-id :outcome o})))
-    {:ws-id ws-id :already? already?}))
+        already? (volatile! false)
+        o        (volatile! nil)]
+    ;; The unit is opened under the ledger's append lock, once the grant stands, so no close lands
+    ;; between the grant and the core's open.
+    (cws/activate! p ws-id nil
+                   (fn [_]
+                     (vreset! already? (contains? (:units (wcore/state p ws-id)) unit))
+                     (when-not @already?
+                       (vreset! o (wcore/act! p ws-id (cond-> {:command :open-unit :unit unit :project (name p)
+                                                               :goal (intent-goal p ws-id)}
+                                                        brief (assoc :first-turn {:spec {:instructions brief}})))))))
+    (when (and @o (not (wcore/admitted? @o)))
+      (throw (ex-info (str "the core refused — " (or (some-> (get-in @o [:refused :reason]) name) (:error @o)))
+                      {:ws-id ws-id :outcome @o})))
+    {:ws-id ws-id :already? @already?}))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :SessionName :string] :WorkstreamId]}
   start-goal!
@@ -4444,36 +4455,44 @@
   pause!
   "Pause `ws-id` for a person — their choice not to push it forward for now. Both records of it
    are written together: the ledger's :paused, with `note`, which the pane and the pipeline read,
-   and each open unit held by their command to the core, so no turn starts on it. Answers {:ws-id}."
+   and each open unit held by their command to the core, so no turn starts on it — under the
+   ledger's append lock once the pause stands, so no resume lands between. Answers {:ws-id}."
   [project ws-id note]
-  (cws/pause! project ws-id note)
-  (doseq [u (vals (:units (wcore/state project ws-id))) :when (= :open (:status u)) :when (not (:held? u))]
-    (wcore/act! project ws-id {:command :hold-unit :unit (:id u)}))
+  (cws/pause! project ws-id note
+              (fn [_]
+                (doseq [u (vals (:units (wcore/state project ws-id))) :when (= :open (:status u)) :when (not (:held? u))]
+                  (wcore/act! project ws-id {:command :hold-unit :unit (:id u)}))))
   {:ws-id ws-id})
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
   resume!
-  "Lift the person's pause on `ws-id`, whichever record carries it: each held unit released by
-   their command to the core, and a standing ledger :paused answered with :resumed — including one
-   written before the core held anything. Answers {:ws-id}."
+  "Lift the person's pause on `ws-id`, whichever record carries it: a standing ledger :paused
+   answered with :resumed — including one written before the core held anything — and each held
+   unit released by their command to the core, under the ledger's append lock once the pause is
+   lifted, so no pause lands between. Answers {:ws-id}."
   [project ws-id]
-  (doseq [u (vals (:units (wcore/state project ws-id))) :when (:held? u)]
-    (wcore/act! project ws-id {:command :release-unit :unit (:id u)}))
-  (cws/resume! project ws-id)
+  (cws/resume! project ws-id
+               (fn [_]
+                 (doseq [u (vals (:units (wcore/state project ws-id))) :when (:held? u)]
+                   (wcore/act! project ws-id {:command :release-unit :unit (:id u)}))))
   {:ws-id ws-id})
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string]] :map]}
   deactivate!
   "Take nido's recipe off `ws-id` for a person: their :deactivated entry on its ledger — so its
    designs stop gating its landing and nothing is owed on it — and each open unit held by their
-   command to the core, so no turn starts on it until they release it (`resume!`). Answers {:ws-id
+   command to the core, so no turn starts on it until they release it (`resume!`) — under the
+   ledger's append lock once the recipe is off, so no activation lands between. Answers {:ws-id
    :was?}, :was? false when no open unit was running free."
   [project ws-id session]
-  (cws/deactivate! project ws-id session)
-  (let [open (filter #(and (= :open (:status %)) (not (:held? %)))
-                     (vals (:units (wcore/state project ws-id))))]
-    (doseq [u open] (wcore/act! project ws-id {:command :hold-unit :unit (:id u)}))
-    {:ws-id ws-id :was? (boolean (seq open))}))
+  (let [was? (volatile! false)]
+    (cws/deactivate! project ws-id session
+                     (fn [_]
+                       (let [open (filter #(and (= :open (:status %)) (not (:held? %)))
+                                          (vals (:units (wcore/state project ws-id))))]
+                         (vreset! was? (boolean (seq open)))
+                         (doseq [u open] (wcore/act! project ws-id {:command :hold-unit :unit (:id u)})))))
+    {:ws-id ws-id :was? @was?}))
 
 
 
