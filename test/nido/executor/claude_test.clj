@@ -228,6 +228,11 @@
     (is (and (contains? env "CLAUDECODE") (nil? (env "CLAUDECODE")))
         "cleared: the call is no nested session")))
 
+(deftest every-call-keeps-its-conversation-as-a-transcript
+  (doseq [tools [nil :full :none :read-only :confined]]
+    (is (not (some #{"--no-session-persistence"} (argv {:tools tools})))
+        (str tools " — a reviewer's conversation is in the provider's logs like every other's"))))
+
 (deftest each-tools-profile-is-enforced-by-the-cli
   (testing ":full skips permissions, as a fixer runs"
     (let [args (argv {})]

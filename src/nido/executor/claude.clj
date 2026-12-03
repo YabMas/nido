@@ -525,8 +525,10 @@
                             :none      ["--dangerously-skip-permissions" "--tools" "" "--strict-mcp-config"]
                             ;; Read-only is enforced by the CLI, never asked for in the prompt:
                             ;; restricted mode ignores the settings files an allow rule could widen
-                            ;; it from, and dontAsk denies whatever the rules do not admit.
-                            :read-only ["--restricted" "--strict-mcp-config" "--no-session-persistence"
+                            ;; it from, and dontAsk denies whatever the rules do not admit. Its
+                            ;; conversation is kept as a transcript like every other call's, so a
+                            ;; reviewer's spend is in the provider's logs with the rest.
+                            :read-only ["--restricted" "--strict-mcp-config"
                                         "--permission-mode" "dontAsk" "--tools" "Bash,Read,Grep,Glob"]
                             ;; Under --dangerously-skip-permissions an allow rule restricts nothing,
                             ;; so a confined call trades it for dontAsk.

@@ -152,3 +152,19 @@
   (is (= {:total 39431 :estimate? true} (:usage (read-log "x\ntokens used\n39,431\n"))))
   (testing "no footer, no usage"
     (is (nil? (:usage (read-log "x\n"))))))
+
+(deftest its-report-names-the-conversation-codex-started
+  (is (= "019a2b3c-0000-7000-8000-00000000abcd"
+         (:session-id (read-log (str "OpenAI Codex v0.50\n--------\nworkdir: /w\nmodel: gpt-5-codex\n"
+                                     "session id: 019a2b3c-0000-7000-8000-00000000abcd\n--------\n"
+                                     "user\nhi\ncodex\nok\n")
+                                "{}")))
+      "by the id its `session id:` line prints — the id its rollout is named by")
+  (testing "a log that printed no such line names none"
+    (is (not (contains? (read-log "codex\nok\n" "{}") :session-id))))
+  (testing "with `from`, only the call that started writing there is read"
+    (let [f (str (fs/path (fs/create-temp-dir) "l.log"))
+          first-call "session id: aaaa-1\ncodex\nok\n"]
+      (spit f (str first-call "codex\nno header in this call\n"))
+      (is (nil? (:session-id (codex/read-call f (count first-call)))))
+      (is (= "aaaa-1" (:session-id (codex/read-call f 0)))))))

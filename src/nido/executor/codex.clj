@@ -4,12 +4,13 @@
    A call given as nido's data — prompt, answer schema, a read-only tools profile — becomes one
    `codex exec` command line in its read-only sandbox, and the log it streams is read back as the
    call's report: its answer, why it could not run (quota, rate limit, credential, capacity, in
-   the vendor's words), whether a command it ran failed, and its token usage. A run whose stream
+   the vendor's words), whether a command it ran failed, its token usage, and the conversation codex
+   started, by the id its stream's `session id:` line prints. A run whose stream
    degenerates — a whitespace run or a line past any answer's size — is stopped by launch!'s watch
    on its output, which asks `degenerate` here.
 
    Everything codex-specific stays here: its flags and sandbox, its output-schema and last-message
-   files, its log format and the signatures of its vendor's refusals."
+   files, its log format — the `session id:` line among it — and the signatures of its vendor's refusals."
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]))
@@ -206,6 +207,11 @@
   (some->> (re-seq #"(?m)^tokens used\s*\n([\d,]+)" (str log)) last second
            (#(str/replace % "," "")) parse-long))
 
+(defn- conversation
+  "The conversation codex started, by the id its stream's `session id:` line prints, or nil."
+  [log]
+  (some->> (re-find #"(?m)^session id:\s*(\S+)" (str log)) second))
+
 (defn ^{:malli/schema [:function [:=> [:cat :string] :map] [:=> [:cat :string :int] :map]]} read-call
   "The log a call left at `log-path`, with the answer file beside it, read as the call's
    provider-neutral report — what the log alone says; launch! adds the process's exit and budget:
@@ -218,6 +224,8 @@
      :tool-failed?  whether a command it ran exited non-zero
      :refused-reads none — its read-only sandbox reads the whole disk
      :usage         {:total n :estimate? true} from its rounded footer
+     :session-id    the conversation codex started, as its `session id:` line names it — the id
+                    its rollout is named by; absent when the log read holds no such line
      :last-line     the line most likely to say why it stopped
 
    With `from`, only what the log holds from that byte on is read: the output of the one call
@@ -229,7 +237,8 @@
         ans    (let [f (io/file (answer-file log-path))]
                  (when (.exists f) (try (slurp f) (catch Throwable _ nil))))
         u      (when-not ans (unavailability tail))
-        total  (tokens-used log)]
+        total  (tokens-used log)
+        sid    (conversation log)]
     (cond-> {:status        (cond ans :answered u :unavailable :else :failed)
              :tool-calls    (tool-calls log)
              :tool-failed?  (boolean (some->> log (re-find failed-command)))
@@ -238,4 +247,5 @@
                    :result-text ans)
       u     (assoc :unavailable u)
       total (assoc :usage {:total total :estimate? true})
+      sid   (assoc :session-id sid)
       (last-line tail) (assoc :last-line (last-line tail))))))
