@@ -38,7 +38,7 @@
         (is (= #{"clutches.edn"} (set (map fs/file-name (fs/list-dir m))))
             "the machine directory holds nothing else")))))
 
-(deftest register-locks-and-writes-beside-the-machine-directory
+(deftest register-locks-beside-the-machine-directory-and-writes-inside-it
   (with-machine
     (fn [m]
       (let [tmpdir (System/getProperty "java.io.tmpdir")
@@ -50,15 +50,16 @@
               "the lock is beside the machine directory, whatever the process's temp directory")
           (is (empty? (fs/list-dir other)) "nothing of the list's is under the temp directory")
           (finally (System/setProperty "java.io.tmpdir" tmpdir) (fs/delete-tree other))))
-      ;; a write that cannot be renamed into place leaves its temp file beside, never inside
+      ;; the temp file is written inside the machine directory, so its rename never crosses a
+      ;; filesystem; a machine directory that cannot be written is left as it was
       (fs/set-posix-file-permissions m "r-xr-xr-x")
       (try
         (is (thrown? Exception (clutch/register! {:name "brian" :band [9100 9199]} m)))
         (finally (fs/set-posix-file-permissions m "rwxr-xr-x")))
       (is (= #{"clutches.edn"} (set (map (comp str fs/file-name) (fs/list-dir m))))
           "the machine directory holds nothing but clutches.edn")
-      (is (seq (fs/glob (fs/parent m) (str (fs/file-name m) ".clutches.edn.tmp-*")))
-          "the temp file was written beside it"))))
+      (is (empty? (fs/glob (fs/parent m) (str (fs/file-name m) ".clutches.edn.tmp-*")))
+          "nothing is written beside it but the lock"))))
 
 (deftest remove-machine-leaves-nothing-of-a-machine-directory
   (let [m (str (fs/create-temp-dir {:prefix "m-"}))

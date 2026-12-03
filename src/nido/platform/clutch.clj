@@ -338,8 +338,8 @@
   "A file lock is held per process, so threads of one process take this first." (Object.))
 
 (defn- beside-machine
-  "A file named for machine directory `machine` beside it, in its parent — never inside it, which
-   holds nothing but clutches.edn. Built from its canonical path, so every writer of one machine
+  "A file named for machine directory `machine` beside it, in its parent — the lock, which must
+   outlive the directory's removal. Built from its canonical path, so every writer of one machine
    directory's list, whatever its temp directory or spelling of the path, names the same file."
   [machine suffix]
   (let [m (io/file (canonical machine))]
@@ -359,8 +359,8 @@
 (defn ^{:malli/schema [:=> [:cat :string] :any]}
   remove-machine!
   "Remove machine directory `machine`, then what register! and claim-source! keep beside it — the
-   lock file, and a temp file a write cut short left — so a verb that made a machine directory for
-   a child leaves nothing of it once the child has exited."
+   lock file, and a temp file an older release's write cut short left there — so a verb that made
+   a machine directory for a child leaves nothing of it once the child has exited."
   [machine]
   (let [m (io/file (canonical machine))]
     ;; Files/walk follows no symlink, so nothing outside the directory is touched
@@ -372,9 +372,13 @@
             :when (str/starts-with? (.getName f) (str (.getName m) ".clutches."))]
       (.delete f))))
 
-(defn- write-registry! [machine r]
+(defn- write-registry!
+  "Write registry `r` as machine directory `machine`'s clutches.edn through a temp file renamed into
+   place. The temp file is written inside the machine directory, so the rename never crosses a
+   filesystem: ~/.nido may be a volume of its own, its parent on another."
+  [machine r]
   (let [target (io/file (clutches-file machine))
-        tmp    (beside-machine machine (str ".clutches.edn.tmp-" (System/nanoTime)))]
+        tmp    (io/file (canonical machine) (str ".clutches.edn.tmp-" (System/nanoTime)))]
     (.mkdirs (.getParentFile target))
     (spit tmp (with-out-str (binding [*print-namespace-maps* false] (prn r))))
     (Files/move (.toPath tmp) (.toPath target)
