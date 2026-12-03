@@ -3120,6 +3120,31 @@
           (is (str/includes? (check 0) "ok"))))
       (finally (fs/delete-if-exists f) (fs/delete-if-exists g)))))
 
+(deftest the-amend-dry-run-checks-a-canvas-only-answer
+  ;; review-analysis-a6ad56a7/1.1: an amender that repaired canvas/ alone was told "nothing to
+  ;; check", and had no reading of the answer shape the round then keeps.
+  (let [f (str (fs/create-temp-file {:suffix ".edn"}))
+        g (str (fs/create-temp-file {:suffix ".edn"}))
+        check #(with-out-str (is (= %1 (t/amend-check* {:project "nido" :ws-id "ws-1" :kind "design"
+                                                        :file f :worktree "/w" :guard g}))))]
+    (spit f (pr-str {:disputes []}))
+    (spit g (pr-str {:scope {} :findings [] :declared-before {} :canvas-before {"canvas/a.clj" 1}}))
+    (try
+      (with-redefs [nido.design.check/design-of (fn [_ _] {:spec-dirs ["canvas"]})
+                    record/canvas-reading (fn [& _] {:status :listed :elements []})
+                    record/declared-claim-statements (fn [_ _] {})]
+        (with-redefs [record/canvas-digest (fn [_ _] {"canvas/a.clj" 1})]
+          (is (str/includes? (check 2) "nothing to check") "no record and an unmoved declaration"))
+        (with-redefs [record/canvas-digest (fn [_ _] {"canvas/a.clj" 2})]
+          (with-redefs [record/design-drift-refusal (fn [_ _ r & _] (when (nil? r) "a claim here and its Claim disagree"))]
+            (is (str/includes? (check 1) "disagree")
+                "held, against the record as it stands, to its claims agreeing with the declaration"))
+          (with-redefs [record/design-drift-refusal (constantly nil)]
+            (is (str/includes? (check 0) "keeps the canvas edit")))
+          (with-redefs [record/canvas-reading (fn [& _] {:status :undecidable :cause :load-failure :error "boom"})]
+            (is (str/includes? (check 1) "no longer loads")))))
+      (finally (fs/delete-if-exists f) (fs/delete-if-exists g)))))
+
 (deftest a-resurvey-that-named-nothing-says-none-was-named
   ;; unrefuted-resurvey-narrows-to-named-subjects: the remedy says no claim OR element was named,
   ;; and never blames findings for quoting no claim when they named an element.

@@ -416,11 +416,16 @@
                  [:maybe :string]]})
   (Operation design-drift-refusal
     "drift-refusal of a design amendment against the newest design, the declaration's listing and
-     each Claim's statement as the amender launched over it. For the amend dry-run."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:record :map]
+     each Claim's statement as the amender launched over it. For the amend dry-run. No record is a
+     canvas-only amendment: the newest design unchanged."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:record [:maybe :map]]
                       [:listing DeclaredElements] [:declared-before [:map-of :string :string]]
                       [:now [:map-of :string :string]]]
                  [:maybe :string]]})
+  (Operation canvas-digest
+    "Every file under a worktree's declaration dirs, by path, as a hash of what it holds — what
+     tells the amend dry-run whether the declaration moved since the round began."
+    {:signature [:=> [:catn [:cwd :string] [:dirs [:vector :string]]] [:map-of :string :int]]})
   (Operation declared-claim-statements
     "Each Claim the files under a worktree's declaration dirs declare, by id, as its docstring's
      statement — read off the text, without a listing."

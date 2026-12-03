@@ -6562,9 +6562,14 @@
    Narrower than the amend prompts on purpose. The judge's findings are not repeated, because the
    record already answers them and this is not another round: the only thing wrong with it is
    what the ledger named."
-  [{:keys [kind record refusal out-path check-cmd permitted]}]
-  (str "The ledger refused the " (name kind) " record you wrote for this round, so nothing\n"
-       "was appended and the amendment has not taken effect.\n\n"
+  [{:keys [kind record refusal out-path check-cmd permitted canvas-only?]}]
+  (str (if canvas-only?
+         (str "You answered with no record and repaired the declaration alone, and the round\n"
+              "refused that declaration, so it has not taken effect. Repair the declaration and\n"
+              "answer again with no :record — or with the complete record, if the repair needs\n"
+              "the record below to change too.\n\n")
+         (str "The ledger refused the " (name kind) " record you wrote for this round, so nothing\n"
+              "was appended and the amendment has not taken effect.\n\n"))
        "WHY IT WAS REFUSED:\n\n  " refusal "\n\n"
        "Repair exactly that, and change nothing the refusal does not name: every other\n"
        "field comes back as it is below. Where the rule ties two fields together, make\n"
@@ -6629,8 +6634,9 @@
                            (nil? num-turns)  (conj "no result event"))))))
 
 (defn- unanswered-stop
-  "End a round whose amender left no record and no objection. `:amend-noop` only when its agent
-   completed — it read the findings and declined; `:amend-launch-failed` when the agent did not,
+  "End a round whose amender left no record, no objection and no edit of its own to the
+   declaration. `:amend-noop` only when its agent completed — nothing moved and nothing was
+   objected; `:amend-launch-failed` when the agent did not,
    with the reason and transcript as `:amend-error`, since that round's question was never answered
    and re-running it is a different remedy from overruling a refusal. `:usage-limited`, carrying the
    limit as `:usage-limit`, when the account refused it: re-running before the reset meets the same
@@ -6779,12 +6785,16 @@
    `append` may instead return `{:halt stop}`: the round ends there on `stop` (a map carrying its
    `:status`), with no re-ask — for a refusal no repair by the amender can lift. `launched`, when
    given, is called with each re-ask's trespass reading, so the round knows every path its
-   amender wrote."
-  [ctx {:keys [kind stem record path append permitted check-cmd launched over]}]
+   amender wrote.
+
+   `canvas-only?` says `record` is the unchanged record under repair, offered beside a declaration
+   edit that is the whole answer: a re-ask answered with no record then offers it again over the
+   repaired declaration rather than ending the round."
+  [ctx {:keys [kind stem record path append permitted check-cmd launched over canvas-only?]}]
   (let [dir     (cstate/run-dir (:run-id (:config ctx)))
         invalid (fn [err refusals path]
                   {:status :amend-invalid :amend-error err :refusals refusals :unappended path})]
-    (loop [record record, path path, refusals []]
+    (loop [record record, path path, refusals [], canvas-only? canvas-only?]
       (let [{:keys [err halt] :as written} (append record)]
         (cond
           halt
@@ -6809,7 +6819,8 @@
                                :first-message (refusal-prompt {:kind kind :record (:record written)
                                                                :refusal err :out-path out-path
                                                                :check-cmd check
-                                                               :permitted permitted})})
+                                                               :permitted permitted
+                                                               :canvas-only? canvas-only?})})
                 _        (when launched (launched trespass))
                 raw      (when (fs/exists? out-path)
                            (try (edn/read-string (slurp out-path)) (catch Exception _ nil)))
@@ -6821,11 +6832,14 @@
                   (select-keys [:status :amend-error :amend-tree])
                   (assoc :refusals refusals))
 
+              (and (nil? again) canvas-only? answer)
+              (recur record out-path refusals true)
+
               (nil? again)
               (invalid err refusals path)
 
               :else
-              (recur again out-path refusals))))))))
+              (recur again out-path refusals false))))))))
 
 (defn- refused-stop
   "End the round on what `append-amendment!` ended it on, keeping what the amender said.
@@ -8783,9 +8797,12 @@
        somebody else moved in a live worktree is reported, not held against it.
        Terminal, and loud: whatever it wrote is still there for a human, and the
        stop names it and the answer that was not appended.
-     no usable record came back — the ledger untouched, and terminal under one of
-       three statuses (`unanswered-stop`): :amend-noop when the amender's agent
-       completed and declined, mirroring the diff loop's :fix-noop,
+     no usable record came back — the ledger untouched. An answer whose repair lies in
+       canvas/ alone is no such case: its declaration edit is kept, under the gates an
+       amendment's declaration meets, and the next round judges it beside the record
+       as it stands. Otherwise terminal under one of three statuses
+       (`unanswered-stop`): :amend-noop when the amender's agent completed with nothing
+       moved and nothing objected, mirroring the diff loop's :fix-noop,
        :amend-launch-failed when it never completed, as the diff loop's
        :fix-launch-failed is, and :usage-limited when the account refused it.
      the record came back smaller — reported always, and terminal when it fell
@@ -10136,6 +10153,10 @@
      "}\n\n"
      "\n   :standing-ask [{:id \"<a claim the question is about, if one>\" :because \"...\"}]}\n\n")
    "Omit :record if the design needs no change.\n"
+   (when declared?
+     (str "A repair that lies in canvas/ alone is an answer too: omit :record, and the\n"
+          "round keeps your canvas edit beside the record as it stands, for the next\n"
+          "round to judge the two together.\n"))
    stale-field "\n"
    "Write it in the shared model — :model {:elements :claims} in place of\n"
    ":invariants, with :holds keyed by claim id when the design is phased — whatever\n"
@@ -11321,20 +11342,21 @@
                                                :intent (discover-intent [project ws-id] prev)})
                      scope))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map :DeclaredElements
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :map] :DeclaredElements
                              [:map-of :string :string] [:map-of :string :string]]
                         [:maybe :string]]}
   design-drift-refusal
   "`drift-refusal` of the design amendment `record` against the newest design, the declaration
    `listing` reads and `declared-before`, each Claim's statement as the amender launched over it
-   (`declared-statements`), with `now` that of the working copy. For the amender's dry-run."
+   (`declared-statements`), with `now` that of the working copy. For the amender's dry-run. A nil
+   `record` is a canvas-only amendment: the newest design unchanged."
   [project ws-id record listing declared-before now]
   (let [prev    (newest-design project ws-id)
         answers (try (answered project ws-id prev) (catch Exception _ nil))
         touched (into #{} (filter #(not= (get declared-before %) (get now %)))
                       (into (set (keys declared-before)) (keys now)))]
     (when prev
-      (drift-refusal prev record listing touched (grant-held (:grant-holds answers) prev)))))
+      (drift-refusal prev (or record prev) listing touched (grant-held (:grant-holds answers) prev)))))
 
 (defn ^{:malli/schema [:=> [:cat :string [:vector :string]] [:map-of :string :string]]}
   declared-claim-statements
@@ -11414,6 +11436,13 @@
               f (fs/glob root "**")
               :when (fs/regular-file? f)]
           [(str (fs/relativize cwd f)) (slurp (str f))])))
+
+(defn ^{:malli/schema [:=> [:cat :string [:vector :string]] [:map-of :string :int]]}
+  canvas-digest
+  "Every file under `dirs` of `cwd`, by path, as a hash of what it holds: what tells an amender's
+   dry-run whether the declaration moved since the round wrote it, without carrying its text."
+  [cwd dirs]
+  (update-vals (canvas-files cwd dirs) hash))
 
 (defn ^{:malli/schema [:=> [:cat :Path :Path [:sequential :string]] :map]}
   declaration-home
@@ -11585,7 +11614,8 @@
 
 (defn- declaration-uncarried-stop
   "The round's end when carrying a committed amendment's declaration back to `home`'s worktree
-   threw: the amendment stands at `appended-seq`, and every path of `left` the worktree does not
+   threw: the amendment stands at `appended-seq` — nil for one that kept the declaration alone over
+   the unchanged record — and every path of `left` the worktree does not
    yet hold as `code-cwd` does is named and kept under `kept-dir`, so the produced tree's removal
    does not take the only copy with it. A path `code-cwd` cannot be read at is owed all the same,
    and named as not kept: what it should hold is lost with the produced tree. Never throws."
@@ -11604,8 +11634,10 @@
     {:status            :declaration-uncarried
      :appended-seq      appended-seq
      :declaration-owed  (vec (keys owed))
-     :amend-error       (str "the amendment was appended (entry " appended-seq ") but carrying its"
-                             " declaration back to " worktree " failed: " (ex-message e)
+     :amend-error       (str (if appended-seq
+                               (str "the amendment was appended (entry " appended-seq ")")
+                               "the canvas-only amendment was kept")
+                             " but carrying its declaration back to " worktree " failed: " (ex-message e)
                              (when (seq owed)
                                (str " — " (str/join ", " (keys owed)) " still owed there"
                                     (when kept (str "; kept at " kept))
@@ -11782,7 +11814,9 @@
         ;; amender's writes made it stays known, for the run dir to keep.
         left      (atom {})
         moved     (atom #{})
-        appended? (atom false)
+        ;; Set once the round keeps the amender's declaration: beside an appended amendment, or as
+        ;; the whole of an answer that left the record as it stands.
+        kept?     (atom false)
         kept-dir  (str (fs/path dir (str stem "-canvas")))
         launched  (fn [trespass]
                     (swap! moved into (:permitted trespass))
@@ -11813,8 +11847,11 @@
                                 {:halt (canvas-unverified-stop reading (when (seq (amender-canvas @left)) kept-dir))}
                                 listed-before? {:err (canvas-refusal reading)}
                                 :else nil))))))
+        ;; Whether the amender's own writes left any declaration path other than it launched over.
+        canvas-moved? (fn [] (some (fn [[path {:keys [content]}]] (not= content (get canvas-before path)))
+                                   @left))
         settle    (fn [out]
-                    (if @appended?
+                    (if @kept?
                       out
                       (if-let [pb (put-back-canvas! code-cwd canvas-before @left kept-dir)]
                         (assoc out :canvas-put-back pb)
@@ -11825,8 +11862,9 @@
         settling? (atom false)]
     (fs/create-dirs dir)
     (fs/delete-if-exists out-path)
-    (spit guard-path (pr-str {:scope (asked-scope ctx) :findings (vec (:findings ctx))
-                              :declared-before (declared-statements canvas-before)}))
+    (spit guard-path (pr-str (cond-> {:scope (asked-scope ctx) :findings (vec (:findings ctx))
+                                      :declared-before (declared-statements canvas-before)}
+                               declared (assoc :canvas-before (canvas-digest code-cwd (vec permitted))))))
     (try
     (let [{:keys [trespass launch]}
                    (launch-amender!
@@ -11912,11 +11950,17 @@
                 (assoc ctx :disputes disputes :retreats []
                        :history (conj (vec (:history ctx)) (entry [] false)))
 
-                (nil? record)
+                (and (nil? record) (not (canvas-moved?)))
                 (unanswered-stop ctx launch)
 
                 :else
-                (let [;; What the record appended answered: not a finding whose claim the round
+                (let [;; No record beside a declaration the amender moved: the canvas edit is the
+                      ;; whole answer, offered as an amendment over `prev` unchanged. It meets every
+                      ;; gate an amendment's declaration meets and is never appended.
+                      canvas-only? (nil? record)
+                      record  (or record prev)
+                      unchanged? #(= (ws/unstamp %) (ws/unstamp prev))
+                      ;; What the record appended answered: not a finding whose claim the round
                       ;; put back or held for the person, in the words the judge refuted.
                       cite    (fn [record]
                                 (let [back  (into (set (:ids @put-back)) (keys @held))
@@ -11939,6 +11983,7 @@
                                     :path out-path
                                     :check-cmd check-cmd
                                     :launched launched
+                                    :canvas-only? canvas-only?
                                     ;; Refused like a ledger refusal, so the amender is asked to
                                     ;; put the asked claims back rather than the run stopping.
                                     ;; A move a guard holds is put back by the round itself, with
@@ -11989,6 +12034,14 @@
                                                   {:halt (declaration-moved-stop (:worktree home)
                                                                                  (moved-declaration home @left))}
 
+                                                  (and canvas-only? (unchanged? record))
+                                                  (do (reset! kept? true)
+                                                      (try (when home (carry-declaration! home code-cwd @left))
+                                                           {:record record :canvas-only? true}
+                                                           (catch Exception e
+                                                             {:halt (declaration-uncarried-stop
+                                                                     home code-cwd @left kept-dir nil e)})))
+
                                                   :else
                                                   (let [record (cite record)
                                                         n      (try (ws/append-entry! project ws-id {:kind :design :amended-by (str run-id)}
@@ -12000,7 +12053,7 @@
                                                       ;; is no refusal to re-ask over — the amendment
                                                       ;; stands, and the round stops naming the paths
                                                       ;; it still owes the worktree.
-                                                      (do (reset! appended? true)
+                                                      (do (reset! kept? true)
                                                           (try (when home (carry-declaration! home code-cwd @left))
                                                                {:record record :seq n}
                                                                (catch Exception e

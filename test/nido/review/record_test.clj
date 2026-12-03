@@ -4598,6 +4598,50 @@
     (is (= (renamed canvas-module) canvas) "the edit stays exactly as the amender left it")
     (is (nil? (:canvas-put-back out)))))
 
+(deftest a-canvas-only-answer-is-kept-and-judged-as-an-amendment
+  ;; review-analysis-8012462d, a6ad56a7, f140ad31: an amender whose whole repair was in canvas/
+  ;; answered with no :record, and the round put its edit back and ended :amend-noop as though it
+  ;; had declined.
+  (let [{:keys [out appended prompts canvas]}
+        (canvas-round {:amend (fn [wt _ _]
+                                (spit (str (fs/path wt "canvas/review/core.clj")) (renamed canvas-module))
+                                nil)})]
+    (is (nil? (:status out)) "the round goes on, to be judged")
+    (is (:amended? out))
+    (is (empty? appended) "the record stands as it is: nothing is appended")
+    (is (= 1 (count prompts)))
+    (is (= (renamed canvas-module) canvas) "the canvas edit is the answer, and kept")
+    (is (nil? (:canvas-put-back out)))
+    (is (nil? (:appended-seq (last (:history out)))) "no entry names an amendment the ledger never took")))
+
+(deftest a-canvas-only-answer-is-held-to-the-declaration-gate
+  (let [{:keys [out appended prompts canvas]}
+        (canvas-round {:amend (fn [wt n _]
+                                (spit (str (fs/path wt "canvas/review/core.clj"))
+                                      (if (= 1 n) (duplicated canvas-module) (renamed canvas-module)))
+                                nil)})]
+    (is (nil? (:status out)) "the repaired declaration goes on to be judged")
+    (is (= 2 (count prompts)) "a canvas that does not load is handed back")
+    (is (str/includes? (second prompts) "repaired the declaration alone"))
+    (is (empty? appended))
+    (is (= (renamed canvas-module) canvas))))
+
+(deftest a-canvas-only-answer-that-never-loads-is-put-back
+  (let [{:keys [out appended canvas]}
+        (canvas-round {:amend (fn [wt _ _]
+                                (spit (str (fs/path wt "canvas/review/core.clj")) (duplicated canvas-module))
+                                nil)})]
+    (is (= :amend-invalid (:status out)))
+    (is (empty? appended))
+    (is (= canvas-module canvas))
+    (is (= ["canvas/review/core.clj"] (get-in out [:canvas-put-back :put-back])))))
+
+(deftest an-answer-that-moved-nothing-and-objected-to-nothing-is-a-noop
+  (let [{:keys [out appended canvas]} (canvas-round {:amend (fn [_ _ _] nil)})]
+    (is (= :amend-noop (:status out)))
+    (is (empty? appended))
+    (is (= canvas-module canvas))))
+
 (deftest a-timed-out-listing-is-refused-and-put-back
   (let [calls  (atom 0)
         listed (fn [_ _ & _]
