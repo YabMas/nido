@@ -226,51 +226,75 @@
      :owed-by owed-by :core core :held? held?
      :band band :movable? movable? :claim claim :waits-on waits-on}))
 
+(def ^:private activity? (m/validator act/Activity))
+(def ^:private observation? (m/validator act/Observation))
+
+(def ^:private invariants
+  "Every invariant the model holds, as [what-it-says (fn [obs a] holds?)]: each is checked against
+   every observation of the product, and only a violation builds a message."
+  [["the answer is an Activity: its facets fit its engagement's variant"
+    (fn [_ a] (activity? a))]
+   ["the observation is an Observation"
+    (fn [obs _] (observation? obs))]
+   ["underway ⇔ live, except a merge waiting its turn or a pause"
+    (fn [_ a] (= (boolean (:live a))
+                 (boolean (and (:doing a) (not= :merge (:source (:doing a))) (not (:paused a))))))]
+   ["a merge is underway only while the core does nothing"
+    (fn [obs a] (or (not= :merge (:source (:doing a))) (nil? (:core obs))))]
+   ["owed-by :person ⇔ needs-you ⇔ a category, with no exception"
+    (fn [_ a] (= (= :person (:owed-by a)) (boolean (:needs-you a)) (some? (:needs a))))]
+   ["the category is one of the named ones"
+    (fn [_ a] (contains? (set (cons nil act/needs-categories)) (:needs a)))]
+   ["only a landing the position owes is said as a landing"
+    (fn [obs a] (or (not= :landing (:needs a)) (:landing? obs)))]
+   ["only a failure or a stall is said as a system error"
+    (fn [obs a] (or (not= :system-error (:needs a)) (some? (:failure obs)) (:stalled a)))]
+   ["a stall needs the person as a system error"
+    (fn [_ a] (or (not (:stalled a)) (= :system-error (:needs a))))]
+   ["waiting on the person with the core idle lights no working dot"
+    (fn [obs a] (or (not (:needs-you a)) (some? (:core obs)) (not (:live a))))]
+   ["a stall runs nothing, is unpaused, rests on no deliberate wait, the core's to move and an agent's or the machine's move"
+    (fn [obs a] (or (not (:stalled a))
+                    (and (not (:live a)) (nil? (:doing a)) (not (:paused a)) (nil? (:core obs))
+                         (#{:agent :machine} (:owed-by obs)) (nil? (:waits-on obs))
+                         (or (:movable? obs) (and (:held? obs) (:activated? obs))))))]
+   ["the core's to move, owed to an agent or the machine, and nothing underway is a stall"
+    (fn [obs a] (or (:stalled a) (not (and (not (:closed? obs)) (nil? (:core obs)) (not (:paused? obs))
+                                           (nil? (:failure obs)) (not= :shipping (:band obs))
+                                           (nil? (:waits-on obs))
+                                           (#{:agent :machine} (:owed-by obs))
+                                           (or (:movable? obs) (and (:held? obs) (:activated? obs)))))))]
+   ["nothing not activated needs the person but the core: an ask, a failed start or a stall"
+    (fn [obs a] (or (:activated? obs) (not (:needs-you a)) (= :asking (:kind (:core obs)))
+                    (= :start-failed (:failure obs)) (:stalled a)))]
+   ["settled is settled"
+    (fn [obs a] (or (not (:closed? obs)) (and (not (:needs-you a)) (not (:stalled a)) (nil? (:doing a))
+                                              (not (:live a)) (= :settled (:engagement a)))))]
+   ["stuck is the core's reading alone, whatever else holds"
+    (fn [obs a] (= (:stuck a) (boolean (or (= :stuck (:kind (:core obs))) (:stuck (:core obs))))))]
+   ["a stuck turn has nothing underway"
+    (fn [_ a] (or (not (:stuck a)) (and (nil? (:doing a)) (not (:live a)))))]
+   ["engagement is read off the other facets"
+    (fn [obs a] (= (:engagement a)
+                   (cond (:closed? obs) :settled (:needs-you a) :parked-at-gate (:live a) :active
+                         (= :machine (:owed-by a)) :queued :else :idle)))]])
+
 (deftest the-facets-cannot-disagree
-  (doseq [obs observations
-          :let [a (act/of obs)]]
-    (is (m/validate act/Activity a)
-        (str "the answer is an Activity: its facets fit its engagement's variant " (pr-str obs) " → " (pr-str a)))
-    (is (m/validate act/Observation obs) (str "the observation is an Observation " (pr-str obs)))
-    (is (= (boolean (:live a))
-           (boolean (and (:doing a) (not= :merge (:source (:doing a))) (not (:paused a)))))
-        (str "underway ⇔ live, except a merge waiting its turn or a pause " (pr-str obs)))
-    (is (or (not= :merge (:source (:doing a))) (nil? (:core obs)))
-        (str "a merge is underway only while the core does nothing " (pr-str obs)))
-    (is (= (= :person (:owed-by a)) (boolean (:needs-you a)) (some? (:needs a)))
-        (str "owed-by :person ⇔ needs-you ⇔ a category, with no exception " (pr-str obs)))
-    (is (contains? (set (cons nil act/needs-categories)) (:needs a))
-        (str "the category is one of the named ones " (pr-str obs)))
-    (is (or (not= :landing (:needs a)) (:landing? obs))
-        (str "only a landing the position owes is said as a landing " (pr-str obs)))
-    (is (or (not= :system-error (:needs a)) (some? (:failure obs)) (:stalled a))
-        (str "only a failure or a stall is said as a system error " (pr-str obs)))
-    (is (or (not (:stalled a)) (= :system-error (:needs a)))
-        (str "a stall needs the person as a system error " (pr-str obs)))
-    (is (or (not (:needs-you a)) (some? (:core obs)) (not (:live a)))
-        (str "waiting on the person with the core idle lights no working dot " (pr-str obs)))
-    (is (or (not (:stalled a))
-            (and (not (:live a)) (nil? (:doing a)) (not (:paused a)) (nil? (:core obs))
-                 (#{:agent :machine} (:owed-by obs)) (nil? (:waits-on obs))
-                 (or (:movable? obs) (and (:held? obs) (:activated? obs)))))
-        (str "a stall runs nothing, is unpaused, rests on no deliberate wait, the core's to move and an agent's or the machine's move " (pr-str obs)))
-    (is (or (:stalled a) (not (and (not (:closed? obs)) (nil? (:core obs)) (not (:paused? obs))
-                                   (nil? (:failure obs)) (not= :shipping (:band obs))
-                                   (nil? (:waits-on obs))
-                                   (#{:agent :machine} (:owed-by obs))
-                                   (or (:movable? obs) (and (:held? obs) (:activated? obs))))))
-        (str "the core's to move, owed to an agent or the machine, and nothing underway is a stall " (pr-str obs)))
-    (is (or (:activated? obs) (not (:needs-you a)) (= :asking (:kind (:core obs)))
-            (= :start-failed (:failure obs)) (:stalled a))
-        (str "nothing not activated needs the person but the core: an ask, a failed start or a stall " (pr-str obs)))
-    (is (or (not (:closed? obs)) (and (not (:needs-you a)) (not (:stalled a)) (nil? (:doing a))
-                                      (not (:live a)) (= :settled (:engagement a))))
-        (str "settled is settled " (pr-str obs)))
-    (is (= (:stuck a) (boolean (or (= :stuck (:kind (:core obs))) (:stuck (:core obs)))))
-        (str "stuck is the core's reading alone, whatever else holds " (pr-str obs)))
-    (is (or (not (:stuck a)) (and (nil? (:doing a)) (not (:live a))))
-        (str "a stuck turn has nothing underway " (pr-str obs)))
-    (is (= (:engagement a)
-           (cond (:closed? obs) :settled (:needs-you a) :parked-at-gate (:live a) :active
-                 (= :machine (:owed-by a)) :queued :else :idle))
-        (str "engagement is read off the other facets " (pr-str obs)))))
+  ;; Every invariant over every observation of the product. One `is` per invariant, each carrying
+  ;; how many observations violate it and the first of them with its activity — a message built
+  ;; only when there is a violation, so the product costs the checks and nothing more.
+  (is (= 17 (count invariants)) "the seventeen invariants, none dropped")
+  (is (= 51840 (count observations)) "the whole product, no observation skipped")
+  (let [pairs      (mapv (fn [obs] [obs (act/of obs)]) observations)
+        violations (reduce (fn [acc [obs a]]
+                             (reduce (fn [acc [what holds?]]
+                                       (if (holds? obs a) acc (update acc what (fnil conj []) [obs a])))
+                                     acc invariants))
+                           {} pairs)]
+    (doseq [[what _] invariants
+            :let [bad (get violations what)]]
+      (is (zero? (count bad))
+          (when (seq bad)
+            (let [[obs a] (first bad)]
+              (str what " — violated by " (count bad) " observation(s), first " (pr-str obs)
+                   " → " (pr-str a))))))))
