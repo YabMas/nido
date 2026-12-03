@@ -9,8 +9,11 @@
    workstream and its session with it. Confirming an established proposal is refused while what it
    leverages is not on main: the workstream's own landing, when it says it leverages that landing,
    until its ledger records it merged, and each further commit it names, until the project's main
-   holds it; one that leverages nothing new is confirmable without either. Confirming either outcome
-   closes the workstream where it is still open. A rejection of an open workstream's proposal is
+   holds it — a commit named by its id or a prefix of one, resolved to the one commit it names,
+   never a revision expression; one that leverages nothing new is confirmable without either.
+   Confirming either outcome closes the workstream where it is still open, in the core before the
+   conclusion is appended, decided under the workstream's append lock so no rejection lands
+   between. A rejection of an open workstream's proposal is
    told to its conductor once, with the person's reason; a closed one stays closed, unconcluded.
 
    THE TRUST BOUNDARY is propose!: the session's proposal arrives as data from outside and is
@@ -64,17 +67,30 @@
   [dir argv]
   (apply process/shell {:dir (str dir) :out :string :err :string :continue true} argv))
 
+(defn- commit-id?
+  "Whether `id` is written as a commit id or a prefix of one — hex, seven characters or more — so
+   it names one commit, never a revision expression."
+  [id]
+  (boolean (re-matches #"[0-9a-f]{7,40}" (str id))))
+
 (defn- on-main?
-  "Whether the project's main holds commit `id` — an id or a prefix of one."
+  "Whether the project's main holds commit `id` — an id or a prefix of one, resolved to the one
+   commit it names; false for anything else, a prefix two commits share included."
   [project id]
   (let [dir (project-dir project)]
     (boolean
-     (when dir
+     (when (and dir (commit-id? id))
        (if (jj-repo? dir)
-         (let [r (sh dir ["jj" "--ignore-working-copy" "log" "--no-graph" "-r"
-                          (str "(" id ") & ::main") "-T" "commit_id"])]
-           (and (zero? (:exit r)) (not (str/blank? (:out r)))))
-         (zero? (:exit (sh dir ["git" "merge-base" "--is-ancestor" (str id) "main"]))))))))
+         (let [r   (sh dir ["jj" "--ignore-working-copy" "log" "--no-graph" "-r" id
+                            "-T" "commit_id ++ \"\\n\""])
+               ids (when (zero? (:exit r)) (remove str/blank? (str/split-lines (:out r))))]
+           (when (= 1 (count ids))
+             (let [m (sh dir ["jj" "--ignore-working-copy" "log" "--no-graph" "-r"
+                              (str (first ids) " & ::main") "-T" "commit_id"])]
+               (and (zero? (:exit m)) (= (first ids) (str/trim (:out m)))))))
+         (let [r (sh dir ["git" "rev-parse" "--verify" "--quiet" (str id "^{commit}")])]
+           (and (zero? (:exit r))
+                (zero? (:exit (sh dir ["git" "merge-base" "--is-ancestor" (str/trim (:out r)) "main"]))))))))))
 
 ;; ── who is asking ───────────────────────────────────────────────────────────
 
@@ -163,10 +179,15 @@
 (defn ^{:malli/schema [:=> [:cat :map :ProjectName [:string {:min 1}]] :WorkstreamId]}
   start!
   "Start an Establish workstream on a candidate pattern: its :establish birth, then its unit
-   opened in the core, activated, with session-brief as its first turn. Answers its ws-id."
+   opened in the core, activated, with session-brief as its first turn. Answers its ws-id. An open
+   that throws closes the new workstream on its ledger, dropped, before the throw goes on, so no
+   workstream reads as stress-testing with no session to do it; starting again starts afresh."
   [core project candidate]
   (let [id (est/start-establish! project candidate)]
-    ((:open! core) project id (session-brief project id))
+    (try ((:open! core) project id (session-brief project id))
+         (catch Throwable t
+           (ws/close! project id :dropped nil :nido)
+           (throw t)))
     id))
 
 (defn- missing-leverage
@@ -190,43 +211,58 @@
           {:refused :core-refused
            :why (str "The core did not close " ws-id ": " (pr-str (or (:refused r) (:error r))))})))))
 
+(defn- close-on-ledger!
+  "Close `ws-id` on its ledger, done by the person, where it is still open."
+  [project ws-id]
+  (when-not (ws/closure (ws/read-ws project ws-id))
+    (ws/close! project ws-id :done nil :person)))
+
 (defn ^{:malli/schema [:=> [:cat :map :ProjectName :WorkstreamId [:int {:min 1}]] :EstablishActed]}
   confirm!
-  "The person confirming the pending proposal: refused (:not-on-main) for an established one that
-   leverages its own landing while that landing is not recorded merged, or that names a commit main
-   does not hold; refused (:core-refused) when the core will not close the workstream — a turn of
-   its unit still running, say — with nothing recorded; else the workstream closed in the core where
-   it is still open, its open units retired first, then concluded and closed on its ledger where it
-   is still open."
+  "The person confirming the pending proposal, decided under the workstream's append lock — so no
+   rejection lands between the decision and the conclusion: refused (:not-on-main) for an
+   established one that leverages its own landing while that landing is not recorded merged, or
+   that names a commit main does not hold; refused (:core-refused) when the core will not close the
+   workstream — a turn of its unit still running, say — with nothing recorded; else the workstream
+   closed in the core where it is still open, its open units retired first, then concluded, and
+   closed on its ledger where it is still open. Confirming the proposal already concluded finishes
+   whatever closing an earlier confirm left undone, answering the conclusion's seq."
   [core project ws-id proposal-seq]
   (let [w (ws/read-ws project ws-id)
-        p (when (and w (est/establish? w)) (est/pending-proposal w))
-        o (when (= proposal-seq (:seq p)) (:proposal p))
-        missing (when (= :established (:outcome o)) (missing-leverage project w o))]
-    (cond
-      ;; not the pending proposal: record-establish's refusal says why, and the core is untouched
-      (nil? o)      (est/conclude! project ws-id proposal-seq)
-      (seq missing) {:refused :not-on-main :missing missing
-                     :why (str "Not on main yet: " (str/join ", " missing))}
-      :else
+        c (when (and w (est/establish? w)) (est/conclusion w))]
+    (if (= proposal-seq (:seq c))
       (or (close-in-core! core project ws-id)
-          (let [r (est/conclude! project ws-id proposal-seq)]
-            (when (and (:seq r) (not (ws/closure (ws/read-ws project ws-id))))
-              (ws/close! project ws-id :done nil :person))
-            r)))))
+          (do (close-on-ledger! project ws-id) {:seq (:concluded c)}))
+      (let [r (est/conclude! project ws-id proposal-seq
+                             (fn [w p]
+                               (let [o       (:proposal p)
+                                     missing (when (= :established (:outcome o)) (missing-leverage project w o))]
+                                 (if (seq missing)
+                                   {:refused :not-on-main :missing missing
+                                    :why (str "Not on main yet: " (str/join ", " missing))}
+                                   (close-in-core! core project ws-id)))))]
+        (when (:seq r) (close-on-ledger! project ws-id))
+        r))))
 
 (defn ^{:malli/schema [:=> [:cat :map :ProjectName :WorkstreamId [:int {:min 1}] [:string {:min 1}]]
                        :EstablishActed]}
   reject!
   "The person rejecting the pending proposal with their reason, which the workstream's conductor
-   is told once, while the workstream is open."
+   is told once, while the workstream is open. The telling follows from the ledger, not from this
+   call's append: rejecting a proposal already rejected answers record-establish's refusal and
+   tells the conductor the recorded reason, if an earlier rejection's telling never got through —
+   the notice is keyed by the proposal, so it is posted once however often it is asked."
   [core project ws-id proposal-seq reason]
   (when (str/blank? (str reason))
     (refuse! "A rejection gives its reason" :no-reason {:ws-id ws-id}))
-  (let [r (est/reject-proposal! project ws-id proposal-seq (str/trim (str reason)))]
-    (when (and (:seq r) (not (ws/closure (ws/read-ws project ws-id))))
+  (let [r (est/reject-proposal! project ws-id proposal-seq (str/trim (str reason)))
+        w (ws/read-ws project ws-id)
+        rejected (when (and w (est/establish? w))
+                   (some #(when (and (= proposal-seq (:seq %)) (= :rejected (:standing %))) %)
+                         (est/proposals w)))]
+    (when (and rejected (not (ws/closure w)))
       ((:notice! core) project ws-id (str "establish-rejected-" proposal-seq)
-       (str "The person rejected Establish proposal " proposal-seq ": " (str/trim (str reason))
+       (str "The person rejected Establish proposal " proposal-seq ": " (:rejection rejected)
             "\nKeep stress-testing the pattern, and propose again with "
             "`bb --config ~/Code/nido/bb.edn nido:establish:propose :file <proposal.edn>`.")))
     r))

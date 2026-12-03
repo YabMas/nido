@@ -16,7 +16,9 @@
    cites. Each kind's shape is the record vocabulary's (`report/event-schemas`); the appends take
    values their caller has already parsed, and answer `{:seq n}` or a named refusal
    `{:refused k :why s}` — never a throw for a refusal. Whether the commits an established proposal
-   names are held on main is the lane's to check, not this one's."
+   names are held on main is the lane's to check, not this one's: the conclusion's append calls its
+   caller's decision under the lock, so the lane decides, and acts on the core, on the ledger the
+   append is made to."
   (:require
    [nido.coordinator.record.workstream :as ws]))
 
@@ -170,11 +172,17 @@
                       {:seq (append! {:format :establish-rejected :proposal proposal-seq
                                       :reason reason :by :person})}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:int {:min 1}]] :EstablishAppended]}
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:int {:min 1}] [:? :any]] :map]}
   conclude!
-  "The person's :establish-concluded confirming the pending proposal."
-  [project ws-id proposal-seq]
-  (in-establish project ws-id
-                (fn [{:keys [w append!]}]
-                  (or (pending-is w proposal-seq)
-                      {:seq (append! {:format :establish-concluded :proposal proposal-seq :by :person})}))))
+  "The person's :establish-concluded confirming the pending proposal — an EstablishAppended. Given
+   `decide`, a function of the workstream and the pending proposal, it is called under the append
+   lock once the proposal is found pending, so no rejection or other conclusion lands between its
+   reading and the append: nil lets the conclusion be appended, and anything else is answered
+   instead, nothing appended."
+  ([project ws-id proposal-seq] (conclude! project ws-id proposal-seq (constantly nil)))
+  ([project ws-id proposal-seq decide]
+   (in-establish project ws-id
+                 (fn [{:keys [w append!]}]
+                   (or (pending-is w proposal-seq)
+                       (decide w (pending-proposal w))
+                       {:seq (append! {:format :establish-concluded :proposal proposal-seq :by :person})})))))

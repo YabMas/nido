@@ -11,7 +11,8 @@
    [nido.coordinator.lane.establish :as lane]
    [nido.coordinator.record.establish :as est]
    [nido.coordinator.record.workstream :as ws]
-   [nido.platform.core :as core]))
+   [nido.platform.core :as core]
+   [nido.platform.project :as project]))
 
 (def ^:private p :nido)
 
@@ -128,3 +129,80 @@
         (is (pos-int? (:seq (lane/confirm! core p id n))) "once the core closes, the confirm goes through")
         (is (ws/closure (ws/read-ws p id)))
         (is (get-in @(:states core) [id :closed?]))))))
+
+(deftest a-reject-racing-a-confirm-waits-for-its-decision
+  (with-tmp
+    (fn [core]
+      (let [id     (lane/start! core p "candidate")
+            n      (:seq (as-session id #(lane/propose! p id "{:outcome :invalidated :counterexample \"the cache\"}")))
+            racing (atom nil)
+            core   (assoc core :close!
+                          (fn [pr ws-id]
+                            ;; a person's Reject arriving while the confirm closes the core
+                            (let [f (future (lane/reject! core p id n "too soon"))]
+                              (reset! racing f)
+                              (deref f 300 nil))
+                            ((:close! core) pr ws-id)))]
+        (is (pos-int? (:seq (lane/confirm! core p id n))))
+        (is (= :concluded (:refused @@racing)) "the rejection finds the proposal concluded")
+        (let [w (ws/read-ws p id)]
+          (is (= :invalidated (est/establish-position w)))
+          (is (ws/closure w))
+          (is (get-in @(:states core) [id :closed?])))))))
+
+(deftest a-confirm-repeated-finishes-the-closing
+  (with-tmp
+    (fn [core]
+      (let [id (lane/start! core p "candidate")
+            n  (:seq (as-session id #(lane/propose! p id "{:outcome :invalidated :counterexample \"the cache\"}")))]
+        (is (pos-int? (:seq (with-redefs [ws/close! (fn [& _] (throw (ex-info "ledger down" {})))]
+                              (try (lane/confirm! core p id n) (catch Exception _ {:seq 1}))))))
+        (is (nil? (ws/closure (ws/read-ws p id))) "the first confirm concluded but did not close")
+        (is (pos-int? (:seq (lane/confirm! core p id n))) "confirming again is answered")
+        (is (ws/closure (ws/read-ws p id)) "and closes it on its ledger")))))
+
+(deftest a-rejection-whose-telling-failed-is-told-on-retry
+  (with-tmp
+    (fn [core]
+      (let [id (lane/start! core p "candidate")
+            n  (:seq (as-session id #(lane/propose! p id established)))
+            k  (str "establish-rejected-" n)]
+        (is (thrown? clojure.lang.ExceptionInfo
+                     (lane/reject! (assoc core :notice! (fn [& _] (throw (ex-info "core down" {}))))
+                                   p id n "the counter misses generated code")))
+        (is (nil? (get-in @(:states core) [id :notices k])))
+        (is (= :not-pending (:refused (lane/reject! core p id n "again"))))
+        (is (str/includes? (get-in @(:states core) [id :notices k]) "the counter misses generated code")
+            "the recorded reason is told, once the retry gets through")))))
+
+(deftest a-start-whose-open-fails-leaves-no-workstream-stress-testing
+  (with-tmp
+    (fn [core]
+      (let [before (set (map :id (ws/project-records p)))]
+        (is (thrown? clojure.lang.ExceptionInfo
+                     (lane/start! (assoc core :open! (fn [& _] (throw (ex-info "core refused" {}))))
+                                  p "candidate")))
+        (let [[w] (remove #(before (:id %)) (ws/project-records p))]
+          (is (est/establish? w))
+          (is (= :closed-unconcluded (est/establish-position (ws/read-ws p (:id w))))))))))
+
+(defn- sh! [dir & argv]
+  (let [r (apply babashka.process/shell {:dir (str dir) :out :string :err :string :continue true} argv)]
+    (assert (zero? (:exit r)) (str argv (:err r)))
+    (str/trim (:out r))))
+
+(deftest only-a-commit-id-main-holds-is-on-main
+  (let [dir (fs/create-temp-dir)]
+    (try
+      (sh! dir "jj" "git" "init")
+      (sh! dir "jj" "describe" "-m" "on main")
+      (sh! dir "jj" "bookmark" "create" "main" "-r" "@")
+      (let [a (sh! dir "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id")]
+        (sh! dir "jj" "new" "-m" "not on main")
+        (let [b (sh! dir "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id")]
+          (with-redefs [project/list-projects (constantly {"nido" {:directory (str dir)}})]
+            (is (#'lane/on-main? p a))
+            (is (#'lane/on-main? p (subs a 0 8)) "a prefix of it")
+            (is (not (#'lane/on-main? p b)))
+            (is (not (#'lane/on-main? p (str b " | main"))) "an expression naming main besides is no commit"))))
+      (finally (fs/delete-tree dir)))))

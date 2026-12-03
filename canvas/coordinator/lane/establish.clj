@@ -68,13 +68,16 @@
      that leverages its own landing while that landing is not recorded merged, or that names a
      commit main does not hold; refused (:core-refused), recording nothing, when the core will
      not close the workstream; else closed in the core where it is still open, its open units
-     retired first, then concluded and closed on its ledger where it is still open."
+     retired first, then concluded and closed on its ledger where it is still open — decided under
+     the workstream's append lock, so no rejection lands between. Confirming the proposal already
+     concluded finishes the closing an earlier confirm left undone."
     {:signature [:=> [:catn [:core :map] [:project ProjectName] [:ws-id WorkstreamId]
                             [:proposal-seq [:int {:min 1}]]]
                  EstablishActed]})
   (Operation reject!
     "The person rejecting the pending proposal with their reason, which the workstream's conductor
-     is told once."
+     is told once, while the workstream is open — told from the ledger, so rejecting it again
+     tells the recorded reason if an earlier telling never got through."
     {:signature [:=> [:catn [:core :map] [:project ProjectName] [:ws-id WorkstreamId]
                             [:proposal-seq [:int {:min 1}]] [:reason [:string {:min 1}]]]
                  EstablishActed]})

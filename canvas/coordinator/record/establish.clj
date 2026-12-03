@@ -35,8 +35,10 @@
    checking what it cites. Each kind's shape is the record
    vocabulary's, and every append is validated against it by coordinator-report's write contract;
    the appends take values their caller has already parsed. The birth's writer answers the new
-   workstream's id; the proposal, rejection and conclusion appends answer an EstablishAppended. Whether the commits an established
-   proposal names are held on main is the lane's to check, not this one's."
+   workstream's id; the proposal, rejection and conclusion appends answer an EstablishAppended,
+   the conclusion what its caller's decision answered instead when it declines. Whether the commits
+   an established proposal names are held on main is the lane's to check, not this one's — the
+   conclusion's append lets it decide, and act on the core, under the lock."
   (Operation establish?
     "Whether `w` is an Establish workstream: its ledger holds an :establish birth entry."
     {:signature [:=> [:catn [:w :any]] :any]})
@@ -78,6 +80,11 @@
                             [:reason [:string {:min 1}]]]
                  EstablishAppended]})
   (Operation conclude!
-    "The person's :establish-concluded confirming the pending proposal."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:proposal-seq [:int {:min 1}]]]
-                 EstablishAppended]}))
+    "The person's :establish-concluded confirming the pending proposal — an EstablishAppended. Given
+     `decide`, a function of the workstream and the pending proposal, it is called under the append
+     lock once the proposal is found pending, so no rejection or other conclusion lands between its
+     reading and the append: nil lets the conclusion be appended, and anything else is answered
+     instead, nothing appended."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:proposal-seq [:int {:min 1}]]
+                            [:decide [:? :any]]]
+                 :map]}))
