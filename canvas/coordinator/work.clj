@@ -557,6 +557,18 @@
      landed commit that established the pattern — through lane-drain's start, answering the new
      drain or what its records refused."
     {:signature [:=> [:catn [:project :string] [:opts :map]] :map]})
+  (Operation start-establish!
+    "The person's start of an Establish workstream on a candidate pattern, from the Establish tab,
+     through lane-establish's start with the core reached, answering
+     the new workstream or what refused it."
+    {:signature [:=> [:catn [:project :string] [:opts :map]] :map]})
+  (Operation establishes
+    "Every Establish workstream of the project a scope names, as the Establish tab shows it."
+    {:signature [:=> [:catn [:scope [:maybe :string]]] [:vector :map]]})
+  (Operation establish-act!
+    "Carry out one of the person's acts on an Establish workstream from the Establish tab — confirm
+     or reject its pending proposal — answering what it did or what its records refused."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:act :keyword] [:arg [:maybe :string]]] :map]})
   (Operation drain-act!
     "Carry out one of the person's acts on a drain from the drains page — approve or reject a
      recipe proposal, land a slice, close the drain — answering what it did or what its records refused."

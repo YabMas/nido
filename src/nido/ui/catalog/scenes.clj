@@ -170,6 +170,13 @@
     :scenes [{:title "every status"
               :render #(rail name [:untouched :planned :in-slice :landed :residue :exempt]
                              state/site-state-tag)}]}
+   {:name "establish-state-tag"
+    :note "Where an Establish workstream stands on its candidate pattern. A proposed outcome is the
+           person's to confirm or reject, so it alone is in the person's hue."
+    :scenes [{:title "every state"
+              :render #(rail name [:stress-testing :establish-proposed :invalidated :established
+                                   :closed-unconcluded]
+                             state/establish-state-tag)}]}
    {:name "owner-tag"
     :note "Who owes a drain's next move. Only the person's is lit."
     :scenes [{:title "every owner"

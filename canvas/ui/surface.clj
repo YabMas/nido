@@ -212,6 +212,11 @@
      working hue while it is built, reviewed, cleared or landing, ok once landed, and muted as
      closed once it was closed without landing."
     {:signature [:=> [:catn [:state :keyword]] :any]})
+  (Operation establish-state-tag
+    "An Establish workstream's state as a chip: the person's hue while a proposed outcome awaits
+     them, the working hue while it stress-tests, ok once established, muted once invalidated or
+     closed without an outcome."
+    {:signature [:=> [:catn [:state :keyword]] :any]})
   (Operation drain-phase-steps
     "A drain's phase as the header's five steps — Chartered, Recipe approved, Draining, Exhausted,
      Closed — each worded and marked done, current or ahead, as the items the steps control draws."
@@ -448,8 +453,23 @@
   (Operation slice-page "A slice nothing populates yet, pointing at the Legacy board."
     {:signature [:=> [:catn [:ctx :map] [:slice :keyword]] :any] :delegates [shell]})
   (Operation structure-page
-    "The Structure slice: fukan's explorer framed edge to edge, or why there is nothing to draw."
+    "The Structure slice's Explore tab: fukan's explorer framed edge to edge, or why there is
+     nothing to draw, beneath the slice's three tabs — Explore, Establish, Drain — and the start
+     of an Explorer chat on the focused project."
     {:signature [:=> [:catn [:ctx :map] [:explorer :map] [:view :string]] :any] :delegates [shell]})
+  (Operation establish-fragment
+    "The Establish tab's list, patched by the poll: one row per Establish workstream of the
+     focused project — its candidate pattern, its state as a chip, linking to its workstream — and,
+     on a row whose proposal awaits the person, the proposal (the counterexample, or the pattern,
+     edge cases, leveraged commits and counter) with Confirm and Reject with a reason; on an
+     established row, the start of a drain from it. And what an act was refused for."
+    {:signature [:=> [:catn [:establishes [:vector :map]] [:notice [:? [:maybe :string]]]
+                 [:scope [:? [:maybe :string]]]] :string]})
+  (Operation establish-page
+    "The Structure slice's Establish tab: the Establish list, and the start of an Establish
+     workstream on a candidate pattern."
+    {:signature [:=> [:catn [:ctx :map] [:establishes [:vector :map]]] :any]
+     :delegates [shell establish-fragment]})
   (Operation presentation-page
     "The Presentation slice: the focused project's catalog framed edge to edge through the
      dashboard's own forward, or a notice saying why there is nothing to frame."
@@ -466,8 +486,10 @@
     {:signature [:=> [:catn [:drains [:vector :map]] [:notice [:? [:maybe :string]]]
                  [:scope [:? [:maybe :string]]]] :string]})
   (Operation drains-page
-    "The drains index, and below it, folded while any drain is open, the start of a drain."
-    {:signature [:=> [:catn [:ctx :map] [:drains [:vector :map]]] :any]
+    "The Structure slice's Drain tab: the drains index, and below it, folded while any drain is
+     open, the start of a drain, whose workstream source is a choice among the focused project's
+     established Establish workstreams."
+    {:signature [:=> [:catn [:ctx :map] [:drains [:vector :map]] [:established [:vector :map]]] :any]
      :delegates [shell drains-fragment]})
   (Operation drain-fragment
     "One tab of one drain's page, patched by the poll: Overview (needs you, progress, the slices

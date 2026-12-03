@@ -48,7 +48,8 @@
 
 (defn- structure-title [path]
   (case (second (remove str/blank? (str/split path #"/")))
-    "drains" "Structure · Drains"
+    "drains"    "Structure · Drains"
+    "establish" "Structure · Establish"
     "Structure"))
 
 (def ^:private table

@@ -420,33 +420,46 @@
       " holds " scope "'s workstreams meanwhile."])))
 
 (defn- structure-tabs
-  "The Structure slice's two views of the focused project: its declared design, and the drains
-   rolling a pattern out across it."
+  "The Structure slice's three tabs over the focused project, in order: Explore — its declared
+   design, and Explorer chats over its code — Establish — the sessions stress-testing a candidate
+   pattern — and Drain — the drains rolling an established pattern out across it."
   [scope current]
   (let [q (str "?scope=" (java.net.URLEncoder/encode (str scope) "UTF-8"))]
     (c/tabs {:class "structure-tabs" :aria-label "Structure views"}
-            [{:label "Declared design" :href (str "/structure" q) :current? (= :design current)}
-             {:label "Drains" :href (str "/structure/drains" q) :current? (= :drains current)}])))
+            [{:label "Explore" :href (str "/structure" q) :current? (= :explore current)}
+             {:label "Establish" :href (str "/structure/establish" q) :current? (= :establish current)}
+             {:label "Drain" :href (str "/structure/drains" q) :current? (= :drains current)}])))
+
+(defn- explore-start
+  "The start of an Explorer chat on the focused project: a side chat, pinned to this tab, that
+   reads a copy of the project's main and changes nothing. It opens the chat panel on it."
+  [scope]
+  [:div.structure-head
+   [:p.meta (str "Ask about " scope "'s code, or bounce ideas on how to restructure it.")]
+   (c/button {"data-on:click" (str "window.dispatchEvent(new Event('nido-chat-open')); "
+                                   "@post('/_chat/new?role=explorer', {filterSignals: {include: /^$/}})")}
+             "Explore with an agent")])
 
 (defn ^{:malli/schema [:=> [:cat :map :map :string] :any]}
   structure-page
-  "The Structure slice: the focused project's declared design on `main`, in fukan's explorer
-   framed edge to edge beneath the slice's tabs. `explorer` is what `nido.ui.structure/ensure!`
-   answered; `view` is the query the frame opens on. A project with no design, or no `main`, gets
-   a sentence instead — anything the explorer itself has to say, starting or failing, it says
-   inside the frame."
+  "The Structure slice's Explore tab: the focused project's declared design on `main`, in fukan's
+   explorer framed edge to edge beneath the slice's three tabs and the start of an Explorer chat
+   on the project. `explorer` is what `nido.ui.structure/ensure!` answered; `view` is the query the
+   frame opens on. A project with no design, or no `main`, gets a sentence instead — anything the
+   explorer itself has to say, starting or failing, it says inside the frame."
   [{:keys [scope] :as ctx} {:keys [status]} view]
   (case status
     (:starting :serving :failed)
     (shell (assoc ctx :active :structure :title "Structure" :bleed? true)
            [:div.structure-wrap
-            (structure-tabs scope :design)
+            [:div (structure-tabs scope :explore) (explore-start scope)]
             [:iframe.structure-frame
              {:src   (str "/structure/explorer/" (java.net.URLEncoder/encode (str scope) "UTF-8")
                           "/?" view)
               :title (str scope "'s declared design")}]])
     (shell (assoc ctx :active :structure :title "Structure")
-           (structure-tabs scope :design)
+           (structure-tabs scope :explore)
+           (explore-start scope)
            [:h1 "Structure"]
            [:p.meta (if (= :no-main status)
                       (str scope " has no main bookmark to read a design from.")
@@ -3380,10 +3393,11 @@
 
 (defn- drain-start-form
   "The person's start of a drain: the project (fixed by the scope when it names one), the exit
-   criterion, and what established the pattern — one choice between a workstream and a landed
-   commit, with the field for the chosen one. Posts to /drains/start, which routes through
+   criterion, and what established the pattern — one choice between a workstream, chosen among
+   the Establish workstreams in `established` that concluded their pattern established, and a
+   landed commit, with the field for the chosen one. Posts to /drains/start, which routes through
    lane-drain's start. Folded below the drains while any is open, open when none is."
-  [{:keys [scope projects]} open?]
+  [{:keys [scope projects]} open? established]
   (let [scoped? (and scope (not= "all" scope))]
     [:details.drain-start (when open? {:open true})
      [:summary "Start a drain"]
@@ -3400,19 +3414,26 @@
                   (c/select {"data-bind" "drain_source"}
                             [["ws" "a workstream"] ["commit" "a landed commit"]]))
       [:div {"data-show" "$drain_source !== 'commit'"}
-       (c/labelled "Workstream"
-                   (c/text-input {"data-bind" "drain_established_ws" :placeholder "ws-id"}))]
+       (if (seq established)
+         (c/labelled "Established by the Establish workstream"
+                     (c/select {"data-bind" "drain_established_ws"}
+                               (cons ["" "workstream…"]
+                                     (for [{:keys [ws-id candidate]} established]
+                                       [ws-id (str candidate " — " ws-id)]))))
+         [:p.meta "No Establish workstream of this project concluded its pattern established yet."])]
       [:div {"data-show" "$drain_source === 'commit'"}
        (c/labelled "Landed commit"
                    (c/text-input {"data-bind" "drain_established_commit" :placeholder "rev"}))]
       [:div (c/button {"data-on:click" (str "@post('/drains/start" (drains-scope-query scope) "')")}
                       "Start the drain")])]))
 
-(defn ^{:malli/schema [:=> [:cat :map [:vector :map]] :any]}
+(defn ^{:malli/schema [:=> [:cat :map [:vector :map] [:vector :map]] :any]}
   drains-page
-  "The Structure slice's drains index: every open drain of the focused project, one row each
-   linking to its page — with the start of a drain below them, folded while any is open."
-  [ctx drains]
+  "The Structure slice's Drain tab: every open drain of the focused project, one row each linking
+   to its page — with the start of a drain below them, folded while any is open, whose workstream
+   source is a choice among `established`, the focused project's Establish workstreams that
+   concluded their pattern established."
+  [ctx drains established]
   (shell
    (assoc ctx :active :structure :title "Drains")
    (structure-tabs (:scope ctx) :drains)
@@ -3421,7 +3442,110 @@
                                                                      "')"))}
     [:h1 "Drains"]
     (h/raw (drains-fragment drains nil (:scope ctx)))
-    (drain-start-form ctx (empty? (remove :unreadable drains)))]))
+    (drain-start-form ctx (empty? (remove :unreadable drains)) established)]))
+
+;; ── the Establish tab ───────────────────────────────────────────────────────
+
+(defn- establish-scope-query [scope]
+  (if (and scope (not= "all" scope)) (str "?scope=" (java.net.URLEncoder/encode (str scope) "UTF-8")) ""))
+
+(defn- establish-reason-signal
+  "The signal a rejection's reason is typed into, for proposal `n` of workstream `ws-id`."
+  [ws-id n]
+  (sig "esReason" ws-id n))
+
+(defn- establish-act-url [{:keys [project ws-id]} act n scope]
+  (str "/establish/" project "/" ws-id "/" act "/" n (establish-scope-query scope)))
+
+(defn- outcome-block
+  "A proposed or concluded outcome, as the person reads it to decide."
+  [{:keys [outcome counterexample pattern edge-cases leverages counter]}]
+  (if (= :invalidated outcome)
+    [:div.establish-outcome
+     [:p [:strong "Invalidated. "] "Counterexample: " counterexample]]
+    [:div.establish-outcome
+     [:p [:strong "Established. "] pattern]
+     [:div.meta "Edge cases"]
+     [:ul (for [e edge-cases] [:li e])]
+     [:p.meta "Leverages: "
+      (let [{:keys [own-landing? commits]} leverages]
+        (str/join ", " (cond-> []
+                         own-landing? (conj "this workstream's own landing")
+                         (seq commits) (conj (str "commits " (str/join ", " commits)))
+                         (and (not own-landing?) (empty? commits)) (conj "nothing new"))))]
+     [:p.meta "Census counter: " [:span.mono (:command counter)]]]))
+
+(defn- establish-row [scope {:keys [project ws-id candidate state pending conclusion] :as e}]
+  [:div.establish-row
+   [:div.establish-row-head
+    [:a {:href (ws-page-href project ws-id)} candidate]
+    " " (state/establish-state-tag state)
+    [:div.meta ws-id]]
+   (when pending
+     (let [n (:seq pending)
+           r (establish-reason-signal ws-id n)]
+       [:div.establish-decide {:data-signals__ifmissing (str "{\"" r "\": \"\"}")}
+        [:h3.drain-section-h (str "Proposal #" n)]
+        (outcome-block (:proposal pending))
+        [:div.establish-acts
+         (c/button {:emphasis :primary
+                    "data-on:click" (post (establish-act-url e "confirm" n scope))}
+                   "Confirm")
+         (c/textarea {"data-bind" r :rows "2" :placeholder "why you reject it"})
+         (c/button {"data-on:click" (post (establish-act-url e "reject" n scope))
+                    "data-attr:disabled" (str "!$" r " || !$" r ".trim()")}
+                   "Reject with this reason")]]))
+   (when conclusion
+     (list (outcome-block (:proposal conclusion))
+           (when (= :established state)
+             (c/link-button {:href (str "/structure/drains" (establish-scope-query scope))}
+                            "Start a drain from it"))))])
+
+(defn ^{:malli/schema [:=> [:cat [:vector :map] [:? [:maybe :string]] [:? [:maybe :string]]] :string]}
+  establish-fragment
+  "The Establish tab's list, patched by the poll: one row per Establish workstream of the focused
+   project — its candidate pattern, its state as a chip, linking to its workstream — and, on a row
+   whose proposal awaits the person, the proposal (the counterexample, or the pattern, edge cases,
+   leveraged commits and counter) with Confirm and Reject with a reason; on an established row, the
+   start of a drain from it. And what an act was refused for. `scope` is the scope the list was
+   requested under."
+  [establishes & [notice scope]]
+  (let [{bad true ok false} (group-by #(contains? % :unreadable) establishes)]
+    (str
+     (h/html
+      [:div {:id "establishes"}
+       (when notice [:p.meta.meta-failed notice])
+       (for [{:keys [project unreadable]} bad]
+         [:p.meta.meta-failed (str project "'s Establish workstreams could not be read: " unreadable)])
+       (if (empty? ok)
+         [:p.ops-empty "No pattern is being stress-tested. Start one below."]
+         (map #(establish-row scope %) ok))]))))
+
+(defn ^{:malli/schema [:=> [:cat :map [:vector :map]] :any]}
+  establish-page
+  "The Structure slice's Establish tab: the Establish list, and the start of an Establish
+   workstream on a candidate pattern."
+  [ctx establishes]
+  (let [scope (:scope ctx)]
+    (shell
+     (assoc ctx :active :structure :title "Establish")
+     (structure-tabs scope :establish)
+     [:div.ops-col {:data-signals__ifmissing "{\"establish_candidate\": \"\"}"
+                    :data-on-interval__duration.5s
+                    (when-visible (str "@get('/_fragment/establish" (establish-scope-query scope) "')"))}
+      [:h1 "Establish"]
+      [:p.meta "Each row is a session stress-testing a candidate pattern until it is invalidated or "
+       "established. Its session proposes the outcome; you confirm or reject it here."]
+      (h/raw (establish-fragment establishes nil scope))
+      (c/form-section
+       "Stress-test a candidate pattern"
+       (c/labelled "Candidate pattern"
+                   (c/textarea {"data-bind" "establish_candidate" :rows "3"
+                                :placeholder "the way of structuring the code you want tested"}))
+       [:div (c/button {:emphasis :primary
+                        "data-on:click" (str "@post('/establish/start" (establish-scope-query scope) "')")
+                        "data-attr:disabled" "!$establish_candidate || !$establish_candidate.trim()"}
+                       "Start an Establish session")])])))
 
 ;; ── a recipe diff ───────────────────────────────────────────────────────────
 

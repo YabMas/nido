@@ -215,6 +215,23 @@
                          :state (cond (< j i) :done (= j i) :current :else :ahead)})
                       drain-step-word))))
 
+(def ^:private establish-state-word
+  "Each Establish workstream state -> its words, the party that owes the next move, and what
+   hovering it reads."
+  {:stress-testing     ["stress-testing"   :working "its session stress-tests the candidate pattern"]
+   :establish-proposed ["outcome proposed" :you     "its session proposed an outcome — yours to confirm or reject"]
+   :invalidated        ["invalidated"      :muted   "the pattern was invalidated"]
+   :established        ["established"      :ok      "the pattern is established — a drain may start from it"]
+   :closed-unconcluded ["closed"           :muted   "closed without an outcome"]})
+
+(defn ^{:malli/schema [:=> [:cat :keyword] :any]}
+  establish-state-tag
+  "An Establish workstream's state as a chip: the person's hue while a proposed outcome awaits
+   them, the working hue while it stress-tests, ok once established, muted once invalidated or
+   closed without an outcome."
+  [state]
+  (state-tag establish-state-word state))
+
 (defn ^{:malli/schema [:=> [:cat :keyword] :any]}
   site-state-tag
   "A drain site's status — untouched, planned, in a slice, landed, residue, exempt — as a chip in

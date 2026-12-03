@@ -42,6 +42,7 @@
    [nido.coordinator.source.queue :as queue]
    [nido.coordinator.source.drain :as source-drain]
    [nido.coordinator.view.drains :as drains-view]
+   [nido.coordinator.view.establish :as establish-view]
    [nido.coordinator.view.recoveries :as recoveries-view]
    [nido.coordinator.view.review-queue :as review-queue-view]
    [nido.coordinator.view.activity :as act]
@@ -5370,6 +5371,20 @@
    :notice! (:notice! drain-core)
    :state   (:state drain-core)
    :close!  (:close! drain-core)})
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:vector :map]]}
+  establishes
+  "Every Establish workstream of the project `scope` names, as the Establish tab shows it
+   (`view.establish`) — of every project when it names none or \"all\". A project whose
+   workstreams cannot be read is listed with why, as {:project p :unreadable message}, never as
+   having none."
+  [scope]
+  (vec (mapcat (fn [[pname _]]
+                 (when (or (nil? scope) (= "all" scope) (= scope pname))
+                   (try (establish-view/establishes (keyword pname))
+                        (catch Throwable t
+                          [{:project pname :unreadable (or (ex-message t) (str (class t)))}]))))
+               (project/list-projects))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :map]}
   start-establish!

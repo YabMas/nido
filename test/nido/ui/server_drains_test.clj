@@ -78,15 +78,19 @@
       (is (re-find #"<details class=\"drain-start\" open" body) "with no drain open, the start is unfolded"))))
 
 (deftest the-start-sits-below-the-drains-folded-while-one-is-open
-  (with-redefs [work/drains (fn [_] [{:project "brian" :ws-id "d1" :charter {:exit "e"} :version 2
-                                      :slices [] :readings [] :needs [] :progress nil}])]
+  (with-redefs [work/drains       (fn [_] [{:project "brian" :ws-id "d1" :charter {:exit "e"} :version 2
+                                            :slices [] :readings [] :needs [] :progress nil}])
+                work/establishes (fn [_] [{:project "brian" :ws-id "ws-e" :candidate "a door" :state :established}
+                                          {:project "brian" :ws-id "ws-s" :candidate "a hall" :state :stress-testing}])]
     (let [body (str (:body (server/handle-request {:request-method :get :uri "/structure/drains" :query-string "scope=brian"})))
           drains-at (str/index-of body "id=\"drains\"")
           start-at  (str/index-of body "class=\"drain-start\"")]
       (is (and drains-at start-at (< drains-at start-at)) "the start form follows the drains")
       (is (not (re-find #"<details class=\"drain-start\" open" body)) "folded while a drain is listed")
-      (doseq [label ["Exit criterion" "Established by" "Workstream" "Landed commit"]]
-        (is (str/includes? body (str "<span class=\"labelled-l\">" label "</span>")) label)))))
+      (doseq [label ["Exit criterion" "Established by" "Established by the Establish workstream" "Landed commit"]]
+        (is (str/includes? body (str "<span class=\"labelled-l\">" label "</span>")) label))
+      (is (str/includes? body "value=\"ws-e\"") "an established workstream is a choice")
+      (is (not (str/includes? body "value=\"ws-s\"")) "one still stress-testing is not"))))
 
 (deftest the-old-drains-path-opens-the-structure-slice
   (let [r (server/handle-request {:request-method :get :uri "/drains" :query-string "scope=brian"})]

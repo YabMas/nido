@@ -941,6 +941,31 @@
         (work/with-request-read
          #(sse-response (sse-fragment (views/drains-fragment (work/drains scope) refused scope)))))
 
+      ;; POST /establish/start — the person starts an Establish workstream on the candidate pattern
+      ;; the JSON signal body carries, in the focused project. Answers the Establish list under
+      ;; that scope, naming a refusal.
+      (= ["establish" "start"] segs)
+      (let [scope (:scope (view-state req))
+            b     (parse-json-body body)
+            {:keys [refused]} (work/start-establish! scope {:candidate (:establish_candidate b)})]
+        (work/with-request-read
+         #(sse-response (sse-fragment (views/establish-fragment (work/establishes scope) refused scope)))))
+
+      ;; POST /establish/:project/:ws-id/:act/:seq — the person confirms or rejects (its reason
+      ;; riding the signal body, under the signal the row binds it to) an Establish workstream's
+      ;; pending proposal. Answers the Establish list under the request's scope, naming a refusal.
+      (and (= 5 (count segs)) (= "establish" (first segs)) (#{"confirm" "reject"} (nth segs 3)))
+      (let [[_ project ws-id act n] segs
+            scope  (:scope (view-state req))
+            reason (when (= "reject" act)
+                     (get (parse-json-body body)
+                          ;; the row's `establish-reason-signal`: letters, digits and underscores
+                          (keyword (str/replace (str "esReason_" ws-id "_" n) #"[^A-Za-z0-9_]" "_"))))
+            {:keys [refused]} (work/establish-act! project ws-id (keyword act)
+                                                   (if (= "reject" act) (str n " " reason) n))]
+        (work/with-request-read
+         #(sse-response (sse-fragment (views/establish-fragment (work/establishes scope) refused scope)))))
+
       ;; POST /drains/:project/:ws-id/:act[/:arg]?tab= — the person's acts on a drain from its
       ;; page: approve or reject (its reason riding the signal body) a recipe proposal, land a
       ;; slice, close the drain, take its census now. Answers the tab it was posted from, naming a
@@ -1038,6 +1063,7 @@
     {:path "/operations/host" :title "Host"}
     {:path "/operations/review-queue" :title "Review queue"}
     {:path "/structure" :title "Structure"}
+    {:path "/structure/establish" :title "Establish"}
     {:path "/structure/drains" :title "Drains"}
     {:path "/structure/drains/:project/:ws-id" :title "A drain's page"
      :instance (fn [{:keys [project]}]
@@ -1127,13 +1153,26 @@
             screen (derive-screen vs)]
         (page-response (:scope vs) (views/workstreams-page (rail-ctx req :workstreams (:scope vs) screen) screen)))
 
+      ;; GET /structure/establish — the Structure slice's Establish tab: each Establish workstream
+      ;; of the focused project, and the start of one
+      ["structure" "establish"]
+      (let [vs (view-state req)]
+        (page-response (:scope vs) (views/establish-page
+                                    (rail-ctx req :structure (:scope vs) (needs-screen vs))
+                                    (work/establishes (:scope vs)))))
+
+      ["_fragment" "establish"]
+      (let [scope (:scope (view-state req))]
+        (sse-response (sse-fragment (views/establish-fragment (work/establishes scope) nil scope))))
+
       ;; GET /structure/drains — the Structure slice's drains: each open drain of the focused
       ;; project with its slices beneath it
       ["structure" "drains"]
       (let [vs (view-state req)]
         (page-response (:scope vs) (views/drains-page
                                     (rail-ctx req :structure (:scope vs) (needs-screen vs))
-                                    (work/drains (:scope vs)))))
+                                    (work/drains (:scope vs))
+                                    (filterv #(= :established (:state %)) (work/establishes (:scope vs))))))
 
       ;; GET /drains — where the drains page lived before it joined the Structure slice
       ["drains"]

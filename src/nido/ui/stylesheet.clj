@@ -373,6 +373,9 @@
      .structure-wrap { display:grid; grid-template-rows:auto 1fr; height:100%; min-height:0; }
      .structure-tabs { margin:var(--space-10) var(--space-20) 0; }
      .content:not(.bleed) > .structure-tabs { margin:0 0 var(--space-18); }
+     .structure-head { display:flex; align-items:center; justify-content:space-between; gap:var(--space-14);
+                       margin:var(--space-10) var(--space-20); }
+     .content:not(.bleed) > .structure-head { margin:0 0 var(--space-18); }
      /* With the chat's side panel, a third column under the top bar: room for its toggle when
         closed, the panel when open — below 1000px it covers the page instead. */
      body:has(> .chat-side) { grid-template-columns:var(--side-w, var(--side-closed-w)) 1fr 58px; grid-template-areas:'top top top' 'side main chat';
@@ -467,6 +470,11 @@
         .host-note { margin-top:var(--space-10); }
         .rq-levers { margin-bottom:var(--space-14); }
         .drain-card, .drain-start { margin:0 0 var(--space-28); }
+        .establish-row { margin:0 0 var(--space-20); }
+        .establish-row-head { display:flex; gap:var(--space-10); align-items:baseline; flex-wrap:wrap; }
+        .establish-decide, .establish-outcome { margin:var(--space-8) 0 0; }
+        .establish-acts { display:flex; gap:var(--space-10); align-items:flex-start; flex-wrap:wrap;
+                          margin:var(--space-8) 0 0; }
         .drain-start > summary { cursor:pointer; color:var(--text-muted); font-size:var(--fs-xs);
                                  text-transform:uppercase; letter-spacing:0.04em; margin-bottom:var(--space-8); }
         .drain-lead { display:flex; gap:var(--space-10); align-items:center; flex-wrap:wrap; margin:0 0 var(--space-8); }
