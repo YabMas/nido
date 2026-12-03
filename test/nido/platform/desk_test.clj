@@ -166,3 +166,19 @@
   (testing "by default the host's own ~/.nido, expanded there"
     (is (= (str (System/getenv "HOME") "/.nido " (System/getenv "HOME") "/.nido/homes/w\n")
            (sh-eval (str (#'desk/remote-env "w" nil) "sh -c 'echo \"$NIDO_MACHINE $NIDO_HOME\"'"))))))
+
+(deftest a-stream-acting-for-no-clutch-fails-loudly
+  (let [why "no clutch resolved: NIDO_HOME is unset and / is in no clutch's home"]
+    (with-redefs [nido.platform.clutch/current (constantly [:refused {:why why :clutches []}])]
+      (is (= :no-clutch (try (desk/requests-since nil) nil
+                             (catch clojure.lang.ExceptionInfo e (:refused (ex-data e)))))
+          "an unnamed home is never read as an empty log"))
+    (let [m (str (fs/create-temp-dir {:prefix "desk-m-"}))]
+      (try
+        (spit (str m "/clutches.edn") (pr-str {:mothership "a" :clutches [{:name "a" :band [9000 9099]}]}))
+        (let [r (p/shell {:continue true :out :string :err :string :dir "/" :in ""
+                          :extra-env {"NIDO_MACHINE" m "NIDO_HOME" ""}}
+                         "bb" "--config" (str (fs/path (core/nido-source-dir) "bb.edn")) "nido:desk:stream")]
+          (is (= 1 (:exit r)) "the stream exits instead of serving nothing")
+          (is (str/includes? (:err r) "desk stream REFUSED")))
+        (finally (fs/delete-tree m))))))

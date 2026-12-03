@@ -1,6 +1,7 @@
 (ns tasks.nido-desk
   "Bb task entry points for the desk: the person's machine as nido's boundary."
   (:require
+   [nido.platform.clutch :as clutch]
    [nido.platform.desk :as desk]
    [nido.platform.task-args :as task-args]
    [nido.session.state :as state]))
@@ -35,8 +36,17 @@
   "On nido's host, under a desk's ssh connection: print the effects requested
    from now on, one per line, and announce the app port of every session up
    here so the desk forwards it — a session's localhost URL then opens on the
-   person's machine."
+   person's machine. Refused, exiting 1, when this process acts for no clutch — on a machine with
+   clutches, a desk that names none."
   [& _]
+  ;; A stream acting for no clutch would read no effects file and serve nothing, forever and
+  ;; silently: refuse instead, on stderr, which the desk logs, and exit non-zero.
+  (let [[tag v] (clutch/current)]
+    (when (= :refused tag)
+      (binding [*out* *err*]
+        (println (str "desk stream REFUSED · " (:why v)
+                      " A desk names its clutch: bb nido:desk :host <h> :remote-clutch <name>.")))
+      (System/exit 1)))
   (desk/stream! {:ports live-app-ports}))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}

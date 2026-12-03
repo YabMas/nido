@@ -139,10 +139,14 @@
   "The records after `cursor`, oldest first, as {:effects [{:seq :at :effect}]
    :cursor <next>}. A nil cursor reads nothing and answers where the log ends
    now — what a desk that just connected starts from, so it never performs
-   what was asked before it was there."
+   what was asked before it was there. Throws (ex-data :refused :no-clutch) when this process acts
+   for no clutch: an unreadable or absent file is an empty log, a home that cannot be named is not."
   [cursor]
-  (let [{:keys [next-seq effects] :or {next-seq 0}}
-        (try (io/read-edn (effects-file)) (catch Exception _ nil))]
+  ;; The file is named outside the try: a process acting for no clutch has no effects file, and
+  ;; must say so rather than read as a log nothing was ever recorded in.
+  (let [f (effects-file)
+        {:keys [next-seq effects] :or {next-seq 0}}
+        (try (io/read-edn f) (catch Exception _ nil))]
     (if (nil? cursor)
       {:effects [] :cursor next-seq}
       {:effects (filterv #(>= (:seq %) cursor) effects)
