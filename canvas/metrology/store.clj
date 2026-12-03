@@ -16,13 +16,14 @@
    Outside, the collector reads each pass through holding-open and then calls downsample!; the
    show task reads read-window and latest; the throughput reading reads events and read-series;
    the machine read model reads read-span, events and tiers — each tier's bucket width and
-   retention. units has no caller outside it, and append! is holding-open's internal step."
+   retention; the spend read model reads read-span. units has no caller outside it, and append!
+   is holding-open's internal step."
   (Operation append!
     "Append one pass: its kind, its time, what it covered and the points it read. Unit lifecycle
      events are derived here, from :fast passes alone — what a :fast pass covered compared with
      the newest :fast pass the store holds."
     {:signature [:=> [:catn [:root :string]
-                      [:pass [:map [:kind [:enum :fast :jvm :pg :dirs]] [:at :int]
+                      [:pass [:map [:kind [:enum :fast :jvm :pg :dirs :agents]] [:at :int]
                               [:covered [:set :string]] [:points [:vector Point]]]]]
                  :any]})
   (Operation holding-open
@@ -48,10 +49,21 @@
   (Operation read-span
     "Every series over a window from one tier — the finest that still covers it, unless a coarser
      one is asked for — each segment of it read once for all series: the points or bucket
-     aggregates of each series keyed by unit, metric and label, saying which tier."
+     aggregates of each series keyed by unit, metric and label, saying which tier — and, for each
+     series it holds a point of before the window, its last point or bucket before it, from
+     whichever tier still holds it."
     {:signature [:=> [:catn [:root :string] [:from :int] [:to :int]
                       [:opts [:? [:maybe [:map [:tier {:optional true} [:enum :raw :1m :1h]]]]]]]
-                 [:map [:tier [:enum :raw :1m :1h]] [:series :map]]]})
+                 [:map [:tier [:enum :raw :1m :1h]] [:series :map] [:before :map]]]})
+  (Operation agents-clutch?
+    "Whether the clutch a process acts for is the one that reads the machine's agent
+     conversations: the first its machine's clutch registry lists, or the legacy home where there
+     is no registry. The conversation logs are the machine's, so exactly one store holds them."
+    {:signature [:=> [:catn [:clutches [:sequential :map]] [:current [:tuple :keyword :any]]] :boolean]})
+  (Operation agent-store-root
+    "The root of the store that holds the agent conversations' series, whichever clutch asks."
+    {:signature [:function [:=> [:catn] :string]
+                 [:=> [:catn [:clutches [:sequential :map]] [:home :string]] :string]]})
   (Operation events
     "Unit lifecycle events in a window: each unit's appearance and vanishing."
     {:signature [:=> [:catn [:root :string] [:from :int] [:to :int]] [:vector :map]]})

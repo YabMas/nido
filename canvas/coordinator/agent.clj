@@ -39,7 +39,12 @@
      run — so it is offered no background tasks and no self-scheduling, and the provider's own idle
      ceiling on pending work is lifted: the budget is the one clock. It acts for this process's
      clutch, and its pid is kept in a file beside its log while it runs, so a reader of the home
-     sees it running."
+     sees it running.
+
+     A call handed the loop launch it is — its loop, stage, round and review role from the loop
+     that makes it, and which attempt it is from the launcher that makes that attempt — appends one :agent-launch record to that loop's stream through record-records, from its own
+     report as it ends: the conversation its provider started, when it started and ended, and how
+     it ended."
     {:signature [:=> [:catn [:opts :map]] :map]
      :delegates [parse-budget-ms capped-budget-ms]})
   (Operation read-log

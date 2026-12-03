@@ -10,7 +10,8 @@
    as nido's data — prompt, answer schema, a read-only tools profile, the dirs it may read —
    becomes one `codex exec` command line in its read-only sandbox, and the log it streams is read
    back as the call's report: its answer, why it could not run (quota, rate limit, credential,
-   capacity, in the vendor's words), whether a command it ran failed, and its token usage. A run
+   capacity, in the vendor's words), whether a command it ran failed, its token usage, and the
+   conversation codex started, by the id its stream's `session id:` line prints. A run
    whose stream degenerates — a whitespace run or a line past any answer's size — is stopped by
    the adapter's own watch on its output, and reported so.
 
@@ -20,7 +21,8 @@
     "What runs one one-shot call: its command line, stdin and the files it needs."
     {:signature [:=> [:catn [:call :map]] :map]})
   (Operation read-call
-    "A finished or running call's log as the call's provider-neutral report; with `from`, only what
+    "A finished or running call's log as the call's provider-neutral report, naming as :session-id
+     the conversation codex started when its stream printed one; with `from`, only what
      the log holds from that byte on — the one call that started writing there, in a log earlier
      calls appended to."
     {:signature [:function

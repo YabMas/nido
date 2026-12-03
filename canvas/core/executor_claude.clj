@@ -24,6 +24,8 @@
    becomes one `claude --print` command line that loads none of a session's local settings, and
    the stream it leaves is read back as the call's report: its answer, its resume handle, why it
    could not run, the tool calls it made and the reads it was refused.
+   Every profile keeps the call's conversation as a transcript, the read-only one a reviewer runs
+   on included, so every Claude conversation nido launches is in the provider's logs.
 
    HIDES everything Claude-specific: flags, the permission policy passed on every run, the stream format, session
    ids, model names, and the hook protocol: its hooks report to it and to no other

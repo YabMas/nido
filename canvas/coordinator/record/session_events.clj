@@ -32,4 +32,8 @@
      what ties a conversation to the session it ran in — or, given an instant in epoch
      milliseconds, only those whose log was written to since then."
     {:signature [:=> [:catn [:since-ms [:? :int]]] [:vector :map]]
-     :delegates [events-since]}))
+     :delegates [events-since]})
+  (Operation chat-conversations
+    "Every conversation a dashboard chat recorded running, with the directory it ran in — what
+     ties an operator's conversation, which reports no session events, to the operator directory."
+    {:signature [:=> [:catn] [:vector :map]]}))

@@ -39,6 +39,15 @@
   (Operation run-dir
     "The directory of one run of a turn: the run's handle, fixed before launch."
     {:signature [:=> [:catn [:turn-dir :string] [:run :int]] :string]})
+  (Operation run-facts
+    "A turn's runs as its directory holds them, for a reader of what the turn spent: each run's
+     number, when it was launched, when its stream was last written and whether it ended asking;
+     and the conversation the executor ran the turn in, as the executor recorded it — nil where
+     it recorded none."
+    {:signature [:=> [:catn [:root :string] [:ws :string] [:turn :string]]
+                 [:map [:conversation [:maybe :string]]
+                  [:runs [:vector [:map [:run :int] [:launched-ms [:maybe :int]] [:last-write-ms [:maybe :int]]
+                                   [:asked? :boolean]]]]]]})
   (Operation start
     "Start a runner that starts and cancels runs as committed state says, after the commit."
     {:signature [:=> [:catn [:opts :map]] :map]})

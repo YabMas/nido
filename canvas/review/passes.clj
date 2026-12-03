@@ -21,7 +21,13 @@
 
    Read-only is the call's tools profile, enforced by the adapter's CLI, never asked for in the
    prompt; what a reviewer may read beyond its cwd is nido's policy, and is passed as the call's
-   readable dirs."
+   readable dirs.
+
+   It keeps no record of a launch itself: each launch it makes — a transient retry, a relaunch and
+   a stand-in each their own — is handed to coordinator-agent's launch! with the loop launch its
+   caller handed it together with which attempt that launch is, which it alone decides, and
+   launch! keeps that launch's :agent-launch record. A caller with no loop, the review probe,
+   hands none, and its launches keep none."
   (Operation home-dir
     "The home directory, which no cited repository may be at or above."
     {:signature [:=> [:catn] :string]})

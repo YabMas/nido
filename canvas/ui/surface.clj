@@ -11,6 +11,7 @@
             [canvas.coordinator.control :as control]
             [canvas.coordinator.view.host :refer [HostModel]]
             [canvas.coordinator.view.machine :refer [MachineModel]]
+            [canvas.coordinator.view.spend :refer [SpendModel]]
             [canvas.coordinator.record.state :refer [SessionName WorkstreamId]]
             [canvas.coordinator.report :as report]
             [canvas.coordinator.work :as work :refer [Screen]]
@@ -454,6 +455,14 @@
     "The machine on its own page: tabs for the window, kept in the URL, over the model's body."
     {:signature [:=> [:catn [:ctx :map] [:machine [:maybe MachineModel]]] :any]
      :delegates [shell machine-fragment]})
+  (Operation spend-fragment
+    "The Spend page's body: the model's sections, each partial or unavailable figure saying why."
+    {:signature [:=> [:catn [:spend [:maybe SpendModel]]] :string]})
+  (Operation spend-page
+    "Where tokens and wall clock went, on its own page under Operations: the window and subject
+     kept in the URL, over the model's body."
+    {:signature [:=> [:catn [:ctx :map] [:spend [:maybe SpendModel]]] :any]
+     :delegates [shell spend-fragment]})
   (Operation recovery-page "Session recovery on its own page."
     {:signature [:=> [:catn [:ctx :map] [:recovery [:maybe :map]]] :any]
      :delegates [shell recovery-fragment]})

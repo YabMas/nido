@@ -137,6 +137,12 @@
      grant held now; none for a workstream
      the core holds none of."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:vector WorkstreamUnit]]})
+  (Operation session-places
+    "Where each session of every workstream of a project ran — its workstream, its name, the
+     unit's worktree and the session home nido writes for it — whether the unit is open or not,
+     read in one request: what a reader of spend joins a person's conversation to its workstream
+     by."
+    {:signature [:=> [:catn [:project ProjectName]] [:vector :map]]})
   (Operation of-session
     "The open workstream one of whose units has the named session, or nil — a person's own session
      is no workstream's."

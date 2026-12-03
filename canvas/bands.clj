@@ -17,12 +17,13 @@
   {:prefix ["nido.platform."]})
 
 (Band Metrology
-  "Measuring the machine: samplers that read the host, nido's units, their JVMs, Postgres and
-   named directories as points; a local append-only series store with downsampled tiers; and the
-   pure math over a series — windows, rates, spikes.
+  "Measuring what nido's work consumes: samplers that read the host, nido's units, their JVMs,
+   Postgres, named directories and the agent conversations on the machine as points; a local
+   append-only series store with downsampled tiers; and the pure math over a series — windows,
+   rates, spikes.
 
-   It measures NAMED UNITS — scope and service unit names, the host, a directory — and knows
-   nothing of sessions, runs or workstreams: the owner a unit name encodes is Platform's to
+   It measures NAMED UNITS — scope and service unit names, the host, a directory, an agent
+   conversation named by its provider's id — and knows nothing of sessions, runs or workstreams: the owner a unit name encodes is Platform's to
    decode, and joining a series to the work that caused it belongs above, in a read model. That
    is why it may reach Platform and nothing else: a sampler that knew a workstream would measure
    what nido believes rather than what the kernel reports. Tools measure; agents interpret."
@@ -162,10 +163,10 @@
 (Band View
   "Pure read models over the records, for the surfaces to render. No writes.
 
-   It reaches Metrology for the machine read model: what the machine measured is joined to the
-   work that caused it here, above both, so Metrology keeps knowing nothing of work and the
-   records keep knowing nothing of the machine. A person's page and an agent's verb read the
-   one model this join produces."
+   It reaches Metrology for the read models that join what Metrology measured — the machine's
+   units, the agent conversations' tokens — to the work that caused it, above both, so Metrology
+   keeps knowing nothing of work and the records keep knowing nothing of what it measures. A
+   person's page and an agent's verb read the one model each join produces."
   {:prefix ["nido.coordinator.view."]
    :may-depend [Platform Record Source Daemon Report Metrology]})
 

@@ -18,9 +18,13 @@
    [:label {:optional true} :string]])
 
 (Module metrology-sample
-  "Read the host, nido's units, their JVMs, Postgres clusters and named directories as Points.
+  "Read the host, nido's units, their JVMs, Postgres clusters, named directories and the agent
+   conversations on the machine as Points.
 
-   HIDES where each figure comes from and how its text is parsed: /proc's stat, loadavg,
+   HIDES where each figure comes from and how its text is parsed: the providers' conversation
+   logs — Claude Code's transcripts and its subagents', Codex's rollouts — how a message's usage
+   is told apart from a repeat of it, and how long a gap between messages still counts as busy;
+   /proc's stat, loadavg,
    meminfo, vmstat, diskstats, pressure, file-nr and per-pid io and comm; cgroup v2's memory, cpu, pids,
    io, pressure, memory.events and cgroup.controllers files; df's columns; jstat's columns; psql's rows; du's
    lines — how long each tool call may run before it is killed — and which units exist,
@@ -28,8 +32,8 @@
    pure function of the roots and captured outputs it is handed, so a fixture tests it; the live
    read is a separate step.
 
-   Outside, the store appends Points and the collector calls sample!; nothing else here is
-   depended on."
+   Outside, the store appends Points and the collector calls sample!; a read model decodes an
+   agent conversation's unit name with agent-unit; nothing else here is depended on."
   {:child [Point]}
   (Operation metric-catalog
     "Every metric: its layer, whether it is a counter or a gauge, its unit of measure and its source."
@@ -64,18 +68,38 @@
     "Named directories' sizes, each under the path it was asked about, from [path du-output] pairs:
      only the size is read from each call's output."
     {:signature [:=> [:catn [:answers [:sequential [:tuple :string :string]]] [:t :int]] [:vector Point]]})
+  (Operation agent-points
+    "The agent conversations' points, read from the provider logs under the roots it is handed:
+     per conversation — a subagent's its own, named by its parent, its agent type and its id —
+     cumulative input, output, cache-read and cache-write tokens, each labelled with the model
+     that spent them, cumulative busy milliseconds and the time of its first message, all as of
+     the pass; and one point under a unit of its own, which names no conversation, marking that
+     the pass ran. Each message is counted once, by its id, whichever of the conversation's files
+     holds it."
+    {:signature [:=> [:catn [:roots [:map [:claude {:optional true} :string] [:codex {:optional true} :string]]]
+                      [:since-ms [:maybe :int]] [:t :int]]
+                 [:vector Point]]})
+  (Operation agent-unit
+    "An agent conversation's unit name read back: its provider, its conversation id, and for a
+     subagent its parent conversation, agent type and agent id together — or nil for a unit that
+     names no conversation."
+    {:signature [:=> [:catn [:unit :string]]
+                 [:maybe [:or
+                          [:map {:closed true} [:provider [:enum :claude :codex]] [:conversation :string]]
+                          [:map {:closed true} [:provider [:enum :claude :codex]] [:conversation :string]
+                           [:parent :string] [:agent-type :string] [:agent-id :string]]]]]})
   (Operation sample!
-    "Read the live host for one kind of pass — :fast (host, units), :jvm, :pg or :dirs — as a pass:
+    "Read the live host for one kind of pass — :fast (host, units), :jvm, :pg, :dirs or :agents — as a pass:
      its kind, its time, the points it read, and what it covered — for a :fast pass every nido unit
      its complete walk of the cgroup tree found, for another the JVMs, clusters or directories it
      read — or, for a pass it could not read, that pass failed: its kind, time and why. A :pg pass
      logs in to each cluster as the :db-user it is handed for that cluster's home. Every tool call
      runs under a time limit, and one that overruns is killed and costs only its own points."
-    {:signature [:=> [:catn [:pass [:enum :fast :jvm :pg :dirs]]
+    {:signature [:=> [:catn [:pass [:enum :fast :jvm :pg :dirs :agents]]
                       [:opts [:map [:db-user-by-home {:optional true} [:map-of :string :string]]
                                   [:tool-limits-ms {:optional true} [:map-of :string :int]]]]]
                  [:or
-                  [:map [:kind [:enum :fast :jvm :pg :dirs]] [:at :int] [:covered [:set :string]]
+                  [:map [:kind [:enum :fast :jvm :pg :dirs :agents]] [:at :int] [:covered [:set :string]]
                    [:points [:vector Point]]]
-                  [:map [:failed [:enum :fast :jvm :pg :dirs]] [:at :int] [:why :string]]]]
-     :delegates [host-points unit-census unit-points jvm-points pg-points dir-points]}))
+                  [:map [:failed [:enum :fast :jvm :pg :dirs :agents]] [:at :int] [:why :string]]]]
+     :delegates [host-points unit-census unit-points jvm-points pg-points dir-points agent-points]}))

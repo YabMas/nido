@@ -1,0 +1,22 @@
+(ns canvas.coordinator.record.turns
+  "Self-spec: `nido.coordinator.record.turns` — the core's turns as facts a reader of spend joins
+   on."
+  (:require [fukan.common.vocab.code.module :refer [Module]]
+            [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.core.turn :as turn]
+            [fukan.common.typing.malli]))
+
+(Module record-turns
+  "Every turn the core holds, with what its handles say of it: whose it is, how it ended, the
+   conversation it ran in and when each of its runs was launched, last wrote and asked.
+
+   HIDES that a turn's ownership and outcome are read from the core's state through core-client
+   while its runs and conversation are read from its directory through core-turn; a reader gets
+   one fact per turn and never opens either."
+  (Operation turns
+    "Every turn of a workstream — or of every workstream, given none — with its workstream, id,
+     unit (nil for the conductor's), its status or outcome as the core holds it, and run-facts."
+    {:signature [:=> [:catn [:ws [:? [:maybe :string]]]]
+                 [:vector [:map [:ws :string] [:turn :string] [:unit [:maybe :string]]
+                           [:status :keyword] [:conversation [:maybe :string]] [:runs [:vector :map]]]]]
+     :delegates [turn/run-facts]}))
