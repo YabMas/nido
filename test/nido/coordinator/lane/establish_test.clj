@@ -204,5 +204,22 @@
             (is (#'lane/on-main? p a))
             (is (#'lane/on-main? p (subs a 0 8)) "a prefix of it")
             (is (not (#'lane/on-main? p b)))
-            (is (not (#'lane/on-main? p (str b " | main"))) "an expression naming main besides is no commit"))))
+            (is (not (#'lane/on-main? p (str b " | main"))) "an expression naming main besides is no commit")
+            (let [hex-name (if (str/starts-with? a "dead") "beefbeef" "deadbeef")]
+              (sh! dir "jj" "bookmark" "create" hex-name "-r" a)
+              (is (not (#'lane/on-main? p hex-name))
+                  "a bookmark named in hex, pointing at main, is not the commit it spells")))))
+      (finally (fs/delete-tree dir)))))
+
+(deftest a-branch-named-in-hex-is-not-the-commit-it-spells
+  (let [dir (fs/create-temp-dir)]
+    (try
+      (sh! dir "git" "init" "-q" "-b" "main")
+      (sh! dir "git" "-c" "user.name=t" "-c" "user.email=t@t" "commit" "-q" "--allow-empty" "-m" "on main")
+      (let [a        (sh! dir "git" "rev-parse" "main")
+            hex-name (if (str/starts-with? a "dead") "beefbeef" "deadbeef")]
+        (sh! dir "git" "branch" hex-name "main")
+        (with-redefs [project/list-projects (constantly {"nido" {:directory (str dir)}})]
+          (is (#'lane/on-main? p (subs a 0 8)) "the commit's own prefix is on main")
+          (is (not (#'lane/on-main? p hex-name)) "a branch named in hex, pointing at main, is not")))
       (finally (fs/delete-tree dir)))))

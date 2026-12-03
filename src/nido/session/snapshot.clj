@@ -7,8 +7,10 @@
    named when it was made. Nothing in it is a repository, a workspace of one or a link into one:
    main's tree is read out of the repository's git store as an archive (`git archive`), which
    carries no repository metadata and writes each symlink as the link it is, never as the file it
-   points at. So nothing done in it reaches the project's repository, its checkout or any
-   session's worktree. Its owner releases it, which deletes it.
+   points at; a link that leads out of the copy — absolute, climbing above it, or resolving
+   outside it — is deleted before the copy is answered. So nothing done in it, and nothing read
+   through it, reaches the project's repository, its checkout or any session's worktree. Its owner
+   releases it, which deletes it.
 
    Kept under nido's home, at snapshots/<project>/<owner>/: `tree/`, the copy, and `commit`, the
    commit it was made from, written only once the tree is whole — so a copy whose making was cut
@@ -52,6 +54,25 @@
   (writable! path)
   (fs/delete-tree path))
 
+(defn- escaping-links!
+  "Delete every symlink in `tree` that leads out of it — read from its own text, absolute or
+   climbing above the tree, or, where it resolves, resolving outside — so the copy leads nowhere
+   but into itself. The walk follows no link, so it never leaves the tree either. Answers the
+   paths, relative to the tree, of the links it deleted."
+  [tree]
+  (let [root  (fs/normalize (fs/absolutize tree))
+        real  (fs/real-path root)
+        links (volatile! [])]
+    (fs/walk-file-tree root {:visit-file (fn [path _]
+                                           (when (fs/sym-link? path) (vswap! links conj path))
+                                           :continue)})
+    (vec (for [link @links
+               :let [lexical  (fs/normalize (fs/path (fs/parent link) (str (fs/read-link link))))
+                     resolved (try (fs/real-path link) (catch Exception _ nil))]
+               :when (or (not (str/starts-with? (str lexical) (str root)))
+                         (and resolved (not (str/starts-with? (str resolved) (str real)))))]
+           (do (fs/delete link) (str (fs/relativize root link)))))))
+
 (defn ^{:malli/schema [:=> [:cat :string :string]
                        [:or [:map [:dir :string] [:commit :string]]
                         [:map [:refused [:= :no-main]] [:why :string]]]]}
@@ -82,6 +103,7 @@
                 (throw (ex-info (str "Could not copy " project "'s main: "
                                      (str/trim (str (:err r1) (:err r2))))
                                 {:project project :commit commit})))
+              (escaping-links! tree)
               (sh base ["chmod" "-R" "a-w" (str tree)])
               (spit (str pinned) commit)
               {:dir (str tree) :commit commit})))))))

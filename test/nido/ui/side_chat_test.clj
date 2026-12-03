@@ -667,7 +667,9 @@
          (let [c (#'side-chat/conversation id)]
            (testing "it reads a copy of main made for it alone, denied Bash and every edit"
              (is (fn? (:dir c)))
-             (is (= ["Bash" "Edit" "Write" "MultiEdit" "NotebookEdit"] (:denied c)))
+             (is (= ["Bash" "Edit" "Write" "MultiEdit" "NotebookEdit"] (take 5 (:denied c))))
+             (is (some #{"Read(//src/nido/**)"} (:denied c))
+                 "and reading the project's checkout by path, which its copy has no link into")
              (is (str/includes? (:instructions c) "read-only copy of the project's main")
                  "told the Explore guideline")
              (is (str/includes? (:instructions c) "The project you explore is nido")))

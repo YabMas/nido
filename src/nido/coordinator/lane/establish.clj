@@ -73,24 +73,33 @@
   [id]
   (boolean (re-matches #"[0-9a-f]{7,40}" (str id))))
 
+(defn- resolve-commit
+  "The full id of the one commit `id` names in the repository at `dir` — `id` a commit id or a
+   prefix of one, checked against what it resolves to, so a branch, bookmark or tag that happens
+   to be named in hex is never taken for the commit — or nil: for anything not written as a
+   commit id, a prefix two commits share, or a name that resolves to some other commit."
+  [dir id]
+  (when (commit-id? id)
+    (let [r    (if (jj-repo? dir)
+                 (sh dir ["jj" "--ignore-working-copy" "log" "--no-graph" "-r" id
+                          "-T" "commit_id ++ \"\\n\""])
+                 (sh dir ["git" "rev-parse" "--verify" "--quiet" (str id "^{commit}")]))
+          full (when (zero? (:exit r)) (remove str/blank? (str/split-lines (:out r))))]
+      (when (and (= 1 (count full)) (str/starts-with? (first full) id))
+        (first full)))))
+
 (defn- on-main?
   "Whether the project's main holds commit `id` — an id or a prefix of one, resolved to the one
-   commit it names; false for anything else, a prefix two commits share included."
+   commit it names (`resolve-commit`); false for anything else."
   [project id]
   (let [dir (project-dir project)]
     (boolean
-     (when (and dir (commit-id? id))
+     (when-let [full (when dir (resolve-commit dir id))]
        (if (jj-repo? dir)
-         (let [r   (sh dir ["jj" "--ignore-working-copy" "log" "--no-graph" "-r" id
-                            "-T" "commit_id ++ \"\\n\""])
-               ids (when (zero? (:exit r)) (remove str/blank? (str/split-lines (:out r))))]
-           (when (= 1 (count ids))
-             (let [m (sh dir ["jj" "--ignore-working-copy" "log" "--no-graph" "-r"
-                              (str (first ids) " & ::main") "-T" "commit_id"])]
-               (and (zero? (:exit m)) (= (first ids) (str/trim (:out m)))))))
-         (let [r (sh dir ["git" "rev-parse" "--verify" "--quiet" (str id "^{commit}")])]
-           (and (zero? (:exit r))
-                (zero? (:exit (sh dir ["git" "merge-base" "--is-ancestor" (str/trim (:out r)) "main"]))))))))))
+         (let [m (sh dir ["jj" "--ignore-working-copy" "log" "--no-graph" "-r"
+                          (str full " & ::main") "-T" "commit_id"])]
+           (and (zero? (:exit m)) (= full (str/trim (:out m)))))
+         (zero? (:exit (sh dir ["git" "merge-base" "--is-ancestor" full "main"]))))))))
 
 ;; ── who is asking ───────────────────────────────────────────────────────────
 

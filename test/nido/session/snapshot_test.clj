@@ -54,3 +54,16 @@
   (with-repo
     (fn [_]
       (is (= :no-main (:refused (snapshot/checkout! "unknown" "chat-1")))))))
+
+(deftest no-link-in-a-snapshot-leads-out-of-it
+  (with-repo
+    (fn [repo]
+      (fs/create-sym-link (fs/path repo "live") (fs/absolutize repo))          ; absolute, to the checkout
+      (fs/create-sym-link (fs/path repo "src" "up") (fs/path ".." ".."))       ; climbing above the tree
+      (fs/create-sym-link (fs/path repo "here") (fs/path "src" "a.clj"))       ; inside: kept
+      (git! repo "add" ".")
+      (git! repo "commit" "-q" "-m" "links")
+      (let [{:keys [dir]} (snapshot/checkout! "p" "chat-1")]
+        (is (not (fs/exists? (fs/path dir "live") {:nofollow-links true})) "the link to the live checkout is gone")
+        (is (not (fs/exists? (fs/path dir "src" "up") {:nofollow-links true})) "the link above the copy is gone")
+        (is (= "(ns a)" (slurp (str (fs/path dir "here")))) "a link within the copy stays")))))
