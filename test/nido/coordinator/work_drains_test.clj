@@ -6,6 +6,7 @@
    [clojure.test :refer [deftest is]]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.drain :as drain]
+   [nido.coordinator.record.establish :as establish]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.source.drain :as source-drain]
@@ -32,9 +33,18 @@
       (is (:refused (work/start-drain! "brian" {:exit "" :established-by-ws "x"})) "an exit is named")
       (is (:refused (work/start-drain! "brian" {:exit "x"})) "what established the pattern is named")
       (is (re-find #"holds no workstream" (:refused (work/start-drain! "brian" {:exit "x" :established-by-ws "nope"}))))
-      (let [base (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"})
+      (let [plain (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"})]
+        (is (re-find #"did not conclude its pattern established"
+                     (:refused (work/start-drain! "brian" {:exit "y" :established-by-ws plain})))))
+      (let [base (establish/start-establish! :brian "readers go through the door")
+            _    (establish/conclude! :brian base
+                                      (:seq (establish/propose-outcome!
+                                             :brian base
+                                             {:outcome :established :pattern "p" :edge-cases ["e"]
+                                              :leverages {:own-landing? false :commits []}
+                                              :counter {:command "bb countdown"}})))
             {:keys [ok]} (work/start-drain! "brian" {:exit "y" :established-by-ws base})]
-        (is (string? ok) "a held workstream starts the drain")
+        (is (string? ok) "a workstream that concluded its pattern established starts the drain")
         (is (contains? (set (map :ws-id (work/drains "brian"))) ok))))))
 
 (deftest marking-a-slice-done-is-no-landing

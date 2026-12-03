@@ -39,7 +39,7 @@
     "The person closing the drain: the exit observed — the newest census reads zero and every residue item is covered by a landed slice, or it is refused — then the drain's workstream closed in the core through `core`'s keyed close, so its conductor runs no more, then the drain closed done on its ledger. Answers the :exit-observed seq."
     {:signature [:=> [:catn [:core :map] [:project ProjectName] [:drain-id WorkstreamId]] :any]})
   (Operation coordinator-brief
-    "Drain `drain-id`'s coordinator brief, composed from the drain's records alone: its charter, its recipe and pending proposals, its census series, its plans, its slices and their positions, its misfits and residue, and its open escalations as record-drain reads them — and the levers it pulls, each printed runnable from the core's workstream directory. nido's drain brief verb prints it for a conductor turn on the drain."
+    "Drain `drain-id`'s coordinator brief, composed from the drain's records — its charter, its recipe and pending proposals, its census series, its plans, its slices and their positions, its misfits and residue, and its open escalations as record-drain reads them — and, through lane-establish, from the charter's origin workstream: the conclusion of the Establish workstream that established its pattern, where one did; and the levers it pulls, each printed runnable from the core's workstream directory. nido's drain brief verb prints it for a conductor turn on the drain."
     {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId]] :any]})
   (Operation dispose!
     "The coordinator disposing of a residue item again."
@@ -63,7 +63,9 @@
     "Slice `slice-id`'s brief, composed from its drain's current recipe — steps, ready gates and standing orders verbatim — and the plan it was started from, the slice first moved to that recipe with a :slice-rebased when it ran an older version, so every brief a slice session is given is of the version its ledger records."
     {:signature [:=> [:catn [:project ProjectName] [:slice-id WorkstreamId]] :any]})
   (Operation start-drain!
-    "The person starting a drain from a pattern established elsewhere. Answers its ws-id."
+    "The person starting a drain from a pattern established elsewhere: a commit the project holds,
+     or an Establish workstream whose concluded outcome is established — any other workstream is
+     refused (:not-established). Answers its ws-id."
     {:signature [:=> [:catn [:project ProjectName] [:charter :any]] :any]})
   (Operation wake-pending?
     "Whether drain `drain-id`'s coordinator has not yet heard one of its wakes — its charter, a census, a landing or a failed landing: a wake not posted, or posted and still in its conductor's inbox. While one is pending, no slice of the drain starts."

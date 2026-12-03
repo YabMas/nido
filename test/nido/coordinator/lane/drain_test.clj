@@ -10,6 +10,7 @@
    [nido.coordinator.lane.drain :as lane]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.drain :as drain]
+   [nido.coordinator.record.establish :as establish]
    [nido.test.units :as units]
    [nido.coordinator.record.workstream :as ws]
    [nido.platform.core :as core]
@@ -356,6 +357,13 @@
                       t)))
             "neither census of the two is lost to the newer")))))
 
+(def ^:private an-established-outcome
+  {:outcome    :established
+   :pattern    "every reader goes through the door"
+   :edge-cases ["a reader inside the door"]
+   :leverages  {:own-landing? false :commits []}
+   :counter    {:command "bb countdown"}})
+
 (deftest a-drain-starts-only-from-a-pattern-the-project-holds
   (with-tmp
     (fn []
@@ -369,7 +377,17 @@
         (is (= :no-such-commit (refused #(lane/start-drain! p {:established-by {:commit "0000000"} :exit "x"}))))
         (let [d (lane/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})]
           (is (drain/drain? (ws/read-ws p d)))
-          (is (string? (lane/start-drain! p {:established-by {:ws-id d} :exit "y"}))))
+          (is (= :not-established (refused #(lane/start-drain! p {:established-by {:ws-id d} :exit "y"})))
+              "a workstream that concluded no pattern established starts no drain"))
+        (let [e (establish/start-establish! p "readers go through the door")]
+          (is (= :not-established (refused #(lane/start-drain! p {:established-by {:ws-id e} :exit "y"})))
+              "nor does one still stress-testing")
+          (establish/conclude! p e (:seq (establish/propose-outcome! p e an-established-outcome)))
+          (let [d (lane/start-drain! p {:established-by {:ws-id e} :exit "y"})]
+            (is (drain/drain? (ws/read-ws p d)) "one concluded established does")
+            (is (re-find #"Pattern: every reader goes through the door" (lane/coordinator-brief p d))
+                "and its coordinator is told the conclusion")
+            (is (re-find #"Census counter: bb countdown" (lane/coordinator-brief p d)))))
         (is (= 2 (count (filter #(drain/drain? (ws/read-ws p %)) (ws/list-ids p))))
             "a refused start makes no workstream")))))
 

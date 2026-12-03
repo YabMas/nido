@@ -39,8 +39,10 @@
    [babashka.fs :as fs]
    [babashka.process :as process]
    [clojure.string :as str]
+   [nido.coordinator.lane.establish :as establish-lane]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.drain :as drain]
+   [nido.coordinator.record.establish :as establish]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.report :as report]
@@ -156,10 +158,11 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
   coordinator-brief
-  "Drain `drain-id`'s coordinator brief, composed from the drain's records alone: its charter, its
+  "Drain `drain-id`'s coordinator brief, composed from the drain's records — its charter, its
    recipe and pending proposals, its census series, its plans, its slices and their positions, its
-   misfits and residue, and its open escalations as record-drain reads them — and the levers it
-   pulls, each printed with nido's config so it runs from the core's workstream directory. The
+   misfits and residue, and its open escalations as record-drain reads them — and, through
+   lane-establish's `conclusion-text`, the conclusion of the Establish workstream the charter names
+   as having established its pattern, where one did; and the levers it pulls, each printed with nido's config so it runs from the core's workstream directory. The
    drain's conductor turn is told it when it starts (`nido:drain:brief`), beside the core's own
    rules on asking the person, so it says only what the drain is and which levers it pulls: never
    which tools the turn may act through, nor how an ask is made."
@@ -175,6 +178,8 @@
          "A wake (the charter while no recipe is approved or proposed, a new census, a landing, a failed "
          "landing) owes no decision.\n\n"
          "Charter: established by " (pr-str (:established-by ch)) "; exit criterion: " (:exit ch) "\n"
+         (when-let [t (some->> (get-in ch [:established-by :ws-id]) (establish-lane/conclusion-text project))]
+           (str t "\n"))
          "Recipe: " (if-let [v (drain/version w)]
                       (str "version " v "\n" (recipe-text (:recipe (drain/recipe w)))
                            "\nCounter: " (get-in (drain/recipe w) [:recipe :counter :command]))
@@ -296,11 +301,17 @@
   start-drain!
   "The person starting a drain from a pattern established elsewhere: refused when the workstream
    (:no-such-workstream) or commit (:no-such-commit) the charter names as having established it is
-   not one the project holds. Answers its ws-id."
+   not one the project holds, and when a workstream it names is not an Establish workstream whose
+   concluded outcome record-establish reads as established (:not-established). Answers its ws-id."
   [project {:keys [established-by] :as charter}]
-  (let [{:keys [ws-id commit]} established-by]
-    (when (and ws-id (nil? (ws/read-ws project ws-id)))
+  (let [{:keys [ws-id commit]} established-by
+        w (when ws-id (ws/read-ws project ws-id))]
+    (when (and ws-id (nil? w))
       (refuse! (str (name project) " holds no workstream " ws-id) :no-such-workstream {:ws-id ws-id}))
+    (when (and w (not= :established (get-in (establish/conclusion w) [:proposal :outcome])))
+      (refuse! (str ws-id " did not conclude its pattern established — a drain starts from an "
+                    "Establish workstream that did, or from a landed commit")
+               :not-established {:ws-id ws-id}))
     (when (and commit (not (commit-held? project commit)))
       (refuse! (str (name project) " holds no commit " commit) :no-such-commit {:commit commit})))
   (drain/start-drain! project charter))
