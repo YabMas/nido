@@ -659,3 +659,17 @@
           (is (some #(str/includes? (:why %) "time is not an integer") (:malformed in)))
           (is (some #(str/starts-with? (:source %) "store event") (:malformed in)))))
       (finally (fs/delete-tree root)))))
+
+(deftest a-mean-missing-one-reading-is-partial
+  (let [row (landing-between (t 16) (t 18) [{:t (t 17) :v 1e9}])
+        f (:mean-mem row)]
+    (is (close? 0.5e9 (fig-v f)) "15 s of 1 GB over the 30 s span")
+    (is (str/includes? (:partial f) "no memory reading covers 15 s of the 30 s it was live")
+        "one reading's worth of live time unread is not zero use")))
+
+(deftest a-pass-read-late-leaves-no-gap
+  (let [row (landing-between (t 16) (t 20) [{:t (t 17) :v 1e9} {:t (+ (t 18) 2000) :v 1e9}
+                                            {:t (t 19) :v 1e9} {:t (t 20) :v 1e9}])
+        f (:mean-mem row)]
+    (is (close? 1e9 (fig-v f)) "a reading 2 s late covers back to the one before it")
+    (is (not (str/includes? (str (:partial f)) "no memory reading covers")))))

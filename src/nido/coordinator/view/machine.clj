@@ -710,11 +710,12 @@
   "Metrology samples memory, CPU and I/O per unit, not per JVM or database; its unit's row carries them")
 
 (defn- span-split
-  "[before in]: `in` the points or buckets of `pts` that cover part of [from, to] — use in the
-   bucket each end falls in counted whole — and `before` the one before the first of them, or nil."
+  "[before in]: `in` the points or buckets of `pts` that cover part of [from, to] — a bucket over
+   its width, a raw reading over the fast interval it ends, so use in the bucket or reading each
+   end falls in is counted whole — and `before` the one before the first of them, or nil."
   [pts from to]
   (let [i (first (keep-indexed (fn [i p] (when (> (p-end p) from) i)) pts))
-        in (when i (vec (take-while #(<= (:t %) to) (drop i pts))))]
+        in (when i (vec (take-while #(if (bucket? %) (<= (:t %) to) (< (- (:t %) fast-ms) to)) (drop i pts))))]
     (if (seq in) [(when (pos? i) (nth pts (dec i))) in] [nil []])))
 
 (defn- span-points
@@ -725,35 +726,45 @@
   (let [[before in] (span-split pts from to)]
     (if before (into [before] in) in)))
 
+(def ^:private late-reading-ms
+  "How long after the one before it a raw reading may come and still cover back to it: a pass read
+   a little late leaves no gap, while one a whole pass missed does."
+  (* 3/2 fast-ms))
+
 (defn- covered-intervals
   "What memory series `pts` measured, as disjoint intervals in time order, each
-   [start end memory-time covered-time]: a raw reading stands for the fast interval it ends, a
-   bucket's readings for its width evenly. `pts` may be stitched from several tiers, so each
-   interval is cut to begin where the one before it ended, its memory-time and covered time cut in
-   the same proportion — no span is counted twice where one tier hands over to the next."
+   [start end memory-time covered-time]. A raw reading stands for the fast interval it ends, or
+   back to the reading before it where that came at most `late-reading-ms` before it; a bucket
+   for its width, holding its readings' memory-time and as many fast intervals as it folds
+   readings — a bucket a late pass left a reading short and the next one a reading over still sum
+   to their time. `pts` may be stitched from several tiers, so each interval is cut to begin where
+   the one before it ended, its memory-time and covered time cut in the same proportion — no span
+   is counted twice where one tier hands over to the next."
   [pts]
   (loop [[p & more] (sort-by #(if (bucket? %) (:t %) (- (:t %) fast-ms)) pts), prev nil, out []]
     (if-not p
       out
-      (let [[a b] (if (bucket? p) [(:t p) (p-end p)] [(- (:t p) fast-ms) (:t p)])
+      (let [[a b] (if (bucket? p)
+                    [(:t p) (p-end p)]
+                    [(if (and prev (< prev (:t p)) (<= (- (:t p) prev) late-reading-ms)) prev (- (:t p) fast-ms)) (:t p)])
             a' (if prev (max a prev) a)]
         (if (<= b a')
           (recur more prev out)
           (let [f (/ (- b a') (double (- b a)))
                 [mt ct] (if (bucket? p)
-                          [(* fast-ms (:sum p)) (min (:width p) (* fast-ms (:count p)))]
-                          [(* (:v p) fast-ms) fast-ms])]
+                          [(* fast-ms (:sum p)) (* fast-ms (:count p))]
+                          [(* (:v p) (- b a)) (- b a)])]
             (recur more (max b (or prev b)) (conj out [a' b (* f mt) (* f ct)]))))))))
 
 (defn- seconds-words [ms] (if (< ms 120000) (str (Math/round (/ ms 1000.0)) " s") (minutes-words ms)))
 
 (defn- shortfall-why
-  "Why a figure over a span is partial, or nil: where the time its unit was live in the span that
-   no `what` covers exceeds one fast interval — or a hundredth of that live time where that is more,
-   since a pass read a little late each time adds up over a day. That time held use nothing
-   measured, never zero."
+  "Why a figure over a span is partial, or nil: wherever any of the time its unit was live in the
+   span is known to have gone unread — `missing` ms of `live`, beyond a millisecond's rounding — no
+   `what` measured it, and it is never given as zero use. What a reading or bucket covers is said
+   by `covered-intervals`, which absorbs a pass read a little late, so no tolerance is needed here."
   [missing live what]
-  (when (> missing (max fast-ms (/ live 100.0)))
+  (when (> missing 1)
     (str "no " what " covers " (seconds-words missing) " of the " (seconds-words live)
          " it was live in this span")))
 
@@ -811,7 +822,7 @@
       (if (seq whys) (partial-fig (g increase) (str/join "; " whys)) (g increase)))
     (unavailable "no reading in this window")))
 
-(defn- unit-figures [unit {:keys [history series events-of tier now window-from window-bounds]}]
+(defn- unit-figures [unit {:keys [history series events-of tier now window-from window-bounds newest-pass]}]
   (let [h (fn [m] (get history [unit m nil] []))
         w (fn [m] (get series [unit m nil] []))
         {:keys [appeared vanished live?]} (events-of unit)
@@ -827,15 +838,15 @@
                             :else (now-figure mem now "memory.current was never read"))
              :mem-peak (lifetime (h :unit/mem-peak-bytes) vanished identity "memory.peak was never read for it")
              :cpu-seconds (lifetime (h :unit/cpu-usec) vanished #(/ % 1e6) "cpu.stat was never read for it")
-             :cpu-seconds-window (window-increase (w :unit/cpu-usec) #(/ % 1e6) tier now nil window-from (second window-bounds) appeared vanished)
+             :cpu-seconds-window (window-increase (w :unit/cpu-usec) #(/ % 1e6) tier now nil window-from (second window-bounds) appeared (or vanished newest-pass))
              :io-read (lifetime (h :unit/io-read-bytes) vanished identity "its I/O was never read" io-partial-why)
              :io-write (lifetime (h :unit/io-write-bytes) vanished identity "its I/O was never read" io-partial-why)
-             :io-read-window (window-increase (w :unit/io-read-bytes) identity tier now io-partial-why window-from (second window-bounds) appeared vanished)
-             :io-write-window (window-increase (w :unit/io-write-bytes) identity tier now io-partial-why window-from (second window-bounds) appeared vanished)
+             :io-read-window (window-increase (w :unit/io-read-bytes) identity tier now io-partial-why window-from (second window-bounds) appeared (or vanished newest-pass))
+             :io-write-window (window-increase (w :unit/io-write-bytes) identity tier now io-partial-why window-from (second window-bounds) appeared (or vanished newest-pass))
              :mem-mean-window (if (empty? win-mem)
                                 (unavailable "no memory reading in this window")
                                 (let [[lo hi] window-bounds
-                                      m (mem-mean win-mem lo hi appeared vanished)
+                                      m (mem-mean win-mem lo hi appeared (or vanished newest-pass))
                                       whys (remove nil? [(figure-why m)
                                                          (unaggregated-why tier now (some->> (seq win-mem) (map p-end) (apply max)))])]
                                   (if (seq whys)
@@ -913,7 +924,7 @@
     (str "at " (iso store-from))
     (str "between " (iso store-from) " and " (iso store-begun-by))))
 
-(defn- landed-rows [{:keys [history store-from store-begun-by]} wss units-of]
+(defn- landed-rows [{:keys [history store-from store-begun-by newest-pass]} wss units-of]
   (let [series-of (group-by first (keys history))]
   (vec
    (for [{:keys [project ws-id title landings first-at]} wss
@@ -956,7 +967,7 @@
              incs (fn [m g none]
                     (sum-figs (keep (fn [{:keys [unit] :as uf}]
                                       (let [{:keys [increase partial why]}
-                                            (counter-increase (get history [unit m nil] []) from to (:appeared uf) (:vanished uf))
+                                            (counter-increase (get history [unit m nil] []) from to (:appeared uf) (or (:vanished uf) newest-pass))
                                             whys (remove nil? [(when partial io-partial-why) why])]
                                         (cond increase (if (seq whys) (partial-fig (g increase) (str/join "; " whys)) (g increase))
                                               (ran? uf) (unavailable "no two readings of its counter in this span"))))
@@ -978,14 +989,14 @@
                                                                 (if-let [ps (seq (inside unit :unit/mem-bytes))]
                                                                   (let [peak (apply max (map #(if (bucket? %) (:max %) (:v %)) ps))
                                                                         {:keys [why]} (mem-coverage (get history [unit :unit/mem-bytes nil] [])
-                                                                                                    lo hi (:appeared uf) (:vanished uf))]
+                                                                                                    lo hi (:appeared uf) (or (:vanished uf) newest-pass))]
                                                                     (if why (partial-fig peak why) peak))
                                                                   (when (ran? uf) (unavailable "no memory reading in this span"))))
                                                               ufs)
                                                         none))
                          :mean-mem (mark (sum-figs (keep (fn [{:keys [unit] :as uf}]
                                                            (if (seq (inside unit :unit/mem-bytes))
-                                                             (mem-mean (get history [unit :unit/mem-bytes nil] []) lo hi (:appeared uf) (:vanished uf))
+                                                             (mem-mean (get history [unit :unit/mem-bytes nil] []) lo hi (:appeared uf) (or (:vanished uf) newest-pass))
                                                              (when (ran? uf) (unavailable "no memory reading in this span"))))
                                                          ufs)
                                                    none))})
@@ -1116,11 +1127,14 @@
           rec-unreadable {:unreadable (:unreadable records)}
           idx (if records-ok? (indexes records) {})
           lcs (lifecycles events)
+          newest-pass (some->> (seq (concat (fast-pass-times history) (map :at events))) (apply max))
           ctx {:history history :series series :tier tier :now now :events-of #(get lcs % {})
                ;; The span the window's memory readings counted: the window itself over raw points;
                ;; over buckets, the buckets it holds — none starts before the window, and the newest
                ;; ends before its end — the same for every unit so their means still sum.
                :window-from (- now (get-in windows [window :span]))
+               ;; Time after the newest fast pass no pass has read yet: never unread live time.
+               :newest-pass newest-pass
                :window-bounds (let [bs (filter bucket? (apply concat (vals series)))]
                                 (if (seq bs)
                                   [(reduce min (map :t bs)) (reduce max (map p-end bs))]
@@ -1160,7 +1174,7 @@
                                                   (rollup stage us))))}
                            rec-unreadable)}
        :landed (if records-ok?
-                 {:rows (vec (sort-by #(- (:at %)) (landed-rows input (:workstreams records) #(get by-ws % []))))}
+                 {:rows (vec (sort-by #(- (:at %)) (landed-rows (assoc input :newest-pass newest-pass) (:workstreams records) #(get by-ws % []))))}
                  rec-unreadable)
        :live-sessions (live-sessions fleet live-services)
        :waste (let [failed (when records-ok? (failed-rows ufs idx))]
@@ -1176,7 +1190,7 @@
                     :psi (select-keys (:now host) [:psi-cpu-some :psi-memory-some :psi-memory-full
                                                    :psi-io-some :psi-io-full])
                     :concurrency (concurrency events store-begun-by
-                                              (some->> (seq (concat (fast-pass-times history) (map :at events))) (apply max))
+                                              newest-pass
                                               window-from #(contains? run-lanes (:lane (owner-of %))))
                     :trigger-waits (if records-ok? (trigger-waits (:runs records) events window-from store-from store-begun-by) rec-unreadable)
                     :turn-queue-wait (unavailable "no turn records when it was asked for: the core stamps when a run starts, not when its turn was queued")
