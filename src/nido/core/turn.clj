@@ -24,7 +24,9 @@
    so a daemon that starts later can always find it. The run is started detached in a session of
    its own by a wrapper that holds the directory's lock for the run's whole life and writes its
    pid. Its end is an event: the process exit for a run this daemon started, and the lock coming
-   free for one it took back. Nothing polls.
+   free for one it took back. Nothing polls. The outcome reported for a run is kept there too, by
+   name, so `run-facts` can say from the directory alone what a turn's runs did — which is also
+   why this namespace loads under babashka, where a reader outside the core calls it.
 
    Take-back, at start, for each turn the store records running:
      - no run directory: the run never started, recorded :failed {:reason :never-started}
@@ -69,7 +71,7 @@
   (:import [java.io File]
            [java.lang ProcessHandle]
            [java.net URLDecoder URLEncoder]
-           [java.nio.channels FileChannel OverlappingFileLockException]
+           [java.nio.channels FileChannel]
            [java.nio.charset StandardCharsets]
            [java.nio.file OpenOption StandardOpenOption]
            [java.util.concurrent LinkedBlockingQueue ScheduledExecutorService ScheduledThreadPoolExecutor TimeUnit]))
@@ -144,6 +146,17 @@
   [rdir]
   (io/file rdir "pid-refusals-before"))
 (defn- ended-by-file [rdir] (io/file rdir "ended-by"))
+(defn- outcome-file
+  "Where the outcome the runner reported for the run is kept, by name (`completed`, `asked`,
+   `failed`, `cancelled`): what a reader of the directory alone can tell of how the run ended."
+  [rdir]
+  (io/file rdir "outcome"))
+(defn- conversation-file
+  "Where the executor keeps the conversation it runs a turn in, written at the turn's first run
+   and resumed by every later one: the Claude executor's session id, the one turn executor there
+   is."
+  [tdir]
+  (io/file tdir "claude-session-id"))
 
 (declare report!)
 
@@ -165,13 +178,49 @@
       (let [f (ended-by-file rdir)]
         (read-kept f keyword))))
 
+(defn- run-number
+  "The run number a run directory's name `run-<n>` carries, or nil for any other entry."
+  [^File f]
+  (when (.isDirectory f)
+    (some-> (re-matches #"run-(\d+)" (.getName f)) second parse-long)))
+
+(defn ^{:malli/schema [:=> [:cat :string :string :string]
+                       [:map [:conversation [:maybe :string]]
+                        [:runs [:vector [:map [:run :int] [:launched-ms [:maybe :int]]
+                                         [:last-write-ms [:maybe :int]] [:asked? :boolean]]]]]]}
+  run-facts
+  "Turn `turn` of workstream `ws` under turns root `root`, as its directory holds it: the
+   conversation the executor ran it in (nil where it kept none), and each run in run order — when
+   it was launched, when its output was last written, and whether it ended asking. A run ended
+   asking when the outcome kept for it is `asked`, or when a later run of the turn exists, since
+   only an asked turn is resumed. Whatever the directory lacks reads nil; it never throws."
+  [root ws turn]
+  (let [tdir (turn-dir root ws turn)
+        nums (->> (or (try (.listFiles (io/file tdir)) (catch Exception _ nil)) [])
+                  (keep run-number) sort vec)
+        last-n (peek nums)
+        mtime (fn [^File f] (try (when (.exists f) (.lastModified f)) (catch Exception _ nil)))
+        kept (fn [f parse] (try (read-kept f parse) (catch Throwable _ nil)))]
+    {:conversation (kept (conversation-file tdir) identity)
+     :runs (mapv (fn [n]
+                   (let [rdir (run-dir tdir n)]
+                     {:run n
+                      :launched-ms (kept (launched-file rdir) parse-long)
+                      :last-write-ms (mtime (io/file rdir "out"))
+                      :asked? (boolean (or (not= n last-n)
+                                           (= :asked (kept (outcome-file rdir) keyword))))}))
+                 nums)}))
+
 (defn- lock-free?
   "Whether no process holds the run's lock: true once the run has ended."
   [rdir]
   (with-open [ch (FileChannel/open (.toPath ^File (lock-file rdir))
                                    (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
+    ;; An OverlappingFileLockException, caught as the IllegalStateException it is: babashka, which
+    ;; loads this namespace for `run-facts`, has no class of that name. The channel is open for
+    ;; writing, so no other IllegalStateException can come from this lock.
     (try (if-let [l (.tryLock ch 0 1 false)] (do (.release l) true) false)
-         (catch OverlappingFileLockException _ false))))
+         (catch IllegalStateException _ false))))
 
 (defn- await-lock-free!
   "Block until the run holding `rdir`'s lock has ended."
@@ -395,8 +444,19 @@
                      (catch Throwable t (report! (str "watching " rdir " wait for memory") t))))]
     (deliver task (.scheduleWithFixedDelay timer ^Runnable check 500 2000 TimeUnit/MILLISECONDS))))
 
+(defn- keep-outcome!
+  "Keep `outcome`'s name in run [ws turn run]'s directory, when it has one, for a reader of the
+   directory alone (`run-facts`). Never stops the report: a run whose kept outcome is lost reads
+   only as not asked."
+  [root ws turn run outcome]
+  (try (let [rdir (run-dir (turn-dir root ws turn) run)]
+         (when (and root (.isDirectory (io/file rdir)) (keyword? (:outcome outcome)))
+           (spit (outcome-file rdir) (name (:outcome outcome)))))
+       (catch Throwable t (report! (str "keeping the outcome of " ws " " turn " run " run) t))))
+
 (defn- submit-outcome!
-  [{:keys [submit]} ws turn run outcome]
+  [{:keys [submit root]} ws turn run outcome]
+  (keep-outcome! root ws turn run outcome)
   (submit {:key (outcome-key ws turn run) :ws ws
            :command (merge {:command :record-outcome :turn turn :run run} outcome)}))
 
