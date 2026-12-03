@@ -1653,3 +1653,18 @@
         (is (false? (p/implementation-review-passed? (w))) "a newer review that did not pass withdraws the pass")
         (add! :review (a-review :clean))
         (is (true? (p/implementation-review-passed? (w))))))))
+
+(deftest a-ready-slice-owes-the-person-its-land
+  (doseq [at [:slice-reviewed :slice-cleared]]
+    (let [nx (get @#'p/next-by-position at)]
+      (is (= :land (:stage nx)) (str at " is landed next, not cleared"))
+      (is (= :person (p/owed-by {:at at :next nx})) (str at " is the person's")))))
+
+(deftest a-slice-runs-the-recipe-until-a-person-takes-it-off
+  (let [slice {:entries [{:seq 1 :kind :slice}]}]
+    (is (p/activated? slice) "a slice runs the slice recipe from its start")
+    (is (not (p/activated? (update slice :entries conj {:seq 2 :kind :deactivated})))
+        "a person's deactivation is heard as on any workstream")
+    (is (p/activated? (update slice :entries conj {:seq 2 :kind :deactivated} {:seq 3 :kind :activated}))))
+  (is (not (p/activated? {:entries [{:seq 1 :kind :scratch}]})) "anything else needs an :activated entry")
+  (is (p/activated? {:entries [{:seq 1 :kind :scratch} {:seq 2 :kind :activated}]})))

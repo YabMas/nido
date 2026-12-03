@@ -328,7 +328,6 @@
    :review-implementation    :implementation
    :address-findings         :implementation
    :review-slice             :implementation
-   :clear-slice              :implementation
    :walk-qa                  :qa
    :plan-qa                  :qa
    :address-qa               :implementation})
@@ -897,7 +896,11 @@
    ;; `stages/discover-design-record` gives a slice as its yardstick, and its :review cites as
    ;; `{:recipe {:seq v}}` — what `reviewed-under-version?` reads.
    :slice-implemented {:stage :review-slice          :mode :mechanical}
-   :slice-reviewed    {:stage :clear-slice           :mode :authoring}
+   ;; Reviewed, it is the person's to land: their Land through the drain (`lane-drain/land!`) lands
+   ;; it, as an override while its coordinator has not cleared it. The clearance says only whether
+   ;; Land is an override — the coordinator is another workstream's conductor, and a slice read as
+   ;; owing it read stalled, its Wake reaching the one conductor that cannot clear it.
+   :slice-reviewed    {:stage :land                  :mode :human}
    :slice-cleared     {:stage :land                  :mode :human}
    :shipped           nil
    :unplaceable       nil})
@@ -1471,6 +1474,15 @@
     (owed-by-mode mode :nobody)
     :nobody))
 
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]}
+  activated?
+  "Whether nido's recipe runs on workstream `w`: its ledger's newer :activated/:deactivated entry
+   is :activated — or, for a drain slice, is not :deactivated, since the slice recipe runs on it
+   from its start. A person who takes the recipe off a slice is heard as on any workstream."
+  [w]
+  (or (standing/activated? w)
+      (and (drain/slice? w) (not (standing/deactivated? w)))))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :WorkstreamStatus]}
   status
   "What a workstream's records say about where it stands and who owes it: its position, who owes
@@ -1480,13 +1492,13 @@
    :owed-by follows the move `of` names, by its mode, and nothing else: a person for a :human
    or :release move, the machine for a :mechanical one, an agent for an authoring or working-copy one,
    nobody when no move is owed. :paused is a person's standing pause — their choice not to push
-   the workstream forward. :activated? is whether nido's recipe runs on it: one not activated — a
-   scratch session a person started by hand — owes nothing, so its position never puts it on
-   Needs you."
+   the workstream forward. :activated? is whether nido's recipe runs on it (`activated?`): one not
+   activated — a scratch session a person started by hand — owes nothing, so its position never
+   puts it on Needs you."
   [project ws-id]
   (let [position (of project ws-id)
         w        (ws/read-ws project ws-id)]
     {:position   position
      :owed-by    (owed-by position)
-     :activated? (boolean (some-> w standing/activated?))
+     :activated? (boolean (some-> w activated?))
      :paused     (boolean (some-> w standing/paused?))}))

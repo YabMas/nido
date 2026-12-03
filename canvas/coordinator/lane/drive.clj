@@ -109,11 +109,17 @@
     "Who owes a position's next move, by its mode: what a row reads off the one position it is
      placed at, which may not be the one `status` read."
     {:signature [:=> [:catn [:position [:maybe :map]]] :keyword]})
+  (Operation activated?
+    "Whether nido's recipe runs on a workstream, read off its ledger: its newer :activated or
+     :deactivated entry is :activated — or, for a drain slice, is not :deactivated, since the
+     slice recipe runs on it from its start."
+    {:signature [:=> [:catn [:w :any]] :boolean]})
   (Operation status
-    "A workstream's position, who owes its next move, and whether a person's pause stands: the
-     record facts every surface's activity is read beside the core's."
+    "A workstream's position, who owes its next move, whether nido's recipe runs on it and
+     whether a person's pause stands: the record facts every surface's activity is read beside the
+     core's."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] WorkstreamStatus]
-     :delegates [of owed-by]}))
+     :delegates [of owed-by activated?]}))
 
 (Module lane-runs-clean
   "Deleting terminal runs, by plan and then by execution.

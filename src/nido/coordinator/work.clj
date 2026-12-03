@@ -610,6 +610,19 @@
    all read."
   #{:release-candidate :published})
 
+(def ^:private slice-landing-positions
+  "The positions where a drain slice is the person's to land: its review under its recipe version
+   passed, cleared by its drain's coordinator or not. Its Land is the drain's (`drain-land!`, an
+   override while uncleared), never `core-resolve!`'s grant, which would skip the checks every slice
+   landing passes."
+  #{:slice-reviewed :slice-cleared})
+
+(defn- landing-position?
+  "Whether position `at` is one the person's Land lands: a change's (`landing-positions`) or a
+   slice's (`slice-landing-positions`)."
+  [at]
+  (boolean (or (landing-positions at) (slice-landing-positions at))))
+
 (def ^:private intake-bands
   "The bands whose rows wait on the person's Promote or Apply, which the board offers them."
   #{:incoming :triage :ready})
@@ -647,7 +660,7 @@
      ;; pass. A Land the core already holds as a grant (placed :land-granted) is the seat's move, owed by an agent: no landing.
      ;; Read off the declared landing positions, never the move's mode: a cleared slice's :land
      ;; is its drain's to make.
-     :landing?   (contains? landing-positions (get-in facts [:position :at]))
+     :landing?   (landing-position? (get-in facts [:position :at]))
      :failure    (wcore/failure cw)
      :paused?    (boolean (or (:paused facts) (wcore/held-units? cw)))
      :held?    (some? cw)
@@ -727,7 +740,7 @@
                ;; ledger record: until then the candidate is landing, the seat's move on nido's
                ;; instruction.
                landing? (and (contains? (get-in cw [:state :grants]) :merge)
-                             (landing-positions (:at pos)))
+                             (landing-position? (:at pos)))
                band     (cond
                           stuck?                                 :in-progress
                           core-closed?                           :done
@@ -2127,11 +2140,21 @@
   "The :landing card of spine row `row`, landable as it stands — a release candidate, or a draft
    published before candidates were read: Land, and nothing asked. It is no question and raises
    none — the person lands when they choose — so it offers the one gesture the pane does, which
-   `core-resolve!` grants over exactly these positions, and records nothing until it is given."
+   `core-resolve!` grants over exactly these positions, and records nothing until it is given. A
+   drain slice ready to land offers Land slice instead, which lands it through its drain."
   [project row]
-  (when (landing-positions (get-in row [:position :at]))
-    (card project row :land nil "Ready to land."
-          (gate-actions (:stage row) false nil {:awaiting :land :landable? true}))))
+  (let [at (get-in row [:position :at])]
+    (cond
+      (landing-positions at)
+      (card project row :land nil "Ready to land."
+            (gate-actions (:stage row) false nil {:awaiting :land :landable? true}))
+
+      (slice-landing-positions at)
+      (card project row :land-slice nil
+            (if (= :slice-cleared at)
+              "Ready to land — its drain cleared it."
+              "Ready to land — its drain has not cleared it, so landing it is your override.")
+            (gate-actions (:stage row) false nil {:awaiting :land-slice})))))
 
 (defn- held-start?
   "Whether a start failure the clutch keeps for session `session` of `project` is held on a nido
@@ -2192,8 +2215,8 @@
 (defn- stall-candidate?
   "Whether held core entry `cw` could be stalled, read off the core's state alone, so a reading
    of stalls builds rows only for these: open, the core doing nothing and owed nothing on it, and
-   either the recipe activated on it by its ledger index or an open unit nobody holds. The row
-   built from its records says whether it is."
+   either the recipe running on it as status reads it (`pipeline/activated?`, over its ledger
+   index) or an open unit nobody holds. The row built from its records says whether it is."
   [cw]
   (let [st (:state cw)]
     (boolean
@@ -2201,7 +2224,7 @@
           (not (:closed? st))
           (not (:discarded? st))
           (nil? (domain/activity st))
-          (or (= :activated (:kind (last (filter #(#{:activated :deactivated} (:kind %)) (:ledger st)))))
+          (or (pipeline/activated? {:entries (:ledger st)})
               (some #(and (= :open (:status %)) (not (:held? %))) (vals (:units st))))))))
 
 (defn- stall-gates

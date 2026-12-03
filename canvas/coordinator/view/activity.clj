@@ -154,7 +154,7 @@
    a pause), the row's band, who owes the move and whether it is a landing as the position the row
    is placed at says — a Land the core already holds folded in — a failure in the core only
    the person clears, whether the core holds it, the core's activity on it and whether it holds an
-   open unit nobody holds, and the claim a :working turn holds."
+   open unit nobody holds, the deliberate wait it rests on, and the claim a :working turn holds."
   [:map
    [:closed?    :boolean]
    [:band       {:optional true} [:maybe :keyword]]
@@ -166,6 +166,7 @@
    [:held?      {:optional true} :boolean]
    [:core       {:optional true} [:maybe :map]]
    [:movable?   {:optional true} :boolean]
+   [:waits-on   {:optional true} [:maybe [:enum :person-act :open-slice]]]
    [:claim      {:optional true} [:maybe :map]]])
 
 (Module view-activity

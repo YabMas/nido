@@ -531,8 +531,7 @@
       (fake-core/seed! c :brian ws-id
                        [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
       (doseq [[at owed act] [[:recipe-proposed :approve-recipe :approve-recipe]
-                             [:drain-exhausted :close-drain :close-drain]
-                             [:slice-cleared :land :land-slice]]]
+                             [:drain-exhausted :close-drain :close-drain]]]
         (with-redefs [pipeline/of (constantly {:at at :next {:stage owed :mode :human}})
                       nido.coordinator.record.standing/activated? (constantly true)]
           (let [row (first (work/list-workstreams :brian))
@@ -540,6 +539,91 @@
             (is (not= :landing (get-in row [:status :needs])) (str at " is no landing"))
             (is (= :ask (:needs g)))
             (is (= [act] (map :id (:actions g))) (str at " offers the act that makes its move"))))))))
+
+(defn- as-slice-at
+  "Call `f` with the workstream read as a drain slice placed at `at` on the slice recipe — the
+   pipeline's own fold, so who owes it is read off the next move the slice recipe names."
+  [at f]
+  (with-redefs [nido.coordinator.record.drain/slice?          (constantly true)
+                nido.coordinator.record.drain/slice-position (constantly at)]
+    (f)))
+
+(deftest a-ready-slice-needs-you-as-a-landing-not-a-stall
+  ;; ws-20261127-ab26f0 on clutch brian: its review and QA passed, its drain had not cleared it, its
+  ;; unit was open and idle. It read stalled and was carded Wake, which woke a conductor that cannot
+  ;; clear it. Ready, a slice is the person's to land, through its drain.
+  (doseq [at [:slice-reviewed :slice-cleared]]
+    (with-ws
+      (fn [c ws-id]
+        (fake-core/seed! c :brian ws-id
+                         [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
+        (as-slice-at at
+          (fn []
+            (let [row (first (work/list-workstreams :brian))
+                  gs  (work/gates :brian)]
+              (testing (str at ": owed by the person as a landing, never stalled")
+                (is (= {:owed-by :person :stalled false :needs-you true :needs :landing}
+                       (select-keys (:status row) [:owed-by :stalled :needs-you :needs]))))
+              (testing (str at ": carded once, offering Land slice through its drain and no Wake")
+                (is (= [[ws-id :landing [:land-slice]]]
+                       (map (juxt :ws-id :needs #(mapv :id (:actions %))) gs)))
+                (is (nil? (:ask (first gs))) "no question is invented"))
+              (testing (str at ": the stall reading cards nothing for it")
+                (is (empty? (#'work/stall-gates :brian #{}))))
+              (testing (str at ": the plain Land grants nothing on a slice")
+                (is (= {:decision :nothing-to-land} (work/core-resolve! :brian ws-id :land nil)))
+                (is (not (contains? (:grants (core-state c ws-id)) :merge)))))))))))
+
+(deftest a-ready-slice-whose-recipe-was-taken-off-needs-nobody
+  (with-ws
+    (fn [c ws-id]
+      (fake-core/seed! c :brian ws-id
+                       [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
+      (workstream/append-entry! :brian ws-id {:kind :deactivated} (pr-str {:format :deactivated :by :person}))
+      (as-slice-at :slice-reviewed
+        (fn []
+          (let [row (first (work/list-workstreams :brian))]
+            (is (= {:owed-by :nobody :stalled false :needs-you false}
+                   (select-keys (:status row) [:owed-by :stalled :needs-you])))
+            (is (empty? (work/gates :brian)))))))))
+
+(deftest a-granted-ready-slice-is-the-seat-s-move
+  ;; The person's Land, given through the drain, is a :merge grant the core holds until the landing
+  ;; spends it: the slice is placed :land-granted, the seat's move, and no landing. (Idle under a
+  ;; grant it stalls as every :land-granted row does — a-land-the-core-already-holds-is-no-landing.)
+  (with-ws
+    (fn [c ws-id]
+      (fake-core/seed! c :brian ws-id
+                       [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}
+                        {:command :give-grant :grant :merge :by "person"}])
+      (as-slice-at :slice-reviewed
+        (fn []
+          (let [row (first (work/list-workstreams :brian))]
+            (is (= :land-granted (get-in row [:position :at])))
+            (is (= :agent (get-in row [:status :owed-by])))
+            (is (not= :landing (get-in row [:status :needs])))
+            (is (empty? (work/gates :brian)) "no landing card offers Land again")))))))
+
+(deftest a-slice-whose-own-work-is-idle-still-stalls
+  (doseq [at [:slice-started :implementing :slice-implemented]]
+    (with-ws
+      (fn [c ws-id]
+        (fake-core/seed! c :brian ws-id
+                         [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
+        (as-slice-at at
+          (fn []
+            (let [row (first (work/list-workstreams :brian))]
+              (is (get-in row [:status :stalled]) (str at " stalls"))
+              (is (= :system-error (get-in row [:status :needs])))
+              (is (= [[:system-error [:wake]]]
+                     (map (juxt :needs #(mapv :id (:actions %))) (work/gates :brian)))))))))))
+
+(deftest a-held-slice-is-a-stall-candidate-as-status-reads-its-activation
+  (let [cand? #(#'work/stall-candidate? {:state {:ledger % :units {}}})]
+    (is (cand? [{:kind :slice}]) "a slice the core holds idle, with no open unit left")
+    (is (not (cand? [{:kind :slice} {:kind :deactivated}])) "unless a person took the recipe off it")
+    (is (not (cand? [{:kind :scratch}])) "a workstream never activated is no candidate")
+    (is (cand? [{:kind :scratch} {:kind :activated}]))))
 
 (deftest retry-hands-back-the-failed-start-the-card-describes
   (with-ws
