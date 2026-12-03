@@ -1433,7 +1433,9 @@
     (append! {:kind :report-opened :report @report-atom})
     (when sink (frontend/open-sink! sink append! flush!))
     (try
-      (f)
+      ;; Every launch the loop makes keeps its record on this stream (`launch/*loop-launch*`).
+      (binding [launch/*loop-launch* {:project project :loop run-id}]
+        (f))
       (finally
         (append! {:kind :report-final :report (frontend/sealed @report-atom)})
         (let [drained? (flush! loop-end-flush-ms)

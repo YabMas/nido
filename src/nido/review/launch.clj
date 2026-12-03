@@ -169,6 +169,19 @@
     (vec (:refused-reads (agent/read-log reviewer log-path)))
     []))
 
+(def ^:dynamic *loop-launch*
+  "The loop launch a launch made now would be, short of its role and attempt — {:project :loop},
+   the project and run id of the review loop whose stream this process keeps, bound by the loop
+   verb for as long as the stream is open; with :stage and :round, the stage's name and its round,
+   bound by the loop engine around each stage. nil outside a loop: a launch no loop makes is handed
+   none. A launch site hands `agent/launch!` (or `run-reviewer!`) this with its own role."
+  nil)
+
+(defn- attempt
+  "`opts`'s loop launch as the attempt `a`, or nil when it was handed none."
+  [opts a]
+  (some-> (:loop-launch opts) (assoc :attempt a)))
+
 (defn- stand-in-log
   "Where a stand-in writes its stream: beside the log of the reviewer it replaced, never over it.
    That log holds the line saying why the stand-in ran."
@@ -246,8 +259,8 @@
 
 (defn- run-one!
   "One reviewer launch over `opts`, its stream to `log-path` from fresh: an earlier attempt's log
-   is not this one's."
-  [reviewer {:keys [cwd schema-path out-path prompt budget-ms]} log-path]
+   is not this one's. It is handed the loop launch `opts` carries as the attempt `a`."
+  [reviewer {:keys [cwd schema-path out-path prompt budget-ms] :as opts} log-path a]
   (let [schema (try (slurp schema-path) (catch Exception e e))]
     (if (instance? Exception schema)
       ;; A launch that could not be made answers as one, like every launch! that could not finish.
@@ -261,7 +274,8 @@
                       :budget (str (max 1 (quot (+ budget-ms 999) 1000)) "s")
                       :idle judge-idle
                       :out-file log-path
-                      :fresh-log? true}))))
+                      :fresh-log? true
+                      :loop-launch (attempt opts a)}))))
 
 (defn- ran
   "What `run-reviewer!` answers of one launch's `report`."
@@ -300,15 +314,16 @@
   "`run-reviewer!` over a launch budget already settled: the primary, its transient retries, and
    its stand-in, each launched only while the deadline leaves room."
   [reviewer {:keys [budget-ms] :as opts} log-path judged-by]
-  (let [r        (loop [retried {}]
-                   (let [r     (ran (run-one! reviewer opts log-path) log-path judged-by)
+  (let [r        (loop [retried {} a :first]
+                   (let [r     (ran (run-one! reviewer opts log-path a) log-path judged-by)
                          sig   (get-in r [:unavailable :signal])
                          waits (get transient-retries-ms sig)
                          n     (get retried sig 0)]
                      (if (and (< n (count waits)) (room? budget-ms))
                        (do (sleep! (nth waits n))
                            (when (= :stalled sig) (keep-stalled-log! log-path))
-                           (recur (assoc retried sig (inc n))))
+                           ;; A stall's is a relaunch; any other transient refusal's a retry.
+                           (recur (assoc retried sig (inc n)) (if (= :stalled sig) :relaunch :retry)))
                        r)))
         stand-in (agent/stand-in reviewer)
         u        (:unavailable r)]
@@ -316,7 +331,7 @@
      (if (and (contains? (:on stand-in) (:signal u)) (room? budget-ms))
        (let [who  (:agent stand-in)
              log' (stand-in-log log-path who)]
-         (ran (run-one! who opts log') log'
+         (ran (run-one! who opts log' :stand-in) log'
               {:reviewer   who
                :executes?  (executes? who)
                :instead-of reviewer
@@ -360,7 +375,13 @@
    nothing is launched, and the answer is :timed-out with :exit -1.
 
    A :timed-out answer that is not a stall carries `:killed-on`: `:budget` when the launch ran its
-   own budget, `:wall-clock` when the caller's deadline had cut it shorter — see `killed-line`."
+   own budget, `:wall-clock` when the caller's deadline had cut it shorter — see `killed-line`.
+
+   `:loop-launch` is the loop launch a caller with a loop hands — {:project :loop :stage :round
+   :role}, `*loop-launch*` with its role — and keeps no record here: each launch is handed it on to
+   `agent/launch!` with which attempt that launch is — :first, :retry after a transient refusal,
+   :relaunch after a stall, :stand-in — and launch! keeps the record. A caller with no loop hands
+   none, and its launches keep none."
   [{:keys [reviewer log-path budget] :as opts}]
   (let [reviewer  (or reviewer (agent/default-agent))
         own-ms    (agent/parse-budget-ms (or budget judge-budget))

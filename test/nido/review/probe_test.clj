@@ -4,6 +4,10 @@
    [clojure.string :as str]
    [babashka.fs]
    [clojure.test :refer [deftest is testing]]
+   [nido.coordinator.agent :as agent]
+   [nido.coordinator.record.records :as records]
+   [nido.platform.core :as core]
+   [nido.review.launch :as launch]
    [nido.review.probe :as probe]))
 
 (def ^:private round
@@ -103,3 +107,22 @@
     (let [schema (json/parse-string (get-in by ["hot" :schema]) true)]
       (is (= ["recommend" "step_back"] (:required schema)))
       (is (= "array" (get-in schema [:properties :step_back :type]))))))
+
+;; ── No loop, no record ───────────────────────────────────────────────────────
+
+(deftest a-probe-s-launches-keep-no-record-even-inside-a-loop
+  (let [tmp      (str (babashka.fs/create-temp-dir))
+        launched (atom 0)
+        kept     (atom [])]
+    (try
+      (with-redefs [core/nido-root       (constantly tmp)
+                    agent/run-call!      (fn [_] (swap! launched inc)
+                                           {:status :answered :exit-code 0 :agent :claude :session-id "c"})
+                    records/append-loop! (fn [& args] (swap! kept conj args) true)]
+        (binding [launch/*loop-launch* {:project :nido :loop "review-1" :stage :review :round 1}]
+          (probe/grade! "p-1" [{:round 1 :variant "control" :rep 1
+                                :metrics {:findings [{:id "f1" :title "t"}]}}]
+                        {:reviewer :claude})))
+      (finally (babashka.fs/delete-tree tmp)))
+    (is (= 1 @launched) "the probe's judge ran")
+    (is (empty? @kept) "and, handed no loop launch, kept none")))

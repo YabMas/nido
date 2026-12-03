@@ -13,6 +13,7 @@
    [nido.platform.core :as core]
    [nido.coordinator.agent :as agent]
    [nido.coordinator.record.activity :as activity]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.core.client :as client]
    [nido.executor.registry :as registry]))
@@ -438,3 +439,44 @@
       (is (some? (parse-long (str/trim (slurp (str (fs/path tmp "pid.txt"))))))
           "its pid is recorded while it runs")
       (is (empty? (fs/glob (fs/parent log) "*.pid")) "and the record goes once it exits"))))
+
+;; ── a loop's launch, kept ───────────────────────────────────────────────────
+
+(def ^:private a-loop-launch
+  {:project :nido :loop "review-1" :stage :review :round 2 :role :review-judge :attempt :first})
+
+(deftest a-launch-a-loop-makes-keeps-one-record-of-it-on-the-loop-s-stream
+  (with-home [tmp "r1"]
+    (let [k      (records/open-loop! :nido "review-1" {:ws "nido/ws-1" :kind :diff-review :target nil})
+          before (System/currentTimeMillis)
+          r      (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_SESSION_ID" "session-xyz"}
+                                      :loop-launch a-loop-launch))
+          [l :as ls] (records/loop-records k {:kinds [:agent-launch]})]
+      (is (= :answered (:status r)))
+      (is (= 1 (count ls)) "one record, kept before launch! answered")
+      (is (= {:kind :agent-launch :loop "review-1" :conversation "session-xyz" :provider :claude
+              :stage :review :round 2 :role :review-judge :attempt :first :outcome :answered}
+             (select-keys l [:kind :loop :conversation :provider :stage :round :role :attempt :outcome]))
+          "the conversation is the report's, the outcome its :status")
+      (is (string? (:launch l)))
+      (is (<= before (:started-at l) (:ended-at l) (System/currentTimeMillis))))))
+
+(deftest a-launch-no-loop-makes-keeps-none
+  (with-home [tmp "r1"]
+    (let [kept (atom [])]
+      (with-redefs [records/append-loop! (fn [& args] (swap! kept conj args) true)]
+        (agent/launch! (call tmp "r1"))
+        (is (empty? @kept))
+        (agent/launch! (call tmp "r1" :loop-launch a-loop-launch))
+        (is (= 1 (count @kept)) "and one handed a loop launch keeps one")
+        (agent/launch! (call tmp "r1" :loop-launch (dissoc a-loop-launch :stage)))
+        (is (= 1 (count @kept)) "but not one naming no stage")))))
+
+(deftest a-record-that-cannot-be-kept-never-fails-the-launch
+  (with-home [tmp "r1"]
+    (with-redefs [records/append-loop! (fn [& _] (throw (ex-info "core away" {})))]
+      (let [err (java.io.StringWriter.)
+            r   (binding [*err* err]
+                  (agent/launch! (call tmp "r1" :loop-launch a-loop-launch)))]
+        (is (= :answered (:status r)))
+        (is (str/includes? (str err) "was not kept"))))))

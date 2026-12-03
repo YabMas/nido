@@ -1541,6 +1541,8 @@
     :sent-back (throw (ex-info "A :sent-back is appended only through append-sent-back!, which the send-back verb calls"
                                {:kind kind}))
     :generation (throw (ex-info "A :generation is appended only through open-generation!" {:kind kind}))
+    :agent-launch (throw (ex-info "An :agent-launch is a review loop's record, kept on its stream by nido.coordinator.agent/launch!"
+                                  {:kind kind}))
     (cond
       (contains? stamped-kinds kind)
       (throw (ex-info (str "A " kind " is appended only through append-stamped! or appending!, its writer stamped"

@@ -14,6 +14,7 @@
    [cheshire.core :as json]
    [clojure.string :as str]
    [nido.coordinator.agent :as agent]
+   [nido.review.launch :as launch]
    [nido.coordinator.report :as report]
    [nido.coordinator.report.model :as claim-model]
    [nido.coordinator.record.phase :as phase]
@@ -2025,7 +2026,11 @@
               {:keys [num-turns result-error? result-text] :as launch}
               (agent/launch! {:run-id run-id :cwd cwd
                               :first-message prompt :budget budget
-                              :err-file (str (fs/path (cstate/run-dir run-id) "agent.err.log"))})
+                              :err-file (str (fs/path (cstate/run-dir run-id) "agent.err.log"))
+                              ;; After the rounds, as the loop's last stage.
+                              :loop-launch (some-> launch/*loop-launch*
+                                                   (assoc :stage :verdict :round rounds
+                                                          :role :review-judge :attempt :first))})
               because (or (some-> result-text str/trim not-empty)
                           "the agent exited with an error and said nothing")]
           (cond

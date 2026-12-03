@@ -22,6 +22,7 @@
    [clojure.java.io :as jio]
    [clojure.string :as str]
    [nido.coordinator.record.activity :as activity]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.executor.registry :as registry]))
 
@@ -252,56 +253,8 @@
                         "it answered with no structured answer"
                         (str "exited " exit)))))))
 
-(defn ^{:malli/schema [:=> [:cat :map] :map]}
-  launch!
-  "Run one agent call headlessly to completion, killed at its budget. Blocks.
-
-   Nothing the agent starts may outlive the call — nobody is left to come back to a headless run
-   — so its adapter offers it no background tasks and no self-scheduling, and lifts the provider's
-   own idle ceiling on pending work: the budget, and the caller's :idle where it names one, are
-   its clocks.
-
-   `call`, provider-neutral:
-     :agent          the agent to run (default: the one a turn runs on by default)
-     :run-id         the run it belongs to, whose agent.log is the default log; optional when
-                     :out-file names the log
-     :cwd            working directory
-     :first-message  the prompt
-     :system-prompt  appended to the system prompt
-     :schema         the answer's JSON schema, as JSON text; :out-path, where the answer is kept —
-                     cleared before the call starts, so it holds this call's answer or nothing
-     :tools          :full (default), :none, :read-only or :confined — see the adapter; with
-                     :readable dirs, :writable dirs, :writable-files, :commands (prefixes) and
-                     :exact-commands
-     :model          a tier (:light, :strong) or a model's name from configuration
-     :session-id     the resume handle, recorded under or — :resume? — continued
-     :budget         REQUIRED. \"30m\" / \"2h\"; absent or unreadable is refused before anything is
-                     spawned, cut to what `*deadline-ms*` leaves
-     :idle           optional, \"15m\": the call is stopped once its log has not grown for this
-                     long, and answers :unavailable with signal :stalled — a stream that went
-                     silent, told apart from a call still working when its budget ran out
-     :out-file       the log this call's stream goes to, instead of the run's shared agent.log
-     :fresh-log?     start the log empty rather than appending to what earlier calls wrote
-     :err-file       where stderr goes; absent, it is merged into the log
-     :env            extra environment, under the adapter's
-
-   Answers the call's report, never throwing for a call that could not finish. Tagged by how it
-   ended — :status :answered, :timed-out (at its budget), :lapsed (ended with the review claim it
-   runs under, :lapsed? true: none is launched once that claim has lapsed, and one running is
-   killed when it does — `nido.coordinator.record.activity/on-lapse!`), :unavailable (the agent
-   could not be run: :unavailable {:signal :message :retry-at}), or :failed (:why) — and carrying
-   what the adapter read: :answer, :result-text, :result-error?, :num-turns, :cause, :session-id,
-   :tool-calls, :tool-failed?, :refused-reads, :usage, :usage-limit, :last-line; with :exit-code,
-   :timed-out?, :agent and :log-path.
-
-   :num-turns is nil when no final result arrived — killed, or died mid-turn — and 0 when the agent
-   did no work: a clean exit with no turns is no completion.
-
-   Where the host places jobs the agent runs in a transient scope of its own
-   (`nido.platform.process/place`), owned by {:kind :agent :parts [<run-id, else the log>]}, under
-   the caps of a core run (`nido.platform.process/run-limits`); it stays this process's child.
-   While it runs its pid is kept in a `<log>.<uuid>.pid` file beside its log, removed once it exits.
-   It runs in the clutch this process acts for (`nido.platform.process/child-env`)."
+(defn- run-call!
+  "One agent call run to completion and its report — `launch!` without the loop launch it keeps."
   [{:keys [agent run-id cwd budget idle out-file err-file env out-path schema session-id fresh-log?] :as call}]
   (let [;; BEFORE the spawn, and that ordering is the whole point: refused after it, the agent
         ;; would already be running with no timer to stop it.
@@ -457,3 +410,99 @@
                                   :why (str "could not keep its answer at " out-path ": " (ex-message e)))))
                     report))
                 (finally (unlapse) (fs/delete-if-exists pid-file))))))))))))
+
+(defn- keep-launch!
+  "Keep the :agent-launch record of the call that ran on `agent` as `loop-launch` and answered
+   `report`, started at `started` and ended at `ended` (epoch ms), on that loop's stream. Never
+   throws: a record that could not be kept is said on stderr, and the launch it is of stands."
+  [{:keys [project loop stage round role attempt]} agent report started ended]
+  (try
+    (cond
+      (not (and project loop (keyword? stage) (int? round) role attempt))
+      (binding [*out* *err*]
+        (println "nido: a launch of loop" loop "named no stage, round, role or attempt — not kept"))
+
+      (not (records/append-loop! (records/loop-key project loop)
+                                 [{:kind         :agent-launch
+                                   :loop         (str loop)
+                                   :launch       (str (random-uuid))
+                                   :conversation (some-> (:session-id report) str)
+                                   :provider     (or (:agent report) agent)
+                                   :stage        stage
+                                   :round        round
+                                   :role         role
+                                   :attempt      attempt
+                                   :started-at   started
+                                   :ended-at     ended
+                                   :outcome      (:status report)}]))
+      (binding [*out* *err*]
+        (println "nido: the launch record of loop" loop "did not reach its stream in time")))
+    (catch Throwable t
+      (binding [*out* *err*]
+        (println "nido: the launch record of loop" loop "was not kept -" (ex-message t))))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  launch!
+  "Run one agent call headlessly to completion, killed at its budget. Blocks.
+
+   Nothing the agent starts may outlive the call — nobody is left to come back to a headless run
+   — so its adapter offers it no background tasks and no self-scheduling, and lifts the provider's
+   own idle ceiling on pending work: the budget, and the caller's :idle where it names one, are
+   its clocks.
+
+   `call`, provider-neutral:
+     :agent          the agent to run (default: the one a turn runs on by default)
+     :run-id         the run it belongs to, whose agent.log is the default log; optional when
+                     :out-file names the log
+     :cwd            working directory
+     :first-message  the prompt
+     :system-prompt  appended to the system prompt
+     :schema         the answer's JSON schema, as JSON text; :out-path, where the answer is kept —
+                     cleared before the call starts, so it holds this call's answer or nothing
+     :tools          :full (default), :none, :read-only or :confined — see the adapter; with
+                     :readable dirs, :writable dirs, :writable-files, :commands (prefixes) and
+                     :exact-commands
+     :model          a tier (:light, :strong) or a model's name from configuration
+     :session-id     the resume handle, recorded under or — :resume? — continued
+     :budget         REQUIRED. \"30m\" / \"2h\"; absent or unreadable is refused before anything is
+                     spawned, cut to what `*deadline-ms*` leaves
+     :idle           optional, \"15m\": the call is stopped once its log has not grown for this
+                     long, and answers :unavailable with signal :stalled — a stream that went
+                     silent, told apart from a call still working when its budget ran out
+     :out-file       the log this call's stream goes to, instead of the run's shared agent.log
+     :fresh-log?     start the log empty rather than appending to what earlier calls wrote
+     :err-file       where stderr goes; absent, it is merged into the log
+     :env            extra environment, under the adapter's
+
+   Answers the call's report, never throwing for a call that could not finish. Tagged by how it
+   ended — :status :answered, :timed-out (at its budget), :lapsed (ended with the review claim it
+   runs under, :lapsed? true: none is launched once that claim has lapsed, and one running is
+   killed when it does — `nido.coordinator.record.activity/on-lapse!`), :unavailable (the agent
+   could not be run: :unavailable {:signal :message :retry-at}), or :failed (:why) — and carrying
+   what the adapter read: :answer, :result-text, :result-error?, :num-turns, :cause, :session-id,
+   :tool-calls, :tool-failed?, :refused-reads, :usage, :usage-limit, :last-line; with :exit-code,
+   :timed-out?, :agent and :log-path.
+
+   :num-turns is nil when no final result arrived — killed, or died mid-turn — and 0 when the agent
+   did no work: a clean exit with no turns is no completion.
+
+   Where the host places jobs the agent runs in a transient scope of its own
+   (`nido.platform.process/place`), owned by {:kind :agent :parts [<run-id, else the log>]}, under
+   the caps of a core run (`nido.platform.process/run-limits`); it stays this process's child.
+   While it runs its pid is kept in a `<log>.<uuid>.pid` file beside its log, removed once it exits.
+   It runs in the clutch this process acts for (`nido.platform.process/child-env`).
+
+   A call a review loop makes is handed `:loop-launch`, the loop launch it is —
+   {:project :loop :stage :round :role :attempt}: the loop's project and run id, the stage and
+   round that make it and the review role it runs as, from the loop, and which attempt it is
+   (:first, :retry, :relaunch or :stand-in), from whoever makes the attempt. As it ends, and
+   before it answers, it keeps one :agent-launch record on that loop's stream
+   (`nido.coordinator.record.records/append-loop!`) from its own report: the conversation its
+   provider started, the agent it ran on, when it started and ended, and its :status as the
+   outcome. A record that cannot be kept never fails the call. A call handed none keeps none."
+  [{:keys [loop-launch] :as call}]
+  (let [started (System/currentTimeMillis)
+        report  (run-call! (dissoc call :loop-launch))]
+    (when loop-launch
+      (keep-launch! loop-launch (call-agent (:agent call)) report started (System/currentTimeMillis)))
+    report))

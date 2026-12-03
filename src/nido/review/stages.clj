@@ -8,6 +8,7 @@
    [cheshire.core :as json]
    [clojure.string :as str]
    [nido.coordinator.agent :as agent]
+   [nido.review.launch :as launch]
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.phase :as phase]
@@ -4605,7 +4606,7 @@
         ;; `file` is the prompt's name in the run dir. The warden is handed its prompt as an
         ;; argument, so agent.log never holds it, and its docstring's promise — inputs
         ;; reconstructable from the report afterwards — rests on the prompt being kept.
-        ask (fn [message file]
+        ask (fn [message file attempt]
               (spit-prompt! run-dir file message)
               (let [{:keys [num-turns result-error? result-text] :as launch}
                     ;; In the run dir, not the reviewed worktree. Started there,
@@ -4617,7 +4618,8 @@
                     (agent/launch! {:run-id run-id :cwd run-dir
                                     :first-message message :budget budget
                                     :tools :none
-                                    :err-file (str (fs/path run-dir "agent.err.log"))})
+                                    :err-file (str (fs/path run-dir "agent.err.log"))
+                                    :loop-launch (some-> launch/*loop-launch* (assoc :role :review-warden :attempt attempt))})
                     decision (-> (parse-warden-decision result-text design)
                                  (update :rulings #(some->> %
                                                             (attributed-before (:iter ctx))
@@ -4628,13 +4630,14 @@
                                      (= :indeterminate (:decision decision)))
                              (warden-failure launch decision))}))
         prompt-file (str "warden-round-" (:iter ctx) "-prompt.txt")
-        first-ask (ask prompt prompt-file)
+        first-ask (ask prompt prompt-file :first)
         relaunched (when-let [f (:failure first-ask)]
                      (when (ask-the-warden-again? (:launch first-ask) (:decision first-ask) f)
                        f))
         {:keys [launch decision failure]} (if relaunched
                                             (ask (restated-warden-prompt prompt relaunched)
-                                                 (str "warden-round-" (:iter ctx) "-relaunch-prompt.txt"))
+                                                 (str "warden-round-" (:iter ctx) "-relaunch-prompt.txt")
+                                                 :retry)
                                             first-ask)]
     (if failure
       (let [limited (when (= :usage-limited (:cause failure)) (usage-limited "warden" launch))]
@@ -6863,7 +6866,8 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                          ;; and how a fixer spent its budget is read off the
                          ;; order of its own tool calls, which a merge of
                          ;; several destroys.
-                         :out-file (fixer-log run-id label (:iter ctx) ".log")})
+                         :out-file (fixer-log run-id label (:iter ctx) ".log")
+                         :loop-launch (some-> launch/*loop-launch* (assoc :role :review-fixer :attempt :first))})
                        ;; Whatever becomes of this repair below, the stage
                        ;; launches nothing after it — see `until-usage-limited`.
                        _      (vreset! !limited (usage-limited "fixer" launch))

@@ -6,6 +6,7 @@
    [nido.coordinator.agent]
    [nido.coordinator.record.activity]
    [nido.coordinator.record.records :as records]
+   [nido.review.launch :as launch]
    [nido.review.loop :as rloop]))
 
 (defn- stage [name f] {:name name :run f})
@@ -952,3 +953,20 @@
                                                   (try (f) (finally (reset! awaiting false))))]
       (is (= :converged (:status (run-loop {:run-id "r1" :pipeline pipe}))))
       (is (= [true] @seen)))))
+
+(deftest every-stage-launches-as-the-loop-s-at-its-stage-and-round
+  (let [seen     (atom [])
+        [_ emit] (capturing)
+        pipe     [(stage :review (fn [c] (swap! seen conj launch/*loop-launch*)
+                                   (assoc c :findings [{:title (str "x" (:iter c))}])))
+                  (stage :warden (fn [c] (swap! seen conj launch/*loop-launch*)
+                                   (cond-> c (= 2 (:iter c)) (assoc :control :stop))))]]
+    (binding [launch/*loop-launch* {:project :nido :loop "r1"}]
+      (run-loop {:run-id "r1" :max-iters 5 :pipeline pipe :emit emit}))
+    (is (= [[:review 1] [:warden 1] [:review 2] [:warden 2]]
+           (map (juxt :stage :round) @seen)))
+    (is (every? #(= {:project :nido :loop "r1"} (select-keys % [:project :loop])) @seen))
+    (is (nil? (do (reset! seen [])
+                  (run-loop {:run-id "r2" :max-iters 1 :pipeline [(first pipe)] :emit emit})
+                  (first @seen)))
+        "a loop with no stream of its own hands no launch a loop launch")))

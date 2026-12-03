@@ -6,6 +6,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.agent :as agent]
+   [nido.coordinator.record.records :as records]
    [nido.platform.core]
    [nido.platform.project]
    [nido.review.launch :as launch]))
@@ -339,3 +340,55 @@
     (is lapsed)
     (is (not timed-out) "no budget was reached")
     (is (= 1 (count calls)) "and nothing stands in for it: no launch runs under a lapsed claim")))
+
+;; ── which attempt each launch is ────────────────────────────────────────────
+
+(def ^:private stalled {:signal :stalled :message "codex was stopped: it wrote nothing for 15m"})
+
+(defn- kept-launches
+  "`run-reviewer!` over `opts` with each agent's calls answered from `answers` as `attempted`
+   does, every report naming a conversation of its own, through the real `agent/launch!`: the
+   records it kept, as [attempt conversation provider]."
+  [answers opts]
+  (let [dir  (str (fs/create-temp-dir))
+        left (atom answers)
+        n    (atom 0)
+        kept (atom [])]
+    (with-redefs [agent/run-call!      (fn [{a :agent}]
+                                         (let [[r & more] (get @left a [:answered])
+                                               conv (str "conv-" (swap! n inc))]
+                                           (when more (swap! left assoc a more))
+                                           (if (= :answered r)
+                                             {:status :answered :exit-code 0 :agent a :session-id conv}
+                                             {:status :unavailable :exit-code 1 :agent a :session-id conv
+                                              :unavailable (:unavailable r)})))
+                  records/append-loop! (fn [k [r]] (swap! kept conj [k r]) true)
+                  launch/sleep!        (fn [_])]
+      (launch/run-reviewer! (merge {:cwd dir :prompt "p"
+                                    :schema-path (doto (str dir "/s.json") (spit "{}"))
+                                    :out-path (str dir "/o.json")
+                                    :log-path (str dir "/stack-round-1.log")}
+                                   opts))
+      @kept)))
+
+(def ^:private a-loop {:project :nido :loop "review-9" :stage :review :round 3 :role :review-judge})
+
+(deftest each-attempt-a-reviewer-makes-keeps-a-record-of-its-own
+  (let [kept (kept-launches {:codex [{:unavailable capacity} {:unavailable quota}]}
+                            {:reviewer :codex :loop-launch a-loop})]
+    (is (= [[:first "conv-1" :codex] [:retry "conv-2" :codex] [:stand-in "conv-3" :claude]]
+           (map (fn [[_ r]] ((juxt :attempt :conversation :provider) r)) kept))
+        "a transient retry and a stand-in each name the attempt they were and their own conversation")
+    (is (every? (fn [[k r]] (and (= "loop:nido/review-9" k) (= ["review-9" :review 3 :review-judge]
+                                                  ((juxt :loop :stage :round :role) r))))
+                kept)
+        "on the loop, stage, round and role the caller handed"))
+  (is (= [:first :relaunch]
+         (map (comp :attempt second)
+              (kept-launches {:codex [{:unavailable stalled} :answered]}
+                             {:reviewer :codex :loop-launch a-loop})))
+      "a stall's is a relaunch"))
+
+(deftest a-reviewer-no-loop-launches-keeps-no-record
+  (is (empty? (kept-launches {:codex [{:unavailable quota}]} {:reviewer :codex}))
+      "the probe hands no loop launch, and neither its launch nor its stand-in keeps one"))

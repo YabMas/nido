@@ -7,7 +7,8 @@
   (:require
    [nido.coordinator.agent :as agent]
    [nido.coordinator.record.activity :as activity]
-   [nido.coordinator.record.records :as records])
+   [nido.coordinator.record.records :as records]
+   [nido.review.launch :as launch])
   (:import
    [java.time Instant]))
 
@@ -320,7 +321,10 @@
      (emit {:event :phase-started :iter (:iter ctx) :phase (:name stage)
             :at (str (clock))})
      (let [ctx' (try
-                  ((:run stage) ctx)
+                  ;; Every launch the stage makes is the loop's at this stage and round.
+                  (binding [launch/*loop-launch* (some-> launch/*loop-launch*
+                                                         (assoc :stage (:name stage) :round (:iter ctx)))]
+                    ((:run stage) ctx))
                   (catch clojure.lang.ExceptionInfo e
                     (let [data (ex-data e)]
                       (if (ends-run? (:reason data))

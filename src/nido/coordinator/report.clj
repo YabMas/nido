@@ -5035,6 +5035,26 @@
     [:vector {:min 1} [:map {:closed true} [:claim [:string {:min 1}]] [:by [:string {:min 1}]]]]]
    [:tensions  {:optional true} [:vector {:min 1} (into [:map {:closed true}] tension-fields)]]])
 
+(def AgentLaunch
+  "One agent launch a review loop made, kept on that loop's stream by
+   `nido.coordinator.agent/launch!` as the launch ended: the loop, a unique id for the launch, the
+   conversation its provider started (nil where it named none), the agent it ran on, the loop's
+   stage and round that made it, the review role it ran as, which attempt it was, when it started
+   and ended (epoch ms) and how it ended — the launch report's :status. Written only by launch!."
+  [:map {:closed true}
+   [:format       [:= :agent-launch]]
+   [:loop         [:string {:min 1}]]
+   [:launch       [:string {:min 1}]]
+   [:conversation [:maybe :string]]
+   [:provider     :keyword]
+   [:stage        :keyword]
+   [:round        :int]
+   [:role         [:enum :review-judge :review-amender :review-warden :review-fixer]]
+   [:attempt      [:enum :first :retry :relaunch :stand-in]]
+   [:started-at   :int]
+   [:ended-at     :int]
+   [:outcome      :keyword]])
+
 (def event-schemas
   "Entry :kind → its Malli schema. Drives ledger-boundary validation + rendering.
    A :kind absent here is stored as verbatim markdown (legacy / freeform)."
@@ -5118,7 +5138,8 @@
    :establish                EstablishBirth
    :establish-proposed       EstablishProposed
    :establish-rejected       EstablishRejected
-   :establish-concluded      EstablishConcluded})
+   :establish-concluded      EstablishConcluded
+   :agent-launch             AgentLaunch})
 
 (def read-schemas
   "Kinds whose READ contract is wider than their write contract, because records

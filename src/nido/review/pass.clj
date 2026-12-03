@@ -346,7 +346,8 @@
         (let [{:keys [exit judged-by unavailable timed-out lapsed killed-on] ran-log :log-path}
               (launch/run-reviewer! {:reviewer reviewer :cwd cwd :schema-path schema-path
                                     :out-path out-path :log-path log-path
-                                    :prompt prompt})]
+                                    :prompt prompt
+                                    :loop-launch (some-> launch/*loop-launch* (assoc :role :review-judge))})]
           (when lapsed
             (throw (ex-info (str (name (:reviewer judged-by)) " was stopped when the run's review"
                                  " claim lapsed, not on its budget — "

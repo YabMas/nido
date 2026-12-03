@@ -4004,7 +4004,8 @@
       (let [{:keys [exit judged-by unavailable timed-out lapsed stalled killed-on] ran-log :log-path :as launched}
             (launch/run-reviewer! {:reviewer reviewer :cwd cwd :schema-path schema-path
                                   :out-path out-path :log-path log-path
-                                  :prompt prompt :budget budget})
+                                  :prompt prompt :budget budget
+                                  :loop-launch (some-> launch/*loop-launch* (assoc :role :review-judge))})
             who   (name (:reviewer judged-by))
             limit (stages/usage-limited "judge" launched)]
         ;; :codex-failed names the outcome whichever reviewer ran: it is the
@@ -7529,7 +7530,8 @@
                     (merge {:run-id run-id :cwd code-cwd :budget budget
                             :first-message first-message
                             :err-file (str (fs/path dir (str label ".err.log")))
-                            :out-file transcript :fresh-log? true}
+                            :out-file transcript :fresh-log? true
+                            :loop-launch (some-> launch/*loop-launch* (assoc :role :review-amender :attempt :first))}
                            (stages/amender-tools {:cwd code-cwd :out-path out-path
                                                   :permitted permitted :check-cmd check-cmd})))]
       {:launch   (amender-launch launched transcript)
