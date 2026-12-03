@@ -1495,6 +1495,10 @@
                       {:kind kind}))
       (contains? report/drain-kinds kind)
       (throw (ex-info (str "A " kind " is a drain's record, appended only through nido.coordinator.record.drain")
+                      {:kind kind}))
+      (contains? report/establish-kinds kind)
+      (throw (ex-info (str "A " kind " is an Establish workstream's record, appended only through"
+                           " nido.coordinator.record.establish")
                       {:kind kind})))))
 
 (defn- refuse-design-between-phases!
@@ -2462,6 +2466,28 @@
                        (let [kind (:format payload)]
                          (when-not (contains? report/drain-kinds kind)
                            (throw (ex-info (str "appending-drain! takes a drain's kinds, not " kind)
+                                           {:kind kind})))
+                         (let [w (read)]
+                           (append-locked! project ws-id w {:kind kind} (pr-str payload))
+                           (:seq (last (:entries (read)))))))})))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:=> [:cat :map] :any]] :any]}
+  appending-establish!
+  "Answer `f` of `{:w :append!}` under the workstream's append lock, as `appending-drain!` does, for
+   an Establish workstream's records: `(append! payload)` appends one entry whose kind is an
+   Establish one, against the ledger as the last append left it, and answers its seq. The one way an
+   Establish kind is written — called by `nido.coordinator.record.establish` alone, which checks what
+   its kinds cite before it appends, under this same lock."
+  [project ws-id f]
+  (locked project ws-id
+    (fn []
+      (let [read #(or (read-ws project ws-id)
+                      (throw (ex-info "Workstream not found" {:project project :ws-id ws-id})))]
+        (f {:w       (read)
+            :append! (fn [payload]
+                       (let [kind (:format payload)]
+                         (when-not (contains? report/establish-kinds kind)
+                           (throw (ex-info (str "appending-establish! takes an Establish workstream's kinds, not " kind)
                                            {:kind kind})))
                          (let [w (read)]
                            (append-locked! project ws-id w {:kind kind} (pr-str payload))

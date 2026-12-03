@@ -4826,6 +4826,62 @@
    [:detail string?]
    [:by     [:= :nido]]])
 
+(def EstablishOutcome
+  "What an Establish session proposes, tagged by `:outcome`: invalidated, carrying the
+   counterexample that broke the candidate pattern; or established, carrying the pattern as it now
+   stands, the edge cases it covers, what it leverages — the workstream's own landing
+   (`:own-landing?`), further commits on main (`:commits`), both, or nothing new — and the census
+   counter a drain may start from."
+  [:or [:map {:closed true}
+        [:outcome        [:= :invalidated]]
+        [:counterexample [:string {:min 1}]]]
+       [:map {:closed true}
+        [:outcome    [:= :established]]
+        [:pattern    [:string {:min 1}]]
+        [:edge-cases [:vector {:min 1} [:string {:min 1}]]]
+        [:leverages  [:map {:closed true}
+                      [:own-landing? :boolean]
+                      [:commits [:vector [:string {:min 7}]]]]]
+        [:counter    [:map {:closed true} [:command [:string {:min 1}]]]]]])
+
+(def EstablishBirth
+  "An Establish workstream's birth: the candidate pattern it stress-tests, started as the person's
+   act. The kind is the class."
+  [:map {:closed true}
+   [:format    [:= :establish]]
+   [:candidate [:string {:min 1}]]
+   [:by        [:= :person]]])
+
+(def EstablishProposed
+  "The Establish session's proposed outcome. It awaits the person until a rejection or the
+   conclusion cites it."
+  [:map {:closed true}
+   [:format   [:= :establish-proposed]]
+   [:proposal EstablishOutcome]
+   [:by       [:= :session]]])
+
+(def EstablishRejected
+  "The person declining a pending Establish proposal, with their reason. The workstream goes on
+   stress-testing."
+  [:map {:closed true}
+   [:format   [:= :establish-rejected]]
+   [:proposal pos-int?]
+   [:reason   [:string {:min 1}]]
+   [:by       [:= :person]]])
+
+(def EstablishConcluded
+  "The person confirming the pending Establish proposal it cites: that proposal is the
+   workstream's outcome, for good."
+  [:map {:closed true}
+   [:format   [:= :establish-concluded]]
+   [:proposal pos-int?]
+   [:by       [:= :person]]])
+
+(def establish-kinds
+  "Every kind an Establish workstream's records are written in. The ledger's generic appends refuse
+   each: they are appended only through `nido.coordinator.record.establish`."
+  #{:establish :establish-proposed :establish-rejected :establish-concluded})
+
 (def drain-kinds
   "Every kind a drain's records are written in. The ledger's generic appends refuse each: they are
    appended only through `nido.coordinator.record.drain`."
@@ -4932,7 +4988,11 @@
    :residue                  Residue
    :residue-disposed         ResidueDisposed
    :exit-observed            ExitObserved
-   :start-refused            StartRefused})
+   :start-refused            StartRefused
+   :establish                EstablishBirth
+   :establish-proposed       EstablishProposed
+   :establish-rejected       EstablishRejected
+   :establish-concluded      EstablishConcluded})
 
 (def read-schemas
   "Kinds whose READ contract is wider than their write contract, because records
@@ -6861,6 +6921,12 @@
      :residue-disposed         (str "Residue " (:residue report) " → " (name (get-in report [:disposition :to])))
      :exit-observed            (str "Exit observed at census " (:census report))
      :start-refused            (str "Start of plan " (:plan report) " refused: " (first-line (:detail report)))
+     :establish                (str "Establish: " (first-line (:candidate report)))
+     :establish-proposed       (str "Proposed " (name (get-in report [:proposal :outcome])) ": "
+                                    (first-line (or (get-in report [:proposal :pattern])
+                                                    (get-in report [:proposal :counterexample]))))
+     :establish-rejected       (str "Proposal " (:proposal report) " rejected: " (first-line (:reason report)))
+     :establish-concluded      (str "Concluded on proposal " (:proposal report))
      :phase-gate               (str "Phase gate met — opens " (first-line (:opens report)))
      :sent-back                (str "Sent back for rework: " (first-line (:words report)))
      nil)))

@@ -9,6 +9,7 @@
             [canvas.coordinator.report.model :refer [report-model]]
             [canvas.coordinator.record.standing :refer [record-standing]]
             [canvas.coordinator.record.drain :refer [record-drain]]
+            [canvas.coordinator.record.establish :refer [record-establish]]
             [canvas.coordinator.record.workstream :refer [record-workstream]]
             [canvas.coordinator.record.generation :refer [record-generation]]
             [canvas.coordinator.record.seats :refer [record-seats]]
@@ -66,8 +67,9 @@
    premises it rests on are confirmed — a baseline verified, a goal live — and what stops it, with
    the seqs that decide it. The one reading of what a retraction unseats. And what a drain's
    records say now — every reading record-drain's interface offers of a drain — and a slice's
-   drain and recipe version."
-  {:provided-by [record-standing record-drain]
+   drain and recipe version. And what an Establish workstream's records say — every reading
+   record-establish's interface offers of an Establish workstream."
+  {:provided-by [record-standing record-drain record-establish]
    ;; record-model directly: standing asks which survey claims a design rests on itself, not
    ;; through the ledger.
    :rests-on    [ledger record-model record-vocabulary]})

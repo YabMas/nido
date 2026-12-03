@@ -290,6 +290,12 @@
      appends refuse. Every other check an append makes holds."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:f [:=> [:cat :map] :any]]] :any]
      :delegates [append-lock-path read-ws]})
+  (Operation appending-establish!
+    "Answer a function, under the workstream's append lock, of the workstream read under it and an
+     append that takes only an Establish workstream's kinds — the one path they join a ledger by,
+     which the generic appends refuse. Every other check an append makes holds."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:f [:=> [:cat :map] :any]]] :any]
+     :delegates [append-lock-path read-ws]})
   (Operation stands-landed?
     "Whether a workstream stands landed: its ledger holds a :merged, or it is closed done. The one landed reading of a slice."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id :any]] :any]

@@ -7,7 +7,7 @@
    model could say that six bands depend on it while being unable to name a single thing in it.
 
    What is modelled here is the VOCABULARY, not the shapes. `report.clj` holds 83 malli
-   definitions; three Kinds appear below, and each is here because an operation's signature wants
+   definitions; a few Kinds appear below, and each is here because an operation's signature wants
    a name rather than `:any`. The rest stay in the code, where they are the write contract and are
    checked on every append. A Kind carries no correspondence — nothing extracts it, nothing
    compares it — so a `:shape` copied out of the code would be an unchecked second copy, drifting
@@ -39,6 +39,33 @@
    record written before phasing carries and means `:always`, which is why every reader goes
    through the normaliser rather than testing `string?` at the point of use."
   [:map [:invariant :string] [:holds :keyword]])
+
+;; ── an Establish workstream's records ────────────────────────────────────────
+
+(Kind EstablishOutcome
+  "What an Establish session proposes, tagged by `:outcome`: invalidated, carrying the
+   counterexample; or established, carrying the pattern, its edge cases, what it leverages — its
+   own landing, further commits, both or nothing new — and the census counter a drain may start
+   from."
+  [:or [:map {:closed true}
+        [:outcome [:= :invalidated]]
+        [:counterexample [:string {:min 1}]]]
+       [:map {:closed true}
+        [:outcome [:= :established]]
+        [:pattern [:string {:min 1}]]
+        [:edge-cases [:vector {:min 1} [:string {:min 1}]]]
+        [:leverages [:map {:closed true}
+                     [:own-landing? :boolean]
+                     [:commits [:vector [:string {:min 7}]]]]]
+        [:counter [:map {:closed true} [:command [:string {:min 1}]]]]]])
+
+(Kind EstablishBirth
+  "An Establish workstream's birth: the candidate pattern it stress-tests, started as the person's
+   act. The kind is the class."
+  [:map {:closed true}
+   [:format [:= :establish]]
+   [:candidate [:string {:min 1}]]
+   [:by [:= :person]]])
 
 ;; ── the module ───────────────────────────────────────────────────────────────
 
