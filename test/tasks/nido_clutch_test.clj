@@ -429,6 +429,7 @@
     (fn [parent]
       (let [m        (str parent "/.nido")
             reg      clutch/register!
+            check    clutch/check-registration!
             mother   (reg {:name "mothership" :band [8800 12800]} m)
             h        (:home mother)
             dir-a    (str (fs/create-dirs (fs/path parent "a")))
@@ -531,6 +532,9 @@
                       clutch/current             (constantly [:clutch mother])
                       clutch/clutches            (fn [] (#'clutch/clutches-in m))
                       clutch/register!           (fn [c] (reg c m))
+                      ;; split's pre-check reads the same list it registers into — never the list
+                      ;; of the clutch running the suite, whose band may lie where split's goes
+                      clutch/check-registration! (fn [c] (check c m))
                       triggers/load-for-project  (fn [p] (when (= :a p) [{:source {:type :slack-channel :channel "C9"}}]))
                       sstate/read-registry       (fn [] @registry)
                       sstate/upsert-registry!    (fn [k e] (swap! registry assoc k e))
