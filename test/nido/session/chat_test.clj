@@ -1,5 +1,6 @@
 (ns nido.session.chat-test
   (:require [babashka.fs :as fs]
+            [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [nido.acp.client :as acp]
             [nido.platform.core :as core]
@@ -49,10 +50,27 @@
               #'acp/cancel!       (fn [_ _] (swap! calls conj [:cancel]))
               #'acp/close!        (fn [_] (swap! calls conj [:close]))}}))
 
-(defn- await-idle [c]
-  (loop [n 0]
-    (when (and (< n 200) (or (empty? (:items (chat/transcript c))) (:busy? (chat/transcript c))))
-      (Thread/sleep 10) (recur (inc n)))))
+(defn- within
+  "Whether `pred` holds within ten seconds, polled."
+  [pred]
+  (let [deadline (+ (System/currentTimeMillis) 10000)]
+    (loop []
+      (cond (pred) true
+            (> (System/currentTimeMillis) deadline) false
+            :else (do (Thread/sleep 5) (recur))))))
+
+(defn- await-idle
+  "Wait — up to ten seconds — until the chat shows a transcript and no turn runs."
+  [c]
+  (within #(let [t (chat/transcript c)] (and (seq (:items t)) (not (:busy? t))))))
+
+(defn- history-kept?
+  "Whether the chat's :history-file holds the transcript this process holds for it: the turn's
+   last write has landed."
+  [c]
+  (let [f (str (:history-file c))]
+    (and (fs/exists? f)
+         (= (dissoc (chat/transcript c) :busy?) (edn/read-string (slurp f))))))
 
 (def ^:private c {:project "nido" :session "catalog-design" :name "catalog" :instructions "be brief"})
 
@@ -69,7 +87,7 @@
       (fn []
         (chat/send! (assoc c :on-turn-end (fn [_] (swap! turn-ends inc))) "hi" [{:label "row" :detail "block: row"}] [])
         (await-idle c)
-        (Thread/sleep 50)
+        (within #(pos? @turn-ends))
         (is (= [[:user "hi"] [:agent "done"]] (map (juxt :kind :text) (:items (chat/transcript c)))))
         (is (= 1 @turn-ends) "the turn's end is told once")
         (testing "the agent runs with permissions skipped and the landing commands denied"
@@ -85,13 +103,18 @@
             "only the session id is written down, with the directory it was started in")))))
 
 (deftest a-send-while-a-turn-runs-is-refused
-  (let [{:keys [redefs]} (fake-acp "x")]
-    (with-redefs-fn (assoc redefs #'acp/prompt! (fn [& _] (future (Thread/sleep 300) {:stopReason "end_turn"})))
+  (let [{:keys [redefs]} (fake-acp "x")
+        prompted (promise)
+        release  (promise)]
+    (with-redefs-fn (assoc redefs #'acp/prompt! (fn [& _] (deliver prompted true)
+                                                  (future (deref release 10000 nil) {:stopReason "end_turn"})))
       (fn []
         (is (true? (chat/send! c "one" [] [])))
-        (Thread/sleep 50)
+        (is (deref prompted 10000 false) "the first turn runs")
         (is (nil? (chat/send! c "two" [] [])))
-        (is (= ["one"] (map :text (filter #(= :user (:kind %)) (:items (chat/transcript c))))))))))
+        (is (= ["one"] (map :text (filter #(= :user (:kind %)) (:items (chat/transcript c))))))
+        (deliver release true)
+        (await-idle c)))))
 
 (deftest a-conversation-from-an-earlier-process-is-loaded-not-restarted
   (let [{:keys [calls redefs]} (fake-acp "again")
@@ -103,7 +126,6 @@
         (is (chat/started? c))
         (chat/send! c "and now" [] [])
         (await-idle c)
-        (Thread/sleep 50)
         (is (some #(= [:load "acp-old"] %) @calls))
         (is (not (some #(= :new (first %)) @calls)))
         (is (= [[:user "earlier"] [:user "and now"] [:agent "again"]]
@@ -126,7 +148,6 @@
           (is (nil? (#'chat/ensure-agent! c true)) "looking at it starts nothing")
           (chat/send! c "hello" [] [])
           (await-idle c)
-          (Thread/sleep 50)
           (is (not (some #(= :load (first %)) @calls)) "no load is tried where it cannot succeed")
           (is (some #(= :new (first %)) @calls))
           (is (some #(and (= :note (:kind %)) (re-find #"fresh conversation" (str (:text %))))
@@ -160,7 +181,6 @@
         (let [unsub (chat/subscribe! c (fn [_] (swap! heard inc)))]
           (chat/send! c "go" [] [])
           (await-idle c)
-          (Thread/sleep 50)
           (is (pos? @heard))
           (unsub)
           (let [n @heard]
@@ -170,13 +190,18 @@
             (is (= n @heard))))))))
 
 (deftest an-agent-that-exits-mid-turn-ends-it-with-an-error
-  (let [{:keys [redefs]} (fake-acp "x")]
-    (with-redefs-fn (assoc redefs #'acp/prompt! (fn [& _] (future (Thread/sleep 200) (throw (ex-info "the agent process exited" {})))))
+  (let [{:keys [redefs]} (fake-acp "x")
+        prompted (promise)
+        release  (promise)]
+    (with-redefs-fn (assoc redefs #'acp/prompt! (fn [& _] (deliver prompted true)
+                                                  (future (deref release 10000 nil)
+                                                          (throw (ex-info "the agent process exited" {})))))
       (fn []
         (chat/send! c "go" [] [])
-        (Thread/sleep 50)
+        (is (deref prompted 10000 false) "the turn runs")
         (from-agent {:method "_nido/exited"})
-        (Thread/sleep 300)
+        (deliver release true)
+        (within #(not (:busy? (chat/transcript c))))
         (let [t (chat/transcript c)]
           (is (false? (:busy? t)))
           (is (= :error (:kind (peek (:items t))))))))))
@@ -199,7 +224,6 @@
       (fn []
         (chat/send! c "hi" [] [])
         (await-idle c)
-        (Thread/sleep 50)
         (chat/note! c "published")
         (let [unsub (chat/subscribe! c #(reset! heard %))]
           (is (true? (chat/reset! c)))
@@ -214,30 +238,25 @@
           (is (= news (count (filter #(= :new (first %)) @calls))) "nothing starts before the next send")
           (chat/send! c "again" [] [])
           (await-idle c)
-          (Thread/sleep 50)
           (is (= (inc news) (count (filter #(= :new (first %)) @calls))))
           (is (not (some #(= :load (first %)) @calls)) "the old conversation is never loaded")
           (is (= [[:user "again"] [:agent "done"]] (map (juxt :kind :text) (:items (chat/transcript c))))))))))
 
 (deftest a-reset-while-a-turn-runs-is-refused
-  (let [{:keys [calls redefs]} (fake-acp "x")]
-    (with-redefs-fn (assoc redefs #'acp/prompt! (fn [& _] (future (Thread/sleep 300) {:stopReason "end_turn"})))
+  (let [{:keys [calls redefs]} (fake-acp "x")
+        prompted (promise)
+        release  (promise)]
+    (with-redefs-fn (assoc redefs #'acp/prompt! (fn [& _] (deliver prompted true)
+                                                  (future (deref release 10000 nil) {:stopReason "end_turn"})))
       (fn []
         (chat/send! c "one" [] [])
-        (Thread/sleep 50)
+        (is (deref prompted 10000 false) "the turn runs")
         (is (nil? (chat/reset! c)))
         (is (fs/exists? (id-file)))
         (is (= ["one"] (map :text (:items (chat/transcript c)))))
-        (is (not (some #(= [:close] %) @calls)))))))
-
-(defn- within
-  "Whether `pred` holds within ten seconds, polled."
-  [pred]
-  (let [deadline (+ (System/currentTimeMillis) 10000)]
-    (loop []
-      (cond (pred) true
-            (> (System/currentTimeMillis) deadline) false
-            :else (do (Thread/sleep 5) (recur))))))
+        (is (not (some #(= [:close] %) @calls)))
+        (deliver release true)
+        (await-idle c)))))
 
 (deftest a-reset-while-a-send-is-loading-its-conversation-is-refused
   ;; The load is held until the reset is seen waiting for it, and the turn's prompt until the reset
@@ -264,7 +283,6 @@
         (is (nil? (chat/reset! c)) "an accepted send is not lost under a reset")
         (deliver reset true)
         (await-idle c)
-        (Thread/sleep 50)
         (is (fs/exists? (id-file)))))))
 
 (deftest an-old-process-cannot-touch-the-conversation-after-it
@@ -273,35 +291,41 @@
       (fn []
         (chat/send! c "one" [] [])
         (await-idle c)
-        (Thread/sleep 50)
         (let [old @handler]
           (is (true? (chat/reset! c)))
           (chat/send! c "two" [] [])
           (await-idle c)
-          (Thread/sleep 50)
           (old {:method "_nido/exited"})
           (is (:conn (#'chat/state (#'chat/chat-key c))) "the new process is still held")
           (is (= [[:user "two"] [:agent "x"]] (map (juxt :kind :text) (:items (chat/transcript c))))))))))
 
 (deftest an-old-turn-that-fails-after-a-reset-cannot-end-the-new-one
   (let [{:keys [redefs]} (fake-acp "x")
-        first? (atom true)]
+        first? (atom true)
+        old-prompted (promise) old-fails (promise)
+        new-prompted (promise) new-ends  (promise)]
     (with-redefs-fn (assoc redefs #'acp/prompt!
                            (fn [& _] (if (compare-and-set! first? true false)
-                                       (future (Thread/sleep 200) (throw (ex-info "the old process exited" {})))
-                                       (future (Thread/sleep 400) {:stopReason "end_turn"}))))
+                                       (do (deliver old-prompted true)
+                                           (future (deref old-fails 10000 nil)
+                                                   (throw (ex-info "the old process exited" {}))))
+                                       (do (deliver new-prompted true)
+                                           (future (deref new-ends 10000 nil) {:stopReason "end_turn"})))))
       (fn []
         (chat/send! c "one" [] [])
-        (Thread/sleep 50)
+        (is (deref old-prompted 10000 false) "the old turn runs")
         (from-agent {:method "_nido/exited"})
         (is (nil? (chat/reset! c)) "the old turn has not ended yet")
-        (Thread/sleep 250)
+        (deliver old-fails true)
+        (is (within #(not (:busy? (chat/transcript c)))) "the old turn ends")
         (is (true? (chat/reset! c)))
         (chat/send! c "two" [] [])
-        (Thread/sleep 300)
+        (is (deref new-prompted 10000 false) "the new turn runs")
         (let [t (chat/transcript c)]
           (is (:busy? t) "the new turn is still running")
-          (is (= [[:user "two"]] (map (juxt :kind :text) (:items t)))))))))
+          (is (= [[:user "two"]] (map (juxt :kind :text) (:items t)))))
+        (deliver new-ends true)
+        (await-idle c)))))
 
 (deftest the-reaper-cannot-take-a-connection-that-replaced-the-one-it-chose
   (let [{:keys [handler redefs]} (fake-acp "x")
@@ -316,12 +340,10 @@
                                           (when (= :other (:which conn))
                                             (chat/reset! c)
                                             (chat/send! c "two" [] [])
-                                            (await-idle c)
-                                            (Thread/sleep 50))))
+                                            (await-idle c))))
       (fn []
         (chat/send! c "one" [] [])
         (await-idle c)
-        (Thread/sleep 50)
         (clojure.core/reset! @#'chat/chats
                              (array-map (#'chat/chat-key other) {:conn {:which :other} :last-used long-ago}
                                         k (assoc (#'chat/state k) :last-used long-ago)))
@@ -330,18 +352,23 @@
         (is (:owner (#'chat/state k)))))))
 
 (deftest a-process-that-exits-before-a-replayed-message-lands-ends-the-turn
-  (let [{:keys [handler redefs]} (fake-acp "x")]
+  (let [{:keys [handler redefs]} (fake-acp "x")
+        held (promise)
+        k    (#'chat/chat-key c)]
     (fs/create-dirs (fs/parent (id-file)))
     (spit (id-file) (pr-str {:acp-session-id "acp-old"}))
     (with-redefs-fn (assoc redefs #'acp/set-mode!
                            ;; The last thing the start does: the process exits before the message
-                           ;; that waited for the replay goes in.
-                           (fn [& _] (future (Thread/sleep 50) (@handler {:method "_nido/exited"}))))
+                           ;; that waited for the replay goes in — once the start has held it.
+                           (fn [& _] (future (deref held 10000 nil) (@handler {:method "_nido/exited"}))))
       (fn []
         (with-redefs [chat/ensure-agent! (let [f @#'chat/ensure-agent!]
-                                           (fn [& args] (let [r (apply f args)] (Thread/sleep 150) r)))]
+                                           (fn [& args] (let [r (apply f args)]
+                                                          (deliver held true)
+                                                          (within #(nil? (:conn (#'chat/state k))))
+                                                          r)))]
           (chat/send! c "and now" [] [])
-          (Thread/sleep 400)
+          (within #(and (realized? held) (not (:busy? (chat/transcript c)))))
           (is (not (:busy? (chat/transcript c))) "the chat is not left busy")
           (is (= :error (:kind (peek (:items (chat/transcript c))))))
           (is (true? (chat/reset! c)) "a reset is taken"))))))
@@ -350,37 +377,52 @@
   (let [{:keys [redefs]} (fake-acp "x")
         first? (atom true)
         hooked (promise)
-        c' (assoc c :on-turn-end (fn [chat] @hooked (chat/note-error! chat "the old preview failed")))]
+        hook-ran (promise)
+        old-prompted (promise) old-fails (promise)
+        new-prompted (promise) new-ends  (promise)
+        c' (assoc c :on-turn-end (fn [chat] @hooked (chat/note-error! chat "the old preview failed")
+                                   (deliver hook-ran true)))]
     (with-redefs-fn (assoc redefs #'acp/prompt!
                            (fn [& _] (if (compare-and-set! first? true false)
-                                       (future (Thread/sleep 100) (throw (ex-info "the old process exited" {})))
-                                       (future (Thread/sleep 400) {:stopReason "end_turn"}))))
+                                       (do (deliver old-prompted true)
+                                           (future (deref old-fails 10000 nil)
+                                                   (throw (ex-info "the old process exited" {}))))
+                                       (do (deliver new-prompted true)
+                                           (future (deref new-ends 10000 nil) {:stopReason "end_turn"})))))
       (fn []
         (chat/send! c' "one" [] [])
-        (Thread/sleep 50)
+        (is (deref old-prompted 10000 false) "the old turn runs")
         (from-agent {:method "_nido/exited"})
-        (Thread/sleep 100)
+        (deliver old-fails true)
+        (is (within #(not (:busy? (chat/transcript c')))) "the old turn ends")
         (is (true? (chat/reset! c')))
         (chat/send! c' "two" [] [])
-        (Thread/sleep 100)
+        (is (deref new-prompted 10000 false) "the new turn runs")
         (deliver hooked true)
-        (Thread/sleep 100)
+        (is (deref hook-ran 10000 false) "the old turn's hook has run")
         (let [t (chat/transcript c')]
           (is (:busy? t) "the new turn is still running")
-          (is (= [[:user "two"]] (map (juxt :kind :text) (:items t)))))))))
+          (is (= [[:user "two"]] (map (juxt :kind :text) (:items t)))))
+        (deliver new-ends true)
+        (await-idle c')))))
 
 (deftest a-send-while-another-is-starting-its-agent-is-refused
-  (let [{:keys [redefs]} (fake-acp "x")]
+  (let [{:keys [redefs]} (fake-acp "x")
+        loading (promise)
+        loaded  (promise)]
     (fs/create-dirs (fs/parent (id-file)))
     (spit (id-file) (pr-str {:acp-session-id "acp-old"}))
-    (with-redefs-fn (update redefs #'acp/load-session! (fn [f] (fn [& args] (Thread/sleep 200) (apply f args))))
+    (with-redefs-fn (update redefs #'acp/load-session! (fn [f] (fn [& args]
+                                                                 (deliver loading true)
+                                                                 (deref loaded 10000 nil)
+                                                                 (apply f args))))
       (fn []
         (is (true? (chat/send! c "one" [] [])))
-        (Thread/sleep 50)
+        (is (deref loading 10000 false) "the send begins loading its conversation")
         (is (:busy? (chat/transcript c)) "the accepted send is busy while its conversation loads")
         (is (nil? (chat/send! c "two" [] [])) "a second send cannot start while the first is starting")
+        (deliver loaded true)
         (await-idle c)
-        (Thread/sleep 100)
         (is (= ["earlier" "one" "x"] (map :text (:items (chat/transcript c)))))))))
 
 (deftest a-delivery-cannot-overtake-a-reset
@@ -392,7 +434,6 @@
       (fn []
         (chat/send! c "hi" [] [])
         (await-idle c)
-        (Thread/sleep 50)
         ;; The first subscriber is slow on one delivery: the note's, made before the reset.
         (let [slow  (chat/subscribe! c (fn [t] (when (= "published" (:text (peek (:items t))))
                                                  (deliver paused true) @go-on)))
@@ -400,11 +441,12 @@
               noted (future (chat/note! c "published"))]
           @paused
           (let [reset (future (chat/reset! c))]
-            (Thread/sleep 100)
+            ;; The reset has emptied the log and waits to tell it while the note's delivery runs.
+            (is (within #(empty? (:items (:transcript (#'chat/state (#'chat/chat-key c))))))
+                "the reset is under way before the note's delivery resumes")
             (deliver go-on true)
             @noted
             (is (true? @reset)))
-          (Thread/sleep 50)
           (slow) (later)
           (is (= [] (:items @heard)) "the last thing a subscriber hears is the empty log"))))))
 
@@ -413,56 +455,65 @@
     (with-redefs-fn (assoc redefs #'chat/read-acp-id (fn [_] (throw (ex-info "the id went away" {}))))
       (fn []
         (try (chat/send! c "one" [] []) (catch Throwable _ nil))
-        (Thread/sleep 100)
+        (within #(not (:busy? (chat/transcript c))))
         (is (not (pos? (get (#'chat/state (#'chat/chat-key c)) :starting 0))) "the count is released")
         (is (true? (chat/reset! c)) "a reset is taken")))))
 
 (deftest a-start-that-replays-after-the-send-chose-not-to-keeps-the-message
   (let [{:keys [redefs]} (fake-acp "x")
-        slow? (atom false)]
+        slow? (atom false)
+        prompted (promise)
+        release  (promise)]
     (with-redefs-fn (assoc redefs #'acp/prompt!
                            (let [f (get redefs #'acp/prompt!)]
                              (fn [& args] (if @slow?
-                                            (future (Thread/sleep 400) {:stopReason "end_turn"})
+                                            (do (deliver prompted true)
+                                                (future (deref release 10000 nil) {:stopReason "end_turn"}))
                                             (apply f args)))))
       (fn []
         (chat/send! c "one" [] [])
         (await-idle c)
-        (Thread/sleep 50)
         (clojure.core/reset! slow? true)
         ;; The process the chat holds exits just as the next send starts its agent: the start
         ;; loads the conversation again, after the message went in.
         (with-redefs [chat/ensure-agent! (let [f @#'chat/ensure-agent!]
                                            (fn [& args] (from-agent {:method "_nido/exited"}) (apply f args)))]
           (chat/send! c "two" [] [])
-          (Thread/sleep 200)
+          (is (deref prompted 10000 false) "the turn's prompt goes in")
           (let [t (chat/transcript c)]
             (is (:busy? t) "the turn is running")
             (is (= "two" (:text (peek (:items t)))) "the message is after the history it replayed")
             (is (nil? (chat/reset! c)) "a reset waits for the turn"))
+          (deliver release true)
           (await-idle c))))))
 
 (deftest an-error-noted-after-one-turn-cannot-end-the-next
   (let [{:keys [redefs]} (fake-acp "x")
         first? (atom true)
         hooked (promise)
+        prompted (promise)
+        release  (promise)
         c' (assoc c :on-turn-end (fn [chat] (when (compare-and-set! first? true false)
                                               @hooked (chat/note-error! chat "the preview failed"))))]
     (with-redefs-fn (assoc redefs #'acp/prompt!
                            (let [f (get redefs #'acp/prompt!) n (atom 0)]
                              (fn [& args] (if (= 2 (swap! n inc))
-                                            (future (Thread/sleep 400) {:stopReason "end_turn"})
+                                            (do (deliver prompted true)
+                                                (future (deref release 10000 nil) {:stopReason "end_turn"}))
                                             (apply f args)))))
       (fn []
         (chat/send! c' "one" [] [])
-        (Thread/sleep 100)
+        (await-idle c')
         (is (true? (chat/send! c' "two" [] [])))
-        (Thread/sleep 50)
+        (is (deref prompted 10000 false) "the second turn runs")
         (deliver hooked true)
-        (Thread/sleep 50)
+        (is (within #(some (fn [i] (= [:error "the preview failed"] ((juxt :kind :text) i)))
+                           (:items (chat/transcript c'))))
+            "the first turn's hook has noted its error")
         (is (:busy? (chat/transcript c')) "the second turn still runs")
         (is (nil? (chat/reset! c')) "a reset waits for it")
-        (Thread/sleep 400)))))
+        (deliver release true)
+        (await-idle c')))))
 
 (deftest a-start-failure-is-not-told-to-the-process-that-replaced-it
   (let [{:keys [redefs]} (fake-acp "x")
@@ -485,7 +536,12 @@
                                                (Thread/sleep 200))
                                      (f k e)))]
           (chat/send! c "one" [] [])
-          (Thread/sleep 600)
+          ;; Settled once the panel's load holds its process and the failed send's turn is over:
+          ;; the failure is told under the start lock, before that load can begin.
+          (is (within #(and (= 2 @loads)
+                            (:conn (#'chat/state (#'chat/chat-key c)))
+                            (not (:busy? (chat/transcript c)))))
+              "the panel's load starts a new process and the failed send's turn ends")
           (is (= ["earlier"] (map :text (:items (chat/transcript c))))
               "the new process's conversation does not carry the old one's failure"))))))
 
@@ -497,7 +553,6 @@
       (fn []
         (chat/send! c "what is this?" [] [png])
         (await-idle c)
-        (Thread/sleep 50)
         (is (= [{:type "text" :text "what is this?"}
                 {:type "image" :mimeType "image/png" :data "iVBORw0KGgo="}]
                (some #(when (= :blocks (first %)) (second %)) @calls)))
@@ -510,7 +565,6 @@
       (fn []
         (chat/send! c "plain" [] [])
         (await-idle c)
-        (Thread/sleep 50)
         (is (= [{:type "text" :text "plain"}] (some #(when (= :blocks (first %)) (second %)) @calls)))
         (is (= [] (:images (first (:items (chat/transcript c))))))))))
 
@@ -519,7 +573,7 @@
     (with-redefs-fn (assoc redefs #'acp/accepts-images? (fn [_] false))
       (fn []
         (chat/send! c "look" [] [png])
-        (Thread/sleep 200)
+        (await-idle c)
         (let [t (chat/transcript c)]
           (is (false? (:busy? t)))
           (is (= :error (:kind (peek (:items t)))))
@@ -536,7 +590,6 @@
         (is (= png (chat/image c (:digest png))) "held from the send's acceptance")
         (deliver release true)
         (await-idle c)
-        (Thread/sleep 50)
         (is (= png (chat/image c (:digest png))) "then answered from the transcript")
         (is (empty? (:held (#'chat/state (#'chat/chat-key c)))) "the hold ends with the turn")))))
 
@@ -558,7 +611,6 @@
         (is (= png (chat/image c (:digest png))) "the image it showed is still answered")
         (deliver release true)
         (await-idle c)
-        (Thread/sleep 50)
         (is (nil? (chat/image c (:digest png))) "the hold ends with the load; the replay never held it")))))
 
 (deftest a-chat-that-names-its-directory-runs-there-and-brings-no-session-up
@@ -593,7 +645,7 @@
       (fn []
         (chat/send! c "hi" [] [])
         (await-idle c)
-        (Thread/sleep 50)
+        (is (within #(history-kept? c)) "the turn's last write has landed")
         (is (fs/exists? hf) "the history is written to the chat's own file")
         (testing "a later process shows the kept history before any agent starts"
           (reset! @#'chat/chats {})
@@ -603,7 +655,7 @@
           (reset! @#'chat/chats {})
           (chat/send! c "again" [] [])
           (await-idle c)
-          (Thread/sleep 50)
+          (is (within #(history-kept? c)) "the turn's last write has landed")
           (is (some #(= :load (first %)) @calls))
           (is (= [[:user "hi"] [:agent "done"] [:user "again"] [:agent "done"]]
                  (map (juxt :kind :text) (:items (chat/transcript c))))
@@ -614,7 +666,7 @@
                 (pr-str {:acp-session-id "acp-1" :cwd "/elsewhere"}))
           (chat/send! c "moved" [] [])
           (await-idle c)
-          (Thread/sleep 50)
+          (is (within #(history-kept? c)) "the turn's last write has landed")
           (let [items (:items (chat/transcript c))]
             (is (= [[:user "hi"] [:agent "done"] [:user "again"] [:agent "done"]]
                    (take 4 (map (juxt :kind :text) items))))
@@ -625,7 +677,7 @@
               "…and the note is kept with it"))
         (testing "a reset forgets the kept history too"
           (await-idle c)
-          (Thread/sleep 50)
+          (is (within #(history-kept? c)) "the turn's last write has landed")
           (chat/reset! c)
           (is (not (fs/exists? hf)))
           (reset! @#'chat/chats {})

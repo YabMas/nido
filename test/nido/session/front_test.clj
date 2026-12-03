@@ -103,8 +103,28 @@
   (when-let [f @server] (f))
   (fs/delete-tree dir))
 
+(defn- wait-until
+  "Poll `pred` every 10ms until it returns truthy or `ms` (default 10s) pass; its last value."
+  ([pred] (wait-until pred 10000))
+  ([pred ms]
+   (let [deadline (+ (System/currentTimeMillis) ms)]
+     (loop []
+       (or (pred)
+           (if (< (System/currentTimeMillis) deadline)
+             (do (Thread/sleep 10) (recur))
+             (pred)))))))
+
 (defn- await-phase [fr phase]
-  (loop [n 0] (when (and (< n 100) (not= phase (:phase @fr))) (Thread/sleep 50) (recur (inc n)))))
+  (wait-until #(= phase (:phase @fr)) 5000))
+
+(defn- await-idle
+  "Wait until the front reads as idle (`front/idle?`): running, no connection open, and no nREPL
+   traffic for its `:idle-ms`."
+  [fr]
+  (wait-until #(#'front/idle? @fr (System/currentTimeMillis))))
+
+(defn- logged-record [log]
+  (some #(when (and (vector? %) (= :record (first %))) %) @log))
 
 (deftest a-connection-that-sends-nothing-starts-no-jvm
   (let [{:keys [cfg log redefs] :as fx} (fixture {})]
@@ -140,21 +160,25 @@
       (finally (cleanup fx)))))
 
 (deftest idle-stops-only-with-no-traffic-and-no-open-connection
-  (let [{:keys [cfg log redefs front] :as fx} (fixture {:idle-ms 200})]
+  (let [{:keys [cfg log redefs front] :as fx} (fixture {:idle-ms 100})]
     (try
       (with-redefs-fn redefs
         (fn []
           (is (= "x" (call (:nrepl-port cfg) "x" 3000)))
           (await-phase front :running)
+          ;; The call's own connection is gone before the held one opens.
+          (is (wait-until #(zero? (:conns @front))))
           (testing "an open connection holds the JVM however long it is quiet"
             (with-open [c (Socket. "127.0.0.1" (int (:nrepl-port cfg)))]
-              (Thread/sleep 100)
-              (Thread/sleep 400)
+              (is (wait-until #(= 1 (:conns @front))) "the open connection is counted")
+              ;; Quiet past the idle period: only the open connection keeps it from idle.
+              (is (wait-until #(>= (- (System/currentTimeMillis) (:last-traffic @front))
+                                   (+ 50 (:idle-ms (:cfg @front))))))
               (#'front/stop-idle! front)
               (is (not-any? #{:stop} @log))
               (is (= :running (:phase @front)))
               (.close c)))
-          (Thread/sleep 300)
+          (is (await-idle front) "once the connection closes, the front reads as idle")
           (#'front/stop-idle! front)
           (is (= 1 (count (filter #{:stop} @log))) "idle and unconnected, the JVM is stopped")
           (is (= :absent (:phase @front)))
@@ -171,7 +195,8 @@
         (fn []
           (is (nil? (call (:nrepl-port cfg) "x" 3000)) "the held connection is closed, no reply")
           (await-phase front :absent)
-          (Thread/sleep 100)
+          (wait-until #(and (logged-record log)
+                            (some (fn [e] (and (vector? e) (= :failure (first e)))) @log)))
           (is (some #(and (vector? %) (= :failure (first %)) (= {:kind :on-demand :port :repl} (second %))) @log)
               "the failure is kept, its origin the on-demand trigger")
           (let [[_ rec] (some #(when (and (vector? %) (= :record (first %))) %) @log)]
@@ -181,7 +206,7 @@
       (finally (cleanup fx)))))
 
 (deftest a-start-that-outlasts-its-first-client-is-recorded-as-given-up-on
-  (let [{:keys [cfg log redefs front] :as fx} (fixture {:start-ms 800})]
+  (let [{:keys [cfg log redefs front] :as fx} (fixture {:start-ms 500})]
     (try
       (with-redefs-fn redefs
         (fn []
@@ -193,7 +218,7 @@
       (finally (cleanup fx)))))
 
 (deftest a-start-whose-first-client-resets-is-recorded-as-given-up-on
-  (let [{:keys [cfg log redefs front] :as fx} (fixture {:start-ms 800})]
+  (let [{:keys [cfg log redefs front] :as fx} (fixture {:start-ms 300})]
     (try
       (with-redefs-fn redefs
         (fn []
@@ -202,7 +227,8 @@
             (.setSoLinger c true 0)
             (.write (.getOutputStream c) (.getBytes "x"))
             (.flush (.getOutputStream c))
-            (Thread/sleep 200))
+            ;; Reset only once the byte has started the JVM.
+            (is (await-phase front :starting)))
           (await-phase front :running)
           (let [[_ rec] (some #(when (and (vector? %) (= :record (first %))) %) @log)]
             (is (= :ready-after-give-up (:outcome rec))
@@ -320,7 +346,7 @@
           (await-phase front :running)
           (is (= "live" (half-closed-call (:nrepl-port cfg) "live" 3000))
               "and so does one half-closed while it runs")
-          (Thread/sleep 200)
+          (wait-until #(zero? (:conns @front)))
           (is (zero? (:conns @front)) "once both directions end, the connection is no longer open")))
       (finally (cleanup fx)))))
 
@@ -338,7 +364,7 @@
         (fn []
           (call (:nrepl-port cfg) "x" 3000)
           (await-phase front :absent)
-          (Thread/sleep 100)
+          (wait-until #(some (fn [e] (and (vector? e) (= :stop-held? (first e)))) @log))
           (is (= [[:stop-held? true]] (filter #(and (vector? %) (= :stop-held? (first %))) @log))
               "the failed JVM is stopped while the lock is still held")
           (is (every? #(second %) (filter #(and (vector? %) (= :registry-held? (first %))) @log))
@@ -346,15 +372,13 @@
       (finally (cleanup fx)))))
 
 (deftest every-cold-start-record-says-its-admission-was-bypassed
-  (doseq [opts [{} {:start-fails? true} {:start-ms 600}]]
+  (doseq [opts [{} {:start-fails? true} {:start-ms 400}]]
     (let [{:keys [cfg log redefs front] :as fx} (fixture opts)]
       (try
         (with-redefs-fn redefs
           (fn []
             (call (:nrepl-port cfg) "x" (if (:start-ms opts) 100 3000))
-            (loop [n 0]
-              (when (and (< n 100) (not-any? #(and (vector? %) (= :record (first %))) @log))
-                (Thread/sleep 50) (recur (inc n))))
+            (wait-until #(logged-record log))
             (let [[_ rec] (some #(when (and (vector? %) (= :record (first %))) %) @log)]
               (is (= :bypassed (:admission rec)) (str (:outcome rec) " records its admission bypassed")))))
         (finally (cleanup fx))))))
@@ -381,7 +405,7 @@
 (deftest an-nrepl-call-is-not-relayed-while-a-start-form-runs
   (let [app-done (atom nil)
         {:keys [cfg log redefs front] :as fx}
-        (app-fixture (fn [& _] (Thread/sleep 800) (reset! app-done (System/currentTimeMillis)) true))]
+        (app-fixture (fn [& _] (Thread/sleep 400) (reset! app-done (System/currentTimeMillis)) true))]
     (try
       (with-redefs-fn redefs
         (fn []
@@ -398,14 +422,15 @@
       (finally (cleanup fx)))))
 
 (deftest an-nrepl-triggered-start-whose-app-fails-fails
-  (let [{:keys [cfg log redefs front] :as fx} (app-fixture (fn [& _] (Thread/sleep 300) false))]
+  (let [{:keys [cfg log redefs front] :as fx} (app-fixture (fn [& _] (Thread/sleep 100) false))]
     (try
       (with-redefs-fn redefs
         (fn []
           (is (nil? (call (:nrepl-port cfg) "x" 3000))
               "the JVM a failed app start leaves is rolled back, so its nREPL never answers the call")
           (await-phase front :absent)
-          (Thread/sleep 100)
+          (wait-until #(and (seq (start-records log))
+                            (some (fn [e] (and (vector? e) (= :failure (first e)))) @log)))
           (is (= [:failed] (map :outcome (start-records log))))
           (is (some #(and (vector? %) (= :failure (first %))) @log) "the app's failure is kept")))
       (finally (cleanup fx)))))
@@ -487,7 +512,8 @@
         (fn []
           (call (:nrepl-port cfg) "x" 3000)
           (await-phase front :absent)
-          (Thread/sleep 100)
+          (wait-until #(and (some #{[:failure-held? true]} @log)
+                            (some (fn [e] (and (vector? e) (= :record-held? (first e)))) @log)))
           (is (some #{[:failure-held? true]} @log) "the failure is kept before the lock is let go")
           (is (some #{[:record-held? true :failed]} @log) "and the start recorded failed under it")))
       (finally (cleanup fx)))))
@@ -516,19 +542,22 @@
         _     (swap! front assoc :cfg cfg)
         app-a (tcp-echo! ba)
         la    {:kind :app :service :a :port pa :bind-port ba}
-        ssa   (#'front/listen! la)]
+        ssa   (#'front/listen! la)
+        ;; b's start form fails only once a's call has been answered, so a cannot have waited for it.
+        a-answered (promise)]
     (future (loop [] (let [c (.accept ssa)] (future (#'front/serve! front la c)) (recur))))
     (try
       (with-redefs-fn (assoc redefs
                              #'state/read-session (fn [_] {:name "t"
                                                            :service-defs [{:type :eval :name :a} {:type :eval :name :b}]
                                                            :service-states {:a {:bind-port ba} :b {:bind-port bb}}})
-                             #'eval-svc/start-app! (fn [d & _] (if (= :a (:name d)) true (do (Thread/sleep 1500) false))))
+                             #'eval-svc/start-app! (fn [d & _] (if (= :a (:name d)) true (do (deref a-answered 5000 nil) false))))
         (fn []
           (is (= "hi" (call pa "hi" 1000))
               "app a's call is relayed once a answers, not once every app on the JVM has")
+          (deliver a-answered true)
           (await-phase front :absent)
-          (Thread/sleep 100)
+          (wait-until #(some (fn [e] (and (vector? e) (= :failure (first e)))) @log))
           (let [recs (keep #(when (and (vector? %) (= :record (first %))) (second %)) @log)]
             (is (= [:ready] (map :outcome recs)) "b failing later does not fail the start a triggered")
             (is (= :app (:port (first recs)))))))
@@ -556,7 +585,7 @@
         (fn []
           (is (= "a" (call (:nrepl-port cfg) "a" 3000)))
           (await-phase front :running)
-          (Thread/sleep 200)
+          (is (await-idle front))
           (let [stopping (future (#'front/stop-idle! front))]
             (await-phase front :stopping)
             (let [sent (java.time.Instant/now)]
@@ -578,7 +607,7 @@
         (fn []
           (is (= "a" (call (:nrepl-port cfg) "a" 3000)))
           (await-phase front :running)
-          (Thread/sleep 200)
+          (is (await-idle front))
           (#'front/stop-idle! front)
           (is (some #{:stop-refused} @log))
           (is (= :running (:phase @front)) "the JVM still runs, so the front reads it as running")
@@ -623,7 +652,7 @@
         (fn []
           (is (= "x" (call pa "x" 3000)))
           (await-phase front :running)
-          (Thread/sleep 200)
+          (is (await-idle front))
           (#'front/stop-idle! front)
           (is (= :running (:phase @front)) "the JVM survived its stop")
           (is (= "y" (call pa "y" 3000)) "the stopped app is started again, then the call relayed to it")
@@ -633,12 +662,13 @@
 (deftest a-client-gone-while-its-target-is-connected-has-none-of-its-bytes-written
   (let [{:keys [cfg redefs] :as fx} (fixture {:start-ms 200})
         got   (promise)
+        connecting (promise)
         orig  @#'front/connect-inner]
     (try
       (with-redefs-fn (assoc redefs
                              #'process/start-jvm!
                              (fn [c] (when-let [f (:on-spawn c)] (f 4242))
-                               (Thread/sleep 200)
+                               (Thread/sleep 100)
                                ;; A target that reads nothing for a while, then counts what reached it.
                                (fs/delete-if-exists (:socket c))
                                (let [ss (ServerSocketChannel/open StandardProtocolFamily/UNIX)]
@@ -651,13 +681,13 @@
                                                                    (if (pos? r) (recur (+ n r)) n))))))
                                               (catch Exception _ (deliver got :error)))))
                                4242)
-                             #'front/connect-inner (fn [c l] (Thread/sleep 800) (orig c l)))
+                             #'front/connect-inner (fn [c l] (deliver connecting true) (Thread/sleep 400) (orig c l)))
         (fn []
           (let [c (Socket. "127.0.0.1" (int (:nrepl-port cfg)))]
             ;; Under the held limit, so the front goes on reading the client and sees it go.
             (try (.write (.getOutputStream c) (byte-array (* 512 1024))) (catch Exception _ nil))
             ;; Reset while the front connects to its target.
-            (Thread/sleep 600)
+            (is (deref connecting 5000 false) "the front is connecting to its target")
             (.setSoLinger c true 0)
             (.close c))
           (is (= 0 (deref got 5000 :stuck)) "the inner connection was closed before any held byte went to it")))
@@ -675,7 +705,7 @@
         (fn []
           (is (nil? (call (:nrepl-port cfg) "x" 3000)) "the call fails rather than being relayed")
           (await-phase front :absent)
-          (Thread/sleep 100)
+          (wait-until #(= 4242 (:jvm-pid @front)))
           (is (= :absent (:phase @front)) "a JVM whose nREPL does not answer is not read as running")
           (is (= 4242 (:jvm-pid @front)) "but it runs, so its pid is kept")
           (is (= [:registry {:repl-pid 4242}] (last (filter #(and (vector? %) (= :registry (first %))) @log)))
@@ -696,7 +726,7 @@
         (fn []
           (call (:nrepl-port cfg) "x" 3000)
           (await-phase front :absent)
-          (Thread/sleep 100)
+          (wait-until #(= 4242 (:jvm-pid @front)))
           (is (= 4242 (:jvm-pid @front)) "the JVM still runs, so its pid is kept")
           (reset! alive? false)
           (#'front/forget-dead-jvm! front)
@@ -707,20 +737,25 @@
 
 (deftest a-start-deferred-behind-a-stop-is-recorded-as-given-up-on-when-its-client-went
   (let [{:keys [cfg log redefs front] :as fx} (fixture {})
-        stopped (promise)]
+        stopped (promise)
+        demanded (promise)
+        orig    @#'front/demand!]
     (try
-      (with-redefs-fn redefs
+      (with-redefs-fn (assoc redefs #'front/demand!
+                             (fn [f c] (let [r (orig f c)] (deliver demanded c) r)))
         (fn []
           (swap! front assoc :phase :stopping :stopped stopped :start {:first {:id :previous}})
           (with-open [c (Socket. "127.0.0.1" (int (:nrepl-port cfg)))]
             (.write (.getOutputStream c) (.getBytes "x"))
             (.flush (.getOutputStream c))
-            (Thread/sleep 200))
-          (Thread/sleep 200)
+            ;; Closed only once the byte has asked for a start, while the stop runs.
+            (is (deref demanded 5000 false)))
+          ;; The stop ends only once the front has read the client as gone.
+          (is (wait-until #(some-> (deref demanded 0 nil) :gave-up? deref)))
           (swap! front assoc :phase :absent)
           (deliver stopped true)
           (await-phase front :running)
-          (Thread/sleep 100)
+          (wait-until #(logged-record log))
           (let [[_ rec] (some #(when (and (vector? %) (= :record (first %))) %) @log)]
             (is (= :ready-after-give-up (:outcome rec))
                 "its client went while the stop ran, before the start began"))))
@@ -740,7 +775,7 @@
           (fn []
             (call (:nrepl-port cfg) "x" 3000)
             (await-phase front (if fails? :absent :running))
-            (Thread/sleep 100)
+            (wait-until #(= 4242 (:jvm-pid @front)))
             (is (= 4242 (:jvm-pid @front)) "the JVM it spawned runs, so its pid is kept")
             ;; The JVM exits and another process is given its number.
             (reset! started 200)

@@ -30,6 +30,12 @@
                    {:command :take-review-claim :run-id run-id :kind :diff-review
                     :now (System/currentTimeMillis) :lease-ms 60000}))
 
+(defn- wait-until
+  "Poll `pred` every 10ms until it answers truthy, which is answered, or `ms` pass, answering nil."
+  [pred ms]
+  (let [end (+ (System/currentTimeMillis) ms)]
+    (loop [] (or (pred) (when (< (System/currentTimeMillis) end) (Thread/sleep 10) (recur))))))
+
 (deftest absent-when-nothing-holds-it
   (is (nil? (activity/read-live :nido "ws-1")))
   (is (false? (activity/held? :nido "ws-1"))))
@@ -148,15 +154,21 @@
               (is (= :still-running (deref stopped 0 :still-running))))))))))
 
 (deftest a-renewal-the-core-takes-and-never-answers-keeps-the-claim
-  (let [stopped (promise)]
-    (binding [activity/*lease-ms* 400 activity/*renew-ms* 100]
-      (with-redefs [client/command! (renewing #(do (Thread/sleep 60000) (client/unavailable "/stalled")))]
-        (activity/with-claim :nido "ws-6" base
-          (fn []
-            (activity/on-lapse! #(deliver stopped :ended))
-            (is (= :still-running (deref stopped 1000 :still-running))
-                "a core that does not answer is waited out, never read as a refusal")
-            (is (false? (activity/lapsed?)))))))))
+  ;; The stuck renewal is held until the test ends, not for a fixed minute: a thread left sleeping
+  ;; outlives the test into every namespace after it.
+  (let [stopped (promise)
+        unstick (promise)]
+    (try
+      (binding [activity/*lease-ms* 400 activity/*renew-ms* 100]
+        (with-redefs [client/command! (renewing #(do (deref unstick 60000 nil)
+                                                     (client/unavailable "/stalled")))]
+          (activity/with-claim :nido "ws-6" base
+            (fn []
+              (activity/on-lapse! #(deliver stopped :ended))
+              (is (= :still-running (deref stopped 1000 :still-running))
+                  "a core that does not answer is waited out, never read as a refusal")
+              (is (false? (activity/lapsed?)))))))
+      (finally (deliver unstick true)))))
 
 (deftest a-renewal-refused-after-an-outage-lapses-and-says-since-when
   (let [stopped (promise)
@@ -204,8 +216,7 @@
   (binding [activity/*lease-ms* 200 activity/*renew-ms* 60000]
     (activity/with-claim :nido "ws-8" base
       (fn []
-        (Thread/sleep 300)
-        (is (true? (activity/lapsed?))
+        (is (true? (wait-until activity/lapsed? 5000))
             "admission reads the deadline itself, not only the heartbeat's mark")))))
 
 (deftest a-dead-holders-claim-lapses-without-anyone-releasing-it
@@ -213,7 +224,7 @@
     (client/command! k "dead" {:command :take-review-claim :run-id "dead" :kind :diff-review
                                :now (System/currentTimeMillis) :lease-ms 300})
     (is (activity/refused? (activity/with-claim :nido "ws-5" base (constantly :ran))))
-    (Thread/sleep 400)
+    (is (wait-until #(nil? (activity/read-live :nido "ws-5")) 5000))
     (is (nil? (activity/read-live :nido "ws-5")))
     (is (= :ran (activity/with-claim :nido "ws-5" base (constantly :ran))))))
 

@@ -53,16 +53,22 @@
                       (str "trap 'sleep " secs "; exit 0' TERM; while :; do sleep 0.1; done")))))
 
 (deftest a-wrapper-ending-what-it-runs-is-not-killed-under-it
-  (testing "stopped at this process's exit"
-    (let [proc (slow-to-stop)]
-      (future (nprocess/with-child-registered proc #(Thread/sleep 60000)))
-      (Thread/sleep 300)
-      (nprocess/stop-live-children!)
-      (is (= 0 (.waitFor proc)) "it ended on its own, not killed")))
-  (testing "stopped past its budget"
-    (let [proc (slow-to-stop)]
-      (Thread/sleep 300)
-      (is (= 0 (:exit (nprocess/wait-within! proc 100))) "it ended on its own, not killed"))))
+  ;; The two stops share nothing — only the first child is registered — so they wait out the
+  ;; wrapper's grace side by side rather than one after the other.
+  (let [at-exit   (future
+                    (let [proc (slow-to-stop)]
+                      (future (nprocess/with-child-registered proc #(Thread/sleep 60000)))
+                      (Thread/sleep 300)
+                      (nprocess/stop-live-children!)
+                      (.waitFor proc)))
+        on-budget (future
+                    (let [proc (slow-to-stop)]
+                      (Thread/sleep 300)
+                      (:exit (nprocess/wait-within! proc 100))))]
+    (testing "stopped at this process's exit"
+      (is (= 0 @at-exit) "it ended on its own, not killed"))
+    (testing "stopped past its budget"
+      (is (= 0 @on-budget) "it ended on its own, not killed"))))
 
 ;; ── What this process puts on the record before it stops them ───────────────
 
