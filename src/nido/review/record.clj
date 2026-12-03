@@ -1718,7 +1718,7 @@
             []
             decisions)))
 
-(declare run-gate-pick? clause-ref)
+(declare run-gate-pick? clause-ref named-clauses)
 
 (defn- chain-head
   "The entry that names the question decision `d` asks: the first of the chain it re-poses."
@@ -3222,27 +3222,25 @@
 
 (defn- person-marked
   "On an :ask, `findings` with every one only a person can repair marked :for-person — beside the
-   judge's own marks, never against them but in one case.
+   judge's own marks, never against them.
 
-   A finding on a claim the judge named whole for :asks (`whole`) waits for the answer whatever the
-   judge marked: the answer decides that claim, and an amender repairing it meanwhile grows what the
-   question asks about. Two cases are marked only where the judge gave no mark: a finding on a claim
-   the judge named by clause key (`about` holds every claim named either way), whose other clauses
-   may carry a derivable defect, and one citing the `intent`'s goal or a done-when (`quotes?`),
-   whose remainder is an edit of a record no amender may write — a goal-served finding cites the
-   goal by construction. There the judge's explicit for_person false wins, and the finding keeps
-   :judge-marked false, so the disagreement is on the record rather than resolved."
-  [findings about whole intent]
+   A finding the judge gave no mark is the person's when it is on a claim the ask names (`about`,
+   whole or by clause key), or when it cites the `intent`'s goal or a done-when (`quotes?`), whose
+   remainder is an edit of a record no amender may write — a goal-served finding cites the goal by
+   construction. The judge's explicit for_person false wins, and where one of those would have
+   taken the finding it keeps :judge-marked false, so the disagreement is on the record rather than
+   resolved. A derivable finding on an asked claim goes to the amender held to what the question
+   names of that claim (`asked-scope`, `asked-moves`)."
+  [findings about intent]
   (let [passages (into [] (remove str/blank?) (cons (:goal intent) (:done-when intent)))]
     (mapv (fn [f]
             (let [person? (or (contains? about (:claim-id f))
                               (some (fn [c] (some #(quotes? c %) passages)) (:cites f)))]
               (cond
-                (:for-person f)                  f
-                (contains? whole (:claim-id f))  (-> f (dissoc :judge-marked) (assoc :for-person true))
-                (false? (:judge-marked f))       (cond-> f (not person?) (dissoc :judge-marked))
-                person?                          (assoc f :for-person true)
-                :else                            f)))
+                (:for-person f)            f
+                (false? (:judge-marked f)) (cond-> f (not person?) (dissoc :judge-marked))
+                person?                    (assoc f :for-person true)
+                :else                      f)))
           findings)))
 
 (defn- owed-not-asked
@@ -3416,7 +3414,7 @@
           ;; recommendation every finding is the amender's, whatever the judge marked.
           (and (not= :proceed r) (seq findings))
           (assoc :findings (if (= :ask r)
-                             (person-marked findings about-ids (into #{} (keep #(let [[id n] (clause-ref %)] (when-not n id))) about) intent)
+                             (person-marked findings about-ids intent)
                              (mapv #(dissoc % :for-person :judge-marked) findings)))
           (= :ask r)                             (owed-not-asked about-ids intent)
           (and (= :ask r) (seq about))           (assoc :asks-about (vec (sort about)))
@@ -9938,8 +9936,9 @@
    only it moves the citation. `:intent` is `discover-intent`'s, the goal the judge derived
    goal-served against: an amender not shown it narrowed a claim to an `accepted limit` a done-when
    rules out, and rounds went on re-deriving the ask. `:refuted-with` is `refutations` over the
-   design's lineage (`refutations-block`). `:asks-about` is the claim ids the person's question is
-   about that no numbered line asks to have repaired (`asked-scope` :held): the amender is told to
+   design's lineage (`refutations-block`). `:asks-about` is the claims the person's question is
+   about that no numbered line asks to have repaired (`asked-scope` :held), each by id, or by the
+   clause keys the question named it by, rendered with their text: the amender is told to
    leave them as they stand, since a sweep that restates one answers the question, and to say under
    :standing-ask how a repair bears on one. `:asks-repaired` is the asked claims a numbered line
    does hand it, `[{:id :clauses}]`, :clauses the text of each clause the question named when it
@@ -10109,12 +10108,19 @@
    (when-not (str/blank? (str asks))
      (str "\n\nWHAT THE JUDGE LEFT FOR A PERSON — not yours to answer:\n  " asks "\n"
           (when (seq asks-about)
-            (str "\nIt is about " (str/join ", " (map #(str "[" % "]") asks-about)) ". Leave each of them\n"
-                 "exactly as it stands — not restated, narrowed or dropped, and not repaired by the\n"
-                 "sweep either, even where a repair you make leaves one stale or false: rewording\n"
-                 "the claim a question is about is answering the question. Name it under\n"
-                 ":standing-ask instead, saying how your repair bears on it. nido refuses an\n"
-                 "amendment that changes one.\n"))
+            (let [keyed (keep (fn [k] (let [[id n] (clause-ref k)]
+                                        (when-let [t (and n (first (named-clauses design id [n])))]
+                                          (str "  [" k "] " t "\n"))))
+                              asks-about)]
+              (str "\nIt is about " (str/join ", " (map #(str "[" % "]") asks-about)) ". Leave each of them\n"
+                   "exactly as it stands — not restated, narrowed or dropped, and not repaired by the\n"
+                   "sweep either, even where a repair you make leaves one stale or false: rewording\n"
+                   "what a question is about is answering the question. Name it under\n"
+                   ":standing-ask instead, saying how your repair bears on it. nido refuses an\n"
+                   "amendment that changes one.\n"
+                   (when (seq keyed)
+                     (str "A key names one clause of its claim, word for word; the claim's other clauses\n"
+                          "are yours:\n" (str/join keyed))))))
           (when (seq asks-repaired)
             (str "\nA numbered line hands you "
                  (str/join ", " (map #(str "[" (:id %) "]") asks-repaired))
@@ -10944,15 +10950,20 @@
 
      :held      asked claims no numbered line hands the amender — left exactly as they stand
      :repaired  asked claims a numbered line also hands it, for a derivable defect — keyed to it,
-                or routed through it (:routed-claim, `routing-attributed`): repaired, but never by
-                answering the question (`asked-moves`)
-     :clauses   for a :repaired claim the ask named only by clause key (`clause-ref`), the clauses
-                it named. One named whole, or by id beside a key, has no entry.
+                routed through it (:routed-claim, `routing-attributed`), or citing one of its clause
+                keys: repaired, but never by answering the question (`asked-moves`)
+     :clauses   for an asked claim the ask named only by clause key (`clause-ref`), the clauses it
+                named: what the question freezes of it. One named whole, or by id beside a key,
+                has no entry.
 
    Empty on a decision that carries no question."
   [ctx]
   (let [ids      #(cons (:claim-id %) (:claim-ids %))
-        repaired (into #{} (comp (mapcat #(cons (:routed-claim %) (ids %))) (map slug)) (:findings ctx))
+        keyed    #(map second (re-seq #"(?<![\w-])([\w-]+)#\d+" (str/join "\n" (cons (:claim %) (:cites %)))))
+        repaired (into #{} (comp (remove :for-person)
+                                 (mapcat #(concat (cons (:routed-claim %) (ids %)) (keyed %)))
+                                 (map slug))
+                       (:findings ctx))
         refs     (into [] (comp (map slug) (remove str/blank?) (map clause-ref))
                        (concat (get-in ctx [:record :asks-about])
                                (map str (mapcat ids (:asked-findings ctx)))
@@ -10962,7 +10973,7 @@
     {:held     (vec (remove repaired asked))
      :repaired (vec (filter repaired asked))
      :clauses  (reduce (fn [m [id n]]
-                         (cond-> m (and n (repaired id) (not (whole id))) (update id (fnil conj (sorted-set)) n)))
+                         (cond-> m (and n (not (whole id))) (update id (fnil conj (sorted-set)) n)))
                        {} refs)}))
 
 (defn- named-clauses
@@ -10977,9 +10988,9 @@
    `scope` (`asked-scope`) and `standing`, the ids the amender named under :standing-ask: one
    `{:id :clause?}` per claim, nil when it moves none.
 
-   A :held claim changed or dropped is one. So is a :repaired claim that lost a clause the question
-   named, word for word — its other clauses are the repair's. And a :repaired claim the question
-   names whole, changed without the amender saying under :standing-ask how the change bears on the
+   A :held claim changed or dropped is one, and an asked claim that lost a clause the question named,
+   word for word — when the question named clauses, the rest of the claim is the repair's and the
+   sweep's. And a :repaired claim the question names whole, changed without the amender saying under :standing-ask how the change bears on the
    question: nido cannot tell the repair's clause from the question's, and one whose repair can
    only answer the question is left as it stands, its line under :out-of-reach.
 
@@ -10991,19 +11002,21 @@
         moved (into #{} (map slug) (concat changed dropped))
         now   #(into #{} (map :text) (subject-clauses (get (settled/subjects record) %)))]
     (not-empty
-     (into (mapv (fn [id] {:id id}) (filter moved held))
+     (into []
            (keep (fn [id]
-                   (if-let [ns (get clauses id)]
-                     (when (and (moved id) (not-every? (now id) (named-clauses prev id ns)))
-                       {:id id :clause? true})
-                     (when (and (moved id) (not (contains? standing id)))
-                       {:id id}))))
-           repaired))))
+                   (when (moved id)
+                     (if-let [ns (get clauses id)]
+                       (when (not-every? (now id) (named-clauses prev id ns))
+                         {:id id :clause? true})
+                       (when (or (some #{id} held) (not (contains? standing id)))
+                         {:id id})))))
+           (concat held repaired)))))
 
 (defn- asked-refusal
   "What the ledger-style refusal of an amendment that `asked-moves` found moving `moves` says."
   [moves {:keys [repaired]}]
-  (let [[mine theirs] ((juxt filter remove) #(some #{(:id %)} repaired) moves)
+  (let [[clause whole] ((juxt filter remove) :clause? moves)
+        [mine theirs] ((juxt filter remove) #(some #{(:id %)} repaired) whole)
         ids #(str/join ", " (map (fn [m] (str "[" (:id m) "]")) %))]
     (str "it changes "
          (str/join "; and "
@@ -11011,12 +11024,12 @@
                      (seq theirs)
                      (conj (str (ids theirs) " — what the person's question is about, which is theirs to"
                                 " answer. Put each back exactly as it stands in the design you were given"))
-                     (seq (filter :clause? mine))
-                     (conj (str "a clause the person's question names in " (ids (filter :clause? mine))
+                     (seq clause)
+                     (conj (str "a clause the person's question names in " (ids clause)
                                 ". Put each named clause back word for word; the rest of the claim is"
                                 " yours to repair"))
-                     (seq (remove :clause? mine))
-                     (conj (str (ids (remove :clause? mine)) ", which a numbered line hands you and the"
+                     (seq mine)
+                     (conj (str (ids mine) ", which a numbered line hands you and the"
                                 " person's question is about whole. Put each back exactly as it stands;"
                                 " its line goes to the person with their question"))))
          ", and keep the rest of your repair")))
@@ -11383,7 +11396,9 @@
       :recommend recommend
       :reason (get-in ctx [:record :reason])
       :asks (get-in ctx [:record :asks])
-      :asks-about (:held (asked-scope ctx))
+      :asks-about (let [{:keys [held clauses]} (asked-scope ctx)]
+                    (into [] (mapcat (fn [id] (if-let [ns (get clauses id)] (map #(str id "#" %) ns) [id])))
+                          held))
       :asks-repaired (let [{:keys [repaired clauses]} (asked-scope ctx)]
                        (mapv (fn [id] (cond-> {:id id}
                                         (get clauses id) (assoc :clauses (named-clauses prev id (get clauses id)))))

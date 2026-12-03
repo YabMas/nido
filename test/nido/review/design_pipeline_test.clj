@@ -3187,7 +3187,43 @@
             "a repair that rewrites the clause the question is about answers it, and is handed back")
         (is (nil? (:status out)))
         (is (= other (read-string appended))
-            "a repair of the claim's other clause is the amender's, and lands")))))
+            "a repair of the claim's other clause is the amender's, and lands")))
+    ;; Watched (ws-20261117-d48f57, review-analysis-5b2252e9): a derivable finding naming the asked
+    ;; claim only by a clause key carried no claim id, so the question froze all of the claim and the
+    ;; repair reached the person as a question.
+    (testing "a line citing only a clause key hands the claim over, the named clauses held"
+      (let [prompts (atom [])
+            fixed   (restating two-clause-design "keyed-on-medium"
+                               "Resolution is keyed on medium, read once. A missing medium falls back to 512px.")
+            cited   {:check :goal-served :status :broken
+                     :cites ["keyed-on-medium#1: Resolution is keyed on medium."] :claim "it is read twice"}
+            [out appended]
+            (with-amend {:prev two-clause-design :prompts prompts
+                         :writes (fn [p] (spit p (pr-str {:record fixed})))}
+                        (ctx :findings [cited]
+                             :record (assoc (decision :ask) :asks-about ["keyed-on-medium#2"])))]
+        (is (str/includes? (first @prompts) "keep these clauses word for word"))
+        (is (not (str/includes? (first @prompts) "It is about"))
+            "a claim a line hands over is not also frozen whole")
+        (is (empty? (:amend-refusals out)))
+        (is (= fixed (read-string appended)) "the repair of the cited clause lands")))
+    ;; Watched (ws-20261117-f7fd75): a question scoped to one clause froze the whole claim, and the
+    ;; amender left standing a clause the same round had refuted.
+    (testing "a claim no line hands over keeps only the clauses the question names"
+      (let [prompts (atom [])
+            swept   (restating two-clause-design "keyed-on-medium"
+                               "Resolution is keyed on medium, read once. A missing medium falls back to 512px.")
+            [out appended]
+            (with-amend {:prev two-clause-design :prompts prompts
+                         :writes (fn [p] (spit p (pr-str {:record swept})))}
+                        (ctx :findings [(assoc (check :goal-served :broken) :claim-ids ["sent-upright"])]
+                             :record (assoc (decision :ask) :asks-about ["keyed-on-medium#2"])))]
+        (is (str/includes? (first @prompts) "It is about [keyed-on-medium#2]")
+            "the amender is told the clause, not the claim")
+        (is (str/includes? (first @prompts) "  [keyed-on-medium#2] A missing medium falls back to 512px.\n"))
+        (is (empty? (:amend-refusals out)))
+        (is (nil? (:held-put-back out)) "a sweep of the clause the question does not name is the amender's")
+        (is (= swept (read-string appended)))))))
 
 ;; `ws/entries-of` of a ledger whose one entry of its kind is a person's approval of the design at
 ;; `n`, with `note`.

@@ -2166,29 +2166,46 @@
                               4 any-era)))
         "off an ask there is no question to disagree about")))
 
-(deftest a-finding-on-a-claim-the-question-governs-waits-for-the-answer
-  ;; Watched (ws-20261019-02a38d): a judge filed a refutation on an asked claim for_person false,
-  ;; though its repair waited on the scope question, and the round launched an amender instead of
-  ;; asking. Watched (ws-20261017-935d96): derivable repairs on a governed claim grew the mechanism
-  ;; the standing worth-it question asked about.
-  (let [ask (record/parse-design-decision
-             (json/generate-string
-              {:recommend "ask" :reason "r" :asks "which guarantee does the scope keep?"
-               :asks_about ["separation-holds" "split-claim#2"]
-               :checks [{:check "goal_served" :status "broken" :note "n"}]
-               :findings [{:claim-id "separation-holds" :check "" :cites ["src/a.clj:1"]
-                           :claim "the counterexample contradicts it" :evidence [] :for_person false}
-                          {:claim-id "split-claim" :check "" :cites ["src/b.clj:1"]
-                           :claim "clause 1 misses a path" :evidence [] :for_person false}]})
-             4 any-era)
-        [whole keyed] (:findings ask)]
-    (is (true? (:for-person whole)) "a claim named whole is the person's, whatever the judge marked")
-    (is (not (contains? whole :judge-marked)))
+(deftest a-judges-derivable-mark-on-an-asked-claim-stands
+  ;; Watched (review-analysis-1bed0b93, design-loop-261f15b6): a finding the judge marked for_person
+  ;; false was forced to the person because its claim was the one the ask named whole; the run ended
+  ;; asks-only and the derivable repair was deferred into the question. The amender holds the asked
+  ;; claim instead (`asked-moves`): changed only beside a :standing-ask, or left for the person.
+  (let [ask (fn [marked]
+              (record/parse-design-decision
+               (json/generate-string
+                {:recommend "ask" :reason "r" :asks "which guarantee does the scope keep?"
+                 :asks_about ["separation-holds" "split-claim#2"]
+                 :checks [{:check "goal_served" :status "broken" :note "n"}]
+                 :findings [(cond-> {:claim-id "separation-holds" :check "" :cites ["src/a.clj:1"]
+                                     :claim "the counterexample contradicts it" :evidence []}
+                              (some? marked) (assoc :for_person marked))
+                            {:claim-id "split-claim" :check "" :cites ["src/b.clj:1"]
+                             :claim "clause 1 misses a path" :evidence [] :for_person false}]})
+               4 any-era))
+        r                 (ask false)
+        [whole keyed]     (:findings r)]
+    (is (nil? (:for-person whole)) "a claim named whole keeps the judge's derivable mark")
+    (is (false? (:judge-marked whole)) "and the disagreement with the question is on the record")
     (is (nil? (:for-person keyed)) "a claim named by clause key keeps its other clauses repairable")
-    (is (= ask (report/validate-event :design-decision ask)))
+    (is (true? (:for-person (first (:findings (ask nil)))))
+        "unmarked, a finding on an asked claim waits for the answer")
+    (is (= r (report/validate-event :design-decision r)))
     (is (str/includes? (record/design-prompt {:design design})
                        "A finding\n             whose repair depends on how an open question is answered is\n             for_person")
         "a repair that waits on the answer is the person's, so the round asks rather than amends")))
+
+(deftest a-line-citing-an-asked-claims-clause-hands-the-claim-over
+  ;; Watched (ws-20261116-8a34ad, review-analysis-5b2252e9): derivable findings cited an asked
+  ;; claim's clauses but carried no claim id, so the question froze all of it.
+  (let [scope #(#'record/asked-scope {:findings % :record {:asks-about ["shape#3" "kept#1" "whole"]}})]
+    (is (= {:held ["kept" "whole"] :repaired ["shape"] :clauses {"kept" #{1} "shape" #{3}}}
+           (scope [{:check :goal-served :cites ["refutes shape#5 and other#2"] :claim "c"}]))
+        "a cited clause key repairs its claim; the question freezes only the clauses it names")
+    (is (= ["kept" "shape" "whole"] (:held (scope [{:cites ["shape#5"] :claim "c" :for-person true}])))
+        "a person's finding hands the amender nothing")
+    (is (= ["whole"] (:repaired (scope [{:cites ["whole#2"] :claim "c"}])))
+        "a claim named whole is handed over whole, held to a :standing-ask")))
 
 (deftest a-persons-finding-no-question-reaches-is-owed
   ;; On an ask about heading priority, a finding that the read code does not yet return the
