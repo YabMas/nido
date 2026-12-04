@@ -10,6 +10,7 @@
             [canvas.platform.admission :as admission]
             [canvas.platform.project :as project]
             [canvas.platform.test-slot :as test-slot]
+            [canvas.session.briefing :as briefing]
             [canvas.tasks.nido-land :as nido-land]
             [canvas.tasks.nido-test :as nido-test]))
 
@@ -65,3 +66,7 @@
 (Claim land-holds-slot
   "gate! takes the slot after its mothership check and before it fetches, prints `land · queued for the test slot …` while it waits, and holds it until origin has answered its push or it refuses, releasing it before the landing is recorded and the services are put onto it; its inner bb nido:test runs with hold-env's environment, so it runs under that hold and never waits on it. No other bb nido:land on the machine pushes main between a landing's fetch and its push."
   {:about [nido-land/nido-land nido-land/gate!] :evidence "round"})
+
+(Claim briefing-names-the-verb
+  "Every session's briefing, as render-context writes it, carries one line telling its agent to run a full test suite through nido's test verb — `nido test`, or `nido test -- <command>` — so it waits its turn for the machine's test slot."
+  {:about [briefing/session-launcher] :evidence "round"})

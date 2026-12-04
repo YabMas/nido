@@ -218,6 +218,13 @@
         (is (< (count (str/split-lines (subs doc start end))) 45)
             "the description section should be a pointer plus a summary")))))
 
+(deftest render-context-names-the-test-verb
+  (doseq [ctx [base-ctx (assoc base-ctx :profile {:services :none} :app-port nil :nrepl-port nil :pg-port nil)]]
+    (let [doc (@#'launcher/render-context ctx)]
+      (is (str/includes? doc "Run a full test suite through nido's test verb — `nido test`")
+          "every session is told to run full suites through the slot")
+      (is (str/includes? doc "`nido test -- <command>`")))))
+
 (deftest render-context-omits-section-when-briefing-absent
   (let [doc (@#'launcher/render-context (assoc base-ctx :project-briefing nil))]
     (is (not (str/includes? doc "## Project: brian"))

@@ -849,6 +849,16 @@
        "for it. If a first call times out, call again: the start goes on without it. Use\n"
        "this port, never another one a JVM is listening on.\n\n"))
 
+(def ^:private test-suite-instructions
+  "The one line every session is told about running a full test suite: through nido's test verb,
+   so it waits its turn for the machine's one test slot instead of running beside another suite."
+  (str "## Running a full test suite\n"
+       "\n"
+       "Run a full test suite through nido's test verb — `nido test` (this project's declared\n"
+       "suite), or `nido test -- <command>` — so it waits its turn for the machine's one test\n"
+       "slot instead of oversubscribing the machine beside another suite.\n"
+       "\n"))
+
 (defn- render-context
   [{:keys [project-name session-name worktree source-dir runtime-dir checkout
            app-port app-url nrepl-port pg-port jvm-on-demand?
@@ -916,6 +926,7 @@
      "- `" (nido-task "nido:session:reset") " <name>` — nuclear recovery (drops PGDATA, re-clones template)\n"
      "- `" (nido-task "nido:session:destroy") " <name>` — stop and remove the worktree\n"
      "\n"
+     test-suite-instructions
      (render-links-section links)
      (add-link-instructions))))
 
