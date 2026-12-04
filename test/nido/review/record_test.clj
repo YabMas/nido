@@ -2447,6 +2447,24 @@
     (is (not (str/includes? p "nido stops and asks")))
     (is (str/includes? p "Naming a line out of reach stops nothing"))))
 
+(deftest the-amender-may-apply-a-persons-answer-to-a-claim-they-wrote
+  ;; review-analysis-01551dce: the judge ruled a narrowing of a person-written claim ordered by
+  ;; their own answer three rounds running, and the amender filed it :out-of-reach each time —
+  ;; its prompt offered the :applies-answer declaration only on a claim a grant holds, though the
+  ;; guard accepts it on a claim a person wrote (`answer-applied`).
+  (let [prompt  #(record/design-amend-prompt {:design design :recommend :amend :reason "r" :out-path "/o"
+                                             :raised [{:check :stratified :status :broken}] :held %})
+        written (prompt {:authored ["never-kills-to-make-room"]})
+        granted (prompt {:granted ["sent-upright"]})
+        neither (prompt {})]
+    (is (str/includes? written ":as :applies-answer :answer <entry>")
+        "a person-written claim may be narrowed when a declared answer of theirs orders it")
+    (is (not (str/includes? written ":as :keeps-meaning"))
+        "a rewording is declared only on a clause a grant holds")
+    (is (str/includes? granted ":as :keeps-meaning"))
+    (is (str/includes? granted ":as :applies-answer :answer <entry>"))
+    (is (not (str/includes? neither "MAY CHANGE ONLY DECLARED")) "nothing held, nothing to declare")))
+
 (deftest the-judge-is-told-when-nobody-will-read-its-ask
   ;; A design clears on a proceed whatever it declares, and a proceed's asks reaches no report,
   ;; gate or view. Said before the judge answers, so a question the build must not start without

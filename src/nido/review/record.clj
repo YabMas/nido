@@ -11056,22 +11056,27 @@
    "decision for them, whoever ordered it: leave the claim as it stands and put the\n"
    "line under :out-of-reach. So is one that changes "
    (if-let [g (seq (:granted held))] (str/join ", " (map #(str "[" % "]") g)) "no claim")
-   ", which a grant\nholds at its text, without declaring it — or narrows or drops "
+   ", which a grant\nholds at its text, or narrows or drops "
    (if-let [a (seq (:authored held))] (str/join ", " (map #(str "[" % "]") a)) "no claim")
-   ", which a person wrote.\nAn amendment seen making one is refused.\n\n"
-   (when (seq (:granted held))
-     (str "A CLAUSE A GRANT HOLDS MAY CHANGE ONLY DECLARED. Changing a held clause —\n"
-          "clause <n> of a claim, from 1, cut at each sentence or semicolon — is allowed\n"
-          "where you declare it, one entry per changed clause, under the design's\n"
+   ", which a person wrote, without declaring it.\nAn amendment seen making one is refused.\n\n"
+   ;; The guard lets a declared :applies-answer change through on a claim a person wrote as on
+   ;; one a grant holds (`answer-applied`), so the amender is told of it for either.
+   (when (or (seq (:granted held)) (seq (:authored held)))
+     (str "A CLAUSE A PERSON GRANTED OR WROTE MAY CHANGE ONLY DECLARED. Changing such a\n"
+          "clause — clause <n> of a claim, from 1, cut at each sentence or semicolon — is\n"
+          "allowed where you declare it, one entry per changed clause, under the design's\n"
           ":held-changes:\n"
-          "  {:clause \"<claim>#<n>\" :as :keeps-meaning}   the meaning the person granted\n"
-          "                                               is unchanged — a rewording\n"
+          (when (seq (:granted held))
+            (str "  {:clause \"<claim>#<n>\" :as :keeps-meaning}   the meaning the person granted\n"
+                 "                                               is unchanged — a rewording of a\n"
+                 "                                               clause a grant holds\n"))
           "  {:clause \"<claim>#<n>\" :as :applies-answer :answer <entry>}\n"
           "                                               a person's answer at that entry\n"
-          "                                               orders this change\n"
-          "This holds of a held clause a person also wrote, or a question stands over: declared,\n"
-          "its change goes to the next judge, not back.\n"
-          "The next judge rules each declaration; one it refutes goes back as granted. An\n"
+          "                                               orders this change — a narrowing\n"
+          "                                               of a claim they wrote included\n"
+          "This holds of a clause a question stands over too: declared, its change goes to\n"
+          "the next judge, not back.\n"
+          "The next judge rules each declaration; one it refutes goes back as it stood. An\n"
           "undeclared change to a held clause is refused back to you once, naming the\n"
           "clause; still undeclared, nido puts it back and the finding stays yours.\n\n"))
    "THE CURRENT DESIGN:\n\n" (pr-str (ws/unstamp design))
