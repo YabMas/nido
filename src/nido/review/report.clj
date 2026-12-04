@@ -1620,6 +1620,25 @@
     (forced-terminal report interrupted-status at)
     (orphaned report observed-at)))
 
+(defn ^{:malli/schema [:=> [:cat :ReviewReport :map] :ReviewReport]}
+  recorded-ending
+  "`report` closed with the ending its run recorded on the workstream — `entry`, the run's own
+   `:review` — for a run that wrote that record and stopped before its stream ended.
+
+   The status, the round count and the fix attempts are the entry's. The report folded only what
+   its stream kept, which can stop rounds short of the end the run reached and wrote down."
+  [report entry]
+  (let [{:keys [rounds fix-attempts]} entry
+        status (name (:status entry))
+        at     (str (:at entry))]
+    (cond-> (assoc report
+                   :status   status
+                   :ended-at at
+                   :summary  (cond-> {:rounds rounds :final-status status}
+                               fix-attempts (assoc :fix-attempts fix-attempts)))
+      (in-flight report) (update-in [:rounds (dec (count (:rounds report)))]
+                                    close-unfinished-round status at nil))))
+
 (defn- phase-named [round n] (last (filter #(= n (:phase %)) (:phases round))))
 
 (def ^:private amend-phase "amend")

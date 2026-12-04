@@ -520,6 +520,32 @@
           its successor finished would hand the next run the dead one's rows")
      (is (= "superseded" (get-in (read-back "review-dead") [:review-entry :ledger]))))))
 
+(deftest a-run-that-recorded-its-own-ending-is-closed-with-it
+  ;; review-a316b283 wrote :review :escalated over 4 rounds, then died before its stream ended; the
+  ;; settle read its own record as a newer one and published it superseded, orphaned in 2 rounds.
+  (in-tmp-ws
+   (fn [ws-id]
+     (write-run! (assoc (report-in "review-dead" tree killed-mid-fix)
+                        :started-at "2020-01-01T00:00:00Z")
+                 (* 5 60 1000))
+     (ws/append-entry! :brian ws-id {:kind :review}
+                       (pr-str {:format :review-report :status :escalated :base "main"
+                                :base-rev nil :rounds 4 :fix-attempts 3 :defects-settled 7
+                                :findings-remaining 0 :report-path nil :run-id "review-dead"}))
+     (reconcile/settle! {:cwd tree :run-id "review-mine"})
+     (let [r (read-back "review-dead")]
+       (is (= "escalated" (:status r)))
+       (is (= 4 (get-in r [:summary :rounds])) "the rounds the run counted, not the ones its stream kept")
+       (is (= "appended" (get-in r [:review-entry :ledger])))
+       (is (not= "running" (get-in r [:rounds 0 :status])) "no phase is left drawn as running"))
+     (is (nil? (ws/latest-entry :brian ws-id :review-settled))
+         "its own record already stands; a reconstruction beside it would replace it"))))
+
+(deftest a-runs-own-record-is-not-a-newer-one
+  (with-redefs [stages/last-review (fn [_ _] {:at "2026-12-01T23:53:46Z" :run-id "review-a"})]
+    (is (false? (#'reconcile/newer-review? :brian "ws-1" "2026-12-01T20:00:00Z" "review-a")))
+    (is (true? (#'reconcile/newer-review? :brian "ws-1" "2026-12-01T20:00:00Z" "review-b")))))
+
 (deftest what-the-last-run-left-is-carried-unaged-through-a-run-that-stopped
   (in-tmp-ws
    (fn [ws-id]

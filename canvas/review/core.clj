@@ -268,6 +268,12 @@
      person's decision and a crash leave the same report."
     {:signature [:=> [:catn [:report ReviewReport] [:observed-at :string]] ReviewReport]
      :delegates [orphaned]})
+  (Operation recorded-ending
+    "The report closed with the ending its run recorded on the workstream — the run's own
+     `:review` — for a run that wrote that record and stopped before its stream ended. Its status,
+     rounds and fix attempts are the record's: the report folded only what its stream kept."
+    {:signature [:=> [:catn [:report ReviewReport] [:entry :map]] ReviewReport]
+     :delegates [in-flight]})
   (Operation as-final
     "The loop's terminal value, rebuilt from the rounds a report folded, for a run that never
      returned its own — rulings joined back onto what they ruled, and the repairs each round

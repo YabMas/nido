@@ -343,19 +343,31 @@
       where            (assoc :stopped where)
       design           (assoc :design {:seq design}))))
 
+(defn- own-review
+  "The `:review` run `run-id` recorded on `ws-id` itself, as it finished — nil when it wrote none.
+   A run can write that record and stop before its loop stream ends; it is then settled like any
+   dead run, but what it recorded is its ending."
+  [project ws-id run-id]
+  (when (and project ws-id run-id)
+    (try (->> (ws/entries-of project ws-id :review)
+              (filter #(= (str run-id) (str (:run-id %))))
+              last)
+         (catch Exception _ nil))))
+
 (defn- newer-review?
-  "Whether `ws-id` already holds a review record written after this run started.
+  "Whether `ws-id` already holds a review record another run wrote after run `run-id` started.
 
    Then this run is not the last word on the workstream and must not become it:
    `stages/prior-open` reads the newest entry, so appending a run that died
    before its successor finished would hand the next run the dead one's rows in
    place of the live one's. What the successor did not inherit is lost either
    way; the newer record is the truer of the two."
-  [project ws-id started-at]
+  [project ws-id started-at run-id]
   (boolean
-   (when-let [last-at (:at (stages/last-review project ws-id))]
-     (try (.isAfter (java.time.Instant/parse last-at) (java.time.Instant/parse started-at))
-          (catch Exception _ true)))))
+   (when-let [{last-at :at :as last} (stages/last-review project ws-id)]
+     (when (and last-at (not= (str run-id) (str (:run-id last))))
+       (try (.isAfter (java.time.Instant/parse last-at) (java.time.Instant/parse started-at))
+            (catch Exception _ true))))))
 
 (def ^:private design-seq-stamped-from
   "When a review phase started carrying the :design-seq its reviewers judged against. A report of a
@@ -415,7 +427,7 @@
       {:ledger :no-workstream}
       (try
         (cond
-          (newer-review? project reviewed-ws-id started-at)
+          (newer-review? project reviewed-ws-id started-at (:run-id entry))
           {:ledger :superseded :ws-id reviewed-ws-id
            :because "the workstream holds a review record written after this run started"}
 
@@ -506,7 +518,8 @@
    reviewed, and OFFER it to the analysis.
 
    `:interrupted` when the run's own shutdown hook stamped the stop, `:orphaned`
-   otherwise — see `report/settled`. A report the hook already sealed keeps the
+   otherwise — see `report/settled` — unless the run recorded its own `:review` before its
+   stream ended (`own-review`): that record is its ending and its entry, and nothing is appended. A report the hook already sealed keeps the
    status it has, and is not offered to the analysis: settling it adds only the
    entry, which is all a person's stop outside `fix` ever lacked. The report is stamped with who settled it
    and when, under `:settled`, because it is sealed here by code that is not
@@ -532,12 +545,19 @@
   ([{:keys [run-id loop-key report in-flight] :as orphan} reviewed analyse?]
    (try
      (let [open?    (= "running" (:status report))
-           post     (-> (cond-> report open? (report/settled (observed-at orphan)))
+           {:keys [reviewed-project reviewed-ws-id]} reviewed
+           own      (own-review (some-> reviewed-project keyword) reviewed-ws-id run-id)
+           post     (-> (cond
+                          own   (report/recorded-ending report own)
+                          open? (report/settled report (observed-at orphan))
+                          :else report)
                         (assoc :settled {:at        (str (Instant/now))
                                          :machinery (provenance/loaded-from)}))
            prior    (or (some-> (get-in report [:target :cwd]) stages/prior-open) [])
-           entry    (settled-entry report post prior run-id)
-           recorded (append-settled! entry reviewed (:started-at report))
+           entry    (or own (settled-entry report post prior run-id))
+           recorded (if own
+                      {:ledger :appended :ws-id reviewed-ws-id}
+                      (append-settled! entry reviewed (:started-at report)))
            post     (report/with-review-entry post recorded)
            o        (assoc orphan :report post :entry entry :recorded recorded
                            :wrote? (when-let [f (:fixing in-flight)]
