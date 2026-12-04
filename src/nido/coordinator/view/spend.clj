@@ -966,16 +966,35 @@
     (vec (concat (some-> (last (filter #(< % from) all)) vector)
                  (filter #(and (<= from %) (< % to)) all)))))
 
+(defn- parsed!
+  "`span` (a `store/read-span` answer) as it is, or a throw naming the first row it hands on whole
+   that does not parse — a time that is not an integer, or a value that is not a number: the store
+   passes such a row on for its reader to list, and a reader of spend reads its series whole or
+   says it could not, never a part of them as if it were all."
+  [root span]
+  (let [whole? (fn [x] (and (int? (:t x))
+                            (if (contains? x :count)
+                              (every? #(number? (get x %)) [:min :max :sum :count :last])
+                              (number? (:v x)))))]
+    (doseq [[k xs] (:series span)
+            x xs
+            :when (not (whole? x))]
+      (throw (ex-info (str "store " root " holds a row that does not parse: " (pr-str k) " " (pr-str x))
+                      {:root root :series k :row x})))
+    span))
+
 (defn- read-agent-span
   "The agent series over [from, to) at `root`, read from the tier `store/read-span` takes for the
    window; from a bucketed tier, every bucket that overlaps it — the one holding `from` and the one
-   holding `to` included — so `cut-to` can place each reading by its pass's own time."
+   holding `to` included — so `cut-to` can place each reading by its pass's own time. Throws on a
+   row that does not parse (`parsed!`)."
   [root from to]
   (let [s (store/read-span root from to {:unit-prefix "agent"})
         g (grain (:tier s))]
-    (if (= :raw (:tier s))
-      s
-      (store/read-span root (* g (quot from g)) (* g (quot (+ to g -1) g)) {:tier (:tier s) :unit-prefix "agent"}))))
+    (parsed! root
+             (if (= :raw (:tier s))
+               s
+               (store/read-span root (* g (quot from g)) (* g (quot (+ to g -1) g)) {:tier (:tier s) :unit-prefix "agent"})))))
 
 (defn- held-to
   "Where `span`, read from a bucketed tier, stops holding the passes the store has read: the end of
