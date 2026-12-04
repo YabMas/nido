@@ -3648,7 +3648,7 @@
                {:id "q2" :question "May alternatives show as their own questions?"}]})
 
 (deftest a-blocker-asking-several-is-answered-together-and-never-by-reply
-  (is (= [{:id :answer-questions :label "Send answers" :kind :mutation :style :primary :seq 5 :words? true}]
+  (is (= [{:id :answer-questions :label "Send answers" :kind :mutation :style :primary :seq 5 :notes? true}]
          (work/gate-actions :in-progress true nil {:report-format :blocker :several? true :seq 5
                                                    :awaiting :answer-blocker}))
       "parked or not, a card's per-question answers are sent together — no whole-blocker Reply")

@@ -454,10 +454,11 @@
          actions
          (if several?
            (conj (filterv #(not= :reply (:id %)) actions)
-                 ;; :words? — the resolver records a question's answer in words, so the card offers a
-                 ;; words field for a question without options. No other submit reads words back.
+                 ;; :notes? — the resolver records a comment per question (`questions-answer`), so
+                 ;; the card offers every question a field for the person's own words beside its
+                 ;; options: each is answered by a choice, by words, both, or left open.
                  (cond-> {:id :answer-questions :label "Send answers" :kind :mutation :style :primary
-                          :words? true}
+                          :notes? true}
                    entry-seq (assoc :seq entry-seq)))
            actions)]
      (if bare?
@@ -4408,7 +4409,9 @@
   "Record the person's answer to the blocker the ledger owes (`pipeline/owed-blocker`) as their
    :blocker-answered work record: the branch `action-id` letters, the answer to each of its
    several questions (`:answer-questions`, `payload` {:seq :answers}), or their words (:reply).
-   A lettered or several-question click must name that blocker's :seq, else it is stale. Every
+   A branch clicked is recorded with its letter and label, its words the label — on a design run's
+   stop blocker (:design-ask) the question with the label, since the next design round reads the
+   words alone. A lettered or several-question click must name that blocker's :seq, else it is stale. Every
    branch the answer chooses (`chosen-options`) hands the core the :grants it carries, as the
    person's. Answers {:decision :answered-unresumed}."
   [project ws-id action-id payload]
@@ -4418,9 +4421,14 @@
         report (report-at project ledger entries n)
         at     (click-seq payload)
         chosen (chosen-options report action-id payload)
+        label  (when (option-action? action-id) (some-> (first chosen) :label str str/trim not-empty))
         answer (cond
                  (= :reply action-id)            (some-> (click-text payload) str str/trim not-empty)
-                 (option-action? action-id)      (some-> (first chosen) :label str str/trim not-empty)
+                 ;; A design run's stop is answered for its next round, which reads the words alone:
+                 ;; they name the question the branch answers as well as the branch.
+                 (and label (:design-ask report))
+                 (str (some-> (:question (first (report/blocker-questions report))) str str/trim) " — " label)
+                 label                           label
                  (= :answer-questions action-id) (questions-answer {:questions (report/blocker-questions report)}
                                                                    (:answers payload)))]
     (cond
@@ -4432,8 +4440,13 @@
       (if (cws/appending! p ws-id
                           (fn [{:keys [append!]}]
                             (when (= n (pipeline/owed-blocker p ws-id))
+                              ;; A branch clicked is recorded as the branch: its letter and label
+                              ;; beside the words, which is what a reader keyed on the branch
+                              ;; (a retry's Try again, a run-gate pick) reads.
                               (append! {:kind :blocker-answered}
-                                       (pr-str {:format :blocker-answered :blocker-seq n :summary answer})))))
+                                       (pr-str (cond-> {:format :blocker-answered :blocker-seq n :summary answer}
+                                                 label (assoc :letter (nth report/option-letters (option-index action-id))
+                                                              :label label)))))))
         (do (doseq [g (distinct (mapcat :grants chosen))]
               (wcore/act! p ws-id {:command :give-grant :grant g :by "person"}))
             {:decision :answered-unresumed})

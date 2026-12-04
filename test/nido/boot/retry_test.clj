@@ -234,6 +234,49 @@
                 (is (= 1 (count fresh)) "the renewed attempt actually runs: a new turn in the core")
                 (is (= fresh [(:turn (:target r'))]) "and it is the turn the record awaits")))))))))
 
+(deftest try-again-clicked-on-the-dashboard-renews-the-attempts
+  ;; The gate records a branch clicked with its letter and label, which is what the retry pass
+  ;; reads. Recorded as its words alone, a Try again clicked there read as no branch at all: the
+  ;; reaction stayed :exhausted and the person was asked the same question again.
+  (with-home
+    (fn [c]
+      (retry/register-settled! :triage-bug work/triage-settled?)
+      (let [t (tbp triage)]
+        (deliver! "page-1@E1")
+        (intake/dispatch-claims! t)
+        (fail-through-cap! c t)
+        (let [r (the-record)
+              n (last (:blockers r))]
+          (is (= :exhausted (:state r)))
+          (is (= n (pipeline/owed-blocker :brian (:owner r))))
+          (is (= :answered-unresumed
+                 (:decision (with-redefs [work/live-session-names (constantly #{})]
+                              (work/resolve-gate! :brian (:owner r) :option-a {:seq n})))))
+          (is (= {:letter "A" :label "Try again" :summary "Try again"}
+                 (select-keys (last (ws/entries-of :brian (:owner r) :blocker-answered)) [:letter :label :summary]))
+              "the branch, recorded as the branch")
+          (let [blockers (count (ws/entries-of :brian (:owner r) :blocker))]
+            (intake/retry-pass! t)
+            (let [r' (the-record)]
+              (is (= :pending (:state r')) "Try again renews the reaction's attempts")
+              (is (= 1 (:attempts r')) "and a further attempt is made at once")
+              (is (= blockers (count (ws/entries-of :brian (:owner r) :blocker)))
+                  "the person is not asked again"))))))))
+
+(deftest let-it-be-clicked-on-the-dashboard-drops-the-reaction
+  (with-home
+    (fn [c]
+      (retry/register-settled! :triage-bug work/triage-settled?)
+      (let [t (tbp triage)]
+        (deliver! "page-1@E1")
+        (intake/dispatch-claims! t)
+        (fail-through-cap! c t)
+        (let [r (the-record)]
+          (with-redefs [work/live-session-names (constantly #{})]
+            (work/resolve-gate! :brian (:owner r) :option-b {:seq (last (:blockers r))}))
+          (intake/retry-pass! t)
+          (is (= :dropped (:state (the-record)))))))))
+
 (deftest closing-the-owner-settles-a-pending-reaction
   (with-home
     (fn [c]

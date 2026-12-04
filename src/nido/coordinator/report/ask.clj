@@ -101,7 +101,7 @@
                      :questions (str "Accepts the triage verdict with the fixes you chose and writes it to "
                                      "the ticket; a question you left open is left to whoever builds it.")
                      "Accepts the triage verdict and writes it to the ticket, leaving the fix's direction open.")
-     :answer-questions (str "Records your answer to each question — a choice, your words, or left open. "
+     :answer-questions (str "Records your answer to each question — a choice, your words, both, or left open. "
                             "A session parked on them resumes with every answer; otherwise they wait on "
                             "the ledger for whoever takes the workstream up next.")
      :defer        (str "Accepts the triage verdict and writes it to the ticket, leaving every question "
