@@ -100,3 +100,32 @@
             (is (= [{:file "." :why "the turn's directory does not list"}] (:unreadable r))
                 "its runs could not be told, and it says so"))
           (finally (fs/set-posix-file-permissions d "rwx------")))))))
+
+(deftest a-turn-whose-directory-cannot-be-looked-at-is-named
+  ;; File.exists answers false behind an ancestor that denies search: read as absent, the turn
+  ;; would have no conversation and no runs and say nothing of it.
+  (with-root
+    (fn [root]
+      (put! root "ws-1" "t-1" "claude-session-id" "conv-abc\n")
+      (put! root "ws-1" "t-1" "run-1" "launched" "1000")
+      (let [ws (io/file root "ws-1")]
+        (fs/set-posix-file-permissions ws "rw-------")
+        (try
+          (let [facts (turn/run-facts root "ws-1" "t-1")]
+            (is (= [] (:runs facts)))
+            (is (= #{"." "claude-session-id"} (set (map :file (:unreadable facts))))
+                "the directory and the conversation it keeps, named"))
+          (finally (fs/set-posix-file-permissions ws "rwx------")))))))
+
+(deftest a-run-whose-directory-cannot-be-looked-at-is-named
+  (with-root
+    (fn [root]
+      (put! root "ws-1" "t-1" "run-1" "launched" "1000")
+      (put! root "ws-1" "t-1" "run-2" "launched" "3000")
+      (let [t (io/file root "ws-1" "t-1")]
+        ;; listable, not searchable: the runs are listed and none can be looked at
+        (fs/set-posix-file-permissions t "r--------")
+        (try
+          (let [facts (turn/run-facts root "ws-1" "t-1")]
+            (is (= #{"run-1" "run-2" "claude-session-id"} (set (map :file (:unreadable facts))))))
+          (finally (fs/set-posix-file-permissions t "rwx------")))))))

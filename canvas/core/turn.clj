@@ -45,7 +45,8 @@
      key — as its directory holds them, for a reader of what the turn spent: each run's
      number, when it was launched, when its stream was last written and whether it ended asking;
      and the conversation the executor ran the turn in, as the executor recorded it — nil where
-     it recorded none; and every file the directory holds that does not read, with why."
+     it recorded none — nil only where it is known not to exist; and every path in the directory,
+     the directory itself included, that could not be looked at or does not read, with why."
     {:signature [:=> [:catn [:root :string] [:stream :string] [:turn :string]]
                  [:map [:conversation [:maybe :string]]
                   [:runs [:vector [:map [:run :int] [:launched-ms [:maybe :int]] [:last-write-ms [:maybe :int]]

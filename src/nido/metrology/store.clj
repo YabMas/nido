@@ -27,7 +27,8 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [nido.platform.clutch :as clutch]
-   [nido.platform.core :as core]))
+   [nido.platform.core :as core]
+   [nido.platform.presence :as presence]))
 
 (def ^:private minute 60000)
 (def ^:private hour (* 60 minute))
@@ -63,10 +64,11 @@
       (doseq [l lines] (.write w ^String l) (.write w "\n")))))
 
 (defn- segments
-  "Segment files of `k` under `root` as [[start path] …], oldest first."
+  "Segment files of `k` under `root` as [[start path] …], oldest first: none only where its
+   directory is known not to exist (`presence/directory?`), and a throw where that cannot be told."
   [root k]
   (let [d (dir root k)]
-    (if (fs/directory? d)
+    (if (presence/directory? d)
       (->> (fs/list-dir d)
            (keep (fn [p] (when-let [s (some->> (fs/file-name p) str (re-matches #"(\d+)\.\w+") second parse-long)]
                            [s (str p)])))
@@ -123,7 +125,7 @@
   [path parse prefix]
   (let [f (java.io.File. ^String path)
         pre (str prefix)]
-    (if (.exists f)
+    (if (presence/present? f)
       (with-open [r (io/reader f)]
         (into [] (keep (fn [^String l]
                          (let [i (.indexOf l "\t")]
@@ -587,7 +589,7 @@
    unread record for passes that read everything."
   [root]
   (let [f (agents-unread-file root)]
-    (when (fs/exists? f)
+    (when (presence/present? f)
       (let [x (edn/read-string (slurp f))]
         (if (and (map? x) (set? (:paths x)) (every? string? (:paths x))
                  (or (nil? (:failed x)) (and (int? (get-in x [:failed :at])) (string? (get-in x [:failed :why])))))

@@ -67,6 +67,7 @@
             [nido.core.domain :as d]
             [nido.platform.admission :as admission]
             [nido.platform.clutch :as clutch]
+            [nido.platform.presence :as presence]
             [nido.platform.process :as proc])
   (:import [java.io File]
            [java.lang ProcessHandle]
@@ -196,31 +197,39 @@
    conversation the executor ran it in (nil where it kept none), and each run in run order — when
    it was launched, when its output was last written, and whether it ended asking. A run ended
    asking when the outcome kept for it is `asked`, or when a later run of the turn exists, since
-   only an asked turn is resumed. Whatever the directory lacks reads nil; a file it holds that does
-   not read reads nil too and is named under :unreadable — its path in the turn's directory and
-   why, \".\" for the directory itself when it exists and does not list — so a reader can say what
-   it could not tell. It never throws."
+   only an asked turn is resumed. Whatever the directory is known not to hold reads nil; a path in
+   it that could not be looked at or does not read reads nil too and is named under :unreadable —
+   its path in the turn's directory and why, \".\" for the directory itself when whether it exists
+   cannot be told or it does not list — so a reader can say what it could not tell. It never
+   throws."
   [root stream turn]
   (let [tdir (turn-dir root stream turn)
         bad (atom [])
-        ;; A directory that exists and does not list hides every run: named, never read as none.
+        rel (fn [^File f] (let [r (str (.relativize (.toPath (io/file tdir)) (.toPath f)))] (if (= "" r) "." r)))
+        failed! (fn [^File f t] (swap! bad conj {:file (rel f) :why (or (ex-message t) (.getSimpleName (class t)))}))
+        ;; Only a path known not to exist reads as nothing (`presence`): one that could not be
+        ;; looked at — a directory that does not list, an ancestor that denies search — hides
+        ;; what it holds, and is named, never read as none.
         listed (let [d (io/file tdir)]
-                 (try (if-not (.exists d)
+                 (try (if-not (presence/directory? d)
                         []
                         (or (.listFiles d)
                             (do (swap! bad conj {:file "." :why "the turn's directory does not list"}) [])))
-                      (catch Throwable t
-                        (swap! bad conj {:file "." :why (or (ex-message t) (.getSimpleName (class t)))})
-                        [])))
-        nums (->> listed (keep run-number) sort vec)
+                      (catch Throwable t (failed! d t) [])))
+        nums (->> listed
+                  (keep (fn [^File f]
+                          (when-let [n (some-> (re-matches #"run-(\d+)" (.getName f)) second parse-long)]
+                            (try (when (presence/directory? f) n) (catch Throwable t (failed! f t) nil)))))
+                  sort vec)
         last-n (peek nums)
-        mtime (fn [^File f] (try (when (.exists f) (.lastModified f)) (catch Exception _ nil)))
+        mtime (fn [^File f]
+                (try (when (presence/present? f)
+                       (let [m (.lastModified f)]
+                         (if (pos? m) m (throw (java.io.IOException. "its time does not read")))))
+                     (catch Throwable t (failed! f t) nil)))
         kept (fn [^File f parse]
-               (try (when (.exists f) (some-> (slurp f) str/trim not-empty parse))
-                    (catch Throwable t
-                      (swap! bad conj {:file (str (.relativize (.toPath (io/file tdir)) (.toPath f)))
-                                       :why (or (ex-message t) (.getSimpleName (class t)))})
-                      nil)))
+               (try (when (presence/present? f) (some-> (slurp f) str/trim not-empty parse))
+                    (catch Throwable t (failed! f t) nil)))
         facts {:conversation (kept (conversation-file tdir) identity)
                :runs (mapv (fn [n]
                              (let [rdir (run-dir tdir n)]

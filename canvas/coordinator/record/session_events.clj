@@ -36,6 +36,8 @@
   (Operation conversation-logs
     "Every recorded conversation's whole log, for a reader that must name what it could not read:
      its events, how many of its lines did not parse, the directory of its last event naming one,
-     and whether that event's time does not read."
+     whether that event's time does not read, and why a log it lists does not read. It holds no
+     logs only where their directory is known not to exist; a directory it cannot tell of, or
+     that is no directory or does not list, throws."
     {:signature [:=> [:catn] [:vector :map]]
      :delegates [clutch/resolve-home-refs]}))

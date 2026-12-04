@@ -1028,10 +1028,11 @@
   (let [;; What a log fails to read is told of every log, before the directory filter drops one:
         ;; a log whose lines naming its directory do not parse has no directory, and is unreadable
         ;; all the same.
-        logs        (for [{:keys [id cwd events unparsed untimed-cwd?]} (session-events/conversation-logs)
+        logs        (for [{:keys [id cwd events unparsed untimed-cwd? unread]} (session-events/conversation-logs)
                           :let [untimed (count (filter #(and (#{:prompt :stop} (:event %)) (nil? (ms-of (:at %)))) events))]]
                       {:conversation id :cwd cwd :events events
-                       :why (seq (concat (when (pos? (or unparsed 0)) [(str unparsed " of its lines do not parse")])
+                       :why (seq (concat (when unread [(str "it does not read: " unread)])
+                                         (when (pos? (or unparsed 0)) [(str unparsed " of its lines do not parse")])
                                          (when untimed-cwd? ["the time of its last event naming its directory does not read"])
                                          (when (pos? untimed) [(str untimed " of its prompts and stops carry no time that reads")])))})
         untimed     (filter :why logs)
@@ -1215,8 +1216,10 @@
         unread  (for [t (or all-turns [])
                       :when (ws-ok? (:project t) (turn-ws t))
                       {:keys [file why]} (::unread t)
-                      :when (or (turn-ws t) (= "claude-session-id" file))]
-                  {:source (str (if (= "claude-session-id" file) "turns: " "runs: ")
+                      ;; the directory itself unread hides its conversation as well as its runs
+                      :let [conv? (#{"claude-session-id" "."} file)]
+                      :when (or (turn-ws t) conv?)]
+                  {:source (str (if conv? "turns: " "runs: ")
                                 (:project t) "/" (or (turn-ws t) (str "run:" (:run (turn-run t)))) "/" (:turn t))
                    :why (str file " does not read: " why)})
         turns   (mapv #(dissoc % ::untimed ::unread) turns)
@@ -1260,7 +1263,7 @@
                                       unreadable
                                       (for [p (sort (:paths unread-rec))]
                                         {:source (str "store: " p)
-                                         :why "the :agents pass could not read it, so its conversation's spend is missing or stale"})
+                                         :why "the :agents pass could not read it whole, so its conversation's spend is incomplete or stale"})
                                       (when-let [{:keys [at why]} (:failed unread-rec)]
                                         (when (> to at)
                                           [{:source "store: :agents pass"

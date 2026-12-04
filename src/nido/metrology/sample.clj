@@ -25,6 +25,7 @@
    [cheshire.core :as json]
    [clojure.string :as str]
    [nido.platform.core :as core]
+   [nido.platform.presence :as presence]
    [nido.platform.process :as proc]))
 
 ;; ── the catalog ──────────────────────────────────────────────────────────────
@@ -452,6 +453,18 @@
 
 (def ^:private token-kinds [:input :output :cache-read :cache-write])
 
+(defn- bad-line
+  "`acc` marking line `ord` as one its file holds and the fold could not read whole: under
+   :bad-lines, which `read-logged` keeps the file unread for, so no figure holding it reads as
+   complete."
+  [acc ord]
+  (update acc :bad-lines (fnil conj (sorted-set)) ord))
+
+(defn- unread-counts?
+  "Whether usage `u` carries, under any of `ks`, a count that does not read as one (`count-of`)."
+  [u ks]
+  (some #(let [x (get u %)] (and (some? x) (nil? (count-of x)))) ks))
+
 (defn- merge-usage
   "One message read from two of its copies: the largest count of each kind any copy shows — a
    message written across several lines carries its usage on each, the last the most complete —
@@ -482,24 +495,30 @@
    message id, a user record's uuid — so a message repeated across lines has one time; an
    assistant record's usage under its message id — the `<synthetic>` model's never; and the
    first directory a record names it ran in."
-  [acc o _ord _path]
+  [acc o ord _path]
   (let [ty (get o "type")
         msg (get o "message")
         ts (epoch-ms (get o "timestamp"))
         mid (or (when (map? msg) (let [i (get msg "id")] (when (string? i) i))) (get o "uuid") [ty ts])
         cwd (get o "cwd")
+        u (when (and (= "assistant" ty) (map? msg) (not= "<synthetic>" (get msg "model"))) (get msg "usage"))
         acc (cond-> acc
               (and ts (#{"user" "assistant"} ty)) (update :times earliest mid ts)
-              (and (nil? (:cwd acc)) (string? cwd) (not (str/blank? cwd))) (assoc :cwd cwd))]
-    (if (and (= "assistant" ty) (map? msg) (string? (get msg "id")) (map? (get msg "usage"))
-             (not= "<synthetic>" (get msg "model")))
-      (let [u (get msg "usage")]
-        (update-in acc [:msgs (get msg "id")] merge-usage
-                   {:model (get msg "model")
-                    :input (count-of (get u "input_tokens"))
-                    :output (count-of (get u "output_tokens"))
-                    :cache-read (count-of (get u "cache_read_input_tokens"))
-                    :cache-write (count-of (get u "cache_creation_input_tokens"))}))
+              (and (nil? (:cwd acc)) (string? cwd) (not (str/blank? cwd))) (assoc :cwd cwd)
+              ;; a time, a usage or a count the record carries that does not read leaves its
+              ;; message's figures short: the line is marked, not taken as read
+              (or (and (nil? ts) (some? (get o "timestamp")) (#{"user" "assistant"} ty))
+                  (and (some? u) (not (and (map? u) (string? (get msg "id")))))
+                  (and (map? u) (unread-counts? u ["input_tokens" "output_tokens" "cache_read_input_tokens"
+                                                   "cache_creation_input_tokens"])))
+              (bad-line ord))]
+    (if (and (map? u) (string? (get msg "id")))
+      (update-in acc [:msgs (get msg "id")] merge-usage
+                 {:model (get msg "model")
+                  :input (count-of (get u "input_tokens"))
+                  :output (count-of (get u "output_tokens"))
+                  :cache-read (count-of (get u "cache_read_input_tokens"))
+                  :cache-write (count-of (get u "cache_creation_input_tokens"))})
       acc)))
 
 (defn- codex-usage
@@ -525,13 +544,26 @@
    token_count's last usage where its running total moved, by that running total, so a
    token_count two rollouts of one conversation both hold counts once; each with the :at of its
    line. Which of the two counts a response is decided over the whole conversation (`codex-points`)."
-  [acc o _ord _path]
+  [acc o ord _path]
   (let [ty (get o "type")
         p (let [p (get o "payload")] (if (map? p) p {}))
         ts (epoch-ms (get o "timestamp"))
         mid (or (let [i (get p "id")] (when (string? i) i)) [ty (get p "type") ts])
         usage? (or (= "token_usage_record" ty) (and (= "event_msg" ty) (= "token_count" (get p "type"))))
-        acc (cond-> acc (and ts (not usage?) (#{"response_item" "event_msg"} ty)) (update :times earliest mid ts))]
+        info (when (and (= "event_msg" ty) (= "token_count" (get p "type"))) (get p "info"))
+        tt (when (map? info) (get-in info ["total_token_usage" "total_tokens"]))
+        ks ["input_tokens" "cached_input_tokens" "cache_write_input_tokens" "output_tokens"]
+        acc (cond-> acc
+              (and ts (not usage?) (#{"response_item" "event_msg"} ty)) (update :times earliest mid ts)
+              ;; a time, a usage or a count the line carries that does not read leaves the
+              ;; conversation's figures short: the line is marked, not taken as read
+              (or (and (nil? ts) (some? (get o "timestamp")) (#{"response_item" "event_msg" "token_usage_record"} ty))
+                  (and (= "token_usage_record" ty)
+                       (let [u (get p "usage")] (or (not (map? u)) (unread-counts? u ks))))
+                  (and (some? info) (not (map? info)))
+                  (and (some? tt) (not= tt (:last-total acc))
+                       (let [u (get info "last_token_usage")] (or (not (map? u)) (unread-counts? u ks)))))
+              (bad-line ord))]
     (cond
       (= "session_meta" ty)
       (-> acc
@@ -565,8 +597,8 @@
 
 (defn- fold-lines
   "`acc` with every complete line of `bytes` folded in by `fold`, line ordinals from `line`; a
-   line that does not parse is skipped. Answers [acc consumed-bytes lines-read]: a trailing line
-   with no newline yet is left for the next read."
+   line that does not parse into a record, or whose fold throws, is marked `bad-line`. Answers
+   [acc consumed-bytes lines-read]: a trailing line with no newline yet is left for the next read."
   [fold acc ^bytes bytes line path]
   (let [n (alength bytes)
         end (loop [i (dec n)] (cond (neg? i) -1 (= 10 (aget bytes i)) i :else (recur (dec i))))]
@@ -577,10 +609,11 @@
         [(reduce (fn [acc [i l]]
                    (if (str/blank? l)
                      acc
-                     (let [o (try (json/parse-string l) (catch Exception _ nil))]
+                     (let [o (try (json/parse-string l) (catch Exception _ nil))
+                           ord (+ line i)]
                        (if (map? o)
-                         (try (fold acc o (+ line i) path) (catch Exception _ acc))
-                         acc))))
+                         (try (fold acc o ord path) (catch Exception _ (bad-line acc ord)))
+                         (bad-line acc ord)))))
                  acc (map-indexed vector lines))
          (inc end)
          (count lines)]))))
@@ -667,12 +700,6 @@
                (reduce + 0 (keep (fn [[a b]] (let [g (- b a)] (when (< g busy-gap) g))) (partition 2 1 ts))))
         (cond-> (point unit :agent/first-message-ms t (apply min held-ts)) dir (assoc :label dir))]))))
 
-(defn- absent?
-  "Whether `p` is known not to exist — never where that cannot be told, which `fs/exists?` answers
-   as absent."
-  [p]
-  (java.nio.file.Files/notExists (fs/path p) (make-array java.nio.file.LinkOption 0)))
-
 (defn- changed-after?
   "Whether `p` was written after `since-ms`: true where its time cannot be read and it is not known
    absent, so a file a pass cannot stat is read — and its read, failing, kept unread — rather than
@@ -680,17 +707,17 @@
   [p since-ms]
   (let [m (.lastModified (java.io.File. (str p)))]
     ;; 0 is how File answers a time it could not read, as well as an absent file's
-    (if (pos? m) (> m since-ms) (not (absent? p)))))
+    (if (pos? m) (> m since-ms) (not (presence/absent? p)))))
 
 (defn- glob
   "The files under `root` whose path relative to it matches glob `pat`, hidden ones skipped and
    links below `root` not followed, as `fs/glob` would answer them — a link at `root` itself
    followed, which `fs/glob` reads as empty; none only where `root` is known not to exist
-   (`absent?`). A root that cannot be told to exist, cannot be listed or is no directory, and any
+   (`presence/absent?`). A root that cannot be told to exist, cannot be listed or is no directory, and any
    directory under it that cannot be listed, throws, failing the pass, so its watermark is not
    moved past files it never saw — `fs/glob` skips such a directory without a word."
   [root pat]
-  (when-not (absent? root)
+  (when-not (presence/absent? root)
     (when-not (fs/directory? root)
       (throw (java.io.IOException. (str root " is no directory it can list"))))
     ;; walked from where a link at the root leads, links below it not followed, each path
@@ -719,10 +746,14 @@
   (atom #{}))
 
 (defn- read-logged
-  "`(f)` — a read of `path` — with `path` kept in `unread` while its read fails: answers what
-   `(f)` does, or `fallback`'s answer when it throws."
+  "`(f)` — a read of `path` — with `path` kept in `unread` while its read fails, or while what it
+   read holds lines the fold could not read whole (:bad-lines): answers what `(f)` does, or
+   `fallback`'s answer when it throws."
   [path f fallback]
-  (try (let [r (f)] (swap! unread disj path) r)
+  (try (let [r (f)]
+         ;; a file read with lines its fold could not read whole is read, and still unread
+         (swap! unread (if (and (map? r) (seq (:bad-lines r))) conj disj) path)
+         r)
        (catch Exception _ (swap! unread conj path) (fallback))))
 
 (defn- last-read
@@ -752,7 +783,7 @@
    spend to another unit and back."
   [path]
   (let [meta-path (str/replace path #"\.jsonl$" ".meta.json")]
-    (or (when-not (absent? meta-path)
+    (or (when-not (presence/absent? meta-path)
           (read-logged meta-path
                        #(let [t (get (json/parse-string (slurp meta-path)) "agentType")]
                           (when (and (string? t) (not (str/blank? t))) t))
@@ -899,7 +930,8 @@
    flooring the point's :t. Every point is stamped `t`. Each Claude message counts once
    by its message id across the conversation's files, and a counter a unit's own files carry is
    answered every time the unit is, 0 where its messages are another unit's; a line that does not
-   read costs only its own figures, and a file that does not read this pass is read as it last did."
+   read costs only its own figures, and keeps its file unread (`read-logged`), and a file that does
+   not read this pass is read as it last did."
   [{:keys [claude codex]} since-ms t]
   (let [;; a file written after the last pass's time, or whose last read failed
         changed? (fn [paths] (or (nil? since-ms) (some #(or (contains? @unread %) (changed-after? % since-ms)) paths)))
@@ -918,7 +950,7 @@
                       p))
         pts (conj (into (vec claude-pts) codex-pts) (point pass-unit :agent/pass t t))]
     (forget-idle! t)
-    (swap! unread (fn [ps] (into #{} (remove absent?) ps)))
+    (swap! unread (fn [ps] (into #{} (remove presence/absent?) ps)))
     pts))
 
 ;; ── the live pass ────────────────────────────────────────────────────────────

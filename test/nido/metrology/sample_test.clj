@@ -496,9 +496,34 @@
         "msg_S at its subagent copy (1 2 30 4) and msg_T (2 3 40 0); its parent copy (1 1 1 1) nowhere")
     (is (= {:in 4 :out 4 :cr 4 :cw 4} (tokens agents no-meta opus))
         "a subagent no meta file names is of agent type unknown"))
-  (testing "a line that does not parse costs only itself"
+  (testing "a line that does not parse costs only itself, and keeps its file unread"
     (is (= 8 (count (filter #(= conv-1 (:unit %)) (filter :label agents))))
-        "conv-1 holds an unreadable line, and still every figure of its two models")))
+        "conv-1 holds an unreadable line, and still every figure of its two models")
+    (reset! @#'sut/unread #{})
+    (sut/agent-points agent-roots nil 7)
+    (is (contains? @@#'sut/unread (str fx "/agents/claude/-proj-a/conv-1.jsonl"))
+        "so no figure holding conv-1's spend reads as complete")
+    (is (not-any? #(re-find #"conv-2" %) @@#'sut/unread) "a file whose every line reads is not")))
+
+(deftest a-line-whose-usage-or-time-does-not-read-keeps-its-file-unread
+  (let [tmp (str (fs/create-temp-dir))
+        line (fn [m] (str (cheshire.core/generate-string m) "\n"))]
+    (try
+      (let [claude (str tmp "/claude/-p")
+            codex (str tmp "/codex/2026/01/01")
+            ok {"type" "assistant" "timestamp" "2026-01-01T00:00:00Z"
+                "message" {"id" "m1" "model" "opus" "usage" {"input_tokens" 1 "output_tokens" 2}}}]
+        (fs/create-dirs claude) (fs/create-dirs codex)
+        (spit (str claude "/good.jsonl") (line ok))
+        (spit (str claude "/count.jsonl") (line (assoc-in ok ["message" "usage" "input_tokens"] "12")))
+        (spit (str claude "/time.jsonl") (line (assoc ok "timestamp" "yesterday")))
+        (spit (str codex "/rollout-x-00000000-0000-0000-0000-000000000001.jsonl")
+              (line {"type" "token_usage_record" "timestamp" "2026-01-01T00:00:00Z" "payload" {"usage" "lots"}}))
+        (reset! @#'sut/unread #{})
+        (sut/agent-points {:claude (str tmp "/claude") :codex (str tmp "/codex")} nil 7)
+        (is (= #{"count.jsonl" "time.jsonl" "rollout-x-00000000-0000-0000-0000-000000000001.jsonl"}
+               (set (map #(str (fs/file-name %)) @@#'sut/unread)))))
+      (finally (fs/delete-tree tmp)))))
 
 (defn- at [s] (.toEpochMilli (java.time.Instant/parse s)))
 
@@ -537,8 +562,10 @@
               "a conversation one of whose files changed is read whole, its unchanged files included")
           (is (= {:in 10 :out 50 :cr 100 :cw 20} (tokens pts conv-1 opus))
               "and answers its full-life figures"))
-        (is (= ["agent-pass"] (map :unit (sut/agent-points roots recent 9)))
-            "nothing changed since: only the pass marker"))
+        (is (= #{"agent-pass"}
+               (set (remove #(clojure.string/starts-with? % "agent/claude/conv-1")
+                            (map :unit (sut/agent-points roots recent 9)))))
+            "nothing changed since: only the pass marker — and conv-1, a line of which does not read, read again"))
       (finally (fs/delete-tree tmp)))))
 
 (deftest a-transcript-whose-read-failed-is-read-again-though-it-has-not-changed-since

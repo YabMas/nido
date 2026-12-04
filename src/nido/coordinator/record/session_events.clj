@@ -11,7 +11,8 @@
             [nido.coordinator.record.clock :as clock]
             [nido.coordinator.record.state :as cstate]
             [nido.platform.clutch :as clutch]
-            [nido.platform.io :as io]))
+            [nido.platform.io :as io]
+            [nido.platform.presence :as presence]))
 
 (def kinds
   "The events a session reports, by the hook that reports each."
@@ -53,11 +54,16 @@
 
 (defn- read-log
   "`events-since`'s answer for `session-id` after `cursor`, with :unparsed — how many of the lines
-   it read did not parse and were skipped — so a reader that must name what it could not read can."
-  [session-id cursor]
+   it read did not parse and were skipped — so a reader that must name what it could not read can.
+   `strict?` reads a log as empty only where it is known not to exist (`presence/absent?`), and
+   throws where it could not be looked at."
+  [session-id cursor & [strict?]]
   (let [home  (str (cstate/nido-root))
         path  (cstate/session-events-path session-id)
-        text  (if (fs/exists? path) (slurp path) "")
+        text  (cond (fs/exists? path) (slurp path)
+                    (and strict? (not (presence/absent? path)))
+                    (throw (ex-info (str "whether " path " exists cannot be told") {:path (str path)}))
+                    :else "")
         whole (subs text 0 (or (some-> (str/last-index-of text "\n") inc) 0))
         lines (if (= "" whole) [] (str/split-lines whole))
         from  (or cursor 0)
@@ -136,19 +142,24 @@
    {:id :cwd :events :unparsed :untimed-cwd?} — its events as `events-since` answers them from the
    start, how many of its lines did not parse, the cwd of its last event that carried one (nil
    when none did), and whether that event's time does not parse, which `conversations` answers by
-   naming no conversation. Throws when the logs' directory exists and does not list, which hides
-   every log rather than holding none."
+   naming no conversation — and, for a log listed that does not read, :unread, why. Reads no logs
+   only where their directory is known not to exist (`presence/directory?`); throws when it
+   cannot be told to, is no directory, or does not list, which hides every log rather than
+   holding none."
   []
   (let [dir (fs/parent (cstate/session-events-path "_"))]
-    (if-not (fs/directory? dir)
+    (if-not (presence/directory? dir)
       []
       (vec (for [^java.io.File f (or (.listFiles (fs/file dir))
                                      (throw (ex-info "the session logs' directory does not list" {:dir (str dir)})))
                  :when (str/ends-with? (.getName f) ".edn")
                  :let [id (str/replace (.getName f) #"\.edn$" "")
-                       {:keys [events unparsed]} (read-log id nil)
+                       [{:keys [events unparsed]} unread]
+                       (try [(read-log id nil true) nil]
+                            (catch Exception e [{:events [] :unparsed 0} (or (ex-message e) (.getSimpleName (class e)))]))
                        ev (->> events (filter :cwd) last)]]
-             {:id id :cwd (:cwd ev) :events events :unparsed unparsed
-              :untimed-cwd? (boolean (and ev (nil? (try (java.time.Instant/parse (str (:at ev)))
-                                                         (catch Exception _ nil)))))})))))
+             (cond-> {:id id :cwd (:cwd ev) :events events :unparsed unparsed
+                      :untimed-cwd? (boolean (and ev (nil? (try (java.time.Instant/parse (str (:at ev)))
+                                                                 (catch Exception _ nil)))))}
+               unread (assoc :unread unread)))))))
 

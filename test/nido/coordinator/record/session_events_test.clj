@@ -115,3 +115,27 @@
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"does not list" (events/conversation-logs))
               "every log hidden is not read as no log")
           (finally (fs/set-posix-file-permissions d "rwx------")))))))
+
+(deftest conversation-logs-throw-where-their-directory-cannot-be-looked-at
+  (with-tmp
+    (fn [_]
+      (events/append! "s" {:event :prompt :cwd "/w"})
+      (let [d (fs/parent (fs/parent (cstate/session-events-path "s")))]
+        (fs/set-posix-file-permissions d "rw-------")
+        (try
+          (is (thrown? java.io.IOException (events/conversation-logs))
+              "an ancestor that denies search hides every log: never read as no log")
+          (finally (fs/set-posix-file-permissions d "rwx------")))))))
+
+(deftest a-log-listed-that-does-not-read-is-named
+  (with-tmp
+    (fn [_]
+      (events/append! "s" {:event :prompt :cwd "/w"})
+      (events/append! "t" {:event :prompt :cwd "/v"})
+      (let [f (cstate/session-events-path "t")]
+        (fs/set-posix-file-permissions f "---------")
+        (try
+          (let [by (into {} (map (juxt :id identity)) (events/conversation-logs))]
+            (is (= "/w" (:cwd (by "s"))))
+            (is (string? (:unread (by "t"))) "named, not read as a log with no events"))
+          (finally (fs/set-posix-file-permissions f "rw-------")))))))
