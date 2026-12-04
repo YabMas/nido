@@ -4363,19 +4363,63 @@
             (wcore/act! p ws-id {:command :give-grant :grant g :by "person"}))
           {:decision :answered-unresumed}))))
 
+(defn- renewal-notice!
+  "Post workstream `ws-id`'s conductor the notice of the :landing :renewed at seq `n` — the
+   person's Try again, which no unit turn's end follows — keyed by that entry, so a post asked
+   again is answered rather than repeated; the core keeps a notice once per id. Answers the
+   core's outcome."
+  [p ws-id n]
+  (wcore/act! p ws-id {:command :post-notice :notice (str "landing-renewed/" n)
+                       :text (str "The person pressed Try again at the refused landing "
+                                  "(entry " n "): their Land stands. Clear the refusal "
+                                  "and land again, as the recipe says.")}
+              {:key (str "renewed/" (name p) "/" ws-id "/" n)}))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+  renewal-wakes!
+  "Post again the notice of each Try again whose post committed nothing after its :renewed did:
+   for every open workstream of `project` placed at a refused landing (`pipeline/of`) whose newest
+   :renewed no refusal follows, while the core holds the :merge grant and no notice for that
+   :renewed. What one workstream's post throws is said, and stops no other."
+  [project]
+  (let [p (keyword (name project))]
+    (doseq [w (cws/project-records p {:open? true})
+            :let [id (:id w)]
+            :when (some #(= :renewed (:step %)) (cws/entries-of p id :landing))
+            :let [refusal (:refusal (pipeline/of p id))
+                  n       (:renewed refusal)]
+            :when (and n (zero? (:in-a-row refusal)))
+            :let [st (wcore/state p id)]
+            :when (and (contains? (:grants st) :merge)
+                       (not (contains? (:notices st) (str "landing-renewed/" n))))]
+      (try (wcore/committed! (renewal-notice! p id n))
+           (catch Exception e
+             (println "nido: the Try again notice of" (str (name p) "/" id) "was not posted —" (ex-message e)))))))
+
 (defn- answer-refusal!
   "The person's answer to a landing their Land granted and nido could not land three times in a
    row, while that is still what is owed (`pipeline/of` owes :answer-refusal, placed by the refusal
    the click names, and the core holds the :merge grant). Try again appends a :landing :renewed —
    the person's act, which leaves the grant held, so the refusals in a row start again — and posts
-   the conductor a notice keyed by that entry, since no unit turn's end will wake it. Send back
-   passes the person's word to the conductor, which records the :sent-back."
+   the conductor a notice keyed by that entry, since no unit turn's end will wake it. The notice
+   is posted after the entry commits, so one that committed nothing is posted again by
+   `renewal-wakes!`, and a Try again pressed again over that same refused landing, with no refusal
+   since the :renewed, posts the notice for that entry again — the key answers it once the core
+   holds it. Send back passes the person's word to the conductor, which records the :sent-back."
   [project ws-id action-id payload]
-  (let [p     (keyword (name project))
-        pos   (pipeline/of p ws-id)
-        owed? (and (= :answer-refusal (get-in pos [:next :stage]))
-                   (contains? (:grants (wcore/state p ws-id)) :merge))]
+  (let [p       (keyword (name project))
+        pos     (pipeline/of p ws-id)
+        merge?  (contains? (:grants (wcore/state p ws-id)) :merge)
+        owed?   (and merge? (= :answer-refusal (get-in pos [:next :stage])))
+        renewed (get-in pos [:refusal :renewed])
+        notice! #(core-decision (renewal-notice! p ws-id %) :renewed)]
     (cond
+      ;; Renewed already, no refusal since: the notice for that :renewed, again.
+      (and merge? (= :try-again action-id) renewed
+           (zero? (get-in pos [:refusal :in-a-row] -1))
+           (= (click-seq payload) (:placed-by pos)))
+      (notice! renewed)
+
       (not owed?) {:decision :core-refused :because "no refused landing waits on you"}
 
       (= :send-back action-id)
@@ -4388,13 +4432,7 @@
       (not= (click-seq payload) (:placed-by pos)) {:decision :option-stale}
 
       :else
-      (let [n (cws/append-entry! p ws-id {:kind :landing} (pr-str {:format :landing :step :renewed}))]
-        (core-decision (wcore/act! p ws-id {:command :post-notice :notice (str "landing-renewed/" n)
-                                            :text (str "The person pressed Try again at the refused landing "
-                                                       "(entry " n "): their Land stands. Clear the refusal "
-                                                       "and land again, as the recipe says.")}
-                                   {:key (str "renewed/" (name p) "/" ws-id "/" n)})
-                       :renewed)))))
+      (notice! (cws/append-entry! p ws-id {:kind :landing} (pr-str {:format :landing :step :renewed}))))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any [:? :any]] :map]}
   resolve-gate!

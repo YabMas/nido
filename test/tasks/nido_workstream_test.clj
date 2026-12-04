@@ -364,6 +364,25 @@
                    (last (steps)))
                 "a :push-main refusal is recorded, in bb nido:land's words, of no PR")))))))
 
+(deftest pr-land-records-every-refusal-it-throws-once-the-workstream-is-resolved
+  (with-tmp
+    (fn [_]
+      (let [w     (ws/create! :brian {})
+            steps #(mapv (fn [e] (dissoc e :seq :at)) (ws/entries-of :brian (:id w) :landing))]
+        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+                      nido.coordinator.lane.landing/names-pr? (constantly {:error :undeclared :value :weird})]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"declares :landing :weird" (task/pr-land* {})))
+          (is (= [{:format :landing :step :refused
+                   :words "Project brian declares :landing :weird, which is none of :pr-auto, :pr-squash or :push-main"}]
+                 (steps))
+              "a landing declaration it cannot read is a refusal recorded in its words"))
+        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+                      nido.coordinator.lane.landing/names-pr? (constantly false)
+                      nido.coordinator.lane.landing/land!     (fn [_ _ _] (throw (ex-info "the worktree is gone" {})))]
+          (is (thrown? clojure.lang.ExceptionInfo (task/pr-land* {})))
+          (is (= {:format :landing :step :refused :words "the worktree is gone"} (last (steps)))
+              "and so is a refusal land! throws"))))))
+
 (deftest a-refusal-leaves-the-persons-land-held
   (with-tmp
     (fn [_]

@@ -1328,8 +1328,8 @@
    The refusals in a row are the current landing's written after its newest :renewed; a
    :submitted does not start them again.
 
-   {:seq :words :in-a-row n :row [{:seq :words} …]} — :words read by `report/landing-refusal-words`,
-   the one reading every surface quotes."
+   {:seq :words :in-a-row n :row [{:seq :words} …] :renewed <seq of its newest :renewed, or nil>}
+   — :words read by `report/landing-refusal-words`, the one reading every surface quotes."
   [entries landings grant-seqs]
   (let [boundary  (or (->> entries (filter #(landing-boundary-kinds (:kind %))) (map :seq) (apply max 0)) 0)
         current   (filter #(> (:seq %) boundary) landings)
@@ -1350,7 +1350,8 @@
       {:seq      (:seq newest)
        :words    (words newest)
        :in-a-row (count row)
-       :row      (mapv #(hash-map :seq (:seq %) :words (words %)) row)})))
+       :row      (mapv #(hash-map :seq (:seq %) :words (words %)) row)
+       :renewed  (when (pos? renewed) renewed)})))
 
 (defn- refusal-next
   "The next action at :landing-refused, by how many refusals stand in a row: a unit clears the

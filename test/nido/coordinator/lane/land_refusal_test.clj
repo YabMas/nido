@@ -227,6 +227,44 @@
           (is (= :posted (:decision (work/resolve-gate! :brian id :send-back nil))))
           (is (re-find #"Send it back for rework" (:text (last (:chat (wcore/state :brian id)))))))))))
 
+(deftest a-try-again-whose-notice-committed-nothing-still-wakes-the-conductor
+  (with-board
+    (fn [_]
+      (let [[id] (fixture/candidate!)]
+        (grant! id)
+        (refuse! id "one") (refuse! id "two") (refuse! id "three")
+        (let [at   (get-in (row id) [:position :placed-by])
+              act! wcore/act!
+              r    (with-redefs [wcore/act! (fn [p w c & more]
+                                              (if (= :post-notice (:command c))
+                                                {:error :timeout}
+                                                (apply act! p w c more)))]
+                     (work/resolve-gate! :brian id :try-again {:seq at}))
+              n    (:seq (last (ws/entries-of :brian id :landing)))]
+          (is (= :core-refused (:decision r)) "the post committed nothing")
+          (is (= :renewed (:step (last (ws/entries-of :brian id :landing)))) "the :renewed is recorded")
+          (is (not (contains? (notices id) (str "landing-renewed/" n))))
+          (testing "the person's Try again pressed again posts the notice of that :renewed"
+            (is (= :renewed (:decision (work/resolve-gate! :brian id :try-again {:seq at}))))
+            (is (contains? (notices id) (str "landing-renewed/" n)))
+            (is (= 1 (count (filter #(= :renewed (:step %)) (ws/entries-of :brian id :landing))))
+                "and records no second :renewed")))))))
+
+(deftest the-renewal-wakes-pass-posts-a-try-agains-lost-notice
+  (with-board
+    (fn [_]
+      (let [[id] (fixture/candidate!)]
+        (grant! id)
+        (refuse! id "one") (refuse! id "two") (refuse! id "three")
+        (let [n (renew! id)
+              k (str "landing-renewed/" (:seq (last (ws/entries-of :brian id :landing))))]
+          (is (not (contains? (notices id) k)))
+          (work/renewal-wakes! :brian)
+          (is (contains? (notices id) k) "the notice keyed by the :renewed is posted")
+          (work/renewal-wakes! :brian)
+          (is (= 1 (count (filter #{k} (notices id)))) "once")
+          n)))))
+
 (deftest with-no-land-held-the-person-is-offered-land
   (with-board
     (fn [_]

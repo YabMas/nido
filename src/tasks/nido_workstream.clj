@@ -937,8 +937,9 @@
 
    What land! answered is recorded on the workstream: an ok as the :submitted step where the
    landing names a PR (a :push-main landing's :merged is bb nido:land's to record), and every
-   refusal — land!'s by any procedure, and this verb's own of a PR that is not the workstream's —
-   as one :refused step in the words it is answered in, which leaves the person's :merge grant
+   refusal — land!'s by any procedure, and this verb's own once the workstream is resolved: a
+   landing declaration it cannot read, a PR that is not the workstream's, anything thrown as a
+   refusal — as one :refused step in the words it is answered in, which leaves the person's :merge grant
    held. The step is recorded against the PR land! answered for, else against the refs it
    considered, else — a workstream with no PR — against none. The workstream is read from the
    directory and never named, so this lands no other workstream."
@@ -948,27 +949,32 @@
                    (throw (ex-info "No workstream here — run from a session's worktree or session home"
                                    {:reason :no-workstream :cwd cwd})))
         needs  (landing/names-pr? p)]
-    (when (map? needs)
-      (throw (ex-info (str "Project " (name p) " declares :landing " (pr-str (:value needs))
-                           ", which is none of :pr-auto, :pr-squash or :push-main")
-                      {:reason :undeclared-landing :value (:value needs)})))
-    (if needs
-      (let [w   (ws/read-ws p id)
-            prs (mapv :id (filter #(= :github (:adapter %)) (:external-refs w)))
-            ref (when (some? pr) (ws/own-pr w (str pr)))]
-        (when (and (some? pr) (not ref))
-          (let [msg (str "PR " (pr-str pr) " is not one workstream " id " records as its own; its PRs: "
-                         (or (some->> prs seq (str/join ", ")) "none"))]
-            (record-refusal! p id nil {:error :refused :detail msg})
-            (throw (ex-info msg {:reason :not-own :pr pr :ws-id id}))))
-        (let [r  (landing/land! p id (cond-> {:prs prs} ref (assoc :pr (:id ref))))
-              on (or (:pr r) (some->> prs seq (str/join ", ")))]
-          (record-landing-step! p id on r)
+    ;; Every refusal thrown from here on — the workstream resolved — is one pr-land-cmd answers,
+    ;; so it is recorded in the words it is answered in before it leaves.
+    (try
+      (when (map? needs)
+        (throw (ex-info (str "Project " (name p) " declares :landing " (pr-str (:value needs))
+                             ", which is none of :pr-auto, :pr-squash or :push-main")
+                        {:reason :undeclared-landing :value (:value needs)})))
+      (if needs
+        (let [w   (ws/read-ws p id)
+              prs (mapv :id (filter #(= :github (:adapter %)) (:external-refs w)))
+              ref (when (some? pr) (ws/own-pr w (str pr)))]
+          (when (and (some? pr) (not ref))
+            (throw (ex-info (str "PR " (pr-str pr) " is not one workstream " id " records as its own; its PRs: "
+                                 (or (some->> prs seq (str/join ", ")) "none"))
+                            {:reason :not-own :pr pr :ws-id id})))
+          (let [r  (landing/land! p id (cond-> {:prs prs} ref (assoc :pr (:id ref))))
+                on (or (:pr r) (some->> prs seq (str/join ", ")))]
+            (record-landing-step! p id on r)
+            r))
+        (let [r (landing/land! p id {:dir (worktree-of cwd)})]
+          (when-not (= :ok (:status r))
+            (record-refusal! p id nil r))
           r))
-      (let [r (landing/land! p id {:dir (worktree-of cwd)})]
-        (when-not (= :ok (:status r))
-          (record-refusal! p id nil r))
-        r))))
+      (catch clojure.lang.ExceptionInfo e
+        (record-refusal! p id nil {:error :refused :detail (ex-message e)})
+        (throw e)))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   pr-land-cmd

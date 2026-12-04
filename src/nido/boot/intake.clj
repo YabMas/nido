@@ -866,7 +866,7 @@
     (doseq [p (registered-projects)]
       (work/expire-stale! p (:inbox-expiry-ms defaults) now-ms)))
   (when (due? :drain-wakes now-ms (:drain-wakes-interval-ms defaults))
-    (doseq [p (registered-projects)] (work/drain-wakes! p))))
+    (doseq [p (registered-projects)] (work/drain-wakes! p) (work/renewal-wakes! p))))
 
 (defonce ^:private !attention-seen (atom nil))
 

@@ -508,6 +508,10 @@
   (Operation drain-wakes!
     "Wake each open drain's coordinator for each event it has not been woken for."
     {:signature [:=> [:catn [:project ProjectName]] :any]})
+  (Operation renewal-wakes!
+    "Post again the notice of each Try again whose post committed nothing after its :renewed did,
+     keyed by that :renewed, while the core holds the :merge grant."
+    {:signature [:=> [:catn [:project ProjectName]] :any]})
   (Operation drain-land!
     "The person landing a slice, granted in the core."
     {:signature [:=> [:catn [:project ProjectName] [:slice-id WorkstreamId]] :map]})
