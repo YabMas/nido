@@ -1,0 +1,129 @@
+(ns nido.coordinator.control.release-test
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [nido.coordinator.control.release :as control-release]
+            [nido.core.release :as release]
+            [nido.platform.core :as core]
+            [nido.platform.kept-run :as kept-run]))
+
+(defn- sh! [dir & args]
+  (let [{:keys [exit out err]} (apply p/shell {:dir (str dir) :out :string :err :string :continue true} args)]
+    (when-not (zero? exit) (throw (ex-info (str args " failed: " err) {})))
+    (str/trim out)))
+
+(def ^:private paths release/paths)
+
+(defn- commit-id [dir r] (sh! dir "jj" "log" "--no-graph" "--ignore-working-copy" "-r" r "-T" "commit_id"))
+
+(defn- source!
+  "A checkout cloned from an origin whose main then gained `n` commits, fetched; answers the
+   checkout and the main commit it was cloned at."
+  [n]
+  (let [root   (fs/create-temp-dir {:prefix "standing"})
+        origin (str (fs/path root "origin.git"))
+        seed   (str (fs/path root "seed"))
+        co     (str (fs/path root "co"))]
+    (sh! root "git" "init" "--bare" "-b" "main" origin)
+    (sh! root "jj" "git" "clone" origin seed)
+    (spit (str (fs/path seed "a.txt")) "a")
+    (sh! seed "jj" "commit" "-m" "base")
+    (sh! seed "jj" "bookmark" "set" "main" "-r" "@-")
+    (sh! seed "jj" "git" "push" "-b" "main")
+    (sh! root "jj" "git" "clone" origin co)
+    (let [base (commit-id co "main@origin")]
+      (dotimes [i n]
+        (spit (str (fs/path seed (str "f" i))) "x")
+        (sh! seed "jj" "commit" "-m" (str "c" i)))
+      (when (pos? n)
+        (sh! seed "jj" "bookmark" "set" "main" "-r" "@-")
+        (sh! seed "jj" "git" "push" "-b" "main")
+        (sh! co "jj" "git" "fetch"))
+      {:co co :base base :home (str (fs/path root "home"))})))
+
+(defn- with-release
+  "Run `f` with a home whose current release records `base` (none when nil), its source `co`."
+  [{:keys [home co]} base f]
+  (let [ps (release/paths home)
+        from (str (fs/create-temp-dir))
+        _   (spit (str (fs/path from "deps.edn")) "{}")
+        rel (release/install-release! ps from "r1" base)]
+    (fs/create-dirs (:core ps))
+    (fs/create-sym-link (:current ps) rel)
+    (with-redefs [release/paths       (fn ([] ps) ([h] (paths h)))
+                  core/nido-source-dir (constantly co)]
+      (f))))
+
+(deftest a-release-behind-main-reads-how-far
+  (let [{:keys [base] :as s} (source! 2)]
+    (with-release s base
+      (fn []
+        (let [r (control-release/standing)]
+          (is (= :read (:reading r)) (pr-str r))
+          (is (= 2 (:behind r)))
+          (is (= "r1" (:release r)))
+          (is (= base (:base r))))))))
+
+(deftest a-release-at-main-reads-current-only-while-fresh
+  (let [{:keys [co] :as s} (source! 0)
+        main (commit-id co "main@origin")]
+    (with-release s main
+      (fn []
+       (with-redefs [control-release/op-log-fetched-at (constantly nil)]
+        (testing "no fetch is known yet: 0 behind, not fresh — and one is started"
+          (let [r (control-release/standing)]
+            (is (= 0 (:behind r)))
+            (is (false? (:fresh r)))))
+        (testing "once the background fetch succeeded, it reads fresh"
+          (let [deadline (+ (System/currentTimeMillis) 20000)]
+            (loop []
+              (when (and (not (:fresh (control-release/standing))) (< (System/currentTimeMillis) deadline))
+                (Thread/sleep 100) (recur))))
+          (is (true? (:fresh (control-release/standing))))))))))
+
+(deftest the-first-part-that-cannot-be-read-is-named
+  (let [s (source! 0)]
+    (with-release s nil
+      (fn []
+        (is (= {:reading :unreadable :part :base :release "r1"} (dissoc (control-release/standing) :why))
+            "a release from before releases recorded a base")))
+    (with-redefs [release/paths (fn ([] (paths (str (fs/create-temp-dir)))) ([h] (paths h)))]
+      (is (= :release (:part (control-release/standing)))))
+    (with-release (assoc s :co (str (fs/create-temp-dir)) :home (str (fs/create-temp-dir))) "abc"
+      (fn [] (is (= :source (:part (control-release/standing))))))))
+
+(defn- outcome-of [lines exit running]
+  (#'control-release/read-outcome "/u/x.log" {:lines lines :exit exit :running running}))
+
+(deftest an-update-is-read-from-its-kept-lines
+  (is (= :running (:outcome (outcome-of ["update · fetching origin"] nil true))))
+  (is (= :unknown (:outcome (outcome-of ["update · fetching origin"] nil false)))
+      "a process that ended without its exit line is never read as running")
+  (is (= {:outcome :refused :log "/u/x.log" :why "origin could not be fetched: denied"}
+         (outcome-of ["update · fetching origin" "update REFUSED · origin could not be fetched: denied" "update exited · 1"] 1 false)))
+  (is (= {:outcome :upgraded :log "/u/x.log" :release "r2"}
+         (outcome-of ["update · upgrading from /c" "core upgraded: release r2 is live, with the intake host and the dashboard" "update exited · 0"] 0 false)))
+  (is (= {:outcome :restored :log "/u/x.log" :release "r1" :why "r2 did not bind — in time" :checkout-back true}
+         (outcome-of ["update · upgrading from /c" "core upgrade REFUSED — r2 did not bind — in time — restored r1"
+                      "update · checkout put back · reverted its rebase op" "update exited · 1"] 1 false)))
+  (is (= {:outcome :unrestored :log "/u/x.log" :release "r1" :why "x; dashboard did not serve" :checkout-back false}
+         (outcome-of ["update · upgrading from /c" "core upgrade FAILED — x; dashboard did not serve — previous r1 not restored"
+                      "update · checkout NOT put back · reverting its rebase op failed: e" "update exited · 1"] 1 false)))
+  (is (= :unknown (:outcome (outcome-of ["update · upgrading from /c" "Exception in thread" "update exited · 1"] 1 false)))
+      "an upgrade that threw before its verdict is never read as upgraded"))
+
+(deftest an-update-is-started-as-a-kept-run-and-refused-while-one-runs
+  (let [home (str (fs/create-temp-dir {:prefix "upd-home"}))
+        started (atom [])]
+    (with-redefs [release/paths        (fn ([] (paths home)) ([h] (paths h)))
+                  core/nido-source-dir (constantly "/src/nido")
+                  kept-run/start!      (fn [spec] (swap! started conj spec) (spit (:log spec) "update · fetching origin\n") nil)
+                  kept-run/outcome     (fn [_ _] {:lines ["update · fetching origin"] :exit nil :running true})]
+      (let [{:keys [log]} (control-release/update!)]
+        (is (str/starts-with? log (str home "/updates/")))
+        (is (= ["bb" "--config" "/src/nido/bb.edn" "nido:core:update"] (:argv (first @started))))
+        (is (= "update" (:label (first @started))))
+        (is (= :running (:outcome (control-release/last-update))))
+        (is (:refused (control-release/update!)) "a second is refused while the first runs")
+        (is (= 1 (count @started)))))))

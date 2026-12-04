@@ -1,0 +1,75 @@
+(ns canvas.coordinator.control.release
+  "Self-spec: `nido.coordinator.control.release` — the release the current clutch's services run,
+   as daemon control answers for it: how it stands to nido's main, and the person's update of it."
+  (:require [fukan.common.vocab.code.kind :refer [Kind]]
+            [fukan.common.vocab.code.module :refer [Module]]
+            [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.core.release :as release]
+            [canvas.platform.core :as core]
+            [canvas.platform.jj :as jj]
+            [canvas.platform.kept-run :as kept-run]
+            [fukan.common.typing.malli]))
+
+(Kind ReleaseStanding
+  "How the release the current clutch runs stands to nido's main, derived when asked and stored
+   nowhere. Its parts are read in order — the release, the main commit it records as its base, the
+   checkout it came from, origin's main there — and each needs the ones before it. Read: all four,
+   when the checkout last fetched origin successfully (nil when that cannot be told), :fresh, whether
+   that was within ten minutes, and :behind, the commits of that main the release lacks — 0 meaning
+   current only while :fresh. Unreadable: the first part that could not be read and
+   why, with the release when it was read — no count, so never read as current."
+  [:or
+   [:map {:closed true} [:reading [:= :read]] [:release :string] [:base :string] [:source :string]
+    [:main :string] [:fetched-at [:maybe :int]] [:fresh :boolean] [:behind [:int {:min 0}]]]
+   [:map {:closed true} [:reading [:= :unreadable]] [:part [:= :release]] [:why :string]]
+   [:map {:closed true} [:reading [:= :unreadable]] [:part [:enum :base :source :main]] [:why :string]
+    [:release :string]]])
+
+(Kind UpdateOutcome
+  "How the newest kept update went, as last-update reads it from its file and its recorded process: :running only while it
+   holds no exit line and its process still runs; :upgraded with the release made live; :restored with the previous release, serving
+   again, and the upgrade's why; :unrestored with the previous release, which the upgrade could not
+   bring back to serving, and why; :refused with why, when the run exited before any upgrade
+   started; :unknown with why, when the file cannot be read, the run's process ended without an
+   exit line, or the run exited after its upgrade started without any of the upgrade's verdict lines — never read as
+   upgraded. A :restored or :unrestored outcome also says, as :checkout-back, whether the update
+   put its checkout back where it stood before [update-puts-its-checkout-back]."
+  [:or
+   [:map {:closed true} [:outcome [:= :running]] [:log :string]]
+   [:map {:closed true} [:outcome [:= :upgraded]] [:log :string] [:release :string]]
+   [:map {:closed true} [:outcome [:= :restored]] [:log :string] [:release :string] [:why :string]
+    [:checkout-back :boolean]]
+   [:map {:closed true} [:outcome [:= :unrestored]] [:log :string] [:release [:maybe :string]] [:why :string]
+    [:checkout-back :boolean]]
+   [:map {:closed true} [:outcome [:= :refused]] [:log :string] [:why :string]]
+   [:map {:closed true} [:outcome [:= :unknown]] [:log :string] [:why :string]]])
+
+(Module control-release
+  "The current clutch's release, for a surface: whether it is behind nido's main, and the
+   person's update of it to main, started and read back.
+
+   HIDES how the standing is derived (the release's recorded base against origin's main in the
+   checkout the release came from, counted by jj), how stale a fetch may be before it is made
+   again in the background, how an update is started so that the dashboard it restarts does not
+   end it, and where the update runs' output is kept.
+
+   Its interface: `standing`, `update!`, `last-update`."
+  {:child [ReleaseStanding UpdateOutcome]}
+  (Operation standing
+    "The current clutch's ReleaseStanding, read now from the release and its source checkout. When
+     no fetch of origin there was started within the staleness bound, whether or not it succeeded,
+     it starts one in the background and answers without waiting for it."
+    {:signature [:=> [:catn] ReleaseStanding]
+     :delegates [release/paths release/current-release release/release-base core/nido-source-dir jj/jj!]})
+  (Operation update!
+    "Start bb nido:core:update for the current clutch as a kept run, its output kept with the
+     newest ten under the home's updates/, and answer {:log <file>}; or {:refused <why>}, starting
+     nothing, while an update kept there still runs."
+    {:signature [:=> [:catn] [:or [:map {:closed true} [:log :string]] [:map {:closed true} [:refused :string]]]]
+     :delegates [kept-run/start! core/nido-source-dir]})
+  (Operation last-update
+    "How the newest kept update went, as an UpdateOutcome read through kept-run's outcome — its
+     verdict from that file's lines alone, whether it still runs from the process kept-run recorded
+     for it — or nil when none is kept."
+    {:signature [:=> [:catn] [:maybe UpdateOutcome]]
+     :delegates [kept-run/outcome]}))

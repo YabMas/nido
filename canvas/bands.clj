@@ -188,9 +188,13 @@
 
    It is the only thing above Record that may reach Daemon, which is what makes the seal mean
    something: a surface asking whether the coordinator is up goes through here, and a surface
-   cannot reach a launchd plist at all."
+   cannot reach a launchd plist at all.
+
+   It reaches `Core` for the release the clutch's services run: which one, how it stands to nido's
+   main, and the person's update of it are daemon control, and the release is `nido.core.release`'s
+   to describe. Without the edge the dashboard had no facade through which to ask either."
   {:prefix ["nido.coordinator.control"]
-   :may-depend [Platform Record Source Daemon Report]})
+   :may-depend [Platform Record Source Daemon Report Core]})
 
 (Band WorkPlane
   "`nido.coordinator.work` — the single vocabulary every surface is meant to wrap.
