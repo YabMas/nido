@@ -28,8 +28,10 @@
     (workstream/advance-stage! :p id :incoming :nido)
     id))
 
-(def ^:private later
-  "A moment every workstream made now is older than the age the sweep is given."
+(defn- later
+  "A moment every workstream made by now is older than the age the sweep is given — read when the
+   test runs, since a time taken when the file loaded can precede the workstreams it made."
+  []
   (+ (System/currentTimeMillis) 60000))
 
 (deftest a-stale-penned-workstream-is-dropped-in-the-core-then-closed
@@ -39,7 +41,7 @@
        (is (= :incoming (standing/chosen-stage :p id (workstream/read-ws :p id))))
        (with-redefs [work/core-open?    (constantly true)
                      work/core-resolve! (fn [_ ws-id action _] (swap! dropped conj [ws-id action]) {:decision :dropped})]
-         (is (= [id] (work/expire-stale! :p 1000 later))))
+         (is (= [id] (work/expire-stale! :p 1000 (later)))))
        (is (= [[id :drop]] @dropped))
        (is (= :dropped (:outcome (workstream/closure (workstream/read-ws :p id))))))))
 
@@ -56,6 +58,6 @@
                          ws))
                      work/core-open?    (constantly true)
                      work/core-resolve! (fn [_ ws-id action _] (swap! dropped conj [ws-id action]) {:decision :dropped})]
-         (is (= [] (work/expire-stale! :p 1000 later))))
+         (is (= [] (work/expire-stale! :p 1000 (later)))))
        (is (empty? @dropped) "the core is not asked to drop it")
        (is (nil? (workstream/closure (workstream/read-ws :p id))) "nor is its ledger closed"))))

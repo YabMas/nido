@@ -659,6 +659,7 @@
      :band       band
      :owed-by    (:owed-by facts)
      :activated? (boolean (:activated? facts))
+     :at         (get-in facts [:position :at])
      ;; A Land the person makes — a candidate's, or a landable change's whose review did not
      ;; pass. A Land the core already holds as a grant (placed :land-granted) is the seat's move, owed by an agent: no landing.
      ;; Read off the declared landing positions, never the move's mode: a cleared slice's :land

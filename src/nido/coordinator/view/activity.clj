@@ -28,6 +28,9 @@
      :band       the board band it sits in; :shipping is the merge lane's.
      :owed-by    who the position owes the next move to — :person :agent :machine :nobody.
      :activated? nido's recipe runs on it (a person activated it), so its position owes moves.
+     :at         the position it sits at. :establish-proposed owes the person its confirmation
+                 whether or not the recipe runs on it: an Establish workstream closed by its own
+                 landing is not activated, and still waits on them.
      :landing?   the move the position owes is the :land stage — a release candidate's landing, or
                  a published draft's — so a person's need of it is said as a landing, not a
                  question.
@@ -53,6 +56,7 @@
    [:band       {:optional true} [:maybe :keyword]]
    [:owed-by    {:optional true} [:maybe :keyword]]
    [:activated? {:optional true} :boolean]
+   [:at         {:optional true} [:maybe :keyword]]
    [:landing?   {:optional true} :boolean]
    [:failure    {:optional true} [:maybe [:enum :conductor-stopped :start-failed]]]
    [:paused?    {:optional true} :boolean]
@@ -234,14 +238,15 @@
                   (`merge-queued`) and anything while a person's pause stands
       :needs-you  the person owes the next move: the core asks them; a failure only they clear
                   (`:failure`) stands — a failed start only while the core does nothing and no
-                  pause stands; the position of an activated, unpaused workstream owes them a
-                  move; or it is stalled. One answer from every source, so a blocker the ledger
+                  pause stands; the position of an unpaused workstream, activated or at
+                  :establish-proposed, owes them a move; or it is stalled. One answer from every source, so a blocker the ledger
                   holds, a landing waiting on Land, a stopped conductor and a stall all put the
                   workstream on Needs you.
       :needs      which of `needs-categories` it is, exactly while :needs-you, else nil: a
                   failure outranks an ask, which outranks a landing; a stall is a :system-error
       :owed-by    :person exactly when it needs you; else the position's, a position's :person
-                  that nothing makes theirs (not activated, or paused) reading :nobody
+                  that nothing makes theirs (not activated and not :establish-proposed, or
+                  paused) reading :nobody
       :paused     a person's pause stands
       :stalled    the core is its mover and nothing will move it: the core holds it with the
                   recipe activated on it, or holds an open unit of it nobody holds; a move is owed
@@ -266,7 +271,7 @@
      a stall needs you, as a :system-error;
      stuck ⇒ nothing underway, and so nothing live;
      settled ⇒ nothing underway, needed or stalled."
-  [{:keys [closed? owed-by activated? landing? failure paused? held? core movable? waits-on] :as obs}]
+  [{:keys [closed? owed-by activated? at landing? failure paused? held? core movable? waits-on] :as obs}]
   (let [doing     (when-not closed? (underway obs))
         paused    (boolean paused?)
         asking?   (and (not closed?) (= :asking (:kind core)))
@@ -276,7 +281,8 @@
                          :conductor-stopped asking?
                          :start-failed      (and (nil? core) (not paused))
                          false))
-        persons?  (and (not closed?) activated? (not paused) (= :person owed-by))
+        persons?  (and (not closed?) (or activated? (= :establish-proposed at)) (not paused)
+                       (= :person owed-by))
         stalled   (boolean (and (not closed?) (or (and held? activated?) movable?)
                                 (nil? core) (nil? doing) (not paused) (not failed?)
                                 (not= :conductor-stopped failure) (nil? waits-on)
