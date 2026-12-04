@@ -51,6 +51,12 @@
     (is (= "c2" (:rebased-onto @wc)))
     (is (empty? @sent) "a rebase records nothing by itself")))
 
+(deftest a-rebase-that-was-refused-is-not-reported-as-one
+  (with-turn [(state :base "c1") wc sent]
+    (with-redefs [change/rebase-onto! (fn [_ _ _] (throw (ex-info "git rebase onto c2 was refused" {})))]
+      (is (= 1 (rebase {} env)))
+      (is (empty? @sent)))))
+
 (deftest a-record-needs-the-owed-commit-held-with-no-conflict
   (testing "not held"
     (with-turn [(state :base "c1") wc sent]

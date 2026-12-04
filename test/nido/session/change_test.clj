@@ -392,6 +392,21 @@
           (is (= "" (jj wt "log" "--no-graph" "-r" "bookmarks(glob:\"nido-*\")" "-T" "commit_id"))
               "no bookmark of the undo's own is left"))))))
 
+(deftest an-abandoned-rebase-leaves-a-commit-another-workspace-stacked-on-the-arc
+  (with-wt [wt]
+    (with-home [_]
+      (let [m     (move-main! wt "m.txt" "m\n")
+            _     (change/rebase-onto! :nido "s" m)
+            other (str (fs/path (fs/parent wt) "stacker"))]
+        (jj wt "workspace" "add" "--name" "stacker" "-r" "@" other)
+        (spit (str (fs/path other "s.txt")) "s\n")
+        (jj other "describe" "-m" "stacked on the arc")
+        (let [theirs (rev other "@")
+              parent (rev other "@-")]
+          (change/abandon-rebase! :nido "s")
+          (is (= theirs (rev other "@")) "the other workspace's commit is neither abandoned nor moved")
+          (is (= parent (rev other "@-")) "and still stands where it stood"))))))
+
 (deftest an-abandoned-rebase-changes-no-other-workspace
   (with-wt [wt]
     (with-home [_]
@@ -478,6 +493,46 @@
               (str label ": the working tree's edit is back"))
           (is (= "base, staged" (git wt "show" ":base.txt")) (str label ": and the index's"))
           (is (= "" (git wt "stash" "list")) (str label ": the shared stash list is untouched")))))))
+
+(deftest a-git-rebase-under-way-keeps-its-record-whatever-is-asked-next
+  (with-git-wt [wt]
+    (with-home [_]
+      (spit (str (fs/path wt "base.txt")) "edited\n")
+      (let [before (git wt "rev-parse" "HEAD")
+            m2     (git-move-main! wt "a.txt" "a, by main\n")]
+        (is (= ["a.txt"] (change/rebase-onto! :nido "s" m2)))
+        (spit (str (fs/path wt "a.txt")) "resolved\n")
+        (git wt "add" "a.txt")
+        (let [m3 (git-move-main! wt "n.txt" "n\n")]
+          (is (thrown? clojure.lang.ExceptionInfo (change/rebase-onto! :nido "s" m3))
+              "a new rebase is refused while one is under way")
+          (is (= m2 (change/abandon-rebase! :nido "s")) "the undo is still the first rebase's")
+          (is (= before (git wt "rev-parse" "HEAD")) "back on the arc before it")
+          (is (= "edited\n" (slurp (str (fs/path wt "base.txt")))) "with its edits"))))))
+
+(deftest a-git-rebase-git-refuses-is-no-rebase
+  (with-git-wt [wt]
+    (with-home [_]
+      (let [m (git-move-main! wt "n.txt" "n, by main\n")]
+        (spit (str (fs/path wt "n.txt")) "untracked\n")
+        (is (thrown? clojure.lang.ExceptionInfo (change/rebase-onto! :nido "s" m))
+            "a rebase that never started is not answered as one without conflicts")
+        (is (not (change/holds? :nido "s" m)))
+        (is (thrown? clojure.lang.ExceptionInfo (change/abandon-rebase! :nido "s"))
+            "and it leaves no record of a rebase to undo")))))
+
+(deftest a-rebase-answers-the-conflicts-of-every-commit-of-the-arc
+  (with-wt [wt]
+    (with-home [_]
+      (jj wt "new")
+      (spit (str (fs/path wt "b.txt")) "b\n")
+      (jj wt "describe" "-m" "Write b")
+      (let [_  (move-main! wt "a.txt" "a, by main\n")
+            m2 (move-main! wt "b.txt" "b, by main\n")]
+        (is (= #{"a.txt" "b.txt"} (set (change/rebase-onto! :nido "s" m2))))
+        (spit (str (fs/path wt "a.txt")) "a, resolved above\n")
+        (is (= #{"a.txt" "b.txt"} (set (change/rebase-onto! :nido "s" m2)))
+            "a.txt resolved in the working copy is still conflicted in the commit below it")))))
 
 (deftest a-rebase-onto-a-held-commit-only-reads-what-is-left
   (with-wt [wt]

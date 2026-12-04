@@ -1167,11 +1167,15 @@
        :else
        (if-not owed
          (do (println "no rebase owed:" (:unit t) "is on" (or noted "its project's main") "already, or its attempt on it failed") 0)
-         (let [paths (change/rebase-onto! project session owed)]
-           (if (seq paths)
-             (println (str "rebased onto " owed " — conflicted, resolve each:\n  " (str/join "\n  " paths)))
-             (println "rebased onto" owed "— no conflicts. Run the project's checks, then record it with :record true."))
-           0)))
+         (if-let [paths (try (change/rebase-onto! project session owed)
+                             (catch clojure.lang.ExceptionInfo e
+                               (println "not rebased:" (ex-message e))
+                               nil))]
+           (do (if (seq paths)
+                 (println (str "rebased onto " owed " — conflicted, resolve each:\n  " (str/join "\n  " paths)))
+                 (println "rebased onto" owed "— no conflicts. Run the project's checks, then record it with :record true."))
+               0)
+           1)))
      (do (println "nido:workstream:rebase runs only in a unit's turn the core started (NIDO_CORE_WS and NIDO_CORE_UNIT)")
          2))))
 

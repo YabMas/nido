@@ -81,12 +81,13 @@
 (defn- conflicts
   "The paths conflicted in any commit of `revset`, as a vector; empty when none is."
   [dir revset]
-  (let [c (first (str/split-lines (jj! dir "log" "--no-graph" "-r" (str "(" revset ") & conflicts()")
-                                       "-T" "change_id.short() ++ \"\\n\"")))]
-    (if (str/blank? c)
-      []
-      (vec (keep #(some-> (re-find #"^(\S+)" (str/trim %)) second)
-                 (str/split-lines (jj! dir "resolve" "--list" "-r" c)))))))
+  (->> (str/split-lines (jj! dir "log" "--no-graph" "-r" (str "(" revset ") & conflicts()")
+                            "-T" "commit_id ++ \"\\n\""))
+       (remove str/blank?)
+       (mapcat #(str/split-lines (jj! dir "resolve" "--list" "-r" %)))
+       (keep #(some-> (re-find #"^(\S+)" (str/trim %)) second))
+       distinct
+       vec))
 
 (defn ^{:malli/schema [:=> [:cat :any :string [:? [:maybe :string]]] [:maybe :map]]}
   pending
@@ -162,8 +163,16 @@
                       {:exit exit :err err})))
     (str/trim (str out))))
 
-(defn- git-ok? [dir & args]
-  (zero? (:exit (apply p/shell {:dir dir :continue true :out :string :err :string} "git" args))))
+(defn- git-ok?
+  "A git test: true on exit 0, false on exit 1, and a throw for any other exit — git could not
+   answer, which is never read as a no."
+  [dir & args]
+  (let [{:keys [exit err]} (apply p/shell {:dir dir :continue true :out :string :err :string} "git" args)]
+    (case (int exit)
+      0 true
+      1 false
+      (throw (ex-info (str "git " (str/join " " args) " failed: " (str/trim (str err)))
+                      {:exit exit :err err})))))
 
 (defn- jj-dir? [dir] (fs/directory? (fs/path dir ".jj")))
 
@@ -171,8 +180,8 @@
   "Whether the repository at `dir` knows `commit`."
   [dir commit]
   (if (jj-dir? dir)
-    (try (some? (one-commit dir commit)) (catch Exception _ false))
-    (git-ok? dir "cat-file" "-e" (str commit "^{commit}"))))
+    (not (str/blank? (jj! dir "log" "--no-graph" "-r" (str "present(" commit ")") "-T" "commit_id")))
+    (git-ok? dir "rev-parse" "--verify" "--quiet" (str commit "^{commit}"))))
 
 (defn- fetch-unknown!
   "Fetch from origin when the repository at `dir` does not know `commit`."
@@ -217,7 +226,9 @@
    `abandon-rebase!` can bring them back. A working copy that already holds `commit` is rebased
    no further: it answers the conflicts still left above the commit — a git rebase stopped part-way,
    resolved and not continued, as one entry saying so, since what it has yet to replay is not on the
-   branch. Throws, having changed nothing, when the commit cannot be found."
+   branch. Throws, having changed nothing and leaving the record of an earlier rebase as it was, when
+   the commit cannot be found, when a git rebase is still under way, and when the rebase is
+   refused rather than stopped on a conflict."
   [project session commit]
   (let [dir (worktree project session)]
     (fetch-unknown! dir commit)
@@ -231,6 +242,12 @@
         (git-rebasing? dir)       ["(git rebase not finished: run `git rebase --continue`)"]
         :else                     [])
     (let [jj?    (jj-dir? dir)
+          _      (when (and (not jj?) (git-rebasing? dir))
+                   ;; its record is the only way back to the arc before it: never replaced while it
+                   ;; is under way, whatever commit is asked for now
+                   (throw (ex-info (str "a git rebase is still under way in " session
+                                        ": finish it, or abandon it, before rebasing onto " commit)
+                                   {:session session :commit commit})))
           before (if jj?
                    (jj! dir "log" "--no-graph" "-r" "@" "-T" "commit_id")
                    (git! dir "rev-parse" "HEAD"))
@@ -246,25 +263,41 @@
           marks  (when jj? (mapv #(str/split % #" ")
                                  (lines (jj! dir "log" "--no-graph" "-r" arc "-T"
                                              "local_bookmarks.map(|b| b.name() ++ \" \" ++ commit_id ++ \"\\n\").join(\"\")"))))
-          rec    (rebase-record-path project session)]
+          ;; the changes the rewrite makes new commits of: the undo abandons those, never whatever
+          ;; else comes to sit above the arc
+          changes (when jj? (lines (jj! dir "log" "--no-graph" "-r" arc "-T" "change_id ++ \"\\n\"")))
+          rec    (rebase-record-path project session)
+          prior  (when (fs/exists? rec) (slurp (str rec)))
+          refused! (fn [e]
+                     ;; a rebase that never happened leaves the record as it found it
+                     (if prior (spit (str rec) prior) (fs/delete-if-exists rec))
+                     (throw e))]
       (fs/create-dirs (fs/parent rec))
       (spit (str rec) (pr-str (cond-> {:before before :onto commit :vcs (if jj? :jj :git)}
-                                stash       (assoc :stash stash)
-                                (seq heads) (assoc :heads heads)
-                                (seq marks) (assoc :bookmarks marks))))
+                                stash         (assoc :stash stash)
+                                (seq heads)   (assoc :heads heads)
+                                (seq marks)   (assoc :bookmarks marks)
+                                (seq changes) (assoc :changes changes))))
       (if jj?
-        (do (jj! dir "rebase" "-b" "@" "-d" commit "--skip-emptied")
+        (do (try (jj! dir "rebase" "-b" "@" "-d" commit "--skip-emptied")
+                 (catch Exception e (refused! e)))
             (conflicts dir (str commit "..@")))
-        (do (p/shell {:dir dir :continue true :out :string :err :string}
-                     "git" "rebase" "--autostash" commit)
-            (git-conflicts dir)))))))
+        (let [{:keys [exit err]} (p/shell {:dir dir :continue true :out :string :err :string}
+                                          "git" "rebase" "--autostash" commit)
+              left (git-conflicts dir)]
+          (cond
+            (zero? exit)        left
+            (seq left)          left
+            (git-rebasing? dir) ["(git rebase stopped with no conflict: see `git status`)"]
+            :else (refused! (ex-info (str "git rebase onto " commit " was refused: " (str/trim (str err)))
+                                     {:commit commit :exit exit :err err})))))))))
 
 (defn ^{:malli/schema [:=> [:cat :any :string] :any]}
   abandon-rebase!
   "Return `session`'s arc to the commits it had before its last `rebase-onto!`: in a jj workspace
    the working copy is put back on its old commit — which brings its arc back with it — the arc's
    old heads and bookmarks are brought back, and every commit the rebase made of the arc is
-   abandoned; in a git worktree a rebase still under way is
+   abandoned, save one a commit outside them — another workspace's — still stands on; in a git worktree a rebase still under way is
    aborted and the branch reset to its old commit, its index and tracked edits as they were before
    the rebase. No other workspace or worktree of the repository changes. Answers the commit the
    abandoned rebase was onto. Throws when no rebase of the session is recorded — once it is
@@ -280,8 +313,14 @@
     (if (= :jj vcs)
       ;; what the rebase made is read once, while the working copy still stands on it, and kept:
       ;; an undo that stopped part-way and is run again must not read it from the restored arc
+      ;; made: the new commits of the changes the rebase rewrote, and the working copy's own line
+      ;; above `onto`; a commit some other line still stands on is left where it is
       (let [made (or (:made kept)
-                     (let [m (lines (jj! dir "log" "--no-graph" "-r" (str "roots(" onto "..@):: ~ ::" before)
+                     (let [x (str "(" (str/join "|" (cons (str onto "..@")
+                                                          (map #(str "change_id(" % ")") (:changes kept))))
+                                  ")")
+                           m (lines (jj! dir "log" "--no-graph" "-r"
+                                         (str x " ~ ::(" x ":: ~ " x ") ~ ::" before)
                                          "-T" "commit_id ++ \"\\n\""))]
                        (spit (str rec) (pr-str (assoc kept :made m)))
                        m))
