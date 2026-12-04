@@ -16,7 +16,8 @@
                                               ;; stamped as the writer stamps a command it decides
                                               (cond-> (assoc command :now (System/currentTimeMillis))
                                                 (= :set-watch (:command command))
-                                                (assoc :running-sources
+                                                (assoc :watcher ws
+                                                       :running-sources
                                                        (vec (get-in @states [d/sources-stream :running-sources])))))
                            o (if r {:refused r} {:events (vec evs)})]
                        (when-not r (swap! states assoc ws s2))

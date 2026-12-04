@@ -651,7 +651,8 @@
   (when (map? source-config)
     (let [src      (instance-key source-config)
           at       (epoch-ms (or (:received-at env) (:created-at env)))
-          projects (if-let [p (:project source-config)] [p] (registered-projects))]
+          ;; every project held: the core admits a watch in any of them naming any running source
+          projects (registered-projects)]
       (when at
         (doseq [p projects
                 :let [r (wcore/request! {:op :project-states :project (name p) :open? true})]

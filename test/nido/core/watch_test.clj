@@ -112,6 +112,30 @@
       (is (= :not-its-observer (refusal s {:command :fire-watch :watch "w1" :how :fired :observer :core
                                            :observed {} :now t0}))))))
 
+(deftest a-filter-operand-the-filter-cannot-test-is-refused-at-set
+  (let [cmd (fn [f] {:command :set-watch :on {:kind :event :source "github:abc" :filter f}
+                     :why "w" :by :conductor :now t0 :running-sources ["github:abc"]})]
+    (is (= :watch-condition-malformed (refusal ws (cmd {:title {:contains 42}}))))
+    (is (= :watch-condition-malformed (refusal ws (cmd {:title {:contains nil}}))))
+    (is (nil? (refusal ws (cmd {:title {:contains "fix"} :kind ["a" "b"] :n 3}))))))
+
+(deftest a-moment-is-decided-at-the-core-s-clock-whichever-workstream-it-names
+  (let [s (watch ws {:kind :time :at (+ t0 500) :ws "nido/ws-other"})]
+    (is (= :watch-does-not-hold (refusal s {:command :fire-watch :watch "w1" :how :fired :observer :core
+                                            :observed {} :now (+ t0 1)}))
+        "an attestation cannot fire it before its moment")
+    (is (= :fired (:how (d/watch-fires s (only-watch s) (+ t0 500)))))
+    (is (seq (events-of s {:command :fire-watch :watch "w1" :how :fired :now (+ t0 500)})))))
+
+(deftest a-condition-naming-the-watching-workstream-is-decided-over-its-own-state
+  (let [s (watch ws {:kind :review-claim-free :ws "nido/ws-me"} :watcher "nido/ws-me")
+        held (step! ws {:command :take-review-claim :run-id "r" :kind :diff-review :target nil :now t0 :lease-ms 1000})
+        s2 (watch held {:kind :review-claim-free :ws "nido/ws-me"} :watcher "nido/ws-me")]
+    (is (= {:kind :review-claim-free} (:on (only-watch s))))
+    (is (= :watch-does-not-hold (refusal s2 {:command :fire-watch :watch "w1" :how :fired :observer :core
+                                             :observed {:ws "nido/ws-me" :pos 1} :now (+ t0 1)}))
+        "no attestation fires it while its own claim holds")))
+
 (deftest the-sources-stream-holds-only-the-running-set
   (let [s (step! d/empty-state {:command :record-running-sources :sources ["b" "a" "a"]})]
     (is (= #{"a" "b"} (:running-sources s)))

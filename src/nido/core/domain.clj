@@ -1051,7 +1051,7 @@
    sent over a tool's JSON names its kinds as strings."
   [v]
   (cond (keyword? v) v
-        (and (string? v) (not (str/blank? v))) (keyword (str/replace v #"^:" ""))))
+        (and (string? v) (not (str/blank? (str/replace v #"^:" "")))) (keyword (str/replace v #"^:" ""))))
 
 (defn- ws-name? [v] (and (string? v) (re-matches #"[^/\s]+/[^/\s]+" v)))
 
@@ -1066,6 +1066,12 @@
                   (if (nil? v) (reduced nil) (assoc acc k v))))
               {:kind kind} ks))))
 
+(defn- filter-operand?
+  "Whether `v` is an operand `nido.coordinator.source.filter/accept?` can test a payload value
+   against without throwing: a map naming `:contains` must name a string, which it searches for."
+  [v]
+  (or (not (and (map? v) (contains? v :contains))) (string? (:contains v))))
+
 (def ^:private field-parsers
   {:ws         #(when (ws-name? %) %)
    :unit       #(when (and (string? %) (not (str/blank? %))) %)
@@ -1074,17 +1080,19 @@
    :after      #(when (and (int? %) (>= % 0)) %)
    :at         #(when (int? %) %)
    :source     #(when (and (string? %) (not (str/blank? %))) %)
-   :filter     #(when (map? %) %)})
+   :filter     #(when (and (map? %) (every? filter-operand? (vals %))) %)})
 
 (def ^{:malli/schema [:map-of :keyword :map]} watch-kinds
   "The one registry of watch kinds: for each, who decides whether it holds — `:core`, over a
    workstream's state and the time, or an observer above the core that attests it — and how its
    fields parse. A core-decided condition naming another workstream (:ws) is decided over that
-   workstream's state by the buffer, which reads it, so the buffer attests it as `:core`."
+   workstream's state by the buffer, which reads it, so the buffer attests it as `:core` — unless
+   it is `:over :time`, true by the time alone whichever workstream it names, which the core
+   decides at its own clock wherever it is set."
   {:review-claim-free {:decided-by :core   :required []                  :optional [:ws]}
    :session           {:decided-by :core   :required [:unit :status]     :optional [:ws]}
    :entry             {:decided-by :core   :required [:entry-kind :after] :optional [:ws]}
-   :time              {:decided-by :core   :required [:at]               :optional [:ws]}
+   :time              {:decided-by :core   :required [:at]               :optional [:ws] :over :time}
    :event             {:decided-by :intake :required [:source]           :optional [:filter]}})
 
 (defn- parse-condition
@@ -1099,9 +1107,11 @@
           (= :event kind) (some-> (update :filter #(or % {}))))))))
 
 (defn- own-state?
-  "Whether the core decides `on` over the watching workstream's own state and the time."
+  "Whether the core decides `on` over the watching workstream's own state and the time: a
+   core-decided kind naming no other workstream, or one decided over the time alone."
   [on]
-  (and (= :core (get-in watch-kinds [(:kind on) :decided-by])) (nil? (:ws on))))
+  (let [{:keys [decided-by over]} (get watch-kinds (:kind on))]
+    (and (= :core decided-by) (or (nil? (:ws on)) (= :time over)))))
 
 (defn- observer-of
   "Who attests condition `on` when it is not the watching workstream's own: `:core` (the buffer,
@@ -1160,7 +1170,7 @@
   "Whether open watch `watch` fires on workstream `state` at epoch ms `now`, and how:
    {:how :fired :observed …} when its condition is one the core decides over that state and the
    time and it holds; else {:how :lapsed} once its lapse has come; else nil — and nil, short of the
-   lapse, for a condition only an observer attests or one naming another workstream."
+   lapse, for a condition only an observer attests or one decided over another workstream's state."
   [state watch now]
   (let [on (:on watch)]
     (if-let [seen (when (own-state? on) (condition-observed state on now))]
@@ -1226,8 +1236,11 @@
    :why (str "unit " unit "'s session, retried, comes up")
    :by :core :set-at now :lapses-at (+ now default-lapse-ms)})
 
-(defmethod decide :set-watch [state {:keys [on why by lapse-ms now running-sources]}]
-  (let [parsed (parse-condition on)
+(defmethod decide :set-watch [state {:keys [on why by lapse-ms now running-sources watcher]}]
+  ;; A condition naming the watching workstream itself (`watcher`, which the writer stamps) is
+  ;; decided over its own state, so it is held as one naming none.
+  (let [given  (parse-condition on)
+        parsed (cond-> given (and (some? watcher) (= watcher (:ws given))) (dissoc :ws))
         lapse  (if (nil? lapse-ms) default-lapse-ms lapse-ms)
         taken  (when (and parsed (readiness? parsed)) (open-readiness state (:unit parsed)))]
     (cond

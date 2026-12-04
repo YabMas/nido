@@ -38,7 +38,8 @@
           [st' evs refused] (d/step st (cond-> (assoc command :now (System/currentTimeMillis))
                                          ;; and a watch with the sources the core holds running
                                          (= :set-watch (:command command))
-                                         (assoc :running-sources
+                                         (assoc :watcher ws
+                                                :running-sources
                                                 (vec (sort (get-in c [:states d/sources-stream :running-sources]))))))
           o (if refused {:refused refused} {:events (vec evs)})]
       [(cond-> (assoc-in c [:outcomes key] o)

@@ -51,11 +51,12 @@
 (defn- stamped
   "`command` as it is decided: with `:now` the writer's own clock, whatever its sender put there,
    and a `:set-watch` with `:running-sources`, the ids `sources-state` (the core's
-   `d/sources-stream`) holds as running — a sender's own list is never read."
-  [command now sources-state]
+   `d/sources-stream`) holds as running, and `:watcher`, the workstream `ws` it is for — a
+   sender's own list or name is never read."
+  [command now sources-state ws]
   (cond-> (assoc command :now now)
     (= :set-watch (:command command))
-    (assoc :running-sources (vec (sort (:running-sources sources-state))))))
+    (assoc :running-sources (vec (sort (:running-sources sources-state))) :watcher ws)))
 
 (defn- decide-batch
   "Decide `pendings` in order against committed state, carrying each workstream's state forward
@@ -70,7 +71,7 @@
           (let [st (or (get states ws) (store/state store ws))
                 srcs (when (= :set-watch (:command command))
                        (or (get states d/sources-stream) (store/state store d/sources-stream)))
-                [st' evs refused] (decide st (stamped command (clock) srcs))
+                [st' evs refused] (decide st (stamped command (clock) srcs ws))
                 o (if refused {:refused refused} {:events (vec evs)})]
             (-> acc
                 (assoc-in [:states ws] st')

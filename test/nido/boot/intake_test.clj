@@ -505,6 +505,33 @@
           (is (= [{:error :unknown-project :project :nido}] (map :why kept)) "kept, saying why")
           (is (= {:id "review-1"} (:payload (:value (first kept))))))))))
 
+(deftest an-event-watch-in-any-held-project-is-fired-by-the-source-it-names
+  (with-home
+    (fn [c]
+      (with-redefs [project/list-projects (fn [] {"brian" {} "nido" {}})]
+        (let [started (atom [])]
+          (reset! @#'intake/!recorded-sources nil)
+          (sources/register-source! {:type :test-push :schema [:map] :events [:map]
+                                     :start! (fn [sc _] (swap! started conj sc) {:stop! (fn [])})})
+          (let [tbp {:brian [{:name :push :skill :fix :payload "{{event/id}}" :source {:type :test-push :y 2}
+                              :limits {:budget "1h"}}]}]
+            (fake-core/seed! c :nido "ws-9" [{:command :open-unit :unit "u" :project "nido" :goal "g" :session-cwd "/w"}])
+            (#'intake/reconcile-sources! tbp)
+            (#'intake/record-running-sources!)
+            (let [[sc] @started
+                  src (#'intake/instance-key sc)]
+              (is (= :brian (:project sc)) "the source is brian's")
+              (is (:events (nido.coordinator.work.core/request!
+                            {:op :command :ws "nido/ws-9" :key "w-nido"
+                             :command {:command :set-watch :by :conductor :why "brian's PR merges"
+                                       :on {:kind :event :source src :filter {}}}}))
+                  "the core admits a watch in another project naming it")
+              (intake/event-watches! {:id "e1" :received-at (str (java.time.Instant/now))
+                                      :broadcast {:type :test-push :source-config sc :payload {:kind "x"}}})
+              (is (empty? (:watches (get @(:states c) "nido/ws-9"))) "and its event fires it"))
+            (#'intake/reconcile-sources! {:brian []})
+            (doseq [k (keys @@#'intake/!sources)] (#'intake/stop-source! k))))))))
+
 (deftest an-event-watch-is-fired-by-the-source-it-names-and-starts-none
   (with-home
     (fn [c]
