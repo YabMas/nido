@@ -70,3 +70,7 @@
 (Claim briefing-names-the-verb
   "Every session's briefing, as render-context writes it, carries one line telling its agent to run a full test suite through nido's test verb — `nido test`, or `nido test -- <command>` — so it waits its turn for the machine's test slot."
   {:about [briefing/session-launcher] :evidence "round"})
+
+(Claim machinery-declared-and-landed
+  "canvas/ declares platform-test-slot under canvas/platform/, in the Platform band its nido.platform. prefix claims, and declares nido-test's and nido-land's dependencies on it as their operations' delegates; `bb nido:design:check` passes over the change; and the change reaches main through `bb nido:land`."
+  {:about [test-slot/platform-test-slot nido-test/run nido-land/gate!] :evidence "round"})

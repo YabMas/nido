@@ -10,9 +10,16 @@ description: Run brian's CI for the session you're in, attempt every failure thr
 Run brian's own CI for the session you're in, triage the failures, and **settle
 what can be settled** — dispatching each failure to the agent that owns it,
 verifying each fix narrowly, and stopping only at findings that resist or that
-would require deciding rather than doing. This drives the existing
-`bb nido:run … ci` task and brian's lane/dev agents (present in-session). It does
+would require deciding rather than doing. This drives brian's
+existing `:ci` project-command and brian's lane/dev agents (present in-session). It does
 not reimplement CI or parse output in code.
+
+The full run goes through **`bb nido:test`** (the shell's `nido test`), the verb
+every full test suite on a machine starts through: it waits its turn for the
+machine's one **test slot**, then runs brian's declared `:test-command` — its
+`:ci` project-command, the whole Docker CI run (checks, unit, integration, e2e)
+— holding the slot until that run ends. Two sessions' CI runs never overlap, and
+neither overlaps a nido suite or landing on the same machine.
 
 Two diff-scoped hygiene lints in the `Checks` job — `Comment Lint` and
 `Ticket Refs` — are reproduced locally first, in ~2s, so a comment typo does not
@@ -158,6 +165,9 @@ doesn't matter.
 
 ### 4. Run CI
 
+The full run goes through the test slot. Light mode does not: `ci-light` runs no
+tests, so it takes no slot (`bb nido:run :project <project> <session> ci-light`).
+
 Image caching is ENABLED and jj-safe: brian keys the CI image cache on the
 working-tree CONTENTS (sha256 of the bytes that get COPY'd — brian PR #3380),
 so a cache hit always means "same source" regardless of the git/jj view.
@@ -166,7 +176,26 @@ run; unchanged re-runs (flake re-runs, e2e right after unit) reuse the image.
 Do not pass `--no-cache` or warn about forced rebuilds. Run, capturing output:
 
 ```
-bb nido:run :project <project> <session> ci         # light mode: ci-light
+bb nido:test                                        # = `nido test`; light mode: bb nido:run :project <project> <session> ci-light
+```
+
+From the session home `bb nido:test` resolves the session and runs its project's
+declared `:test-command` — brian's is `{:project-command :ci}` — exactly as
+`bb nido:run … ci` would, holding the slot, and exits with its code.
+
+**While it waits** it prints `nido test slot: waiting behind …` — the holder's
+workstream, worktree, command and since, and its place in line — when it starts
+waiting, whenever that changes and at least once a minute. That is a queue, not a
+failure and not a hang: let it wait. It sets no bound on the wait; neither do you.
+Once admitted it prints `nido test slot: held for …` and CI's own output follows.
+
+**If it refuses** with `project <p> declares no :test-command` (or names a
+malformed one), the host's registry entry lacks the declaration — host
+configuration, not a CI failure. Run the same CI through the slot anyway, and
+report the missing declaration in §6:
+
+```
+bb nido:test -- bb nido:run :project <project> <session> ci
 ```
 
 Light mode's `ci-light` runs only the `:check` job; the job list below then has
@@ -427,9 +456,13 @@ row names `lane-comments` and stops there.
 - Parsing the session name as only the last path segment — slash-namespaced
   sessions (`fix/add-delay`) span multiple segments; take everything after
   `/sessions/<project>/`.
-- Running `bb ci` directly in the worktree instead of `bb nido:run … ci` — skips
+- Running `bb ci` directly in the worktree instead of `bb nido:test` — skips
   the centralized `:ci` config (the clean-worktree gate and the private-dep
-  token wiring live there).
+  token wiring live there) and the machine's test slot.
+- Running the full CI as `bb nido:run … ci` — it runs outside the test slot,
+  beside whatever other suite has the machine. The full run is `bb nido:test`.
+- Killing a `bb nido:test` that is waiting for the slot. The wait is the queue
+  working; a killed waiter only loses its place in line.
 - Running `bb nido:session:up` first — unnecessary; brian's CI is self-contained.
 - **Halting because the Routing table names an agent.** The table
   says who fixes, not whether to. Dispatch it; halt only if the attempt fails or
