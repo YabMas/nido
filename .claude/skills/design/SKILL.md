@@ -540,6 +540,18 @@ the two is how a design round spends its rounds auditing SQL.
   `:evidence` is still there and now optional: where you looked, when there is
   somewhere to look.
 
+- **Only what the tree shows is written as something a judge checks.** The
+  round reads the reviewed revision and nothing else. A fact only live or host
+  state can show — a census of ledger entries or workstreams, a row in the core
+  store, what files exist under `~/.nido`, which deployment config a host
+  carries, how a platform outside the tree behaves — is one no reading can rule
+  on. Written as a claim, a `:falsified-by`, an `:evidence` path or a health
+  observation, it comes back unchecked round after round until the amender moves
+  it out, and the two judges split on it: one rules it out of the code, the
+  other confirms it from the code half alone. Put it under `:unknowns`, or state
+  it as context in `:area` or `:bounded-by` with where you observed it, and keep
+  in the claim only what the code shows.
+
 ### `:readings` — the borrowed perspectives
 
 This is where the analysis lives, and it replaced a flat `:kind` that had crushed

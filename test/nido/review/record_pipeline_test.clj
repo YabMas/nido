@@ -2675,6 +2675,13 @@
     (is (str/includes? p ":amended if restated, :unaffected if affirmed")
         "each sibling of a changed element is reported, so one passed over is visible")))
 
+(deftest the-baseline-amender-keeps-live-state-out-of-checkable-clauses
+  ;; A clause only host state can show — a ledger census, a file under ~/.nido — read unchecked
+  ;; round after round, and the two judges split on it.
+  (let [p (record/amend-prompt {:baseline a-baseline :findings [a-finding] :out-path "/x"})]
+    (is (str/includes? p "WRITE AS A CHECKABLE CLAUSE ONLY WHAT THE TREE SHOWS"))
+    (is (str/includes? p "under :unknowns, or as context in :area or :bounded-by"))))
+
 (deftest the-next-judge-reads-an-unverified-clause-first
   (let [p (record/baseline-prompt {:baseline a-baseline
                                    :stale {"c1" "unverified: the poller stays on its own thread"}})]
