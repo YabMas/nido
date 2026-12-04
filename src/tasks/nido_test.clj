@@ -47,7 +47,8 @@
    [nido.platform.task-args :as task-args]
    [nido.platform.test-slot :as test-slot]
    [nido.session.lifecycle :as lifecycle]
-   [nido.session.run :as session-run]))
+   [nido.session.run :as session-run]
+   [nido.session.state :as state]))
 
 (def ^:private test-home-env
   "Names the home the parent made for this child. Its presence is what tells the
@@ -615,18 +616,43 @@
                   (for [h (path-forms here) base (path-forms wd)] [h base]))))
         (config/read-projects)))
 
+(defn- home-session
+  "The session whose session home holds `here` — the home itself, anything under it, or its code
+   through the home's `worktree` link — as {:project :session :worktree}, or nil when `here` is
+   under no session home. The home is the deepest directory on the way down from the sessions
+   root that carries a `worktree` link, never descending through a link, so the rest of the path —
+   `worktree/src`, `.claude` — is never read as part of the session's name. `here` and the root are
+   each matched as named and as resolved."
+  [here]
+  (some (fn [[h root]]
+          (when (and (fs/starts-with? h root) (not= h root))
+            (let [segs  (mapv str (fs/relativize root h))
+                  dirs  (->> (range 1 (inc (count segs)))
+                             (map (fn [i] [i (apply fs/path root (subvec segs 0 i))]))
+                             (take-while (fn [[_ d]] (not (fs/sym-link? d)))))
+                  homes (keep (fn [[i d]]
+                                (when (and (>= i 2)
+                                           (fs/exists? (fs/path d "worktree") {:nofollow-links true}))
+                                  i))
+                              dirs)]
+              (when-let [i (last homes)]
+                (let [proj    (first segs)
+                      session (str/join "/" (subvec segs 1 i))]
+                  (when-let [{:keys [directory]} (get (config/read-projects) proj)]
+                    {:project proj :session session
+                     :worktree (lifecycle/worktree-path proj directory session)}))))))
+        (for [h (path-forms here) root (path-forms (state/sessions-root))] [h root])))
+
 (defn- session-here
   "The session the cwd belongs to — standing in its worktree or its session home — as {:project
-   :session :worktree}, or nil outside every session. Whether the session is running does not
-   enter into it."
+   :session :worktree}, or nil outside every session. A cwd named under a session home is that
+   home's session, whatever its resolved path is. Whether the session is running does not enter
+   into it."
   []
   (let [here (cwd)]
-    (or (some-> (lifecycle/session-from-cwd here) (select-keys [:project :session :worktree]))
-        (retained-session here)
-        (when-let [[proj session] (lifecycle/session-home-coords-from-cwd here)]
-          (when-let [{:keys [directory]} (get (config/read-projects) proj)]
-            {:project proj :session session
-             :worktree (lifecycle/worktree-path proj directory session)})))))
+    (or (home-session here)
+        (some-> (lifecycle/session-from-cwd here) (select-keys [:project :session :worktree]))
+        (retained-session here))))
 
 (defn- who
   "What the slot is told about a start: the workstream when the turn running it names one, the

@@ -134,6 +134,32 @@
               "a $PWD naming another directory is not taken")))
       (finally (fs/delete-tree root)))))
 
+(deftest a-session-home-is-its-session-wherever-in-it-the-cwd-stands
+  (let [root  (fs/create-temp-dir {:prefix "nido-test-home"})
+        co    (fs/path root "p")
+        lite  (fs/path root "p-worktrees" "lite")
+        homes (fs/path root "sessions")
+        home  (fs/path homes "p" "feat" "lite")]
+    (try
+      (fs/create-dirs (fs/path co ".jj"))
+      (fs/create-dirs (fs/path co "src" "deep"))
+      (fs/create-dirs (fs/path co ".claude"))
+      (fs/create-dirs (fs/parent lite))
+      (fs/create-sym-link lite co)
+      (fs/create-dirs home)
+      (fs/create-sym-link (fs/path home "worktree") lite)
+      (fs/create-sym-link (fs/path home ".claude") (fs/path home "worktree" ".claude"))
+      (with-redefs [nido.platform.config/read-projects     (constantly {"p" {:directory (str co)}})
+                    nido.session.state/sessions-root       (constantly (str homes))
+                    nido.session.lifecycle/session-from-cwd (constantly nil)]
+        (doseq [at [home (fs/path home "worktree") (fs/path home "worktree" "src" "deep")
+                    (fs/path home ".claude")]]
+          (with-redefs [tasks.nido-test/cwd (constantly (str at))]
+            (let [s (#'tasks.nido-test/session-here)]
+              (is (= ["p" "feat/lite"] [(:project s) (:session s)]) (str "standing in " at))
+              (is (= (str (fs/path root "p-worktrees" "feat" "lite")) (str (:worktree s))))))))
+      (finally (fs/delete-tree root)))))
+
 (deftest a-declared-argv-runs-in-the-sessions-worktree-under-the-hold
   (let [wt  (str (fs/create-temp-dir {:prefix "nido-test-wt"}))
         out (str (fs/path wt "seen"))]
