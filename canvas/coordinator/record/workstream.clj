@@ -131,8 +131,11 @@
      unit; none for a workstream the core holds none of."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:vector UnitSession]]})
   (Operation units
-    "The units of a workstream: the trigger that opened each, whether it is open, and whether a
-     landing is granted on it; none for a workstream the core holds none of."
+    "The units of a workstream: the trigger that opened each, whether it is open, whether a
+     landing is granted on it, and whether that landing failed since the grant was last given — a
+     turn of the unit, or a :landing step refused, the core marked with the occurrence of the
+     grant held now; none for a workstream
+     the core holds none of."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:vector WorkstreamUnit]]})
   (Operation of-session
     "The open workstream one of whose units has the named session, or nil — a person's own session

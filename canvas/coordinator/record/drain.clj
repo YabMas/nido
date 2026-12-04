@@ -8,8 +8,11 @@
 
 (Module record-drain
   "A drain's records: its charter, recipe versions, census readings, slice plans, slice roster, misfits and
-   their answers, clearances, residue items and their dispositions, open escalations and exit observation, all on the drain's ledger, and each
-   slice's birth and rebase entries naming its drain and recipe version.
+   their answers, clearances, residue items and their dispositions, open escalations, its mode and
+   nido's landing grants under it, and exit observation, all on the drain's ledger, and each
+   slice's birth and rebase entries naming its drain and recipe version. One reading joins more
+   than the drain's ledger: whether a slice's landing is under way, read off the slice's units as
+   record-workstream gives them, which is the core's grant and whether its landing failed.
 
    READ, NEVER STORED. A workstream is a drain because its ledger holds a :drain birth entry, a
    slice because its ledger holds a :slice one; the recipe version is the seq of the :recipe entry. The
@@ -145,4 +148,19 @@
     {:signature [:=> [:catn [:w :any]] :any]})
   (Operation reject-proposal!
     "The person's rejection of a pending proposal, with their reason: a :recipe-rejected citing it. Refuses a proposal that is not pending. Answers the seq."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:proposal-seq :any] [:reason :any]] :any]}))
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:proposal-seq :any] [:reason :any]] :any]})
+  (Operation autonomy
+    "Drain `w`'s mode, read off its ledger alone: autonomous under recipe version v while the newest of its :autonomy-granted and :autonomy-revoked entries is a grant citing v and v is its current version; otherwise supervised — lapsed from the version a grant cites when a newer recipe was approved since. A drain with neither entry is supervised."
+    {:signature [:=> [:catn [:w :any]] :map]})
+  (Operation grant-autonomy!
+    "The person's grant of autonomy: an :autonomy-granted citing the drain's current recipe version. Refuses a drain with no version, a closed drain, and one already autonomous. Answers the seq."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :any]})
+  (Operation revoke-autonomy!
+    "The person's return of the drain to supervised: an :autonomy-revoked. Refuses unless the newest of the drain's :autonomy-granted and :autonomy-revoked entries is a grant. Answers the seq."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :any]})
+  (Operation grant-landing!
+    "nido's :landing-granted of a slice of an autonomous drain, naming the slice and nido. Refuses a slice that is no slice of the drain, a drain that is not autonomous, and a slice whose :landing-granted entries, counted under the drain's append lock, already number three. Answers the seq."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:grant :any]] :any]})
+  (Operation landing-grants
+    "Slice `slice-ws-id`'s landing as drain `w` and the slice say it: every :landing-granted on the drain for it, oldest first, and whether its landing is under way — a unit of the slice holds a landing granted on it that record-workstream's units does not answer as failed."
+    {:signature [:=> [:catn [:project ProjectName] [:w :any] [:slice-ws-id :any]] :any]}))

@@ -52,7 +52,7 @@
   {:about [close! drain-act! wakes!] :evidence "round"})
 
 (Claim slice-landing-heard-by-slice
-  "A slice lands by the person's :merge grant on the slice's own workstream, whose conductor directs the landing; the drain's conductor hears of that landing's outcome as a notice — once for the slice when it lands, once for each of its unit turns [landing-turn-marked] marks."
+  "A slice lands by a :merge grant on the slice's own workstream — the person's, or nido's on an autonomous drain — whose conductor directs the landing; the drain's conductor hears of that landing's outcome as a notice — once for the slice when it lands, once for each of its unit turns [landing-turn-marked] marks."
   {:about [wakes!] :evidence "round"})
 
 (Claim core-carries-conduct-duties

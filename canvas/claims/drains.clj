@@ -13,7 +13,7 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.record.drain :refer [record-drain]]
-            [canvas.coordinator.lane.drain :refer [lane-drain]]
+            [canvas.coordinator.lane.drain :refer [advance! lane-drain]]
             [canvas.coordinator.source.drain :refer [source-drain]]
             [canvas.coordinator.view.drains :refer [view-drains]]
             [canvas.coordinator.record.workstream :refer [Workstream]]
@@ -55,8 +55,8 @@
   {:about [lane-pipeline] :evidence "round"})
 
 (Claim drain-closes-on-observed-exit
-  "A drain is closed done only by the person, through lane-drain's close, which the drain page offers. It refuses unless the drain's newest census reads zero remaining and every residue item is covered by a landed slice, and otherwise appends an :exit-observed naming the person, the charter's exit criterion and that census's seq, then the drain's close."
-  {:about [lane-drain ui-server] :evidence "round"})
+  "A drain is closed done only through lane-drain's close!, by the person — which the drain page offers — or by nido's advance! on a drain that is autonomous. It refuses unless the drain's newest census reads zero remaining and every residue item is covered by a landed slice, and otherwise appends an :exit-observed naming who closed it, the charter's exit criterion and that census's seq, then the drain's close. advance! closes an autonomous drain on the first pass on which both hold."
+  {:about [lane-drain advance! ui-server] :evidence "round"})
 
 (Claim overview-bands-derived-from-origin-and-position
   "An open workstream's band on the overview is band-of's, read from its origin, its position and the recorded stage choice, with two overrides from the core: a workstream the core holds closed is :done, and one the core has placed at work while its ledger reads intake is :in-progress where band-of answers :triage or :ready. A workstream closed between phases and open in the core is placed on :awaiting-gate, and a closed one on :done or :dismissed from its closure. :done is not drawn on the overview, nor is any workstream whose origin is :drain or :slice, which another page owns."

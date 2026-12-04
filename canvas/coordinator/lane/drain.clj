@@ -11,8 +11,8 @@
    slice may start from it, how a slice's brief is composed
    from the drain's current recipe and the coordinator's from the drain's records, how a slice's misfit
    is recorded (from a session of a slice of the drain, naming the site its recipe version does not
-   cover) and answered, when the coordinator is woken and what waits for its wake, who may land a
-   slice, what suspends autonomy, and when the drain may close.
+   cover) and answered, when the coordinator is woken and what waits for its wake, the drain's mode
+   and what nido does under it, who may land a slice, and when the drain may close.
 
    The coordinator's LEVERS, each a typed append through this lane: plan a slice, withdraw or
    replace an unconsumed plan, order slices by what they rest on, clear a ready slice with the
@@ -24,8 +24,14 @@
 
    ONE COORDINATOR. The drain workstream's conductor in the core coordinates it; a slice's unit is
    opened in the slice's own workstream. The lane reaches the core only through the map of
-   functions its caller injects, so it names no core namespace. Landing is a person's act, or this
-   lane's while the person's grant stands — never a coordinator's or a slice's turn."
+   functions its caller injects, so it names no core namespace.
+
+   THE MODE. Every drain is supervised until the person grants it autonomy under its current recipe
+   version; approving a newer version lapses it. Supervised, landing a slice and closing the drain
+   are the person's acts. Autonomous, this lane's advance! — run by the intake host's drain pass,
+   never by a turn — grants the landing of each cleared slice the land checks admit, renews such a
+   slice's failed landing up to a cap, and closes the drain once its exit holds. Neither mode lets a
+   coordinator's or a slice's turn land or close."
   (Operation answer-misfit!
     "The coordinator answering an open misfit."
     {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:misfit-seq :any] [:answer :any]] :any]})
@@ -36,7 +42,7 @@
     "The coordinator clearing a slice for landing with the residue it leaves."
     {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:slice-id WorkstreamId] [:residue-items :any]] :any]})
   (Operation close!
-    "The person closing the drain: the exit observed — the newest census reads zero and every residue item is covered by a landed slice, or it is refused — then the drain's workstream closed in the core through `core`'s keyed close, so its conductor runs no more, then the drain closed done on its ledger. Answers the :exit-observed seq."
+    "The person closing the drain — or nido's advance! closing an autonomous one: the exit observed — the newest census reads zero and every residue item is covered by a landed slice, or it is refused — then the drain's workstream closed in the core through `core`'s keyed close, so its conductor runs no more, then the drain closed done on its ledger, the :exit-observed naming who closed it. Answers the :exit-observed seq."
     {:signature [:=> [:catn [:core :map] [:project ProjectName] [:drain-id WorkstreamId]] :any]})
   (Operation coordinator-brief
     "Drain `drain-id`'s coordinator brief, composed from the drain's records — its charter, its recipe and pending proposals, its census series, its plans, its slices and their positions, its misfits and residue, and its open escalations as record-drain reads them — and, through lane-establish, from the charter's origin workstream: the conclusion of the Establish workstream that established its pattern, where one did; and the levers it pulls, each printed runnable from the core's workstream directory. nido's drain brief verb prints it for a conductor turn on the drain."
@@ -48,7 +54,7 @@
     "Carry out one fire source-drain emitted: start the slice it names, or wake the coordinator with the census failure it reports. A start refused because what it decided from has moved is logged, not thrown: the next poll decides again."
     {:signature [:=> [:catn [:core :map] [:fire :any]] :any]})
   (Operation land!
-    "The person asking for slice `slice-id` to land: refused while a slice it rests on has not landed (:rests-unlanded) or its newest review under its recipe version has not passed (:not-ready). Then the landing is granted on the slice in the core, whose conductor lands it in the slice's own session, beside its siblings. A slice the coordinator has not cleared is landed as the person's override. Answers {:slice :override? :granted}."
+    "The person asking for slice `slice-id` to land: refused while a slice it rests on has not landed (:rests-unlanded) or its newest review under its recipe version has not passed (:not-ready). Then the landing is granted on the slice in the core, whose conductor lands it in the slice's own session, beside its siblings. A slice whose grant the core already holds has it renewed when its landing failed since the grant was given, and is otherwise refused as a landing under way. A slice the coordinator has not cleared is landed as the person's override. Answers {:slice :override? :granted}."
     {:signature [:=> [:catn [:core :map] [:project ProjectName] [:slice-id WorkstreamId]] :map]})
   (Operation misfit!
     "A slice's session recording a site its recipe version does not cover, on its drain. Refused from any session but one of a slice of the drain it names — or, given none, of the drain its session's slice belongs to. Answers {:drain :misfit}."
@@ -76,6 +82,12 @@
   (Operation reject!
     "The person rejecting a recipe proposal with their reason; the drain's coordinator is woken with it. Answers the :recipe-rejected seq."
     {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:proposal-seq :any] [:reason :any]] :any]})
+  (Operation set-mode!
+    "The person setting drain `drain-id`'s mode — `:autonomous`, an :autonomy-granted citing its current recipe version, or `:supervised`, an :autonomy-revoked — as record-drain refuses them. Answers the entry's seq."
+    {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:mode :keyword]] :any]})
+  (Operation advance!
+    "nido's acts on each of `project`'s open autonomous drains, through `core`: complete the newest landing request of each cleared slice slice-unlandable admits, neither landed nor closed, by making its keyed core writes again under the same keys, then grant the landing of each cleared slice slice-unlandable admits, neither landed nor closed, that holds no grant, renew the failed landing of such a slice — whether nido or the person gave its grant — once no turn of the slice runs, neither path past three grants by nido per slice, and close the drain once its newest census reads zero and every residue item is covered by a landed slice. Nothing on a supervised drain. Answers what each grant and close answered."
+    {:signature [:=> [:catn [:project ProjectName] [:core :map]] :any]})
   (Operation withdraw!
     "The coordinator withdrawing an open plan."
     {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:plan-seq :any] [:why :any]] :any]}))
