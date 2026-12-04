@@ -138,11 +138,92 @@
           (is (= "r1" (:restored r)))
           (is (= ["bad"] @decoded))))
       (testing "and without a way to convert it, the upgrade is refused before anything stops"
-        (is (thrown-with-msg? clojure.lang.ExceptionInfo #":decode-store!"
-                              (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1" 1) :rev "bad2")))))
+        (is (re-find #":decode-store!"
+                     (:refused (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1" 1) :rev "bad2"))))))
       (testing "a release on the same format converts nothing"
         (reset! decoded [])
         (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1") :rev "bad3"
                                  :decode-store! #(swap! decoded conj %)))
         (is (empty? @decoded))))))
 
+
+(deftest a-release-records-the-main-commit-it-contains
+  (let [ps (release/paths (tmp))]
+    (is (= "abc123" (release/release-base (release/install-release! ps (checkout (tmp) "fold 1") "r1" "abc123"))))
+    (is (nil? (release/release-base (release/install-release! ps (checkout (tmp) "fold 1") "r2")))
+        "a release that recorded none answers nil")))
+
+(deftest every-failure-after-the-stop-restores-and-says-whether-it-did
+  (let [home (tmp) ps (release/paths home)
+        serving (atom #{"r1"})
+        cur  #(.getName (io/file (release/current-release ps)))
+        base {:home home :stop! (fn []) :start! (fn []) :rebuild! (fn [_])
+              :start-others! (constantly nil) :restore-others! (constantly nil) :timeout-ms 200}]
+    (with-redefs [release/serving? (fn [{:keys [rev]} _] (contains? @serving (or rev (cur))))]
+      (is (= {:live "r1"} (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "r1"))))
+      (testing "an exception from :start! once current names the new release is restored, not escaped"
+        (let [r (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "x1"
+                                         :start! #(when (= "x1" (cur)) (throw (ex-info "supervisor refused" {})))))]
+          (is (= "r1" (:restored r)) (pr-str r))
+          (is (re-find #"supervisor refused" (:why r)))
+          (is (= "r1" (cur)))))
+      (testing "an exception from :start-others! is restored too"
+        (let [r (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "x2"
+                                         :start-others! #(throw (ex-info "boom" {}))))]
+          (is (= "r1" (:restored r)) (pr-str r))))
+      (testing "a previous core that does not serve again is unrestored, never restored"
+        (reset! serving #{})
+        (let [r (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "x3"))]
+          (is (= "r1" (:unrestored r)) (pr-str r))
+          (is (re-find #"previous release r1 did not serve" (:why r))))
+        (reset! serving #{"r1"}))
+      (testing "a :restore-others! that answers a failure is unrestored"
+        (let [r (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "x4"
+                                         :restore-others! (constantly "dashboard did not serve")))]
+          (is (= "r1" (:unrestored r)) (pr-str r))
+          (is (re-find #"dashboard did not serve" (:why r)))))
+      (testing "a restore step that throws does not stop the ones after it"
+        (let [stops (atom 0) others (atom 0)
+              r (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "x5"
+                                         :stop! #(when (= 2 (swap! stops inc)) (throw (ex-info "stop hung" {})))
+                                         :restore-others! #(do (swap! others inc) nil)))]
+          (is (= "r1" (:unrestored r)) (pr-str r))
+          (is (re-find #"stopping the core failed: stop hung" (:why r)))
+          (is (= 1 @others) "the others are still put back")
+          (is (= "r1" (cur)))))
+      (testing "a stop that fails before anything moved is refused, current left as it was"
+        (let [r (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "x6"
+                                         :stop! #(throw (ex-info "no manager" {}))))]
+          (is (re-find #"no manager" (:refused r)))
+          (is (= "r1" (cur))))))))
+
+(deftest a-converted-store-that-cannot-go-back-starts-no-previous-core
+  (let [home (tmp) ps (release/paths home) starts (atom [])
+        cur  #(.getName (io/file (release/current-release ps)))
+        base {:home home :stop! (fn []) :start! #(swap! starts conj (cur)) :rebuild! (fn [_])
+              :start-others! (constantly nil) :restore-others! (constantly nil) :timeout-ms 200}]
+    (with-redefs [release/serving? (fn [{:keys [rev]} _] (= "r1" rev))]
+      (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "r1"))
+      (reset! starts [])
+      (let [r (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1" 1) :rev "bad"
+                                       :decode-store! (fn [_] (throw (ex-info "decode broke" {})))))]
+        (is (= "r1" (:unrestored r)) (pr-str r))
+        (is (= ["bad"] @starts) "the new release started; the previous one did not")
+        (is (re-find #"decode broke" (:why r)))))))
+
+(deftest one-upgrade-at-a-time
+  (let [ps (release/paths (tmp))
+        other (.start (ProcessBuilder. ["sleep" "30"]))]
+    (try
+      (is (= :ran (release/with-upgrade-lock ps (constantly :ran))) "a free lock is taken")
+      (is (= :ran (release/with-upgrade-lock ps #(release/with-upgrade-lock ps (constantly :ran))))
+          "its holder runs under its own hold")
+      (spit (io/file (:core ps) "upgrade.lock") (pr-str {:pid (.pid other)}))
+      (let [r (release/with-upgrade-lock ps (fn [] (throw (ex-info "must not run" {}))))]
+        (is (= (.pid other) (:held-by r)))
+        (is (re-find #"another upgrade" (:refused r))))
+      (.destroyForcibly other)
+      (.waitFor other)
+      (is (= :ran (release/with-upgrade-lock ps (constantly :ran))) "a dead holder's lock is taken")
+      (is (not (.exists (io/file (:core ps) "upgrade.lock"))) "and let go once the thunk ends")
+      (finally (.destroyForcibly other)))))

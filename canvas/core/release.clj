@@ -54,8 +54,19 @@
     "Copy a checkout's bb.edn, deps.edn, src/ and resources/ into a named release, recording in it,
      through platform-core's mark-source!, the checkout it was copied from, and answer its directory.
      A release already installed is left as it is."
-    {:signature [:=> [:catn [:paths :map] [:from-dir :string] [:rev :string]] :string]
+    {:signature [:=> [:catn [:paths :map] [:from-dir :string] [:rev :string] [:base [:? [:maybe :string]]]] :string]
      :delegates [core/mark-source!]})
+  (Operation release-base
+    "The newest commit of nido's main a release's tree contains, as the release recorded it at
+     install, or nil when it recorded none."
+    {:signature [:=> [:catn [:release-dir :string]] [:maybe :string]]})
+  (Operation with-upgrade-lock
+    "Run a thunk holding the current clutch's upgrade lock, answering what it answers, or
+     {:refused <why> :held-by <pid>} without running it while another live process holds the lock;
+     a process that holds it already, or one whose environment carries the hold its live holder
+     handed down to the children it runs, runs it under that hold, and a lock whose holder is gone
+     is taken."
+    {:signature [:=> [:catn [:paths :map] [:f :any]] :any]})
   (Operation serving?
     "Whether the daemon answers on its socket within `timeout-ms`, as the named release when given."
     {:signature [:=> [:catn [:paths :map] [:timeout-ms :int]] :boolean]})
@@ -72,8 +83,15 @@
      otherwise the core is stopped, the store converted back with the new release's :decode-store!
      when that release writes a later store format than the previous one, the previous release is
      linked back (its state rebuilt when the fold changed), the core is started on it and the
-     caller's :restore-others! puts the intake host and the dashboard back on it. Answers
-     {:live rev} or {:restored previous-rev :why}."
+     caller's :restore-others! puts the intake host and the dashboard back on it. Once the core has
+     been stopped, every failure leads to that restore — a core that does not serve in time,
+     :start-others! answering why, or an exception from :start!, :rebuild! or :start-others! — and
+     each restore step runs even when one before it threw, except that the previous core is not
+     started when converting the store back failed. Answers {:live rev}; {:restored previous-rev
+     :why} only when the core then serves as the previous release and :restore-others! answers nil;
+     otherwise {:unrestored previous-rev :why}, :why naming each step that did not come back. A
+     failure before it stops the core — installing the release, a store format it has no way back
+     from — it answers as {:refused why}, current left on the release that ran and nothing stopped."
     {:signature [:=> [:catn [:opts :map]] :map]})
   (Operation session-claims
     "The processes live sessions claim under a nido home, each with the owner its claiming record

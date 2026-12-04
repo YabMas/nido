@@ -358,14 +358,21 @@
 
 ;; ── releases and the upgrade ─────────────────────────────────────────────────
 
-(defn ^{:malli/schema [:=> [:cat :map :string :string] :string]} install-release!
+(def ^:private base-mark
+  "The file install-release! writes into a release naming the newest commit of nido's main its tree
+   contains."
+  ".nido-base")
+
+(defn ^{:malli/schema [:=> [:cat :map :string :string [:? [:maybe :string]]] :string]} install-release!
   "Copy checkout `from-dir`'s bb.edn, deps.edn, src/ and resources/ into release `rev`, recording in
    it, through platform-core's mark-source!, the checkout it was copied from — what nido-source-dir
-   answers in the intake host and the dashboard that run it — and answer its directory. A release
-   already installed is left as it is. Runs under bb, the upgrade verb's process: platform-core is
-   resolved at the call, since the core's JVM, which loads this namespace too, cannot load it — a
-   JVM, where no upgrade runs but a test may, writes no mark."
-  [ps from-dir rev]
+   answers in the intake host and the dashboard that run it — and, when given, `base`: the newest
+   commit of origin's main the checkout's working copy contains, as the checkout then knew
+   main@origin, which `release-base` reads back. Answers its directory. A release already
+   installed is left as it is. Runs under bb, the upgrade verb's process: platform-core is resolved
+   at the call, since the core's JVM, which loads this namespace too, cannot load it — a JVM, where
+   no upgrade runs but a test may, writes no source mark."
+  [ps from-dir rev & [base]]
   (let [dest (io/file (:releases ps) rev)]
     (when-not (.exists dest)
       (let [tmp (io/file (:releases ps) (str "." rev ".tmp"))]
@@ -379,8 +386,79 @@
               (io/copy f out))))
         (when (System/getProperty "babashka.version")
           ((requiring-resolve 'nido.platform.core/mark-source!) (str tmp) (str from-dir)))
+        (when-not (str/blank? base)
+          (io/make-parents (io/file tmp base-mark))
+          (spit (io/file tmp base-mark) (str (str/trim base) "\n")))
         (.renameTo tmp dest)))
     (str dest)))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]} release-base
+  "The newest commit of nido's main release `release-dir`'s tree contains, as the release recorded
+   it at install, or nil when it recorded none — a release installed before releases recorded one,
+   or from a checkout that knew no main@origin."
+  [release-dir]
+  (let [f (io/file release-dir base-mark)]
+    (when (.isFile f) (not-empty (str/trim (slurp f))))))
+
+;; ── the upgrade lock ─────────────────────────────────────────────────────────
+
+(defn- lock-file [ps] (io/file (:core ps) "upgrade.lock"))
+
+(defn- this-pid [] (.pid (java.lang.ProcessHandle/current)))
+
+(defn- alive? [pid]
+  (boolean (some-> (.orElse (java.lang.ProcessHandle/of pid) nil) .isAlive)))
+
+(defn- ancestors-of-this []
+  (loop [h (.orElse (.parent (java.lang.ProcessHandle/current)) nil) acc #{}]
+    (if h (recur (.orElse (.parent ^java.lang.ProcessHandle h) nil) (conj acc (.pid ^java.lang.ProcessHandle h))) acc)))
+
+(defn- holder [ps]
+  (try (:pid (edn/read-string (slurp (lock-file ps)))) (catch Exception _ nil)))
+
+(defn- take-lock!
+  "Create the lock file naming this process, atomically; true when this call made it."
+  [ps]
+  (let [f (lock-file ps)]
+    (io/make-parents f)
+    (try (java.nio.file.Files/write (.toPath f) (.getBytes (pr-str {:pid (this-pid)}) "UTF-8")
+                                    ^"[Ljava.nio.file.OpenOption;"
+                                    (into-array java.nio.file.OpenOption
+                                                [java.nio.file.StandardOpenOption/CREATE_NEW
+                                                 java.nio.file.StandardOpenOption/WRITE]))
+         true
+         (catch java.nio.file.FileAlreadyExistsException _ false))))
+
+(defn ^{:malli/schema [:=> [:cat :map :any] :any]} with-upgrade-lock
+  "Run thunk `f` holding the current clutch's upgrade lock, answering what it answers, or
+   {:refused <why> :held-by <pid>} without running it while another live process holds the lock.
+   A process that holds it already, or one its live holder runs as a child (or further down) —
+   the hold is handed down to every process the holder starts — runs `f` under that hold, and a
+   lock whose holder is gone is taken. The lock is a file under the home's core/, created with
+   CREATE_NEW and naming its holder in that same write, so no instant shows it held by nobody."
+  [ps f]
+  (loop [tries 0]
+    (let [pid (holder ps)]
+      (cond
+        (and pid (or (= pid (this-pid)) (and (alive? pid) (contains? (ancestors-of-this) pid))))
+        (f)
+
+        (and pid (alive? pid))
+        {:refused (str "another upgrade of this clutch runs (pid " pid ")") :held-by pid}
+
+        (take-lock! ps)
+        (try (f) (finally (when (= (this-pid) (holder ps)) (.delete (lock-file ps)))))
+
+        (< tries 5)
+        ;; A dead holder's lock, or one that still names nobody once a writer would have named
+        ;; itself: it holds nothing.
+        (do (Thread/sleep 50)
+            (let [h (holder ps)]
+              (when (or (nil? h) (not (alive? h))) (.delete (lock-file ps))))
+            (recur (inc tries)))
+
+        :else
+        {:refused "the upgrade lock could not be taken" :held-by (holder ps)}))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :string] :string] :boolean]} fold-changed?
   "Whether release `b` folds events differently from release `a`: their domains differ."
@@ -419,10 +497,67 @@
   "How long `upgrade!` gives a new release to bind the socket before it restores the one that ran."
   180000)
 
+(defn- message [^Throwable e] (or (ex-message e) (str (class e))))
+
+(defn- prepare
+  "upgrade!'s steps before it stops anything: install the release and decide what the swap must do.
+   {:new :rebuild? :decode?} or {:refused why}; never a throw."
+  [ps old {:keys [from-dir rev base decode-store! start-others! restore-others!]}]
+  (try
+    (cond
+      (not (and (fn? start-others!) (fn? restore-others!)))
+      {:refused "upgrade! restarts all three services: :start-others! and :restore-others! are required"}
+
+      :else
+      (let [new (install-release! ps from-dir rev base)
+            decode? (and old (> (store-format new) (store-format old)))]
+        (cond
+          (and decode? (pos? (store-format old)))
+          {:refused (str "release " rev " writes store format " (store-format new) " over format "
+                         (store-format old) ", and no conversion back to it exists: only to format 0")}
+
+          (and decode? (not (fn? decode-store!)))
+          {:refused (str "release " rev " writes a later store format than the one that runs: "
+                         "upgrade! needs :decode-store! to roll the store back if it does not serve")}
+
+          :else {:new new :rebuild? (fold-changed? old new) :decode? decode?})))
+    (catch Exception e {:refused (str "installing release " rev " failed: " (message e))})))
+
+(defn- restore!
+  "Put the previous release `old` back after a failed swap to `new`: stop the core, convert the store
+   back when the swap brought it to a later format, rebuild the old fold when it changed, relink
+   `old`, start the core on it unless the conversion failed, and put the others back. Every step
+   runs even when one before it threw. Answers the steps that did not come back, empty when the
+   core serves as `old` again and :restore-others! answered nil."
+  [ps old new {:keys [stop! start! rebuild! decode-store! restore-others! timeout-ms]} {:keys [rebuild? decode?]}]
+  (let [failed (atom [])
+        step!  (fn [what f] (try (f) true
+                                 (catch Exception e (swap! failed conj (str what " failed: " (message e))) false)))]
+    (step! "stopping the core" stop!)
+    (let [decoded? (or (not decode?) (step! "converting the store back" #(decode-store! new)))]
+      (when (and rebuild? old) (step! "rebuilding the previous fold" #(rebuild! old)))
+      (if-not old
+        (swap! failed conj "there is no previous release to restore")
+        (do
+          (step! "relinking the previous release" #(relink! (:current ps) old))
+          (if-not decoded?
+            (swap! failed conj "the previous core was not started, since its store could not be converted back")
+            (when (step! "starting the previous core" start!)
+              (when-not (serving? (assoc ps :rev (.getName (io/file old))) timeout-ms)
+                (swap! failed conj (str "the previous release " (.getName (io/file old))
+                                        " did not serve within " (quot timeout-ms 1000) "s")))))
+          (let [again (try (restore-others!)
+                           (catch Exception e (str "it threw: " (message e))))]
+            (when again
+              (swap! failed conj (str "restarting the intake host and the dashboard on the previous release: " again)))))))
+    @failed))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]} upgrade!
   "Make release `rev` of checkout `from-dir` live for all three of a clutch's services, or restore
    the one that ran for all three. Options:
      :home :from-dir :rev
+     :base          the newest commit of origin's main the checkout contains, recorded in the
+                    release (`release-base`); optional
      :stop!         (fn []) stop the supervised daemon and wait for it to exit
      :start!        (fn []) start it again; it runs whatever `current` points at
      :rebuild!      (fn [release-dir]) rebuild the stored state under that release's fold
@@ -434,49 +569,44 @@
                     the core serves.
      :restore-others! (fn []) put the intake host and the dashboard back on the previous release
                     after a restore, answering as :start-others! does.
-     :timeout-ms    how long the new release has to bind the socket (default `upgrade-timeout-ms`)
-   The release is kept only when the core serves and :start-others! answers that both serve;
-   otherwise the core is stopped, the store converted back to the previous release's format when
-   the new one writes a later one, the previous release linked back (its state rebuilt when the
-   fold changed), the core started again on it and :restore-others! run.
-   Answers {:live rev} or {:restored previous-rev :why ...}."
-  [{:keys [home from-dir rev stop! start! rebuild! decode-store! start-others! restore-others! timeout-ms]
-    :or {timeout-ms upgrade-timeout-ms}}]
-  (when-not (and (fn? start-others!) (fn? restore-others!))
-    (throw (ex-info "upgrade! restarts all three services: :start-others! and :restore-others! are required"
-                    {:rev rev})))
-  (let [ps (paths (or home (nido-home)))
-        old (current-release ps)
-        new (install-release! ps from-dir rev)
-        rebuild? (fold-changed? old new)
-        decode? (and old (> (store-format new) (store-format old)))]
-    (when (and decode? (pos? (store-format old)))
-      (throw (ex-info (str "release " rev " writes store format " (store-format new) " over format "
-                           (store-format old) ", and no conversion back to it exists: only to format 0")
-                      {:rev rev})))
-    (when (and decode? (not (fn? decode-store!)))
-      (throw (ex-info (str "release " rev " writes a later store format than the one that runs: "
-                           "upgrade! needs :decode-store! to roll the store back if it does not serve")
-                      {:rev rev})))
-    (stop!)
-    (when rebuild? (rebuild! new))
-    (relink! (:previous ps) old)
-    (relink! (:current ps) new)
-    (start!)
-    (let [why (if (serving? (assoc ps :rev rev) timeout-ms)
-                (some->> (start-others!) (str "release " rev " served, but the intake host and the dashboard did not both serve: "))
-                (str "release " rev " did not bind the socket within " (quot timeout-ms 1000) "s"))]
-      (if-not why
-        {:live rev}
-        (do (stop!)
-            ;; With the new release's code, before the old release reads anything: it cannot read
-            ;; the format the new one brought the store to at open.
-            (when decode? (decode-store! new))
-            (when (and rebuild? old) (rebuild! old))
-            (relink! (:current ps) old)
-            (let [again (when old (start!) (restore-others!))]
-              {:restored (some-> old io/file .getName)
-               :why (cond-> why again (str "; restarting the intake host and the dashboard on the previous release: " again))}))))))
+     :timeout-ms    how long a release has to bind the socket (default `upgrade-timeout-ms`)
+   The release is kept only when the core serves and :start-others! answers that both serve. Once
+   the core has been stopped, every failure leads to the restore — a core that does not serve in
+   time, :start-others! answering why, or an exception from :start!, :rebuild! or :start-others! —
+   and each restore step runs even when one before it threw, except that the previous core is not
+   started when converting the store back failed.
+   Answers {:live rev}; {:restored previous-rev :why} only when the core then serves as the
+   previous release and :restore-others! answers nil; otherwise {:unrestored previous-rev :why},
+   :why naming each step that did not come back. A failure before it stops the core — installing
+   the release, a store format it has no way back from — is {:refused why}, with current left on
+   the release that ran and nothing stopped."
+  [{:keys [home rev stop! start! rebuild! start-others! timeout-ms] :or {timeout-ms upgrade-timeout-ms} :as opts}]
+  (let [opts (assoc opts :timeout-ms timeout-ms)
+        ps   (paths (or home (nido-home)))
+        old  (current-release ps)
+        plan (prepare ps old opts)]
+    (if (:refused plan)
+      plan
+      (let [{:keys [new rebuild?]} plan
+            stopped? (try (stop!) true (catch Exception e (message e)))]
+        (if (string? stopped?)
+          {:refused (str "stopping the core failed: " stopped?)}
+          (let [why (try
+                      (when rebuild? (rebuild! new))
+                      (relink! (:previous ps) old)
+                      (relink! (:current ps) new)
+                      (start!)
+                      (if (serving? (assoc ps :rev rev) timeout-ms)
+                        (some->> (start-others!) (str "release " rev " served, but the intake host and the dashboard did not both serve: "))
+                        (str "release " rev " did not bind the socket within " (quot timeout-ms 1000) "s"))
+                      (catch Exception e (str "release " rev ": " (message e))))]
+            (if-not why
+              {:live rev}
+              (let [failed (restore! ps old new opts plan)
+                    prev   (some-> old io/file .getName)]
+                (if (empty? failed)
+                  {:restored prev :why why}
+                  {:unrestored prev :why (str why "; " (str/join "; " failed))})))))))))
 
 (defn ^:export -main
   "`run <nido-dir>`: run the daemon, as the release it runs from (its working directory's real
