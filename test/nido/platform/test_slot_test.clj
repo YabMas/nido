@@ -1,0 +1,166 @@
+(ns nido.platform.test-slot-test
+  (:require
+   [babashka.fs :as fs]
+   [babashka.process :as p]
+   [clojure.java.io :as io]
+   [clojure.string :as str]
+   [clojure.test :refer [deftest is testing use-fixtures]]
+   [nido.platform.core :as core]
+   [nido.platform.test-slot :as slot]))
+
+;; Every test runs against a slot directory of its own, never the machine's /tmp/nido-test-slot:
+;; in-process through the module's seams, and in a process of its own through NIDO_TEST_SLOT_ROOT.
+
+(def ^:private dir (atom nil))
+(def ^:private env (atom {}))
+
+(use-fixtures :each
+  (fn [f]
+    (let [d (fs/create-temp-dir {:prefix "nido-test-slot-test"})]
+      (reset! dir d)
+      (reset! env {})
+      (try
+        (with-redefs-fn {#'slot/*root*     (fn [] (io/file (str (fs/path d "slot"))))
+                         #'slot/*log-root* (fn [] (io/file (str (fs/path d "log"))))
+                         #'slot/*getenv*   (fn [k] (get @env k))
+                         #'slot/*poll-ms*  20}
+          f)
+        (finally (fs/delete-tree d))))))
+
+(defn- records [] (#'slot/read-records))
+
+(defn- wait-until
+  "Poll `f` until it answers truthy or `ms` passes; its last answer."
+  [ms f]
+  (let [end (+ (System/currentTimeMillis) ms)]
+    (loop []
+      (or (f)
+          (when (< (System/currentTimeMillis) end)
+            (Thread/sleep 20)
+            (recur))))))
+
+(defn- start
+  "A start of `label` on a thread of its own: it records when it is admitted into `order` and holds
+   the slot until `release` is delivered. The future answers the hold it ran under."
+  [label order release & [lines]]
+  (future
+    (slot/with-slot {:worktree (str "/w/" label) :command (str "run " label)}
+                    {:on-wait (fn [w] (when lines (swap! lines conj [label w])))}
+                    (fn [hold]
+                      (swap! order conj label)
+                      @release
+                      hold))))
+
+(defn- waiting-count [] (count (filter #(= :waiting (:state %)) (records))))
+
+(deftest one-holder-at-a-time-in-arrival-order
+  (let [order (atom [])
+        ra (promise) rb (promise) rc (promise)
+        a (start "a" order ra)
+        _ (is (wait-until 5000 #(= ["a"] @order)) "the first start takes the free slot at once")
+        b (start "b" order rb)
+        _ (is (wait-until 5000 #(= 1 (waiting-count))))
+        c (start "c" order rc)
+        _ (is (wait-until 5000 #(= 2 (waiting-count))))]
+    (Thread/sleep 200)
+    (is (= ["a"] @order) "nobody else holds while a does")
+    (deliver ra true) @a
+    (is (wait-until 5000 #(= ["a" "b"] @order)) "b, which arrived first, is admitted next")
+    (Thread/sleep 200)
+    (is (= ["a" "b"] @order) "c waits while b holds")
+    (deliver rb true) @b
+    (is (wait-until 5000 #(= ["a" "b" "c"] @order)))
+    (deliver rc true) @c
+    (is (= [] (records)) "every record is gone once its start ended")))
+
+(deftest a-waiter-says-whom-it-waits-behind
+  (let [order (atom []) lines (atom [])
+        ra (promise) rb (promise)
+        a (start "a" order ra lines)
+        _ (wait-until 5000 #(= ["a"] @order))
+        b (start "b" order rb lines)]
+    (is (wait-until 5000 #(seq @lines)) "a waiter says so as soon as it waits")
+    (let [[label w] (first @lines)]
+      (is (= "b" label))
+      (is (= 1 (:place w)))
+      (is (= "/w/a" (:worktree (:ahead w))))
+      (is (= "run a" (:command (:ahead w))))
+      (is (= :holding (:state (:ahead w))))
+      (let [line (#'slot/wait-line w)]
+        (is (str/includes? line "worktree /w/a"))
+        (is (str/includes? line "command run a"))
+        (is (str/includes? line "place 1 in line"))))
+    (Thread/sleep 200)
+    (is (= 1 (count @lines)) "nothing more is said while whom it waits behind is unchanged")
+    (with-redefs-fn {#'slot/*say-every-ms* 0}
+      #(is (wait-until 5000 (fn [] (> (count @lines) 1))) "and it says it again once its interval passes"))
+    (deliver ra true) (deliver rb true) @a @b))
+
+(deftest a-start-under-a-live-hold-runs-at-once
+  (let [order (atom []) ra (promise)
+        a (start "a" order ra)
+        _ (wait-until 5000 #(= ["a"] @order))
+        hold (first (records))]
+    (testing "a start whose environment names the live hold runs under it, writing nothing"
+      (reset! env (slot/hold-env hold))
+      (is (= (:id hold)
+             (:id (deref (future (slot/with-slot {:worktree "/w/inner" :command "inner"} {}
+                                                 (fn [h] (is (= 1 (count (records)))) h)))
+                         2000 nil)))))
+    (testing "a name that is not a live hold here is ignored: the start queues"
+      (reset! env {"NIDO_TEST_SLOT_LEASE" "1-2-dead"})
+      (let [ran (atom false)
+            q   (future (slot/with-slot {:worktree "/w/q" :command "q"} {:on-wait (fn [_])}
+                                        (fn [_] (reset! ran true))))]
+        (is (wait-until 5000 #(= 1 (waiting-count))))
+        (is (false? @ran))
+        (deliver ra true) @a
+        (is (wait-until 5000 #(deref ran)))
+        @q))))
+
+(deftest hold-env-and-isolated-env
+  (let [order (atom []) ra (promise)
+        a (start "a" order ra)
+        _ (wait-until 5000 #(= ["a"] @order))
+        hold (first (records))
+        he   (slot/hold-env hold)]
+    (is (= (:id hold) (get he "NIDO_TEST_SLOT_LEASE")))
+    (is (= {"PATH" "/bin" "NIDO_TEST_SLOT_ROOT" "/m/test-slot"}
+           (slot/isolated-env (merge {"PATH" "/bin"} he) "/m/test-slot"))
+        "a suite child's environment names no hold and a slot of its own")
+    (deliver ra true) @a))
+
+;; ── In processes of their own ───────────────────────────────────────────────
+
+(defn- proc-env
+  "The environment of a process that acts at the slot this test made: not a suite child, so it is
+   the runner's parent rather than a shard, and its machine directory is the test's."
+  []
+  (-> (into {} (System/getenv))
+      (dissoc "NIDO_TEST_HOME" "NIDO_TEST_TIMINGS_OUT" "NIDO_TEST_SLOT_LEASE")
+      (assoc "NIDO_TEST_SLOT_ROOT" (str (fs/path @dir "slot"))
+             "NIDO_MACHINE" (str (fs/create-dirs (fs/path @dir "machine"))))))
+
+(deftest a-holder-killed-mid-run-frees-the-slot
+  ;; SIGKILL, so no cleanup of the holder's own runs: its record outlives it on disk, and the
+  ;; lock its process held is all that ends.
+  (let [root   (core/nido-source-dir)
+        holder (p/process {:dir root :env (proc-env) :err :inherit}
+                          "bb" "--classpath" (str (fs/path root "src") ":" (fs/path root "resources")) "-e"
+                          (str "(require '[nido.platform.test-slot :as s])"
+                               "(s/with-slot {:worktree \"/w/killed\" :command \"held\"} {}"
+                               "  (fn [_] (println \"held\") (flush) (Thread/sleep 600000)))"))]
+    (try
+      (is (= "held" (str/trim (str (.readLine (io/reader (:out holder))))))
+          "the holder took the slot")
+      (let [order (atom []) rb (promise)
+            b     (start "b" order rb)]
+        (is (wait-until 5000 #(= 1 (waiting-count))) "the next start waits behind it")
+        (Thread/sleep 200)
+        (is (= [] @order))
+        (p/shell "kill" "-KILL" (str (.pid ^Process (:proc holder))))
+        (is (wait-until 10000 #(= ["b"] @order))
+            "once its process is gone the next waiter is admitted, with no cleanup step")
+        (is (not-any? #(= "/w/killed" (:worktree %)) (records)) "and the dead record is removed")
+        (deliver rb true) @b)
+      (finally (p/destroy-tree holder)))))
