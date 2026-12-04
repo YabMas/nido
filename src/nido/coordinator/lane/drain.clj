@@ -18,8 +18,11 @@
    the work plane that calls it: {:state (fn [project ws-id]) the core's state of a workstream or
    nil, :notice! (fn [project ws-id key text]) a notice to its conductor whose id is `key`,
    :open-slice! (fn [project slice-id unit brief]) the slice's unit opened with `brief` as its first
-   turn, :land! (fn [project slice-id]) the person's landing granted on the slice, :close! (fn
-   [project ws-id]) the workstream closed in the core, keyed so a retry closes it once}.
+   turn, :grant! (fn [project slice-id by key]) the :merge grant given on the slice by `by` (\"person\"
+   or \"nido\"), :spend! (fn [project slice-id key]) the slice's held :merge grant spent — each
+   keyed by `key` when one is given, so the same request asked again is answered with what the core
+   recorded under it, and each answering the core's outcome — and :close! (fn [project ws-id]) the
+   workstream closed in the core, keyed so a retry closes it once}.
 
    WAKES. The coordinator is given a turn on its drain's charter while no recipe is approved or
    proposed, and on each census, landing and failed landing: a notice to the drain's conductor whose
@@ -33,8 +36,16 @@
    drain whose ledger is closed while the core still holds it open is closed there by the next wakes
    pass.
 
-   LANDING. A slice lands by the person's merge grant on its workstream: sibling slices land side
-   by side, and none while a slice it rests on has not landed."
+   LANDING. A slice lands by a merge grant on its workstream — the person's, or nido's on an
+   autonomous drain: sibling slices land side by side, and none while a slice it rests on has not
+   landed.
+
+   THE MODE. A drain is supervised until the person grants it autonomy under its current recipe
+   version (`set-mode!`); approving a newer version lapses it (record-drain's `autonomy`).
+   Supervised, landing a slice and closing the drain are the person's. Autonomous, `advance!` — run
+   by the intake host's drain pass after `wakes!`, never by a turn — grants the landing of each
+   cleared slice the land checks admit, renews such a slice's failed landing up to
+   record-drain's cap, and closes the drain once its exit holds."
   (:require
    [babashka.fs :as fs]
    [babashka.process :as process]
@@ -148,12 +159,31 @@
          "\n" (recipe-text (:recipe (ws/entry-at-seq project d v))) "\n\n"
          "When a site does not fit the recipe, record it — `bb nido:drain:misfit :site \"…\" :note \"…\"` "
          "from this session — and end your turn: the drain's coordinator answers it. When every ready "
-         "gate passes, end your turn saying the slice is ready. Landing is the person's; never land it.")))
+         "gate passes, end your turn saying the slice is ready. Landing is never yours to start: it is "
+         "granted on this slice — by the person, or by nido on an autonomous drain — and then your "
+         "conductor directs it.")))
 
 (defn- slice-line [project {:keys [ws-id plan]}]
   (let [at (try (:at (pipeline/of project ws-id)) (catch Throwable _ :unplaceable))]
     (str ws-id " (plan " plan ") — " (name (or at :unplaceable))
          (when (source-drain/landed? project ws-id) ", landed"))))
+
+(defn- mode-text
+  "What the coordinator brief says of drain mode `m` (record-drain's `autonomy`): who lands a
+   slice and closes the drain, and — in either mode — that a recipe is the person's to approve or
+   reject and that an escalation reaches them."
+  [{:keys [mode version lapsed-from]}]
+  (str "Mode: "
+       (if (= :autonomous mode)
+         (str "autonomous under recipe version " version ". A slice you clear that passes its checks "
+              "is landed by nido — never ask the person to land it — and the drain closes itself "
+              "once its newest census reads zero and every residue item is covered by a landed "
+              "slice. A slice whose landing nido requested three times without it landing is the "
+              "person's to land.")
+         (str "supervised" (when lapsed-from (str " — its autonomy under version " lapsed-from
+                                                  " lapsed when a newer recipe was approved"))
+              ". Landing a slice and closing the drain are the person's: when one is due, ask the person."))
+       " Approving or rejecting a recipe is always the person's, and what you escalate reaches the person."))
 
 (def ^:private lever-verb
   "How the brief prints a lever: with nido's config, since the coordinator's turn runs in the core's
@@ -215,8 +245,7 @@
          "- " lever-verb " nido:drain:dispose :residue <seq> :disposition '{:to :follow-up :plan <seq>}'\n"
          "- " lever-verb " nido:drain:answer :misfit <seq> :answer '{:as :carved :site \"…\" :disposition {:to :closing}}' "
          "(or {:as :proposed :proposal <seq>}, {:as :escalated :asks \"…\"})\n"
-         "Approving or rejecting a recipe, landing a slice and closing the drain are the person's: when one is due, "
-         "ask the person.\n\n"
+         (mode-text (drain/autonomy w)) "\n\n"
          "This brief was read from the drain's records when your turn started.")))
 
 ;; ── the coordinator's levers ────────────────────────────────────────────────
@@ -336,26 +365,42 @@
     (refuse! "A rejection gives its reason" :no-reason {:ws-id drain-id}))
   (drain/reject-proposal! project drain-id proposal-seq (str/trim (str reason))))
 
-(defn ^{:malli/schema [:=> [:cat :map :ProjectName :WorkstreamId] :any]}
+(defn ^{:malli/schema [:function [:=> [:cat :map :ProjectName :WorkstreamId] :any]
+                       [:=> [:cat :map :ProjectName :WorkstreamId [:enum :person :nido]] :any]]}
   close!
-  "The person closing the drain: refused (:closed) on a drain closed already; then the exit observed
+  "The person closing the drain — or, `by` :nido, advance! closing an autonomous one, which
+   record-drain refuses on a supervised drain: refused (:closed) on a drain closed already; then the exit observed
    — the newest census reads zero and every residue item is covered by a landed slice, or it is
    refused; an exit observed by an earlier close that went no further is taken as it stands — then
    the drain's workstream closed in the core through `core`'s keyed close, so its conductor runs no
    more, and only then the drain closed done on its ledger, the one close record-workstream takes as
    a drain's :done. A close the core refuses is refused (:core-refused) before the ledger is closed.
    Answers the :exit-observed seq."
-  [core project drain-id]
-  (let [w (ws/read-ws project drain-id)]
-    (when (some-> w ws/closure)
-      (refuse! (str drain-id " is closed already") :closed {:ws-id drain-id}))
-    (let [n (or (:seq (drain/exit-observed w))
-                (drain/observe-exit! project drain-id #(source-drain/landed? project %)))]
-      (retire! core project drain-id)
-      (ws/append-entry! project drain-id {:kind :closed}
-                        (pr-str {:format :closed :outcome :done :by :person
-                                 :note (str "the drain's exit was observed at entry " n)}))
-      n)))
+  ([core project drain-id] (close! core project drain-id :person))
+  ([core project drain-id by]
+   (let [w (ws/read-ws project drain-id)]
+     (when (some-> w ws/closure)
+       (refuse! (str drain-id " is closed already") :closed {:ws-id drain-id}))
+     (let [n (or (:seq (drain/exit-observed w))
+                 (drain/observe-exit! project drain-id #(source-drain/landed? project %) by))]
+       (retire! core project drain-id)
+       (ws/append-entry! project drain-id {:kind :closed}
+                         (pr-str {:format :closed :outcome :done :by by
+                                  :note (str "the drain's exit was observed at entry " n)}))
+       n))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword] :any]}
+  set-mode!
+  "The person setting drain `drain-id`'s mode — `:autonomous`, an :autonomy-granted citing its
+   current recipe version, or `:supervised`, an :autonomy-revoked — as record-drain refuses them;
+   any other mode is refused (:no-such-mode). A person's act: the commit gate refuses its task from
+   every turn. Answers the entry's seq."
+  [project drain-id mode]
+  (case mode
+    :autonomous (drain/grant-autonomy! project drain-id)
+    :supervised (drain/revoke-autonomy! project drain-id)
+    (refuse! (str "A drain's mode is autonomous or supervised, not " (pr-str mode))
+             :no-such-mode {:ws-id drain-id})))
 
 ;; ── wakes ───────────────────────────────────────────────────────────────────
 
@@ -639,20 +684,125 @@
 
 ;; ── landing ─────────────────────────────────────────────────────────────────
 
+(defn- admitted? [o] (contains? o :events))
+
+(defn- request-landing!
+  "One landing request of slice `slice-id`, by `by`, keyed by `key` (nil: unkeyed, as the person's
+   Land is): the held :merge grant spent first when its landing failed (`g`, record-drain's
+   `landing-grants`), then the grant given. Asked again under the same key, each command is answered
+   with what the core recorded under it, so a request is made once whatever reaches it twice.
+   Answers the give's outcome."
+  [core project slice-id by key g]
+  (when (and (:granted? g) (:failed? g))
+    ((:spend! core) project slice-id (some-> key (str "/spend"))))
+  ((:grant! core) project slice-id by (some-> key (str "/give"))))
+
 (defn ^{:malli/schema [:=> [:cat :map :ProjectName :WorkstreamId] :map]}
   land!
   "The person asking for slice `slice-id` to land: refused while a slice it rests on has not landed
    (:rests-unlanded), or until its newest review under the recipe version it runs under passed — the
-   recipe's ready gates judged (:not-ready), both read by `ws/slice-unlandable`. Then the landing is
-   granted on the slice in the core, whose conductor lands it in the slice's own session, beside its
-   siblings. A slice the coordinator has not cleared is landed as the person's override. Answers
-   {:slice :override? :granted}, :granted being what the core answered."
+   recipe's ready gates judged (:not-ready), both read by `ws/slice-unlandable`. A slice whose
+   :merge grant the core already holds is refused as a landing under way (:landing-under-way) unless
+   its landing failed since the grant was given, when the grant is spent and given again by the
+   person. Then the landing is granted on the slice in the core, whose conductor lands it in the
+   slice's own session, beside its siblings; a grant the core refuses is refused (:core-refused),
+   never answered as granted. A slice the coordinator has not cleared is landed as the person's
+   override. Answers {:slice :override? :granted}."
   [core project slice-id]
   (let [sw  (ws/read-ws project slice-id)
         dw  (ws/read-ws project (drain/drain-of sw))
-        why (ws/slice-unlandable project sw)]
+        why (ws/slice-unlandable project sw)
+        g   (drain/landing-grants project dw slice-id)]
     ;; A person's override waives the coordinator's clearance, never the rests or the ready gates.
     (when why (refuse! (:message why) (:reason why) {:ws-id slice-id}))
-    {:slice     slice-id
-     :override? (not (drain/cleared? dw slice-id))
-     :granted   ((:land! core) project slice-id)}))
+    (when (:under-way? g)
+      (refuse! (str slice-id "'s landing is under way already") :landing-under-way {:ws-id slice-id}))
+    (let [o (request-landing! core project slice-id "person" nil g)]
+      (when-not (admitted? o)
+        (refuse! (str "The core did not grant " slice-id "'s landing: " (pr-str (or (:refused o) (:error o))))
+                 :core-refused {:ws-id slice-id}))
+      {:slice     slice-id
+       :override? (not (drain/cleared? dw slice-id))
+       :granted   :granted})))
+
+;; ── nido's acts on an autonomous drain ──────────────────────────────────────
+
+(defn- request-key
+  "The key nido's landing request at :landing-granted `n` on drain `drain-id` is asked under."
+  [project drain-id n]
+  (str "drain-landing/" (name project) "/" drain-id "/" n))
+
+(defn- grantable
+  "The slices of drain `w` nido may act on the landing of: cleared, admitted by slice-unlandable,
+   neither landed nor closed — whether it may still request one is `landing-grants`' count's."
+  [project w]
+  (for [{:keys [ws-id]} (drain/slices w)
+        :let [sw (ws/read-ws project ws-id)]
+        :when (and sw (drain/cleared? w ws-id)
+                   (not (source-drain/landed? project ws-id))
+                   (nil? (ws/closure sw))
+                   (nil? (ws/slice-unlandable project sw)))]
+    ws-id))
+
+(defn- advance-slice!
+  "nido's acts on slice `slice-id` of autonomous drain `drain-id`: its newest landing request's
+   give asked again under its key — answered by what the core recorded, or made now when it
+   recorded none —
+   then, with fewer than the cap requested, a new request when the slice holds no grant, or when
+   its held grant's landing failed and no turn of it runs. Answers what each request answered."
+  [core project drain-id slice-id]
+  (let [g      #(drain/landing-grants project (ws/read-ws project drain-id) slice-id)
+        g0     (g)
+        ;; Only the give is asked again: a request whose give the core answered is done, granted or
+        ;; refused, and one whose renewal's spend went through but not its give gives it now.
+        replay (when-let [r (last (:requests g0))]
+                 ((:grant! core) project slice-id "nido" (str (request-key project drain-id (:seq r)) "/give")))
+        g1     (if replay (g) g0)
+        owed?  (and (< (count (:requests g1)) drain/landing-request-cap)
+                    (or (not (:granted? g1))
+                        (and (:failed? g1) (not (:turn-running? g1)))))]
+    (cond-> []
+      replay (conj {:slice slice-id :replayed replay})
+      owed?  (conj (let [n (drain/grant-landing! project drain-id {:slice slice-id})]
+                     {:slice slice-id :request n
+                      :granted (request-landing! core project slice-id "nido"
+                                                 (request-key project drain-id n) g1)})))))
+
+(defn- exit-holds?
+  "Whether drain `w`'s exit holds: its newest census reads zero and every residue item is covered
+   by a landed slice."
+  [project w]
+  (let [c (last (drain/censuses w))]
+    (boolean (and c (zero? (:remaining c))
+                  (empty? (drain/uncovered-residue w #(source-drain/landed? project %)))))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :any]}
+  advance!
+  "nido's acts on each of `project`'s open autonomous drains, through `core`: complete the newest
+   landing request of each cleared slice slice-unlandable admits, neither landed nor closed, by
+   making its keyed core writes again under the same keys, then grant the landing of each such
+   slice that holds no grant, and renew the failed landing of such a slice — whether nido or the
+   person gave its grant — once no turn of the slice runs, neither path past record-drain's cap per
+   slice; and close the drain (`close!` by :nido) once its exit holds. Nothing on a supervised
+   drain, and no grant given before it turned supervised is withdrawn. A refusal on one slice or
+   drain is logged and leaves the rest to act on; the next pass asks again. Answers what each grant
+   and close answered."
+  [project core]
+  (let [logged (fn [what f]
+                 (try (f)
+                      (catch clojure.lang.ExceptionInfo e
+                        (binding [*out* *err*]
+                          (println (str "nido drain: " what " refused — " (ex-message e))))
+                        [])))]
+    (vec
+     (for [w (drains project)
+           :when (and (nil? (ws/closure w)) (drain/autonomous? w))
+           r (concat
+              (mapcat (fn [s] (logged (str "advancing " s " of " (:id w))
+                                      #(advance-slice! core project (:id w) s)))
+                      (grantable project w))
+              (logged (str "closing " (:id w))
+                      #(let [w' (ws/read-ws project (:id w))]
+                         (when (and (nil? (ws/closure w')) (drain/autonomous? w') (exit-holds? project w'))
+                           [{:closed (:id w) :exit (close! core project (:id w) :nido)}]))))]
+       r))))

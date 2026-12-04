@@ -13,6 +13,7 @@
    [nido.coordinator.record.establish :as establish]
    [nido.test.units :as units]
    [nido.coordinator.record.workstream :as ws]
+   [nido.core.client :as client]
    [nido.platform.core :as core]
    [nido.review.stages :as stages]
    [tasks.nido-review :as review]
@@ -49,7 +50,19 @@
      :open-slice! (fn [proj slice unit brief]
                     (swap! opened conj [slice unit brief])
                     (units/open-unit! proj slice unit {:session unit}))
-     :land!       (fn [_ slice] (swap! landed conj slice) :granted)}))
+     ;; A grant and a spend reach the suite's in-process core, so the slice's units read them; a
+     ;; key asked again is answered with what the core recorded under it.
+     :grant!      (fn [proj slice by k]
+                    (let [o (client/command! (client/ws-key proj slice) (or k (str (random-uuid)))
+                                             {:command :give-grant :grant :merge :by by})]
+                      (#'ws/forget! proj slice)
+                      (when (and (:events o) (= "person" by)) (swap! landed conj slice))
+                      o))
+     :spend!      (fn [proj slice k]
+                    (let [o (client/command! (client/ws-key proj slice) (or k (str (random-uuid)))
+                                             {:command :spend-grant :grant :merge})]
+                      (#'ws/forget! proj slice)
+                      o))}))
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -600,3 +613,170 @@
           (with-redefs [drain/start-slice! (fn [& _] (throw (ex-info "No slice starts: plan 9 is not open"
                                                                      {:refused :drain})))]
             (is (nil? (lane/handle-fire! *core* fire)))))))))
+
+;; ── the mode, and nido's acts under it ──────────────────────────────────────
+
+(defn- cleared-slice
+  "A slice of drain `d`, reviewed under its recipe version and cleared by its coordinator `c`."
+  [d c]
+  (let [census (:seq (drain/newest-census (ws/read-ws p d)))
+        plan   (in-turn c #(lane/plan! p d {:sites [(str "s-" (random-uuid))] :rests-on [] :census census}))
+        _      (deliver-wakes! d)
+        s      (:slice (start-slice! d plan))]
+    (passed-review! s)
+    (in-turn c #(lane/clear! p d s []))
+    s))
+
+(defn- grants-of [d s] (drain/landing-grants p (ws/read-ws p d) s))
+
+(defn- slice-cmd! [s k c]
+  (let [o (client/command! (client/ws-key p s) k c)] (#'ws/forget! p s) o))
+
+(defn- refuse-landing-step! [s]
+  (ws/append-entry! p s {:kind :landing} (pr-str {:format :landing :step :refused :words "conflict"})))
+
+(deftest the-person-sets-a-drains-mode
+  ;; [drain-mode-is-the-persons]
+  (with-tmp
+    (fn []
+      (let [[d _] (coordinated-drain)]
+        (is (= :supervised (:mode (drain/autonomy (ws/read-ws p d)))))
+        (lane/set-mode! p d :autonomous)
+        (is (= :autonomous (:mode (drain/autonomy (ws/read-ws p d)))))
+        (lane/set-mode! p d :supervised)
+        (is (= :supervised (:mode (drain/autonomy (ws/read-ws p d)))))
+        (is (= :no-such-mode (refused #(lane/set-mode! p d :reckless))))))))
+
+(deftest nido-lands-nothing-on-a-supervised-drain
+  ;; [autonomous-pass-grants-cleared-landings]
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            s     (cleared-slice d c)]
+        (is (empty? (lane/advance! p *core*)))
+        (is (false? (:granted? (grants-of d s))) "the cleared slice is the person's to land")
+        (testing "and no grant given before a drain turned supervised is withdrawn"
+          (lane/set-mode! p d :autonomous)
+          (lane/advance! p *core*)
+          (lane/set-mode! p d :supervised)
+          (lane/advance! p *core*)
+          (is (:under-way? (grants-of d s))))))))
+
+(deftest nido-grants-a-cleared-admitted-slice-once-and-renews-a-failed-landing-to-a-cap
+  ;; [autonomous-pass-grants-cleared-landings] [failed-landing-renewed-to-a-cap]
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            s     (cleared-slice d c)
+            unit  (some :name (ws/sessions p s))]
+        (lane/set-mode! p d :autonomous)
+        (lane/advance! p *core*)
+        (let [g (grants-of d s)]
+          (is (= 1 (count (:requests g))) "one :landing-granted naming it")
+          (is (= {:granted? true :grant-by "nido" :under-way? true}
+                 (select-keys g [:granted? :grant-by :under-way?])) "nido's :merge grant, under way"))
+        (is (some #(and (= :landing-granted (:kind %)) (= "nido" (:by %)))
+                  (vals (:inbox (#'ws/core-state p s))))
+            "the slice's conductor hears the directive, naming nido")
+        (lane/advance! p *core*)
+        (is (= 1 (count (:requests (grants-of d s)))) "a landing under way is granted nothing more")
+        (testing "a failed landing is renewed once no turn of the slice runs"
+          (is (:events (slice-cmd! s "t1" {:command :start-turn :turn "t1" :unit unit :spec {:executor :fake :instructions "land"}}))
+              (pr-str (ws/units p s)))
+          (refuse-landing-step! s)
+          (is (:failed? (grants-of d s)))
+          (lane/advance! p *core*)
+          (is (= 1 (count (:requests (grants-of d s)))) "not while a turn of it runs")
+          (slice-cmd! s "t1-end" {:command :record-outcome :turn "t1" :run 1 :outcome :failed})
+          (lane/advance! p *core*)
+          (let [g (grants-of d s)]
+            (is (= 2 (count (:requests g))))
+            (is (= {:under-way? true :grant-by "nido"} (select-keys g [:under-way? :grant-by]))
+                "spent and given again by nido")))
+        (testing "three requests at most; then the slice is the person's"
+          (refuse-landing-step! s)
+          (lane/advance! p *core*)
+          (refuse-landing-step! s)
+          (lane/advance! p *core*)
+          (is (= 3 (count (:requests (grants-of d s)))))
+          (is (:failed? (grants-of d s)))
+          (testing "and the person's Land renews the failed grant by the person"
+            (is (= :granted (:granted (lane/land! *core* p s))))
+            (is (= {:under-way? true :grant-by "person"} (select-keys (grants-of d s) [:under-way? :grant-by])))
+            (is (= :landing-under-way (refused #(lane/land! *core* p s)))
+                "a landing under way is refused, not granted twice")))))))
+
+(deftest nido-grants-nothing-a-slice-the-land-checks-refuse-or-the-coordinator-did-not-clear
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            plan   (in-turn c #(lane/plan! p d {:sites ["x"] :rests-on [] :census census}))
+            _      (deliver-wakes! d)
+            ready  (:slice (start-slice! d plan))
+            plan2  (in-turn c #(lane/plan! p d {:sites ["y"] :rests-on [] :census census}))
+            _      (deliver-wakes! d)
+            unrev  (:slice (start-slice! d plan2))]
+        (passed-review! ready)
+        (in-turn c #(lane/clear! p d unrev []))
+        (lane/set-mode! p d :autonomous)
+        (lane/advance! p *core*)
+        (is (empty? (:requests (grants-of d ready))) "reviewed, but not cleared")
+        (is (empty? (:requests (grants-of d unrev))) "cleared, but its review has not passed")))))
+
+(deftest a-request-the-core-has-no-answer-for-is-asked-again-under-its-key
+  ;; [autonomous-pass-grants-cleared-landings]: a pass cut off between the entry and the grant.
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            s     (cleared-slice d c)]
+        (lane/set-mode! p d :autonomous)
+        (drain/grant-landing! p d {:slice s})
+        (is (false? (:granted? (grants-of d s))))
+        (lane/advance! p *core*)
+        (is (= 1 (count (:requests (grants-of d s)))) "the request is completed, not made again")
+        (is (:under-way? (grants-of d s)))
+        (lane/advance! p *core*)
+        (is (= 1 (count (:requests (grants-of d s)))))))))
+
+(deftest nido-closes-an-autonomous-drain-once-its-exit-holds
+  ;; [drain-closes-on-observed-exit]
+  (with-tmp
+    (fn []
+      (let [[d _] (coordinated-drain)]
+        (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :groups []})
+        (lane/advance! p *core*)
+        (is (nil? (ws/closure (ws/read-ws p d))) "supervised: the close is the person's")
+        (lane/set-mode! p d :autonomous)
+        (lane/advance! p *core*)
+        (is (= :done (:outcome (ws/closure (ws/read-ws p d)))))
+        (is (= :nido (:by (last (ws/entries-of p d :exit-observed))))
+            "the exit observed names who closed it")
+        (is (true? (:closed? ((:state *core*) p d))) "closed in the core"))
+      (testing "an autonomous drain whose census reads above zero stays open"
+        (let [[d _] (coordinated-drain)]
+          (lane/set-mode! p d :autonomous)
+          (lane/advance! p *core*)
+          (is (nil? (ws/closure (ws/read-ws p d)))))))))
+
+(deftest the-briefs-state-the-mode
+  ;; [brief-states-the-mode]
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)]
+        (let [b (lane/coordinator-brief p d)]
+          (is (str/includes? b "Mode: supervised"))
+          (is (str/includes? b "Landing a slice and closing the drain are the person's"))
+          (is (str/includes? b "Approving or rejecting a recipe is always the person's"))
+          (is (str/includes? b "what you escalate reaches the person")))
+        (lane/set-mode! p d :autonomous)
+        (let [b (lane/coordinator-brief p d)]
+          (is (str/includes? b "Mode: autonomous under recipe version"))
+          (is (str/includes? b "is landed by nido"))
+          (is (str/includes? b "closes itself"))
+          (is (not (str/includes? b "Landing a slice and closing the drain are the person's"))))
+        (let [census (:seq (drain/newest-census (ws/read-ws p d)))
+              plan   (in-turn c #(lane/plan! p d {:sites ["z"] :rests-on [] :census census}))
+              _      (deliver-wakes! d)
+              s      (:slice (start-slice! d plan))]
+          (is (str/includes? (lane/slice-brief! p s) "Landing is never yours to start")))))))

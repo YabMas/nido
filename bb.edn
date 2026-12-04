@@ -957,6 +957,11 @@
    :doc "The person closes a drain once its census reads zero and its residue is covered by landed slices. [:project <p> :drain <ws-id>]"
    :task (apply nido-drain/close-cmd *command-line-args*)}
 
+  nido:drain:mode
+  {:requires ([tasks.nido-drain :as nido-drain])
+   :doc "The person sets a drain's mode: :mode autonomous — nido lands each slice the coordinator cleared and closes the drain on its observed exit, under its current recipe version — or :mode supervised. Refused in any turn nido runs. [:project <p> :drain <ws-id>]"
+   :task (apply nido-drain/mode-cmd *command-line-args*)}
+
   nido:drain:propose
   {:requires ([tasks.nido-drain :as nido-drain])
    :doc "The coordinator proposes a recipe or a change to it. :reason \"…\" :recipe '{…}'"

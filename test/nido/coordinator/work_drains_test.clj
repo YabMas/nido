@@ -104,3 +104,15 @@
       (with-redefs [project/list-projects (fn [] {"brian" {:directory "/x"}})
                     source-drain/open-drains (fn [_] (throw (ex-info "ledger unreadable" {})))]
         (is (= [{:project "brian" :unreadable "ledger unreadable"}] (work/drains "brian")))))))
+
+(deftest the-person-sets-a-drains-mode-through-its-act
+  ;; [mode-shown-and-switched-on-the-page]: the page's switch posts here, which runs set-mode!.
+  (with-tmp
+    (fn []
+      (let [d (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"})]
+        (is (re-find #"no recipe version" (:refused (work/drain-act! "brian" d :mode "autonomous"))))
+        (drain/approve-recipe! :brian d (drain/propose-recipe! :brian d {:reason "r" :recipe a-recipe}))
+        (is (int? (:ok (work/drain-act! "brian" d :mode "autonomous"))))
+        (is (= :autonomous (:mode (drain/autonomy (ws/read-ws :brian d)))))
+        (is (int? (:ok (work/drain-act! "brian" d :mode "supervised"))))
+        (is (:refused (work/drain-act! "brian" d :mode "sideways")))))))

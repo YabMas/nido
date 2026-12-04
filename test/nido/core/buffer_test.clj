@@ -451,3 +451,10 @@
   (let [cmd (:command (get @#'b/tools "start_unit_turn"))]
     (is (not (contains? (:spec (cmd {:unit "u" :instructions "go"})) :executor)))
     (is (= :codex (get-in (cmd {:unit "u" :instructions "go" :executor "codex"}) [:spec :executor])))))
+
+(deftest a-landing-granted-directive-names-who-gave-the-grant
+  ;; [autonomous-pass-grants-cleared-landings]: nido's grant's directive names nido as its giver.
+  (let [said #(b/brief "brian/ws" {:units {}} [{:kind :landing-granted :by %}])]
+    (is (str/includes? (said "nido") "nido granted the landing"))
+    (is (not (str/includes? (said "nido") "the person pressed Land")))
+    (is (str/includes? (said "person") "the person pressed Land"))))

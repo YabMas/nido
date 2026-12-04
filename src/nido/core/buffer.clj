@@ -183,14 +183,17 @@
                         (when actions-unknown? " — what it did is UNKNOWN; settle it before anything else runs on this unit"))
     :turn-asked    (str "unit " unit ": turn " turn " ASKED — dispose of its call exactly once")
     :unit-merged   (str "unit " unit " merged")
-    :landing-granted (if refused?
-                       (str "the person pressed Land: the workstream's landing is granted, and the landing stands refused. "
-                            "Whether a unit is directed to land is said under Recipe below, and only there: do what it says, "
-                            "and where it says to direct no unit, direct none")
-                       (str "the person pressed Land: the workstream's landing is granted. "
-                            "Direct it now, without asking anything: start_unit_turn on the open unit whose working copy holds the change, "
-                            "instructing it to run `bb --config ~/Code/nido/bb.edn nido:workstream:pr:land` in that working copy — "
-                            "it lands by the procedure the project declares, its own PR included — and to report what it printed"))
+    :landing-granted (str (if (= "nido" (:by item))
+                            "nido granted the landing: the workstream is a slice its drain's coordinator cleared, on a drain the person made autonomous, and its landing is granted"
+                            "the person pressed Land: the workstream's landing is granted")
+                          (if refused?
+                            (str ", and the landing stands refused. "
+                                 "Whether a unit is directed to land is said under Recipe below, and only there: do what it says, "
+                                 "and where it says to direct no unit, direct none")
+                            (str ". "
+                                 "Direct it now, without asking anything: start_unit_turn on the open unit whose working copy holds the change, "
+                                 "instructing it to run `bb --config ~/Code/nido/bb.edn nido:workstream:pr:land` in that working copy — "
+                                 "it lands by the procedure the project declares, its own PR included — and to report what it printed")))
     :unit-released (str "unit " unit " was released by the person after a hold")
     :unit-ready    (str "unit " unit ": its session is up and nothing has been directed there yet — "
                         "start its work with start_unit_turn, from what the workstream holds")

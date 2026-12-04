@@ -5463,7 +5463,8 @@
 
 (def ^:private drain-core
   "How lane-drain reaches the core: a drain's state, a notice to its conductor keyed by its event, a
-   slice's unit opened on its brief, a slice's landing granted, and a drain's workstream closed."
+   slice's unit opened on its brief, a slice's :merge grant given or spent, and a drain's workstream
+   closed."
   {:state       (fn [project ws-id] (wcore/state project ws-id))
    ;; Each keyed also by the core state it is decided on: the writer answers a key with the outcome
    ;; first committed under it, a refusal included, so a key that outlived that state would replay
@@ -5500,12 +5501,18 @@
                       (throw (ex-info (str "the core refused the slice's unit: " (pr-str (or (:refused r) (:error r))))
                                       {:reason :core-refused})))
                     r))
-   ;; The person's grant on the slice, given here: a slice lands by its drain, never through the
-   ;; gate's Land, which grants only at a release candidate or a published draft.
-   :land!       (fn [project slice-id]
-                  (:decision (core-decision (wcore/act! project slice-id {:command :give-grant :grant :merge
-                                                                          :by "person"})
-                                            :granted)))})
+   ;; A slice's :merge grant, given here by the person or by nido: a slice lands by its drain,
+   ;; never through the gate's Land, which grants only at a release candidate or a published
+   ;; draft. Keyed when nido requests it, so the request asked again is answered, not repeated.
+   ;; A command the core committed nothing for is thrown, so the pass asks the same key again.
+   :grant!      (fn [project slice-id by k]
+                  (cond-> (wcore/act! project slice-id {:command :give-grant :grant :merge :by by}
+                                      (if k {:key k} {}))
+                    k wcore/committed!))
+   :spend!      (fn [project slice-id k]
+                  (cond-> (wcore/act! project slice-id {:command :spend-grant :grant :merge}
+                                      (if k {:key k} {}))
+                    k wcore/committed!))})
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   drain-fire!
@@ -5515,9 +5522,13 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
   drain-wakes!
-  "Wake each open drain's coordinator for each event it has not been woken for."
+  "The intake host's drain pass: wake each open drain's coordinator for each event it has not been
+   woken for, then carry out nido's acts on each autonomous drain (`lane-drain/advance!`) — a
+   landing granted or renewed, a drain closed on its observed exit — which nothing but this pass
+   runs."
   [project]
-  (drain-lane/wakes! project drain-core))
+  (let [woken (drain-lane/wakes! project drain-core)]
+    (into woken (drain-lane/advance! project drain-core))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
   drain-land!
@@ -5529,7 +5540,8 @@
   drain-act!
   "Carry out one of the person's acts on drain `ws-id` — from the drains page, the drain verbs, or a
    drain marked done: :approve the recipe proposal whose seq is `arg`, :reject the proposal `arg`
-   names as `<seq> <reason>` — its seq, then the person's reason — :land the slice `arg`, or
+   names as `<seq> <reason>` — its seq, then the person's reason — :land the slice `arg`, :mode
+   set the drain's mode to `arg`, autonomous or supervised (`lane-drain/set-mode!`), or
    :close the drain, which closes it in the core too (`lane-drain/close!`, handed the drain-core
    map; every close of a drain comes through here). Answers {:ok result} or {:refused message}: a
    refusal names what the act's records did not support."
@@ -5543,6 +5555,7 @@
                           (throw (ex-info "Name the proposal to reject, then the reason" {})))
                         (drain-lane/reject! project ws-id (parse-long n) reason))
              :land    (:slice (drain-land! project (str arg)))
+             :mode    (drain-lane/set-mode! project ws-id (keyword (str arg)))
              :close   (drain-lane/close! drain-core project ws-id))}
       (catch clojure.lang.ExceptionInfo e
         {:refused (ex-message e)}))))

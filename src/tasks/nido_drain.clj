@@ -110,6 +110,17 @@
         (do (println (str "Refused — " refused)) (System/exit 1))
         (prn ok)))))
 
+(defn mode-cmd
+  "The person setting the drain's mode: `:mode autonomous` — nido lands its cleared slices and
+   closes it on its observed exit, under its current recipe version — or `:mode supervised`."
+  [& args]
+  (let [[_ opts] (task-args/split-args args)
+        [p id]   (drain-target opts)]
+    (let [{:keys [ok refused]} (work/drain-act! p id :mode (some-> (:mode opts) name))]
+      (if refused
+        (do (println (str "Refused — " refused)) (System/exit 1))
+        (prn ok)))))
+
 (defn propose-cmd
   "The coordinator proposing a recipe: `:reason \"…\" :recipe '{…}'`."
   [& args]
