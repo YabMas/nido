@@ -269,6 +269,8 @@
                                            :else "")})
                              (some #{"(main@origin..@) & conflicts()"} args)
                              {:exit 0 :out (if conflicts? "abc" "") :err ""}
+                             (some #(str/ends-with? (str %) "& ::@") args)
+                             {:exit 0 :out (if holds? "tip" "") :err ""}
                              :else {:exit 0 :out "op1" :err ""}))
                   layers/resolve-rev (fn [_ _] (when holds? "tip"))
                   p/sh (fn [opts & argv]

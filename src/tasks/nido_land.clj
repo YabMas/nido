@@ -901,26 +901,12 @@
   "jj rebase -b @ -d main@origin in the nido project's checkout, then bb nido:core:upgrade there")
 
 (defn- rebase-checkout!
-  "Rebase `checkout` onto origin's main: nil once it holds `landed` cleanly, else {:failed :way-out}
-   with the rebase undone — reverting its own operation, found by a mark it carries, never by
-   restoring the repository: a restore would also revert what another workspace of the shared
-   store recorded meanwhile."
+  "Rebase `checkout` onto origin's main through `jj/rebase-onto-main!`: nil once it holds `landed`
+   cleanly, else {:failed :way-out} with the rebase undone, so nothing is upgraded."
   [checkout landed]
-  (let [mark   (str "nido.landing-rebase=" (random-uuid))
-        {:keys [exit err]} (jj/jj! checkout "rebase" "-b" "@" "-d" "main@origin" "--config" mark)
-        rebase (not-empty (str/trim (str (:out (jj/jj! checkout "op" "log" "--ignore-working-copy" "--no-graph" "-T"
-                                                       (str "if(attributes.contains(\"" mark "\") && description.starts_with(\"rebase\"), id ++ \"\\n\")"))))))
-        conflicted (:out (jj/jj! checkout "log" "--no-graph" "-r" "(main@origin..@) & conflicts()"
-                                 "-T" "change_id.short()"))
-        holds?     (layers/resolve-rev checkout (str landed " & ::@"))]
-    (when (or (not (zero? exit)) (not (str/blank? conflicted)) (nil? holds?))
-      (when rebase (jj/jj! checkout "op" "revert" rebase))
-      {:failed (str "rebasing " checkout " onto origin's main "
-                    (cond (not (zero? exit)) (str "failed: " (str/trim (str err)))
-                          (not (str/blank? conflicted)) "conflicts"
-                          :else "left it without the landing")
-                    " — undone, so nothing is upgraded")
-       :way-out (str "resolve it by hand: " restart-by-hand)})))
+  (when-let [why (:failed (jj/rebase-onto-main! checkout landed))]
+    {:failed  (str why ", so nothing is upgraded")
+     :way-out (str "resolve it by hand: " restart-by-hand)}))
 
 (defn- not-upgradable
   "nil when the mothership's core can be put onto a landing from `checkout`, else why not as

@@ -47,6 +47,33 @@
     (str "(" base " | present(" base "@origin))")
     (str base)))
 
+(defn ^{:malli/schema [:=> [:cat :Path :string]
+                        [:or [:map {:closed true} [:op [:maybe :string]]] [:map {:closed true} [:failed :string]]]]}
+  rebase-onto-main!
+  "Rebase the working copy's arc of checkout `dir` onto origin's main, as the checkout last fetched
+   it, and answer {:op <id>} — the operation its rebase recorded, found by a mark it carries, nil
+   when it recorded none — once the checkout holds commit `must-hold` cleanly, so a caller can
+   revert that rebase later; otherwise undo that rebase — reverting its own operation, never
+   restoring the repository, which would also revert what another workspace of the shared store
+   recorded meanwhile — and answer {:failed <why>}."
+  [dir must-hold]
+  (let [mark   (str "nido.landing-rebase=" (random-uuid))
+        {:keys [exit err]} (jj! dir "rebase" "-b" "@" "-d" "main@origin" "--config" mark)
+        op     (not-empty (:out (jj! dir "op" "log" "--ignore-working-copy" "--no-graph" "-T"
+                                     (str "if(attributes.contains(\"" mark "\") && description.starts_with(\"rebase\"), id ++ \"\\n\")"))))
+        conflicted (:out (jj! dir "log" "--no-graph" "-r" "(main@origin..@) & conflicts()" "-T" "change_id.short()"))
+        holds? (let [{:keys [exit out]} (jj! dir "log" "--no-graph" "-r" (str "present(" must-hold ") & ::@")
+                                             "-T" "commit_id")]
+                 (and (zero? exit) (not (str/blank? out))))]
+    (if (and (zero? exit) (str/blank? conflicted) holds?)
+      {:op op}
+      (do (when op (jj! dir "op" "revert" op))
+          {:failed (str "rebasing " dir " onto origin's main "
+                        (cond (not (zero? exit)) (str "failed: " err)
+                              (not (str/blank? conflicted)) "conflicts"
+                              :else (str "left it without " must-hold))
+                        " — undone")}))))
+
 (defn ^{:malli/schema [:=> [:cat :Path] [:maybe :string]]}
   current-change-id
   "Get the change_id of @ in the given directory."

@@ -1,0 +1,59 @@
+(ns nido.platform.jj-rebase-test
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [nido.platform.jj :as jj]))
+
+(defn- sh! [dir & args]
+  (let [{:keys [exit out err]} (apply p/shell {:dir (str dir) :out :string :err :string :continue true
+                                               :extra-env {"JJ_USER" "t" "JJ_EMAIL" "t@t"}} args)]
+    (when-not (zero? exit) (throw (ex-info (str args " failed: " err) {})))
+    (str/trim out)))
+
+(defn- commit-id [dir r] (sh! dir "jj" "log" "--no-graph" "-r" r "-T" "commit_id"))
+
+(defn- repo!
+  "An origin with one commit on main, a checkout of it whose working copy sits on a commit of its
+   own writing `own.txt` (`text`), and origin's main moved on by another clone writing `path`."
+  [text path]
+  (let [root   (fs/create-temp-dir {:prefix "jj-rebase"})
+        origin (str (fs/path root "origin.git"))
+        seed   (str (fs/path root "seed"))
+        co     (str (fs/path root "co"))]
+    (sh! root "git" "init" "--bare" "-b" "main" origin)
+    (sh! root "jj" "git" "clone" origin seed)
+    (spit (str (fs/path seed "base.txt")) "base\n")
+    (sh! seed "jj" "commit" "-m" "base")
+    (sh! seed "jj" "bookmark" "set" "main" "-r" "@-")
+    (sh! seed "jj" "git" "push" "-b" "main")
+    (sh! root "jj" "git" "clone" origin co)
+    (spit (str (fs/path co "own.txt")) text)
+    (sh! co "jj" "commit" "-m" "own")
+    (spit (str (fs/path seed path)) "moved\n")
+    (sh! seed "jj" "commit" "-m" "move")
+    (sh! seed "jj" "bookmark" "set" "main" "-r" "@-")
+    (sh! seed "jj" "git" "push" "-b" "main")
+    (sh! co "jj" "git" "fetch")
+    {:co co :main (commit-id co "main@origin")}))
+
+(deftest a-clean-rebase-answers-its-own-operation
+  (let [{:keys [co main]} (repo! "mine\n" "other.txt")
+        r (jj/rebase-onto-main! co main)]
+    (is (string? (:op r)) (pr-str r))
+    (is (= main (commit-id co "heads(::@ & ::main@origin)")) "the working copy now holds main")
+    (testing "and reverting that operation puts the checkout back"
+      (sh! co "jj" "op" "revert" (:op r))
+      (is (str/blank? (sh! co "jj" "log" "--no-graph" "-r" (str main " & ::@") "-T" "commit_id"))))))
+
+(deftest a-conflicting-rebase-is-undone
+  (let [{:keys [co main]} (repo! "mine\n" "own.txt")
+        before (commit-id co "@")
+        r (jj/rebase-onto-main! co main)]
+    (is (str/includes? (str (:failed r)) "conflicts") (pr-str r))
+    (is (= before (commit-id co "@")) "the working copy is where it was")))
+
+(deftest a-rebase-that-leaves-the-commit-out-fails
+  (let [{:keys [co]} (repo! "mine\n" "other.txt")
+        r (jj/rebase-onto-main! co "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef")]
+    (is (:failed r))))

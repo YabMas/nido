@@ -35,6 +35,15 @@
      already on its base, so a local bookmark behind origin cannot make others' merged work read
      as the branch's. Any other base is answered as given."
     {:signature [:=> [:catn [:base :any]] :string]})
+  (Operation rebase-onto-main!
+    "Rebase the working copy's arc of a checkout onto origin's main, as the checkout last fetched
+     it, and answer {:op <id>} — the operation its rebase recorded, found by a mark it carries, nil
+     when it recorded none — once the checkout holds the commit it must hold cleanly, so a caller
+     can revert that rebase later; otherwise undo that rebase — reverting its own operation, never
+     restoring the repository — and answer {:failed <why>}."
+    {:signature [:=> [:catn [:dir Path] [:must-hold :string]]
+                 [:or [:map {:closed true} [:op [:maybe :string]]] [:map {:closed true} [:failed :string]]]]
+     :delegates [jj!]})
   (Operation current-change-id
     "The change id of the working copy."
     {:signature [:=> [:catn [:dir Path]] [:maybe :string]] :delegates [jj!]})
