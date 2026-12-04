@@ -33,7 +33,8 @@
             [clojure.java.io :as io]
             [clojure.pprint :as pprint]
             [clojure.string :as str]
-            [clojure.walk :as walk])
+            [clojure.walk :as walk]
+            [nido.platform.presence :as presence])
   (:import [java.nio.channels FileChannel]
            [java.nio.file Files StandardCopyOption StandardOpenOption]))
 
@@ -142,12 +143,14 @@
 (def ^:private cache (atom {}))
 
 (defn- read-registry
-  "The parsed registry of machine directory `machine`, or nil when it has no clutches.edn. Cached on
-   the file's modification time and size, since a process resolves its home on almost every path it
-   builds."
+  "The parsed registry of machine directory `machine`, or nil when it is known to have no
+   clutches.edn (`presence/present?`); throws where that cannot be told, as it does where the file
+   does not read — a registry that could not be looked at is never read as none, which would
+   resolve every home to the legacy one. Cached on the file's modification time and size, since a
+   process resolves its home on almost every path it builds."
   [machine]
   (let [f (io/file (clutches-file machine))]
-    (when (.isFile f)
+    (when (presence/present? f)
       (let [k [(.lastModified f) (.length f)]
             hit (get @cache (canonical f))]
         (if (= k (:k hit))

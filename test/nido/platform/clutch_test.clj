@@ -325,3 +325,16 @@
     (is (= "/Users/y/.nido/homes/mother/runs/3" (r "/home/y/.nido/runs/3")) "a legacy path, as the rehomer reads it")
     (is (= "C:\\$1" ((clutch/relocator {"/a" "C:\\$1"}) "/a")) "a replacement is literal")
     (is (= 7 (r 7)))))
+
+(deftest a-registry-that-cannot-be-looked-at-is-never-read-as-none
+  ;; .isFile answers false behind an ancestor that denies search: read as no registry, every home
+  ;; would resolve to the legacy one, and the spend model would read the wrong store as complete.
+  (with-machine
+    (fn [m]
+      (clutch/register! {:name "mothership" :band [9000 9099]} m)
+      (is (= ["mothership"] (map :name (#'clutch/clutches-in m))))
+      (fs/set-posix-file-permissions m "rw-------")
+      (try
+        (is (thrown? java.io.IOException (#'clutch/clutches-in m)))
+        (finally (fs/set-posix-file-permissions m "rwx------")))
+      (is (= [] (#'clutch/clutches-in (str m "/nowhere"))) "a machine known to have none has none"))))

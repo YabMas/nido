@@ -139,3 +139,22 @@
     (testing "bounded at twice the cap"
       (doseq [k (range 1000)] (io/cache-store !c 3 k k))
       (is (<= (+ (count (:young @!c)) (count (:old @!c))) 6)))))
+
+(deftest a-file-that-cannot-be-looked-at-is-never-read-as-absent
+  ;; fs/exists? answers false behind an ancestor that denies search: the projects registry read
+  ;; that way would be no projects, and every reader of it would say nothing of it.
+  (let [tmp (fs/create-temp-dir)
+        d (str (fs/path tmp "d"))]
+    (try
+      (fs/create-dirs d)
+      (io/write-edn! (str d "/p.edn") {:x 1})
+      (spit (str d "/p.json") "{}")
+      (spit (str d "/p.txt") "t")
+      (is (nil? (io/read-edn (str d "/none.edn"))) "a file known absent reads as nil")
+      (fs/set-posix-file-permissions d "rw-------")
+      (try
+        (is (thrown? java.io.IOException (io/read-edn (str d "/p.edn"))))
+        (is (thrown? java.io.IOException (io/read-json (str d "/p.json"))))
+        (is (thrown? java.io.IOException (io/read-text (str d "/p.txt"))))
+        (finally (fs/set-posix-file-permissions d "rwx------")))
+      (finally (fs/delete-tree tmp)))))

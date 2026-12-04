@@ -1,7 +1,8 @@
 (ns nido.platform.io
   (:require [babashka.fs :as fs]
             [cheshire.core :as json]
-            [clojure.edn :as edn])
+            [clojure.edn :as edn]
+            [nido.platform.presence :as presence])
   (:import [java.nio.channels FileChannel]
            [java.nio.file Files LinkOption NoSuchFileException Paths StandardOpenOption]
            [java.nio.file.attribute BasicFileAttributes]))
@@ -57,9 +58,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :string] :any]}
   read-edn
-  "Read an EDN file, returning nil if it doesn't exist."
+  "Read an EDN file, returning nil if it doesn't exist. Throws where whether it exists cannot be
+   told (`presence/present?`), as it does where it exists and does not read."
   [path]
-  (when (fs/exists? path)
+  (when (presence/present? path)
     (edn/read-string (slurp path))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :any]}
@@ -193,10 +195,10 @@
 (defn ^{:malli/schema [:=> [:cat :string] :any]}
   read-json
   "Read a JSON file into keyword-keyed maps, returning nil if it doesn't exist.
-  Throws on malformed JSON — callers that read files they don't own should
-  guard."
+  Throws on malformed JSON, and where whether it exists cannot be told — callers
+  that read files they don't own should guard."
   [path]
-  (when (fs/exists? path)
+  (when (presence/present? path)
     (json/parse-string (slurp (str path)) keyword)))
 
 (defn ^{:malli/schema [:=> [:cat :string :any] :any]}
@@ -209,9 +211,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]}
   read-text
-  "Read a text file, returning nil if it doesn't exist."
+  "Read a text file, returning nil if it doesn't exist. Throws where whether it exists cannot be
+   told, as it does where it exists and does not read."
   [path]
-  (when (fs/exists? path)
+  (when (presence/present? path)
     (slurp path)))
 
 (defn ^{:malli/schema [:=> [:cat :string :string] :any]}
