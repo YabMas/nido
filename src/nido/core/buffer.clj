@@ -259,19 +259,15 @@
 
 (defn- owed-direction
   "What the conductor is told the recipe owes now, from `owed` — `bb nido:owed`'s answer
-   ({:at :stage :mode :person :held-by :project :ws-id (:refusal)}) — and whether the core holds the
-   person's :merge grant. The stage is the pipeline's; only the wording of how a unit does it is
-   said here."
-  [{:keys [at stage mode person held-by project ws-id] :as owed} granted?]
-  (let [refused? (= :landing-refused at)
-        at   (some-> at name)
+   ({:at :stage :mode :person :held-by :project :ws-id}). The stage is the pipeline's; only the
+   wording of how a unit does it is said here. A refused landing is never told here: `recipe-lines` tells it, whatever the recipe's
+   state (`refusal-direction`)."
+  [{:keys [at stage mode person held-by project ws-id]}]
+  (let [at   (some-> at name)
         held (when held-by (str " A run holds the workstream (" held-by "): something is already advancing it; "
                                 "direct nothing that would race it, and look again once it has let go."))]
     (str
      (cond
-       refused?
-       (refusal-direction owed granted?)
-
        (nil? stage)
        (str "  Owed: nothing — at " at ", and this arc is over.")
 
@@ -348,35 +344,37 @@
 (defn- recipe-lines
   "Where nido's recipe stands on the workstream, as the conductor is told it. `owed` is what
    `bb nido:owed` answered for it, or nil when it was not asked or could not be read. A refused
-   landing (`owed` at :landing-refused) is told whether or not the recipe runs: it is placed off
-   the ledger alone, under a Land the person may have pressed on a workstream the recipe left."
+   landing (`owed` at :landing-refused) is told whatever the recipe's or the design's state: it
+   is placed off the ledger alone, so its direction takes the place of every other line but the
+   first, which says where the recipe stands."
   [state owed]
   (let [l        (:ledger state)
         kinds    (set (map :kind l))
         recorded (filter kinds [:intent :baseline :design :design-cleared])
-        refused  (when (= :landing-refused (:at owed))
-                   [(refusal-direction owed (contains? (:grants state) :merge))])]
-    (cond
-      (not (recipe-running? state))
-      (into ["Recipe: not running on this workstream; unit turns may change code."] refused)
+        lines    (cond
+          (not (recipe-running? state))
+          ["Recipe: not running on this workstream; unit turns may change code."]
 
-      (d/code-held state)
-      [(str "Recipe: running, and the design is NOT cleared"
-            (if (seq recorded) (str " (recorded: " (str/join ", " (map name recorded)) ")") " (nothing recorded yet)")
-            ". Until it is, every unit turn runs read-only on the code, save the declaration dirs its session names — do not direct a unit to build.")
-       "  Direct units through what the recipe owes, in order: the intent (the person's to state: ask them, or for an :intent grant so a unit may write it), the baseline (the survey, written first and verified by no round of its own), the design (/design, judged and cleared by `bb nido:review:design`, whose round checks the survey claims the design rests on; the landing waits on premises it confirmed)."
-       "  A product question is a design question: put it to the person while designing, never after building."]
+          (d/code-held state)
+          [(str "Recipe: running, and the design is NOT cleared"
+                (if (seq recorded) (str " (recorded: " (str/join ", " (map name recorded)) ")") " (nothing recorded yet)")
+                ". Until it is, every unit turn runs read-only on the code, save the declaration dirs its session names — do not direct a unit to build.")
+           "  Direct units through what the recipe owes, in order: the intent (the person's to state: ask them, or for an :intent grant so a unit may write it), the baseline (the survey, written first and verified by no round of its own), the design (/design, judged and cleared by `bb nido:review:design`, whose round checks the survey claims the design rests on; the landing waits on premises it confirmed)."
+           "  A product question is a design question: put it to the person while designing, never after building."]
 
-      :else
-      ["Recipe: running, and the design is cleared: unit turns may change code, to build what the cleared design says."
-       (if owed
-         (owed-direction owed (contains? (:grants state) :merge))
-         (str "  What the recipe owes could not be read now. In order it owes: implement, recorded by the unit as "
-              ":layer-completed entries and an :implementation-completed citing the cleared design; then the "
-              "implementation review, `" nido-verb " nido:review:loop` in the unit's working copy, which records "
-              "the :review; then, where the project declares QA, the QA plan and a walk of it that passes. `" nido-verb
-              " nido:owed` in a unit's working copy says which is owed now."))
-       "  Every stage advances only by its record: direct each unit through the one owed, and on its outcome through the next."])))
+          :else
+          ["Recipe: running, and the design is cleared: unit turns may change code, to build what the cleared design says."
+           (if owed
+             (owed-direction owed)
+             (str "  What the recipe owes could not be read now. In order it owes: implement, recorded by the unit as "
+                  ":layer-completed entries and an :implementation-completed citing the cleared design; then the "
+                  "implementation review, `" nido-verb " nido:review:loop` in the unit's working copy, which records "
+                  "the :review; then, where the project declares QA, the QA plan and a walk of it that passes. `" nido-verb
+                  " nido:owed` in a unit's working copy says which is owed now."))
+           "  Every stage advances only by its record: direct each unit through the one owed, and on its outcome through the next."])]
+    (if (= :landing-refused (:at owed))
+      [(first lines) (refusal-direction owed (contains? (:grants state) :merge))]
+      lines)))
 
 (def ^:private chat-rule
   "- The person's chat messages reach you as they decided, often passed on by the workstream's chat agent, which answers their questions itself; each is the person's word. Answer every chat message the person sent with reply_chat. What you settle in chat takes effect only through the same tools.")

@@ -17,6 +17,7 @@
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
    [nido.core.buffer :as buffer]
+   [nido.core.domain :as d]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
    [nido.review.stages :as stages]
@@ -187,6 +188,21 @@
           (is (re-find #"Recipe: not running" b))
           (is (re-find #"land REFUSED · the copy conflicts with origin's main over 8 files" b))
           (is (re-find #"Owed now: clear the refused landing" b)))))))
+
+(deftest a-refusal-is-told-whatever-the-design-state
+  ;; A :pr-opened recorded with no design cleared can be refused at the landing's gate: the
+  ;; recipe runs and holds the code, and the refusal is told all the same.
+  (let [state {:ledger [{:seq 1 :kind :activated} {:seq 2 :kind :pr-opened} {:seq 3 :kind :landing}]
+               :grants {:merge {:by "person" :occurrence 1}}}
+        owed  {:at :landing-refused :stage :clear-refusal :mode :working-copy
+               :refusal {:seq 3 :words "land:check REFUSED · no-design" :in-a-row 1
+                         :row [{:seq 3 :words "land:check REFUSED · no-design"}]}}
+        b     (buffer/brief "brian/ws-x" state [] owed)]
+    (is (some? (d/code-held state)) "the recipe holds the code")
+    (is (#'buffer/owed-wanted? state))
+    (is (re-find #"Recipe: running, and the design is NOT cleared" b))
+    (is (re-find #"land:check REFUSED · no-design" b) "the refusal's words")
+    (is (re-find #"Owed now: clear the refused landing" b))))
 
 ;; ── what the person sees ────────────────────────────────────────────────────
 

@@ -36,9 +36,9 @@
   "What a `bb nido:land` run that printed `lines` (its output and error output, in the order they
    came) and exited `exit` answers: ok once it printed a `land pushed · ` line, whatever its exit
    code — main took it, and a recording or upgrade that failed after the push is no refusal — or
-   exit zero; else a refusal in the words it reported: its `land REFUSED · ` line and the way out
-   it printed after it, or — a run that failed before the gate answered — its last lines, never
-   the exit code alone."
+   exit zero; else a refusal in the words it reported: its `land REFUSED · ` line with every
+   line that continues it, and the way out it printed after it, or — a run that failed before the
+   gate answered — its last lines, never the exit code alone."
   [lines exit]
   (let [lines (vec lines)]
     (cond
@@ -49,12 +49,16 @@
       (let [at (last (keep-indexed #(when (str/starts-with? %2 "land REFUSED · ") %1) lines))]
         (refusal
          (if at
-           ;; The refusal, then everything up to and including the way out under "How to clear it:".
+           ;; The refusal whole — its continuation lines, such as the stderr a failed fetch carries,
+           ;; included — then the way out under "How to clear it:", every line of it.
            (let [after (subvec lines (inc at))
                  how   (first (keep-indexed #(when (= "How to clear it:" (str/trim %2)) %1) after))
-                 way   (when how (first (filter (complement str/blank?) (drop (inc how) after))))]
-             (str/join "\n" (cond-> [(nth lines at)]
-                               way (conj "How to clear it:" (str/trim way)))))
+                 words (->> (if how (subvec after 0 how) after)
+                            (cons (nth lines at))
+                            reverse (drop-while str/blank?) reverse)
+                 way   (when how (map str/trim (remove str/blank? (subvec after (inc how)))))]
+             (str/join "\n" (cond-> (vec words)
+                               (seq way) (into (cons "How to clear it:" way)))))
            (let [tail (take-last tail-lines (remove str/blank? lines))]
              (str "bb nido:land exited " exit " before its gate answered"
                   (if (seq tail)

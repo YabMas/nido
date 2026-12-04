@@ -67,6 +67,16 @@
                   "jj rebase -b @ -d main@origin in the worktree, resolve the conflicts, then run it again")
              (:detail r)))
       (is (re-find #"land · fetching" seen) "its output is passed through")))
+  (testing "a refusal is answered whole: the lines that continue it, as a failed fetch's stderr does"
+    (let [out (str "land · fetching origin\n"
+                   "land REFUSED · origin could not be fetched: Error: failed to connect\n"
+                   "Caused by: ssh: Could not resolve hostname github.com\n"
+                   "\nHow to clear it:\n  check the network, then run it again\n")
+          [r] (push-run 1 out "")]
+      (is (= (str "land REFUSED · origin could not be fetched: Error: failed to connect\n"
+                  "Caused by: ssh: Could not resolve hostname github.com\n"
+                  "How to clear it:\ncheck the network, then run it again")
+             (:detail r)))))
   (testing "a run that pushed is ok whatever its exit code"
     (is (= {:status :ok :via :push :procedure :push-main}
            (first (push-run 1 "land pushed · abc123\nland · the landing could not be recorded\n" "")))))
