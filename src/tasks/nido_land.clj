@@ -328,26 +328,34 @@
       (update-in design [:model :claims] #(filterv (comp ids :id) %)))
     design))
 
-(defn- base-listing
-  "The declared elements as they stood on `main`, or why they could not be read.
+(def ^:private base-revision
+  "Where the branch left main: the newest commit both `@` and `main` hold. Main's tip would read a
+   claim main reworded after the branch forked as one this branch changed, refusing every branch
+   that is not rebased; on a branch rebased onto main the two are the same commit."
+  "fork_point(main | @)")
 
-   Only the declaration is main's. The source root it is listed against is the worktree's, linked
-   in with the rest of what fukan runs from, and nothing here reads what an element pairs with."
+(defn- base-listing
+  "The declared elements as they stood where the branch left main, or why they could not be read.
+
+   Only the declaration is the fork point's. The source root it is listed against is the
+   worktree's, linked in with the rest of what fukan runs from, and nothing here reads what an
+   element pairs with."
   [project worktree]
   (if-let [{:keys [spec-dirs]} (design/design-of project worktree)]
-    (if-let [dir (jj/materialize-spec-dirs! worktree "main" spec-dirs)]
+    (if-let [dir (jj/materialize-spec-dirs! worktree base-revision spec-dirs)]
       (try
         (design/elements project dir)
         (finally (fs/delete-tree dir)))
-      {:status :undecidable :error "main names no revision to read the declared claims at"})
+      {:status :undecidable
+       :error "no revision where this branch left main could be read for the declared claims"})
     {:status :unmodelled}))
 
 (defn- claim-differences
   "Every way the claims this branch declares and the claims its design states disagree, one line
    each, or empty.
 
-   A claim this branch declares is one new or changed since `main`. One carried unchanged from an
-   earlier landing is another design's and says nothing about this one — but a claim this design
+   A claim this branch declares is one new or changed since it left `main`. One carried unchanged
+   from an earlier landing is another design's and says nothing about this one — but a claim this design
    states is held to the declaration wherever it came from."
   [judged declared base]
   (let [ours (into {} (remove (fn [[id c]] (= c (get base id)))) declared)]

@@ -2,6 +2,7 @@
 (ns tasks.nido-land-test
   (:require
    [babashka.fs :as fs]
+   [babashka.process]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.lane.pipeline :as pipeline]
@@ -440,8 +441,8 @@
         fukan   ["sh" "-c" (str "test -f deps.edn && grep -q as-on-main canvas/claims.clj"
                                 " || { echo ':fukan alias not found' >&2; exit 1; }\n"
                                 "cat <<'EOF'\n" (pr-str {:elements [row]}) "\nEOF")]
-        at-main {["file" "list" "-r" "main"]                     "deps.edn\ncanvas/claims.clj\nsrc/a.clj\n"
-                 ["file" "show" "-r" "main" "canvas/claims.clj"] ";; as-on-main"}]
+        at-main {["file" "list" "-r" "fork_point(main | @)"]                     "deps.edn\ncanvas/claims.clj\nsrc/a.clj\n"
+                 ["file" "show" "-r" "fork_point(main | @)" "canvas/claims.clj"] ";; as-on-main"}]
     (doseq [[p content] {"deps.edn" "{:aliases {:fukan {:extra-paths [\".\"]}}}"
                          "canvas/claims.clj" ";; as-on-branch"
                          "src/a.clj" "(ns a)"}]
@@ -457,6 +458,38 @@
         (is (fs/exists? (fs/path wt "deps.edn")))
         (is (fs/exists? (fs/path wt "src/a.clj"))))
       (finally (fs/delete-tree wt)))))
+
+;; A real jj repo: the branch forks while main declares a claim one way, then main rewords it in
+;; a later landing. The branch carries the claim as it was at the fork, which it never changed.
+(deftest the-base-is-where-the-branch-left-main-not-mains-tip
+  (let [root (fs/create-temp-dir {:prefix "land-base-test"})
+        wt   (str (fs/path root "wt"))
+        jj!  (fn [& args]
+               (let [{:keys [exit err out]} (apply babashka.process/shell
+                                                   {:dir wt :out :string :err :string :continue true}
+                                                   "jj" args)]
+                 (when-not (zero? exit) (throw (ex-info (str "jj " (str/join " " args) ": " err) {})))
+                 (str/trim out)))
+        claim (fn [text] (spit (str (fs/path wt "canvas/claims.clj")) text))]
+    (try
+      (babashka.process/shell {:dir (str root) :out :string :err :string} "jj" "git" "init" wt)
+      (fs/create-dirs (fs/path wt "canvas"))
+      (claim ";; as-at-the-fork")
+      (jj! "describe" "-m" "base")
+      (jj! "bookmark" "create" "main" "-r" "@")
+      (jj! "new" "-m" "the branch")
+      (spit (str (fs/path wt "branch.txt")) "work")
+      (let [branch (jj! "log" "--no-graph" "-r" "@" "-T" "change_id")]
+        (jj! "new" "main" "-m" "a later landing rewords the claim")
+        (claim ";; as-main-reworded-it")
+        (jj! "bookmark" "set" "main" "-r" "@")
+        (jj! "edit" branch))
+      (with-redefs [design/design-of (constantly {:spec-dirs ["canvas"]})
+                    design/elements  (fn [_ dir] {:status :listed
+                                                  :elements [(slurp (str (fs/path dir "canvas/claims.clj")))]})]
+        (is (= {:status :listed :elements [";; as-at-the-fork"]} (#'land/base-listing :nido wt))
+            "a claim main changed after the fork is main's, not this branch's"))
+      (finally (fs/delete-tree root)))))
 
 (deftest a-declaration-nobody-could-read-refuses-rather-than-waving-through
   (let [[code out] (land-claims {:elements {:status :undecidable :error "extraction could not read src/x.clj"}})]
