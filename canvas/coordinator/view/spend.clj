@@ -77,7 +77,10 @@
    type and agent id together. Each has the time of its first message as its points carry it — a
    conversation also the directory that point's label names, where it names one —
    its last point before the window where the store holds one, and each pass's cumulative tokens
-   by kind and model and cumulative busy milliseconds in the window, oldest first. A conversation
+   by kind and model and cumulative busy milliseconds in the window, oldest first — on a bucketed
+   tier the first bucket's first reading among them as :reading-only wherever it was read before
+   the window's end, a reading its next point's spend may be measured from and at which no spend
+   is placed. A conversation
    also carries, where the store holds them, its totals over all of its units and models — each
    kind under the model \"*\" — in the same shape: what the conversation spent, whichever unit or
    model a message was counted under at each pass."
@@ -94,7 +97,8 @@
      [:points [:vector [:map {:closed true}
                         [:at :int]
                         [:tokens [:map-of [:tuple TokenKind :string] :int]]
-                        [:busy-ms :int]]]]
+                        [:busy-ms :int]
+                        [:reading-only {:optional true} [:= true]]]]]
      [:totals {:optional true}
       [:map {:closed true}
        [:before [:maybe [:map {:closed true}
@@ -104,7 +108,8 @@
        [:points [:vector [:map {:closed true}
                           [:at :int]
                           [:tokens [:map-of [:tuple TokenKind :string] :int]]
-                          [:busy-ms :int]]]]]]]]
+                          [:busy-ms :int]
+                          [:reading-only {:optional true} [:= true]]]]]]]]]
    [:subagent
     [:map {:closed true}
      [:kind [:= :subagent]]
@@ -118,7 +123,8 @@
      [:points [:vector [:map {:closed true}
                         [:at :int]
                         [:tokens [:map-of [:tuple TokenKind :string] :int]]
-                        [:busy-ms :int]]]]]]])
+                        [:busy-ms :int]
+                        [:reading-only {:optional true} [:= true]]]]]]]])
 
 (Kind TurnStream
   "The stream a core turn belongs to, one alternative per kind: a workstream's, naming it, or a

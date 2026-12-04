@@ -146,12 +146,15 @@
 (defn- increase [a b] (max 0 (- (or b 0) (or a 0))))
 
 (defn- changes-of
-  "Conversation `c`'s changes, one per point in the window: each token counter's signed change
+  "Conversation `c`'s changes, one per point in the window but a :reading-only one: each token counter's signed change
    since the point before it, the increase of its busy time, and :from, the time of the point it
    is measured from (nil for a baseline that is no point)."
   [c since]
-  (let [base (baseline c since)]
-    (->> (map vector (cons base (:points c)) (:points c))
+  (let [base (baseline c since)
+        ;; a reading-only point — a bucket's first reading, only ever a unit's first point — is
+        ;; measured from where it is the baseline itself, and no spend is placed at it
+        pts  (remove :reading-only (:points c))]
+    (->> (map vector (cons base pts) pts)
          (keep (fn [[prev cur]]
                  (when prev
                    (let [ks (distinct (concat (keys (:tokens prev)) (keys (:tokens cur))))]
@@ -836,15 +839,18 @@
         start  (or (some-> before* (dissoc :at)) {:tokens {} :busy-ms 0})
         ;; A bucket's :last is its counters at its last pass. The unit's first pass in its
         ;; first bucket is the earliest :first-t of its counters there; the counters read
-        ;; at that pass, each at its :first, are kept as a point of their own, and a
+        ;; at that pass, each at its :first, are kept as a :reading-only point, and a
         ;; counter first read at a later pass is not in it — so the spend between that
-        ;; pass and the bucket's last is never taken for spend before the series.
+        ;; pass and the bucket's last is never taken for spend before the series, and is
+        ;; placed, with the rest of the bucket's, at its last pass: no spend is placed at
+        ;; a reading-only point (`changes-of`).
         [t0 kps0] (first at-t)
         firsts  (filter (fn [[_ [_ p]]] (:first-t p)) kps0)
         pass0   (some->> firsts (map (fn [[_ [_ p]]] (:first-t p))) seq (apply min))
         initial (when pass0
-                  (pt pass0 (reduce state start (keep (fn [[_ [k p]]] (when (= pass0 (:first-t p)) [k {:v (:first p)}]))
-                                                   firsts))))]
+                  (assoc (pt pass0 (reduce state start (keep (fn [[_ [k p]]] (when (= pass0 (:first-t p)) [k {:v (:first p)}]))
+                                                   firsts)))
+                         :reading-only true))]
     {:before (some-> before* (update :tokens update-vals long))
      :points (into (if initial [initial] [])
                    (map (fn [[t acc]] (pt (at-of t) acc)))
@@ -863,10 +869,13 @@
    placed before `from` is the last before the window — the latest such, over the store's own
    :before — and one placed at or after `to` is no point of it. A bucket is selected by the hour or
    minute it floors to; its readings are placed by when they were read, so a window that begins or
-   ends inside a bucket takes exactly the readings whose passes fall in it."
+   ends inside a bucket takes exactly the readings whose passes fall in it. A :reading-only point
+   is never the last before the window: one read before its end stays among the points, where no
+   spend is placed at it and its next point's spend, placed in the window, is measured from it
+   only as the baseline (`changes-of`)."
   [{:keys [before points]} from to]
-  {:before (or (last (filter #(< (:at %) from) points)) before)
-   :points (filterv #(and (<= from (:at %)) (< (:at %) to)) points)})
+  {:before (or (last (filter #(and (< (:at %) from) (not (:reading-only %))) points)) before)
+   :points (filterv #(and (or (:reading-only %) (<= from (:at %))) (< (:at %) to)) points)})
 
 (defn- align-to-totals
   "AgentSeries `rows`, each still holding its unit's uncut counters under ::own and, for a
@@ -1163,7 +1172,7 @@
         [unread-rec e-logs] (if sroot (attempt (str "store " sroot) #(store/agents-unread sroot)) [nil nil])
         ;; The conversations with spend placed in the window: a point before it alone is no spend
         ;; of it, and admits no record into it.
-        conv-ids (set (keep #(when (seq (:points %)) (:conversation %)) convs))
+        conv-ids (set (keep #(when (some (complement :reading-only) (:points %)) (:conversation %)) convs))
         [projects e-proj] (attempt "projects" #(cond->> (sort (map name (keys (project/list-projects))))
                                                  project (filter #{project})))
         ;; A workstream is (project, workstream): a filter keeps a record only when both match.

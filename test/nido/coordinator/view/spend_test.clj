@@ -150,9 +150,10 @@
     (testing "a model first used after the first pass is spent whole"
       (is (= 50 (hourly-spend h0 since [[since {p {"a" 100}}] [later {p {"a" 100 "b" 50}}]] early))))))
 
-(deftest a-first-reading-on-an-hour-s-boundary-stays-at-its-own-pass
-  ;; Read first at 10:00 — the very time its bucket floors to — then at 10:55: the first reading
-  ;; is the 10:00 pass's, and a window ending at 10:30 holds it.
+(deftest a-first-reading-on-an-hour-s-boundary-is-placed-at-its-bucket-s-last-pass
+  ;; Read first at 10:00 — the very time its bucket floors to — then at 10:55: on the hour tier
+  ;; the bucket's whole spend is placed at its last pass, so a window ending at 10:30 holds none
+  ;; of it and one from 10:30 holds all of it.
   (let [h0   (* 3600000 (inc (quot t0 3600000)))
         late (+ h0 (* 55 min))
         u    "agent/claude/h"
@@ -165,12 +166,15 @@
         span {:tier :1h :before {}
               :series (update-vals (group-by (juxt :unit :metric :label) (#'nido.metrology.store/aggregate pts 3600000))
                                    (fn [xs] (mapv #(dissoc % :unit :metric :label) xs)))}
-        to   (+ h0 (* 30 min))
-        m    (spend/model (input :window {:from h0 :to to :tier :1h}
-                                 :since (- h0 (* 120 min)) :passes [h0 late]
-                                 :conversations (#'spend/agent-series span h0 to)))]
-    (is (= 100 (reduce + (for [c (:conversations m) [[k _] f] (:tokens c) :when (= :input k)]
-                           (if (map? f) (:value f) f)))))))
+        mid  (+ h0 (* 30 min))
+        spent (fn [from to]
+                (let [m (spend/model (input :window {:from from :to to :tier :1h}
+                                            :since (- h0 (* 120 min)) :passes [h0 late]
+                                            :conversations (#'spend/agent-series span from to)))]
+                  (reduce + (for [c (:conversations m) [[k _] f] (:tokens c) :when (= :input k)]
+                              (if (map? f) (:value f) f)))))]
+    (is (= 0 (spent h0 mid)) "the 10:00 reading is measured from, and no spend is placed at it")
+    (is (= 300 (spent mid (+ h0 3600000))) "the bucket's spend, begun after the series, is placed whole at 10:55")))
 
 (defn- moved-message-spend
   "What the model spends when pass 1 reads msg_M in the parent's file alone and pass 2 also finds
@@ -1038,11 +1042,10 @@
                          :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at (- h0 (* 60 min))}
                                                 {:seq 2 :kind :baseline :at (+ h0 (* 30 min))}]})
         by (:by-stage (first (:workstreams m)))]
-    (is (= {:intent 100 :survey 100} (update-vals by #(value (get % [:input "m"]))))
-        "the first pass's reading at :10 is before the baseline at :30; the bucket's last pass, at :55, after it")
-    (is (= 100 (get-in by [:intent [:input "m"]])) "spend placed with no stage change since the pass before is whole")
+    (is (= {:survey 200} (update-vals by #(value (get % [:input "m"]))))
+        "the bucket's spend, its :10 reading's included, is placed at its last pass, :55, after the baseline at :30")
     (is (re-find #"approximate to the hour" (str (get-in by [:survey [:input "m"] :partial])))
-        "the stage changed between :10 and :55, so which stage that spend was in is approximate")))
+        "the stage changed inside the hour, so which stage that spend was in is approximate")))
 
 (deftest an-hour-two-launches-shared-is-dealt-out-and-marked-approximate
   (let [h0 (* 3600000 (inc (quot t0 3600000)))
@@ -1056,8 +1059,8 @@
                          :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at (- h0 (* 60 min))}]})
         row (first (:workstreams m))
         x2  (some #(when (= "x2" (:ref %)) %) (:waste row))]
-    (is (= 100 (value (get-in x2 [:tokens [:input "m"]])))
-        "its share of what was spent from :10, when x1 still ran, to :55 — not the bucket's whole spend")
+    (is (= 150 (value (get-in x2 [:tokens [:input "m"]])))
+        "its share of the bucket's spend, placed at :55 and dealt out between the two launches that ran in the hour — not the bucket's whole spend")
     (is (re-find #"approximate to the hour" (str (get-in x2 [:tokens [:input "m"] :partial]))))
     (is (= 300 (get-in row [:tokens [:input "m"]])) "the workstream holds every share: whole, and not approximate")))
 
@@ -1129,10 +1132,10 @@
          :spent (get-in (spend/model in) [:conversations 0 :tokens [:input "m"]])}))))
 
 (deftest a-window-inside-an-hour-bucket-takes-the-readings-whose-passes-fall-in-it
-  (testing "a window beginning at :30 holds the :55 reading, measured from the :10 one"
-    (is (= {:tier :1h :passes [10 55] :spent 200} (gather-hourly 30 90))))
-  (testing "a window ending at :30 holds the :10 reading and not the :55 one"
-    (is (= {:tier :1h :passes [-120 10] :spent 100} (gather-hourly -30 30)))))
+  (testing "a window beginning at :30 holds the bucket's last pass, :55, and so the bucket's whole spend"
+    (is (= {:tier :1h :passes [10 55] :spent 300} (gather-hourly 30 90))))
+  (testing "a window ending at :30 holds the :10 reading and none of the spend, placed at :55"
+    (is (= {:tier :1h :passes [-120 10] :spent nil} (gather-hourly -30 30)))))
 
 (deftest gather-lists-a-clutch-registry-that-does-not-read
   (let [root (str (babashka.fs/create-temp-dir))
@@ -1224,12 +1227,12 @@
   (testing "a pass the hour tier lacks makes a window reaching past its last bucket partial"
     (let [{:keys [held-to spent]} (gather-with-a-lagging-hour 30 90 true)]
       (is (= 60 held-to))
-      (is (= 200 (:value spent)))
+      (is (= 300 (:value spent)))
       (is (re-find #"the 1h tier holds no pass after .* spend placed after it is in no figure" (str (:partial spent))))))
   (testing "a stretch no pass ran in is held whole"
-    (is (= {:held-to nil :spent 200} (gather-with-a-lagging-hour 30 90 false))))
+    (is (= {:held-to nil :spent 300} (gather-with-a-lagging-hour 30 90 false))))
   (testing "a window ending inside what the tier holds is whole"
-    (is (= {:held-to nil :spent 200} (gather-with-a-lagging-hour 30 60 true)))))
+    (is (= {:held-to nil :spent 300} (gather-with-a-lagging-hour 30 60 true)))))
 
 (deftest a-figure-wholly-past-what-its-tier-holds-is-unavailable
   (let [m (spend/model (input :window {:from t0 :to (at 10) :tier :1m :held-to t0}
