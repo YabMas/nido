@@ -660,6 +660,22 @@
             "so the conversation is busy for the minute once, not twice"))
       (finally (fs/delete-tree tmp)))))
 
+(deftest a-message-s-copies-in-several-files-are-merged-before-a-unit-claims-it
+  ;; The subagent holds msg_A's first, partial line; the parent holds its completed one. The
+  ;; subagent claims the message, and counts it as its most complete copy says.
+  (let [tmp  (str (fs/create-temp-dir))
+        dir  (str tmp "/-proj")
+        line (fn [n] (str "{\"type\": \"assistant\", \"timestamp\": \"2026-12-01T10:00:00.000Z\", \"message\": "
+                          "{\"id\": \"msg_A\", \"model\": \"m\", \"usage\": {\"input_tokens\": 1, \"output_tokens\": " n "}}}\n"))]
+    (try
+      (fs/create-dirs (str dir "/c/subagents"))
+      (spit (str dir "/c.jsonl") (line 500))
+      (spit (str dir "/c/subagents/agent-x.jsonl") (line 3))
+      (let [pts (sut/agent-points {:claude tmp} nil 9)]
+        (is (= {:in 1 :out 500} (tokens pts "agent/claude/c/unknown/x" "m")))
+        (is (= 500 (v pts "agent/claude/c" :agent/conversation-output-tokens))))
+      (finally (fs/delete-tree tmp)))))
+
 (deftest a-conversation-s-first-message-names-the-directory-it-ran-in
   (is (= (at "2026-12-01T09:00:00.000Z") (v agents "agent/claude/conv-2" :agent/first-message-ms "/h/operator"))
       "the directory conv-2's transcript records it ran in, as the label of its first message's time")

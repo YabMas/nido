@@ -713,8 +713,9 @@
               (point unit gm t (reduce + 0 (keep #(when (= gm (conversation-metric (:metric %))) (:v %)) pts)))))))
 
 (defn- claude-points
-  "One Claude conversation's points at `t`: a message whose id a subagent file holds is that
-   subagent's — the first, by agent id, that holds it — and never its parent's."
+  "One Claude conversation's points at `t`: each message its copies in all of the conversation's
+   files merged by id (`merge-usage`), then handed to one unit — the first subagent, by agent id,
+   whose file holds its id, and the parent only when none does."
   [id {:keys [main subagents]} t]
   (let [read (fn [p] (try (file-data :claude p)
                           ;; a file that does not read this pass is read as it last did, so the
@@ -722,26 +723,35 @@
                           (catch Exception _ (:data (get @file-cache p)))))
         subs (for [[agent-id p] (sort-by key subagents)]
                [agent-id p (read p)])
+        mains (keep read main)
+        ;; Every copy of a message, in any of the conversation's files, is merged by its id
+        ;; before the message is handed to a unit, so the most complete copy's usage and the
+        ;; earliest time are what each unit counts, wherever they were read.
+        ds   (concat (keep #(nth % 2) subs) mains)
+        all  (apply merge-with merge-usage {} (map :msgs ds))
+        all-t (apply merge-with min {} (map :times ds))
         ;; A message's time goes where its usage goes: to the first subagent holding its id, and
         ;; to the parent only when no subagent does — so busy time, like tokens, counts it once.
         [sub-units claimed claimed-t]
         (reduce (fn [[acc claimed claimed-t] [agent-id p d]]
                   (if d
-                    (let [mine (apply dissoc (:msgs d) claimed)
-                          mine-t (apply dissoc (:times d) claimed-t)]
-                      [(conj acc [(subagent-unit :claude id (agent-type p) agent-id) (vals (:msgs d)) (vals mine)
-                                  (vals (:times d)) (vals mine-t) nil])
-                       (into claimed (keys mine))
-                       (into claimed-t (keys mine-t))])
+                    (let [ids  (keys (:msgs d))
+                          tids (keys (:times d))
+                          mine (remove claimed ids)
+                          mine-t (remove claimed-t tids)]
+                      [(conj acc [(subagent-unit :claude id (agent-type p) agent-id)
+                                  (vals (select-keys all ids)) (vals (select-keys all mine))
+                                  (vals (select-keys all-t tids)) (vals (select-keys all-t mine-t)) nil])
+                       (into claimed mine)
+                       (into claimed-t mine-t)])
                     [acc claimed claimed-t]))
                 [[] #{} #{}] subs)
-        mains (keep read main)
-        all  (apply merge-with merge-usage {} (map :msgs mains))
-        msgs (apply dissoc all claimed)
-        all-t (apply merge-with min {} (map :times mains))
-        times (apply dissoc all-t claimed-t)
+        main-ids  (distinct (mapcat (comp keys :msgs) mains))
+        main-tids (distinct (mapcat (comp keys :times) mains))
         units (cond-> sub-units
-                (seq mains) (conj [(conversation-unit :claude id) (vals all) (vals msgs) (vals all-t) (vals times)
+                (seq mains) (conj [(conversation-unit :claude id)
+                                   (vals (select-keys all main-ids)) (vals (select-keys all (remove claimed main-ids)))
+                                   (vals (select-keys all-t main-tids)) (vals (select-keys all-t (remove claimed-t main-tids)))
                                    (some :cwd mains)]))]
     (with-conversation-totals (conversation-unit :claude id)
       (mapcat (fn [[unit held usages held-ts ts dir]] (conversation-points unit held usages held-ts ts dir t)) units)

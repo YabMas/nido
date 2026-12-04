@@ -370,30 +370,33 @@
    costs only the figures that read it."
   #{"projects" "turns" "loops" "launches"})
 
-(defn- source-kind
-  "Which of the sources a figure reads an :unreadable entry's source is: :store, :clutches,
-   :records, :sessions, a workstream's ledger [:ledger <project/ws>], a workstream's turn runs
-   whose times are missing [:runs <project/ws>], or :other."
-  [source]
+(defn- source-kinds
+  "Which of the sources a figure reads an :unreadable entry is of: :store, :clutches, :records,
+   :sessions, a workstream's ledger [:ledger <project/ws>], a workstream's turn runs [:runs
+   <project/ws>] — a run file that does not read, or runs whose times are missing — and, for a run
+   file that does not read, its turn's [:run-file <project/ws/turn>]; or :other."
+  [{:keys [source why]}]
   (let [[head tail] (str/split source #": |:| " 2)]
     (cond
-      (= "store" head)        :store
-      (= "clutches" head)     :clutches
-      (record-sources head)   :records
-      (= "sessions" head)     :sessions
-      (= "ledgers" head)      [:ledger tail]
-      (= "runs" head)         [:runs (some->> (str/split (str tail) #"/") (take 2) (str/join "/"))]
-      :else                   :other)))
+      (= "store" head)        #{:store}
+      (= "clutches" head)     #{:clutches}
+      (record-sources head)   #{:records}
+      (= "sessions" head)     #{:sessions}
+      (= "ledgers" head)      #{[:ledger tail]}
+      (= "runs" head)         (cond-> #{[:runs (some->> (str/split (str tail) #"/") (take 2) (str/join "/"))]}
+                                (not (re-find #"^\d+ of its runs record no launch time" (str why)))
+                                (conj [:run-file tail]))
+      :else                   #{:other})))
 
 (defn- blocked-by
   "Why a figure that reads `sources` — any of :store, :clutches, :records, :sessions, a workstream's [:ledger k] or
-   [:runs k], and [:ledger :any] or [:runs :any] for every workstream's — cannot be told: each of
-   them listed in `unreadable`, or nil when every one was read. The one place a figure's
-   availability is derived from what it reads."
+   [:runs k], a turn's [:run-file k], and [:ledger :any] or [:runs :any] for every workstream's —
+   cannot be told: each of them listed in `unreadable`, or nil when every one was read. The one
+   place a figure's availability is derived from what it reads."
   [unreadable sources]
   (let [reads? (fn [k] (or (contains? sources k)
                            (and (vector? k) (contains? sources [(first k) :any]))))
-        bad    (filter #(reads? (source-kind (:source %))) unreadable)]
+        bad    (filter #(some reads? (source-kinds %)) unreadable)]
     (when (seq bad)
       (str "could not read " (str/join "; " (map #(str (:source %) " (" (:why %) ")") bad))))))
 
@@ -409,7 +412,8 @@
   "The repeated or wasted spend nido's records name, whatever workstream it is of: every launch of
    a round after its loop's first, of a loop that timed out, every relaunch and stand-in, every
    failed or cancelled turn — each listed once, under the first reason that holds, with the
-   workstream key it is of, its loop for a launch, and the conversation whose tokens it spent."
+   workstream key it is of, its loop for a launch, the conversation whose tokens it spent, and
+   :reads, the sources its wall clock is read from (`blocked-by`)."
   [{:keys [launches loops turns unreadable]}]
   (let [untimed  (into {} (keep (fn [{:keys [source why]}]
                                   (when-let [[_ k] (re-matches #"runs: (.+)" source)]
@@ -428,12 +432,14 @@
                             (> (:round l) (first-round (:loop l))) :later-round)]
             :when (and lp why)]
         {:why why :ref (:launch l) :loop (:loop l) :key (str (:project lp) "/" (:ws lp)) :conversation (:conversation l)
+         :reads #{:records}
          :wall-ms (if (:ended-at l)
                     (- (:ended-at l) (:started-at l))
                     {:unavailable "the launch has not ended"})})
       (for [t turns :when (#{:failed :cancelled} (:status t))]
         {:why (if (= :failed (:status t)) :failed-turn :cancelled-turn)
          :ref (:turn t) :key (str (:project t) "/" (:ws t)) :conversation (:conversation t)
+         :reads #{:records [:run-file (str (:project t) "/" (:ws t) "/" (:turn t))]}
          :wall-ms (let [rs    (:runs t)
                         lost  (get untimed (str (:project t) "/" (:ws t) "/" (:turn t)) 0)
                         all   (+ (count rs) lost)
@@ -567,9 +573,12 @@
                                               (and (= (:loop w) (:loop o)) (= (:ref w) (:launch o)))
                                               (and (= (:ref w) (:turn o)) (= (:key w) (ws-key o))))))
                                   (get pby-unit (unit-of (:conversation w)))))
+        ;; A waste item's tokens are told by whose its conversation is, and a turn's by its
+        ;; workstream's runs' times too, which place a conversation's spend among its turns.
+        waste-reads (fn [w] (cond-> owned (not (:loop w)) (conj [:runs (:key w)])))
         waste-row (fn [w] (-> (select-keys w [:why :ref])
-                              (assoc :wall-ms (fig st #{:records} (:wall-ms w)))
-                              (assoc :tokens (ptoks st owned (waste-evs w)))))
+                              (assoc :wall-ms (fig st (:reads w) (:wall-ms w)))
+                              (assoc :tokens (ptoks st (waste-reads w) (waste-evs w)))))
         conv-rows (vec (for [c conversations
                              :let [es (by-unit (:unit c))]]
                          {:unit (:unit c) :owner (owner (:unit c))
@@ -600,8 +609,9 @@
                           split (if (and s0 (< s0 s1))
                                   (split-of-labelled s0 s1 (ws-labels k))
                                   {:span 0 :working 0 :waiting 0 :neither 0})
-                          grp   (fn [f stages?] (into {} (keep (fn [[x xs]] (when x [x (ptoks st owned xs stages?)])))
-                                                      (group-by f es)))]
+                          grp   (fn [f stages? & [srcs]]
+                                  (into {} (keep (fn [[x xs]] (when x [x (ptoks st (or srcs owned) xs stages?)])))
+                                        (group-by f es)))]
                       {:project p :ws w
                        :tokens (ptoks st owned es)
                        :by-stage (if marks
@@ -611,7 +621,9 @@
                                        (seq other) (assoc :unattributed
                                                           (unavailable-tokens "its ledger could not be read, so the stage of its spend outside review loops is unknown")))))
                        :by-role (into {} (filter (fn [[r]] (work-roles r))) (grp #(:role (:owner %)) false))
-                       :by-turn (grp #(:turn (:owner %)) false)
+                       ;; Which turn of a conversation spent what is told by its runs' launch
+                       ;; and last-write times, so a turn's figure reads the workstream's runs.
+                       :by-turn (grp #(:turn (:owner %)) false (conj owned [:runs k]))
                        :by-conversation (grp :unit false)
                        :wall-clock (wall-clock-figures (if s0 (series-state since s0 (max s1 (inc s0))) st) split
                                                        (or (blocked (conj owned [:ledger k] [:runs k]))
@@ -637,7 +649,7 @@
                                           (if unread
                                             {:unavailable (str "the ledger of " (str/join ", " unread) " was not read")}
                                             (figure dst (measure (clip (mapcat ws-working kp) a b))))))}))
-        waste-tokens (fn [ws] (ptoks st owned (distinct (mapcat waste-evs ws))))
+        waste-tokens (fn [ws] (ptoks st (into owned (mapcat waste-reads ws)) (distinct (mapcat waste-evs ws))))
         ;; A side names a workstream as project/ws, or by its id alone — the first project's that
         ;; holds it, so one id two projects share is told apart by project/ws or gather's :project.
         ws-side   (fn [id]
@@ -660,7 +672,7 @@
                        (side sp
                              (toks rst #{:store} (sum-tokens (filter in? evs)))
                              (wall-clock-figures rst split (blocked (conj owned [:ledger :any] [:runs :any])))
-                             (ptoks rst owned (filter #(and (in? %) (wasted %)) pevs)))))]
+                             (ptoks rst (into owned (mapcat waste-reads wastes)) (filter #(and (in? %) (wasted %)) pevs)))))]
     (cond-> {:window window
              :since since
              :conversations conv-rows
@@ -694,8 +706,9 @@
 (defn- counters
   "One unit's counters as `key-of` ([metric label] → a token key, or nil) and `busy` name them:
    its last before the window, {:at :tokens :busy-ms}, and one point per pass in the window, oldest
-   first — a counter a pass did not carry kept at its last value. A point is placed at `at-of` of
-   its :t: a bucket's at its last pass's own time, never the time the bucket floors to."
+   first — a counter a pass did not carry kept at its last value. A point is placed at its pass's
+   own time: a bucket's :t, the time it floors to, is a key `at-of` turns into its last pass's
+   time, and a time already read as a pass's own (a bucket's :first-t) is never turned again."
   [bf sr key-of busy at-of]
   (let [counter-m? (fn [m label] (or (key-of m label) (= busy m)))
         state  (fn [acc [[_ metric label] p]]
@@ -709,7 +722,7 @@
                       (update :busy-ms long)))
         at-t   (->> (for [[[_ m l :as k] ps] sr :when (counter-m? m l), p ps] [(:t p) [k p]])
                     (group-by first) (sort-by key))
-        pt     (fn [t acc] {:at (at-of t) :tokens (update-vals (:tokens acc) long) :busy-ms (long (:busy-ms acc 0))})
+        pt     (fn [at acc] {:at at :tokens (update-vals (:tokens acc) long) :busy-ms (long (:busy-ms acc 0))})
         start  (or (some-> before* (dissoc :at)) {:tokens {} :busy-ms 0})
         ;; A bucket's :last is its counters at its last pass. The unit's first pass in its
         ;; first bucket is the earliest :first-t of its counters there; the counters read
@@ -724,7 +737,7 @@
                                                    firsts))))]
     {:before (some-> before* (update :tokens update-vals long))
      :points (into (if initial [initial] [])
-                   (map (fn [[t acc]] (pt t acc)))
+                   (map (fn [[t acc]] (pt (at-of t) acc)))
                    (rest (reductions (fn [[_ cur] [t kps]] [t (reduce state cur (map second kps))])
                                      [nil start] at-t)))}))
 

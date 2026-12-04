@@ -150,6 +150,28 @@
     (testing "a model first used after the first pass is spent whole"
       (is (= 50 (hourly-spend h0 since [[since {p {"a" 100}}] [later {p {"a" 100 "b" 50}}]] early))))))
 
+(deftest a-first-reading-on-an-hour-s-boundary-stays-at-its-own-pass
+  ;; Read first at 10:00 — the very time its bucket floors to — then at 10:55: the first reading
+  ;; is the 10:00 pass's, and a window ending at 10:30 holds it.
+  (let [h0   (* 3600000 (inc (quot t0 3600000)))
+        late (+ h0 (* 55 min))
+        u    "agent/claude/h"
+        pts  (for [[t n] [[h0 100] [late 300]]
+                   pt [{:t t :unit u :metric :agent/input-tokens :label "m" :v n}
+                       {:t t :unit u :metric :agent/busy-ms :v 0}
+                       {:t t :unit u :metric :agent/first-message-ms :v (- h0 (* 5 min))}
+                       {:t t :unit "agent-pass" :metric :agent/pass :v t}]]
+               pt)
+        span {:tier :1h :before {}
+              :series (update-vals (group-by (juxt :unit :metric :label) (#'nido.metrology.store/aggregate pts 3600000))
+                                   (fn [xs] (mapv #(dissoc % :unit :metric :label) xs)))}
+        to   (+ h0 (* 30 min))
+        m    (spend/model (input :window {:from h0 :to to :tier :1h}
+                                 :since (- h0 (* 120 min)) :passes [h0 late]
+                                 :conversations (#'spend/agent-series span h0 to)))]
+    (is (= 100 (reduce + (for [c (:conversations m) [[k _] f] (:tokens c) :when (= :input k)]
+                           (if (map? f) (:value f) f)))))))
+
 (defn- moved-message-spend
   "What the model spends when pass 1 reads msg_M in the parent's file alone and pass 2 also finds
    it in its subagent's, which claims it; `parent` is what else the parent's file holds."
@@ -623,6 +645,24 @@
                               :unreadable [{:source "runs: nido/ws-1/t" :why "1 of its runs record no launch time"}]))]
     (is (= {:value (* 2 min) :partial "1 of its 2 runs record no launch or last write"}
            (:wall-ms (first (:waste (first (:workstreams m)))))))))
+
+(deftest a-run-file-that-does-not-read-makes-its-turn-s-waste-duration-unavailable
+  (let [run {:launched-at t0 :last-write-at (at 2) :asked? false}
+        m (spend/model (input :conversations [(conv "d" [[1 40 0]])]
+                              :turns [{:project "nido" :ws "ws-1" :turn "t" :unit "u" :conversation "d"
+                                       :status :failed :runs [run]}
+                                      {:project "nido" :ws "ws-1" :turn "t2" :unit "u" :conversation "d"
+                                       :status :failed :runs [run]}]
+                              :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}
+                              :unreadable [{:source "runs: nido/ws-1/t" :why "run-2/launched does not read: denied"}]))
+        by (into {} (map (juxt :ref :wall-ms)) (:waste (first (:workstreams m))))]
+    (is (= {:unavailable "could not read runs: nido/ws-1/t (run-2/launched does not read: denied)"} (by "t")))
+    (is (= (* 2 min) (by "t2")) "another turn's runs read whole")
+    (testing "which turn spent what is told by the workstream's runs, so a turn's tokens say they could not be"
+      (let [fs (concat (mapcat vals (vals (:by-turn (first (:workstreams m)))))
+                       (mapcat (comp vals :tokens) (:waste (first (:workstreams m)))))]
+        (is (seq fs))
+        (is (every? #(and (map? %) (contains? % :unavailable)) fs))))))
 
 (deftest waste-wall-clock-takes-the-window-s-coverage
   (let [m (spend/model (input :since (at 20)
