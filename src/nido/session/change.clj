@@ -210,6 +210,12 @@
         (lines (jj! dir "workspace" "list" "-T"
                     "if(current_workspace, \"\", name ++ \" \" ++ target.commit_id() ++ \"\\n\")"))))
 
+(defn- arc-over
+  "The revset of what `jj rebase -b @ -d <commit>` rewrites: the arc between `commit` and the working
+   copy, with every descendant of its roots — the layers above the working copy included."
+  [commit]
+  (str "roots(" commit "..@)::"))
+
 (defn- rebase-record-path
   "Where the commits `session`'s arc had before its last `rebase-onto!` are kept: under the home,
    outside every worktree."
@@ -231,7 +237,8 @@
    stays in its commits for the agent to resolve; in a git worktree the branch is rebased, a
    conflict stopping the rebase where it stands. The arc's commits before the rebase are kept, so
    `abandon-rebase!` can bring them back. A working copy that already holds `commit` is rebased
-   no further: it answers the conflicts still left above the commit — a git rebase stopped part-way,
+   no further: it answers the conflicts still left in the arc — the layers above the working copy
+   included — a git rebase stopped part-way,
    resolved and not continued, as one entry saying so, since what it has yet to replay is not on the
    branch. Throws, having changed nothing and leaving the record of an earlier rebase as it was, when
    the commit cannot be found, when a git rebase is still under way, and when the rebase is
@@ -244,7 +251,7 @@
                       {:commit commit})))
     (if (contains-commit? dir commit)
       (cond
-        (jj-dir? dir)             (conflicts dir (str commit "..@"))
+        (jj-dir? dir)             (conflicts dir (arc-over commit))
         (seq (git-conflicts dir)) (git-conflicts dir)
         (git-rebasing? dir)       ["(git rebase not finished: run `git rebase --continue`)"]
         :else                     [])
@@ -264,7 +271,7 @@
                    (not-empty (git! dir "stash" "create")))
           ;; what `-b @` rewrites, as it stood: the heads of the arc — layers above the working
           ;; copy included — and the bookmarks on it, which the rewrite moves
-          arc    (str "roots(" commit "..@)::")
+          arc    (arc-over commit)
           heads  (when jj? (lines (jj! dir "log" "--no-graph" "-r" (str "heads(" arc ")")
                                        "-T" "commit_id ++ \"\\n\"")))
           marks  (when jj? (mapv #(str/split % #" ")
@@ -299,7 +306,7 @@
                                [w was is]))]
               (when (seq moved)
                 (spit (str rec) (pr-str (assoc (edn/read-string (slurp (str rec))) :workspaces moved)))))
-            (conflicts dir (str commit "..@")))
+            (conflicts dir (arc-over commit)))
         (let [{:keys [exit err]} (p/shell {:dir dir :continue true :out :string :err :string}
                                           "git" "rebase" "--autostash" commit)
               left (git-conflicts dir)]

@@ -112,3 +112,13 @@
       (swap! wc assoc :rebased-onto "c2")
       (is (= 1 (rebase {:abandon true :reason "x"} env)))
       (is (empty? @sent)))))
+
+(deftest a-main-that-returns-to-a-commit-is-recorded-anew
+  ;; c2, then c3, then c2 again: the second c2 is a new observation, and its record is not the first's
+  (let [keys (atom [])]
+    (doseq [observed [1 3]]
+      (with-turn [(assoc-in (state :base "c1") [:mains "p" :observed-at] observed) wc sent]
+        (swap! wc assoc :holds #{"c2"})
+        (with-redefs [core-client/command! (fn [_ k _] (swap! keys conj k) {:events [{}]})]
+          (is (= 0 (rebase {:record true} env))))))
+    (is (= 2 (count (distinct @keys))) "each observation of c2 is its own record")))

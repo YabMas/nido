@@ -357,6 +357,18 @@
         (is (not (change/holds? :nido "s" m2)))
         (is (fs/exists? (fs/path wt "a.txt")) "the arc's own work stays")))))
 
+(deftest a-conflict-in-a-layer-above-the-working-copy-is-named
+  (with-wt [wt]
+    (with-home [_]
+      (let [layer (rev wt "@")]
+        (jj wt "new")
+        (spit (str (fs/path wt "b.txt")) "b\n")
+        (jj wt "describe" "-m" "Write b")
+        (jj wt "edit" layer)
+        (let [m (move-main! wt "b.txt" "b, by main\n")]
+          (is (= ["b.txt"] (change/rebase-onto! :nido "s" m)) "the upper layer's conflict is named")
+          (is (= ["b.txt"] (change/rebase-onto! :nido "s" m)) "and still named once the commit is held"))))))
+
 (deftest an-abandoned-rebase-returns-the-arc-to-its-commits
   (with-wt [wt]
     (with-home [_]

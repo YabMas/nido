@@ -1081,7 +1081,7 @@
 (defn- rebase-turn
   "The workstream and unit of the core turn this verb runs in — NIDO_CORE_WS and NIDO_CORE_UNIT, as
    the core sets them for a unit's turn — with the workstream's committed state, the unit's project
-   and session, and the newest main noted for that project; nil when it runs in no unit's turn."
+   and session, and the newest main noted for that project with the time it was observed; nil when it runs in no unit's turn."
   [env]
   (let [k    (get env "NIDO_CORE_WS")
         unit (not-empty (get env "NIDO_CORE_UNIT"))
@@ -1094,13 +1094,15 @@
            :project (:project u)
            :session (provision/session-name {:unit unit :cwd (get-in u [:session :cwd])})
            :noted   (get-in st [:mains (:project u) :commit])
+           :observed (get-in st [:mains (:project u) :observed-at])
            :owed    (:onto (first (filter #(= unit (:unit %)) (d/rebases-owed st))))})))))
 
 (defn- rebase-command!
-  "Commit `command` on the turn's workstream, keyed by what it records so a retry is answered
-   rather than recorded twice; answers the outcome."
-  [{:keys [key unit]} command what]
-  (core-client/command! key (str "rebase/" key "/" unit "/" (:onto command) "/" what) command))
+  "Commit `command` on the turn's workstream, keyed by what it records and by the observation of
+   main it answers — a main that returns to a commit is a new occurrence, owed and recorded anew —
+   so a retry within one observation is answered rather than recorded twice; answers the outcome."
+  [{:keys [key unit observed]} command what]
+  (core-client/command! key (str "rebase/" key "/" unit "/" observed "/" (:onto command) "/" what) command))
 
 (defn- say-outcome! [o done]
   (cond
