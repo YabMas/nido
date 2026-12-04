@@ -1669,6 +1669,29 @@
       (is (= :resurvey-amend-invalid (:status out)))
       (is (= "{:at [\"disallowed key\"]}" (:amend-error out))))))
 
+(deftest a-resurvey-that-leaves-less-than-a-round-launches-no-amender
+  (let [launched (atom 0)
+        go (fn [left-ms]
+             (with-redefs-fn {#'record/resurvey! (fn [c] (assoc c :resurveyed-baseline {:seq 9}))
+                              #'record/amend-design! (fn [c & _] (swap! launched inc) c)
+                              #'stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])}
+               #(binding [agent/*deadline-ms* (+ (System/currentTimeMillis) left-ms)
+                          agent/*deadline-source* :turn-deadline]
+                  (run record/design-amend-stage
+                       (assoc (ctx :findings [] :shortest-round-ms 600000)
+                              :record (decision :resurvey))))))]
+    (testing "two minutes after the re-survey, against a ten-minute round"
+      (let [out (go 120000)]
+        (is (= :timed-out (:status out)) "the run ends on the terminator the loop already has")
+        (is (zero? @launched) "an amender the clock would kill records nothing")
+        (is (str/includes? (:error out) "cut to its core turn's deadline"))))
+    (testing "a re-survey that leaves a round's worth goes on to the amender"
+      (is (nil? (:status (go 3600000))))
+      (is (= 1 @launched)))))
+
+(deftest a-round-needs-one-launch-s-budget-where-no-earlier-run-says-otherwise
+  (is (= 1800000 (record/round-need-ms nil :design 1800000))))
+
 (deftest the-judge-prompt-and-its-schema-agree-about-a-finding-with-no-check
   ;; Two documents the same judge reads in one call, and they disagreed: the schema's
   ;; check enum admits "" for a finding bearing on none of the four, while the prompt said

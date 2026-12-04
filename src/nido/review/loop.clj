@@ -395,7 +395,11 @@
     :dry-run?}.
    :wall-clock-ms caps the RUN: every launch inside it is cut to what is left
    (`agent/*deadline-ms*`), and a round does not start past it, nor with less left
-   than the shortest round this run has finished took — the run ends :timed-out. A run whose
+   than the shortest round this run has finished took — the run ends :timed-out. :round-need-ms
+   stands in for that shortest until round 1 has finished, so round 1 is held to the same test;
+   nil leaves round 1 untested. Each round's ctx carries the
+   shortest so far as :shortest-round-ms, for a stage that launches an agent past a long nested
+   step (a design round's re-survey) to apply the same test. A run whose
    review claim lapsed starts no round after it, and ends :claim-lapsed. Either stop between
    rounds puts the loop's sentence on the terminal ctx as `:stopped`, which no stage sets.
    :wall-clock-source names what set :wall-clock-ms — `:own`, or `:turn-deadline` when the
@@ -504,7 +508,7 @@
        (emit {:event :run-started :run-id run-id
               :cwd (:cwd config) :base (:base config) :at (str (clock))})
        (loop [iter 1, counted 1, rereading? false, history [], prev-findings nil, carry nil, opens []
-              shortest nil]
+              shortest (:round-need-ms config)]
          (if-let [[status stop]
                   (let [now (System/currentTimeMillis)]
                     (cond
@@ -517,8 +521,11 @@
 
                       (and deadline shortest (< (- deadline now) shortest))
                       [:timed-out (str clock-of " leaves " (- deadline now) "ms, less than the "
-                                       shortest "ms its shortest round took, so round " iter
-                                       " did not start")]))]
+                                       shortest "ms "
+                                       (if (= 1 iter)
+                                         "a round needs (the shortest round of the run it continues, or one launch's budget)"
+                                         "its shortest round took")
+                                       ", so round " iter " did not start")]))]
            (let [final {:config config :iter iter :history history :carry carry
                         :findings (or prev-findings []) :status status
                         :error stop :stopped stop}
@@ -542,7 +549,8 @@
                      ;; latest entry IS the amended one, which is why nothing showed
                      ;; it. The fix belongs here rather than in either pipeline:
                      ;; there was no seam to put it through.
-                     :carry carry}
+                     :carry carry
+                     :shortest-round-ms shortest}
                cfg  {:finding-key finding-key :attempt-key attempt-key
                      :attempted? attempted?
                      :prev-findings prev-findings :changed? changed? :spent spent
@@ -606,4 +614,6 @@
                (recur (inc iter) (if reread-next? counted (inc counted)) reread-next?
                       (:history ctx) (held ctx) (:carry ctx) opens
                       (let [took (- (System/currentTimeMillis) started)]
-                        (if shortest (min shortest took) took))))))))))))
+                        ;; The run's own first round replaces :round-need-ms, which only
+                        ;; stood in for a round this run had not yet measured.
+                        (if (= 1 iter) took (min shortest took)))))))))))))

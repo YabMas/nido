@@ -3163,19 +3163,35 @@
         "one the caller resolved already is the one claimed and the one its rounds resolve")))
 
 (deftest a-loop-inside-a-core-turn-ends-before-the-turn-is-killed
-  (let [now 1000000000000
-        h   (* 60 60 1000)]
+  (let [now  1000000000000
+        h    (* 60 60 1000)
+        need (* 10 60 1000)]
     (testing "outside a turn the loop's own wall clock stands"
-      (is (= {:wall-clock-ms (* 2 h) :wall-clock-source :own} (#'t/run-clock nil {} now))))
+      (is (= {:wall-clock-ms (* 2 h) :wall-clock-source :own} (#'t/run-clock nil need {} now))))
     (testing "a turn ending sooner cuts it, leaving the turn ten minutes to record the review, and says so"
       (is (= {:wall-clock-ms (- h (* 10 60 1000)) :wall-clock-source :turn-deadline}
-             (#'t/run-clock nil {"NIDO_CORE_DEADLINE" (str (+ now h))} now))))
+             (#'t/run-clock nil need {"NIDO_CORE_DEADLINE" (str (+ now h))} now))))
     (testing "a turn ending later than the loop's own clock does not lengthen it"
       (is (= {:wall-clock-ms (* 30 60 1000) :wall-clock-source :own}
-             (#'t/run-clock "30m" {"NIDO_CORE_DEADLINE" (str (+ now (* 5 h)))} now))))
-    (testing "a turn with less than the margin left gives the loop nothing"
-      (is (= {:wall-clock-ms 0 :wall-clock-source :turn-deadline}
-             (#'t/run-clock nil {"NIDO_CORE_DEADLINE" (str (+ now 1000))} now))))))
+             (#'t/run-clock "30m" need {"NIDO_CORE_DEADLINE" (str (+ now (* 5 h)))} now))))))
+
+(deftest a-loop-whose-turn-leaves-less-than-a-round-needs-is-refused-before-it-opens
+  (let [now  1000000000000
+        m    (* 60 1000)
+        need (* 10 m)]
+    (testing "eighteen minutes in the turn leave the loop eight, short of a ten-minute round"
+      (let [out (#'t/run-clock nil need {"NIDO_CORE_DEADLINE" (str (+ now (* 18 m)))} now)]
+        (is (= :turn-deadline (:refused out)))
+        (is (nil? (:wall-clock-ms out)) "no clock is handed out to open a run on")
+        (is (str/includes? (first (:lines out)) "core turn has 18 minutes left")
+            "the caller is told what the turn has, which is what decides handing back")
+        (is (= 1 (t/exit-code (:refused out))) "a driver reads the refusal as no review run")))
+    (testing "a turn already past its margin is refused, never a zero clock"
+      (is (= :turn-deadline
+             (:refused (#'t/run-clock nil need {"NIDO_CORE_DEADLINE" (str (+ now 1000))} now)))))
+    (testing "a turn that leaves exactly what a round needs runs"
+      (is (= {:wall-clock-ms need :wall-clock-source :turn-deadline}
+             (#'t/run-clock nil need {"NIDO_CORE_DEADLINE" (str (+ now (* 20 m)))} now))))))
 
 (deftest a-run-holding-an-undecided-design-check-has-not-converged
   (testing "the gap is owed for the status the run stops as, and is no row of the ledger's — the

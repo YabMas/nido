@@ -68,7 +68,9 @@
          ;; it did not, and no report was written for it to find out from.
          :no-design-record :design-delivered :no-workstream
          ;; `recently-unavailable`'s refusal, on the same ground.
-         :reviewer-recently-unavailable} status)
+         :reviewer-recently-unavailable
+         ;; `run-clock`'s: a core turn with too little left to run one round.
+         :turn-deadline} status)
     1 0))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
@@ -1070,25 +1072,43 @@
    report, and the turn recording the review in the ledger."
   (* 10 60 1000))
 
+(defn- minutes [ms] (quot (max 0 ms) 60000))
+
 (defn- run-clock
   "The clock a loop runs under, as `{:wall-clock-ms :wall-clock-source}`: `wall-clock` (or
    `default-run-wall-clock`) as milliseconds, source `:own` — or, when the loop runs inside a core
    turn whose deadline (`env`'s NIDO_CORE_DEADLINE, epoch milliseconds) less
-   `finalisation-margin-ms` leaves less, that remainder, never below zero, source
-   `:turn-deadline`. Refuses a wall clock that does not parse.
+   `finalisation-margin-ms` leaves less, that remainder, source `:turn-deadline`. Refuses a wall
+   clock that does not parse.
+
+   A remainder below `need-ms`, what one round needs, is `{:refused :turn-deadline :lines}`
+   instead: a run opened on it would take the review claim and launch a judge the turn kills,
+   recording no verdict, and a seat told only `:timed-out` relaunches into the same clock. The
+   lines name the minutes the turn has left, so the caller hands back rather than retrying.
 
    The turn kills its run at that deadline; a loop whose own clock outlasts it is killed mid-round
    and its run is left for the orphan settler, with no status and its round's work unrecorded.
    The report's `:launch` records this map, not the clock asked for: a run cut to twenty minutes
    reads as inexplicable beside a requested two hours."
-  ([wall-clock] (run-clock wall-clock (System/getenv) (System/currentTimeMillis)))
-  ([wall-clock env now]
-   (let [own  (agent/parse-budget-ms (or wall-clock default-run-wall-clock))
-         left (some-> (get env "NIDO_CORE_DEADLINE") parse-long (- finalisation-margin-ms now)
-                      (max 0))]
-     (if (and left (< left own))
-       {:wall-clock-ms left :wall-clock-source :turn-deadline}
-       {:wall-clock-ms own :wall-clock-source :own}))))
+  ([wall-clock need-ms] (run-clock wall-clock need-ms (System/getenv) (System/currentTimeMillis)))
+  ([wall-clock need-ms env now]
+   (let [own       (agent/parse-budget-ms (or wall-clock default-run-wall-clock))
+         turn-left (some-> (get env "NIDO_CORE_DEADLINE") parse-long (- now))
+         left      (some-> turn-left (- finalisation-margin-ms))]
+     (cond
+       (not (and left (< left own)))
+       {:wall-clock-ms own :wall-clock-source :own}
+
+       (< left need-ms)
+       {:refused :turn-deadline
+        :lines [(str "refused: this loop's core turn has " (minutes turn-left) " minutes left;"
+                     " less the " (minutes finalisation-margin-ms) " it keeps to record the review,"
+                     " that leaves " (minutes left) ", short of the " (minutes need-ms)
+                     " minutes one round needs, so no judge was launched")
+                "  hand the turn back and run the loop in a fresh turn"]}
+
+       :else
+       {:wall-clock-ms left :wall-clock-source :turn-deadline}))))
 
 (def ^:private record-loop-kinds
   "The record loops name themselves with a string that reaches the terminal and
@@ -2097,11 +2117,10 @@
   "The diff loop proper, on a cwd `no-yardstick` has already cleared. Split from
    `loop-cmd*` so the refusal reads as one branch rather than as a guard buried
    inside a forty-line binding."
-  [{:keys [cwd base max-iters dry-run? budget fixer-model reviewer wall-clock]}]
+  [{:keys [cwd base max-iters dry-run? budget fixer-model reviewer clock-ran]}]
   (let [base       (or base "main")
         run-id     (str "review-" (random-uuid))
         clock      #(Instant/now)
-        clock-ran  (run-clock wall-clock)
         context    (run-context cwd)
         config     {:cwd cwd :base base
                     :repl (:repl context)
@@ -2111,6 +2130,9 @@
                     :max-iters max-iters
                     :wall-clock-ms (:wall-clock-ms clock-ran)
                     :wall-clock-source (:wall-clock-source clock-ran)
+                    ;; No run of the diff loop is read for how long its rounds take, so round 1
+                    ;; is held to what one launch is given.
+                    :round-need-ms (agent/parse-budget-ms (or budget default-launch-budget))
                     ;; The per-launch wall clock, which is a different thing and
                     ;; DOES default — see default-launch-budget.
                     :budget    (or budget default-launch-budget)
@@ -2227,7 +2249,8 @@
         ;; neither able to see the other. The record loops already resolve this
         ;; way; the diff loop did not.
         given      (or cwd (System/getProperty "user.dir"))
-        cwd        (or (lifecycle/worktree-from-cwd given) given)]
+        cwd        (or (lifecycle/worktree-from-cwd given) given)
+        clock-ran  (run-clock wall-clock (agent/parse-budget-ms (or budget default-launch-budget)))]
     ;; BEFORE the run id, the report and the claim, because a refusal that has
     ;; already minted those leaves a run directory and an activity record for a
     ;; review nobody performed — and `reconcile/orphans` then has to tell that
@@ -2235,10 +2258,12 @@
     ;; left behind.
     (if-let [refusal (or (no-yardstick cwd)
                          (when-not ignore-unavailable?
-                           (recently-unavailable (reviewer-of cwd reviewer) (Instant/now))))]
+                           (recently-unavailable (reviewer-of cwd reviewer) (Instant/now)))
+                         (when (:refused clock-ran)
+                           {:lines (:lines clock-ran) :reason (:refused clock-ran)}))]
       (do (binding [*out* *err*] (run! println (:lines refusal)))
           (:reason refusal))
-      (loop-cmd-run! {:cwd cwd :base base :max-iters max-iters :wall-clock wall-clock
+      (loop-cmd-run! {:cwd cwd :base base :max-iters max-iters :clock-ran clock-ran
                       :dry-run? dry-run? :budget budget
                       :fixer-model fixer-model :reviewer reviewer}))))
 
@@ -2535,6 +2560,7 @@
                                  :max-iters max-iters
                                  :wall-clock-ms (:wall-clock-ms ran-under)
                                  :wall-clock-source (:wall-clock-source ran-under)
+                                 :round-need-ms (:round-need-ms ran-under)
                                  :dry-run? (boolean dry-run?)
                                  :budget budget
                                  :reviewer reviewer
@@ -2698,9 +2724,16 @@
         ;; session resolved again mid-run can answer nothing, and a round would then judge a
         ;; workstream it could not write its decision to.
         ledger (claimed-workstream cwd)
+        ;; Before the run id, the report and the claim, as the diff loop's refusals are: a run
+        ;; opened on a clock too short for a round leaves a run nobody performed.
+        need   (record/round-need-ms ledger (keyword kind) (agent/parse-budget-ms budget))
+        ran-under (let [c (run-clock wall-clock need)]
+                    (when (:refused c)
+                      (throw (ex-info (str/join "\n" (:lines c))
+                                      {:refused (:refused c) :kind kind :round-need-ms need})))
+                    (assoc c :round-need-ms need))
         run-id (str kind "-loop-" (random-uuid))
         clock  #(Instant/now)
-        ran-under (run-clock wall-clock)
         title  (record-loop-title cwd kind)
         report-atom (frontend/report-atom (report/init {:run-id run-id :cwd cwd :base nil
                                         :started-at (str (clock))

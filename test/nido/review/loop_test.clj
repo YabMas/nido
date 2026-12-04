@@ -884,6 +884,27 @@
     (is (re-find #"shortest round" (:error out)))
     (is (= :timed-out (:status (last @events))))))
 
+(deftest a-run-starts-no-first-round-its-clock-leaves-less-than-a-round-needs
+  (let [rounds (atom 0)
+        [events emit] (capturing)
+        pipe [(stage :review (fn [c] (swap! rounds inc) (assoc c :findings [{:title "x"}])))]
+        out (run-loop {:run-id "r1" :pipeline pipe :emit emit :wall-clock-ms 500
+                       :round-need-ms 60000})]
+    (is (= :timed-out (:status out)))
+    (is (zero? @rounds) "no judge is launched into a clock that cannot let it finish")
+    (is (re-find #"a round needs" (:stopped out)))
+    (is (= :timed-out (:status (last @events))))))
+
+(deftest a-run-measures-its-own-rounds-once-round-one-has-finished
+  (let [seen (atom [])
+        pipe [(stage :review (fn [c] (swap! seen conj (:shortest-round-ms c))
+                               (assoc c :findings [{:title (str "x" (count @seen))}])))]
+        _    (run-loop {:run-id "r1" :pipeline pipe :wall-clock-ms 60000 :round-need-ms 30000
+                        :max-iters 2})]
+    (is (= 30000 (first @seen)) "round 1 is told the need it was admitted on")
+    (is (< (second @seen) 30000)
+        "a run's own round replaces the stand-in, so a fast run is not held to a slow one's need")))
+
 (deftest a-run-stopped-between-rounds-names-its-clock-as-what-stopped-it
   (let [pipe [(stage :review (fn [c] (Thread/sleep 300) (assoc c :findings [{:title "x"}])))]
         own  (run-loop {:run-id "r1" :pipeline pipe :wall-clock-ms 500})

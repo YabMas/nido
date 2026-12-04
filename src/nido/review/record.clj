@@ -9083,6 +9083,29 @@
            (or (some-> (records/loop-of (records/loop-key project (str run-id))) :status name) own)))
        (catch Exception _ nil)))
 
+(defn ^{:malli/schema [:=> [:cat [:maybe [:tuple :keyword :string]] [:enum :baseline :design]
+                            [:maybe :int]]
+                       [:maybe :int]]}
+  round-need-ms
+  "What one round of a `kind` (:baseline | :design) run on `ledger` (`[project ws-id]`) needs, in
+   milliseconds, before the run has finished one of its own: the shortest round the run it
+   continues finished — the newest run whose judgement is on the ledger, read off its report in
+   the core (`frontend/run-report`) — else `budget-ms`, what one judge launch is given. Also
+   `budget-ms` when the core cannot answer: a guessed short need admits the run a doomed judge."
+  [[project ws-id] kind budget-ms]
+  (or (when (and project ws-id)
+        (try (let [judged ({:baseline :baseline-review :design :design-decision} kind)
+                   before (->> (ws/entries-of project ws-id judged) (filter :run-id) last)
+                   rounds (some->> before (#(select-keys % [:run-id :within-run]))
+                                   (frontend/run-report project) :rounds)]
+               (some->> (seq (for [{:keys [started-at ended-at]} rounds
+                                   :when (and started-at ended-at)]
+                               (- (.toEpochMilli (java.time.Instant/parse (str ended-at)))
+                                  (.toEpochMilli (java.time.Instant/parse (str started-at))))))
+                        (apply min)))
+             (catch Exception _ nil)))
+      budget-ms))
+
 (defn- unread-stale
   "The questions review run `ref` (`{:run-id :within-run}`) of `project`'s last amender put, as
    `{id reason}`, off the report it folds to in the core (`frontend/run-report`). These are read
@@ -13808,6 +13831,19 @@
           (do (when-not @settling? (settle nil))
               (throw t)))))))
 
+(defn- resurvey-left-no-round
+  "Why the amender is not launched after round `ctx`'s re-survey, or nil when it may be: the
+   re-survey ran rounds of its own on the run's clock, and what it left is less than the round
+   need the loop holds every round to (`:shortest-round-ms`). The amendment it would write is one
+   no round of this run could judge, and one cut short records nothing."
+  [ctx]
+  (let [left (some-> agent/*deadline-ms* (- (System/currentTimeMillis)))
+        need (:shortest-round-ms ctx)]
+    (when (and left need (< left need))
+      (str "the re-survey left " (max 0 left) "ms of the run's wall clock"
+           (when (= :turn-deadline agent/*deadline-source*) " (cut to its core turn's deadline)")
+           ", less than the " need "ms a round needs, so the design amender did not start"))))
+
 (defn- run-design-amend-stage
   [ctx]
   (let [{:keys [dry-run?]} (:config ctx)
@@ -13819,9 +13855,11 @@
 
       (= :resurvey recommend)
       (let [ctx' (resurvey! ctx)]
-        (if (:status ctx')
-          ctx'
-          (amend-design! ctx' :resurvey (:resurveyed-baseline ctx'))))
+        (if-let [why (when-not (:status ctx') (resurvey-left-no-round ctx'))]
+          (assoc ctx' :control :stop :status :timed-out :error why)
+          (if (:status ctx')
+            ctx'
+            (amend-design! ctx' :resurvey (:resurveyed-baseline ctx')))))
 
       :else
       ;; A finding filed under a claim a grant holds is the amender's like any other: what the

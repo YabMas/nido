@@ -332,6 +332,14 @@
      denied; and the earlier runs round 1 read, with how each ended. What the headline says in
      place of a 1-round run that stopped for a reason only the ledger held."
     {:signature [:=> [:catn [:report [:maybe :map]]] :map]})
+  (Operation round-need-ms
+    "What one round of a record run on a ledger needs before the run has finished one of its own:
+     the shortest round the newest run whose judgement is on the ledger finished, else the budget
+     one judge launch is given. A loop admits no round, round 1 included, into less."
+    {:signature [:=> [:catn [:ledger [:maybe [:tuple :keyword :string]]]
+                             [:kind [:enum :baseline :design]]
+                             [:budget-ms [:maybe :int]]]
+                 [:maybe :int]]})
   (Operation subject-at-start
     "What a record run is about to judge, relative to the ledger as it starts: the subject entry,
      whether the caller named it, the newest entry of that kind beside it — flagged when it
