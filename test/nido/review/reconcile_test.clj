@@ -637,6 +637,27 @@
            "sealed with the report as the stream left it")
        (is (empty? (reconcile/end-dead-loops!)) "an ended stream is never ended again")))))
 
+(deftest a-dead-loop-that-cannot-be-ended-is-printed-and-the-rest-are-ended
+  ;; Watched: 36 design-round streams stayed unended for a day while every hourly sweep's seal was
+  ;; refused, and the sweep's per-loop catch said nothing anywhere.
+  (in-tmp-home
+   (fn []
+     (doseq [id ["design-loop-refused" "design-loop-fine"]]
+       (records/append-loop! (records/open-loop! :brian id {:ws "brian/ws-1" :kind :design-round})
+                             [{:kind :report-opened :report {:run-id id :status "running"}}]))
+     (let [end! @#'reconcile/end-dead!
+           out  (with-out-str
+                  (with-redefs [reconcile/end-dead! (fn [k r]
+                                                      (if (clojure.string/includes? k "refused")
+                                                        (throw (ex-info "the core refused the seal" {:error :malformed}))
+                                                        (end! k r)))]
+                    (is (= ["design-loop-fine"] (reconcile/end-dead-loops!))
+                        "one loop the sweep could not end does not keep it from the others")))]
+       (is (re-find #"could not end dead loop loop:brian/design-loop-refused .*the core refused the seal.*:malformed" out)
+           "the loop it could not end is named in the intake log with its exception")
+       (is (not (ended? "design-loop-refused")) "and stays unended for the next sweep")
+       (is (ended? "design-loop-fine"))))))
+
 (deftest a-loop-that-opens-between-the-reads-is-seen-under-its-claim
   ;; The loop takes its claim and opens its stream while the sweep is reading: the streams are
   ;; read first, so its claim — taken before its stream opened — is in the claims read after.

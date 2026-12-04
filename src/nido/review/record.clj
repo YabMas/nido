@@ -8209,14 +8209,18 @@
 
 (defn- run-status
   "The status review run `ref` (`{:run-id :within-run}`) of `project` ended in, read off the core,
-   or nil when the core holds no such run or cannot answer: its own loop stream's status, or for a
-   run nested in another, the status its report there (`frontend/run-report`) ends with. A run's
-   own account of itself — `interrupted`, `max-iters`, `sufficient` — which is what a reader
-   joining two runs by hand went to the run dir for."
+   or nil when the core holds no such run or cannot answer: the status its report folds to
+   (`frontend/run-report`, what `runs:show` reads) — a run's own account of itself,
+   `interrupted`, `max-iters`, `sufficient`. Its loop stream's status answers only while that
+   report still says `running` or holds none: a run that died before its stream ended has a
+   finished report on a stream still `running`, and one ended by `reconcile` as `abandoned` has a
+   stream that says so over a report sealed `running`. A run nested in another has no stream of
+   its own, so its report's status is the whole answer."
   [project {:keys [run-id within-run] :as ref}]
-  (try (if within-run
-         (some-> (frontend/run-report project ref) :status name)
-         (some-> (records/loop-of (records/loop-key project (str run-id))) :status name))
+  (try (let [own (some-> (frontend/run-report project ref) :status name)]
+         (if (or within-run (and own (not= "running" own)))
+           own
+           (or (some-> (records/loop-of (records/loop-key project (str run-id))) :status name) own)))
        (catch Exception _ nil)))
 
 (defn- unread-stale

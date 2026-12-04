@@ -16,6 +16,7 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.report :as report]
    [nido.coordinator.report.model :as model]
+   [nido.review.frontend :as frontend]
    [nido.review.launch :as launch]
    [nido.review.record :as record]
    [nido.review.retreat :as retreat]
@@ -3467,6 +3468,22 @@
     (is (= [{:id "shape" :was :holds}] (:splits r)) "beside the split, which names no entry")
     (is (report/validate-event :baseline-review (assoc r :verdict :falsified :reason "r" :baseline-seq 1))
         "and the ledger takes it")))
+
+(deftest a-run-reads-as-the-status-its-report-folds-to-over-its-streams
+  ;; Watched: design-loop-0905492d's report folded to `cleared` and runs:show said so, while
+  ;; `continues` told the next run it was `running` — its process died before its stream ended.
+  (let [status (fn [report stream]
+                 (with-redefs [frontend/run-report (fn [_ _] (when report {:status report}))
+                               records/loop-of     (fn [_] (when stream {:status stream}))]
+                   (#'record/run-status :nido {:run-id "design-loop-x"})))]
+    (is (= "cleared" (status "cleared" :running))
+        "a finished report on a stream nobody ended is finished")
+    (is (= "abandoned" (status "running" :abandoned))
+        "a report sealed mid-run by the sweep reads as the end the sweep gave its stream")
+    (is (= "running" (status "running" :running)))
+    (is (= "running" (status nil :running)) "with no report, the stream answers")
+    (is (= "cleared" (status "cleared" nil)) "with no stream, the report answers")
+    (is (nil? (status nil nil)) "a run the core holds nothing of has no status")))
 
 (deftest round-1-names-the-runs-whose-judgements-it-read
   ;; Watched: a run restarted 19 s after its predecessor died in amend-round-2 inherited its

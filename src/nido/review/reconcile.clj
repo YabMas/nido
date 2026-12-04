@@ -647,16 +647,22 @@
    record round, or a diff review whose report reached a terminal status before its process
    went — with the report its stream folds to, answering the run ids ended. A diff review whose
    report is `unsettled?` is left to `settle-abandoned!`, which keeps its inheritance first.
-   Nothing is ended while the core cannot say which claims hold: [] then."
+   Nothing is ended while the core cannot say which claims hold: [] then. Each loop that could not
+   be ended is printed with its exception, and the sweep goes on to the next: the loop stays
+   unended, so the next sweep tries it again, and the print is the only place its cause shows."
   []
-  (try
+  (let [dead (try (dead-loops nil)
+                  (catch Exception e
+                    (println "nido intake: ended no dead loop — the core could not say which claims hold:" (str e))
+                    {}))]
     (into []
           (keep (fn [[k sm]]
-                  (let [r (frontend/read-report k)]
-                    (when-not (and (= :diff-review (get-in sm [:loop :kind]))
-                                   r (unsettled? r) (some? (get-in r [:target :base])))
-                      (try (end-dead! k (or r {}))
-                           (get-in sm [:loop :run-id])
-                           (catch Exception _ nil))))))
-          (dead-loops nil))
-    (catch Exception _ [])))
+                  (try (let [r (frontend/read-report k)]
+                         (when-not (and (= :diff-review (get-in sm [:loop :kind]))
+                                        r (unsettled? r) (some? (get-in r [:target :base])))
+                           (end-dead! k (or r {}))
+                           (get-in sm [:loop :run-id])))
+                       (catch Exception e
+                         (println "nido intake: could not end dead loop" k "—" (str e))
+                         nil))))
+          dead)))
