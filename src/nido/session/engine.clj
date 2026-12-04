@@ -837,14 +837,14 @@
    by `up` nor by the dashboard's retry, which then blamed a timeout that had
    not happened.
 
-   `start-app!` is itself idempotent (an open port returns immediately), so the
+   Only the apps not listening at its one probe are handed to `start-app!`, so the
    healthy case is a no-op. Exceptions propagate, matching `start-service! :eval`
    on a fresh boot, so the caller reports the real cause. A service with no saved
    state was never started for this session (a profile that excludes the app), so
    it is skipped rather than provisioned here.
 
-   When an app is down, a :shared runtime's cluster is advanced to main@origin first
-   (`pg/ready-shared-for-app!`), so the start form's Flyway finds a migration main
+   When an app is down, a :shared runtime's cluster is advanced to main@origin before
+   any of them is started (`pg/ready-shared-for-app!`), so the start form's Flyway finds a migration main
    re-versioned re-keyed rather than pending; an advance that throws propagates before
    any start form is evaluated."
   [existing]
@@ -859,12 +859,14 @@
                                 (or (not (:on-demand? saved-state))
                                     (eval-svc/jvm-answers? saved-state)))]
                [svc-def saved-state])]
-    ;; The port the app itself binds, as `start-app!` reads it: an on-demand JVM's front holds
-    ;; :app-port whether or not the app runs.
-    (when (some (fn [[_ s]] (not (proc/tcp-open? (or (:bind-port s) (:app-port s))))) apps)
-      (pg/ready-shared-for-app! existing))
-    (doseq [[svc-def saved-state] apps]
-      (eval-svc/start-app! svc-def saved-state (:context existing)))))
+    ;; The apps down are selected once, and only those are handed to `start-app!`, after the
+    ;; advance: an app that stops after this probe is left for a later reconciliation, never
+    ;; started without the advance. The port the app itself binds, as `start-app!` reads it: an
+    ;; on-demand JVM's front holds :app-port whether or not the app runs.
+    (when-let [down (seq (remove (fn [[_ s]] (proc/tcp-open? (or (:bind-port s) (:app-port s)))) apps))]
+      (pg/ready-shared-for-app! existing)
+      (doseq [[svc-def saved-state] down]
+        (eval-svc/start-app! svc-def saved-state (:context existing))))))
 
 (defn- app-down?
   "Would `reconcile-app!` start an app of `existing` — has it an :eval service it started whose

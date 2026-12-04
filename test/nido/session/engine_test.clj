@@ -203,10 +203,29 @@
   (is (= [[:advance "p" "/src"] [:start-app :app]]
          (reconcile-on-shared! shared-live-jvm-dead-app {}))
       "the start form runs only once the cluster is at main@origin")
-  (is (= [[:start-app :app]] (reconcile-on-shared! shared-live-jvm-dead-app {:app-open? true}))
+  (is (= [] (reconcile-on-shared! shared-live-jvm-dead-app {:app-open? true}))
       "an app that listens is started by no one, so nothing is advanced for it")
   (is (= [[:start-app :app]] (reconcile-on-shared! live-jvm-dead-app {}))
       "a runtime with no shared :postgresql service is not advanced"))
+
+(deftest reconcile-starts-no-app-that-stopped-after-its-probe-without-an-advance
+  ;; The app listens at reconcile's probe and has stopped by the time `start-app!` probes its
+  ;; port: `start-app!` would evaluate its start form then, so it must never be reached without
+  ;; the advance that probe skipped.
+  (let [order  (atom [])
+        probes (atom 0)]
+    (with-redefs [proc/tcp-open?             (fn [_] (= 1 (swap! probes inc)))
+                  engine/source-project-root (fn [_] "/src")
+                  shared-pg/ensure-ready!    (fn [p _] (swap! order conj [:advance p]) {:port 7450})
+                  eval-svc/start-app!        (fn [d s & _]
+                                               (when-not (proc/tcp-open? (:app-port s))
+                                                 (swap! order conj [:start-form (:name d)]))
+                                               true)]
+      (engine/reconcile-app! shared-live-jvm-dead-app))
+    (is (every? (fn [[i [kind]]] (or (not= :start-form kind)
+                                     (some #(= :advance (first %)) (take i @order))))
+                (map-indexed vector @order))
+        "no start form is evaluated before the advance of the same reconciliation")))
 
 (deftest reconcile-lets-a-failed-advance-through-before-any-start-form
   (let [started (atom 0)]
