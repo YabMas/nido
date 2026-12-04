@@ -1852,6 +1852,58 @@
         (is (empty? appended))
         (is (= :asked (:status ctx)))
         (is (= 36 (:reused-seq ctx)))))
+    (testing "a stop over a reused ask records what its reconciled set settled, and asks what it kept"
+      ;; one-reconciled-ask: how the judgement was had does not decide whether the stop is recorded.
+      (let [ask {:format :design-decision :seq 36 :design-seq 35 :recommend :ask
+                 :reason "a person decides" :asks "Is the pool in scope?\n\nPhase it?" :code-identity "tree-a"
+                 :questions [{:id "q1" :text "Is the pool in scope?"} {:id "q2" :text "Phase it?"}]
+                 :checks [{:check :stratified :status :held}] :findings []}
+            blockers (atom [])
+            {:keys [ctx launched appended]}
+            (with-redefs [record/run-round! (fn [r]
+                                              (if (= :reconcile-asks (:kind r))
+                                                {:ok (json/generate-string
+                                                      {:settled [{:id "q2" :settled_by 26 :applied_in 0 :by "phase it"}]
+                                                       :ordered [] :kept [{:questions ["q1"] :claim "" :text "Is the pool in scope?"}]})}
+                                                {:outcome :no-output}))
+                          record/answered (fn [& _] {:words [{:seq 26 :kind :note :why "phase it"}]})
+                          ws/append-entry! (fn [_ _ _ payload] (swap! blockers conj (read-string payload)) 100)]
+              (judged-over-ledger (assoc-in base [:entries :design-decision] [ask])))]
+        (is (zero? launched))
+        (is (= :asked (:status ctx)))
+        (is (= [["q2" 26]] (mapv (juxt :id :settled-by) (:settled-questions (first appended))))
+            "the settlement is written, as the round's own entry")
+        (is (= [{:id "q1" :text "Is the pool in scope?"}] (:questions (first appended))))
+        (is (= [99] (map #(get-in % [:design-ask :decision-seq]) @blockers))
+            "and the one blocker asks what was kept, over that entry")))
+    (testing "a blocker another run left over the reused ask does not stand in for this stop's"
+      ;; one-reconciled-ask: two failed reads put every question to the person, :unreconciled.
+      (let [ask {:format :design-decision :seq 36 :design-seq 35 :recommend :ask
+                 :reason "a person decides" :asks "Is the pool in scope?\n\nPhase it?" :code-identity "tree-a"
+                 :questions [{:id "q1" :text "Is the pool in scope?"} {:id "q2" :text "Phase it?"}]
+                 :checks [{:check :stratified :status :held}] :findings []}
+            old {:format :blocker :seq 37 :summary "s" :needs "Is the pool in scope?" :after "a"
+                 :design-ask {:run-id "r0" :decision-seq 36 :questions [["q1"]]}}
+            blockers (atom [])
+            {:keys [ctx]}
+            (with-redefs [record/run-round! (fn [_] {:outcome :no-output})
+                          record/answered (fn [& _] {})
+                          ws/append-entry! (fn [_ _ _ payload] (swap! blockers conj (read-string payload)) 100)]
+              (judged-over-ledger (-> base
+                                      (assoc-in [:entries :design-decision] [ask])
+                                      (assoc-in [:entries :blocker] [old]))))]
+        (is (= :asked (:status ctx)))
+        (is (= [[36 true]] (map (juxt #(get-in % [:design-ask :decision-seq]) :unreconciled) @blockers))
+            "this run's stop puts its own :unreconciled blocker over the reused entry")))
+    (testing "an ask the person approved the design over since is judged again, not taken"
+      ;; answered-never-reposed: every entry `answered` reads as the person's is their word since.
+      (let [ask {:format :design-decision :seq 36 :design-seq 35 :recommend :ask
+                 :reason "a person decides" :asks "which phase lands first?" :code-identity "tree-a"
+                 :checks [{:check :stratified :status :held}] :findings []}
+            out (with-redefs [record/answered (fn [& _] {:words [{:seq 37 :kind :approval :why "phase 1 first"}]})]
+                  (judged-over-ledger (assoc-in base [:entries :design-decision] [ask])))]
+        (is (= 1 (:launched out)))
+        (is (= "answered" (get-in out [:ctx :rejudged :because])))))
     (is (nil? (:rejudged ctx)) "a decision taken is not one judged again")
     (testing "a proceed is never taken: what it may clear is the judge's to decide afresh"
       (let [proceeded (assoc decision :recommend :proceed :findings []
@@ -1870,6 +1922,130 @@
                                                  [(dissoc proceeded :code-identity)]))
                                       [:ctx :rejudged :because]))
             "a judgement read at no identity is said to be one, not a base that moved since it")))))
+
+(deftest a-stop-that-keeps-questions-records-no-proceeding-decision
+  ;; one-reconciled-ask: a proceed over a question the stop keeps ends the run asking, so the
+  ;; decision it records must not proceed — appended as a :proceed it cleared the design the run was
+  ;; still asking about, and every later run over it was refused as judging a cleared design.
+  (let [design   {:format :design :seq 35 :strata [] :baseline {:seq 1}}
+        judged   {:format :design-decision :design-seq 35 :recommend :proceed
+                  :reason "sound but for a question" :code-identity "tree-a"
+                  :questions [{:id "q1" :text "Is the pool in scope?"}]
+                  :checks [{:check :stratified :status :held}] :findings []}
+        base     {:tree "tree-a" :subject design :stage record/design-judge-stage
+                  :judge-fn #'record/design-decision! :judge judged
+                  :entries {:design [design]}}
+        reconcile (fn [body]
+                    (fn [r] (if (= :reconcile-asks (:kind r))
+                              {:ok (json/generate-string body)}
+                              {:outcome :no-output})))]
+    (testing "kept questions: the stop records an :ask, which clears nothing"
+      (let [{:keys [ctx appended]}
+            (with-redefs [record/run-round! (reconcile {:settled [] :ordered []
+                                                        :kept [{:questions ["q1"] :claim ""
+                                                                :text "Is the pool in scope?"}]})
+                          record/answered (fn [& _] {})
+                          ws/append-entry! (fn [& _] 100)]
+              (judged-over-ledger base))]
+        (is (= :asked (:status ctx)))
+        (is (seq appended))
+        (is (not-any? ledger-report/proceeds? appended) "no decision the stop recorded proceeds")
+        (is (= :ask (:recommend (last appended))))))
+    (testing "a refused decision parks no blocker, whatever entry an earlier round took"
+      ;; one-reconciled-ask: a blocker over a decision that does not hold its questions asks what no
+      ;; later run reads back.
+      (let [parked (atom 0)
+            {:keys [ctx]}
+            (with-redefs [record/run-round! (reconcile {:settled [] :ordered []
+                                                        :kept [{:questions ["q1"] :claim ""
+                                                                :text "Is the pool in scope?"}]})
+                          record/answered (fn [& _] {})
+                          ws/append-entry! (fn [& _] (swap! parked inc) 100)]
+              (judged-over-ledger (assoc base :answer {:refused {:reason :schema}}
+                                         :c (ctx :reused-seq 5))))]
+        (is (= :unrecorded (:status ctx)))
+        (is (zero? @parked))))
+    (testing "two reads yielding no set: the :unreconciled stop records no proceeding decision either"
+      (let [{:keys [ctx appended]}
+            (with-redefs [record/run-round! (fn [_] {:outcome :no-output})
+                          record/answered (fn [& _] {})
+                          ws/append-entry! (fn [& _] 100)]
+              (judged-over-ledger base))]
+        (is (= :asked (:status ctx)))
+        (is (not-any? ledger-report/proceeds? appended))))
+    (testing "ordered questions deferred at the cap: the decision owes their amendment and clears nothing"
+      (let [{:keys [ctx appended]}
+            (with-redefs [record/run-round! (reconcile {:settled [] :kept []
+                                                        :ordered [{:id "q1" :answer 26}]})
+                          record/answered (fn [& _] {:words [{:seq 26 :kind :note :why "yes"}]})
+                          ws/append-entry! (fn [& _] 100)]
+              (judged-over-ledger (assoc base :c (ctx :config {:cwd "/w" :run-id "r1" :reviewer :codex
+                                                               :max-iters 1}))))]
+        (is (= [[{:id "q1" :answer 26}]]
+               (mapv #(mapv (fn [o] (select-keys o [:id :answer])) (:ordered-questions %)) appended)))
+        (is (not-any? ledger-report/proceeds? appended))
+        (is (not= :cleared (:status ctx)))))
+    (testing "a proceed going on to the amender over a drifted statement, questions in its chain, clears nothing"
+      (let [{:keys [ctx appended]}
+            (with-redefs [record/reading-for (fn [& _] {:listing "listing" :reading nil})
+                          record/drifted-statements (fn [& _] [{:claim-id "c9" :claim "drifted"}])
+                          record/answered (fn [& _] {})]
+              (judged-over-ledger base))]
+        (is (seq (:findings ctx)) "the drifted statement goes on to the amender")
+        (is (seq appended))
+        (is (not-any? ledger-report/proceeds? appended))))))
+
+(deftest the-amend-stage-s-lines-stay-in-the-chain-until-a-decision-holds-them
+  ;; one-reconciled-ask: a question the last amender raised leaves the chain only through a decision
+  ;; that holds it. A judge that answered nothing — :no-output, :code-moved — appended none, and the
+  ;; run's end reads the lines from the carry.
+  (let [design {:format :design :seq 35 :strata [] :baseline {:seq 1}}
+        lines  ["[c1] — out of reach"]
+        base   {:tree "tree-a" :subject design :stage record/design-judge-stage
+                :judge-fn #'record/design-decision!
+                :c (ctx :iter 2 :carry {:amend-questions lines})
+                :entries {:design [design]}}]
+    (doseq [outcome [:no-output :code-moved]]
+      (let [{:keys [ctx]} (judged-over-ledger (assoc base :judge {:outcome outcome :detail "stub"}
+                                                     ;; as `append!` answers a record with no :format
+                                                     :answer nil))]
+        (is (= outcome (:status ctx)))
+        (is (= lines (get-in ctx [:carry :amend-questions]))
+            (str outcome ": the lines are still the run's"))))
+    (testing "a decision its judge read them into, once appended, holds them"
+      (let [{:keys [ctx appended]}
+            (judged-over-ledger
+             (assoc base :judge {:format :design-decision :design-seq 35 :recommend :amend
+                                 :reason "r" :code-identity "tree-a"
+                                 :checks [{:check :stratified :status :broken}]
+                                 :findings [{:check :stratified :claim-id "c2" :claim "x" :evidence ["a.clj:1"]}]}))]
+        (is (seq appended))
+        (is (nil? (get-in ctx [:carry :amend-questions])))))))
+
+(deftest a-reused-judgement-s-unweighed-person-finding-stops-the-run
+  ;; person-findings-weighed: a person-bound finding the judge left unweighed is :invalidating, read
+  ;; off the ledger as when freshly parsed — so a judgement a round takes from the ledger stops the
+  ;; run there and hands nothing to an amender.
+  (let [design   {:format :design :seq 35 :strata [] :baseline {:seq 1}}
+        legacy   {:format :design-decision :seq 36 :design-seq 35 :recommend :amend
+                  :reason "r" :code-identity "tree-a" :run-id "earlier"
+                  :checks [{:check :goal-served :status :broken}]
+                  :findings [{:check :goal-served :claim-id "c1" :claim "is this the goal?"
+                              :evidence ["a.clj:1"] :for-person true}
+                             {:check :goal-served :claim-id "c2" :claim "derivable" :evidence ["b.clj:1"]}]}
+        {:keys [ctx launched]}
+        (with-redefs [record/run-round! (fn [_] {:ok (json/generate-string {:settled [] :ordered [] :kept []})})
+                      record/answered   (fn [& _] {})
+                      ws/append-entry!  (fn [& _] 100)]
+          (judged-over-ledger {:tree "tree-a" :subject design :stage record/design-judge-stage
+                               :judge-fn #'record/design-decision!
+                               :judge {:outcome :no-output :detail "stub"}
+                               :entries {:design [design] :design-decision [legacy]}}))]
+    (is (zero? launched) "the standing judgement is taken")
+    (is (= 36 (:reused-seq ctx)))
+    (is (= :invalidating (:stop-kind ctx)) "its unweighed person-bound finding is read :invalidating")
+    (is (empty? (filter (complement :for-person) (:findings ctx)))
+        "and no derivable finding goes on to an amender")))
 
 (deftest nothing-is-settled-at-a-tree-no-review-read
   (let [[seen _] (judged-at "tree-b")]

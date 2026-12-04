@@ -1771,10 +1771,17 @@
    A reply that names what it answers (:answers) answers exactly that, whichever entry of an ask's
    chain it names. One that names nothing is read by what it did: an intent answers; a blocker's
    answer does when its blocker was parked after the ask; and a design only when it changed
-   something the ask is about, because a session writes one for its own repairs too."
+   something the ask is about, because a session writes one for its own repairs too.
+
+   An ask whose questions carry ids (`questions-carried`) is answered by no reply's arrival: each of
+   its questions leaves the chain only by a settlement naming the person's entry that answers it,
+   or a stop ordering it (`answered-never-reposed`), so a reply that answers one of them — a note,
+   a blocker answer, a design — leaves the rest standing. Only an ask written before ids is read
+   whole by the reply."
   [entry {:keys [kind answers blocker-seq] :as r} ask]
   (boolean
-   (and (> (long (:seq r)) (long (or (:seq ask) 0)))
+   (and (empty? (:questions ask))
+        (> (long (:seq r)) (long (or (:seq ask) 0)))
         (cond
           (seq answers)      (some #(= (chain-head ask) (some-> (entry (:seq %)) chain-head)) answers)
           (= :blocker kind)  (> (long (or blocker-seq 0)) (long (or (:seq ask) 0)))
@@ -1801,33 +1808,52 @@
 (defn- grant-holds
   "What the grants `grants` (nearest first) hold against an amender: {claim id → the clauses of its
    statement it is held at}. A design a person approved holds each claim its approval's note does
-   not name, at the text approved — a claim the note names is one it ordered changed. A grant a
-   person's record gives itself holds only what that record decided: the claims its note names,
-   the claims it added or changed against the design it supersedes (`superseded`), and the claims
-   the asks it answered are about (`asked`, the decisions; `ask-ids`, or named in their words). A
-   claim it merely carried is held by whatever grant further up held it. A nearer grant's text
-   wins.
+   not name, at the text approved — a claim the note names is one it ordered changed. A design a
+   person wrote holds only what it decided: the clauses it added or changed against the design it
+   supersedes (`superseded`) — every clause of a claim it added, and of a claim it changed the
+   clauses the superseded text did not hold. Recording an answer there holds nothing more: the
+   rest of the claims its question was about, and the clauses it only carried, are held by
+   whatever grant further up held them. Grants merge clause by clause: a nearer grant that holds
+   some clauses of a claim leaves every other clause an older grant holds of it held.
 
-   A claim is held only while it reads as held: changed since by anyone, it is no longer the text a
-   person decided, and the amender's to repair."
-  [grants approved note-of superseded asked]
+   A clause is held only while the claim still states it: changed since by anyone, it is no longer
+   the text a person decided, and the amender's to repair — the claim's other held clauses stay
+   held (`grant-held`)."
+  [grants approved note-of superseded]
   (reduce
    (fn [acc g]
-     (let [note   (note-of g)
-           claims (model/claims g)
-           holds? (if (approved (:seq g))
-                    #(not (names-id? note %))
-                    (let [{:keys [added changed]} (some-> (superseded g) (claim-delta g))
-                          asks (asked g)
-                          ids  (into (set (concat added changed)) (mapcat ask-ids) asks)]
-                      #(or (contains? ids %) (names-id? note %)
-                           (some (fn [d] (names-id? (:asks d) %)) asks))))]
-       (into acc (keep (fn [{:keys [id statement]}]
-                         (when (and id (not (contains? acc id)) (holds? id))
-                           [id (clauses statement)])))
-             claims)))
+     (let [note    (note-of g)
+           claims  (model/claims g)
+           decided (if (approved (:seq g))
+                     (fn [{:keys [id statement]}]
+                       (when-not (names-id? note id) (clauses statement)))
+                     (let [was (into {} (map (juxt :id (comp clauses :statement)))
+                                     (some-> (superseded g) model/claims))]
+                       (fn [{:keys [id statement]}]
+                         (let [had (set (get was id))]
+                           (not-empty (filterv #(not (had %)) (clauses statement)))))))]
+       (reduce (fn [acc {:keys [id] :as claim}]
+                 (let [had (set (get acc id))
+                       cs  (when id (filterv #(not (had %)) (decided claim)))]
+                   (cond-> acc (seq cs) (update id (fnil into []) cs))))
+               acc claims)))
    {}
    grants))
+
+(defn- person-notes
+  "Every :note on the ledger, as [{:seq :text}] oldest first: a note is written in a person's words —
+   by them, or relayed verbatim by the session they answered — and is read as their reply like any
+   other (`answered`). Notes are prose, so they are read as written rather than through the typed
+   read contract, which drops them. Empty when the ledger cannot be read."
+  [project ws-id]
+  (try
+    (let [w (ws/read-ws project ws-id)]
+      (into [] (keep (fn [{n :seq kind :kind}]
+                       (when (= :note kind)
+                         (when-let [t (some-> (ws/entry-text w n) str str/trim not-empty)]
+                           {:seq n :text t}))))
+            (sort-by :seq (:entries w))))
+    (catch Exception _ [])))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map [:? [:maybe :string]]] :map]}
   answered
@@ -1873,6 +1899,22 @@
              :answered, when there is none, the first reply that answers it
      :grant-holds  `grant-holds` of the grants on the chain: {claim id → clauses}, what an
              amendment may not change without a person (`grant-held`, `grant-covered`)
+     :words  the person's entries, the one definition `person-entries` and `person-words` read:
+             every design on the chain a person wrote (by its authorship alone), every approval at
+             its own entry, the intent they rewrote, the findings they filed (:asked-for), and every
+             note and every answer to a blocker a person wrote in this generation, as
+             [{:seq :kind :why}] oldest first, whenever written — before the chain's first
+             question as much as after it: a person's entry answers a question whether written
+             before or after it was posed. Those already shown above as a reply are among them.
+             A design a person wrote is shown by its :why or :summary and the clauses it added or
+             changed against the design it supersedes, each under its claim id
+     :pending-settlements  the settlements the newest decision on the chain holds from a judge that
+             name no design entry carrying the answer's change (`unapplied-settlements`), as
+             [{:id :settled-by :by :text}], :text the question as the nearest decision posing that
+             id worded it: questions the chain still holds until a reconciling read accounts for
+             them, which the next decision carries (`questions-carried`)
+     :design-entries  the seqs of `design` and every design up its chain — the entries a settlement's
+             :applied-in may name (`applied-in-of`)
 
    The grant chain stops at the first record citing another intent or baseline than `design` does:
    a grant decided a change against one premise, and a change against the next is not the one it
@@ -1929,12 +1971,10 @@
          granted   (first grants)
          note      (note-of granted)
          decisions (this-gen every-decision)
-         asks?     #(not (str/blank? (:asks %)))
+         asks?     #(and (not (str/blank? (:asks %))) (not (:asks-settled %)))
          answers   (fn [g] (grant-answered g (approved (:seq g)) every-decision))
-         decision-at (into {} (map (juxt :seq identity)) every-decision)
          holds     (grant-holds grants approved note-of
-                                #(some->> (get-in % [:supersedes :seq]) (ws/entry-at-seq project ws-id))
-                                #(keep (comp decision-at :seq) (answers %)))
+                                #(some->> (get-in % [:supersedes :seq]) (ws/entry-at-seq project ws-id)))
          earlier   (mapv #(cond-> {:seq (:seq %)}
                             (note-of %) (assoc :note (note-of %))
                             (not (approved (:seq %))) (assoc :carried? true)
@@ -1951,7 +1991,8 @@
          ;; parks; any other is about what was asked before it was parked.
          from-blocker (fn [{n :blocker-seq :as a}]
                         (let [b (entry n)
-                              ask-seq (get-in b [:standing-ask :decision-seq])]
+                              ask-seq (or (get-in b [:design-ask :decision-seq])
+                                          (get-in b [:standing-ask :decision-seq]))]
                           (cond-> {:seq (:seq a) :kind :blocker :why (answer-words b a) :blocker-seq n}
                             ask-seq         (assoc :answers [{:seq ask-seq}])
                             (seq (:parks b)) (assoc :answers [{:seq n}]))))
@@ -1969,9 +2010,14 @@
                                             (answer-words (entry (:blocker-seq %)) %)
                                             (not (run-gate-pick? project ws-id %)))
                                       (this-gen (ws/entries-of project ws-id :blocker-answered))))
-         replies   (sort-by :seq (cond-> (into (mapv #(reply :design %) written)
-                                               (map from-blocker)
-                                               answered-blockers)
+         ;; A note a person wrote after the chain's first question is a reply in their words.
+         notes     (when asked-at
+                     (into [] (comp (filter #(> (long (:seq %)) (long asked-at)))
+                                    (map (fn [{n :seq t :text}] {:seq n :kind :note :why t})))
+                           (this-gen (person-notes project ws-id))))
+         replies   (sort-by :seq (cond-> (-> (mapv #(reply :design %) written)
+                                             (into (map from-blocker) answered-blockers)
+                                             (into notes))
                                    (and (:seq intent) (get-in intent [:supersedes :why]))
                                    (conj (reply :intent intent))))
          after     (fn [n] (filterv #(> (long (:seq %)) (long (or n 0))) replies))
@@ -1994,12 +2040,68 @@
                      (last (filter #(and (asks? %) (< (long (or (:seq %) 0)) (long (:seq r))))
                                    decisions)))
          since-ask (if replied (after (:seq replied)) (filterv #(= :blocker (:kind %)) replies))
-         approved? (some #(> (long (or (:seq %) 0)) (long (or (:seq last-ask) 0))) approvals)
+         ;; An approval written after an ask answers it whole only as a reply does (`answers-ask?`):
+         ;; an ask whose questions carry ids loses each only to a settlement naming the entry.
+         grant-after (fn [ask] (when (empty? (:questions ask))
+                                 (some #(when (> (long (or (:seq %) 0)) (long (or (:seq ask) 0))) %) approvals)))
+         approved? (grant-after last-ask)
          rewrite   (first written)
          asked-for (let [from (long (or (:seq granted) (:seq (peek chain)) 0))]
                      (into [] (comp (filter #(> (long (or (:seq %) 0)) from))
                                     (map #(select-keys % [:seq :round :note :items])))
                            (this-gen (ws/entries-of project ws-id :findings))))
+         ;; The person's entries — the one definition every reader of who said what draws on
+         ;; (`person-entries`, `person-words`): each design on the chain a person wrote, by its
+         ;; authorship alone; each approval, at the approval's own entry; each note; each answer to
+         ;; a blocker that is their own word; the intent they rewrote; and the findings they filed.
+         ;; Whenever written: what a question is settled against, not what pairs a reply with the
+         ;; ask it answers, so no :asked-at bound.
+         words     (->> (concat
+                         ;; A design they wrote says what it decided in the clauses it added or
+                         ;; changed against the design it supersedes, as well as in its :why.
+                         (for [d (this-gen (filterv #(and (:seq %) (person? %)) chain))
+                               :let [was     (into {} (map (juxt :id (comp set clauses :statement)))
+                                                   (some->> (get-in d [:supersedes :seq]) entry model/claims))
+                                     decided (for [{:keys [id statement]} (model/claims d)
+                                                   :let [cs (remove (get was id #{}) (clauses statement))]
+                                                   :when (seq cs)]
+                                               (str (or id "claim") ": " (str/join " " cs)))]]
+                           {:seq (:seq d) :kind :design
+                            :why (str/join "\n" (remove str/blank?
+                                                        (cons (str (or (get-in d [:supersedes :why]) (:summary d) ""))
+                                                              decided)))})
+                         (for [a approvals :when (:seq a)]
+                           {:seq (:seq a) :kind :approval
+                            :why (str (or (:note a) (str "approved the design at entry " (get-in a [:design :seq]))))})
+                         (map (fn [{n :seq t :text}] {:seq n :kind :note :why t})
+                              (this-gen (person-notes project ws-id)))
+                         (keep #(when-let [w (and (not= :nido (:by %))
+                                                  (not (:act %))
+                                                  (not (run-gate-pick? project ws-id %))
+                                                  (answer-words (entry (:blocker-seq %)) %))]
+                                  {:seq (:seq %) :kind :blocker :why w})
+                               (this-gen (ws/entries-of project ws-id :blocker-answered)))
+                         (when (and (:seq intent) (get-in intent [:supersedes :why]))
+                           [{:seq (:seq intent) :kind :intent :why (get-in intent [:supersedes :why])}])
+                         (for [{n :seq :keys [note items]} asked-for]
+                           {:seq n :kind :findings
+                            :why (str/join "\n" (remove str/blank? (cons (str note) (map #(str (or (:summary %) %)) items))))}))
+                        (reduce (fn [m e] (update m (:seq e) #(or % e))) (sorted-map))
+                        vals)
+         ;; A judge's settlement naming no design entry that carries its answer's change stays in
+         ;; the chain until a reconciling read accounts for it (`one-reconciled-ask`): the newest
+         ;; decision on the chain holds every such one still pending, each decision carrying its
+         ;; predecessor's on (`questions-carried`), so the next decision is handed them here.
+         pending   (let [on-ds  (filterv #(on-chain (:design-seq %)) decisions)
+                         newest (peek on-ds)
+                         text   (fn [id] (some (fn [d] (some #(when (= id (:id %)) (:text %)) (:questions d)))
+                                               (rseq on-ds)))]
+                     (into [] (keep (fn [{:keys [id source applied-in settled-by by]}]
+                                      (when (and (= :judge source) (not (on-chain applied-in)) (not (str/blank? (str id))))
+                                        (cond-> {:id id :settled-by settled-by}
+                                          (not (str/blank? (str by))) (assoc :by by)
+                                          (text id)                   (assoc :text (text id))))))
+                           (:settled-questions newest)))
          carried   (set (keys (settled/subjects design)))
          authored  (let [wrote (into #{} (comp (filter #(and (:seq %) (person? %)))
                                                (mapcat model/claims)
@@ -2008,7 +2110,7 @@
                      (into (sorted-set) (comp (filter #(wrote [(:id %) (commitment %)])) (map :id))
                            (model/claims design)))
          asked-of  (reduce (fn [acc {n :seq :as d}]
-                             (let [grant (some #(when (> (long (or (:seq %) 0)) (long n)) %) approvals)
+                             (let [grant (grant-after d)
                                    reply (when-not grant (answering d))
                                    ask   (cond-> {:seq n :asks (str (:asks d))}
                                            (seq (:questions d)) (assoc :questions (:questions d))
@@ -2023,6 +2125,7 @@
                                    (lineage-of project ws-id :design-decision :design-seq design)))]
      (cond-> {}
        (seq holds) (assoc :grant-holds holds)
+       (seq words) (assoc :words (vec words))
        (seq authored) (assoc :authored authored)
        (seq asked-of) (assoc :asked-of asked-of)
        granted (assoc :grant (cond-> {:seq (:seq granted) :self? (= (:seq granted) (:seq design))}
@@ -2048,15 +2151,15 @@
                           :why        (get-in rewrite [:supersedes :why])
                           :supersedes (get-in rewrite [:supersedes :seq])
                           :approved?  (boolean (approved (get-in rewrite [:supersedes :seq])))})
-       (seq asked-for) (assoc :asked-for asked-for)))))
+       (seq asked-for) (assoc :asked-for asked-for)
+       (seq pending) (assoc :pending-settlements pending)
+       (seq on-chain) (assoc :design-entries on-chain)))))
 
 (defn- person-entries
-  "The seqs of every entry `answers` (`answered`) shows the judge as a person's word."
-  [{:keys [grant answered-since rewritten asked-for asked-of]}]
-  (into #{} (comp cat (keep :seq))
-        [(when grant [grant]) (:earlier grant) (:since grant) answered-since
-         (when rewritten [rewritten]) asked-for
-         (mapcat #(keep (some-fn :granted :answered) %) (vals asked-of))]))
+  "The seqs of the person's entries `answers` (`answered`) carries as :words — the one definition of
+   what a settlement may name."
+  [{:keys [words]}]
+  (into #{} (keep :seq) words))
 
 (defn- answered-questions
   "Each question of `answers` (`answered`) a person has granted or answered, as `{<entry>.<id>
@@ -2064,7 +2167,8 @@
   [{:keys [asked-of]}]
   (into {} (for [a (mapcat val asked-of), :when (or (:granted a) (:answered a))
                  {:keys [id]} (:questions a)]
-             [(str (:seq a) "." id) {:seq (:seq a) :id id}])))
+             [(str (:seq a) "." id) {:seq (:seq a) :id id
+                                     :settled-by (:seq (or (:granted a) (:answered a)))}])))
 
 (def ^:private why-vs-claims
   "The rule for a person's :supersedes :why that says more, or other, than the claims of the same
@@ -2075,7 +2179,28 @@
        "the person wrote both. The disagreement goes to asks, never to amend, and no\n"
        "repair cites the :why as its authority over a claim.\n"))
 
-(declare grant-held)
+(declare grant-held held-change-decls heavier)
+
+(defn- held-changes-block
+  "The grant-held clauses `design`'s amendment changed and declared (:held-changes), each with what
+   the grant holds of its claim (`answers`' :grant-holds) and the claim now — for the judge to rule,
+   one held_change_rulings entry each. Nil when it declares none."
+  [design answers]
+  (when-let [decls (seq (vals (into (sorted-map) (held-change-decls design))))]
+    (let [now (into {} (map (juxt :id :statement)) (model/claims design))]
+      (str "\nHELD CHANGES THIS AMENDMENT DECLARED — rule each one, by its clause, under\n"
+           "held_change_rulings:\n"
+           (str/join (for [{:keys [clause as answer]} decls
+                           :let [id (first (clause-ref clause))]]
+                       (str "  " clause " — declared " (name as) (when answer (str ", applying entry " answer))
+                            (str/join (for [c (get-in answers [:grant-holds id])] (str "\n      granted: " c)))
+                            "\n      now:     " (get now id "(dropped)") "\n")))
+           "holds: the change keeps the meaning the person granted, or applies the answer it\n"
+           "names as that answer orders — what they decided still stands. refuted: it does\n"
+           "not, and the clause goes back as granted — the amender's to do, not a question.\n"
+           "alters_grant: it changes what the person granted — their question, filed in asks\n"
+           "and weighed (invalidating or detail) like any other finding for the person. A\n"
+           "declaration you leave without a ruling is unruled, which stops a proceed.\n"))))
 
 (defn- answered-block
   "Who reads `asks`, and what is already off the table for it: the design's :open notes, a grant a
@@ -2083,14 +2208,15 @@
    one, and the claims the amend guard holds — `granted`, held by a grant at their text, and the
    ones a person wrote (:authored). `judged` is the design's :seq — nil on a record not
    yet on the ledger, which no earlier ask can have been of."
-  [judged open granted {:keys [grant asked answered-since rewritten asked-for asked-of authored] :as answers}]
+  [judged open granted {:keys [grant asked answered-since rewritten asked-for asked-of authored words] :as answers}]
   (str
      (str "\nWHO READS asks: NOBODY, on a proceed. A proceed clears the design and the build\n"
           "starts; asks is recorded and no one is stopped to read it. A question the build\n"
           "must not start without — what the intent means, whether this scope is the one\n"
           "wanted, whether it is worth its cost — is recommend ask, never a proceed with the\n"
-          "question in asks. An ask stops the round: the question goes to a person as a\n"
-          "blocker, and the next round reads their answer before anything is built.\n")
+          "question in asks. An ask is the person's: it reaches them as a blocker when the\n"
+          "run stops for them — at once when it is invalidating, otherwise once the run stops —\n"
+          "and a later round reads their answer before anything is built.\n")
      ;; Write asks the way every question for a person is written: on an ask it leads their
      ;; needs-you card.
      (str "\nHOW TO WRITE asks, when a person reads it — it leads their needs-you card:\n"
@@ -2177,8 +2303,14 @@
                                                 (str "    answering entry " a ": " q "\n"))))))))))
      (when (seq granted)
        (str "\nHELD BY A GRANT, at their text: " (str/join ", " (map #(str "[" % "]") granted)) ".\n"
-            "No amender may change these. A finding only a change to them repairs goes to the\n"
-            "person, with your needs as the change proposed: say in needs what it would be.\n"))
+            "An amender changes these only as a person's answer orders. Where an answer a\n"
+            "person gave orders a change to one of them, the finding is the amender's,\n"
+            "for_person false, citing that answer's entry: the person already decided it.\n"
+            "Ask only where the change goes beyond what the answer ordered. A change that\n"
+            "keeps the meaning the person granted is the amender's too: it declares the\n"
+            "change, and the next judge rules the declaration. Only a change that alters\n"
+            "what the person granted goes to the person, with your needs as the change\n"
+            "proposed: say in needs what it would be.\n"))
      (when (seq authored)
        (str "\nWRITTEN BY A PERSON: " (str/join ", " (map #(str "[" % "]") authored)) ".\n"
             "Narrowing one — a clause, a disjunct or a quantifier lost, an exception or a\n"
@@ -2201,6 +2333,17 @@
             "finding that a person has not chosen what the answer chose is answered.\n"
             "That is for text written BEFORE the answer. A design answer's own claims were\n"
             "written with it, and are not text the answer corrects.\n" why-vs-claims))
+     ;; Each entry of the person's reaches the judge in its full words: one shown above in fewer
+     ;; — a design they wrote, shown there by its :why alone, not the clauses it decided — is
+     ;; listed here as well.
+     (when-let [more (seq (let [shown (into (if rewritten {(:seq rewritten) (str (:why rewritten))} {})
+                                            (map (juxt :seq (comp str :why))) answered-since)]
+                            (remove #(= (shown (:seq %)) (str (:why %))) words)))]
+       (str "\nWHAT ELSE THE PERSON HAS SAID — the designs they wrote, their approvals, notes,\nblocker answers and filings, written before or\n"
+            "after any question here:\n"
+            (str/join (for [{n :seq kind :kind why :why} more] (str "  entry " n " (" (name kind) "): " why "\n")))
+            "One that answers a question is that question's answer, whenever it was written:\n"
+            "do not pose again what it answers, and name it where you settle the question.\n"))
      (when rewritten
        (str "\nWHY ITS AUTHOR LAST REWROTE THIS RECORD — entry " (:seq rewritten)
             ", replacing entry " (:supersedes rewritten)
@@ -2234,15 +2377,11 @@
               (str "STILL OPEN — its questions, each by id:\n"
                    (str/join (for [{:keys [id text]} open] (str "  " id ": " text "\n")))
                    "Account for every one. Keep it — list it in questions under its id, in new\n"
-                   "words where the record moved under it — or put it in settled_questions, by\n"
-                   "the person's entry shown here that answers it (entry, and their words), or by a\n"
-                   "change since to what it is about (the claim or clause and what it now says).\n"
-                   "An alternative it offers stays until a change rules it out; a repair that\n"
-                   "restates the claim it concerns has not ruled it out by restating.\n"
-                   (if (:moved? asked)
-                     ""
-                     (str "Nothing it is about has changed since it was asked, so only a person's\n"
-                          "entry settles one.\n"))
+                   "words where the record moved under it — or put it in settled_questions, naming\n"
+                   "the person's entry shown here that answers it (entry, and their words), and,\n"
+                   "where the design now carries the change applying that answer, the design entry\n"
+                   "carrying it (applied_in). Only a person's entry settles one: a change to the\n"
+                   "record that no answer of theirs ordered settles nothing — keep the question.\n"
                    "One you neither keep nor settle still reaches the person, in its old words.\n"
                    "A question none of these asks gets an empty id, unless it repeats an answered\n"
                    "one shown with an id of its own.\n"))
@@ -2494,7 +2633,7 @@
    data-shaped-check "\n"
    "Then recommend:\n"
    "  proceed  — nothing derivable blocks it.\n"
-   "  ask      — stop for a person. What you found can only be repaired by a\n"
+   "  ask      — a question for a person. What you found can only be repaired by a\n"
    "             decision the record may not make for itself: the scope, what the\n"
    "             intent means, whether it is worth its cost. An amender handed it\n"
    "             settles it by guessing — narrowing a goal the person wanted, or\n"
@@ -2503,6 +2642,16 @@
    "             question repairs. The rest are repaired before the person is\n"
    "             asked, so a derivable defect you leave out is one they are\n"
    "             asked over.\n"
+   "             WEIGH every for_person finding. invalidating: its answer could\n"
+   "             discard or re-scope the design beyond the claim it is filed on —\n"
+   "             it questions the goal the design serves, its relation to the\n"
+   "             baseline, a decomposition it rests on, or its standing. The run\n"
+   "             stops for the person at once. detail: every other question; the\n"
+   "             run goes on amending and asks it when it stops. A member missing\n"
+   "             from an inventory is never invalidating. An unweighed finding is\n"
+   "             read invalidating. Name under question the number, from 1, of the\n"
+   "             entry in questions that puts the finding to the person: its weight\n"
+   "             is that question's, and is gone once the question is settled.\n"
    "             Classify a finding by its REPAIR, never by its claim. One whose\n"
    "             only repair is outside the record is for_person: filing or naming\n"
    "             a follow-up ref, deciding scope, editing the intent. Name every\n"
@@ -2541,6 +2690,11 @@
    "             the intent's list and offer only those inside it; an amender takes\n"
    "             the wider. An amendment widening a claim past the routes, files or\n"
    "             names the intent lists is refused and asked.\n"
+   "             A member missing from an inventory the DESIGN states — a list of\n"
+   "             launchers, routes, files or readers — whose class is unchanged is\n"
+   "             derivable: amend, for_person false, never invalidating. The repair\n"
+   "             adds the member, or restates the inventory as the class it stands\n"
+   "             for, with the law that checks it where one can.\n"
    "  recut    — the decomposition does not hold.\n"
    "  resurvey — the PREMISE is wrong, not the commitment. A design can be sound\n"
    "             on a baseline that was not. Redesign and re-survey are different\n"
@@ -2629,6 +2783,7 @@
    "writes — a person can grant that now, and need not wait for a record that is\n"
    "still changing. Name a correction in asks only when the question depends on it.\n"
    (answered-block (:seq design) (:open design) (sort (grant-held (:grant-holds answers) design)) answers)
+   (held-changes-block design answers)
    (prior-findings-block (apply dissoc prior (keys settled)))
    (hot-area-section hot checked)
    (stale-block (apply dissoc stale (keys settled)))
@@ -2648,7 +2803,8 @@
    records a judge that confirmed nothing."
   (update-vals {:stratum-reading "review/stratum_reading_schema.json"
                 :baseline-review "review/baseline_review_schema.json"
-                :design-decision "review/design_decision_schema.json"}
+                :design-decision "review/design_decision_schema.json"
+                :reconcile-asks  "review/reconcile_asks_schema.json"}
                #(slurp (jio/resource %))))
 
 (defn- exactly-these-rulings
@@ -2853,7 +3009,10 @@
           owed      (filterv held? (distinct (concat (:owed result) (filter broken (:confirmed result)))))
           unchecked (filterv #(held? (:id %)) (:unchecked result))
           ruled     (into (set confirmed) (concat owed (map :id unchecked) named))
-          unruled   (vec (sort (remove ruled asked)))
+          ;; A held change's declaration the judge left unruled (`with-held-rulings`) is no
+          ;; subject of `asked`, and stays unruled whatever the subjects' rulings say.
+          unruled   (vec (sort (into (set (remove ruled asked))
+                                     (filter #(second (clause-ref %)) (:unruled result)))))
           owed-at   (select-keys (merge (select-keys (:checked-at result) (filter broken owed))
                                         (:owed-at result))
                                  owed)]
@@ -3084,6 +3243,13 @@
                           (assoc :evidence (mapv str (:evidence f)))
                           (true? (:for_person f))
                           (assoc :for-person true)
+                          (#{"invalidating" "detail"} (:weight f))
+                          (assoc :weight (keyword (:weight f)))
+                          ;; Which of the judge's questions puts it to the person, by its number
+                          ;; there; resolved to that question's words below, and by
+                          ;; `questions-held` to its id.
+                          (and (int? (:question f)) (pos? (:question f)))
+                          (assoc :question-at (:question f))
                           ;; The judge's explicit no, which `person-marked` lets stand.
                           (false? (:for_person f))
                           (assoc :judge-marked false))))))
@@ -3252,6 +3418,26 @@
                 :else                      f)))
           findings)))
 
+(defn- weighed
+  "`findings` with every one routed to the person (:for-person) carrying a :weight — the judge's,
+   or :invalidating with :weight-missing where it gave none — and none other carrying one: only a
+   finding the person answers is weighed."
+  [findings]
+  (mapv (fn [f]
+          (cond
+            (not (:for-person f)) (dissoc f :weight :weight-missing)
+            (:weight f)           f
+            :else                 (assoc f :weight :invalidating :weight-missing true)))
+        findings))
+
+(defn- invalidating?
+  "Whether `decision` holds a finding it routes to the person weighed :invalidating, or pairs with a
+   reading before it that did (`with-readings`): the heavier weight of two readings stands."
+  [decision]
+  (boolean (or (some #(and (:for-person %) (= :invalidating (:weight %))) (:findings decision))
+               (get-in decision [:paired-ask :invalidating])
+               (get-in decision [:unpaired-recommend :invalidating]))))
+
 (defn- owed-not-asked
   "`decision`, an :ask, with each :for-person finding that carries no question moved to :owed: one
    on a claim (`:claim-id`), under no check, whose id is not in `about` (asks_about) and whose cites
@@ -3304,9 +3490,10 @@
 
    :asks is required only of an :ask, the one recommendation that stops for its question. On any
    other a blank asks says nothing is left for a person — a grant or an answer already covers it —
-   and the record carries no :asks. Beside a non-blank asks, :questions is each question it poses
-   and :settled-questions each open one the judge says a change settled, both as the judge gave
-   them: the ids are its claims about the standing ask until `questions-carried` holds them to it.
+   and the record carries no :asks. Beside a non-blank asks, :questions is each question it poses;
+   and, blank asks or not, :settled-questions each open one the judge says a change settled — a
+   judge that settles every standing question asks nothing. Both as the judge gave them: the ids
+   are its claims about the standing ask until `questions-carried` holds them to it.
 
    `asked` is the checks the round's prompt defined (`report/derivations-of` its design). A
    check outside it is one the judge was never asked: it is dropped from :checks and named under
@@ -3322,8 +3509,9 @@
    generation-defining element under `secrets_moved` is a :recut whatever it recommended, each named
    kept as :secrets-moved: a design moving what a fixed element hides is not cleared (`fixed-block`).
 
-   `intent` is the intent the round's prompt stated. On an :ask it and the answer's `asks_about`
-   mark findings for the person where the judge did not mark them derivable (`person-marked`), and
+   `intent` is the intent the round's prompt stated. On an :ask — the judge's, even where a refuted
+   premise or a moved secret re-routes the round, so a person's finding keeps its weight — it and
+   the answer's `asks_about` mark findings for the person where the judge did not mark them derivable (`person-marked`), and
    a person's finding that none of them reaches is the build's, :owed (`owed-not-asked`). The ids are
    kept as :asks-about, which the design amender is held to leaving alone; an id may be a clause key
    (`clause-ref`), which marks findings as its claim does.
@@ -3384,14 +3572,38 @@
           posed    (into [] (keep (fn [q] (let [t (str/trim (str (:text q)))]
                                             (when-not (str/blank? t) {:id (slug (:id q)) :text t}))))
                          (when (sequential? (:questions m)) (:questions m)))
-          settles  (into [] (keep (fn [s] (let [id (slug (:id s)) by (str/trim (str (:by s))) n (:entry s)]
+          ;; A person-bound finding's question, as the words of the judge's entry it numbered —
+          ;; its asks, where it numbered none — which `questions-held` holds to that question's id.
+          asked-as (fn [fs]
+                     (let [qs (when (sequential? (:questions m)) (vec (:questions m)))]
+                       (mapv (fn [f]
+                               (let [n (:question-at f)
+                                     t (when n (if (seq qs)
+                                                 (when (map? (get qs (dec n))) (str/trim (str (:text (get qs (dec n))))))
+                                                 (when (= 1 n) asks)))]
+                                 (cond-> (dissoc f :question-at)
+                                   (and (:for-person f) (not (str/blank? t))) (assoc :asked-as t))))
+                             fs)))
+          settles  (into [] (keep (fn [s] (let [id (slug (:id s)) by (str/trim (str (:by s))) n (:entry s)
+                                                a  (:applied_in s)]
                                             (when-not (or (str/blank? id) (str/blank? by))
                                               (cond-> {:id id :by by}
-                                                (and (int? n) (pos? n)) (assoc :answer n))))))
+                                                (and (int? n) (pos? n)) (assoc :answer n)
+                                                (and (int? a) (pos? a)) (assoc :applied-in a))))))
                          (when (sequential? (:settled_questions m)) (:settled_questions m)))
           about    (into #{} (comp (map slug) (remove str/blank?)) (:asks_about m))
           about-ids (into #{} (map (comp first clause-ref)) about)
           stepped  (parse-step-back (:step_back m))
+          hruled   (into [] (keep (fn [e]
+                                    (let [clause (when (map? e) (str/trim (str (:clause e))))
+                                          ruling ({"holds" :holds "refuted" :refuted "alters_grant" :alters-grant}
+                                                  (when (map? e) (str (:ruling e))))
+                                          weight ({"invalidating" :invalidating "detail" :detail}
+                                                  (when (map? e) (str (:weight e))))]
+                                      (when (and ruling (second (clause-ref clause)))
+                                        (cond-> {:clause clause :ruling ruling :why (str/trim (str (:why e)))}
+                                          (and weight (= :alters-grant ruling)) (assoc :weight weight))))))
+                         (when (sequential? (:held_change_rulings m)) (:held_change_rulings m)))
           ;; An :ask needs no finding: what it hands on is the question, and a doubt the build must
           ;; not start without is one whether or not it breaks a check.
           refused  (cond
@@ -3418,13 +3630,17 @@
           ;; As the judge said them: an id is still its word for which open question it keeps,
           ;; until `questions-carried` holds it to the standing ask.
           (and (not (str/blank? asks)) (seq posed))   (assoc :questions posed)
-          (and (not (str/blank? asks)) (seq settles)) (assoc :settled-questions settles)
+          ;; A settlement is the judge's word on a standing question whether or not it poses
+          ;; another: a judge that settles every one asks nothing, and loses none of them.
+          (seq settles)                               (assoc :settled-questions settles)
           ;; Only an ask has a question for a finding to be the person's: on any other
-          ;; recommendation every finding is the amender's, whatever the judge marked.
+          ;; recommendation every finding is the amender's, whatever the judge marked. The ask is
+          ;; the judge's own, `said`: a refuted premise or a moved secret re-routes the round but
+          ;; leaves a person-bound finding the person's, and its weight what the judge gave it.
           (and (not= :proceed r) (seq findings))
-          (assoc :findings (if (= :ask r)
-                             (person-marked findings about-ids intent)
-                             (mapv #(dissoc % :for-person :judge-marked) findings)))
+          (assoc :findings (if (or (= :ask r) (= :ask said))
+                             (asked-as (weighed (person-marked findings about-ids intent)))
+                             (mapv #(dissoc % :for-person :judge-marked :weight :question-at) findings)))
           (= :ask r)                             (owed-not-asked about-ids intent)
           (and (= :ask r) (seq about))           (assoc :asks-about (vec (sort about)))
           (seq rulings)                          (assoc :relation-rulings rulings)
@@ -3433,7 +3649,8 @@
           (and (#{:recut :proceed :amend :ask} said) (not= said r) (or (= :recut said) refuted?))
           (assoc :judge-recommended said)
           (seq held)                             (assoc :premise-rulings held)
-          (seq stepped)                          (assoc :step-back stepped))))
+          (seq stepped)                          (assoc :step-back stepped)
+          (seq hruled)                           (assoc :held-change-rulings hruled))))
     (catch Exception e {:refused :parse-error :message (or (ex-message e) (str (class e)))})))
 
 (defn- premise-rulings
@@ -4564,77 +4781,567 @@
                  [[] (transduce (map question-number) max 0 taken)]
                  qs)))
 
+(declare carry-pending questions-held)
+
+(defn- applied-in-of
+  "`s`'s :applied-in where it names a design entry `answers` (`answered`) holds on the judged
+   design's chain (:design-entries), else nil: a settlement naming any other entry as carrying its
+   answer's change is read as naming none, so it stays in the chain until a reconciling read
+   accounts for it (`unapplied-settlements`). With no `answers` to hold it to, as recorded."
+  [answers s]
+  (when-let [a (:applied-in s)]
+    (if-let [ds (:design-entries answers)] (when (ds a) a) a)))
+
 (defn- questions-carried
   "`decision` with its questions held to `asked`, the standing ask (`answered`'s :asked) — or
-   untouched when it poses no question. `answers` is what its judge was shown (`answered`).
+   untouched when neither poses a question. `answers` is what its judge was shown (`answered`).
 
    Every question an ask poses has an id, `q<n>`, kept along one chain of asks: the judge is shown
    the standing ask's open ones by id and answers, per id, kept (in :questions under it) or settled
-   (in :settled-questions, by what). A settlement stands when it cites a person's entry the judge
-   was shown (:answer), or when what the ask is about has changed since (:moved?): another record
-   saying the same there has settled nothing, however the judge now reads it. An open
-   question neither kept nor settled is carried in the standing ask's words, its id under
-   :carried-questions, and its text appended to :asks — the person reads the union of what is
-   still unsettled, whichever reader dropped it. A question with no open id gets a fresh one, and
-   on a decision that re-poses a standing ask with ids it is named in :widens: the question grew,
-   and a person waiting to answer it has to see that it is not a repeat. A question with no open
-   id that the judge named as one already answered (`answered-questions`) keeps that name under
-   :repeats, and is told to the person as one.
-
-   A carried question `kept-standing` names a reason for — an amender said, under :standing-ask,
-   that the question still stands — is told to the person as kept standing, for that reason, and
-   not as one the reading dropped.
+   (in :settled-questions). A settlement stands only when it names a person's entry the judge was
+   shown (:answer) — an entry the loop wrote, or none, settles nothing — and is recorded as
+   {:id :source :judge :settled-by <that entry> :by <the judge's words> :applied-in?}, :applied-in
+   the design entry carrying the change that applies it, where the judge named one. An open
+   question neither kept nor settled stays in the chain: carried in the standing ask's words, its id
+   under :carried-questions, and its text appended to :asks — whichever reader dropped it, and
+   whatever the decision recommends. A question with no open id gets a fresh one, and on a decision
+   that re-poses a standing ask with ids it is named in :widens. A question with no open id that
+   the judge named as one already answered (`answered-questions`) is settled by the entry that
+   answered it, with :source :judge, and not posed again.
 
    A standing ask with no :questions — appended before asks carried ids — has nothing to hold the
-   decision to, and its questions are numbered from q1."
-  ([decision asked answers] (questions-carried decision asked answers (constantly nil)))
-  ([decision asked answers kept-standing]
-  (if (str/blank? (str (:asks decision)))
-    (dissoc decision :questions :settled-questions)
-    (let [open     (vec (:questions asked))
-          open-ids (into #{} (map :id) open)
-          theirs   (person-entries answers)
-          repeats  (answered-questions answers)
-          settles? #(or (theirs (:answer %)) (and (:moved? asked) (nil? (:answer %))))
-          said     (or (not-empty (:questions decision)) [{:id "" :text (str/trim (:asks decision))}])
-          said     (mapv #(if-let [r (repeats (:id %))] (assoc % :repeats r) %) said)
-          said     (mapv (fn [q] (if-let [same (some #(when (= (:text %) (:text q)) %) open)]
-                                   (assoc q :id (:id same))
-                                   q))
-                         said)
-          ;; One entry per open id: a judge that keeps one question twice still keeps one.
-          said     (reduce (fn [acc q]
-                             (if (and (open-ids (:id q)) (some #(= (:id q) (:id %)) acc)) acc (conj acc q)))
-                           [] said)
-          kept     (into #{} (comp (map :id) (filter open-ids)) said)
-          settled  (reduce (fn [acc s]
-                             (if (and (settles? s) (open-ids (:id s)) (not (kept (:id s)))
-                                      (not-any? #(= (:id s) (:id %)) acc))
-                               (conj acc s)
-                               acc))
-                           [] (:settled-questions decision))
-          gone     (into kept (map :id) settled)
-          carried  (filterv #(not (gone (:id %))) open)
-          own      (numbered said open-ids (map :id open))
-          widens   (when (seq open) (filterv (complement open-ids) (map :id own)))
-          standing (filterv kept-standing carried)
-          dropped  (filterv (complement kept-standing) carried)]
-      (cond-> (-> decision
-                  (assoc :questions (into own carried))
-                  (dissoc :settled-questions))
-        (seq settled) (assoc :settled-questions settled)
-        (seq carried) (assoc :carried-questions (mapv :id carried)
-                             :asks (str (str/trim (:asks decision))
-                                        (when (seq standing)
-                                          (str "\n\nStill open from entry " (:seq asked) ":\n"
-                                               (str/join "\n" (map #(str "- " (:text %) "\n  kept standing by the amender: "
-                                                                         (kept-standing %))
-                                                                   standing))))
-                                        (when (seq dropped)
-                                          (str "\n\nStill open from entry " (:seq asked)
-                                               " — this reading neither asked it again nor named what settled it:\n"
-                                               (str/join "\n" (map #(str "- " (:text %)) dropped))))))
-        (seq widens)  (assoc :widens widens))))))
+   decision to, and its questions are numbered from q1.
+
+   A judge's settlement an earlier decision made naming no design entry that carries its answer's
+   change (`answers`' :pending-settlements) is still the chain's until a reconciling read accounts
+   for it, so the decision carries it on under :settled-questions as it was recorded, unless the
+   decision poses or settles that id itself (`carry-pending`)."
+  [decision asked answers]
+  (carry-pending (questions-held decision asked answers) answers))
+
+(defn- carry-pending
+  "`decision` with `answers`' :pending-settlements (`answered`) it neither poses nor settles appended
+   to its :settled-questions, each {:id :source :judge :settled-by :by?}."
+  [decision answers]
+  (let [mine    (into #{} (map :id) (concat (:questions decision) (:settled-questions decision)))
+        pending (into [] (comp (remove (comp mine :id))
+                               (map #(cond-> {:id (:id %) :source :judge :settled-by (:settled-by %)}
+                                       (:by %) (assoc :by (:by %)))))
+                      (:pending-settlements answers))]
+    (cond-> decision
+      (seq pending) (update :settled-questions (fnil into []) pending))))
+
+(defn- question-of-findings
+  "`decision` with each person-bound finding's question held as the id, :question, of the
+   question in `questions` (what the decision holds open) that puts it to the person — the identity
+   its weight is carried by (`carried-weights`). `ids` reads a finding's question as the judge
+   named it: its words (:asked-as, the judge's question it numbered) under the words, or the id
+   nido gave it before the decision's ids were numbered (:question) under `[:id <that id>]`. Where
+   `questions` is one question, a person-bound finding that names none is that one's. A finding
+   naming a question `questions` does not hold has none."
+  [decision ids questions]
+  (let [held (into #{} (map :id) questions)
+        only (when (= 1 (count questions)) (:id (first questions)))]
+    (cond-> decision
+      (seq (:findings decision))
+      (update :findings
+              (partial mapv (fn [f]
+                              (let [named? (or (:asked-as f) (:question f))
+                                    id     (if named?
+                                             (or (get ids (:asked-as f)) (get ids [:id (:question f)]))
+                                             only)]
+                                (cond-> (dissoc f :asked-as :question)
+                                  (and (:for-person f) (held id)) (assoc :question id)))))))))
+
+(defn- questions-held
+  "`questions-carried` before the pending settlements are carried on."
+  [decision asked answers]
+  (let [open     (vec (:questions asked))
+        blank?   (str/blank? (str (:asks decision)))]
+    (if (and blank? (empty? open))
+      (-> (dissoc decision :questions :settled-questions) (question-of-findings {} []))
+      (let [open-ids (into #{} (map :id) open)
+            theirs   (person-entries answers)
+            repeats  (answered-questions answers)
+            settles? #(theirs (:answer %))
+            said     (cond (seq (:questions decision)) (:questions decision)
+                           blank?                      []
+                           :else                       [{:id "" :text (str/trim (:asks decision))}])
+            said     (mapv #(if-let [r (repeats (:id %))] (assoc % :repeats r) %) said)
+            said     (mapv (fn [q] (if-let [same (some #(when (= (:text %) (:text q)) %) open)]
+                                     (assoc q :id (:id same))
+                                     q))
+                           said)
+            ;; Which open question each of the judge's own words keeps, before one kept twice is
+            ;; folded into one: a finding numbered to either is that question's.
+            kept-as  (into {} (keep #(when (open-ids (:id %)) [(:text %) (:id %)])) said)
+            ;; One entry per open id: a judge that keeps one question twice still keeps one.
+            said     (reduce (fn [acc q]
+                               (if (and (open-ids (:id q)) (some #(= (:id q) (:id %)) acc)) acc (conj acc q)))
+                             [] said)
+            kept     (into #{} (comp (map :id) (filter open-ids)) said)
+            settled  (reduce (fn [acc s]
+                               (if (and (settles? s) (open-ids (:id s)) (not (kept (:id s)))
+                                        (not-any? #(= (:id s) (:id %)) acc))
+                                 (conj acc (cond-> {:id (:id s) :source :judge :settled-by (:answer s)}
+                                             (not (str/blank? (str (:by s)))) (assoc :by (str (:by s)))
+                                             (applied-in-of answers s) (assoc :applied-in (applied-in-of answers s))))
+                                 acc))
+                             [] (:settled-questions decision))
+            gone     (into kept (map :id) settled)
+            carried  (filterv #(not (gone (:id %))) open)
+            ;; A fresh id is past every pending settlement's too, so a new question never takes the
+            ;; id of one the chain still holds (`carry-pending`).
+            own      (numbered said open-ids (concat (map :id open) (map :id (:pending-settlements answers))))
+            ;; Each id the decision gave a question before its ids were numbered, as numbered.
+            renum    (into {} (keep (fn [[a b]] (when-not (str/blank? (:id a)) [[:id (:id a)] (:id b)])))
+                           (map vector said own))
+            ;; A repeat of an answered question is settled by the entry that answered it.
+            repeated (filterv #(and (:repeats %) (not (open-ids (:id %)))) own)
+            own      (filterv #(not (some #{%} repeated)) own)
+            settled  (into settled (map (fn [{:keys [id repeats]}]
+                                          {:id id :source :judge :settled-by (:settled-by repeats)
+                                           :by (str "repeats entry " (:seq repeats) "'s " (:id repeats))}))
+                           repeated)
+            questions (into own carried)
+            widens   (when (seq open) (filterv (complement open-ids) (map :id own)))]
+        (cond-> (-> decision
+                    (dissoc :settled-questions :questions)
+                    (question-of-findings (merge renum kept-as (into {} (map (juxt :text :id)) own)
+                                                 (into {} (map (fn [id] [[:id id] id])) open-ids))
+                                          questions))
+          (seq questions) (assoc :questions questions)
+          (seq settled) (assoc :settled-questions settled)
+          (seq carried) (assoc :carried-questions (mapv :id carried)
+                               :asks (str (when-not blank? (str (str/trim (:asks decision)) "\n\n"))
+                                          "Still open from entry " (:seq asked)
+                                          " — this reading neither asked it again nor named what settled it:\n"
+                                          (str/join "\n" (map #(str "- " (:text %)) carried))))
+          (seq widens)  (assoc :widens widens))))))
+
+(def ^:dynamic *reconcile-round*
+  "What a reconciling read is launched with — {:cwd :run-id :reviewer :budget :label}, the run's
+   own — bound by the run that stops (`reconciled-stop`). Unbound, no read is launched and every
+   reconciliation is :unreconciled."
+  nil)
+
+(defn- person-words
+  "The person's entries `answers` (`answered`) carries as :words, as [{:seq :kind :text}] by seq, each
+   once: what a reconciling read sets the run's questions against (`person-entries` the same set)."
+  [{:keys [words]}]
+  (->> words
+       (filter :seq)
+       (reduce (fn [m e] (update m (:seq e) #(or % e))) (sorted-map))
+       vals
+       (mapv (fn [{:keys [seq kind why]}] {:seq seq :kind kind :text (str/trim (str why))}))))
+
+(defn- reconcile-prompt
+  "What a reconciling read is told: the run's open `questions`, and the person's words in `answers`."
+  [questions answers design-seq]
+  (str "A design review run is about to stop and put its open questions to a person. Before\n"
+       "anything reaches them, set every question below against what the person has ALREADY\n"
+       "said. You decide, for each question, exactly one of:\n"
+       "  settled — an entry of theirs below already answers it, written before or after the\n"
+       "            question was posed. Name that entry (settled_by) and their words (by).\n"
+       "            Where the design now carries the change applying that answer, name the\n"
+       "            design entry carrying it (applied_in); the design judged is entry "
+       design-seq ".\n"
+       "  ordered — an entry of theirs decides the question as a change the design does not\n"
+       "            yet carry. The amender applies it; the person is not asked. Name the entry.\n"
+       "  kept    — still theirs to decide. Questions about the SAME decision are one kept\n"
+       "            entry listing every id it merges, asked once in one sentence of at most\n"
+       "            240 characters ending in '?' — the person reads it on its own.\n"
+       "Judge by substance, not wording: an answer settles a question it shares no words with.\n"
+       "Only the person's entries below settle or order a question; a design the review loop\n"
+       "wrote is not their word. Account for every id exactly once.\n\n"
+       "THE QUESTIONS:\n"
+       (str/join (for [{:keys [id claim text]} questions]
+                   (str "  " id (when-not (str/blank? (str claim)) (str " [" claim "]")) ": " text "\n")))
+       (when-let [orders (seq (:orders-standing answers))]
+         (str "\nALREADY ORDERED BY AN EARLIER STOP — each a question a stop read the person's answer as\n"
+              "deciding, which the amender then applies without asking them. A question above about the\n"
+              "SAME decision is that order come back, however it is worded now: settle it by that\n"
+              "answer, naming the design entry that applies it (applied_in) where one is named, and do\n"
+              "not keep it. Keep it only where it asks something that answer does not decide.\n"
+              (str/join (for [{:keys [id answer text decision applied-in]} orders]
+                          (str "  " id " at entry " decision ", ordered by entry " answer
+                               (if applied-in (str ", applied in design entry " applied-in) ", not yet applied")
+                               (when-not (str/blank? (str text)) (str ": " text)) "\n")))))
+       "\nTHE PERSON'S WORDS, by entry:\n"
+       (let [words (person-words answers)]
+         (if (seq words)
+           (str/join (for [{n :seq :keys [kind text]} words]
+                       (str "  entry " n " (" (name kind) "): " (str/replace (str text) #"\n" "\n    ") "\n")))
+           "  (none)\n"))))
+
+(defn- parse-reconciled
+  "The reconciling read's answer `json` held to `questions` and the person's entries `theirs`: the
+   reconciled set, or {:outcome :unreconciled :why} when it does not account for every question
+   exactly once, or settles or orders one by an entry that is not the person's. A settlement's
+   :applied-in that names no design entry `answers` holds on the chain is dropped (`applied-in-of`)."
+  ([json questions theirs design-seq] (parse-reconciled json questions theirs design-seq nil))
+  ([json questions theirs design-seq answers]
+  (try
+    (let [m       (json/parse-string json true)
+          ids     (mapv :id questions)
+          slug    #(str/trim (str/replace (str %) #"^\[|\]$" ""))
+          settled (mapv (fn [s] (cond-> {:id (slug (:id s)) :settled-by (:settled_by s)}
+                                  (and (int? (:applied_in s)) (pos? (:applied_in s))) (assoc :applied-in (:applied_in s))
+                                  (not (str/blank? (str (:by s)))) (assoc :by (str/trim (str (:by s))))))
+                        (:settled m))
+          ordered (mapv (fn [o] {:id (slug (:id o)) :answer (:answer o)}) (:ordered m))
+          kept    (mapv (fn [k] (cond-> {:questions (mapv slug (:questions k)) :claim (not-empty (str/trim (str (:claim k))))
+                                         :text (str/trim (str (:text k)))}))
+                        (:kept m))
+          named   (concat (map :id settled) (map :id ordered) (mapcat :questions kept))
+          why     (cond
+                    (not= (sort named) (sort ids))
+                    (str "it did not account for every question exactly once: named " (pr-str (vec named))
+                         " of " (pr-str ids))
+                    (some #(not (theirs (:settled-by %))) settled)
+                    (str "it settled a question by an entry that is not the person's: "
+                         (pr-str (vec (remove (comp theirs :settled-by) settled))))
+                    (some #(not (theirs (:answer %))) ordered)
+                    (str "it ordered a question by an entry that is not the person's: "
+                         (pr-str (vec (remove (comp theirs :answer) ordered))))
+                    (some #(and (:applied-in %) (> (long (:applied-in %)) (long design-seq))) settled)
+                    "it named as applying an answer a design entry after the design judged"
+                    (some #(or (empty? (:questions %)) (str/blank? (:text %))) kept)
+                    "it kept a question with no id or no words")]
+      (if why
+        {:outcome :unreconciled :why why}
+        ;; An :applied-in naming no design entry of the chain is read as naming none (`applied-in-of`).
+        {:outcome :reconciled :kept kept :ordered ordered
+         :settled (mapv #(if (applied-in-of answers %) % (dissoc % :applied-in)) settled)}))
+    (catch Exception e
+      {:outcome :unreconciled :why (str "its answer could not be read: " (or (ex-message e) (class e)))}))))
+
+(defn ^{:malli/schema [:=> [:cat [:vector [:map [:id :string] [:claim [:maybe :string]] [:text :string]]]
+                            :map
+                            :int]
+                       [:or
+                        [:map {:closed true}
+                         [:outcome [:= :reconciled]]
+                         [:kept [:vector [:map [:questions [:vector :string]] [:claim [:maybe :string]] [:text :string]]]]
+                         [:settled [:vector [:map [:id :string] [:settled-by :int] [:applied-in {:optional true} :int]]]]
+                         [:ordered [:vector [:map [:id :string] [:answer :int]]]]]
+                        [:map {:closed true}
+                         [:outcome [:= :unreconciled]]
+                         [:why :string]]]]}
+  reconcile-asks
+  "The one set of questions a design run puts to the person when it stops for them: every question
+   its chain still holds (`questions`, each {:id :claim :text}), read against what the person has
+   said (`answers`, `answered`), each settled, ordered to the amender as applying a person's answer,
+   or kept — kept questions about one decision merged.
+
+     {:outcome :reconciled :kept [{:questions [<id>…] :claim :text}]
+                          :settled [{:id :settled-by :applied-in? :by?}] :ordered [{:id :answer}]}
+
+   A settlement names the person's entry that answers the question (:settled-by) and, where the
+   design now carries the change applying it, the design entry carrying it (:applied-in, at most
+   `design-seq`, and read as absent unless it is a design entry of the chain: `applied-in-of`); an order names the answer it applies. Only the person's entries
+   (`person-entries`) settle or order one. A read that yields no such set — none launched, none
+   answering, or an answer that does not account for each question once — is
+   {:outcome :unreconciled :why}, never thrown, and carries no question: the stop decides what
+   follows (`reconciled-stop`). No question, nothing to read: an empty reconciled set."
+  [questions answers design-seq]
+  (if (empty? questions)
+    {:outcome :reconciled :kept [] :settled [] :ordered []}
+    (let [theirs (person-entries answers)
+          round  *reconcile-round*]
+      (if-not round
+        {:outcome :unreconciled :why "no reconciling read was launched"}
+        (let [result (run-round! (assoc round :kind :reconcile-asks
+                                        :prompt (reconcile-prompt questions answers design-seq)
+                                        :schema (schemas :reconcile-asks)))]
+          (if-let [json (:ok result)]
+            (parse-reconciled json questions theirs design-seq answers)
+            {:outcome :unreconciled
+             :why     (str "the reading did not answer: " (name (or (:outcome result) :no-output))
+                           (when (:detail result) (str " — " (:detail result))))}))))))
+
+(defn- question-claim
+  "The claim a question of `decision` is about, for the reconciling read: the one claim its
+   :asks-about names, else the one claim its person-bound findings are filed under, else nil."
+  [decision]
+  (let [one #(when (= 1 (count %)) (first %))]
+    (or (one (distinct (map (comp first clause-ref) (:asks-about decision))))
+        (one (into [] (comp (filter :for-person) (keep (comp not-empty str :claim-id)) (distinct))
+                   (:findings decision))))))
+
+(defn- posed-questions
+  "The questions `decision` holds open: its :questions, or — a decision whose judge posed its :asks
+   whole, with no numbered question — that text as its one question, q1. None once its asks are
+   settled."
+  [decision]
+  (cond
+    (:asks-settled decision)                  []
+    (seq (:questions decision))               (vec (:questions decision))
+    (str/blank? (str (:asks decision)))       []
+    :else                                     [{:id "q1" :text (str/trim (str (:asks decision)))}]))
+
+(defn- unapplied-settlements
+  "The settlements `decision`'s judge made (:source :judge) naming no design entry that carries the
+   answer's change (:applied-in) — its own, and those it carries on from earlier decisions
+   (`carry-pending`) — each as the question it took out of the chain, worded as the standing ask in
+   `answers` (`answered`) or the decision that posed it (:pending-settlements) worded it, else as the
+   person's words it cited.
+
+   The judge is offered keep or settle, never order: an answer that decides a change the design
+   does not yet carry it can only settle, and settled there it reaches neither the reconciling read
+   nor the amender — the next run stops at entry over the one question left, and the change the
+   answer ordered is never made. Such a settlement rests on a design change it names no entry for,
+   so it does not stand on its own; the stop reconciles it with the rest of the chain."
+  [decision answers]
+  (let [text-of (into {} (map (juxt :id :text))
+                      (concat (:pending-settlements answers) (get-in answers [:asked :questions])))]
+    (into [] (keep (fn [{:keys [id source applied-in settled-by by]}]
+                     (when (and (= :judge source) (not (applied-in-of answers {:applied-in applied-in}))
+                                (not (str/blank? (str id))))
+                       {:id id
+                        :text (or (not-empty (str/trim (str (text-of id))))
+                                  (str "What the person said at entry " settled-by
+                                       (when-not (str/blank? (str by)) (str ": " by))))})))
+          (:settled-questions decision))))
+
+(defn- chain-questions
+  "Every question `decision`'s chain still holds, as `reconcile-asks` takes them — with, given the
+   run's `answers`, each judge's settlement that names no change carrying it (`unapplied-settlements`),
+   which the reconciling read settles, orders to the amender or keeps."
+  ([decision] (chain-questions decision nil))
+  ([decision answers]
+   (let [claim  (question-claim decision)
+         posed  (posed-questions decision)
+         posed? (into #{} (map :id) posed)]
+     (mapv (fn [{:keys [id text]}] {:id id :claim claim :text text})
+           (into posed (remove (comp posed? :id)) (unapplied-settlements decision answers))))))
+
+(defn- reconciled-record
+  "`decision` as the stop's reconciled set `r` leaves it: :questions the kept ones, one per kept
+   entry under its first id, :kept-claims the claims they are about (what `ledger-asked` still
+   holds of it) and :question-claims each kept question's claim by its id, where the read named
+   one, so a later settlement of that question releases its claim alone; :settled-questions with the read's settlements, :source :reconciled;
+   :ordered-questions every question it ordered, kept on the decision until an appended amendment
+   accounts for them (`ordered-owed`) — whether the stop goes back to amend or ends, since an
+   amender that fails, is limited or changes nothing applies none. A set keeping nothing marks the
+   decision :asks-settled, its :asks saying what became of them; one keeping any never is, whatever
+   the decision said before. A judge's settlement of a question
+   `chain` re-reads (`unapplied-settlements`) gives way to what the read made of it."
+  [decision {:keys [kept settled ordered]} chain]
+  (let [text-of (into {} (map (juxt :id :text)) chain)
+        decision (let [ss (filterv #(not (and (= :judge (:source %)) (text-of (:id %))))
+                                   (:settled-questions decision))]
+                   (if (seq ss) (assoc decision :settled-questions ss) (dissoc decision :settled-questions)))
+        kept-qs (mapv (fn [{:keys [questions text]}] {:id (first questions) :text text}) kept)
+        settled (mapv #(cond-> {:id (:id %) :source :reconciled :settled-by (:settled-by %)}
+                         (:by %)         (assoc :by (:by %))
+                         (:applied-in %) (assoc :applied-in (:applied-in %)))
+                      settled)
+        ordered (mapv #(cond-> {:id (:id %) :answer (:answer %)}
+                         (text-of (:id %)) (assoc :text (text-of (:id %))))
+                      ordered)]
+    ;; Everything that says what the decision still asks is the set's to say, :asks-settled with
+    ;; the rest: carried over from a decision an earlier stop settled, it would hide the questions
+    ;; this set keeps from every reader of standing asks (`posed-questions`, `answered`).
+    (cond-> (dissoc decision :questions :carried-questions :widens :kept-claims :question-claims
+                    :asks-settled)
+      (seq kept-qs) (assoc :questions kept-qs
+                           :asks (str/join "\n\n" (map :text kept-qs)))
+      (seq kept)    (assoc :kept-claims (into [] (comp (keep :claim) (remove str/blank?) (distinct)) kept))
+      (some #(not (str/blank? (str (:claim %)))) kept)
+      (assoc :question-claims (into (sorted-map)
+                                    (keep (fn [{:keys [questions claim]}]
+                                            (when-not (str/blank? (str claim)) [(first questions) (str claim)])))
+                                    kept))
+      (seq settled) (update :settled-questions (fnil into []) settled)
+      (seq ordered) (assoc :ordered-questions ordered)
+      (and (empty? kept-qs) (not (str/blank? (str (:asks decision)))))
+      (assoc :asks-settled true
+             :asks (str "Nothing is left to ask: "
+                        (str/join ", " (remove nil? [(when (seq settled) (str (count settled) " question(s) settled by the person's answers"))
+                                                     (when (seq ordered) (str (count ordered) " ordered to the amender as their answers say"))]))
+                        ".")))))
+
+(defn- asking-record
+  "`rec` as recorded by a stop that puts questions to the person — `texts` theirs: a decision that
+   would proceed (`report/proceeds?`) is recorded as the :ask it ends on, so appending it clears no
+   design the run is still asking about (`one-reconciled-ask`). Any other decision as it is."
+  [rec texts]
+  (if (report/proceeds? rec)
+    (assoc rec :recommend :ask
+           :asks (if (str/blank? (str (:asks rec))) (str/join "\n\n" texts) (:asks rec)))
+    rec))
+
+(defn- all-kept
+  "A reconciled set keeping every question of `chain` as it stands — what two reads yielding no set
+   put to the person (`one-reconciled-ask`), each its own entry."
+  [chain]
+  {:kept    (mapv (fn [{:keys [id claim text]}] {:questions [id] :claim claim :text text}) chain)
+   :settled []
+   :ordered []})
+
+(defn- ordered-findings
+  "The amender's findings for questions a stop ordered to it — `ordered`, each {:id :answer :text?} —
+   each the change the person's answer at :answer orders, filed under `claim` where one is known."
+  [ordered claim]
+  (mapv (fn [{:keys [id answer text]}]
+          (cond-> {:claim     (str "Apply the person's answer at entry " answer " to the question it settles"
+                                   (when text (str ": " text))
+                                   ". Declare each clause you change for it under the design's :held-changes as"
+                                   " {:clause \"<claim>#<n>\" :as :applies-answer :answer " answer "}: a question"
+                                   " still open over the claim holds back any change not declared under :held-changes, and a"
+                                   " :keeps-meaning declaration counts only on a clause a grant holds")
+                   :cites     [(str "entry " answer " — the person's answer, which orders this change (" id ")")]
+                   :claim-ids (if claim [claim] [])
+                   :disputed-n 0}
+            claim (assoc :claim-id claim)))
+        ordered))
+
+(defn- stop-blocker
+  "The one blocker a design run `run-id` appends when it stops at round `iter`, at `decision`, the
+   entry `n`: one question per kept entry of its reconciled set — or, :unreconciled, one per
+   question its chain holds, its card saying they were not cleaned up. `ordered` rides along."
+  [decision n run-id iter kept ordered unreconciled?]
+  (let [qs      (mapv (fn [{:keys [questions text]}] {:ids (vec questions) :text text}) kept)
+        ;; A question that is not one sentence a person reads at a glance is refused on write
+        ;; (`report/one-question?`), and a stop whose blocker is refused asks no one. Such a one is
+        ;; asked by its ids, its own words carried whole as the context it is answered from.
+        long-qs (filterv (complement (comp report/one-question? :text)) qs)
+        asked   (fn [{:keys [ids text]}]
+                  (if (report/one-question? text)
+                    (str/trim (str text))
+                    (str "How do you answer question " (str/join " and " ids)
+                         " of this design review run, worded in full below?")))
+        context (str "The design review run " run-id " stopped at round " iter " (decision entry " n ")"
+                     " for what only you can decide."
+                     (when unreconciled?
+                       (str " These questions were NOT cleaned up against what you already answered:"
+                            " the run could not reconcile them in two reads, so one may repeat a"
+                            " question you answered, or two may ask one decision.")))]
+    (cond-> {:format  :blocker
+             :summary (str context
+                           (str/join (for [{:keys [ids text]} long-qs]
+                                       (str "\n\nQuestion " (str/join " and " ids) ", in full: " (str/trim (str text))))))
+             :after   (str "Your answer is recorded on the ledger; the next design review run reads it"
+                           " before it judges or amends again.")
+             :design-ask (cond-> {:run-id (str run-id) :decision-seq n :questions (mapv :ids qs)}
+                           (seq ordered) (assoc :ordered-questions (vec ordered)))}
+      (= 1 (count qs))  (assoc :needs (asked (first qs)))
+      (< 1 (count qs))  (assoc :questions (vec (map-indexed (fn [i q] {:id (str "q" (inc i)) :question (asked q)}) qs)))
+      unreconciled?     (assoc :unreconciled true))))
+
+(defn- append-stop-blocker!
+  "Append `blocker` to `ledger`, returning its seq, or nil when it could not be written — the
+   refusal said on stderr, since a stop whose blocker is not written has asked no one. Never throws."
+  [[project ws-id] blocker]
+  (when project
+    (try (ws/append-entry! project ws-id {:kind :blocker} (pr-str blocker))
+         (catch Exception e
+           (binding [*out* *err*]
+             (println (str "design-loop: the stop's blocker was not written to " ws-id " — " (ex-message e))))
+           nil))))
+
+(defn- reconcile-twice
+  "`reconcile-asks` over `questions`, read once more when the first read yields no set: the first
+   reconciled set, or the second read's :unreconciled carrying both reads' :why."
+  [questions answers design-seq round]
+  (let [read #(binding [*reconcile-round* (some-> round (update :label str "-" %))]
+                (reconcile-asks questions answers design-seq))
+        r1   (read 1)]
+    (if (= :reconciled (:outcome r1))
+      r1
+      (let [r2 (read 2)]
+        (if (= :reconciled (:outcome r2))
+          r2
+          {:outcome :unreconciled :why (str "first read: " (:why r1) "; second read: " (:why r2))})))))
+
+(defn- with-held-rulings
+  "`decision` with the judge's rulings on `design`'s declared held changes (`held-change-decls`) made
+   what they decide (`held-changes-declared-and-judged`): a declaration refuted is a finding for the
+   amender to put the clause back as granted, never a question; one ruled to alter what the person
+   granted is a finding for the person, weighed as ruled (invalidating where unweighed) and asked;
+   one left without a ruling is :unruled, which stops a proceed. A ruling on no declaration is
+   dropped, and a clause ruled twice keeps its first ruling — weighed the heavier of the two where
+   both say it alters the grant. Untouched when `design` declares none."
+  [decision design]
+  (let [decls (held-change-decls design)]
+    (if (or (empty? decls) (not (:format decision)))
+      (cond-> decision (:format decision) (dissoc :held-change-rulings))
+      (let [;; One ruling per clause, the first; two that both say it alters the grant weigh it
+            ;; the heavier — an unweighed one read :invalidating.
+            ruled    (vals (reduce (fn [m r]
+                                     (let [had (m (:clause r))]
+                                       (cond
+                                         (not (decls (:clause r))) m
+                                         (not had)                 (assoc m (:clause r) r)
+                                         (= :alters-grant (:ruling had) (:ruling r))
+                                         (let [ws [(:weight had) (:weight r)]]
+                                           (if (or (every? some? ws) (some #{:invalidating} ws))
+                                             (assoc-in m [(:clause r) :weight] (reduce heavier ws))
+                                             (update m (:clause r) dissoc :weight)))
+                                         :else m)))
+                                   (sorted-map) (:held-change-rulings decision)))
+            unruled  (remove (into #{} (map :clause) ruled) (sort (keys decls)))
+            id-of    (comp first clause-ref :clause)
+            refuted  (for [{:keys [clause why] :as r} ruled :when (= :refuted (:ruling r))]
+                       {:claim-id (id-of r)
+                        :claim (str "[" clause "] was changed declared "
+                                    (name (:as (decls clause))) ", and the judge refuted it"
+                                    (when-not (str/blank? why) (str ": " why))
+                                    ". Put the clause back as the person granted it.")
+                        :cites [(str "held_change_rulings " clause)]})
+            text-of  #(let [{:keys [clause why]} %] (str "May [" clause "] change as the amendment has it? " why))
+            altered  (for [{:keys [clause why weight] :as r} ruled :when (= :alters-grant (:ruling r))]
+                       (cond-> {:claim-id (id-of r) :for-person true
+                        :weight (or weight :invalidating)
+                        :claim (str "[" clause "] changes what the person granted"
+                                    (when-not (str/blank? why) (str ": " why)))
+                        :cites [(str "held_change_rulings " clause)]}
+                         (nil? weight) (assoc :weight-missing true)))]
+        (cond-> (assoc decision :held-change-rulings (vec ruled))
+          (seq unruled)
+          (update :unruled #(vec (sort (into (set %) unruled))))
+
+          (and (seq refuted) (= :proceed (:recommend decision)))
+          (assoc :recommend :amend)
+
+          (seq refuted)
+          (update :findings (fnil into []) refuted)
+
+          (seq altered)
+          (as-> d (let [qs   (:questions d)
+                        new  (mapv (fn [r] {:id "" :text (text-of r)})
+                                   (filter #(= :alters-grant (:ruling %)) ruled))
+                        asks (str/trim (str (:asks d)))
+                        ;; Each altered clause is a question of its own, numbered past the judge's
+                        ;; own — none when it asked nothing — so a stop can settle, order or keep
+                        ;; each apart (`one-reconciled-ask`).
+                        base (into (vec qs) (cond (seq qs)                []
+                                                  (not (str/blank? asks)) [{:id "q1" :text asks}]
+                                                  :else                   []))
+                        own  (numbered new #{} (map :id base))]
+                    (-> d
+                        (assoc :recommend :ask)
+                        ;; Each altered clause's finding is that clause's question's, by its id.
+                        (update :findings (fnil into []) (map #(assoc %1 :question (:id %2)) altered own))
+                        (assoc :asks (if (str/blank? asks) (str/join "\n\n" (map :text new)) asks))
+                        (assoc :questions (into base own))))))))))
+
+(defn- with-amend-questions
+  "`answers` (`answered`) with `qs`, the lines the run's last amend stage could not repair
+   (`amend-questions`), joined to the standing ask's open questions under fresh ids — so this
+   round's judge keeps or settles each, and one it does neither is carried (`questions-carried`).
+   With no standing ask they open one at `asked-at`, the decision the amend stage worked from."
+  [answers qs asked-at]
+  (if (empty? qs)
+    answers
+    (let [asked (or (:asked answers) (cond-> {:asks ""} asked-at (assoc :seq asked-at)))
+          fresh (numbered (mapv (fn [t] {:id "" :text t}) qs) #{}
+                          (concat (map :id (:questions asked)) (map :id (:pending-settlements answers))))]
+      (assoc (or answers {}) :asked
+             (-> asked
+                 (update :questions (fnil into []) fresh)
+                 (update :asks #(str/trim (str % "\n\n" (str/join "\n" (map :text fresh))))))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   design-decision!
@@ -4684,7 +5391,7 @@
    {:outcome :code-moved :answer <the decision>} instead. Either way a round whose tree moved carries
    `:tree-moved` (`tree-moved`), for the report; the caller takes it off before appending."
   [{:keys [cwd code-cwd run-id label disputes design settled listing subject-identities
-           reviewer prior stale executed budget] :as opts}]
+           reviewer prior stale executed budget amend-questions asked-at] :as opts}]
   (if-let [[project ws-id :as ledger] (ledger-of opts)]
     (if-let [design (or design (newest-design project ws-id))]
       (or (unverified-premise project ws-id design)
@@ -4723,7 +5430,8 @@
                           :stale    stale
                           :executed executed
                           :levels   levels
-                          :answers  (answered project ws-id design run-id)
+                          :answers  (with-amend-questions (answered project ws-id design run-id)
+                                                          amend-questions asked-at)
                           :relation-prior prior-rs
                           :hot      (hot-areas design (lineage-entries project ws-id design))
                           :fixed    (generation-fixed project ws-id design)
@@ -4739,7 +5447,7 @@
                                                           (health-ids design baseline) (:intent asking)
                                                           (into #{} (keep :id) (model/claims design))
                                                           premises)]
-                             (cond-> d
+                             (cond-> (with-held-rulings d design)
                                (and (seq premises) (:format d) (:seq baseline))
                                (assoc :premise-baseline (:seq baseline)))))
                 result   (-> (judge-round! (assoc round :prompt prompt))
@@ -4977,18 +5685,36 @@
             (assoc :contended true))
           written)))))
 
+(defn- operating-on
+  "`ctx` carrying `n`, the decision entry its round operates on — the one it appended, or the one it
+   took from the ledger, an earlier run's included — as `[:carry :decision-seq]`: the carry is all a
+   round hands the next, and the run's end reads it (`run-decision`), so a run that never appends a
+   decision of its own still names the one whose questions it holds. Untouched for nil."
+  [ctx n]
+  (cond-> ctx n (assoc-in [:carry :decision-seq] n)))
+
 (defn- with-appended
   "`ctx` naming the entry `append!` answered it wrote, as `:appended-seq` — or, for a judgement the
    round took from the ledger (`reused-answer`), the entry it took, as `:reused-seq`; or what the
-   ledger refused, as `:append-refused`. A judgement refused because its goal was replaced while
+   ledger refused, as `:append-refused`. Either entry is the one the run now operates on
+   (`operating-on`). A judgement refused because its goal was replaced while
    the round read it ends the run `:goal-superseded`, standing's word for a record whose goal moved,
    whatever the round would have ended or gone on as: every later round would write the same
    citation to the same refusal, and a status read as banked would be one the ledger does not
-   hold. Untouched when nothing was appended."
+   hold. Untouched when nothing was appended.
+
+   An entry the round appended holds the lines its run's last amend stage could not repair
+   (`amend-questions`) — its judge read them, or its stop reconciled them — so the carry lets them go
+   then, and only then: a round that appended nothing (an outcome, a refused append, a judgement
+   taken from the ledger) leaves them in the chain for the next judge or the run's end
+   (`end-of-run-ask!`)."
   [ctx answer]
   (cond
-    (:reused answer)  (assoc ctx :reused-seq (:seq answer))
-    (:seq answer)     (assoc ctx :appended-seq (:seq answer))
+    (:reused answer)  (operating-on (assoc ctx :reused-seq (:seq answer)) (:seq answer))
+    (:seq answer)     (operating-on (-> ctx
+                                        (assoc :appended-seq (:seq answer))
+                                        (update :carry dissoc :amend-questions))
+                                    (:seq answer))
     (:refused answer) (cond-> (assoc ctx :append-refused (:refused answer))
                         (= :goal-superseded (get-in answer [:refused :reason]))
                         (assoc :status :goal-superseded))
@@ -5402,6 +6128,28 @@
                              (keep #(when (= intent (get-in % [:intent :seq])) (:seq %))
                                    (ws/entries-of project ws-id kind))))]
     (in-span project ws-id (filterv (comp seqs seq-key) (ws/entries-of project ws-id judged)))))
+
+(defn- orders-standing
+  "Every question an earlier stop over `design`'s lineage ordered to the amender: each its
+   decision's :ordered-questions entry {:id :answer :text?} with the decision it was ordered at
+   (:decision) and, once a design of the lineage was appended after that decision, the newest such
+   (:applied-in) — `design` itself when it is that newest. [] when the ledger cannot be read.
+
+   What a stop's reconciling read is shown beside the person's words (`reconcile-prompt`): an order
+   reads the person's answer as deciding a question, and the amender applies it unasked, so a later
+   question about the same decision — a judge raising it afresh, or ruling the applied change one
+   the answer never ordered — is the ordered one come back, and is settled by that answer."
+  [[project ws-id] design]
+  (if-not (and project (:seq design))
+    []
+    (try
+      (into [] (mapcat (fn [d]
+                         (let [after (when (> (long (:seq design)) (long (:seq d))) (:seq design))]
+                           (for [o (:ordered-questions d) :when (:answer o)]
+                             (cond-> (assoc (select-keys o [:id :answer :text]) :decision (:seq d))
+                               after (assoc :applied-in after))))))
+            (sort-by :seq (lineage-of project ws-id :design-decision :design-seq design)))
+      (catch Exception _ []))))
 
 ;; ---------------------------------------------------------------------------
 ;; Hot areas — where findings keep landing across a design's rounds and runs
@@ -5820,7 +6568,7 @@
             "    phase.\n"
             "  - ASK, when whether that class is acceptable is the intent's question and not\n"
             "    yours: dispute the numbered line as one only a person can answer, naming the\n"
-            "    class. The judge is asked again with it, and may stop for the person."))
+            "    class. The judge is asked again with it, and may keep it for the person."))
      (interface-block interfaces by-hand))))
 
 (defn- restated-area-block
@@ -6363,6 +7111,11 @@
        "that requires it. Before you write or extend one, search all three for members,\n"
        "and cite each search in :read-at. A list closed over the namespace alone has\n"
        "lost the next round to the member its tests or its requirers held.\n\n"
+       "A MEMBER MISSING FROM AN INVENTORY IS YOURS. A finding that an inventory —\n"
+       "launchers, routes, files, readers — misses a member whose class is unchanged is\n"
+       "a derivable repair, never the person's: add the member, or restate the\n"
+       "inventory as the class it stands for, naming the law that checks it where one\n"
+       "can. Prefer the class: the next member is then not a finding.\n\n"
        "A RULE AT THE WRONG LEVEL IS WRONG WHEREVER IT IS USED. When a finding names a\n"
        "placement or stratification conflict — a part depends on a rule that lives\n"
        "above that part's level — the conflict belongs to the rule, not to the site the\n"
@@ -7737,10 +8490,16 @@
          {:id id :seq n :ws-id ws-id :moved moved})))
 
 (defn- newest-judgement
-  "The newest `judged` entry on the ledger naming `subject` under `seq-key`, or nil."
+  "The newest `judged` entry on the ledger naming `subject` under `seq-key`, or nil. A design
+   decision is read as a fresh one is parsed (`weighed`): a finding it routes to the person and left
+   unweighed — one recorded before findings carried weights — is :invalidating and :weight-missing,
+   so a judgement a round takes from the ledger stops the run as the same judgement freshly read
+   would (`person-findings-weighed`)."
   [[project ws-id] judged seq-key subject]
   (when (and project (:seq subject))
-    (last (filter #(= (:seq subject) (seq-key %)) (ws/entries-of project ws-id judged)))))
+    (let [j (last (filter #(= (:seq subject) (seq-key %)) (ws/entries-of project ws-id judged)))]
+      (cond-> j
+        (and (= :design-decision judged) (seq (:findings j))) (update :findings weighed)))))
 
 (defn- why-judged-again
   "Why round 1 asks a judge about `subject` rather than taking `j`, the newest judgement of it on
@@ -7768,7 +8527,9 @@
      :superseded    a later record answers `subject`
      :retracted     `j`'s subject was retracted
      :answered      a person answered a blocker parked after `j` — the question a round stops on
-                    reaches them as one — so the judge reads that answer, never `j` again
+                    reaches them as one — or wrote a note after it, which is their words like any
+                    other reply (`answered`), or, over a design, wrote any entry `answered` reads as
+                    theirs, so the judge reads that answer, never `j` again
      :passed        `j` would let the record through — a proceed, a review that holds — which is
                     never taken: what it may clear is a judge's to decide afresh
 
@@ -7792,8 +8553,14 @@
       :superseded
       (some #(= n (get-in % [:retracts :seq])) (ws/entries-of project ws-id :retraction))
       :retracted
-      (some #(and (> (long (or (:blocker-seq %) 0)) (long (:seq j))) (not= :nido (:by %)))
-            (ws/entries-of project ws-id :blocker-answered))
+      (or (some #(and (> (long (or (:blocker-seq %) 0)) (long (:seq j))) (not= :nido (:by %)))
+                (ws/entries-of project ws-id :blocker-answered))
+          (some #(> (long (:seq %)) (long (:seq j))) (person-notes project ws-id))
+          ;; Over a design, every entry of the person's `answered` reads — an approval, a filing,
+          ;; an intent they rewrote included — is their word since.
+          (and (= :design (:format subject))
+               (some #(> (long (:seq %)) (long (:seq j)))
+                     (:words (try (answered project ws-id subject) (catch Exception _ nil))))))
       :answered
       (not (stands? j))                                              :passed)))
 
@@ -7857,12 +8624,15 @@
    readings were shown one standing ask and each carries every open id (`questions-carried`), so an
    id they share is one question — unless both numbered a question of their own to it, when the
    reading before's is renumbered. One worded alike by both is kept once. What either added to the
-   standing ask stays in :widens."
+   standing ask stays in :widens. A standing question this reading settled (:settled-questions) is
+   not posed again for the reading before having kept it."
   [record ask]
   (let [fresh   (set (:widens record))
         before  (set (:widens ask))
+        settled (into #{} (map :id) (:settled-questions record))
         [qs ws] (reduce (fn [[acc ws] q]
                           (cond
+                            (and (settled (:id q)) (not (before (:id q)))) [acc ws]
                             (some #(= (:text q) (:text %)) acc) [acc ws]
                             (some #(= (:id q) (:id %)) acc)
                             (if (fresh (:id q))
@@ -7903,10 +8673,71 @@
                   (= about (into #{} (concat (:asks-about ask) (:about ask))))
                   (= (person-checks record) (vec (:checks ask)))))))
 
+(defn- heavier
+  "The heavier of two weights: :invalidating over :detail over none."
+  [a b]
+  (if (some #{:invalidating} [a b]) :invalidating (or a b)))
+
+(defn- carried-weights
+  "The weight `record` gives each question it puts to the person, `{question-id weight}`: the
+   heavier of its person-bound findings' weights that name the question (:question,
+   `question-of-findings`). A finding naming no question weighs none of them."
+  [record]
+  (transduce (comp (filter #(and (:for-person %) (:weight %) (:question %)))
+                   (map (juxt :question :weight)))
+             (completing (fn [m [k w]] (update m k heavier w)))
+             {} (:findings record)))
+
+(defn- question-claims
+  "The claims `record`'s person-bound findings are filed on, by the question each names
+   (:question): `{question-id [claim-id]}`."
+  [record]
+  (reduce (fn [m {:keys [question claim-id]}]
+            (cond-> m (and question (not (str/blank? (str claim-id))))
+                    (update question (fnil (comp vec distinct conj) []) (str claim-id))))
+          {} (filter :for-person (:findings record))))
+
+(defn- ask-still-open
+  "`ask`, the standing ask the reading before made (`carried-ask`), as `record`, the reading after
+   it, leaves it open: the questions `record` settled by a person's entry (its :settled-questions)
+   are not carried, and nil once it holds none. Its :weights are by question (`carried-weights`),
+   so a question `record` settled weighs nothing after it, whatever claim it shares with one still
+   open. The claims its person-bound findings were filed on (:about) are by question too
+   (:about-by, `question-claims`): a claim is kept while a question still open is about it. A claim
+   a finding naming no question filed, and what the judge said the ask is about (:asks-about, which
+   it names for the whole ask and not by question), are kept only where `record` still holds them
+   open — the claims it files for the person or asks about — and whole where it holds none open."
+  [ask record]
+  (let [gone (into #{} (map :id) (:settled-questions record))
+        own  (set (:widens ask))
+        qs   (vec (:questions ask))
+        left (filterv #(or (own (:id %)) (not (gone (:id %)))) qs)
+        cid  #(first (str/split (str %) #"#"))
+        open (into #{} (map cid) (concat (:asks-about record)
+                                         (keep #(when (:for-person %) (:claim-id %))
+                                               (:findings record))))
+        only (fn [a k] (if (contains? a k)
+                         (assoc a k (if (map? (k a))
+                                      (into {} (filter (comp open cid key)) (k a))
+                                      (filterv (comp open cid) (k a))))
+                         a))
+        by     (:about-by ask)
+        linked (into #{} (mapcat val) by)
+        mine   (into #{} (mapcat #(get by (:id %))) left)
+        about? #(or (mine %) (and (not (linked %)) (or (empty? open) (open (cid %)))))]
+    (cond (or (empty? qs) (= left qs)) ask
+          (seq left) (cond-> (-> (assoc ask :questions left :asks (str/join "\n\n" (map :text left)))
+                                 (cond-> (contains? ask :weights) (update :weights select-keys (map :id left))
+                                         (contains? ask :about-by) (update :about-by select-keys (map :id left))
+                                         (contains? ask :about)    (update :about #(filterv about? %))))
+                       (seq open) (only :asks-about))
+          :else      nil)))
+
 (defn- carried-ask
   "The :ask an earlier quiet round of this run made of `subject`, the same record, as
-   `{:seq :asks :about :asks-about :checks :questions :widens}` — the entry, its question, the ids it
-   filed :for-person, what it is about (`asked-about`), the checks those were filed under
+   `{:seq :asks :weights :about :about-by :asks-about :checks :questions :widens}` — the entry, its
+   question, each question's weight (`carried-weights`), the ids it filed :for-person and those by
+   question (`question-claims`), what it is about (`asked-about`), the checks those were filed under
    (`person-checks`) and its questions by id (`questions-carried`) — or nil. A
    second reading pairs per claim, so without this its recommendation replaces the ask's with
    nothing to show the person was owed a question."
@@ -8092,8 +8923,10 @@
    `ask` is the standing ask the reading before made of this record (`carried-ask`). A reading
    that recommends anything else is kept with :unpaired-recommend `{:was :ask :seq :asks}`, and
    carries the ask's question in its own :asks — the claims agreeing does not answer it, and a
-   judge never shown the question cannot have. A reading that asks too, in other words, is kept
-   with :paired-ask `{:seq :asks}`, and its :asks is its own question followed by the ask's, said
+   judge never shown the question cannot have. A reading that asks too is kept with :paired-ask
+   `{:seq :asks}` — :agreed, its :asks its own, where it asks in the same words — so the weight
+   the reading before gave the ask stands (`invalidating?`). In other words, its :asks is its own
+   question followed by the ask's, said
    to be the reading before's: no two judges word one question alike, so wording cannot tell the
    same question from two — and one only the reading before raised, dropped, never reaches the
    person. What can is what each is about: where both ask about the same claims under the same
@@ -8102,11 +8935,14 @@
    earlier wording stays in the :paired-ask. Either way the reading's :questions hold the ask's too
    (`with-questions-of`). And an id the ask filed
    :for-person is never :read-once: the person's answer settles it, and no further reading can
-   change that the run stops for them."
+   change that the run stops for them. A question of the ask this reading settled by a person's
+   entry (its :settled-questions) is not carried, nor the weight or claim it was about: the ask
+   pairs over what it still holds (`ask-still-open`), and is none once it holds nothing."
   [record holds? {:keys [standing single owed settled knock-ons carried prior asked unread-amendment? held ask accepted]}]
   (if-not (:format record)
     record
-    (let [ruled     (rulings record)
+    (let [ask       (ask-still-open ask record)
+          ruled     (rulings record)
           judge     (:judged-by record)
           found     (into #{} (mapcat refuted-ids) (:findings record))
           overrides (vec (for [[id {:keys [ws-id] n :seq}] (sort-by key settled)
@@ -8167,18 +9003,30 @@
                            (cond-> {:clause k :seq n}
                              (and inferred? executes? observed?)
                              (assoc :by-inference true))))
+          heavy?    (some #{:invalidating} (vals (:weights ask)))
           was-ask   (when (and ask (not= :ask (:recommend record)))
-                      (cond-> {:was :ask :asks (:asks ask)} (:seq ask) (assoc :seq (:seq ask))))
+                      (cond-> {:was :ask :asks (:asks ask)}
+                        (:seq ask) (assoc :seq (:seq ask))
+                        heavy?     (assoc :invalidating true)))
           own-asks  (str/trim (str (:asks record)))
-          also-ask  (when (and ask (= :ask (:recommend record))
-                               (not (str/blank? (:asks ask))) (not= own-asks (str/trim (:asks ask))))
+          ;; Every reading that asks over a held ask pairs with it, in whatever words — the same
+          ;; ones included — so the weight the readings before gave it stands on this one.
+          same?     (and ask (= own-asks (str/trim (str (:asks ask)))))
+          also-ask  (when (and ask (= :ask (:recommend record)) (not (str/blank? (:asks ask))))
                       (cond-> {:asks (:asks ask)}
                         (:seq ask)                    (assoc :seq (:seq ask))
-                        (and (not (str/blank? own-asks)) (asks-the-same? record ask))
-                        (assoc :agreed true)))
+                        (or same? (and (not (str/blank? own-asks)) (asks-the-same? record ask)))
+                        (assoc :agreed true)
+                        heavy? (assoc :invalidating true)))
           before-it (str "The reading before this one"
                          (when (:seq ask) (str " (entry " (:seq ask) ")")))]
       (cond-> record
+        ;; One question both readings put to the person is weighed the heavier of the two.
+        (and (= :ask (:recommend record)) (seq (:weights ask)))
+        (update :findings (fn [fs] (mapv #(if-let [w (and (:for-person %) (get (:weights ask) (:question %)))]
+                                            (update % :weight heavier w)
+                                            %)
+                                         fs)))
         (or was-ask also-ask)            (with-questions-of ask)
         (and (or was-ask also-ask) (seq (asked-about record ask)))
         (assoc :asks-about (asked-about record ask))
@@ -8189,6 +9037,7 @@
         also-ask                         (assoc :paired-ask also-ask
                                                 :asks (cond
                                                         (str/blank? own-asks) (:asks ask)
+                                                        same?                 own-asks
                                                         (:agreed also-ask)
                                                         (str own-asks "\n\n" before-it
                                                              " asked this too, about the same claims.")
@@ -8444,14 +9293,19 @@
                              (seq (:read-once record))      (assoc :read-once (vec (:read-once record)))
                              (:amendment-read-once record)  (assoc :amendment true)))
       (assoc-in [:carry :quiet]
-                (let [before (carried-ask ctx subject)
+                (let [before (cond-> (carried-ask ctx subject)
+                               (= :ask (:recommend record)) (ask-still-open record))
                       ask    (if (= :ask (:recommend record))
                                (cond-> {:asks  (:asks record)
+                                        :weights (merge-with heavier (:weights before) (carried-weights record))
                                         :about (into [] (distinct)
                                                      (concat (into [] (comp (filter :for-person) (keep :claim-id)
                                                                             (map str))
                                                                    (:findings record))
                                                              (:about before)))}
+                                 (seq (merge (:about-by before) (question-claims record)))
+                                 (assoc :about-by (merge-with (comp vec distinct concat)
+                                                              (:about-by before) (question-claims record)))
                                  at                        (assoc :seq at)
                                  (seq (person-checks record))
                                  (assoc :checks (vec (sort (distinct (concat (person-checks record)
@@ -10193,9 +11047,24 @@
    "decision for them, whoever ordered it: leave the claim as it stands and put the\n"
    "line under :out-of-reach. So is one that changes "
    (if-let [g (seq (:granted held))] (str/join ", " (map #(str "[" % "]") g)) "no claim")
-   ", which a grant\nholds at its text, or narrows or drops "
+   ", which a grant\nholds at its text, without declaring it — or narrows or drops "
    (if-let [a (seq (:authored held))] (str/join ", " (map #(str "[" % "]") a)) "no claim")
    ", which a person wrote.\nAn amendment seen making one is refused.\n\n"
+   (when (seq (:granted held))
+     (str "A CLAUSE A GRANT HOLDS MAY CHANGE ONLY DECLARED. Changing a held clause —\n"
+          "clause <n> of a claim, from 1, cut at each sentence or semicolon — is allowed\n"
+          "where you declare it, one entry per changed clause, under the design's\n"
+          ":held-changes:\n"
+          "  {:clause \"<claim>#<n>\" :as :keeps-meaning}   the meaning the person granted\n"
+          "                                               is unchanged — a rewording\n"
+          "  {:clause \"<claim>#<n>\" :as :applies-answer :answer <entry>}\n"
+          "                                               a person's answer at that entry\n"
+          "                                               orders this change\n"
+          "This holds of a held clause a person also wrote, or a question stands over: declared,\n"
+          "its change goes to the next judge, not back.\n"
+          "The next judge rules each declaration; one it refutes goes back as granted. An\n"
+          "undeclared change to a held clause is refused back to you once, naming the\n"
+          "clause; still undeclared, nido puts it back and the finding stays yours.\n\n"))
    "THE CURRENT DESIGN:\n\n" (pr-str (ws/unstamp design))
    (when baseline
      (str "\n\nTHE BASELINE IT CITES:\n\n" (pr-str (ws/unstamp baseline))))
@@ -10318,8 +11187,9 @@
    "of the intent, a follow-up ref someone has to file, a scope decision. Narrowing\n"
    "the scope, dropping what the intent asks\n"
    "for, or reversing a decision the record's :open states is answering it, and you\n"
-   "do not settle it. nido stops and asks the person with that line attached; no\n"
-   "judge round is spent re-deriving what you already said.\n"
+   "do not settle it. The line joins the run's open questions as you wrote it, and the\n"
+   "run goes on: the next judge keeps it for the person or settles it by an entry of\n"
+   "theirs. Naming a line out of reach stops nothing, and leaving it out keeps nothing going.\n"
    "An objection with no reason is dropped, under either key.\n\n"
    "Write EDN to:\n\n  " out-path "\n\n"
    "  {:record       <the COMPLETE superseding design — every field, not a diff>\n"
@@ -10377,19 +11247,18 @@
      :decided (into (report/accepted-unchecked-ids design) granted)}))
 
 (defn- person-entry-since?
-  "Whether anything a person writes is on the ledger after entry `n`: a design they wrote, an
-   approval, a filing, an intent, a baseline or retraction no run appended, or a grant or answer
-   to a blocker that is their own word (`persons-word?`; `ws/unspent-grants` reads a person's
-   grant the same way)."
-  [project ws-id n]
-  (let [after?  #(> (long (or (:seq %) 0)) (long n))
-        amended (ws/amended-seqs project ws-id)
-        of      #(filter after? (ws/entries-of project ws-id %))]
+  "Whether anything a person writes is on the ledger after entry `n`: any of the person's entries
+   `answers` (`answered`) carries as :words — a design they wrote, an approval, a note, an answer to
+   a blocker that is their own word, an intent they rewrote, a filing — or what is theirs and no
+   reply to a design: a baseline or retraction no run appended, or a grant that is their own word
+   (`persons-word?`; `ws/unspent-grants` reads a person's grant the same way)."
+  [project ws-id answers n]
+  (let [after? #(> (long (or (:seq %) 0)) (long n))
+        of     #(filter after? (ws/entries-of project ws-id %))]
     (boolean
-     (or (some #(written-by-person? amended %) (of :design))
-         (seq (mapcat of [:design-approved :findings :intent]))
+     (or (some after? (:words answers))
          (some #(nil? (:run-id %)) (mapcat of [:baseline :retraction]))
-         (some #(persons-word? project ws-id %) (mapcat of [:blocker-answered :grant]))))))
+         (some #(persons-word? project ws-id %) (of :grant))))))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :map]]}
   unanswered-ask
@@ -10404,15 +11273,16 @@
   (when (and project ws-id)
     (try
       (when-let [design (newest-design project ws-id)]
-        (when-let [{n :seq} (:asked (answered project ws-id design))]
-          (let [a (ws/entry-at-seq project ws-id n)]
+        (when-let [answers (let [a (answered project ws-id design)] (when (:asked a) a))]
+          (let [n (get-in answers [:asked :seq])
+                a (ws/entry-at-seq project ws-id n)]
             (when (and (= :ask (:recommend a))
                        (:run-id a)
                        (empty? (:read-once a))
                        (not (:amendment-read-once a))
                        (or (= (:design-seq a) (:seq design))
                            (and (= (:run-id a) (:run-id design)) (< (long (:seq design)) (long n))))
-                       (not (person-entry-since? project ws-id n)))
+                       (not (person-entry-since? project ws-id answers n)))
               (cond-> {:seq n :of (:design-seq a) :run-id (:run-id a) :design-seq (:seq design)
                        :asks (:asks a)}
                 (:code-identity a) (assoc :code-identity (:code-identity a)))))))
@@ -10439,19 +11309,6 @@
     :consequence (str "This question is closed here; if the run ends still asking, it asks you again"
                       " then.")}])
 
-(defn- run-asked-blocker
-  "The blocker parking `decision`, an :ask the ledger holds at `n`, while run `run-id` goes on
-   amending in round `iter`."
-  [decision n run-id iter]
-  {:format       :blocker
-   :summary      (str "A design review run asked this in round " iter " (entry " n "), and is still"
-                      " amending what it can repair without you:\n\n" (str/trim (str (:asks decision))))
-   :needs        "Should this design run stop, or go on amending while the question waits?"
-   :after        (str "The run reads your answer at its next round. Stop ends it there; words answer the"
-                      " question, and its next judge reads them.")
-   :options      run-asked-options
-   :standing-ask {:run-id (str run-id) :decision-seq n}})
-
 (defn- run-asked-blockers
   "This ledger's blockers parked over run `run-id`'s asks, oldest first."
   [project ws-id run-id]
@@ -10475,76 +11332,184 @@
   (boolean (and (picked answer)
                 (:standing-ask (ws/entry-at-seq project ws-id (:blocker-seq answer))))))
 
-(defn- park-run-ask!
-  "Park the :ask at `n` as a blocker, unless one this run parked is still open or was answered with
-   a pick. Never throws."
-  [[project ws-id] decision n run-id iter]
-  (when (and project n run-id (= :ask (:recommend decision)))
-    (try
-      ;; Open, or answered with a pick: either way the person has this run's question in hand.
-      (when-not (some #(let [a (answer-to project ws-id %)] (or (nil? a) (picked a)))
-                      (run-asked-blockers project ws-id run-id))
-        (ws/append-entry! project ws-id {:kind :blocker} (pr-str (run-asked-blocker decision n run-id iter))))
-      (catch Exception _ nil))))
+(defn- run-decision
+  "The :design-decision run `run-id` operates on at its end `final`: the newer of the newest one it
+   appended (stamped with its id, or nested in it as :within-run) and the one its rounds last used
+   (`operating-on` — appended, reused as a standing judgement, or an earlier run's that
+   `ordered-first` handed its amender). A run whose rounds only reused an earlier run's decision
+   appended none of its own, and its questions are that decision's. Nil when it used none."
+  [[project ws-id] run-id final]
+  (let [decisions (ws/entries-of project ws-id :design-decision)
+        mine?     #(= (str run-id) (str (or (:within-run %) (:run-id %))))
+        used      (get-in final [:carry :decision-seq])]
+    (->> [(last (filter mine? decisions))
+          (when used (some #(when (= used (:seq %)) %) decisions))]
+         (remove nil?)
+         (sort-by :seq)
+         last)))
 
-(defn- stopped-by-person
-  "`ctx` ended :asked because a person picked Stop on a blocker this run parked, or nil. Its record
-   is the run's newest decision still asking — the reading the run left, which a later round may
-   have taken after an amendment answered what the blocker's decision found — and the blocker's own
-   decision only when no such decision can be read."
-  [ctx [project ws-id] run-id]
-  (when (and project run-id (< 1 (long (or (:iter ctx) 1))))
-    (when-let [b (some #(when (some-> (answer-to project ws-id %) picked (= stop-label)) %)
-                       (run-asked-blockers project ws-id run-id))]
-      (let [newest (try (some->> (ws/entries-of project ws-id :design-decision)
-                             (filter #(and (= (str run-id) (str (or (:within-run %) (:run-id %))))
-                                           (= :ask (:recommend %))))
-                             (keep :seq)
-                             seq
-                             (apply max))
-                        (catch Exception _ nil))
-            n      (or newest (get-in b [:standing-ask :decision-seq]))]
-        (assoc ctx :record (ws/entry-at-seq project ws-id n) :findings [] :status :asked
-               :control :escalate :asked-by :person :asked-seq n :reused-seq n)))))
+(defn- held-questions
+  "Every question design run `run-id` still holds over `decision`, the decision it operates on, read
+   against `design`: the decision's chain (`chain-questions`, with the person's answers to the run —
+   `answered`, and the orders standing over the design) and `lines`, what its last amend stage could
+   not repair and no judge has read, numbered after them. `{:answers :chain}`.
 
-(defn- reposed-twice?
-  "Whether `decision` re-poses the question chain the decision run `run-id` appended before it also
-   re-posed (:reasks, `reasked`), and no person picked Let it run on a blocker this run parked.
+   The one derivation of what a run holds open, read by both exits its questions can leave by — a
+   round's stop and the run's end — so neither sees fewer questions than the run holds."
+  [[project ws-id :as ledger] run-id design decision lines]
+  (let [answers (some-> (try (answered project ws-id design run-id) (catch Exception _ nil))
+                        (assoc :orders-standing (orders-standing ledger design)))
+        posed   (chain-questions decision answers)]
+    {:answers answers
+     :chain   (into posed
+                    (map (fn [q] (assoc q :claim nil)))
+                    (numbered (mapv (fn [t] {:id "" :text t}) lines) #{} (map :id posed)))}))
 
-   A re-posed question is one the amender's repairs did not settle, and a third round of them goes on
-   repairing around a question only the person answers — growing, as often as not, the very thing it
-   asks about. Never throws; false when the ledger cannot be read."
-  [[project ws-id] decision run-id]
+(defn- already-asked?
+  "Whether the questions of `decision` already stand before the person: run `run-id` appended its
+   stop blocker, or a blocker over `decision` is still unanswered — a standing ask a run ends on
+   without judging (`asked-standing`) is that earlier run's, and asking it again would put one
+   question twice. A blocker a person has written after (`answers`' :words — a note, an approval,
+   a design they wrote) is answered in their words, though nobody answered the blocker itself."
+  [project ws-id run-id decision answers]
   (boolean
-   (when (and project run-id (:reasks decision))
-     (try
-       (let [before (->> (ws/entries-of project ws-id :design-decision)
-                         (filter #(and (= (str run-id) (str (:run-id %))) (not= (:seq %) (:seq decision))))
-                         (sort-by :seq)
-                         last)]
-         (and (= (:reasks decision) (:reasks before))
-              (not-any? #(= go-on-label (some-> (answer-to project ws-id %) picked))
-                        (run-asked-blockers project ws-id run-id))))
-       (catch Exception _ false)))))
+   (some #(or (= (str run-id) (get-in % [:design-ask :run-id]))
+              (and (= (:seq decision) (get-in % [:design-ask :decision-seq]))
+                   (nil? (answer-to project ws-id %))
+                   (not (person-entry-since? project ws-id answers (:seq %)))))
+         (ws/entries-of project ws-id :blocker))))
+
+(defn- record-asked!
+  "Record what a run's end leaves the person: `rec`, the decision as its reconciled set leaves it —
+   unless `holds?`, when `decision`, already on the ledger, holds all of it — and, given `blocker-of`
+   (the decision's seq to the blocker), the one blocker over the decision that holds what it asks.
+   `{:seq n :blocker b}`. Where `rec` could not be written nothing is parked — a blocker over a
+   decision that does not hold its questions asks what no later run reads back — and the answer is
+   `{:unrecorded {:refused r :questions [text …]}}`, for the run to end on (`settle-run-asks!`)."
+  [ledger decision rec holds? blocker-of]
+  (let [written (when-not holds? (append! ledger rec))
+        n       (if holds? (:seq decision) (:seq written))]
+    (if n
+      (cond-> {:seq n}
+        blocker-of (assoc :blocker (append-stop-blocker! ledger (blocker-of n))))
+      {:unrecorded (cond-> {:questions (mapv :text (:questions rec))}
+                     (:refused written) (assoc :refused (:refused written)))})))
+
+(defn- end-of-run-ask!
+  "The stop of design run `run-id` at its end `final`, whatever ended it but convergence — a run
+   converges holding nothing, and a round whose chain holds a question stops for it
+   (`detail-never-interrupts`) rather than converge. Every other end — the engine's (its wall clock,
+   a judge's budget, the cap, a stall, no progress), the record pipeline's own (an amender that
+   failed to launch, was limited, declined or had nothing to do, a tree that moved, an append the
+   ledger refused) and any added later — leaves no next judge to read what the chain holds, so no
+   list of them is kept for one to fall out of. A dry run reads nothing, so it reconciles nothing.
+
+   The run's questions are `held-questions` over the decision it operates on (`run-decision`) and
+   the lines its last amend stage could not repair (`amend-questions`): reconciled, and the blocker
+   appended — every question marked :unreconciled when two reads yield no set, or the kept ones,
+   carrying the ordered ones — unless they already stand before the person (`already-asked?`) or
+   the set keeps none. A reconciled set is recorded whether or not a blocker follows: the decision
+   as the set leaves it (`reconciled-record` — its :settled-questions and :ordered-questions, which
+   `ordered-owed` hands the next run's amender) is appended again when the set changed what it
+   holds, and the blocker is parked over that entry. The blocker's seq.
+
+   Where the decision's questions already stand before the person on another run's blocker, the
+   lines this run's amend stage raised are still this run's to ask: they alone are reconciled and
+   put to the person, the decision's own questions carried on its record as they stand."
+  [[project ws-id :as ledger] run-id final]
+  (when-not (or (= :converged (:status final)) (get-in final [:config :dry-run?]))
+    (let [decision (run-decision ledger run-id final)
+          design   (when decision (ws/entry-at-seq project ws-id (:design-seq decision)))
+          lines    (get-in final [:carry :amend-questions])
+          {:keys [answers chain]}
+          (when decision
+            (held-questions ledger run-id design decision lines))
+          asked?   (when decision (already-asked? project ws-id run-id decision answers))
+          ;; This run's own blocker asked everything it held; another run's asked only the
+          ;; decision's questions, and the lines `held-questions` numbers last are not among them.
+          own?     (and asked? (some #(= (str run-id) (str (get-in % [:design-ask :run-id])))
+                                     (ws/entries-of project ws-id :blocker)))
+          standing (when (and asked? (not own?)) (posed-questions decision))
+          chain    (cond (not asked?) chain
+                         own?         []
+                         :else        (vec (take-last (count lines) chain)))]
+      (when (and decision (seq chain))
+        (let [config  (:config final)
+              r       (reconcile-twice chain answers (:design-seq decision)
+                                       {:cwd (or (:code-cwd config) (:cwd config)) :run-id run-id
+                                        :reviewer (:reviewer config) :budget (:budget config)
+                                        :label "reconcile-at-end"})
+              iter    (or (:iter final) 0)
+              text-of (into {} (map (juxt :id :text)) chain)]
+          (cond
+            ;; Every question the chain holds is put to the person — and recorded first, as the
+            ;; decision the blocker is over, so the next run reads them as asked (`answered`,
+            ;; `unanswered-ask`) and not only off a blocker no run reads back into its chain.
+            (= :unreconciled (:outcome r))
+            (let [standing (when (seq standing)
+                             (mapv (fn [{:keys [id text]}]
+                                     {:id id :text text
+                                      :claim (or (get (:question-claims decision) id) (question-claim decision))})
+                                   standing))
+                  posed (into #{} (map :id) (posed-questions decision))
+                  rec   (asking-record (reconciled-record (dissoc decision :seq :at)
+                                                          (all-kept (into (vec standing) chain)) chain)
+                                       (map :text (into (vec standing) chain)))]
+              ;; A decision already posing every question of the chain holds them as asked.
+              (record-asked! ledger decision rec (every? posed (map :id chain))
+                             #(stop-blocker rec % run-id iter
+                                            (mapv (fn [q] {:questions [(:id q)] :text (:text q)}) chain)
+                                            nil true)))
+            :else
+            (let [qc    (fn [id] (or (get (:question-claims decision) id) (question-claim decision)))
+                  ;; The decision's questions another run's blocker stands over stay on its record.
+                  r'    (cond-> r
+                          (seq standing)
+                          (update :kept #(into (mapv (fn [{:keys [id text]}]
+                                                       {:questions [id] :claim (qc id) :text text})
+                                                     standing)
+                                               %)))
+                  rec   (cond-> (reconciled-record (dissoc decision :seq :at) r' chain)
+                          (seq (:kept r')) (asking-record (map :text (:kept r'))))
+                  held  [:questions :asks :asks-settled :settled-questions :ordered-questions :kept-claims
+                         :question-claims]]
+              (record-asked! ledger decision rec (= (select-keys rec held) (select-keys decision held))
+                             (when (seq (:kept r))
+                               #(stop-blocker rec % run-id iter (:kept r)
+                                              (mapv (fn [o] (cond-> o (text-of (:id o)) (assoc :text (text-of (:id o)))))
+                                                    (:ordered r))
+                                              false))))))))))
 
 (defn ^{:malli/schema [:=> [:cat :any :any :map] :any]}
   settle-run-asks!
-  "Withdraw the blocker run `run-id` left open over one of its asks, unless the run ended :asked on
-   that same question — then it is the question the run hands over. Never throws."
-  [[project ws-id] run-id final]
+  "Settle what run `run-id` leaves asked when it ends, `final` its terminal ctx. A run that ended
+   on anything but convergence with questions its chain still holds stops for the person there
+   (`end-of-run-ask!`): the questions of the decision it operates on are reconciled (`reconcile-twice`) and what
+   the set keeps is put to the person as the run's one blocker (`stop-blocker`), its ordered
+   questions carried on it for the next run — unless the run already appended its blocker. What the
+   set settled and ordered is recorded on the ledger whether or not anything is kept. And a
+   blocker a run of the earlier gate left open over one of its asks is withdrawn, unless the run
+   ended :asked on that same question. Never throws.
+
+   `{:unrecorded {:refused :questions}}` when the decision recording what the run's end asks could
+   not be written (`record-asked!`): nothing was parked, and the run is to end saying so, naming the
+   questions, as a stop whose decision the ledger refused ends `:unrecorded`. Else `{}`."
+  [[project ws-id :as ledger] run-id final]
   (when (and project run-id)
-    (try
-      (doseq [b (run-asked-blockers project ws-id run-id)
-              :when (nil? (answer-to project ws-id b))
-              :let [asked (ws/entry-at-seq project ws-id (get-in b [:standing-ask :decision-seq]))]
-              :when (not (and (= :asked (:status final))
-                              (= (str/trim (str (:asks asked)))
-                                 (str/trim (str (get-in final [:record :asks]))))))]
-        (ws/append-entry! project ws-id {:kind :blocker-answered}
-                          (pr-str {:format :blocker-answered :blocker-seq (:seq b) :by :nido
-                                   :summary (str "The run that asked it ended " (name (:status final))
-                                                 " no longer asking it.")})))
-      (catch Exception _ nil))))
+    (let [asked (try (end-of-run-ask! ledger run-id final) (catch Exception _ nil))]
+      (try
+        (doseq [b (run-asked-blockers project ws-id run-id)
+                :when (nil? (answer-to project ws-id b))
+                :let [asked (ws/entry-at-seq project ws-id (get-in b [:standing-ask :decision-seq]))]
+                :when (not (and (= :asked (:status final))
+                                (= (str/trim (str (:asks asked)))
+                                   (str/trim (str (get-in final [:record :asks]))))))]
+          (ws/append-entry! project ws-id {:kind :blocker-answered}
+                            (pr-str {:format :blocker-answered :blocker-seq (:seq b) :by :nido
+                                     :summary (str "The run that asked it ended " (name (:status final))
+                                                   " no longer asking it.")})))
+        (catch Exception _ nil))
+      (select-keys asked [:unrecorded]))))
 
 (defn- asked-standing
   "`ctx` ended :asked on the question a run left on `ledger` (`unanswered-ask`), launching no judge
@@ -10558,9 +11523,10 @@
       (when (and (:code-identity ask) (= (settled/code-identity worktree) (:code-identity ask)))
         (let [[project ws-id] ledger
               record (ws/entry-at-seq project ws-id (:seq ask))]
-          (assoc ctx :record record :findings [] :status :asked :control :escalate
-                 :asked-by :standing :asked-seq (:seq ask) :standing-ask ask
-                 :judged-seq (:design-seq ask) :reused-seq (:seq ask)))))))
+          (-> (assoc ctx :record record :findings [] :status :asked :control :escalate
+                     :asked-by :standing :asked-seq (:seq ask) :standing-ask ask
+                     :judged-seq (:design-seq ask) :reused-seq (:seq ask))
+              (operating-on (:seq ask))))))))
 
 (defn- outgrown-reading
   "`ctx` ended :worktree-outgrew when the run reads its worktree in place (`:in-place-design` —
@@ -10598,6 +11564,54 @@
                  :switched {:read (:rev read-at) :names now}))
         (outgrown-reading ctx ledger (if read-at (:rev read-at) now)))))
 
+(defn- ordered-owed
+  "What earlier runs over `design`'s lineage ordered an amender and no amendment has accounted for:
+   the :ordered-questions of every decision on that lineage (`lineage-of` — a run's own amendments
+   extend it, so an order recorded on the design a run judged reaches the design it ended on)
+   appended after `design`, and those a design run's stop blocker carried over such a decision —
+   one per question and answer, with the newest decision carrying any, or nil. A design appended
+   after an order is the amendment that applied it, or a person's rewrite: nothing before it is
+   owed. An order whose amender failed, was limited or changed nothing stays owed."
+  [[project ws-id] design]
+  (when (and project (:seq design))
+    (try
+      (let [after  (filterv #(> (long (:seq %)) (long (:seq design)))
+                            (sort-by :seq (lineage-of project ws-id :design-decision :design-seq design)))
+            seqs   (into #{} (map :seq) after)
+            from-b (into [] (comp (map :design-ask)
+                                  (filter #(seqs (:decision-seq %)))
+                                  (mapcat :ordered-questions))
+                         (ws/entries-of project ws-id :blocker))
+            owed   (->> (concat (mapcat :ordered-questions after) from-b)
+                        (reduce (fn [m o] (cond-> m (not (m [(:id o) (:answer o)])) (assoc [(:id o) (:answer o)] o)))
+                                (array-map))
+                        vals vec)
+            newest (or (last (filter #(seq (:ordered-questions %)) after))
+                       (some #(when (some (fn [b] (and (= (:seq %) (get-in b [:design-ask :decision-seq]))
+                                                       (seq (get-in b [:design-ask :ordered-questions]))))
+                                          (ws/entries-of project ws-id :blocker))
+                                %)
+                             (rseq after)))]
+        (when (seq owed) {:decision newest :ordered owed}))
+      (catch Exception _ nil))))
+
+(defn- ordered-first
+  "`ctx` handing an earlier run's ordered questions over `design` (`ordered-owed`) to this run's
+   amender as its first step — before any standing-ask stop and before a judge — or nil: past round
+   1, under repair, or nothing ordered is owed. Each question is the change its person's answer
+   orders (`ordered-findings`); the decision they were ordered at is the round's record, without its
+   :asks-about: what it asked is answered — the orders apply those answers — or stands on its stop's
+   blocker, so the judge's scope over the questions it ordered does not hold the amender back from
+   applying them (`asked-scope`)."
+  [ctx ledger design]
+  (when (and (= 1 (:iter ctx)) (not (get-in ctx [:carry :under-repair])))
+    (when-let [{:keys [decision ordered]} (ordered-owed ledger design)]
+      (-> (assoc ctx :record (-> decision (assoc :recommend :amend) (dissoc :asks-about))
+                 :findings (ordered-findings ordered (question-claim decision))
+                 :judged-seq (:seq design) :reused-seq (:seq decision)
+                 :ordered-first (mapv :id ordered))
+          (operating-on (:seq decision))))))
+
 (defn- run-design-judge-stage
   [ctx]
   (let [{:keys [cwd code-cwd run-id]} (:config ctx)
@@ -10605,8 +11619,8 @@
         ;; Resolved once, so the design checked against the run's tree is the design judged.
         design (when-let [[project ws-id] ledger] (newest-design project ws-id))]
     (or (when-not (ledger-lost ctx ledger)
-          (or (stopped-by-person ctx ledger run-id)
-              (switched-reading ctx :design design)
+          (or (switched-reading ctx :design design)
+              (ordered-first ctx ledger design)
               (asked-standing ctx ledger (or code-cwd cwd))))
         (judge-design ctx design))))
 
@@ -10644,6 +11658,8 @@
                     :code-identity (:code-identity reading)
                     :subject-identities (:subject-identities reading)
                     :label (round-label :design-decision (:iter ctx))
+                    :amend-questions (get-in ctx [:carry :amend-questions])
+                    :asked-at (:seq (:record ctx))
                     :disputes (disputes-for-judge (:history ctx) (:iter ctx) asked)}))
         record (or lost
                    reused
@@ -10674,8 +11690,14 @@
                   (mapv #(assoc % :claim-ids [(:claim-id %)])
                         (drifted-statements design listing (:granted decided)))
                   [])
-        ;; Every append below writes `record`; a reused one is on the ledger already.
-        put!    (fn [ledger record] (if reused (reused-answer reused) (append! ledger record)))
+        ;; Every append below writes `record`; a reused one is on the ledger already — unless the
+        ;; round's stop changed it (`reconciled-record`), which is then written as the round's own,
+        ;; so what a stop settled, ordered or kept is recorded however the judgement was had.
+        put!    (fn [ledger record]
+                  (let [bare #(dissoc % :seq :at :trajectory)]
+                    (cond (not reused)                      (append! ledger record)
+                          (= (bare record) (bare reused))   (reused-answer reused)
+                          :else                             (append! ledger (dissoc record :seq :at)))))
         ;; A derivation check is never spent: no amender can weaken one (`spent`).
         spent-now (spent running (every-pred (complement (into #{} (map str) (report/design-checks design)))
                                              (judged-subjects record)))
@@ -10712,14 +11734,17 @@
         ;; reads. So an append that wrote nothing ends the run :unrecorded, saying what it would
         ;; have ended as, rather than as the status the ledger cannot back — unless the ledger
         ;; refused it because its goal moved, which says why and where to go (`with-appended`).
-        final! (fn [c]
-                 (let [answer (put! ledger (cond-> record (seq traj) (assoc :trajectory traj)))
+        ;; `rec`, where given, is the record the stop left (`reconciled-record`) in place of the round's.
+        final! (fn final!
+                 ([c] (final! c record))
+                 ([c rec]
+                 (let [answer (put! ledger (cond-> rec (seq traj) (assoc :trajectory traj)))
                        c      (with-appended c answer)]
                    (if (or (:seq answer) (= :goal-superseded (:status c)))
                      c
                      (assoc c :status :unrecorded :control :escalate
                             :unrecorded {:would-have-ended (:status c)
-                                         :ledger (when project (str (name project) "/" ws-id))}))))
+                                         :ledger (when project (str (name project) "/" ws-id))})))))
         ;; What the round hands on: to its amender on the last branch below, and with a refuted
         ;; premise to the re-survey and the amendment after it.
         filed     (fn [{c :check}] (filter #(= c (:check %)) (:findings record)))
@@ -10781,12 +11806,143 @@
                                         person?                (assoc :for-person true)))))
                        (into claim-findings)
                        (into (map handle) drifted)))
-        disputed?   #(>= (:disputed-n %) 2)]
+        disputed?   #(>= (:disputed-n %) 2)
+        ;; Every question the chain holds: the posed ones, and each settlement of the judge's that
+        ;; names no change carrying it (`unapplied-settlements`) — an answer that may still order an
+        ;; amendment, which only the stop's reconciling read can tell (`one-reconciled-ask`).
+        questions   (chain-questions record)
+        derivable   (filterv (complement :for-person) findings)
+        ;; The iteration cap reached at this round: a stop here cannot go back to amend.
+        cap?        (let [cap (get-in ctx [:config :max-iters])]
+                      (boolean (and cap (>= (long (or (:iter ctx) 1)) (long cap)))))
+        ;; The one place a run stops for the person (`detail-never-interrupts`): every question its
+        ;; chain holds is reconciled as one set (`reconcile-twice`), and the stop's `kind` —
+        ;; :invalidating, :questions, :open-questions or :cap — the read's result and whether the
+        ;; run may go on decide what follows, in that order (`one-reconciled-ask`).
+        stop        (fn [kind]
+                      (let [;; What the run holds open, derived as its end derives it: the
+                            ;; amend stage's lines were the judge's to read this round.
+                            ;; A judgement taken from the ledger read none of them, so they are
+                            ;; the carry's still.
+                            {:keys [answers chain]} (held-questions ledger run-id design record
+                                                                    (when-not judged
+                                                                      (get-in ctx [:carry :amend-questions])))
+                            r       (reconcile-twice chain answers (:seq design)
+                                                     {:cwd (or code-cwd cwd) :run-id run-id :reviewer judge
+                                                      :budget (get-in ctx [:config :budget])
+                                                      :label (str "reconcile-round-" (:iter ctx))})
+                            text-of (into {} (map (juxt :id :text)) chain)
+                            base    (assoc ctx :underivable (underivable-checks record) :stop-kind kind
+                                           :reconciled (select-keys r [:outcome :why]))
+                            ask!    (fn [rec kept ordered unreconciled?]
+                                      (let [rec (asking-record rec (map :text kept))
+                                            c (final! (assoc base :record rec :findings findings
+                                                             :control :escalate :status :asked)
+                                                      rec)
+                                            ;; A reused judgement the stop left as it stood is the
+                                            ;; entry asked over, unless this run's stop already
+                                            ;; asked over it: a blocker another run left there is
+                                            ;; that run's ask, not this stop's.
+                                            ;; Only an entry this stop wrote or took holds what it
+                                            ;; asks: one the ledger refused parks nothing, and the
+                                            ;; run ends :unrecorded, or :goal-superseded (`final!`).
+                                            n (when-not (#{:unrecorded :goal-superseded} (:status c))
+                                                (or (:appended-seq c)
+                                                  (when-let [r (:reused-seq c)]
+                                                    (when-not (some #(and (= r (get-in % [:design-ask :decision-seq]))
+                                                                          (= (str run-id) (str (get-in % [:design-ask :run-id]))))
+                                                                    (when project (ws/entries-of project ws-id :blocker)))
+                                                      r))))]
+                                        (if n
+                                          (let [b (append-stop-blocker!
+                                                   ledger (stop-blocker rec n run-id (:iter ctx) kept ordered unreconciled?))]
+                                            (cond-> c b (assoc :stop-blocker b)))
+                                          c)))]
+                        (cond
+                          ;; Every question the chain holds is asked, and recorded on the decision
+                          ;; the blocker is over — an amend stage's line and a judge's settlement
+                          ;; naming no change included, which the judge's :questions do not hold.
+                          (= :unreconciled (:outcome r))
+                          (ask! (if (every? (into #{} (map :id) (posed-questions record)) (map :id chain))
+                                  record
+                                  (reconciled-record record (all-kept chain) chain))
+                                (mapv (fn [q] {:questions [(:id q)] :text (:text q)}) chain) nil true)
+
+                          ;; Not an invalidating stop, a question ordered to the amender, and the run
+                          ;; may go on: back to amend, no blocker, the kept questions still in the chain.
+                          (and (not= :invalidating kind) (seq (:ordered r)) (not cap?))
+                          ;; The decision is recorded as what the run does next — an :amend — never
+                          ;; as the :proceed or :ask it was judged: on the ledger it would read as
+                          ;; proceeding (or asking) before the ordered amendment ran. An :amend
+                          ;; carries what it amends; one judged with no finding carries the orders,
+                          ;; under no claim, so they count as no refutation of one.
+                          (let [ordered (mapv #(assoc % :text (text-of (:id %))) (:ordered r))
+                                rec     (let [rec (reconciled-record record r chain)]
+                                          (cond-> rec
+                                            (#{:proceed :ask} (:recommend rec))
+                                            (assoc :recommend :amend)
+                                            (and (#{:proceed :ask} (:recommend rec)) (empty? (:findings rec)))
+                                            (assoc :findings (mapv #(select-keys % [:claim :cites])
+                                                                   (ordered-findings ordered nil)))))
+                                amend   (into derivable (ordered-findings ordered (question-claim record)))]
+                            (with-appended (assoc base :record rec :findings amend)
+                                           (put! ledger rec)))
+
+                          :else
+                          (let [rec     (reconciled-record record r chain)
+                                ordered (:ordered-questions rec)]
+                            (cond
+                              (seq (:kept r))
+                              (ask! rec (:kept r) ordered false)
+
+                              ;; Nothing left to ask, and an invalidating stop launches no amender:
+                              ;; the run ends here, its ordered questions the next run's first step.
+                              (= :invalidating kind)
+                              (final! (assoc base :record rec :findings [] :control :stop :status :asks-settled) rec)
+
+                              ;; Any other stop goes on, or ends, as its round would with no
+                              ;; question open.
+                              ;; Questions ordered and deferred to the next run at the cap: the
+                              ;; decision owes their amendment, so it proceeds on nothing and the run
+                              ;; ends, clearing nothing (`report/proceeds?`).
+                              (and (= :open-questions kind) (seq ordered))
+                              (final! (assoc base :record (dissoc rec :unpaired-recommend) :findings []
+                                             :control :stop :status :asks-settled)
+                                      (dissoc rec :unpaired-recommend))
+
+                              (= :open-questions kind)
+                              (let [rec    (dissoc rec :unpaired-recommend)
+                                    answer (put! ledger (cond-> rec (seq traj) (assoc :trajectory traj)))
+                                    status (proceeding-status ledger rec answer)]
+                                (with-appended (assoc base :record rec :findings []
+                                                      :status status
+                                                      :control (case status :cleared :advance :stop))
+                                               answer))
+
+                              (some disputed? derivable)
+                              (final! (assoc base :record rec :findings findings
+                                             :control :escalate :status :disputed)
+                                      rec)
+
+                              (seq derivable)
+                              (with-appended (assoc base :record rec :findings derivable) (put! ledger rec))
+
+                              :else
+                              (with-appended (assoc base :record rec :findings [] :control :next-round)
+                                             (put! ledger rec)))))))]
     (cond
       (:outcome record)
       (with-appended (cond-> (assoc ctx :record record :status (:outcome record))
                        (:usage-limit record) (assoc :usage-limit (:usage-limit record)))
                      (put! ledger record))
+
+      ;; An invalidating finding ends the run at this round, before any branch below that can
+      ;; reach an amender — a refuted premise's included (`invalidating-stops-the-run`). Only a
+      ;; first reading with no premise refuted goes on, to the other judge and no amender: its
+      ;; weight is carried to that reading's decision (`with-readings`), which stops here.
+      (and (invalidating? record)
+           (or (seq (refuted-premise-ids record)) (seq drifted) (not (read-once? record))))
+      (stop :invalidating)
 
       ;; A refuted premise outranks every other end the round could reach — a second reading, an
       ;; ask, a proceed, a dispute, an underivable check: the survey the design was judged over is
@@ -10818,9 +11974,7 @@
       ;; and the next round reads the person's answer.
       (and (empty? drifted) (:unpaired-recommend record)
            (report/proceeds? (dissoc record :unpaired-recommend)))
-      (final! (assoc ctx :record record :findings []
-                     :underivable (underivable-checks record)
-                     :control :escalate :status :asked))
+      (stop (if (invalidating? record) :invalidating :open-questions))
 
       ;; The judge's own recommendation, or — whatever it recommended — a round
       ;; whose only broken check is the advisory one: `report/proceeds?`, the
@@ -10830,6 +11984,10 @@
       ;; failed here. The broken check stays on the record, so the human still
       ;; reads the complaint; what it stops doing is spending a round on an
       ;; amender.
+      ;; Would proceed but for open questions: a stop.
+      (and (empty? drifted) (report/proceeds? record) (seq questions))
+      (stop :open-questions)
+
       (and (empty? drifted) (report/proceeds? record))
       ;; Appending a proceeding decision is what clears the design, so the
       ;; status is decided AFTER the append. A clearance still owed and never
@@ -10846,40 +12004,64 @@
 
       :else
       (cond
-        ;; The judge's own stop for a person. What reaches the amender first is only what the
-        ;; question does not cover — a derivable defect left for the person would be asked over,
-        ;; and re-found by the run that resumes after the answer. Nothing derivable left, or a
-        ;; derivable finding already objected to twice, and the round stops for the person
-        ;; holding every finding it made — and so it does when the same question is re-posed a
-        ;; second round running (`reposed-twice?`). Going on to the amender, the round keeps the
-        ;; person's as :asked-findings — out of :findings, which is what the amender answers and
-        ;; what the loop counts attempts and stalls on, but in the round's history (`trajectory`).
+        ;; The judge's own ask. What reaches the amender is only what the questions do not cover;
+        ;; going on to it, the round keeps the person's as :asked-findings — out of :findings,
+        ;; which is what the amender answers and what the loop counts attempts and stalls on, but
+        ;; in the round's history (`trajectory`). Whether the run stops is the finding's weight
+        ;; and the stop rule's (`stop`), never whether derivable work remains.
         (= :ask (:recommend record))
-        (let [derivable (filterv (complement :for-person) findings)]
-          (if (and (seq derivable) (not-any? disputed? derivable)
-                   (not (reposed-twice? ledger record run-id)))
-            (let [answer (put! ledger record)]
-              ;; The question stands from this round, whatever the amender does next: the person
-              ;; is asked now rather than when the run ends.
-              (park-run-ask! ledger record (:seq answer) run-id (:iter ctx))
-              (with-appended (cond-> (assoc ctx :record record :findings derivable
-                                            :underivable (underivable-checks record))
-                               (some :for-person findings)
-                               (assoc :asked-findings (filterv :for-person findings)))
-                             answer))
-            (final! (assoc ctx :record record :findings findings
-                           :underivable (underivable-checks record)
-                           :control :escalate :status :asked))))
+        (cond
+          ;; An invalidating finding stops the run at this round: no amender after it.
+          (invalidating? record)
+          (stop :invalidating)
+
+          ;; Detail questions never interrupt: the derivable findings go to the amender, and the
+          ;; questions ride the run's chain. Nothing is put to the person while the run runs.
+          (and (seq derivable) (not-any? disputed? derivable))
+          (if (and cap? (seq questions))
+            (stop :cap)
+            (with-appended (cond-> (assoc ctx :record record :findings derivable
+                                          :underivable (underivable-checks record))
+                             (some :for-person findings)
+                             (assoc :asked-findings (filterv :for-person findings)))
+                           (put! ledger record)))
+
+          ;; Questions and nothing derivable, or a derivable finding that is disputed.
+          (seq questions)
+          (stop :questions)
+
+          ;; Every question settled as the judge read it, and nothing derivable undisputed: a
+          ;; disputed one ends the run as a dispute does; else another judge reads the round.
+          (some disputed? derivable)
+          (final! (assoc ctx :record record :findings findings
+                         :underivable (underivable-checks record)
+                         :control :escalate :status :disputed))
+
+          :else
+          (with-appended (assoc ctx :record record :findings [] :control :next-round
+                                :underivable (underivable-checks record))
+                         (put! ledger record)))
+
+        ;; Questions the chain still holds, and a derivable finding that is disputed: a stop.
+        (and (seq questions) (some disputed? findings))
+        (stop :questions)
 
         (some disputed? findings)
         (final! (assoc ctx :record record :findings findings
                        :underivable (underivable-checks record)
                        :control :escalate :status :disputed))
 
+        (and (seq findings) cap? (seq questions))
+        (stop :cap)
+
+        ;; Going on to the amender with questions in the chain: a decision that would proceed on
+        ;; them anyway (a drifted statement, an advisory-only complaint) is recorded as the :ask it
+        ;; holds, so the design is not cleared while the run still holds what it asks.
         (seq findings)
         (with-appended (assoc ctx :record record :findings findings
                               :underivable (underivable-checks record))
-                       (put! ledger record))
+                       (put! ledger (cond-> record
+                                      (seq questions) (asking-record (map :text questions)))))
 
         ;; Nothing to repair, and claims or relation ids it was handed that it neither confirmed
         ;; nor refuted: a proceed over them does not proceed (`report/proceeds?`). Left open for the
@@ -11276,6 +12458,23 @@
   (let [cs (subject-clauses (get (settled/subjects design) id))]
     (into [] (keep #(:text (get cs (dec %)))) ns)))
 
+(declare held-change-decls held-clause-changes every-clause)
+
+(defn- answer-applied
+  "The ids of the claims of `prev` whose every clause `record` changes or drops it declares under
+   :held-changes as a declaration the appended record keeps (`declared-held-changes`): as applying
+   a person's answer (:applies-answer), or, for a clause a grant holds (`holds`, `answered`'s
+   :grant-holds), as keeping its meaning (:keeps-meaning). No guard holds such a change back — the
+   next round's judge rules the declaration (`held-changes-block`). A :keeps-meaning declaration
+   of a clause no grant holds is dropped before the append, so it declares nothing here. A claim
+   it changes only by adding clauses declares nothing, and is not among them."
+  [holds prev record]
+  (let [decls (held-change-decls record)
+        held  (into #{} (comp (mapcat val) (map :clause)) (held-clause-changes holds prev record))
+        kept? #(case (:as (decls %)) :applies-answer true :keeps-meaning (contains? held %) false)]
+    (into #{} (keep (fn [[id cs]] (when (every? (comp kept? :clause) cs) id)))
+          (held-clause-changes (every-clause prev) prev record))))
+
 (defn- asked-moves
   "What the amendment `record` changes against `prev` that the person's question is about, given
    `scope` (`asked-scope`) and `standing`, the ids the amender named under :standing-ask: one
@@ -11288,11 +12487,15 @@
    only answer the question is left as it stands, its line under :out-of-reach.
 
    A claim moves by its `commitment`: a corrected :read-at is the judge's to re-read, not an
-   answer to the question."
-  [prev record {:keys [held repaired clauses]} standing]
+   answer to the question. Nor does one whose every changed or dropped clause the amendment declares
+   under :held-changes (`answer-applied` over `holds`) — as applying a person's answer, which the
+   person has given, or as keeping the meaning a grant holds, which answers nothing — since the
+   next judge rules the declaration (`held-changes-block`)."
+  [holds prev record {:keys [held repaired clauses]} standing]
   (let [committed #(cond-> % (:model %) (update-in [:model :claims] (partial mapv (fn [c] (assoc (commitment c) :id (:id c))))))
         {:keys [changed dropped]} (subject-delta (committed prev) (committed record))
-        moved (into #{} (map slug) (concat changed dropped))
+        applied (into #{} (map slug) (answer-applied holds prev record))
+        moved (into #{} (comp (map slug) (remove applied)) (concat changed dropped))
         now   #(into #{} (map :text) (subject-clauses (get (settled/subjects record) %)))]
     (not-empty
      (into []
@@ -11345,22 +12548,101 @@
 
 (defn- grant-held
   "The claim ids of `record` a grant holds at their text: each `holds` (`answered`'s :grant-holds)
-   names that `record` states as held."
+   names that `record` still states at least one held clause of. A held clause changed since is no
+   longer held, but the claim's other held clauses are, each on its own (`held-clause-changes`)."
   [holds record]
   (into #{} (keep (fn [{:keys [id statement]}]
-                    (when (and (contains? holds id) (= (get holds id) (clauses statement))) id)))
+                    (when (and (contains? holds id) (some (set (clauses statement)) (get holds id))) id)))
         (model/claims record)))
 
-(defn- grant-covered
-  "The claims `prev` states as a grant holds them (`grant-held` over `holds`) whose text `record`
-   changes or drops, each a move."
+(def ^:private held-change-kinds #{:keeps-meaning :applies-answer})
+
+(defn- held-change-decls
+  "`record`'s :held-changes as declarations by clause key `<claim>#<n>` — each
+   {:clause :as :keeps-meaning} or {:clause :as :applies-answer :answer <seq>}; a malformed entry
+   declares nothing."
+  [record]
+  (into {} (keep (fn [{:keys [clause as answer] :as d}]
+                   (let [[id n] (clause-ref clause)
+                         as     (some-> as name keyword)]
+                     (when (and (map? d) n (not (str/blank? id)) (held-change-kinds as)
+                                (or (= :keeps-meaning as) (and (int? answer) (pos? answer))))
+                       [(str id "#" n) (cond-> {:clause (str id "#" n) :as as}
+                                         (= :applies-answer as) (assoc :answer answer))]))))
+        (when (sequential? (:held-changes record)) (:held-changes record))))
+
+(defn- held-clause-changes
+  "Every clause `prev` states as a grant holds it (`grant-held` over `holds`) that `record` changes
+   or drops: `{id [{:clause \"<id>#<n>\" :was <text>}]}`, n its place among `prev`'s clauses of the
+   claim, from 1."
   [holds prev record]
-  (let [r (into {} (map (juxt :id #(clauses (:statement %)))) (model/claims record))]
-    (for [id (sort (grant-held holds prev))
-          :when (not= (get holds id) (get r id))]
-      {:id id :held :granted
+  (let [r    (into {} (map (juxt :id #(set (clauses (:statement %))))) (model/claims record))
+        was  (into {} (map (juxt :id #(clauses (:statement %)))) (model/claims prev))]
+    (into (sorted-map)
+          (keep (fn [id]
+                  (let [held (set (get holds id))
+                        gone (into [] (keep-indexed (fn [i c] (when (and (held c) (not (contains? (get r id #{}) c)))
+                                                                {:clause (str id "#" (inc i)) :was c})))
+                                   (get was id))]
+                    (when (seq gone) [id gone]))))
+          (sort (grant-held holds prev)))))
+
+(defn- grant-covered
+  "The claims `prev` states as a grant holds them (`grant-held` over `holds`) whose held clauses
+   `record` changes or drops without declaring it (`held-change-decls`), each a move naming those
+   clauses as :clauses. A change declared under `record`'s :held-changes is no move here: the next
+   round's judge rules the declaration (`with-held-rulings`)."
+  [holds prev record]
+  (let [r     (into {} (map (juxt :id :statement)) (model/claims record))
+        decls (held-change-decls record)]
+    (for [[id changed] (held-clause-changes holds prev record)
+          :let [undeclared (into [] (comp (map :clause) (remove decls)) changed)]
+          :when (seq undeclared)]
+      {:id id :held :granted :clauses undeclared
        :why (if (get r id) "a claim the grant covers, changed where its note does not order it"
-                   "a claim the grant covers, dropped where its note does not order it")})))
+                "a claim the grant covers, dropped where its note does not order it")})))
+
+(defn- every-clause
+  "{claim id → all its clauses} of `design`: every clause held, for `held-clause-changes` to name
+   each clause an amendment changes or drops."
+  [design]
+  (into {} (map (juxt :id #(clauses (:statement %)))) (model/claims design)))
+
+(defn- declared-held-changes
+  "`record` with its :held-changes cut to the declarations of a held clause it changes against
+   `prev`, and of any clause it changes as applying a person's answer (:applies-answer) — which a
+   question still standing over the claim does not hold back (`asked-moves`). A declaration of
+   `prev`'s that `decision`, the round's decision over `prev`, did not rule is carried as `prev`
+   made it, whatever `record` touches, until a judge rules it (`held-changes-declared-and-judged`);
+   with no decision over `prev`, none of `prev`'s is ruled. Any other declaration carried over
+   from an earlier amendment, or naming a clause it left alone, declares nothing and is dropped —
+   and none at all when none is left."
+  ([holds prev record] (declared-held-changes holds prev record nil))
+  ([holds prev record decision]
+   (let [changed (into #{} (comp (mapcat val) (map :clause)) (held-clause-changes holds prev record))
+         any     (into #{} (comp (mapcat val) (map :clause)) (held-clause-changes (every-clause prev) prev record))
+         ruled   (if (and decision (= (:design-seq decision) (:seq prev)))
+                   (into #{} (map :clause) (:held-change-rulings decision))
+                   #{})
+         pending (into {} (remove (comp ruled key)) (held-change-decls prev))
+         own     (filterv #(or (changed (:clause %)) (and (= :applies-answer (:as %)) (any (:clause %))))
+                          (vals (held-change-decls record)))
+         decls   (vec (vals (into (sorted-map) (merge pending (into {} (map (juxt :clause identity)) own)))))]
+     (if (seq decls) (assoc record :held-changes decls) (dissoc record :held-changes)))))
+
+(defn- granted-refusal
+  "What the guard tells the amender of `moves`, granted claims whose held clauses it changed with no
+   declaration: declare each or undo it."
+  [moves]
+  (str "it changes what a person granted without declaring it: "
+       (str/join "; " (map (fn [{:keys [id clauses]}] (str "[" id "] clause" (when (next clauses) "s") " "
+                                                           (str/join ", " clauses)))
+                           moves))
+       ". For each clause, either declare the change under the design's :held-changes —"
+       " {:clause \"<claim>#<n>\" :as :keeps-meaning} where the meaning the person granted is"
+       " unchanged, or {:clause \"<claim>#<n>\" :as :applies-answer :answer <entry>} where a"
+       " person's answer at that entry orders it — or put the clause back word for word. A clause"
+       " still undeclared is put back by nido, and the finding stays yours"))
 
 (defn- restoring-rejected
   "The claim ids `findings` order brought back to `prev`'s own :rejected: each a finding not for the
@@ -11431,13 +12713,21 @@
                   (`person-narrowed`)
      :enumerated  a claim widened past the members the intent names (`enumerated-widened`)
 
+   A claim whose every changed clause carries a declaration the appended record keeps
+   (`answer-applied`) — applying a person's answer, or keeping the meaning a grant holds — is none
+   of these: the next round's judge rules the declaration, and only its ruling makes it a question.
+
    Read off the text, as `retreat` reads it: a move worded so that none of these sees it is missed,
    and the judge's prompt is what asks for it then. Held whoever ordered it, a judge's repair
    included, because which judge drew the round decided whether that repair was filed the person's."
   [answers intent prev record findings]
-  (let [moves (concat (grant-covered (:grant-holds answers) prev record)
-                      (when (seq (:authored answers)) (person-narrowed (:authored answers) findings prev record))
-                      (enumerated-widened intent prev record))]
+  (let [applied (answer-applied (:grant-holds answers) prev record)
+        ;; A declared change the append keeps is no move of what they wrote or the intent named,
+        ;; as it is none of what they granted: the next judge rules the declaration.
+        moves (concat (grant-covered (:grant-holds answers) prev record)
+                      (remove (comp applied :id)
+                              (concat (when (seq (:authored answers)) (person-narrowed (:authored answers) findings prev record))
+                                      (enumerated-widened intent prev record))))]
     (not-empty (vec (vals (reduce (fn [m mv] (cond-> m (not (m (:id mv))) (assoc (:id mv) mv)))
                                   (sorted-map) moves))))))
 
@@ -11467,15 +12757,19 @@
    (`answered` of `prev`), `:intent` and the round's `:findings`."
   [prev record {:keys [scope standing answers intent findings]}]
   (into {} (filter (comp seq val))
-        {:asked    (asked-moves prev record scope standing)
+        {:asked    (asked-moves (:grant-holds answers) prev record scope standing)
          :person   (person-moves answers intent prev record findings)}))
 
 (defn- guard-refusal
   "What the guards' refusal of `moves` (`guard-moves`) says, the first guard's that holds any — or
-   nil when none does."
+   nil when none does. A granted claim changed undeclared is refused as `granted-refusal`: it is
+   the amender's to declare or undo, never the person's."
   [{:keys [asked person]} scope]
-  (or (some-> asked (asked-refusal scope))
-      (some-> person person-refusal)))
+  (let [granted (filter #(= :granted (:held %)) person)
+        other   (remove #(= :granted (:held %)) person)]
+    (or (some-> asked (asked-refusal scope))
+        (some-> (not-empty other) person-refusal)
+        (some-> (not-empty granted) granted-refusal))))
 
 (defn- held-footprint
   "Everything a hold on the claims `ids` puts back of an amendment, read off the amender's
@@ -12004,18 +13298,66 @@
 ;; only in the run's report is one the gate never shows, no grant can be read as answering and the
 ;; next run derives again.
 
+(defn- reconciled?
+  "Whether `decision` carries a stop's reconciled set (`reconciled-record`): what it still asks is
+   only what that set kept."
+  [decision]
+  (boolean (or (:asks-settled decision) (contains? decision :kept-claims) (seq (:ordered-questions decision))
+               (some #(= :reconciled (:source %)) (:settled-questions decision)))))
+
 (defn- ledger-asked
   "The claims of `design` an :ask on its ledger still holds for a person: each one an :ask in its
    lineage filed a :for-person finding under, with no approval or person's reply written since
    (`answered`'s :asked-of). An amender is held to them as to the round's own question
-   (`asked-scope`), whichever round or run posed it. Empty when the ledger cannot be read."
+   (`asked-scope`), whichever round or run posed it. Empty when the ledger cannot be read.
+
+   A question settled by a person's entry, or ordered to the amender, is answered, whichever run or
+   round recorded it: an ask's question ids are kept along its chain of asks (`questions-carried`),
+   so a later decision on the lineage settles or orders them by the same id. So an ask carrying a
+   stop's reconciled set (`reconciled?`), or followed on its lineage by a decision that does, holds
+   only the claims of the questions the newest such set kept that no later decision settled by a
+   person's entry or ordered — each question's own claim where the set named it (:question-claims),
+   else :kept-claims; every claim it filed for the person when the set kept one about no single
+   claim; and an ask whose every question a
+   later decision settled by a person's entry (`person-entries`) or ordered holds nothing."
   [project ws-id design]
   (if-not (and project ws-id design)
     []
     (try
-      (let [person-ids (memoize (fn [n] (into #{} (comp (filter :for-person) (keep #(some-> (:claim-id %) str)))
-                                              (:findings (ws/entry-at-seq project ws-id n)))))]
-        (vec (sort (for [[id asks] (:asked-of (answered project ws-id design))
+      (let [answers    (answered project ws-id design)
+            theirs     (person-entries answers)
+            decisions  (sort-by :seq (lineage-of project ws-id :design-decision :design-seq design))
+            later      #(filter (fn [d] (> (long (:seq d)) (long %))) decisions)
+            ;; The reconciled decision that speaks for ask `n`: itself, or the newest after it.
+            speaks-for (memoize
+                        (fn [n]
+                          (let [d (ws/entry-at-seq project ws-id n)]
+                            (or (last (filter reconciled? (later n)))
+                                (when (reconciled? d) d)))))
+            ;; The question ids of ask `n` later decisions settled by a person's entry, or ordered.
+            answered-ids (fn [n]
+                           (into #{} (mapcat (fn [d]
+                                               (concat (keep #(when (theirs (:settled-by %)) (:id %)) (:settled-questions d))
+                                                       (map :id (:ordered-questions d)))))
+                                 (later n)))
+            person-ids (memoize (fn [n]
+                                  (let [d      (ws/entry-at-seq project ws-id n)
+                                        filed  (into #{} (comp (filter :for-person) (keep #(some-> (:claim-id %) str)))
+                                                     (:findings d))
+                                        qs     (map :id (posed-questions d))]
+                                    (if-let [r (speaks-for n)]
+                                      (let [kept (map :id (:questions r))
+                                            ;; What the set kept that no later decision settled or
+                                            ;; ordered: each question is released on its own.
+                                            open (remove (answered-ids (:seq r)) kept)
+                                            qc   (:question-claims r)]
+                                        (cond (and (seq kept) (empty? open)) #{}
+                                              (and (seq qc) (every? qc open)) (set (map qc open))
+                                              (seq (:kept-claims r)) (set (:kept-claims r))
+                                              (seq kept)             filed
+                                              :else                  #{}))
+                                      (if (and (seq qs) (every? (answered-ids n) qs)) #{} filed)))))]
+        (vec (sort (for [[id asks] (:asked-of answers)
                          :when (some #(and (not (:granted %)) (not (:answered %)) ((person-ids (:seq %)) id))
                                      asks)]
                      id))))
@@ -12027,129 +13369,15 @@
   [{:keys [claim-ids finding]}]
   (vec (distinct (remove str/blank? (map str (concat claim-ids (when finding (cons (:claim-id finding) (:claim-ids finding)))))))))
 
-(defn- amend-ask
-  "The :ask a round's amend stage appends when it stops for a person over `out-of-reach`: one
-   question per line, its own id (`questions-carried` against `asked`, the standing ask), and a
-   :for-person finding under each claim a line names, so a later amend of it is held
-   (`ledger-asked`) and a re-ask of it is read as one (`reasked`). Each finding is filed under the
-   check the line's finding was, and a line naming a check and no claim files a claim-less one
-   there, so the check reads as the person's (`outstanding`) rather than as broken at the end. The checks and the reading's
-   identity are `decision`'s, the judgement of `design` the amendment answered, which this ask
-   stands beside.
-
-   `open` is the :open notes the amendment appended beside the stop rewrote (`subject-delta`):
-   the run ends before any judge reads them, so the ask says each one's text is unjudged rather
-   than leave the person to take it as checked.
-
-   When `asked` is `decision` itself on the ledger — this run's judgement of the same design, an
-   :ask the amend stage now stands beside — its questions are this reading's own: the ask keeps
-   them, by their ids, and tells the person they await an answer. Only an ask from another reading
-   can have been dropped (`questions-carried`). `standing` is the amender's :standing-ask; a
-   question about a claim it names there is told as kept standing, for the amender's reason."
-  [[project ws-id :as ledger] design decision out-of-reach asked run-id iter open standing]
-  (let [asked-e (when (and project asked)
-                  (try (ws/entry-at-seq project ws-id (:seq asked)) (catch Exception _ nil)))
-        own?  (and asked-e (some? run-id) (= (str run-id) (str (:run-id asked-e)))
-                   (= (:design-seq decision) (:design-seq asked-e)))
-        ;; The claims a question of `asked` is about: those its text names in brackets, those it was
-        ;; filed under, and — the ask posing it alone — everything the ask was about.
-        about (fn [q]
-                (into #{} (comp (map slug) (map (comp first clause-ref)) (remove str/blank?))
-                      (concat (map second (re-seq #"\[([^\]\s]+)\]" (str (:text q))))
-                              (keep #(when (= (:claim %) (:text q)) (:claim-id %)) (:findings asked-e))
-                              (when (= 1 (count (:questions asked)))
-                                (concat (:asks-about asked-e)
-                                        (keep #(when (:for-person %) (:claim-id %)) (:findings asked-e)))))))
-        kept-standing (fn [q] (let [ids (about q)] (some #(when (ids (:id %)) (:because %)) standing)))
-        own-qs (when own? (vec (:questions asked)))
-        qs   (for [l out-of-reach
-                   :let [ids   (line-ids l)
-                         label (if (seq ids) (str "[" (str/join "] [" ids) "]") (str (:claim l)))]]
-               {:ids ids
-                :under (into {} (filter val) (select-keys (:finding l) [:check :filed-under]))
-                :text (str label (when (and (seq ids) (not= label (str (:claim l)))) (str " (" (:claim l) ")"))
-                           ": " (str/trim (str (:because l))))})
-        ids  (vec (distinct (mapcat :ids qs)))
-        cite [(str "the amend stage's :out-of-reach, round " iter)]
-        n    (:design-seq decision)
-        ask  (cond-> {:format     :design-decision
-                      :design-seq n
-                      :recommend  :ask
-                      :reason     (str "Asked by the amend stage of round " iter ", not by its judge: the judgement of entry "
-                                       n " recommended " (some-> (:recommend decision) name)
-                                       ", and repairing it reached what only a person decides. The judgement's reason: "
-                                       (:reason decision))
-                      :asks       (str "The amend stage stopped for you: what the judge found was a repair, and the"
-                                       " repair reaches what only you decide.\n"
-                                       (str/join "\n" (map #(str "- " (:text %)) qs))
-                                       (str/join (for [[id {:keys [now]}] open :when now]
-                                                   (str "\nUnjudged: the amendment rewrote [" id "] and no judge has"
-                                                        " read it against the code — \"" now "\"")))
-                                       (when (seq own-qs)
-                                         (str "\n\nAsked at entry " (:seq asked) " by this reading's judge, awaiting your answer:\n"
-                                              (str/join "\n" (for [q own-qs]
-                                                                (str "- " (:text q)
-                                                                     (when-let [b (kept-standing q)]
-                                                                       (str "\n  kept standing by the amender: " b))))))))
-                      :checks     (:checks decision)
-                      :questions  (into (or own-qs []) (map #(hash-map :id "" :text (:text %))) qs)}
-               (seq ids) (assoc :asks-about ids)
-               (some #(or (seq (:ids %)) (:check (:under %))) qs)
-               (assoc :findings (vec (for [q qs
-                                           id (or (seq (:ids q)) (when (:check (:under q)) [nil]))]
-                                       (cond-> (merge (:under q) {:claim (:text q) :for-person true :cites cite})
-                                         id (assoc :claim-id id)))))
-               run-id    (assoc :run-id (str run-id)))
-        ask  (merge ask (select-keys decision [:confirmed :code-identity :subject-identities :unruled :relation-unruled]))
-        ask  (questions-carried ask asked nil kept-standing)]
-    (if-let [k (reasked ledger ask asked)]
-      (assoc ask :reasks k)
-      ask)))
-
-(defn- open-ask
-  "The newest :ask in the lineage `answers` (`answered`) was read for that no approval or person's
-   reply has answered since, as `answered`'s :asked reads one — or nil. Read off :asked-of, so only
-   an ask that filed a finding under a claim the design carries, and whatever decision came after
-   it: :asked is only ever the newest decision, which on an amend stage is the judgement it is
-   answering."
-  [project ws-id answers]
-  (when-let [ns (seq (for [[_ asks] (:asked-of answers), a asks
-                           :when (not (or (:granted a) (:answered a)))]
-                       (:seq a)))]
-    (when-let [e (try (ws/entry-at-seq project ws-id (reduce max ns)) (catch Exception _ nil))]
-      (cond-> {:seq (:seq e) :asks (:asks e)}
-        (:design-seq e)      (assoc :of (:design-seq e))
-        (seq (:questions e)) (assoc :questions (:questions e))))))
-
-(defn- asked-on-ledger
-  "`out`, an amend stage's outcome, with the question it stops :asked over written to `ledger` as an
-   :ask of `design` (`amend-ask`): :asked-seq names the entry, :amend-ask is it, and :asked-by
-   :amend-stage says a guard asked rather than the judge. An ask the ledger did not take ends the
-   run :unrecorded, as the judge stage's `final!` ends one — or :goal-superseded when the ledger
-   refused it because its goal moved — with what the ledger said as :ask-refused. `answers` is
-   `answered` of `design`. Any other outcome is untouched."
-  [out [project ws-id :as ledger] design answers run-id]
-  (if-not (and (= :asked (:status out)) (seq (:out-of-reach out)))
-    out
-    (let [decision (:record out)
-          ask      (when (and (int? (:design-seq decision)) (seq (:checks decision)))
-                     (amend-ask ledger design decision (:out-of-reach out)
-                                (or (:asked answers) (open-ask project ws-id answers)) run-id (:iter out)
-                                (:open (:amend-delta out)) (:standing-ask out)))
-          answer   (when ask (append! ledger ask))
-          out      (cond-> (assoc out :asked-by :amend-stage)
-                     (:refused answer) (assoc :ask-refused (:refused answer)))]
-      (cond
-        (:seq answer)
-        (assoc out :asked-seq (:seq answer) :amend-ask (assoc ask :seq (:seq answer)))
-
-        (= :goal-superseded (get-in answer [:refused :reason]))
-        (assoc out :status :goal-superseded)
-
-        :else
-        (assoc out :status :unrecorded :control :escalate
-               :unrecorded {:would-have-ended :asked
-                            :ledger (when project (str (name project) "/" ws-id))})))))
+(defn- amend-questions
+  "`ctx` with `lines` — out-of-reach lines, {:claim :because …} — joined to the run's chain as
+   questions for its next judge (`with-amend-questions`), who keeps or settles each."
+  [ctx lines]
+  (update-in ctx [:carry :amend-questions] (fnil into [])
+             (keep (fn [{:keys [claim because]}]
+                     (let [t (str/trim (str/join " — " (remove str/blank? [(str claim) (str because)])))]
+                       (when-not (str/blank? t) t))))
+             lines))
 
 (defn- amend-design!
   "Launch the amender against the design record and take in what it hands back.
@@ -12292,6 +13520,8 @@
               ;; asked for, asked now or once the next judge files against its claim again.
               held    (atom (sorted-map))
               hold!   (fn [moves] (swap! held into (map (juxt :id identity)) moves) moves)
+              ;; The granted claims this round refused back to the amender undeclared, by id.
+              granted-refused (atom #{})
               guard   {:scope scope :standing standing :answers answers
                        :intent intent :findings (:findings ctx)}
               grant-ids (grant-held (:grant-holds answers) prev)
@@ -12376,12 +13606,22 @@
                                     ;; back to it. A person-move is held for the person, and an
                                     ;; asked claim's question already stands.
                                     :append (fn [record]
-                                              (let [moves  (guard-moves prev record guard)
-                                                    mine   (concat (remove :clause? (:asked moves))
+                                              (let [record  (declared-held-changes (:grant-holds answers) prev record (:record ctx))
+                                                    moves   (guard-moves prev record guard)
+                                                    granted (filter #(= :granted (:held %)) (:person moves))
+                                                    ;; A held clause changed undeclared goes back to the
+                                                    ;; amender once, to declare or undo; still
+                                                    ;; undeclared, the round puts it back and the finding
+                                                    ;; stays the amender's — it is never the person's.
+                                                    fresh   (remove (comp @granted-refused :id) granted)]
+                                              (if (seq fresh)
+                                                (do (swap! granted-refused into (map :id) fresh)
+                                                    {:record record :err (granted-refusal fresh)})
+                                              (let [mine   (concat (remove :clause? (:asked moves))
                                                                    (:person moves))
                                                     _      (hold! (map #(refused-move % prev record (:findings ctx) (:swept answer)
                                                                                      (:stale-because answer))
-                                                                   (:person moves)))
+                                                                   (remove #(= :granted (:held %)) (:person moves))))
                                                     record (if (seq mine) (put-back! record (map :id mine)) record)
                                                     moves  (if (seq mine) (guard-moves prev record guard) moves)
                                                     gate   (delay (canvas-gate))
@@ -12401,7 +13641,7 @@
                                                   (guard-refusal moves scope)
                                                   {:record record :err (guard-refusal moves scope)}
 
-                                                  (and @put-back (nil? (subject-delta prev record)))
+                                                  (and (or @put-back (seq @granted-refused)) (nil? (subject-delta prev record)))
                                                   {:record record :unchanged? true}
 
                                                   (or (:err @gate) (:halt @gate))
@@ -12444,7 +13684,7 @@
                                                                {:record record :seq n}
                                                                (catch Exception e
                                                                  {:halt (declaration-uncarried-stop
-                                                                         home code-cwd @left kept-dir n e)}))))))))})
+                                                                         home code-cwd @left kept-dir n e)}))))))))))})
                       record  (:record written)]
                   (cond
                     (:status written)
@@ -12484,6 +13724,7 @@
                           (update :carry #(-> (or % {})
                                               (assoc :growth growth)
                                               (update :as-authored (fn [x] (or x prev))))))))))
+              out-of-reach (vec out-of-reach)
               declared     (declared-statements canvas-before)
               stated       (into {} (map (juxt :id #(design-check/claim-text (:statement %))))
                                  (model/claims prev))
@@ -12494,27 +13735,39 @@
               disagrees    (fn [id] (let [canvas (get declared id)]
                                       (when (and canvas (stated id) (not= canvas (stated id))) canvas)))
               moved        (let [d (:amend-delta out)] (into #{} cat [(:changed d) (:added d) (:dropped d)]))
-              ;; Every move an earlier round of this run held and put back, whose question waited
-              ;; on the judge that read the appended entry. One this round's judge filed against
-              ;; again and no amendment of this round could repair is asked now.
+              ;; Every move an earlier round of this run held and put back while a round remained to
+              ;; judge it, its question already in the run's chain: only a granted hold is kept
+              ;; here, and a granted claim is never asked (below).
               restored     (get-in ctx [:carry :held-restored])
               refiled      (select-keys restored (remove moved (mapcat named-ids (:findings ctx))))
-              asking       (merge refiled @held)
+              ;; A granted claim is never asked here: its change is declared, or put back and the
+              ;; amender's (`held-changes-declared-and-judged`).
+              asking       (into {} (remove (comp #{:granted} :held val)) (merge refiled @held))
               ;; Every held move is back as the record had it, the rest of the amendment stands
-              ;; appended, and a round remains to judge it: the question waits on that judge, since
-              ;; a reading that clears the appended entry leaves the person nothing to decide.
+              ;; appended, and a round remains to judge it: the question goes to that judge in the
+              ;; run's chain like any other held move's, and only a granted hold is remembered here
+              ;; (`held-changes-declared-and-judged` — it stays the amender's, asked of no one).
+              ;; An amender's own line naming a held claim is folded into the claim's, so the person
+              ;; is asked about it once, in the amender's words (`held-line`).
+              own          (fn [id] (first (filter #(some #{id} (line-ids %)) out-of-reach)))
+              folded       (into #{} (keep (comp own key)) asking)
+              held-lines   (vec (for [[id move] asking]
+                                  (held-line move (own id) (disagrees id) (stated id))))
+              unfolded     (vec (remove folded out-of-reach))
               deferred?    (and (seq @held) (empty? refiled) (not (:status out)) (empty? out-of-reach)
                                 (:amended? out)
                                 (not-any? moved (keys @held))
                                 (not-any? disagrees (keys @held))
                                 (let [cap (get-in ctx [:config :max-iters])] (or (nil? cap) (< (:iter ctx) cap))))]
-          (-> (cond-> out
-            ;; A line the amender says only a record it may not write repairs is the person's.
-            ;; Asked now, with the line attached, rather than after a judge round re-derives what
-            ;; the amender said — the amendment it made beside it, if any, is appended first and
-            ;; judged on the next run. The question goes to the ledger below (`asked-on-ledger`).
-            (and (seq out-of-reach) (not (:status out)))
-            (assoc :out-of-reach out-of-reach :control :escalate :status :asked)
+          (cond-> out
+            ;; A line the amender says only a record it may not write repairs is the person's — but
+            ;; the amend stage stops the run for nobody: the line joins the run's chain as a
+            ;; question (`amend-questions`), and the next round's judge keeps or settles it — or,
+            ;; where the round stopped the run on a refusal, the run's end reconciles it
+            ;; (`end-of-run-ask!`).
+            (seq unfolded)
+            (-> (assoc :out-of-reach unfolded)
+                (amend-questions unfolded))
 
             (seq asking)
             (assoc :held-for-person (vec (vals asking)))
@@ -12523,22 +13776,17 @@
             (assoc :held-put-back @put-back)
 
             deferred?
-            (update :carry update :held-restored merge @held)
+            (update :carry update :held-restored merge (apply dissoc @held (keys asking)))
 
-            ;; A held move the round could not leave to the next judge asks the person whether the
-            ;; amender named its line or not: a proceed on the amendment that put it back would
-            ;; leave unasked the question the repair raised. Each move is said under :out-of-reach
-            ;; beside the amender's own lines.
-            (and (seq asking) (not deferred?) (not (:status out)))
-            (assoc :control :escalate :status :asked
-                   ;; An amender's own line naming a held claim is folded into the claim's, so
-                   ;; the person is asked about it once, in the amender's words.
-                   :out-of-reach (let [own (fn [id] (first (filter #(some #{id} (line-ids %)) (:out-of-reach answer))))
-                                       folded (into #{} (keep (comp own key)) asking)]
-                                   (into (vec (remove folded out-of-reach))
-                                         (for [[id move] asking]
-                                           (held-line move (own id) (disagrees id) (stated id)))))))
-              (asked-on-ledger [project ws-id] prev answers run-id))))]
+            ;; A held move is a question for the person whether the amender named its line or not,
+            ;; and whether or not a round remains to judge the amendment that put it back: a
+            ;; proceed on that amendment would leave unasked the question the repair raised. It
+            ;; joins the run's chain beside the amender's own lines (`detail-never-interrupts`),
+            ;; so the next judge keeps or settles it and a stop or the run's end reconciles it —
+            ;; the end of a run a refusal stopped included.
+            (seq held-lines)
+            (-> (update :out-of-reach (fnil into []) held-lines)
+                (amend-questions held-lines)))))]
          (reset! settling? true)
          out)))
       (catch Throwable t

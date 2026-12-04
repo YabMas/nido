@@ -1,0 +1,95 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "settled",
+    "ordered",
+    "kept"
+  ],
+  "properties": {
+    "settled": {
+      "type": "array",
+      "description": "Each question the person has already answered, by the entry of theirs that answers it.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "settled_by",
+          "applied_in",
+          "by"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The question's id, as shown."
+          },
+          "settled_by": {
+            "type": "integer",
+            "description": "The number of the person's entry, as shown, that answers it — written before or after the question was posed."
+          },
+          "applied_in": {
+            "type": "integer",
+            "description": "Where the question is settled because the design now carries the change applying that answer, the number of the design entry carrying it. 0 when the answer settles it by itself."
+          },
+          "by": {
+            "type": "string",
+            "description": "The person's words in that entry that answer it."
+          }
+        }
+      }
+    },
+    "ordered": {
+      "type": "array",
+      "description": "Each question a person's answer already decides as a change the design does not yet carry: the amender applies that answer, and the person is not asked.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "answer"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The question's id, as shown."
+          },
+          "answer": {
+            "type": "integer",
+            "description": "The number of the person's entry, as shown, whose answer orders the change."
+          }
+        }
+      }
+    },
+    "kept": {
+      "type": "array",
+      "description": "What is still the person's to decide. Questions about the same decision are ONE entry, listing every id it merges.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "questions",
+          "claim",
+          "text"
+        ],
+        "properties": {
+          "questions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids, as shown, of every question this one entry asks."
+          },
+          "claim": {
+            "type": "string",
+            "description": "The id of the claim the decision is about, or the empty string when it is about none."
+          },
+          "text": {
+            "type": "string",
+            "description": "The one question, as the person reads it: one sentence of at most 240 characters ending in '?'. What it presupposes is not part of it."
+          }
+        }
+      }
+    }
+  }
+}

@@ -1590,17 +1590,28 @@
     (and (= (count ids) (count (set ids)))
          (every? (into #{} (map :id) (:claims model)) ids))))
 
+(def HeldChange
+  "An amendment's declaration that it changed a clause a person's grant holds, `<claim>#<n>`: as
+   keeping the meaning they granted, or as applying their answer at entry :answer. The next round's
+   judge rules each."
+  [:multi {:dispatch :as}
+   [:keeps-meaning  [:map {:closed true} [:clause [:re #"^.+#[1-9][0-9]*$"]] [:as [:= :keeps-meaning]]]]
+   [:applies-answer [:map {:closed true} [:clause [:re #"^.+#[1-9][0-9]*$"]] [:as [:= :applies-answer]]
+                     [:answer pos-int?]]]])
+
 (def ^:private design-model-fields
   "The fields a design in the shared model carries in either phasing: the design's own decisions,
    and its :model in place of :invariants — each invariant is a claim, with an id and the elements
    it is about. :merges is present on a design a merge appended, naming the child it combined.
-   :accepted-unchecked lists the claims a person accepted as unchecked (`AcceptedUnchecked`)."
+   :accepted-unchecked lists the claims a person accepted as unchecked (`AcceptedUnchecked`).
+   :held-changes is an amendment's declarations of the grant-held clauses it changed (`HeldChange`)."
   (concat design-common
           [[:intent IntentRelation]
            [:model  Model]
            [:merges {:optional true} MergeRelation]
            [:seams  {:optional true} [:vector Seam]]
-           [:accepted-unchecked {:optional true} [:vector {:min 1} AcceptedUnchecked]]]))
+           [:accepted-unchecked {:optional true} [:vector {:min 1} AcceptedUnchecked]]
+           [:held-changes {:optional true} [:vector {:min 1} HeldChange]]]))
 
 (def UnphasedDesignModel
   "A design in the shared model that lands once. Its claims hold at the one moment there is."
@@ -1974,6 +1985,21 @@
    [:standing-ask {:optional true} [:map {:closed true}
                                     [:run-id       [:string {:min 1}]]
                                     [:decision-seq int?]]]
+   ;; The one blocker a design review run appends when it stops for the person: the run, the
+   ;; decision it stopped at, and per question of the blocker, in order, the ids of the run's chain
+   ;; it asks — several when the reconciling read merged questions about one decision. Questions it
+   ;; ordered to the amender and did not amend ride along as :ordered-questions, for the next run.
+   ;; Absent on every other blocker.
+   [:design-ask {:optional true} [:map {:closed true}
+                                  [:run-id       [:string {:min 1}]]
+                                  [:decision-seq int?]
+                                  [:questions    [:vector [:vector {:min 1} [:re #"^q\d+$"]]]]
+                                  [:ordered-questions {:optional true}
+                                   [:vector [:map {:closed true} [:id [:re #"^q\d+$"]] [:answer int?]
+                                             [:text {:optional true} [:re #"\S"]]]]]]]
+   ;; The design run could not reconcile its questions against the person's answers in two reads,
+   ;; and puts them as they stand: they may repeat an answered question or ask one decision twice.
+   [:unreconciled {:optional true} true?]
    ;; The retry rule's ask this blocker is: its reaction's record and how many asks the record
    ;; kept before it. Absent on every other blocker. One blocker is written per key, so an ask
    ;; whose seq the record did not keep before a stop is found again rather than asked twice.
@@ -3057,6 +3083,13 @@
 
    :for-person, on an :ask's finding, marks one whose only repair is the question in :asks.
    Absent, the finding is a derivable defect, which the round repairs before the person is asked.
+   :weight, on every :for-person finding, says what its answer could do: :invalidating when it
+   could discard or re-scope the design beyond the claim it is filed on — the goal it serves, its
+   relation to the baseline, a decomposition it rests on, its standing — and :detail otherwise.
+   :weight-missing marks one the judge left unweighed, read :invalidating.
+   :question, on a :for-person finding, is the id of the question in :questions that puts it to the
+   person: the question its :weight is the weight of, carried by that id from one reading to the
+   next and gone once the question is settled.
    :judge-marked false is the judge's own for_person false on an :ask's finding that the question
    would otherwise have taken by a cite quoting the intent. The judge's mark stands and the finding
    stays derivable; this keeps the disagreement readable.
@@ -3084,6 +3117,9 @@
    [:evidence   {:optional true} [:vector string?]]
    [:needs      {:optional true} string?]
    [:for-person {:optional true} [:= true]]
+   [:weight     {:optional true} [:enum :invalidating :detail]]
+   [:weight-missing {:optional true} [:= true]]
+   [:question   {:optional true} string?]
    [:judge-marked {:optional true} [:= false]]
    [:refutes-interface {:optional true} [:= true]]])
 
@@ -3623,7 +3659,10 @@
                  [:map {:closed true}
                   [:was  [:= :ask]]
                   [:seq  {:optional true} int?]
-                  [:asks [:re #"\S"]]]]
+                  [:asks [:re #"\S"]]
+                  ;; The reading before weighed a finding it put to the person :invalidating: the
+                  ;; heavier weight of the two readings stands.
+                  [:invalidating {:optional true} true?]]]
                 ;; The :ask the reading before this one made of the same record, when this one asks
                 ;; too in other words: which entry, and its question — carried in :asks after this
                 ;; one's own, so a question only the reading before raised still reaches the person.
@@ -3633,7 +3672,8 @@
                  [:map {:closed true}
                   [:seq    {:optional true} int?]
                   [:asks   [:re #"\S"]]
-                  [:agreed {:optional true} true?]]]
+                  [:agreed {:optional true} true?]
+                  [:invalidating {:optional true} true?]]]
                 ;; Each question and alternative :asks poses, by an id kept along the chain of asks
                 ;; it re-poses, so the next reading is held to each one (`questions-carried`).
                 ;; :repeats names the question of an earlier ask, by its entry and id, that a person
@@ -3642,11 +3682,43 @@
                  [:vector [:map {:closed true} [:id [:re #"^q\d+$"]] [:text [:re #"\S"]]
                            [:repeats {:optional true}
                             [:map {:closed true} [:seq int?] [:id [:re #"^q\d+$"]]]]]]]
-                ;; Each open question of the standing ask this reading did not keep, with what it
-                ;; named as settling it: a change to the record, or a person's entry, :answer.
+                ;; Each question of the run's chain left out of what reaches the person as answered,
+                ;; in one shape: :settled-by the person's entry that answers it, :source who said so
+                ;; — the judge, or the reconciling read (`nido.review.record/reconcile-asks`) — and
+                ;; :applied-in the design entry carrying the change that applies the answer, where
+                ;; that is how it is settled. The second shape is a decision's written before every
+                ;; settlement named the person's entry, kept readable.
                 [:settled-questions     {:optional true}
-                 [:vector [:map {:closed true} [:id [:re #"^q\d+$"]] [:by [:re #"\S"]]
-                           [:answer {:optional true} int?]]]]
+                 [:vector [:or
+                           [:map {:closed true} [:id [:re #"^q\d+$"]] [:source [:enum :judge :reconciled]]
+                            [:settled-by int?] [:by {:optional true} [:re #"\S"]] [:applied-in {:optional true} int?]]
+                           [:map {:closed true} [:id [:re #"^q\d+$"]] [:by [:re #"\S"]]
+                            [:answer {:optional true} int?]]]]]
+                ;; Each question of the chain a stop's reconciling read ordered to the amender as
+                ;; applying a person's answer, :answer, that the stop did not amend: not asked, and
+                ;; handed to the next run's amender as its first step.
+                [:ordered-questions     {:optional true}
+                 [:vector [:map {:closed true} [:id [:re #"^q\d+$"]] [:answer int?]
+                           [:text {:optional true} [:re #"\S"]]]]]
+                ;; The run stopped at this decision and its reconciled set kept nothing for the
+                ;; person: :asks says so, and no question of it stands open.
+                [:asks-settled          {:optional true} true?]
+                ;; The claims the questions a stop's reconciled set kept are about, as its reading
+                ;; named them: what an amender is still held to over this decision — a question it
+                ;; settled or ordered holds nothing (`nido.review.record/ledger-asked`).
+                [:kept-claims           {:optional true} [:vector [:re #"\S"]]]
+                ;; Each kept question's claim, by the question's id, where the reading named one: a
+                ;; later settlement of that question releases its claim alone.
+                [:question-claims       {:optional true} [:map-of [:re #"^q\d+$"] [:re #"\S"]]]
+                ;; The judge's ruling on each grant-held clause the design's amendment declared
+                ;; changing (:held-changes on the design): holds, refuted — the clause goes back, the
+                ;; amender's — or alters-grant, the person's question, weighed.
+                [:held-change-rulings   {:optional true}
+                 [:vector [:map {:closed true}
+                           [:clause [:re #"^.+#[1-9][0-9]*$"]]
+                           [:ruling [:enum :holds :refuted :alters-grant]]
+                           [:why    string?]
+                           [:weight {:optional true} [:enum :invalidating :detail]]]]]
                 ;; Each open question of the standing ask the reading neither kept nor settled: kept
                 ;; on :questions in the standing ask's words, and appended to :asks.
                 [:carried-questions     {:optional true} [:vector [:re #"^q\d+$"]]]
@@ -4084,7 +4156,9 @@
    asked a person a question this one answers by not asking (:unpaired-recommend): that question
    is still a person's, and a design is built only once a round proceeds with it answered. Nor
    while it refuted a premise (:premise-rulings): the survey the design rests on is wrong there, and
-   its repair, the re-survey, comes first whatever else the round found or recommended.
+   its repair, the re-survey, comes first whatever else the round found or recommended. Nor while
+   it holds questions a stop ordered to the amender (:ordered-questions): those answers are owed to
+   the design as an amendment the next run makes, and a cleared design is judged by no next run.
 
    ONE definition, over the record alone, for every reader that asks it: the
    judge that ends the round, the clearance writer and the boundary that admits
@@ -4100,6 +4174,7 @@
                   (empty? (:read-once decision))
                   (not (:amendment-read-once decision))
                   (not (:unpaired-recommend decision))
+                  (empty? (:ordered-questions decision))
                   (not-any? #(= :refuted (:ruling %)) (:premise-rulings decision))
                   (or (= :proceed (:recommend decision))
                       (and (seq broken)
@@ -5222,9 +5297,11 @@
    it presupposes belongs in :summary."
   240)
 
-(defn- one-question?
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]}
+  one-question?
   "True when `q` is one question a person can be asked: one line, trimmed, of at most `needs-max`
-   characters, ending in '?'."
+   characters, ending in '?' — what a blocker's :needs and each of its :questions is held to on
+   write."
   [q]
   (let [t (str/trim (str q))]
     (and (not (str/includes? t "\n")) (<= (count t) needs-max) (str/ends-with? t "?"))))

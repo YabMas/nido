@@ -16,7 +16,8 @@
     "settled_questions",
     "step_back",
     "secrets_moved",
-    "premise_rulings"
+    "premise_rulings",
+    "held_change_rulings"
   ],
   "properties": {
     "recommend": {
@@ -82,7 +83,9 @@
           "cites",
           "claim",
           "evidence",
-          "for_person"
+          "for_person",
+          "weight",
+          "question"
         ],
         "properties": {
           "claim-id": {
@@ -119,6 +122,19 @@
           "for_person": {
             "type": "boolean",
             "description": "true when the only repair for this finding is outside the record — answering the question in asks, deciding scope, filing or naming a follow-up ref, or editing the intent — so an amender handed it would settle it by guessing. false for a derivable defect the record can repair without anyone deciding anything new, which is repaired before the person is asked; a design contradicting a decision the record states is one. Always false unless recommending ask."
+          },
+          "weight": {
+            "type": "string",
+            "enum": [
+              "invalidating",
+              "detail",
+              ""
+            ],
+            "description": "On a for_person finding, what its answer could do. invalidating: the answer could discard or re-scope the design beyond the claim it is filed on — it questions the goal the design serves, its relation to the baseline, a decomposition it rests on, or its standing. detail: every other question for the person. Empty string on a finding not for_person."
+          },
+          "question": {
+            "type": "integer",
+            "description": "On a for_person finding, the number, from 1, of the entry in questions that puts it to the person — the question its weight is the weight of. 0 on a finding not for_person."
           }
         }
       }
@@ -258,14 +274,15 @@
     },
     "settled_questions": {
       "type": "array",
-      "description": "Each STILL OPEN question you do not keep in questions, with what settled it: a person's entry or a record change. Empty when nothing is shown still open.",
+      "description": "Each STILL OPEN question you do not keep in questions, with the person's entry that answers it. Only a person's entry settles a question: one no entry of theirs answers is kept in questions. Empty when nothing is shown still open.",
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "id",
           "by",
-          "entry"
+          "entry",
+          "applied_in"
         ],
         "properties": {
           "id": {
@@ -274,11 +291,15 @@
           },
           "by": {
             "type": "string",
-            "description": "What settles it: the person's words in the entry you cite, or the change since it was asked to what it is about — the claim or clause, and what it now says."
+            "description": "The person's words in the entry you cite that answer it."
           },
           "entry": {
             "type": "integer",
-            "description": "The number of the person's entry, as shown, that answers it. 0 when a record change settles it."
+            "description": "The number of the person's entry, as shown, that answers it."
+          },
+          "applied_in": {
+            "type": "integer",
+            "description": "Where the design now carries the change applying that answer, the number of the design entry carrying it. 0 when the answer settles the question by itself."
           }
         }
       }
@@ -416,6 +437,48 @@
               "type": "string"
             },
             "description": "For confirmed, the file:line references you read to confirm it. Empty otherwise."
+          }
+        }
+      }
+    },
+    "held_change_rulings": {
+      "type": "array",
+      "description": "One entry per clause listed under HELD CHANGES THIS AMENDMENT DECLARED, ruling the amender's declaration. Empty when none is listed.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "clause",
+          "ruling",
+          "why",
+          "weight"
+        ],
+        "properties": {
+          "clause": {
+            "type": "string",
+            "description": "The declared clause, <claim>#<n>, as listed."
+          },
+          "ruling": {
+            "type": "string",
+            "enum": [
+              "holds",
+              "refuted",
+              "alters_grant"
+            ],
+            "description": "holds: the change keeps what the person granted or applies the answer it names. refuted: it does not, and the clause goes back as granted. alters_grant: it changes what the person granted, which is their question."
+          },
+          "why": {
+            "type": "string",
+            "description": "What the ruling rests on. On alters_grant, the question for the person: what the change would decide."
+          },
+          "weight": {
+            "type": "string",
+            "enum": [
+              "invalidating",
+              "detail",
+              ""
+            ],
+            "description": "On alters_grant, what the person's answer could do, as a finding's weight. Empty otherwise."
           }
         }
       }

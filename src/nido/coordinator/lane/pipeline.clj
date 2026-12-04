@@ -1101,6 +1101,10 @@
    ;; design is in question rather than its execution. That derivation was being
    ;; made every round already and consumed by nothing — this is the wire.
    :escalated            :route-back
+   ;; A design run stopped by a finding that invalidates the design, every question of which the
+   ;; person's own entries already settled or ordered: nothing is asked of them, and the design
+   ;; is what is wrong. Not :escalate — there is no question to put.
+   :asks-settled         :route-back
 
    ;; ── only a human can settle it ──
    :cleared              :advance   ; a proceeding decision, and the clearance it implies written

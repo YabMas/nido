@@ -227,6 +227,40 @@
   "Every check of either era, for an answer whose era is not what the test is about."
   (into #{} (concat report/derivations report/strata-derivations)))
 
+(deftest a-judge-that-asks-nothing-keeps-its-settlements
+  ;; 30f4bac3, answered-never-reposed: a judge settling every standing question asks nothing, and
+  ;; its settlements were dropped with the blank asks.
+  (let [r (record/parse-design-decision
+           (json/generate-string {:recommend "proceed" :reason "r" :asks ""
+                                  :checks [{:check "relation_honest" :status "held" :note "n"}]
+                                  :findings []
+                                  :settled_questions [{:id "q1" :by "they said hide them" :entry 84 :applied_in 90}]})
+           4 any-era)]
+    (is (= [{:id "q1" :by "they said hide them" :answer 84 :applied-in 90}] (:settled-questions r)))
+    (is (= [{:id "q1" :source :judge :settled-by 84 :by "they said hide them" :applied-in 90}]
+           (:settled-questions (#'record/questions-carried
+                                r {:seq 40 :questions [{:id "q1" :text "Hide them?"}]}
+                                {:answered-since [{:seq 84 :kind :design :why "hide them"}]
+                                 :words [{:seq 84 :kind :design :why "hide them"}]})))
+        "and the question is not carried as unanswered")))
+
+(deftest two-findings-on-one-claim-carry-the-heavier-weight
+  ;; 51f72f43, person-findings-weighed: the carried map kept only the last finding's weight. Carried
+  ;; by the question each finding puts to the person (f6faf23d).
+  (let [weights #(get-in (#'record/second-reading {:iter 1} {:seq 5}
+                                                  {:recommend :ask :asks "a?" :findings %})
+                         [:carry :quiet :ask :weights])]
+    (is (= {"q1" :invalidating}
+           (weights [{:claim-id "x" :for-person true :weight :invalidating :question "q1"}
+                     {:claim-id "x" :for-person true :weight :detail :question "q1"}])))
+    (is (= {"q1" :invalidating}
+           (weights [{:claim-id "x" :for-person true :weight :detail :question "q1"}
+                     {:claim-id "x" :for-person true :weight :invalidating :question "q1"}])))
+    (is (= {"q1" :invalidating "q2" :detail}
+           (weights [{:claim-id "x" :for-person true :weight :invalidating :question "q1"}
+                     {:claim-id "x" :for-person true :weight :detail :question "q2"}]))
+        "two questions on one claim each carry their own weight")))
+
 (deftest a-decision-records-the-claims-its-judge-confirmed
   (let [r (record/parse-design-decision
            (json/generate-string {:recommend "proceed" :reason "r" :asks "worth it?"
@@ -334,6 +368,107 @@
     (is (= {"modal-footer" ["src/modals.clj:270"]}
            (:owed-at (#'record/rule result #{"modal-footer"} #{"modal-footer"} ["modal-footer"])))
         "a holds turned owed by :breaks keeps what was read, under the ruling it now is")))
+
+(deftest a-question-the-reading-settled-weighs-nothing-in-the-ask-it-carries
+  ;; detail-never-interrupts: the reading before asked an invalidating question about [goal] and a
+  ;; detail one about [launchers]; this reading settled the first by the person's entry and keeps the
+  ;; second. The settled question's weight must not stamp the pairing :invalidating and stop the run.
+  (let [ask    {:seq 40 :asks "Is the goal right?\n\nWhich launchers?"
+                :questions [{:id "q1" :text "Is the goal right?"} {:id "q2" :text "Which launchers?"}]
+                :weights {"q1" :invalidating "q2" :detail}
+                :about ["goal" "launchers"] :asks-about ["goal" "launchers"]}
+        record {:format :design-decision :recommend :ask :asks "Which launchers?"
+                :questions [{:id "q2" :text "Which launchers?"}]
+                :settled-questions [{:id "q1" :source :judge :settled-by 37 :by "the goal stands"}]
+                :asks-about ["launchers"]
+                :findings [{:claim-id "launchers" :claim "which?" :for-person true :weight :detail
+                            :question "q2"}]}
+        r      (#'record/with-readings record (constantly true) {:ask ask})]
+    (is (some? (:paired-ask r)) "it still pairs with what the reading before holds open")
+    (is (not (get-in r [:paired-ask :invalidating])) "but the settled question's weight is not carried")
+    (is (not (#'record/invalidating? r)))
+    (is (= ["launchers"] (:asks-about r)) "nor the claim it was about")))
+
+(deftest a-quiet-round-carries-no-weight-for-a-question-it-settled
+  ;; detail-never-interrupts: a reading that asks again carries the ask on to the next; a question
+  ;; of the earlier ask it settled must not ride on in the carried weights.
+  (let [subject {:format :design :seq 5}
+        ctx     {:iter 2 :carry {:quiet {:seq 5 :ask {:seq 40 :asks "Is the goal right?\n\nWhich launchers?"
+                                                     :questions [{:id "q1" :text "Is the goal right?"}
+                                                                 {:id "q2" :text "Which launchers?"}]
+                                                     :weights {"q1" :invalidating "q2" :detail}
+                                                     :about ["goal" "launchers"]}}}}
+        record  {:format :design-decision :recommend :ask :asks "Which launchers?"
+                 :questions [{:id "q2" :text "Which launchers?"}]
+                 :settled-questions [{:id "q1" :source :judge :settled-by 37 :by "the goal stands"}]
+                 :asks-about ["launchers"]
+                 :findings [{:claim-id "launchers" :claim "which?" :for-person true :weight :detail
+                             :question "q2"}]}
+        carried (get-in (#'record/second-reading ctx subject record 41) [:carry :quiet :ask])]
+    (is (= {"q2" :detail} (:weights carried)))
+    (is (= ["launchers"] (:about carried)))))
+
+(deftest a-settled-question-weighs-nothing-whatever-claim-it-shares
+  ;; f6faf23d, person-findings-weighed / detail-never-interrupts: the reading before asked an
+  ;; invalidating q1 and a detail q2, both about [c]; this reading settles q1 by the person's entry
+  ;; and keeps q2. Weights by claim kept q1's on [c], handed it to q2 and stopped the run.
+  (let [subject {:format :design :seq 5}
+        first   {:format :design-decision :recommend :ask :asks "Is the goal right?\n\nWhich launchers?"
+                 :questions [{:id "q1" :text "Is the goal right?"} {:id "q2" :text "Which launchers?"}]
+                 :asks-about ["c"]
+                 :findings [{:claim-id "c" :claim "goal?" :for-person true :weight :invalidating :question "q1"}
+                            {:claim-id "c" :claim "which?" :for-person true :weight :detail :question "q2"}]}
+        ctx     (#'record/second-reading {:iter 1} subject first 40)
+        ask     (#'record/carried-ask ctx subject)
+        record  {:format :design-decision :recommend :ask :asks "Which launchers?"
+                 :questions [{:id "q2" :text "Which launchers?"}]
+                 :settled-questions [{:id "q1" :source :judge :settled-by 37 :by "the goal stands"}]
+                 :asks-about ["c"]
+                 :findings [{:claim-id "c" :claim "which?" :for-person true :weight :detail :question "q2"}]}]
+    (testing "the pairing"
+      (let [r (#'record/with-readings record (constantly true) {:ask ask})]
+        (is (some? (:paired-ask r)))
+        (is (not (get-in r [:paired-ask :invalidating])))
+        (is (= [:detail] (mapv :weight (:findings r))) "q2 keeps the weight its readings gave it")
+        (is (not (#'record/invalidating? r)))))
+    (testing "the quiet carry"
+      (let [carried (get-in (#'record/second-reading (assoc ctx :iter 2) subject record 41)
+                            [:carry :quiet :ask])]
+        (is (not-any? #{:invalidating} (vals (:weights carried))))))
+    (testing "what a settled question was about leaves with it, though the reading holds no claim open"
+      (let [split  (-> first
+                       (assoc :asks-about [])
+                       (assoc-in [:findings 0 :claim-id] "a")
+                       (assoc-in [:findings 1 :claim-id] "b"))
+            ask    (#'record/carried-ask (#'record/second-reading {:iter 1} subject split 40) subject)
+            bare   (assoc record :asks-about [] :findings [])
+            r      (#'record/with-readings bare (constantly true) {:ask ask})]
+        (is (= ["b"] (:asks-about r)))))
+    (testing "q2's own heavier weight still stands across the two readings"
+      (let [heavy (#'record/carried-ask (#'record/second-reading {:iter 1} subject
+                                                                 (assoc-in first [:findings 1 :weight] :invalidating) 40)
+                                        subject)
+            r     (#'record/with-readings record (constantly true) {:ask heavy})]
+        (is (= [:invalidating] (mapv :weight (:findings r))))))))
+
+(deftest a-finding-carries-the-id-of-the-question-it-numbered
+  ;; f6faf23d: the judge numbers the question each person-bound finding is for; nido holds it to
+  ;; that question's id, through the standing ask's ids and its own numbering.
+  (let [answer (json/generate-string
+                {:recommend "ask" :reason "r" :asks "Which launchers?\n\nIs the pool in scope?"
+                 :checks [{:check "goal_served" :status "broken" :note "n"}]
+                 :questions [{:id "q2" :text "Which launchers?"} {:id "" :text "Is the pool in scope?"}]
+                 :findings [{:claim-id "c" :check "goal_served" :cites ["goal"] :claim "launchers" :evidence []
+                             :for_person true :weight "detail" :question 1}
+                            {:claim-id "c" :check "goal_served" :cites ["goal"] :claim "pool" :evidence []
+                             :for_person true :weight "invalidating" :question 2}]})
+        d      (#'record/questions-carried (record/parse-design-decision answer 9 #{:goal-served})
+                                           {:seq 40 :questions [{:id "q1" :text "Is the goal right?"}
+                                                                {:id "q2" :text "Which launchers?"}]}
+                                           {})]
+    (is (= ["q2" "q3"] (mapv :question (:findings d))) "the kept id, and the fresh one past the chain's")
+    (is (= {"q2" :detail "q3" :invalidating} (#'record/carried-weights d)))
+    (is (every? #(not (contains? % :asked-as)) (:findings d)))))
 
 (deftest an-owed-ruling-against-an-earlier-finding-is-an-overturn
   (let [r (#'record/with-readings {:format :design-decision :owed ["writers-state-order"]}
@@ -447,6 +582,41 @@
         "a confirmation beside a question stands: nothing refuted the claim")
     (is (= ["hl"] (#'record/awaiting-person {"hl" 2} {} [asked]))
         "the claim is still the one the person is asked about, which a capped run must not hand an amender")))
+
+(deftest a-held-changes-unruled-declaration-survives-the-ruling
+  ;; 3aab5a95, held-changes-declared-and-judged: `rule` rebuilt :unruled from the subjects alone.
+  (let [r (#'record/rule {:format :design-decision :unruled ["a#2"]
+                          :confirmed ["x"] :checked-at {"x" ["a.clj:1"]}}
+                         #{"x"} #{"x"})]
+    (is (= ["a#2"] (:unruled r)))
+    (is (false? (report/proceeds? (assoc r :recommend :proceed :design-seq 1 :reason "r"
+                                         :checks [{:check :goal-served :status :held :note "n"}]))))))
+
+(deftest an-ask-in-the-same-words-keeps-the-weight-before-it
+  ;; 09512c5b, person-findings-weighed: an identical ask carried no :paired-ask, so the reading
+  ;; before's invalidating weight was lost.
+  (let [ask {:seq 3 :asks "Is the pool in scope?" :weights {"q1" :invalidating}}
+        r   (#'record/with-readings {:format :design-decision :recommend :ask :asks "Is the pool in scope?"}
+                                    (constantly true) {:ask ask})]
+    (is (true? (#'record/invalidating? r)))
+    (is (= "Is the pool in scope?" (:asks r)) "the person reads the one question once")
+    (is (true? (get-in r [:paired-ask :agreed])))))
+
+(deftest a-reading-that-settled-the-asks-questions-carries-none-of-them
+  ;; answered-never-reposed: pairing carried the reading before's question back over this reading's
+  ;; settlement of it, and a proceed took the ask's words as a question again.
+  (let [ask {:seq 3 :asks "Hide them?\n\nNotify?" :about ["x"]
+             :questions [{:id "q1" :text "Hide them?"} {:id "q2" :text "Notify?"}]}
+        read #(#'record/with-readings (merge {:format :design-decision :recommend :proceed} %)
+                                      (constantly true) {:ask ask})]
+    (let [r (read {:settled-questions [{:id "q1" :source :judge :settled-by 84}
+                                       {:id "q2" :source :judge :settled-by 84}]})]
+      (is (nil? (:unpaired-recommend r)) "an ask whose every question this reading settled holds nothing")
+      (is (nil? (:questions r)))
+      (is (str/blank? (str (:asks r)))))
+    (let [r (read {:settled-questions [{:id "q1" :source :judge :settled-by 84}]})]
+      (is (= [{:id "q2" :text "Notify?"}] (:questions r)))
+      (is (= "Notify?" (:asks r)) "only what is still open is carried in its words"))))
 
 (deftest a-clause-ruled-false-on-the-record-alone-is-no-reading
   (let [owed  {"hl" [{:key "hl#1" :text "Rows carry page ranges." :field :statement :search? false}]}
@@ -2270,6 +2440,13 @@
                                                   {:for-person true :claim "q"
                                                    :cites ["The design leaves the settled rule unchanged"]}))))))
 
+(deftest the-amender-is-told-a-line-out-of-reach-stops-nothing
+  ;; detail-never-interrupts: an out-of-reach line joins the run's chain and the run goes on.
+  (let [p (record/design-amend-prompt {:design design :recommend :amend :reason "r" :out-path "/o"
+                                       :raised [{:check :goal-served :status :broken}]})]
+    (is (not (str/includes? p "nido stops and asks")))
+    (is (str/includes? p "Naming a line out of reach stops nothing"))))
+
 (deftest the-judge-is-told-when-nobody-will-read-its-ask
   ;; A design clears on a proceed whatever it declares, and a proceed's asks reaches no report,
   ;; gate or view. Said before the judge answers, so a question the build must not start without
@@ -2279,7 +2456,7 @@
     (is (str/includes? modest "WHO READS asks: NOBODY, on a proceed"))
     (is (str/includes? challenges "WHO READS asks: NOBODY, on a proceed")
         "a challenge to the stance stops nobody on a proceed either")
-    (is (str/includes? modest "  ask      — stop for a person"))
+    (is (str/includes? modest "  ask      — a question for a person"))
     (is (str/includes? modest "HOW TO WRITE asks")
         "the judge is briefed with the asking guidance every author gets, for the ask a person reads")
     (is (str/includes? modest "# Asking the person a question"))
@@ -2367,8 +2544,10 @@
                                                         []))]
                 (record/answered :nido "ws-1" current))]
         (is (= [{:seq 20 :kind :design :why "w"}] (get-in a [:grant :since])))))
-    (is (= {:authored #{"a"}} (ledger [] []))
-        "nothing granted and nothing asked; only the claim still as the person wrote it at 16 is theirs")))
+    (is (= {:authored #{"a"}} (dissoc (ledger [] []) :words :design-entries))
+        "nothing granted and nothing asked; only the claim still as the person wrote it at 16 is theirs")
+    (is (contains? (#'record/person-entries (ledger [] [])) 16)
+        "the original design a person wrote, superseding nothing, is their entry a settlement may name")))
 
 ;; ── An answer a person wrote into the record ──────────────────────────────
 
@@ -2387,6 +2566,105 @@
    26 {:format :design-decision :seq 26 :design-seq 24 :recommend :ask
        :asks "Does the source gate cover only slices this workstream adds?"}
    27 (assoc design :seq 27 :supersedes {:seq 24 :why "the person narrowed the source gate to slices this workstream adds"})})
+
+(deftest a-persons-note-is-read-as-their-reply
+  ;; answered-never-reposed: a person's note is read as their words like any other reply.
+  (with-redefs [record/person-notes (fn [_ _] [{:seq 28 :text "Pick the narrow gate."}
+                                                {:seq 20 :text "a note before any question"}])]
+    (let [a (answered-over asked-ledger 24)]
+      (is (= [{:seq 28 :kind :note :why "Pick the narrow gate."}] (:answered-since a))
+          "a note written after the chain's first question is the reply to it")
+      (is (contains? (#'record/person-entries a) 28) "so a judge may settle a question by naming it")
+      (is (str/includes? (record/design-prompt {:design (get asked-ledger 24) :answers a})
+                         "entry 28 (note): Pick the narrow gate."))
+      (testing "a note written before any question is still the person's word on it"
+        (is (contains? (#'record/person-entries a) 20)
+            "a question it answers is settled by naming it, whenever it was written")
+        (is (some #(= 20 (:seq %)) (#'record/person-words a)) "the reconciling read is shown it")
+        (is (str/includes? (record/design-prompt {:design (get asked-ledger 24) :answers a})
+                           "entry 20 (note): a note before any question")
+            "and so is the judge")))
+    (testing "with no decision on the chain yet, every note is still the person's word"
+      (with-redefs [record/person-notes (fn [_ _] [{:seq 20 :text "a note before any question"}])]
+        (is (contains? (#'record/person-entries (answered-over (select-keys asked-ledger [24]) 24)) 20))))))
+
+(deftest every-design-a-person-wrote-on-the-chain-is-their-word
+  ;; answered-never-reposed: a design they wrote answers a question whenever it was written, so an
+  ;; older one stays among the entries a settlement may name after a newer reply.
+  (let [ledger {10 (assoc design :seq 10)
+                12 {:format :design-decision :seq 12 :design-seq 10 :recommend :ask :asks "Narrow it?"}
+                14 (assoc design :seq 14 :supersedes {:seq 10 :why "narrowed to the slices we add"})
+                16 {:format :design-decision :seq 16 :design-seq 14 :recommend :ask :asks "Phase it?"}
+                18 (assoc design :seq 18 :supersedes {:seq 14 :why "one phase"})}
+        a      (answered-over ledger 18)]
+    (is (contains? (#'record/person-entries a) 14))
+    (is (some #(= 14 (:seq %)) (#'record/person-words a)))))
+
+(deftest a-design-a-person-wrote-is-shown-by-the-clauses-it-decided
+  ;; answered-never-reposed: a design they wrote is among the entries that settle a question, so
+  ;; the clauses it added or changed reach the reconciling read and the judge with its entry, not
+  ;; only its :why.
+  (let [claims (fn [& ss] {:elements [] :claims (mapv (fn [[id st]] {:id id :about [] :statement st}) ss)})
+        ledger {10 (assoc design :seq 10 :model (claims ["gate" "The gate covers every slice."]
+                                                        ["keep" "Nothing else moves."]))
+                12 {:format :design-decision :seq 12 :design-seq 10 :recommend :ask :asks "Narrow it?"}
+                14 (assoc design :seq 14 :supersedes {:seq 10 :why "narrowed"}
+                          :model (claims ["gate" "The gate covers only the slices this workstream adds."]
+                                         ["keep" "Nothing else moves."]))}
+        a      (answered-over ledger 14 :amended #{10})
+        text   (some #(when (= 14 (:seq %)) (:text %)) (#'record/person-words a))]
+    (is (str/includes? text "gate: The gate covers only the slices this workstream adds."))
+    (is (not (str/includes? text "Nothing else moves.")) "a clause it only carried is not its word")
+    (is (str/includes? (#'record/reconcile-prompt [{:id "q1" :text "Narrow it?"}] a 14)
+                       "entry 14 (design): narrowed\n    gate: The gate covers only"))
+    (is (str/includes? (record/design-prompt {:design (get ledger 14) :answers a})
+                       "entry 14 (design): narrowed\ngate: The gate covers only")
+        "and the judge, though it is also shown above by its :why alone")))
+
+(deftest a-settlement-naming-no-change-stays-in-the-chain-until-reconciled
+  ;; one-reconciled-ask: a judge's settlement naming no design entry that carries its answer is the
+  ;; chain's until a reconciling read accounts for it — a round that goes on to amend does not drop it.
+  (with-redefs [record/person-notes (fn [_ _] [{:seq 13 :text "Narrow it to the added slices."}])]
+    (let [ledger {10 (assoc design :seq 10)
+                  12 {:format :design-decision :seq 12 :design-seq 10 :recommend :ask :asks "Narrow it?"
+                      :questions [{:id "q1" :text "Narrow it?"}]}
+                  14 {:format :design-decision :seq 14 :design-seq 10 :recommend :amend
+                      :settled-questions [{:id "q1" :source :judge :settled-by 13 :by "narrow it"}]}}
+          a      (answered-over ledger 10)
+          next-d (#'record/questions-carried {:recommend :amend} (:asked a) a)]
+      (is (= [{:id "q1" :settled-by 13 :by "narrow it" :text "Narrow it?"}] (:pending-settlements a))
+          "the next judge's decision is handed what the round before it settled unapplied")
+      (is (= [{:id "q1" :source :judge :settled-by 13 :by "narrow it"}] (:settled-questions next-d))
+          "and carries it on")
+      (is (= [{:id "q1" :claim nil :text "Narrow it?"}] (#'record/chain-questions next-d a))
+          "so the stop's reconciling read is given it")
+      (testing "a reconciled set accounts for it, and it is carried no further"
+        (let [rec (#'record/reconciled-record next-d {:ordered [{:id "q1" :answer 13}]}
+                                              (#'record/chain-questions next-d a))
+              a2  (answered-over (assoc ledger 16 (assoc rec :format :design-decision :seq 16 :design-seq 10)) 10)]
+          (is (nil? (:pending-settlements a2))))))))
+
+(deftest an-applied-in-naming-no-design-entry-is-read-as-none
+  ;; answered-never-reposed: :applied-in is the design entry carrying the applied answer. One naming
+  ;; any other entry takes no question out of the chain.
+  (with-redefs [record/person-notes (fn [_ _] [{:seq 13 :text "Narrow it to the added slices."}])]
+    (let [ledger {10 (assoc design :seq 10)
+                  12 {:format :design-decision :seq 12 :design-seq 10 :recommend :ask :asks "Narrow it?"
+                      :questions [{:id "q1" :text "Narrow it?"}]}
+                  14 {:format :design-decision :seq 14 :design-seq 10 :recommend :amend
+                      :settled-questions [{:id "q1" :source :judge :settled-by 13 :applied-in 13}]}}
+          a      (answered-over ledger 10)]
+      (is (= ["q1"] (mapv :id (:pending-settlements a))) "a note is no design entry carrying the change")
+      (is (= [{:id "q1" :source :judge :settled-by 13 :by "b"}]
+             (:settled-questions (#'record/questions-carried
+                                  {:recommend :amend :settled-questions [{:id "q1" :answer 13 :by "b" :applied-in 99}]}
+                                  {:seq 12 :questions [{:id "q1" :text "Narrow it?"}]} a)))
+          "the judge's settlement keeps no :applied-in outside the chain's designs")
+      (is (= [{:id "q1" :settled-by 13}]
+             (:settled (#'record/parse-reconciled
+                        "{\"settled\":[{\"id\":\"q1\",\"settled_by\":13,\"applied_in\":7}],\"ordered\":[],\"kept\":[]}"
+                        [{:id "q1" :claim nil :text "Narrow it?"}] #{13} 10 a)))
+          "nor does the reconciling read's"))))
 
 (deftest a-reply-written-as-a-superseding-design-answers-the-ask
   ;; Seven analyses watched the judge be told "ASKED BEFORE, AND NO GRANT WRITTEN SINCE" over a
@@ -2438,10 +2716,34 @@
     (is (= 159 (get-in (answered-over ledger 161) [:asked :seq])))
     (is (nil? (:moved? (:asked (answered-over ledger 161))))
         "a later record saying the same there has moved nothing the question is about")
-    (is (nil? (:asked (answered-over (assoc-in ledger [161 :model] (model "every entity" "k")) 161)))
-        "a design that changes what was asked about answers it")
-    (is (nil? (:asked (answered-over (assoc-in ledger [161 :supersedes :answers] [{:seq 159}]) 161)))
-        "so does one that says it does, whatever it changed")))
+    (testing "an ask written before its questions carried ids is read whole by the reply"
+      (let [legacy (update ledger 159 dissoc :questions)]
+        (is (nil? (:asked (answered-over (assoc-in legacy [161 :model] (model "every entity" "k")) 161)))
+            "a design that changes what was asked about answers it")
+        (is (nil? (:asked (answered-over (assoc-in legacy [161 :supersedes :answers] [{:seq 159}]) 161)))
+            "so does one that says it does, whatever it changed")))
+    (testing "an ask whose questions carry ids loses one only to a settlement naming the answer"
+      ;; answered-never-reposed: the reply is shown to the judge, which settles q1 naming entry 161.
+      (let [a (answered-over (assoc-in ledger [161 :supersedes :answers] [{:seq 159}]) 161)]
+        (is (= [{:id "q1" :text "Cap at 80?"}] (get-in a [:asked :questions])))
+        (is (= 161 (:seq (peek (:answered-since a)))))))))
+
+(deftest a-note-answering-one-question-leaves-the-rest-standing
+  ;; one-reconciled-ask: a note answers what its words say, never the whole ask by arriving — q2 stays
+  ;; in the chain until a settlement names the entry that answers it.
+  (with-redefs [record/person-notes (fn [_ _] [{:seq 13 :text "Yes, narrow it."}])]
+    (let [ledger {10 (assoc design :seq 10)
+                  12 {:format :design-decision :seq 12 :design-seq 10 :recommend :ask
+                      :asks "Narrow it?\n\nPhase it?"
+                      :questions [{:id "q1" :text "Narrow it?"} {:id "q2" :text "Phase it?"}]}}
+          a      (answered-over ledger 10)]
+      (is (= ["q1" "q2"] (mapv :id (get-in a [:asked :questions]))))
+      (is (= ["q2"] (mapv :id (:questions (#'record/questions-carried
+                                           {:recommend :ask :asks "Phase it?"
+                                            :questions [{:id "q2" :text "Phase it?"}]
+                                            :settled-questions [{:id "q1" :answer 13 :by "narrow it"}]}
+                                           (:asked a) a))))
+          "the judge settles q1 by the note and q2 stays"))))
 
 (deftest a-grant-copied-past-a-question-grants-nothing-new
   ;; Watched (ws-20261016-e76725): a design written after an :asked run carried the earlier grant
@@ -2510,6 +2812,16 @@
       "a first reading's ask was put to no one")
   (is (nil? (unanswered-over (update left-asking 26 dissoc :run-id) :amended #{25}))
       "an ask no run wrote is not a run's to repeat"))
+
+(deftest a-note-the-person-wrote-after-a-numbered-ask-lets-the-judge-read-it
+  ;; answered-never-reposed: a note is the person's words like any other reply. A numbered question
+  ;; stays open until a settlement names the note, so `answered` still says :asked — and the run
+  ;; must reach a judge that can settle it, not stop at entry on the ask it left.
+  (let [ledger (assoc-in left-asking [26 :questions] [{:id "q1" :text "may the gate narrow?"}])]
+    (is (some? (unanswered-over ledger :amended #{25})) "with nothing written since, the ask stands")
+    (with-redefs [record/person-notes (fn [_ _] [{:seq 27 :text "yes, narrow it to the slices we add"}])]
+      (is (nil? (unanswered-over ledger :amended #{25}))
+          "a note after it is something the next run must read"))))
 
 (deftest a-reply-written-as-a-superseding-intent-answers-the-ask
   ;; The person's answer went into the goal: intent 96 superseded 77, and the design cites 96.
@@ -2859,6 +3171,37 @@
     (is (not (contains? (parse {:recommend "proceed" :asks "" :questions [{:id "" :text "x"}]}) :questions))
         "a decision that poses no question has no questions")))
 
+(deftest every-finding-routed-to-the-person-is-weighed
+  ;; person-findings-weighed.
+  (let [finding (fn [m] (merge {:claim-id "a" :check "goal_served" :cites ["goal"] :claim "c" :evidence []
+                                :for_person true}
+                               m))
+        answer  (fn [r fs] (json/generate-string {:recommend r :reason "r" :asks (if (= r "ask") "Which scope?" "")
+                                                   :checks [{:check "goal_served" :status "broken" :note "n"}]
+                                                   :findings fs}))
+        parse   #(:findings (record/parse-design-decision (answer %1 %2) 9 #{:goal-served}))]
+    (is (= [:detail :invalidating]
+           (mapv :weight (parse "ask" [(finding {:weight "detail"}) (finding {:weight "invalidating" :claim-id "b"})])))
+        "the judge's weight is kept")
+    (let [[f] (parse "ask" [(finding {:weight ""})])]
+      (is (= :invalidating (:weight f)) "an unweighed person-bound finding is read invalidating")
+      (is (:weight-missing f) "and marked so"))
+    (is (nil? (:weight (first (parse "ask" [(finding {:for_person false :weight "detail"})]))))
+        "a derivable finding carries no weight")
+    (is (nil? (:weight (first (parse "amend" [(finding {:weight "invalidating"})]))))
+        "only an ask routes a finding to the person")
+    (testing "two readings of one ask: the heavier weight stands"
+      (let [record {:format :design-decision :recommend :ask :asks "Which scope?"
+                    :findings [{:claim-id "a" :cites ["x"] :claim "c" :for-person true :weight :detail :question "q1"}]}
+            ask    {:seq 7 :asks "Which scope, really?" :weights {"q1" :invalidating}}
+            read   (#'record/with-readings record (constantly false) {:ask ask})]
+        (is (= :invalidating (:weight (first (:findings read)))))
+        (is (#'record/invalidating? read))
+        (is (true? (get-in read [:paired-ask :invalidating])))
+        (is (#'record/invalidating? (#'record/with-readings (assoc record :recommend :proceed :findings [])
+                                                            (constantly true) {:ask ask}))
+            "a second reading that would proceed still carries the first reading's invalidating weight")))))
+
 (deftest a-standing-asks-open-questions-are-kept-or-settled
   (let [asked   {:seq 40 :of 30 :asks "q1 text / q2 text"
                  :questions [{:id "q1" :text "May nido miss a takeover when the hook fails?"}
@@ -2872,14 +3215,15 @@
                     (ask {:questions [{:id "q2" :text "Is crash-time notification wanted?"}]
                           :settled-questions [{:id "q1" :by "\"hide them\"" :answer n}]})
                     asked answers))
-            said {:answered-since [{:seq 84 :kind :design :why "hide them"}]}]
-        (is (= [{:id "q1" :by "\"hide them\"" :answer 84}] (:settled-questions (by 84 said))))
+            said {:answered-since [{:seq 84 :kind :design :why "hide them"}]
+                  :words [{:seq 84 :kind :design :why "hide them"}]}]
+        (is (= [{:id "q1" :source :judge :settled-by 84 :by "\"hide them\""}] (:settled-questions (by 84 said))))
         (is (nil? (:carried-questions (by 84 said))))
         (is (= ["q1"] (:carried-questions (by 85 said)))
             "an entry the judge was not shown as a person's settles nothing")
         (is (= 84 (-> (by 84 said) (assoc :format :design-decision :design-seq 5 :reason "r"
                                           :checks [{:check :goal-served :status :broken :note "n"}])
-                      (->> (report/validate-event :design-decision)) :settled-questions first :answer))
+                      (->> (report/validate-event :design-decision)) :settled-questions first :settled-by))
             "the ledger takes the citation")))
     (testing "when nothing the standing ask is about has changed"
       ;; Watched (a392f7, R11 -> R13 at one seq): four questions became two, no amendment between.
@@ -2905,11 +3249,11 @@
             dropped (#'record/questions-carried
                      (ask {:questions [{:id "q2" :text "Do you want a notice when it crashes?"}]})
                      (assoc asked :moved? true) nil)]
-        (is (= [{:id "q1" :by "takeover now holds at conduct's first decision"}] (:settled-questions settled))
-            "a change to the record since the ask can settle a question, and the record says which")
-        (is (= [{:id "q2" :text "Do you want a notice when it crashes?"}] (:questions settled))
+        (is (nil? (:settled-questions settled))
+            "a change to the record names no person's entry, so it settles nothing (answered-never-reposed)")
+        (is (= ["q1"] (:carried-questions settled)) "the question stays in the chain")
+        (is (= {:id "q2" :text "Do you want a notice when it crashes?"} (first (:questions settled)))
             "a kept question keeps its id in the new reading's words")
-        (is (= (:asks (ask {})) (:asks settled)) "a settled question is not carried")
         (is (= ["q1"] (:carried-questions dropped))
             "a question dropped with no settlement named is carried, whatever changed")))))
 
@@ -2919,13 +3263,13 @@
         prompt (fn [n & [moved?]]
                  (record/design-prompt {:design (assoc design :seq n)
                                         :answers {:asked (cond-> asked moved? (assoc :moved? true))}}))
-        still  "Nothing it is about has changed since it was asked"]
+        still  "Only a person's entry settles one: a change to the\nrecord that no answer of theirs ordered settles nothing"]
     (is (str/includes? (prompt 16) "STILL OPEN — its questions, each by id:\n  q1: Run alone?\n  q2: Or share?\n")
         "a reader not shown the open questions apart can drop one without noticing")
     (is (str/includes? (prompt 16) still)
         "no change can settle one, and the reader is told so before it tries")
     (is (str/includes? (prompt 20) still) "nor on a later record saying the same there")
-    (is (not (str/includes? (prompt 20 true) still)))
+    (is (str/includes? (prompt 20 true) still) "nor on a record that moved under it")
     (is (not (str/includes? (record/design-prompt {:design design :answers {:asked (dissoc asked :questions)}})
                             "STILL OPEN"))
         "an ask appended before questions had ids has none to show")))
@@ -2970,46 +3314,6 @@
     (is (= "Design decision: ask — as asked at entry 14"
            (report/report-title (dissoc d :widens))))))
 
-;; Watched (design-loop-fff3a65f, entries 86 and 89; 296f33b6; 4cf0e37e): the amend stage's ask
-;; carried its own judge's questions as ones "this reading neither asked it again nor named what
-;; settled it" — the same run, judging the same design, had asked them one entry before.
-(deftest an-amend-ask-keeps-the-questions-its-own-judge-asked
-  (let [judged   {:format :design-decision :seq 86 :design-seq 85 :recommend :ask :run-id "r1"
-                  :asks "Keep teachers excluded?" :asks-about ["students-only-audience"]
-                  :questions [{:id "q1" :text "Keep teachers excluded, or relax the goal?"}]}
-        asked    {:seq 86 :of 85 :asks (:asks judged) :questions (:questions judged)}
-        decision (assoc judged :checks [{:check :goal-served :status :broken :note "n"}])
-        line     [{:claim "goal-served" :because "the done-when names a record the amender may not write"
-                   :finding {:check :goal-served :claim-ids ["one-row"]}}]
-        ask      (fn [entry run-id standing]
-                   (with-redefs [ws/entry-at-seq (fn [_ _ n] (when (= 86 n) entry))]
-                     (#'record/amend-ask [:nido "ws-1"] {:seq 85} decision line asked run-id 1 nil standing)))]
-    (testing "asked by this run's judge of the same design"
-      (let [a (ask judged "r1" nil)]
-        (is (= ["q1" "q2"] (mapv :id (:questions a)))
-            "the judge's question keeps its id beside the amend stage's own")
-        (is (nil? (:carried-questions a)) "a question this reading asked is kept, not carried")
-        (is (= ["q2"] (:widens a)))
-        (is (str/includes? (:asks a) "Asked at entry 86 by this reading's judge, awaiting your answer:\n- Keep teachers excluded, or relax the goal?"))
-        (is (not (str/includes? (:asks a) "neither asked it again"))
-            "the person is not told a question was dropped that this reading asked")
-        (is (= 86 (:reasks a)) "and the ask still reads as the one entry 86 posed")
-        (is (report/validate-event :design-decision a) "the ledger takes it")))
-    (testing "and kept standing by the amender"
-      (let [a (ask judged "r1" [{:id "students-only-audience" :because "Left exactly as written"}])]
-        (is (str/includes? (:asks a) "- Keep teachers excluded, or relax the goal?\n  kept standing by the amender: Left exactly as written"))))
-    (testing "asked by an earlier run, the question is carried"
-      (let [a (ask (assoc judged :run-id "r0") "r1" nil)]
-        (is (= ["q1"] (:carried-questions a)))
-        (is (str/includes? (:asks a) "Still open from entry 86 — this reading neither asked it again nor named what settled it:\n- Keep teachers excluded")
-            "a later reading that really dropped the question still says so")))
-    (testing "asked by an earlier run and kept standing by the amender"
-      (let [a (ask (assoc judged :run-id "r0") "r1" [{:id "students-only-audience" :because "Left exactly as written"}])]
-        (is (= ["q1"] (:carried-questions a)))
-        (is (str/includes? (:asks a) "Still open from entry 86:\n- Keep teachers excluded, or relax the goal?\n  kept standing by the amender: Left exactly as written"))
-        (is (not (str/includes? (:asks a) "neither asked it again"))
-            "a question the amender named as standing was not dropped")))))
-
 (deftest a-first-ask-numbers-its-questions
   (let [d (#'record/questions-carried {:recommend :ask :asks "Keep it?"} nil nil)]
     (is (= [{:id "q1" :text "Keep it?"}] (:questions d))
@@ -3034,12 +3338,11 @@
                      nil answers))]
     (is (str/includes? p "      40.q5: Worth doing now?\n"))
     (is (str/includes? p "takes its id there\n(<entry>.q<n>)"))
-    (is (= [{:id "q1" :text "Is it worth executing?" :repeats {:seq 40 :id "q5"}} {:id "q2" :text "Covered?"}]
-           (:questions d))
-        "only an answered question can be repeated; an open one is asked")
-    (is (= d (report/validate-event :design-decision d)))
-    (is (str/includes? (report/report->markdown d)
-                       "## Asked again after you answered it\n- Is it worth executing? — q5 of entry 40"))))
+    (is (= [{:id "q2" :text "Covered?"}] (:questions d))
+        "only an answered question can be repeated, and a repeat is not asked; an open one is")
+    (is (= [{:id "q1" :source :judge :settled-by 50 :by "repeats entry 40's q5"}] (:settled-questions d))
+        "the repeat is settled by the entry that answered the question it repeats")
+    (is (= d (report/validate-event :design-decision d)))))
 
 (deftest paired-readings-keep-each-others-questions
   (let [with #'record/with-questions-of
@@ -3054,7 +3357,10 @@
         "a question either reading asked reaches the next one, under an id of its own")
     (is (= ["q3" "q4"] (:widens d)))
     (is (= (:questions ask) (:questions (with {:recommend :proceed} ask)))
-        "a proceed over the ask carries the ask's questions")))
+        "a proceed over the ask carries the ask's questions")
+    (is (= [{:id "q3" :text "theirs"} {:id "q2" :text "only theirs kept"}]
+           (:questions (with {:recommend :proceed :settled-questions [{:id "q1" :source :judge :settled-by 84}]} ask)))
+        "answered-never-reposed: a standing question this reading settled is not posed again")))
 
 (deftest a-proceed-on-a-standing-design-parks-nobody
   ;; A design that challenges the stance or revisits the baseline proceeds like any other: its
@@ -4103,7 +4409,26 @@
                (map #(select-keys % [:id :held]) (moves {:authored #{"paired" "keyed"}} nil r)))
             "an exception added to what a person wrote is their scope, whoever ordered it")
         (is (nil? (moves {} nil r)) "an amender's record narrowed is a retreat, reported elsewhere")
-        (is (nil? (moves {:authored #{"paired"}} nil r)) "a claim an amender wrote, narrowed, is no person's")))
+        (is (nil? (moves {:authored #{"paired"}} nil r)) "a claim an amender wrote, narrowed, is no person's")
+        (is (nil? (moves {:authored #{"paired" "keyed"}} nil
+                         (assoc r :held-changes [{:clause "keyed#1" :as :applies-answer :answer 11}])))
+            "declared as applying a person's answer, it goes to the next judge to rule, not back")))
+    (testing "a granted clause a person wrote, reworded and declared as keeping its meaning"
+      ;; held-changes-declared-and-judged: a declaration of either kind reaches the next judge; only
+      ;; its ruling makes it a question, even where the authorship guard reads a narrowing.
+      (let [r   (assoc (restated person-design "keyed" "Goals are keyed on their course.")
+                       :held-changes [{:clause "keyed#1" :as :keeps-meaning}])
+            who (assoc (holds "keyed") :authored #{"keyed"})]
+        (is (seq (moves (assoc who :grant-holds {}) nil r))
+            "no grant holds it, so the declaration is dropped and the narrowing stays the person's")
+        (is (nil? (moves who nil r)) "the grant holds it, so the next judge rules the declaration")
+        (is (= [{:clause "keyed#1" :as :keeps-meaning}]
+               (:held-changes (#'record/declared-held-changes (:grant-holds who) person-design r)))
+            "and the declaration stays on the amendment for that judge")
+        (is (= [{:id "keyed"}] (#'record/asked-moves {} person-design r {:held ["keyed"] :repaired [] :clauses {}} #{}))
+            "a question standing over a claim no grant holds is still the person's")
+        (is (nil? (#'record/asked-moves (:grant-holds who) person-design r {:held ["keyed"] :repaired [] :clauses {}} #{}))
+            "a question over a granted clause declared as keeping its meaning is the judge's to rule")))
     (testing "a scope the intent lists by name, widened"
       (let [intent {:goal "Pair the fields on per-course routes and /analytics."}
             r      (restated person-design "paired" "Old and new fields ship side by side. On per-course routes, /analytics and /progress-goals.")]
@@ -4132,10 +4457,12 @@
                 14 (-> base (assoc :seq 14 :supersedes {:seq 10 :why "answered the scope" :granted "drafts too"})
                        (update-in [:model :claims] assoc 1 (claim "b" "B holds, by hand.")))}
         holds  #(set (keys (:grant-holds (answered-over %1 %2))))]
-    (is (= #{"b" "c"} (holds ledger 14))
-        "a carried grant holds the claim it changed by hand and the one the question it answered is about, never what it only carried")
-    (is (= #{"a" "b" "c"} (holds (assoc-in ledger [14 :supersedes :granted] "a stands; drafts too") 14))
-        "a claim its note names is one it decided")
+    (is (= #{"b"} (holds ledger 14))
+        "a carried grant holds the claim it changed by hand — not the claim its answered question was about, nor what it only carried")
+    (is (= {"b" ["B holds, by hand."]} (:grant-holds (answered-over ledger 14)))
+        "and only the clauses it changed")
+    (is (= #{"b"} (holds (assoc-in ledger [14 :supersedes :granted] "a stands; drafts too") 14))
+        "a note naming a claim it did not change holds nothing more")
     (let [approved (assoc ledger 16 {:format :design-approved :seq 16 :design {:seq 10} :note "fine, but reword b"})
           carried  (assoc approved 18 (assoc (get ledger 14) :seq 18 :supersedes {:seq 10 :why "w" :granted "drafts too"}))]
       (is (= #{"a" "c"} (holds approved 10))
@@ -4146,7 +4473,29 @@
       (is (= #{"c"} (#'record/grant-held (:grant-holds (answered-over approved 10))
                                          (-> (get ledger 10) (update-in [:model :claims] assoc 0 (claim "a" "A holds, since."))
                                              (update-in [:model :claims] assoc 1 (claim "b" "B holds, since.")))))
-          "a claim no longer at the text a grant decided is not held"))))
+          "a claim no longer at the text a grant decided is not held")
+      (testing "grants merge clause by clause: a narrower rewrite releases nothing an older grant holds"
+        (let [two     {:format :design :seq 10 :model {:claims [(claim "x" "A holds. B holds.")]}}
+              ledger  {10 two
+                       16 {:format :design-approved :seq 16 :design {:seq 10}}
+                       18 (assoc two :seq 18 :supersedes {:seq 10 :why "B becomes C" :granted "C, not B"}
+                                 :model {:claims [(claim "x" "A holds. C holds.")]})}
+              held    (:grant-holds (answered-over ledger 18))]
+          (is (= #{"A holds." "C holds."} (set (filter #{"A holds." "C holds."} (get held "x"))))
+              "the rewrite holds the clause it wrote, and the approval above it still holds the one it left")
+          (is (= [{:id "x" :clauses ["x#1"]}]
+                 (map #(select-keys % [:id :clauses])
+                      (#'record/grant-covered held (get ledger 18)
+                                              (assoc two :model {:claims [(claim "x" "A changed. C holds.")]}))))
+              "so an undeclared change to the approved clause is the guard's to refuse")))
+      (testing "a held clause stays held when another held clause of its claim changed"
+        (let [holds {"x" ["A holds." "B holds."]}
+              prev  {:format :design :model {:claims [(claim "x" "A holds. B changed.")]}}
+              r     {:format :design :model {:claims [(claim "x" "A changed. B changed.")]}}]
+          (is (= #{"x"} (#'record/grant-held holds prev)) "A is still stated as granted")
+          (is (= {"x" [{:clause "x#1" :was "A holds."}]} (#'record/held-clause-changes holds prev r)))
+          (is (= [{:id "x" :clauses ["x#1"]}] (map #(select-keys % [:id :clauses]) (#'record/grant-covered holds prev r)))
+              "an undeclared change to it is refused, not let through"))))))
 
 (def ^:private granted-ledger
   "Design 10 approved at 16 with a note ordering [b] changed: [a] and [c] are held at their text."
@@ -4163,6 +4512,24 @@
     (is (not (str/includes? p "A grant also bounds")) "the abstract rule is gone")
     (is (not (str/includes? (record/design-prompt {:design (get granted-ledger 10)}) "HELD BY A GRANT"))
         "with no grant nothing is held")))
+
+(deftest an-answer-ordering-a-held-claim-changed-is-the-amenders-to-apply
+  ;; answers-order-amendments: a held claim an answer covers is never routed to the person for the
+  ;; change the answer ordered.
+  (let [p (record/design-prompt {:design (get granted-ledger 10) :answers (answered-over granted-ledger 10)})]
+    (is (str/includes? p "Where an answer a\nperson gave orders a change to one of them, the finding is the amender's,\nfor_person false, citing that answer's entry"))
+    (is (str/includes? p "Ask only where the change goes beyond what the answer ordered."))
+    (is (not (str/includes? p "No amender may change these.")) "the hold no longer outranks an answer")))
+
+(deftest a-member-missing-from-an-inventory-is-a-derivable-repair
+  ;; lists-stated-as-classes: the judge and the amender are both told it, and /design tells authors
+  ;; to state the class.
+  (let [judge  (record/design-prompt {:design (get granted-ledger 10)})
+        amend  (record/design-amend-prompt {:design (get granted-ledger 10) :recommend :amend :raised [] :out-path "/x"})
+        skill  (slurp ".claude/skills/design/SKILL.md")]
+    (is (re-find #"A member missing from an inventory the DESIGN states[\s\S]*derivable: amend, for_person false, never invalidating" judge))
+    (is (re-find #"A MEMBER MISSING FROM AN INVENTORY IS YOURS[\s\S]*restate the\s+inventory as the class it stands for" amend))
+    (is (str/includes? skill "**State a class, not its members.**"))))
 
 (deftest a-finding-filed-under-a-granted-claim-reaches-the-amender
   ;; review-analysis-9b2f2455, -32e099ce, -b2b9da38 and six more: findings on grant-held claims
@@ -4202,7 +4569,7 @@
   (let [c      {:id "registers" :statement "Tabs register, never edit." :read-at ["(= [:dissection] (tabs/registered))"]}
         prev   {:format :design :model {:claims [c]}}
         scope  {:held ["registers"] :repaired [] :clauses {}}
-        moved  #(#'record/asked-moves prev {:format :design :model {:claims [%]}} scope #{})]
+        moved  #(#'record/asked-moves {} prev {:format :design :model {:claims [%]}} scope #{})]
     (is (nil? (moved (assoc c :read-at ["(= [:breakdown] (tabs/registered))"]))) "a corrected citation answers no question")
     (is (= [{:id "registers"}] (moved (assoc c :statement "Tabs register."))) "a changed statement does")
     (is (= [{:id "registers"}] (moved (assoc c :falsified-by "a tab edited"))) "so does a changed falsifier")))
@@ -5014,6 +5381,9 @@
                                               j (constantly true))))
         legacy {:seq 10 :code-identity "t" :recommend :resurvey}]
     (is (= :premises-unruled (why citing legacy)))
+    (is (= :answered (with-redefs [record/person-notes (fn [_ _] [{:seq 12 :text "phase it"}])]
+                       (why (assoc design :seq 5) legacy)))
+        "a note written after it is the person's words, read afresh like a blocker answer")
     (is (nil? (why citing (assoc legacy :premise-rulings [{:id "c1" :ruling :refuted :reason "r"}]))))
     (is (nil? (why (assoc design :seq 5) legacy)) "a design resting on no premise needs no ruling")))
 
@@ -5135,3 +5505,270 @@
                 "ws-1" named-subjects-survey design)]
     (is (= #{"c1"} (set (keys out))))
     (is (= {:ws-id "ws-1" :seq 14} (select-keys (get out "c1") [:ws-id :seq])))))
+
+(deftest a-stops-questions-are-reconciled-as-one-set
+  ;; one-reconciled-ask / answered-never-reposed: the reconciling read settles, orders or keeps each
+  ;; question, by the person's entry, and merges kept questions about one decision.
+  (let [qs      [{:id "q1" :claim "a" :text "Narrow the gate?"} {:id "q2" :claim "b" :text "Phase it?"}
+                 {:id "q3" :claim "c" :text "Drop the launcher?"} {:id "q4" :claim "c" :text "Keep the launcher?"}]
+        answers {:answered-since [{:seq 11 :kind :blocker :why "narrow it"} {:seq 26 :kind :note :why "phase it"}]
+                 :words [{:seq 11 :kind :blocker :why "narrow it"} {:seq 26 :kind :note :why "phase it"}]}
+        asked   (atom [])
+        read    (fn [answer]
+                  (with-redefs [record/run-round! (fn [r] (swap! asked conj r) {:ok (json/generate-string answer)})]
+                    (binding [record/*reconcile-round* {:cwd "/w" :run-id "r" :label "reconcile-1"}]
+                      (record/reconcile-asks qs answers 32))))
+        good    {:settled [{:id "q1" :settled_by 11 :applied_in 32 :by "narrow it"}]
+                 :ordered [{:id "q2" :answer 26}]
+                 :kept    [{:questions ["q3" "q4"] :claim "c" :text "Keep the launcher, or drop it?"}]}]
+    (is (= {:outcome :reconciled :kept [] :settled [] :ordered []} (record/reconcile-asks [] answers 32))
+        "no question, nothing to read")
+    (is (= :unreconciled (:outcome (record/reconcile-asks qs answers 32))) "no read launched is no set")
+    (is (= {:outcome :reconciled
+            :settled [{:id "q1" :settled-by 11 :applied-in 32 :by "narrow it"}]
+            :ordered [{:id "q2" :answer 26}]
+            :kept    [{:questions ["q3" "q4"] :claim "c" :text "Keep the launcher, or drop it?"}]}
+           (read good)))
+    (is (= :reconcile-asks (:kind (last @asked))))
+    (is (str/includes? (:prompt (last @asked)) "entry 26 (note): phase it") "the person's words, notes included")
+    (is (str/includes? (:prompt (last @asked)) "q4 [c]: Keep the launcher?"))
+    (testing "a read that is not one reconciled set"
+      (is (= :unreconciled (:outcome (read (assoc good :kept [])))) "a question unaccounted for")
+      (is (= :unreconciled (:outcome (read (assoc good :settled [{:id "q1" :settled_by 30 :applied_in 0 :by "x"}]))))
+          "a settlement by an entry that is not the person's")
+      (is (= :unreconciled (:outcome (read (assoc good :ordered [{:id "q2" :answer 99}])))))
+      (is (= :unreconciled (:outcome (with-redefs [record/run-round! (constantly {:outcome :timed-out :detail "slow"})]
+                                       (binding [record/*reconcile-round* {:cwd "/w" :run-id "r"}]
+                                         (record/reconcile-asks qs answers 32)))))
+          "a read that never answered"))))
+
+;; ── held-changes-declared-and-judged ─────────────────────────────────────────
+
+(def ^:private declaring-design
+  (assoc design :seq 12
+   :model {:claims [{:id "a" :statement "A holds. It holds for drafts."}
+                    {:id "b" :statement "B is the rest."}]}
+   :held-changes [{:clause "a#2" :as :applies-answer :answer 11}
+                  {:clause "b#1" :as :keeps-meaning}]))
+
+(deftest a-declaration-the-judge-left-unruled-is-carried-until-it-is-ruled
+  ;; ace26ed6, held-changes-declared-and-judged: the next amendment, touching only b, dropped a#2's
+  ;; declaration, and the change was never judged.
+  (let [next-design (assoc declaring-design :seq 13 :held-changes []
+                           :model {:claims [{:id "a" :statement "A holds. It holds for drafts."}
+                                            {:id "b" :statement "B is the rest, repaired."}]})
+        carried     #(mapv :clause (:held-changes (#'record/declared-held-changes {} declaring-design next-design %)))]
+    (is (= ["a#2" "b#1"] (carried {:design-seq 12 :held-change-rulings []}))
+        "neither was ruled: both still owe a ruling")
+    (is (= ["b#1"] (carried {:design-seq 12 :held-change-rulings [{:clause "a#2" :ruling :holds :why "w"}]}))
+        "a ruled declaration is not carried")
+    (is (= ["a#2" "b#1"] (carried {:design-seq 9 :held-change-rulings [{:clause "a#2" :ruling :holds :why "w"}]}))
+        "a ruling over another design rules none of this one's")))
+
+(deftest a-person-bound-finding-keeps-its-weight-through-a-resurvey
+  ;; 647970fe, person-findings-weighed: an :ask over a refuted premise became :resurvey, and the
+  ;; parser stripped every finding's :for-person and :weight, so the invalidating stop never fired.
+  (let [r (record/parse-design-decision
+           (json/generate-string {:recommend "ask" :reason "r" :asks "Is the goal still this one?"
+                                  :asks_about ["goal"]
+                                  :checks [{:check "goal_served" :status "broken" :note "n"}]
+                                  :findings [{:claim-id "goal" :claim "the goal moved" :cites ["c"] :check "goal_served"
+                                              :for_person true :weight "invalidating"}
+                                             {:claim-id "agg-sums" :claim "a second summing path"
+                                              :cites ["src/b.clj:9"]}]
+                                  :premise_rulings [{:id "agg-sums" :ruling "refuted" :reason "r"}]})
+           4 any-era nil nil #{"goal" "agg-sums"} ["agg-sums"])]
+    (is (= :resurvey (:recommend r)))
+    (is (true? (#'record/invalidating? r)) "the judge's weight stands through the re-route")
+    (is (report/validate-event :design-decision r) "and the ledger takes it")))
+
+(deftest the-judge-is-shown-each-declared-held-change-to-rule
+  (let [p (record/design-prompt {:design declaring-design
+                                 :answers {:grant-holds {"a" ["A holds." "It holds for published ones."]}}})]
+    (is (str/includes? p "HELD CHANGES THIS AMENDMENT DECLARED"))
+    (is (str/includes? p "  a#2 — declared applies-answer, applying entry 11\n      granted: A holds.\n      granted: It holds for published ones.\n      now:     A holds. It holds for drafts.\n"))
+    (is (str/includes? p "  b#1 — declared keeps-meaning"))
+    (is (not (str/includes? (record/design-prompt {:design (dissoc declaring-design :held-changes)})
+                            "HELD CHANGES THIS AMENDMENT DECLARED"))
+        "nothing declared, nothing to rule")))
+
+(deftest a-declared-held-change-is-ruled-and-only-an-altered-grant-is-asked
+  (let [rule (fn [d] (#'record/with-held-rulings d declaring-design))
+        base {:format :design-decision :recommend :proceed :design-seq 12 :reason "r"
+              :checks [{:check :goal-served :status :held :note "n"}]}]
+    (testing "every declaration held: the proceed stands"
+      (let [d (rule (assoc base :held-change-rulings [{:clause "a#2" :ruling :holds :why "as entry 11 says"}
+                                                      {:clause "b#1" :ruling :holds :why "same meaning"}]))]
+        (is (= :proceed (:recommend d)))
+        (is (nil? (:unruled d)))
+        (is (= 2 (count (:held-change-rulings d))))))
+    (testing "a declaration with no ruling is unruled, which stops a proceed"
+      (let [d (rule (assoc base :held-change-rulings [{:clause "a#2" :ruling :holds :why "w"}
+                                                      {:clause "z#1" :ruling :holds :why "no such declaration"}]))]
+        (is (= ["b#1"] (:unruled d)))
+        (is (= ["a#2"] (mapv :clause (:held-change-rulings d))) "a ruling on no declaration is dropped")
+        (is (false? (report/proceeds? d)))))
+    (testing "a refuted declaration is the amender's: the clause goes back, nobody is asked"
+      (let [d (rule (assoc base :held-change-rulings [{:clause "a#2" :ruling :holds :why "w"}
+                                                      {:clause "b#1" :ruling :refuted :why "it narrows B"}]))
+            [f] (:findings d)]
+        (is (= :amend (:recommend d)))
+        (is (= "b" (:claim-id f)))
+        (is (not (:for-person f)))
+        (is (str/includes? (:claim f) "Put the clause back as the person granted it."))
+        (is (str/blank? (str (:asks d))))))
+    (testing "only a ruling that the change alters the grant is the person's, weighed"
+      (let [d (rule (assoc base :held-change-rulings [{:clause "a#2" :ruling :alters-grant :why "drafts were never granted"
+                                                       :weight :detail}
+                                                      {:clause "b#1" :ruling :holds :why "w"}]))
+            [f] (:findings d)]
+        (is (= :ask (:recommend d)))
+        (is (= {:claim-id "a" :for-person true :weight :detail} (select-keys f [:claim-id :for-person :weight])))
+        (is (str/includes? (:asks d) "May [a#2] change as the amendment has it? drafts were never granted"))
+        (is (= d (report/validate-event :design-decision d)) "the ledger takes it"))
+      (let [d (rule (assoc base :recommend :ask :asks "Is B in scope?"
+                           :questions [{:id "q1" :text "Is B in scope?"}]
+                           :held-change-rulings [{:clause "a#2" :ruling :alters-grant :why "w"}
+                                                 {:clause "b#1" :ruling :holds :why "w"}]))]
+        (is (= ["q1" "q2"] (mapv :id (:questions d))) "joined to the questions it already poses")
+        (is (= :invalidating (:weight (first (:findings d)))) "unweighed is invalidating")
+        (is (true? (:weight-missing (first (:findings d)))) "and marked as the judge leaving it unweighed")
+        (is (= d (report/validate-event :design-decision d)) "the ledger takes it")))))
+
+(deftest a-clause-ruled-twice-as-altering-the-grant-is-weighed-the-heavier
+  ;; person-findings-weighed: the first ruling per clause was kept, dropping a heavier second.
+  (let [weigh (fn [& ws]
+                (-> (#'record/with-held-rulings
+                     {:format :design-decision :recommend :proceed :design-seq 12 :reason "r"
+                      :checks [{:check :goal-served :status :held :note "n"}]
+                      :held-change-rulings (vec (for [w ws] (cond-> {:clause "a#2" :ruling :alters-grant :why "w"}
+                                                              w (assoc :weight w))))}
+                     declaring-design)
+                    :findings first (select-keys [:weight :weight-missing])))]
+    (is (= {:weight :invalidating} (weigh :detail :invalidating)))
+    (is (= {:weight :invalidating} (weigh :invalidating :detail)))
+    (is (= {:weight :detail} (weigh :detail :detail)))
+    (is (= {:weight :invalidating :weight-missing true} (weigh :detail nil)) "an unweighed one is read invalidating")))
+
+(deftest each-altered-grant-is-a-question-of-its-own
+  ;; one-reconciled-ask: a stop settles, orders or keeps each question apart, so two altered
+  ;; clauses on a decision that asked nothing else are two questions, not one q1.
+  (let [d (#'record/with-held-rulings
+           {:format :design-decision :recommend :proceed :design-seq 12 :reason "r"
+            :checks [{:check :goal-served :status :held :note "n"}]
+            :held-change-rulings [{:clause "a#2" :ruling :alters-grant :why "drafts were never granted"}
+                                  {:clause "b#1" :ruling :alters-grant :why "B narrowed"}]}
+           declaring-design)]
+    (is (= ["q1" "q2"] (mapv :id (:questions d))))
+    (is (str/includes? (:text (second (:questions d))) "[b#1]"))
+    (is (= d (report/validate-event :design-decision d)) "the ledger takes it")))
+
+(deftest a-question-a-stop-ordered-or-settled-holds-nothing-back
+  ;; one-reconciled-ask, answered-never-reposed: read off a real :asked-of, an ask whose reconciled
+  ;; set ordered a question to the amender, or settled it, no longer holds its claims; only what it
+  ;; kept does.
+  (let [claim  (fn [id text] {:id id :statement text})
+        d32    {:format :design :seq 32 :model {:claims [(claim "x" "X holds.") (claim "y" "Y holds. It is phased.")]}}
+        ask    {:format :design-decision :seq 35 :design-seq 32 :recommend :ask :run-id "r1"
+                :asks "Is X in scope?"
+                :findings [{:claim-id "x" :for-person true :claim "x?"} {:claim-id "y" :for-person true :claim "y?"}]}
+        ledger (fn [d] {10 {:format :note :seq 10} 32 d32 35 d})
+        held   (fn [d] (with-redefs [record/person-notes (fn [_ _] [{:seq 10 :text "phase y from 2"}])]
+                         (let [entries (ledger d)
+                               of-kind (fn [k] (->> (vals entries) (filter #(= k (:format %))) (sort-by :seq) vec))]
+                           (with-redefs [ws/amended-seqs (constantly #{})
+                                         ws/entry-at-seq (fn [_ _ n] (get entries n))
+                                         ws/entries-of   (fn [_ _ k] (of-kind k))]
+                             (#'record/ledger-asked :nido "ws-1" d32)))))]
+    (is (= ["x" "y"] (held ask)) "an ask nobody reconciled holds every claim it filed for the person")
+    (is (= ["x"] (held (assoc ask :questions [{:id "q1" :text "Is X in scope?"}] :kept-claims ["x"]
+                              :ordered-questions [{:id "q2" :answer 10}])))
+        "the ordered question's claim is released; the kept one's still holds")
+    (is (= [] (held (assoc ask :asks-settled true :asks "Nothing is left to ask."
+                           :settled-questions [{:id "q1" :source :reconciled :settled-by 10}]
+                           :ordered-questions [{:id "q2" :answer 10}])))
+        "a set that kept nothing holds nothing")
+    (testing "a later decision settling every question by a person's entry releases the ask"
+      (let [later {:format :design-decision :seq 40 :design-seq 32 :recommend :amend :run-id "r2"
+                   :settled-questions [{:id "q1" :source :judge :settled-by 10 :by "phase y"}]}
+            ask   (assoc ask :questions [{:id "q1" :text "Is X in scope?"}])
+            go    (fn [extra] (with-redefs [record/person-notes (fn [_ _] [{:seq 10 :text "phase y from 2"}])]
+                                (let [entries (assoc (ledger ask) 40 extra)
+                                      of-kind (fn [k] (->> (vals entries) (filter #(= k (:format %))) (sort-by :seq) vec))]
+                                  (with-redefs [ws/amended-seqs (constantly #{})
+                                                ws/entry-at-seq (fn [_ _ n] (get entries n))
+                                                ws/entries-of   (fn [_ _ k] (of-kind k))]
+                                    (#'record/ledger-asked :nido "ws-1" d32)))))]
+        (is (= [] (go later)) "whichever run recorded the settlement")
+        (is (= ["y"] (go (assoc later :recommend :ask :asks "Should the notice be quiet?"
+                             :questions [{:id "q2" :text "Should the notice be quiet?"}]
+                             :findings [{:claim-id "y" :for-person true :weight :detail :claim "y?"}])))
+            "a later decision carrying an unrelated question still releases the settled one: only its own claim is held")
+        (is (= ["x" "y"] (go (assoc-in later [:settled-questions 0 :settled-by] 99)))
+            "a settlement naming no entry of the person's settles nothing")))
+    (testing "a reconciled stop keeping a question is released once a later decision settles it"
+      ;; 3ce7f087: the set's :kept-claims held the claim even after a person's entry answered it.
+      (let [ask   (assoc ask :questions [{:id "q1" :text "Is X in scope?"}] :kept-claims ["x"]
+                         :ordered-questions [{:id "q2" :answer 10}])
+            later {:format :design-decision :seq 40 :design-seq 32 :recommend :ask :run-id "r2"
+                   :asks "Should the notice be quiet?"
+                   :questions [{:id "q3" :text "Should the notice be quiet?"}]
+                   :findings [{:claim-id "y" :for-person true :weight :detail :claim "y?"}]
+                   :settled-questions [{:id "q1" :source :judge :settled-by 10 :by "phase y"}]}
+            go    (fn [extra] (with-redefs [record/person-notes (fn [_ _] [{:seq 10 :text "phase y from 2"}])]
+                                (let [entries (assoc (ledger ask) 40 extra)
+                                      of-kind (fn [k] (->> (vals entries) (filter #(= k (:format %))) (sort-by :seq) vec))]
+                                  (with-redefs [ws/amended-seqs (constantly #{})
+                                                ws/entry-at-seq (fn [_ _ n] (get entries n))
+                                                ws/entries-of   (fn [_ _ k] (of-kind k))]
+                                    (#'record/ledger-asked :nido "ws-1" d32)))))]
+        (is (not (some #{"x"} (go later))) "x's question was answered by entry 10")
+        (is (some #{"x"} (go (assoc-in later [:settled-questions 0 :settled-by] 99)))
+            "a settlement naming no entry of the person's releases nothing")))
+    (testing "a set keeping two questions releases the claim of the one settled later"
+      ;; 3ce7f087: release went by every kept question, so a partly settled set held both claims.
+      (let [ask   (assoc ask :questions [{:id "q1" :text "Is X in scope?"} {:id "q2" :text "Is Y phased?"}]
+                         :kept-claims ["x" "y"] :question-claims {"q1" "x" "q2" "y"})
+            later {:format :design-decision :seq 40 :design-seq 32 :recommend :amend :run-id "r2"
+                   :settled-questions [{:id "q1" :source :judge :settled-by 10 :by "phase y"}]}
+            go    (fn [extra] (with-redefs [record/person-notes (fn [_ _] [{:seq 10 :text "phase y from 2"}])]
+                                (let [entries (assoc (ledger ask) 40 extra)
+                                      of-kind (fn [k] (->> (vals entries) (filter #(= k (:format %))) (sort-by :seq) vec))]
+                                  (with-redefs [ws/amended-seqs (constantly #{})
+                                                ws/entry-at-seq (fn [_ _ n] (get entries n))
+                                                ws/entries-of   (fn [_ _ k] (of-kind k))]
+                                    (#'record/ledger-asked :nido "ws-1" d32)))))]
+        (is (= ["y"] (go later)) "x's question is answered; y's still holds")
+        (is (= ["x" "y"] (go (assoc-in later [:settled-questions 0 :settled-by] 99))))))
+    (testing "a change declared as applying a person's answer is no move on a claim still asked"
+      (let [r     (assoc d32 :model {:claims [(claim "x" "X holds.") (claim "y" "Y holds. It is phased from phase 2.")]})
+            scope {:held ["y"] :repaired [] :clauses {}}]
+        (is (= [{:id "y"}] (#'record/asked-moves {} d32 r scope #{})) "undeclared, it is the person's question")
+        (is (nil? (#'record/asked-moves {} d32 (assoc r :held-changes [{:clause "y#2" :as :applies-answer :answer 10}])
+                                        scope #{})))
+        (is (= [{:clause "y#2" :as :applies-answer :answer 10}]
+               (:held-changes (#'record/declared-held-changes {} d32 (assoc r :held-changes [{:clause "y#2" :as :applies-answer :answer 10}]))))
+            "and the declaration stays on the amendment for the next judge to rule")))))
+
+(deftest an-approval-is-cited-at-its-own-entry
+  ;; answered-never-reposed: a settlement names the person's entry — an approval's is the approval,
+  ;; never the design it approved, which an amender may have written.
+  (let [entries {10 (assoc design :seq 10)
+                 16 {:format :design-approved :seq 16 :design {:seq 10} :note "fine"}}
+        a       (answered-over entries 10 :amended #{10})]
+    (is (contains? (#'record/person-entries a) 16))
+    (is (not (contains? (#'record/person-entries a) 10)) "the approved design is the amender's, not theirs")
+    (is (= [{:seq 16 :kind :approval :text "fine"}] (#'record/person-words a)))))
+
+(deftest a-held-change-ruling-is-parsed-from-the-judge
+  (let [d (#'record/parse-design-decision
+           (json/generate-string
+            {:recommend "proceed" :reason "r" :checks [{:check "goal-served" :status "held" :note "n"}]
+             :findings [] :confirmed [] :unchecked [] :relation_rulings [] :asks "" :asks_about []
+             :clause_rulings [] :questions [] :settled_questions [] :step_back [] :secrets_moved []
+             :premise_rulings []
+             :held_change_rulings [{:clause "a#2" :ruling "alters_grant" :why "w" :weight "detail"}
+                                   {:clause "a" :ruling "holds" :why "not a clause" :weight ""}
+                                   {:clause "b#1" :ruling "maybe" :why "not a ruling" :weight ""}]})
+           12 #{:goal-served} #{} nil #{"a" "b"} nil)]
+    (is (= [{:clause "a#2" :ruling :alters-grant :why "w" :weight :detail}] (:held-change-rulings d)))))

@@ -138,6 +138,14 @@ what survives the session.
   and without the marker the judge reads the plan working as the design failing.
   It is keyed by claim id rather than written on the claim, because a claim is
   the same form in a baseline, which has no phases.
+- **State a class, not its members.** A claim that lists an inventory —
+  every launcher, every route, every reader of a namespace — is false the day a
+  member is added, and the review loop spends a round finding each one. Write
+  the class the members share instead ("every namespace that requires X"), and
+  where a `canvas/` law can check the class, name that law. A member missing
+  from an inventory whose class is unchanged is a derivable repair — the
+  amender adds it or restates the list as its class — never a question for the
+  person and never a finding that invalidates the design.
 - **`:shape` names claims and elements by id; it never paraphrases them.**
   Write `[entity-graph] owns the document; [chunker-reads-the-graph] …`, not
   the clause the claim states. A clause stated twice is refuted twice whenever

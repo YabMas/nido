@@ -458,3 +458,14 @@
     (is (str/includes? (said "nido") "nido granted the landing"))
     (is (not (str/includes? (said "nido") "the person pressed Land")))
     (is (str/includes? (said "person") "the person pressed Land"))))
+
+(deftest every-conductor-is-told-a-design-run-s-question-is-the-loop-s
+  (let [rule  #"A design review run's question reaches the person only on the blocker that run appends when it stops\. An ask a unit raises over a design run's question is returned with return_call naming that blocker's entry, never answered by you and never raised to the person\."
+        s     (state-after [{:command :create-workstream :identity {:project :brian :external-refs [] :created-at "2026-11-24T00:00:00Z"}}])
+        f     (b/conductor-spec-fn {:socket "/s" :bb-bin "bb" :ws-dir (constantly "/ws")
+                                    :drain-brief (constantly coord-brief)})
+        d     (drain-state)]
+    (testing "the generic brief"
+      (is (re-find rule (b/brief "brian/ws" s []))))
+    (testing "a drain's brief, as conductor-spec-fn composes it"
+      (is (re-find rule (:instructions (f "brian/ws-d" "conductor-1" d (vals (:inbox d)))))))))

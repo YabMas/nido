@@ -197,6 +197,11 @@
      asks are compared by; a blocker written before its parts were separated is asked by its :needs."
     {:signature [:=> [:catn [:blocker [:maybe :map]]] [:vector :string]]
      :delegates [blocker-questions]})
+  (Operation one-question?
+    "Whether `q` is one question a person can be asked: one line, trimmed, short, ending in '?' —
+     what a blocker's :needs and each of its :questions is held to on write, and what a design
+     run's stop holds each question it would put to the person to."
+    {:signature [:=> [:catn [:q :any]] :boolean]})
   (Operation writer->text
     "Who wrote an entry, a Writer, in words: its seat, the conductor, a session, or a person."
     {:signature [:=> [:catn [:writer :map]] :string]})

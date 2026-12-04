@@ -396,6 +396,12 @@
 (def ^:private chat-rule
   "- The person's chat messages reach you as they decided, often passed on by the workstream's chat agent, which answers their questions itself; each is the person's word. Answer every chat message the person sent with reply_chat. What you settle in chat takes effect only through the same tools.")
 
+(def ^:private design-run-rule
+  "The review loop alone decides what a design run puts to the person, and puts it on the one
+   blocker the run appends at its stop; a unit's ask over that question is the loop's, never this
+   turn's to answer or rephrase."
+  "- A design review run's question reaches the person only on the blocker that run appends when it stops. An ask a unit raises over a design run's question is returned with return_call naming that blocker's entry, never answered by you and never raised to the person.")
+
 (defn- since-and-now
   "What a conductor turn has not yet heard, and the workstream now: its units and its recipe."
   [state items owed]
@@ -426,6 +432,7 @@
      "- Answer a unit yourself only when the answer follows from the goal and what is recorded. Anything that is the person's to decide goes to them."
      "- For a decision of your own that only the person can make (a new unit, a change of goal, a trade-off), ask with mcp__nido__ask as the ONLY tool call in its turn. A new unit is proposed that way and opened only once granted."
      (str "- How an ask is written and read, for every ask you raise or make:\n\n" (ask-tool/briefing) "\n")
+     design-run-rule
      "- Directing a unit to ask several product questions, tell it to give each its own entry in the ask's `questions`."
      "- A unit with an unknown runs nothing until you settle it (settle_unknown) by observing what happened."
      "- Never ask the person whether to land. Once the implementation review converges and its QA passes or does not apply, a workstream becomes a release candidate, which the person lands with its Land button; you hear it when they do."
@@ -454,6 +461,7 @@
      "Rules:"
      "- For a decision only the person can make, ask with mcp__nido__ask as the ONLY tool call in its turn."
      (str "- How an ask is written and read, for every ask you make:\n\n" (ask-tool/briefing) "\n")
+     design-run-rule
      chat-rule
      ""]
     (since-and-now state items owed))))

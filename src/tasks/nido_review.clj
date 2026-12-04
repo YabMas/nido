@@ -2414,8 +2414,7 @@
                           (subject-names (:asked (record/outstanding rec))))
       :stood-in         (report/stood-in report)
       :machinery        (:machinery report)
-      :asks             (or (get-in final [:amend-ask :asks])
-                            (when (= :design-decision (:format rec)) (:asks rec)))
+      :asks             (when (= :design-decision (:format rec)) (:asks rec))
       ;; The repair that :asks waits on, and whether this run made it after the decision that asks.
       :repair           (when (= :design-decision (:format rec)) (creport/repair-before-asking rec))
       :repaired?        (boolean (seq later))
@@ -2558,8 +2557,13 @@
         final  (if-let [p (try (record/write-owed-amend-prompt! final) (catch Exception _ nil))]
                  (assoc final :amend-prompt p)
                  final)
-        status (:status final)
-        _      (record/settle-run-asks! ledger run-id final)]
+        ;; A run's end whose questions the ledger refused to record parked nothing: it ends
+        ;; :unrecorded, naming them, as a stop whose decision was refused does.
+        final  (if-let [u (:unrecorded (record/settle-run-asks! ledger run-id final))]
+                 (assoc final :status :unrecorded
+                        :unrecorded (assoc u :would-have-ended (:status final)))
+                 final)
+        status (:status final)]
     (println (str kind "-loop: " (name status)
                   (when (= :person (:asked-by final))
                     (str " · stopped by a person at entry " (:asked-seq final) "'s question"))
@@ -2605,12 +2609,8 @@
     ;; The pipeline's own remedies first, then the ones every record loop shares.
     ;; A lookup FN rather than a map, because a nested loop's terminal status
     ;; comes through prefixed and the set is open by construction.
-    (println (str "  → " (or (and remedies (= :asked status) (= :amend-stage (:asked-by final))
-                                  (remedies :asked-by-amend-stage))
-                             (and remedies (= :asked status) (= :standing (:asked-by final))
+    (println (str "  → " (or (and remedies (= :asked status) (= :standing (:asked-by final))
                                   (remedies :asked-standing))
-                             (and remedies (= :asked status) (= :person (:asked-by final))
-                                  (remedies :asked-by-person))
                              (and remedies (remedies status))
                              (shared-remedy status final)
                              (str "unrecognised terminal status: " status))))
@@ -2831,9 +2831,8 @@
 
 (def ^:private design-remedies
   {:cleared "the round proceeded and wrote the clearance — the design may be built"
-   :asked-by-amend-stage "the judge asked for a repair, and a guard of the amend stage stopped it at what only you decide — the question below is on the ledger as an ask; answer it as the blocker it is parked on (bb nido:workstream:blocker:answer), or amend the design or its intent; until a person's entry answers it, no amender may change the claims it names"
-   :asked-by-person "you stopped this run at the question it parked while it amended, and nothing more was judged or amended; the question is still open — answer it in words, grant, or amend the design or its intent, then re-run"
    :asked-standing "an earlier run asked this question, nobody has answered it, and nothing it judged has moved since, so this run stopped at entry rather than derive it again; answer it as the blocker it is parked on (bb nido:workstream:blocker:answer), grant, or amend the design or its intent, then re-run"
+   :asks-settled "the judge found the design wrong at its root, and every question this run raised was settled or ordered by what you already said — nothing is asked; amend the design or its intent as that decision says, then re-run"
    :asked "the judge found something only you can repair — answer the question below as the blocker it is parked on (bb nido:workstream:blocker:answer), or amend the design or its intent; the next round reads the answer, and only a round that proceeds lets the design be built"
    :clearance-contended "the decision stands, but its clearance is not written yet — the clearance stage writes it, and no round re-runs"
    :underivable "a check has no yardstick to derive against, which is not a defect an amender can repair"

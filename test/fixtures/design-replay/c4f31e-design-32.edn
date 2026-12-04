@@ -1,0 +1,359 @@
+{:open
+ ["Whether the conductor wake cap (4) stays once every turn waits at the gate — decided on phase 2's observation."
+  "Whether CPU pressure joins memory pressure in the rule — decided on phase 1-2 readings of where the knee is."
+  "The pressure and headroom figures stay those 83859e declared until a phase observation moves them."],
+ :baseline
+ {:seq 3,
+  :relation :revisit,
+  :breaks
+  ["lease-lives-with-its-holder"
+   "outstanding-from-covered-rss"
+   "nested-first-then-priority"
+   "unmeasured-kinds-refused"
+   "run-waits-inside-itself"
+   "scope-unwinds-and-retries"
+   "scope-per-job"
+   "two-sources-of-truth-for-what-runs"
+   "admit-when-it-fits"
+   "core-starts-what-is-committed"
+   "canvas.platform.admission/platform-admission"],
+  :note
+  "The baseline's capacity model is a lease held by its holder's lock and netted by the RSS of processes it names; that is the state the person asks to stop keeping. Of each decision of ws-20261127-83859e's memory-admission design, as the baseline states it: KEPT — [one-gate-lock] (stands; [one-decision-lock] says the same of the new rule), never killing to make room ([never-kills-to-make-room]), the cost table as the request source ([request-is-the-kinds-peak]), [wake-cap] (kept until phase 2's observation, :open) and [metrology-sees-what-runs]. REPLACED — [admit-when-it-fits] by [admit-on-observed-headroom] (same form, outstanding from cgroups); [lease-lives-with-its-holder] by [held-is-read-off-the-kernel]; [outstanding-from-covered-rss] by cgroup memory.current in [admit-on-observed-headroom]; [nested-first-then-priority] by [nested-work-runs-on-its-allocation] and [order-is-class-then-arrival]; [run-waits-inside-itself] by [admission-at-process-entry] and [waiting-spends-no-wall-clock]; [scope-per-job] by an allocation per start; [core-starts-what-is-committed] by [core-keeps-no-admission-state] (committed work still launches uncounted, now through the wrapper with a class, and provisions no longer run unplaced in the core's cgroup); the Lease and Waiter records by [one-description-parse]. RETIRED — [unmeasured-kinds-refused] and its first-measurement mode; [scope-unwinds-and-retries] (the scope, the bracket and the rethrow signal); a trigger's :max-in-flight; [two-sources-of-truth-for-what-runs], since only the kernel's remains."},
+ :effort :L,
+ :routes
+ [{:health-id "liveness-by-holder", :to :fix-here}
+  {:health-id "nested-scopes-beside-parent", :to :fix-here}
+  {:health-id "deadline-counts-wait", :to :fix-here}
+  {:health-id "scope-signal-spread", :to :fix-here}
+  {:health-id "unplaced-core-helpers", :to :fix-here}
+  {:health-id "macos-has-no-cgroup",
+   :to :constrains,
+   :why
+   "the same rule must run on the Mac, where liveness can only be a process's; see the permanent seam"}
+  {:health-id "costs-from-a-trivial-sample",
+   :to :declined,
+   :why
+   "the table stays the request source; whether its agent-run figure is too low is read off phase 2's observed allocation peaks, and re-measuring is running the existing bench"}
+  {:health-id "max-in-flight-dead", :to :fix-here}
+  {:health-id "no-throughput-figure", :to :fix-here}],
+ :format :design,
+ :standing
+ {:relation :conforms,
+  :principles
+  ["Out of the Tar Pit: keep only essential state — liveness is the kernel's, so nido keeps none of it"
+   "Parnas: platform-admission hides how liveness and memory are read; callers know only wrap/enter/inside?"]},
+ :rejected
+ [{:alternative
+   "Capacity held derived from nido's own recorded grants and ends (ws-20261130-c2e575)",
+   :why-not
+   "every way work ends must write an end at the right moment; 25+ revisions found the same two defect areas (restart survival, end recording). The kernel already knows when a cgroup empties."}
+  {:alternative
+   "The queue held in the core, which grants slots (the person's expected shape)",
+   :why-not
+   "a core restart or OOM would lose or freeze the queue and need reconciling; the core keeps the part only it knows — each turn's class — and stamps it on the launch, which makes the restart free."}
+  {:alternative
+   "A step queue inside each allocation for nested work (Slurm job steps, a jobserver token per nested job)",
+   :why-not
+   "a second queue and a second place to deadlock; the allocation's memory cap already bounds nested work. Revisit if a phase observation shows allocations killed at their cap by nested fan-out."}
+  {:alternative
+   "Each nested start in a scope or sub-slice of its own inside its allocation",
+   :why-not
+   "inheriting the parent's cgroup gives the same containment with no placement call; per-step series and caps are not needed for admission."}
+  {:alternative
+   "Kill or freeze under pressure to make room (systemd-oomd, cgroup freezer)",
+   :why-not
+   "it converts overload into lost work and retries, which is what the goal counts against throughput."}
+  {:alternative
+   "Backfill (Slurm) or shortest-job-first to fill gaps around a waiting large start",
+   :why-not
+   "needs run-time estimates nido does not have; strict head-of-line order keeps a large start from starving."}
+  {:alternative
+   "A fixed token pool as the whole policy (make -j N, a per-kind concurrency count)",
+   :why-not
+   "the knee moves with the mix of kinds; requests plus pressure track it. A per-class count may be added if the throughput reading shows the knee is not memory."}
+  {:alternative
+   "Requests read from live usage alone, with no declared request",
+   :why-not
+   "a start has no usage when admitted, so a burst (the 27-28 Nov onsets after core restarts) would be admitted whole."}
+  {:alternative
+   "Keep the 83859e admission scope and in-process bracket",
+   :why-not
+   "they exist only because a start could wait mid-verb; admitting at process entry removes the case and about ten rethrow sites."}
+  {:alternative
+   "Closing the bypass by an enumerated list of launch paths and a test over them",
+   :why-not
+   "a list of callers has a counterexample for every caller it misses, and every launch path added later is one; two review runs found new misses each time. Placement reachable only through admission, checked as a law, covers callers nobody listed.",
+   :area "bypass-is-closed"}],
+ :holds
+ {"bypass-is-closed" :on-completion,
+  "one-description-parse" :on-completion,
+  "waiting-spends-no-wall-clock" :on-completion,
+  "order-is-class-then-arrival" :on-completion,
+  "never-kills-to-make-room" :always,
+  "nested-work-runs-on-its-allocation" :on-completion,
+  "admission-at-process-entry" :on-completion,
+  "throughput-is-a-separate-reading" :always,
+  "admit-on-observed-headroom" :on-completion,
+  "held-is-read-off-the-kernel" :on-completion,
+  "core-keeps-no-admission-state" :on-completion,
+  "one-decision-lock" :always,
+  "request-is-the-kinds-peak" :on-completion},
+ :summary
+ "Host admission is rebuilt on what the kernel already knows. Every admitted start runs in an allocation — on Linux a cgroup of its own — and holds capacity as [held-is-read-off-the-kernel] says, which leaves the core nothing to keep [core-keeps-no-admission-state]. One rule, decided by the waiting processes under one host lock [one-decision-lock], admits by observed memory and pressure against each kind's request [admit-on-observed-headroom] [request-is-the-kinds-peak], in class order [order-is-class-then-arrival], over descriptions read as [one-description-parse] says; work started inside an allocation runs as [nested-work-runs-on-its-allocation] says. Deadlines follow [waiting-spends-no-wall-clock]. A separate, best-effort throughput reading judges each phase on the Linux devbox [throughput-is-a-separate-reading]; the Mac keeps working on process liveness, its throughput ungated.",
+ :phases
+ [{:claim
+   "no code of this design lands until the person's settlement of the design is in the ledger in their words (their answers to the design questions are entry 10; their settlement of the cleared design is recorded before phase 1's landing). Phase 1 is measurement only: bb nido:throughput reports each past day from metrology's recorded unit appearances and vanishings and admission's log [throughput-is-a-separate-reading]; the existing gate appends one log line per admission; nothing about launching, admitting or ending work changes",
+   :habitable
+   "the ws-20261127-83859e gate runs as today; provisions launch unwrapped and deadline cleanup kills the process tree, as today; the reading marks what it cannot tell :unknown; on the Mac the same reading runs and gates nothing",
+   :exit
+   {:kind :observation,
+    :criterion
+    "the reading for seven consecutive days on the Linux devbox, recorded in the ledger with the person's acceptance of the figure in their words"},
+   :undo
+   {:how :revert,
+    :by
+    "reverting the reading and the log line; nothing reads either"}}
+  {:claim
+   "allocations replace leases for every start that reaches the ws-20261127-83859e gate today: liveness and outstanding memory from cgroups, descriptions parsed as [one-description-parse] says, nested work on its allocation, class order stamped by the core, deadlines from admission, unmeasured kinds requesting their cap, admission at process entry; the core launches turns and provisions through the wrapper and a deadline or the core's ending of a start ends its whole cgroup; the scope, bracket and nesting variable are retired with every caller migrated. The SIGKILL-surviving-child test, the stopped-core test and the [waiting-spends-no-wall-clock] test of a start held in the queue past its deadline land with it",
+   :habitable
+   "every start that reached the old gate goes through the new one, and the old lease records are no longer read; launch paths that reached no gate before (placements made outside admission, verbs that do not yet enter at process start) still start ungated until phase 3, and the reading counts as unadmitted each such process it finds in the jobs slice or started by a long-running service; the Mac runs the same rule on process liveness",
+   :exit
+   {:kind :observation,
+    :criterion
+    "three working days on the Linux devbox whose finished allocations per day are at least phase 1's median, with no allocation killed by the kernel outside its own cap and no core OOM, recorded in the ledger"},
+   :undo
+   {:how :revert,
+    :by
+    "reverting the phase; the lease gate's code returns with it, and no stored state needs migrating either way"}}
+  {:claim
+   "the bypass is closed [bypass-is-closed]: the launchers are declared and the canvas law lands with no path to a declared launcher or to placement left outside admission, every verb not declared light enters admission at process start, and the reading's census leaves the long-running services' own processes out; a trigger's :max-in-flight is retired from the schema",
+   :habitable
+   "no path to a declared launcher or to placement bypasses admission, since the law refuses it; a verb nobody classified is admitted; a launcher nobody declared shows in the reading as unadmitted work a service started; the reading does not count the services themselves",
+   :exit
+   {:kind :observation,
+    :criterion
+    "three working days on the Linux devbox with zero unadmitted processes in the reading and finished allocations per day at least phase 2's, recorded in the ledger"},
+   :undo
+   {:how :revert, :by "reverting the law, the test and the routing"}}],
+ :supersedes
+ {:seq 29,
+  :why
+  "corrected against the code after round 2 of run design-loop-f54faa0d-0907-4a6e-a94e-70bc6d121478, answering The shape names session-lifecycle, session-service and services-postgresql as the modules that lose their in-process scopes. Other modules c… — carried, as authored at entry 26: \"The person settled the queue law's reach and the core rule's phase, recorded in their words at entry 25, after review found a gap in [bypass-is-closed] in three runs in a row (this time: the law covered only placement, so a service starting an agent or fukan process directly was seen by nothing but the census). \"Should the queue law cover the declared launcher modules that start agent, fukan, JVM and test processes, or every process start nido makes?\" — \"Declare the launchers, gate them by law\". \"May the rule that the core keeps no admission state, along with its stopped-core test, be marked as holding from phase 2 on, in line with your earlier answer that the guarantees start in phase 2?\" — \"Yes, from phase 2\". This amendment restates [bypass-is-closed] over declared launchers, accepting as the person did that an undeclared launcher is seen only by the reading until declared, and phase-scopes [core-keeps-no-admission-state].\""},
+ :at "2026-12-03T20:07:03.871692Z",
+ :seams
+ [{:what
+   "on macOS an allocation's liveness is its wrapper's, so a process that leaves the wrapper's tree is not counted",
+   :visible-how
+   "the gate's status says liveness is by process on this host",
+   :closed-by :permanent,
+   :why
+   "macOS has no kernel container of a process tree; the knee this design defends is the Linux devbox's"}],
+ :shape
+ "[platform-admission] is the one place that decides: each waiting start decides for itself under [one-decision-lock], by [admit-on-observed-headroom] with [request-is-the-kinds-peak], in [order-is-class-then-arrival], over descriptions it alone parses [one-description-parse], and counts as held only what [held-is-read-off-the-kernel] says. Admission happens only as [admission-at-process-entry] says: [core-turn] and [core-provision] launch through the wrapper as [core-keeps-no-admission-state] says, [coordinator-agent] and [design-check] calls made inside an allocation run on it [nested-work-runs-on-its-allocation], and every module that brackets an in-process start or rethrows the admission signal loses both — [session-lifecycle], [session-engine], [session-launcher], [services-postgresql], [services-eval], and nido.session.front, the unmodelled front of [session-service]'s on-demand JVM. That front holds no allocation, so its on-demand start becomes a nido verb it launches, which enters admission as its process starts, before it takes the runtime lock [admission-at-process-entry], and starts the JVM and its apps as session services [nested-work-runs-on-its-allocation]. [platform-process] places two things: an allocation, for [platform-admission], and a session service, in the sessions slice, which is the one exception [nested-work-runs-on-its-allocation] names; nothing else is placed. Deadlines in [core-turn], [coordinator-agent] and [design-check] follow [waiting-spends-no-wall-clock]. What ends running work is [never-kills-to-make-room]. [bypass-is-closed] says how no named kind can start around the gate. [metrology-throughput] is a reading beside all this, never consulted by it [throughput-is-a-separate-reading]. The intent's \"this host\" is the Linux devbox its :context names, as the person settled (entry 10): every phase exit is observed there, and the Mac only has to keep working. Of each decision of ws-20261127-83859e's memory-admission design, the :baseline :note says whether it is kept, replaced or retired. No code of this design lands before the person's settlement of the design is recorded in the ledger in their words. Phase 1 lands [throughput-is-a-separate-reading] on its own, before any change to how work is launched, admitted or ended. Each phase's exit is an observation of [throughput-is-a-separate-reading] on the Linux devbox, recorded in the ledger before the next phase starts. Prior art per decision: kubelet/cAdvisor and systemd scopes for liveness; kube-scheduler requests-fit plus kubelet's MemoryPressure condition (and PSI as oomd reads it) for the rule; Kubernetes PriorityClass and Slurm QOS for classes; the pod, make's jobserver implicit token and Slurm job steps for nesting; Slurm --time for deadlines; make's jobserver (processes coordinating through a shared OS object, no daemon) for the lock; Little's law and Gregg's USE method for the reading. For [admission-at-process-entry], a batch scheduler's queue (Slurm, kube-scheduler), where a job or pod waits before its process starts and never mid-run; nido deviates in that the process itself waits at its start, with no scheduler holding it. For [core-keeps-no-admission-state], the kubelet's sync loop, which reads what runs from the container runtime rather than from a record of its own; nido deviates in that the core takes no part in admission at all, so it has nothing to read back. For [one-description-parse], \"parse, don't validate\" (King), untrusted input becoming a trusted shape at one boundary; nido deviates in that a description that does not parse is not rejected but held as unparsed, because the memory its cgroup uses is still in use.",
+ :intent {:seq 2},
+ :seq 32,
+ :strata ["canvas.strata/core-outside"],
+ :model
+ {:elements
+  [{:id "canvas.platform.admission/platform-admission",
+    :sort :module,
+    :hides
+    "how a waiting start and an allocation are described across processes (a description file per start, meaningful only while its cgroup or wrapper lives, parsed at one boundary here into a trusted description — kind, class, request bytes, arrival, cgroup or wrapper pid, waiting or admitted — where one that does not parse orders no waiter and adds no request beyond the memory its cgroup already uses, and the status names it; a cgroup whose population cannot be read counts as held), how liveness and current memory are read off cgroups or processes, the admission arithmetic, the pressure readings and thresholds, the class order, and how a process learns it is inside an allocation",
+    :interface
+    "by category: wrap a command so it waits inside itself and runs as an allocation; enter admission at a process's start, which returns once the start is admitted, or at once when the process is already inside an allocation, and otherwise fails before admitting anything; whether this process is inside an allocation; the gate's status (readings and which could not be taken, allocations held, waiters in order, descriptions that did not parse); and an append-only log of admissions"}
+   {:id "canvas.platform.process/platform-process", :sort :module}
+   {:id "canvas.core.turn/core-turn", :sort :module}
+   {:id "canvas.core.provision/core-provision", :sort :module}
+   {:id "canvas.core.buffer/core-buffer", :sort :module}
+   {:id "canvas.coordinator.agent/coordinator-agent", :sort :module}
+   {:id "canvas.design.check/design-check", :sort :module}
+   {:id "canvas.session.lifecycle/session-lifecycle", :sort :module}
+   {:id "canvas.session.service/session-service", :sort :module}
+   {:id "canvas.session.postgres/services-postgresql", :sort :module}
+   {:id "canvas.session.provisioning/session-engine",
+    :sort :module,
+    :hides
+    "how a project's declared session services are rendered against a context and brought up and down for one worktree, in order, rolling back what a failed start started",
+    :interface
+    "by category: a worktree's session — its configuration and identity, bringing its declared services up, restarting and stopping them, and what its sessions are doing"}
+   {:id "canvas.session.misc/services-eval",
+    :sort :module,
+    :hides
+    "how an app is started and stopped by evaluating its declared forms in the session's JVM over nREPL",
+    :interface
+    "start and stop an app over its JVM's nREPL, and whether that JVM answers"}
+   {:id "canvas.session.briefing/session-launcher",
+    :sort :module,
+    :hides
+    "how a session home's briefing, MCP config and agent files are composed and written, the design section rendered by fukan",
+    :interface
+    "by category: the session home's artifacts — where they live, rendering and writing them, and what they read (the project briefing, the live services, the directories an agent needs) — and nido's launch baseline in a worktree's settings, written and released"}
+   {:id "canvas.session.misc/bench-memory", :sort :module}
+   {:id "canvas.metrology.sample/metrology-sample", :sort :module}
+   {:id "canvas.metrology.throughput/metrology-throughput",
+    :sort :module,
+    :hides
+    "how a day's allocations are reconstructed from metrology's unit appearances and vanishings and admission's log, and which outcomes it can and cannot tell",
+    :interface
+    "for a day: per kind and class, allocations admitted, ended, killed by the kernel and of unknown outcome; wait and run time quantiles; mean allocations live and throughput; host memory and CPU pressure"}
+   {:id "canvas.integration.acp/acp-client",
+    :sort :module,
+    :hides
+    "the agent adapter's process, the JSON-RPC framing over its stdio, request-id correlation and which ACP methods and protocol version are spoken",
+    :interface
+    "one ACP connection's lifecycle and the session operations spoken over it, by category: start an agent adapter connection and stop it; whether its agent accepts image prompts; create, load, set the mode of, prompt and cancel its sessions; receive its notifications and requests at one handler, and answer a request the agent made",
+    :read-at
+    ["src/nido/acp/client.clj:103-179 (every public fn: connect!, accepts-images?, new-session!, load-session!, set-mode!, prompt!, cancel!, respond!, close!)"
+     "grep nido.acp.client over src/ and test/: required only by src/nido/session/chat.clj:42 (as acp) and the tests test/nido/acp/client_test.clj, test/nido/session/chat_test.clj"
+     "grep acp/ over src/: src/nido/session/chat.clj:283 connect!, :304 load-session!, :310 new-session!, :319 set-mode!, :341 and :483 close!, :434 accepts-images?, :436 prompt!, :459 cancel!, :496 respond!"
+     "canvas/integration/acp.clj:61-81 (the declared operations)"]}
+   {:id "canvas.strata/core-outside", :sort :stratum}],
+  :claims
+  [{:id "held-is-read-off-the-kernel",
+    :about
+    ["canvas.platform.admission/platform-admission"
+     "canvas.platform.process/platform-process"],
+    :statement
+    "An admitted start runs as an allocation whose capacity is held exactly while the kernel says its work lives: on a host that places (Linux, systemd --user), while the allocation's cgroup holds a process, its wrapper being the cgroup's first process; on a host that places nothing (macOS), while its wrapper process lives. The only per-start record admission keeps is a description the start writes of itself, read as [one-description-parse] says; it means nothing once its cgroup or wrapper is gone, and any reader may delete it then. Admission writes no end of a start and reads none. A test on Linux kills a start's top process with SIGKILL while a child it started outlives it, and the gate counts the start held until that child exits, with no end recorded by anyone. Prior art: kubelet/cAdvisor (what runs is the cgroups that exist) and systemd's scope lifecycle (a scope ends when its cgroup empties).",
+    :falsified-by
+    "an admission decision that counts a start held or ended on anything but its cgroup's population (or, where nothing places, its wrapper's liveness) — or code that writes a start's end for admission to read",
+    :evidence {:by :round},
+    :readings
+    [{:lens :tarpit/state,
+      :verdict :essential,
+      :because
+      "whether work still occupies the host is the problem's own question, and the kernel holds its answer; everything nido kept about it before was a copy"}]}
+   {:id "one-decision-lock",
+    :about ["canvas.platform.admission/platform-admission"],
+    :statement
+    "Every admission decision is made by a waiting process itself, under one host-wide file lock, from the readings and the live descriptions at that moment; no daemon takes part, the core included. Prior art: make's jobserver, where cooperating processes share an OS object instead of a scheduler process. Kept from ws-20261127-83859e.",
+    :falsified-by
+    "an admission decided outside that lock, or one that waits on an answer from the core or any other daemon",
+    :evidence {:by :round}}
+   {:id "admit-on-observed-headroom",
+    :about ["canvas.platform.admission/platform-admission"],
+    :statement
+    "A start of kind k is admitted when memory pressure is at or below its threshold (Linux PSI memory some avg10; macOS memorystatus level) and MemAvailable, less the sum over admitted live allocations of their request less their cgroup's memory.current (never below zero; on macOS the wrapper tree's resident memory), covers k's request plus a declared headroom. A reading the host will not give waives only its own condition and the status says so. Prior art: kube-scheduler's requests-fit with kubelet's MemoryPressure condition stopping placement, PSI as systemd-oomd reads it. Deviation: Kubernetes fits requests against allocatable alone; nido subtracts observed headroom too, because sessions, the desktop and the kernel are under no request and MemAvailable already counts them.",
+    :falsified-by
+    "a start admitted while pressure is above its threshold or the fit fails, or an outstanding amount read from anything but the allocation's cgroup (Linux)",
+    :evidence {:by :round}}
+   {:id "request-is-the-kinds-peak",
+    :about
+    ["canvas.platform.admission/platform-admission"
+     "canvas.session.misc/bench-memory"],
+    :statement
+    "A kind's request is its entry in the checked-in cost table the bench writes; a kind with no entry requests its allocation's memory cap. No start is refused for want of a measurement, and there is no first-measurement mode. Prior art: Kubernetes LimitRange, which defaults a container's request from its limit.",
+    :falsified-by
+    "a start refused because its kind is unmeasured, or an unmeasured kind admitted with a request below its cap",
+    :evidence {:by :round}}
+   {:id "order-is-class-then-arrival",
+    :about
+    ["canvas.platform.admission/platform-admission"
+     "canvas.core.turn/core-turn"],
+    :statement
+    "Waiters are admitted strictly by class — :person (a person is waiting on it now), then :unit (a workstream's unit needs it), then :background (sweeps, analyses, trigger fires) — then by arrival, and none is admitted while one ahead of it waits. The class is stated by whoever launches the start: the core stamps each turn's class from its committed state when it launches it, a verb a person runs in a terminal is :person, and anything that states none is :background. Prior art: Kubernetes PriorityClass and Slurm QOS, both set by the submitter. Deviation: no backfill (Slurm), which needs run-time estimates nido does not have.",
+    :falsified-by
+    "a waiter admitted while one of a higher class, or of its class and earlier arrival, still waits; or a turn whose class the core did not state",
+    :evidence {:by :round}}
+   {:id "nested-work-runs-on-its-allocation",
+    :about
+    ["canvas.platform.admission/platform-admission"
+     "canvas.platform.process/platform-process"
+     "canvas.coordinator.agent/coordinator-agent"
+     "canvas.design.check/design-check"],
+    :statement
+    "A process started inside an allocation (on Linux, one whose cgroup is inside an allocation's; elsewhere, one that inherits its wrapper's marker) is never admitted again and is never placed: it runs in its allocation's cgroup, on that allocation's request and under its memory cap, whatever it is — a judge, a fukan reading, a test JVM, a browser an agent starts. Session services are the one exception: they are placed in the sessions slice because they outlive the verb that starts them. Prior art: the Kubernetes pod, make's jobserver implicit token, Slurm job steps running inside their allocation. Deviation: steps do not queue inside their allocation; its cap bounds them.",
+    :falsified-by
+    "a start made inside an allocation that waits at the gate, or one placed in a cgroup outside its allocation other than a session service",
+    :evidence {:by :round}}
+   {:id "admission-at-process-entry",
+    :about
+    ["canvas.platform.admission/platform-admission"
+     "canvas.core.turn/core-turn"
+     "canvas.core.provision/core-provision"
+     "canvas.session.lifecycle/session-lifecycle"
+     "canvas.session.service/session-service"
+     "canvas.session.postgres/services-postgresql"
+     "canvas.session.provisioning/session-engine"
+     "canvas.session.misc/services-eval"
+     "canvas.session.briefing/session-launcher"],
+    :statement
+    "A start waits for admission only where a process begins outside any allocation, before it does anything: a launched command waits inside its own wrapper, and a nido verb run outside any allocation enters admission as its process starts, before its first lock. No start waits mid-verb, so nothing unwinds to wait: the admission scope, the in-process bracket and their rethrow signal are gone.",
+    :falsified-by
+    "a start that waits for admission after its process has taken a lock, or a catch that must rethrow an admission signal",
+    :evidence {:by :round},
+    :read-at
+    ["grep 'admitted-start|with-admission-scope|needs-lease?' over src/ (outside nido.platform.admission): src/nido/session/lifecycle.clj:631,697,1025,1232; src/nido/session/engine.clj:503,749,985,990,1026; src/nido/session/launcher.clj:743; src/nido/session/front.clj:271,300; src/nido/session/services/eval.clj:456; src/nido/session/services/postgresql.clj:229,230,236,322"
+     "src/nido/session/front.clj:1-24 (the front is one detached process per runtime, outside any allocation) and :254-300 (its on-demand start under the runtime lock)"]}
+   {:id "waiting-spends-no-wall-clock",
+    :about
+    ["canvas.platform.admission/platform-admission"
+     "canvas.core.turn/core-turn"
+     "canvas.coordinator.agent/coordinator-agent"
+     "canvas.design.check/design-check"],
+    :statement
+    "Every deadline nido arms over an admitted start counts from its admission, which its wrapper makes visible the moment it happens; while it waits the core reads its run as waiting, not working. A start held in the queue longer than its deadline still runs its full deadline once admitted. Prior art: a batch job's time limit runs from its start, not its submission (Slurm --time).",
+    :falsified-by
+    "a run, agent call or fukan reading whose deadline or budget includes time it spent waiting for admission",
+    :evidence {:by :round}}
+   {:id "core-keeps-no-admission-state",
+    :about
+    ["canvas.core.turn/core-turn"
+     "canvas.core.buffer/core-buffer"
+     "canvas.strata/core-outside"],
+    :statement
+    "The core holds nothing about admission and reads whether a run is waiting from what the run shows. From phase 2 on it launches every turn and provision it has committed through the wrapper, stamped with the turn's class; until then its launches are today's — turns through the ws-20261127-83859e gate, provisions unwrapped. From phase 2 on, stopping, killing or restarting the core changes no admission decision and leaves nothing to rebuild: a test with the core stopped, landing with phase 2, shows a start still admitted or held exactly as its cgroup (on macOS, its wrapper) says.",
+    :falsified-by
+    "an admission decision that differs with the core up or down, or core state that must be reconciled with admission after a restart",
+    :evidence {:by :round}}
+   {:id "never-kills-to-make-room",
+    :about
+    ["canvas.platform.admission/platform-admission"
+     "canvas.platform.process/platform-process"],
+    :statement
+    "Admission never stops, signals or throttles running work. A running start ends only by its own exit, by the kernel at a declared limit (an allocation's memory cap, the jobs slice's ceiling), by its own deadline, or by the core cancelling its turn or ending a run at rest at its final answer; the core taking a turn back after a restart ends nothing. From phase 2 on, a deadline or the core's ending of a start ends its whole cgroup (on macOS, its wrapper's process tree); until then, cleanup is today's process-tree kill. Kept from ws-20261127-83859e. Prior art followed: systemd resource control's hard limits. Prior art declined: systemd-oomd's kill under pressure, which turns overload into lost and retried work.",
+    :falsified-by
+    "admission signalling or freezing a running process, or a deadline that ends a start's top process and leaves its cgroup's other processes running",
+    :evidence {:by :round}}
+   {:id "bypass-is-closed",
+    :about
+    ["canvas.platform.admission/platform-admission"
+     "canvas.platform.process/platform-process"
+     "canvas.core.turn/core-turn"
+     "canvas.core.provision/core-provision"
+     "canvas.coordinator.agent/coordinator-agent"
+     "canvas.integration.acp/acp-client"
+     "canvas.design.check/design-check"
+     "canvas.session.service/session-service"],
+    :statement
+    "No start of a kind the intent names (agent turns, unit/session provisions, on-demand JVMs, review and design runs, fukan checks, tests) can begin around the gate, by declared structure rather than by a list of call sites. Every operation that starts a process of a named kind is a declared launcher — the core's turn and provision launches, coordinator-agent's agent call, acp-client's agent adapter process, design-check's fukan reading and session-service's runtime start, an on-demand JVM included — and a canvas law over the call graph refuses any path to a declared launcher that passes neither platform-admission's wrap or enter nor starts inside an allocation [nested-work-runs-on-its-allocation]; so a call site added later, from a long-running service or a verb, is refused unless it passes the gate. A launcher nobody has declared is outside the law until it is declared, and the throughput reading is what shows it. Placing work in the jobs slice or the sessions slice is reachable only through platform-admission, by the same law. Every nido verb enters admission at its process's start unless bb.edn declares it light, and the law refuses a light verb that reaches a declared launcher or placement, so a verb nobody classified is admitted, never let through. The throughput reading counts as unadmitted every process outside an allocation in the jobs slice, and every process one of nido's long-running services (the core, the intake host, the dashboard) starts outside an allocation; the services' own processes are not counted. Prior art: the kubelet as the one way work reaches a cgroup on a node; a fail-closed default for what nobody classified.",
+    :falsified-by
+    "a path to a declared launcher or to placement that passes neither through platform-admission nor from inside an allocation and that the law lets through; a nido verb not declared light that starts without entering admission; a light verb that reaches a declared launcher or placement; or a reading that counts a long-running service's own process as unadmitted, or misses an unadmitted process one of them started",
+    :evidence {:by :round},
+    :read-at
+    ["bb.edn:392 (nido:design:check)"
+     "bb.edn:422 (nido:test)"
+     "bb.edn:799 (nido:review:loop)"
+     "bb.edn:875 (nido:review:design)"
+     "src/nido/core/provision.clj:46 (provision launches bb nido:session:provision)"]}
+   {:id "throughput-is-a-separate-reading",
+    :about
+    ["canvas.metrology.throughput/metrology-throughput"
+     "canvas.metrology.sample/metrology-sample"],
+    :statement
+    "bb nido:throughput :day <d> reports, per kind and class, allocations admitted, ended, killed by the kernel, and of :unknown outcome; wait and run time p50/p95; mean allocations live (L), throughput (λ) and run time (W), so L = λW can be checked; and the day's PSI memory and CPU. It reads metrology's unit records and admission's append-only log; a missing line is :unknown, never an error, and nothing that admits, orders or ends work reads it. Prior art: Little's law for the knee, Gregg's USE method (utilisation, saturation, errors).",
+    :falsified-by
+    "an admission or deadline decision that reads the reading, or a day with a missing record that the verb fails on instead of reporting :unknown",
+    :evidence {:by :round}}
+   {:id "one-description-parse",
+    :about ["canvas.platform.admission/platform-admission"],
+    :statement
+    "A start's description is parsed in one place, platform-admission's reading of the descriptions, into one trusted shape: kind (keyword), class (:person, :unit or :background), request bytes (positive integer), arrival, its container (a cgroup path where the host places, else a wrapper pid) and state (:waiting or :admitted); nothing else reads a description file. A file that does not parse is :unparsed — it orders no waiter, adds nothing outstanding beyond its cgroup's current memory, and the gate's status names it; one whose container is gone is :stale and is deleted; a cgroup whose population cannot be read counts as held. Entering admission returns :admitted after the start's description is written and admitted, returns :inside at once when the process is already in an allocation, and otherwise fails before admitting anything, naming why (the description could not be written, the lock could not be taken); a reading the host will not give waives only its own condition, as [admit-on-observed-headroom] says.",
+    :falsified-by
+    "code outside platform-admission's reading that reads a description file; an unparsed description that orders a waiter or adds a request; or an entry into admission that returns admitted with no description written",
+    :evidence {:by :round},
+    :readings
+    [{:lens :tarpit/state,
+      :verdict :essential,
+      :because
+      "which starts wait and what they request is the problem's own input; the parse is where untrusted files become that input, so it is the one place the shape is decided"}]}]}}

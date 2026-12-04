@@ -382,8 +382,10 @@
      it when its tree has not moved, and names it at launch. nil when there is none."
     {:signature [:=> [:catn [:ledger :any]] [:maybe :map]]})
   (Operation settle-run-asks!
-    "Withdraw the blocker a design run parked over one of its asks while it went on amending, once
-     the run ends no longer asking that question."
+    "Settle what a design run leaves asked when it ends: a run its budget, wall clock or iteration
+     cap ended with questions its chain still holds stops for the person there, its questions
+     reconciled and what the set keeps put to them as the run's one blocker; and a blocker the
+     earlier gate parked mid-run is withdrawn once the run ends no longer asking that question."
     {:signature [:=> [:catn [:ledger :any] [:run-id :any] [:final :map]] :any]})
   (Operation appended-amendment-delta
     "What the amendment a run's amender appended superseding a judged entry moved, read back off the
@@ -408,6 +410,26 @@
     {:signature [:=> [:catn [:project :keyword] [:worktree :string] [:changed [:maybe [:vector :string]]]]
                  DeclaredElements]
      :delegates [design/elements]})
+  (Operation reconcile-asks
+    "The one set of questions a design run puts to the person when it stops for them: every
+     question its chain still holds, read against what the person has said, each settled, ordered
+     to the amender as applying a person's answer, or kept — kept questions about one decision
+     merged. A settlement names the person's entry that answers the question and, where the
+     design now carries the change applying it, the design entry carrying it; an order names the
+     answer it applies. A read that yields no reconciled set is :unreconciled, never thrown, and
+     carries no question."
+    {:signature [:=> [:catn [:questions [:vector [:map [:id :string] [:claim [:maybe :string]] [:text :string]]]]
+                      [:answers :map]
+                      [:design-seq :int]]
+                 [:or
+                  [:map {:closed true}
+                   [:outcome [:= :reconciled]]
+                   [:kept [:vector [:map [:questions [:vector :string]] [:claim [:maybe :string]] [:text :string]]]]
+                   [:settled [:vector [:map [:id :string] [:settled-by :int] [:applied-in {:optional true} :int]]]]
+                   [:ordered [:vector [:map [:id :string] [:answer :int]]]]]
+                  [:map {:closed true}
+                   [:outcome [:= :unreconciled]]
+                   [:why :string]]]]})
   (Operation design-guard-refusal
     "What the round's append-time guards — the person's question, their grant or authorship, what
      they accepted unchecked — would hold of a design amendment against the newest design, as the
