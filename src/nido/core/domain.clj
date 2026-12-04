@@ -247,12 +247,16 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} first-turns-owed
   "The first turns owed: [{:unit :turn :spec}] for each open unit opened with a first turn — a
-   trigger's instructions — that no turn of it has started yet and whose session is ready."
+   trigger's instructions — whose session is ready, that no turn of it but one started as its
+   rebase has started yet, and that owes no rebase: the first turn waits for the rebase, so it
+   never runs on the main the unit is being moved off [first-turn-waits-for-the-rebase]."
   [state]
   (for [u (sort-by :id (vals (:units state)))
         :when (and (= :open (:status u)) (:first-turn u)
                    (= :ready (get-in u [:session :status]))
-                   (not-any? #(= (:id u) (:unit %)) (vals (:turns state))))]
+                   (not-any? #(and (= (:id u) (:unit %)) (not (get-in % [:spec :rebase-onto])))
+                             (vals (:turns state)))
+                   (not (owes-rebase? state (:id u))))]
     {:unit (:id u) :turn (str (:id u) " first") :spec (get-in u [:first-turn :spec])}))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} awaiting-person

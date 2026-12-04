@@ -47,3 +47,7 @@
 (Claim code-held-admits-the-rebase
   "A workstream under code-held still owes and is directed its rebase: the read-only preamble a held unit turn carries names nido's rebase verb as allowed, and lets the rebase turn resolve the conflicts the rebase leaves, in whichever paths the arc touches, since resolving reconciles what is already written with the new main and authors no new design. :start-turn starts a held turn without :read-only? only when the command marks it as the rebase and its unit is one rebases-owed names; every other held turn starts read-only. Where the brief, at a refused landing under code-held, tells the conductor to direct no unit to rebase until the design clears, it excepts the owed main rebase. It asks the person only as rebase-turn-contract says."
   {:about [domain/code-held domain/decide buffer/brief] :evidence "round"})
+
+(Claim first-turn-waits-for-the-rebase
+  "first-turns-owed names no unit that rebases-owed names, so a unit's automatic first turn — the instructions a trigger opened it with — is not started while the unit owes a rebase. A turn started as that rebase is not the unit's first turn: once the unit owes no rebase, first-turns-owed names it again, and its first turn starts on the main it was brought onto."
+  {:about [domain/first-turns-owed] :evidence "round"})

@@ -192,6 +192,38 @@
         (is (= "/w" (get-in s [:turns "u first" :spec :cwd])) "it runs in the unit's session")
         (is (empty? (d/first-turns-owed s)) "and is owed once")))))
 
+(deftest a-triggers-first-turn-waits-for-the-rebase-its-unit-owes
+  ;; [first-turn-waits-for-the-rebase]: a trigger's unit whose project's main moved before its
+  ;; first turn started does not start that turn on the old main.
+  (let [first-turn {:spec {:executor :claude :instructions "/triage-bug BR-1"}}
+        firsts (fn [s pos] (filter #(= "buffer/first/u" (:key %)) (b/decisions opts "ws" s pos)))
+        s (state-after [{:command :create-workstream
+                         :identity {:project :nido :external-refs [] :created-at "2026-12-04T00:00:00Z"}}
+                        {:command :open-unit :unit "u" :project "p" :goal "g" :first-turn first-turn}
+                        {:command :note-main-moved :project "p" :commit "c1" :observed-at 10 :holding []}
+                        {:command :record-provision-attempt :unit "u" :want :up :attempt "a"}
+                        {:command :record-provision-outcome :unit "u" :attempt "a" :outcome :done :cwd "/w"}])]
+    (is (= ["u"] (map :unit (d/rebases-owed s))) "the unit owes a rebase onto the moved main")
+    (is (empty? (firsts s 1)) "its session is up, and its first turn is held")
+    (is (empty? (d/first-turns-owed s)))
+    (testing "the turn started as the rebase is not its first turn, and the first turn still waits while it runs"
+      (let [s (state-after-from s [{:command :start-turn :turn "u rebase" :unit "u" :spec spec :rebase? true}])]
+        (is (= "c1" (get-in s [:turns "u rebase" :spec :rebase-onto])))
+        (is (empty? (firsts s 2)))
+        (let [s (state-after-from s [{:command :record-outcome :turn "u rebase" :outcome :completed}])]
+          (is (empty? (firsts s 3)) "the rebase turn ended, but the rebase is not recorded yet")
+          (testing "released once the rebase is recorded"
+            (let [s (state-after-from s [{:command :record-rebase :unit "u" :onto "c1" :at "2026-12-04T01:00:00Z"}])]
+              (is (empty? (d/rebases-owed s)))
+              (is (= [{:key "buffer/first/u" :ws "ws"
+                       :command {:command :start-turn :turn "u first" :unit "u"
+                                 :spec {:executor :claude :instructions "/triage-bug BR-1"}}}]
+                     (firsts s 4))))))))
+    (testing "released too once a failed rebase is recorded against the noted main"
+      (let [s (state-after-from s [{:command :record-rebase-failed :unit "u" :onto "c1" :at "t"
+                                    :reason "main's checks fail"}])]
+        (is (= ["u first"] (map (comp :turn :command) (firsts s 5))))))))
+
 (deftest a-conductor-turn-is-given-the-images-the-messages-it-hears-carry
   (let [img (apply str (repeat 64 "b"))
         s   (state-after [{:command :post-chat :message "m1" :text "look" :images [img]}

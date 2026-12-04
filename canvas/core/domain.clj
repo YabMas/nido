@@ -146,8 +146,9 @@
     "The open units that owe a rebase, as [rebase-owed-is-state] says."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
   (Operation first-turns-owed
-    "The first turns owed: each open unit opened with a first turn that no turn of it has started
-     yet and whose session is ready."
+    "The first turns owed: each open unit opened with a first turn that no turn of it but its rebase
+     has started yet, whose session is ready, and that owes no rebase
+     [first-turn-waits-for-the-rebase]."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
   (Operation latest-seq
     "The seq of the newest entry on a workstream's ledger; 0 when it holds none."
