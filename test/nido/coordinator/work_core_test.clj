@@ -808,6 +808,41 @@
                  "anything else still throws")))
         (finally (work/release!))))))
 
+(deftest a-held-slice-row-follows-its-drains-mode
+  ;; [positions-owed-by-mode]: a slice is placed by its drain's ledger as well as its own — the
+  ;; drain's mode among it — so a held slice row is recomputed when its drain's ledger moves, though
+  ;; nothing of the slice's own did. Returned to supervised, a cleared slice nido was to land is the
+  ;; person's Land again.
+  (with-ws
+    (fn [c ws-id]
+      (fake-core/seed! c :brian ws-id
+                       [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
+      (let [d (nido.coordinator.record.drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"})]
+        (nido.coordinator.record.drain/approve-recipe!
+         :brian d (nido.coordinator.record.drain/propose-recipe!
+                   :brian d {:reason "r" :recipe {:steps ["s"] :ready-gates ["g"] :standing-orders []
+                                                  :counter {:command "bb countdown"}}}))
+        (nido.coordinator.record.drain/grant-autonomy! :brian d)
+        (with-redefs [nido.coordinator.record.drain/slice?          (fn [w] (= ws-id (:id w)))
+                      nido.coordinator.record.drain/drain-of        (fn [w] (when (= ws-id (:id w)) d))
+                      nido.coordinator.record.drain/slice-position
+                      (fn [p _] (if (= :autonomous (:mode (nido.coordinator.record.drain/autonomy (workstream/read-ws p d))))
+                                  :slice-autonomous
+                                  :slice-cleared))]
+          (work/hold! {:sweep? false})
+          (try
+            (work/refresh-list! :brian)
+            (is (= :slice-autonomous (:at (:position (first (filter #(= ws-id (:ws-id %)) (work/list-workstreams :brian)))))))
+            (is (empty? (filter #(= ws-id (:ws-id %)) (work/gates :brian))) "nido's to land: no gate")
+            (nido.coordinator.record.drain/revoke-autonomy! :brian d)
+            (work/refresh-list! :brian)
+            (is (= :slice-cleared (:at (:position (first (filter #(= ws-id (:ws-id %)) (work/list-workstreams :brian))))))
+                "the held row is recomputed when its drain's mode changes")
+            (is (= [[:landing [:land-slice]]]
+                   (map (juxt :needs #(mapv :id (:actions %))) (filter #(= ws-id (:ws-id %)) (work/gates :brian))))
+                "the person's Land is carded again")
+            (finally (work/release!))))))))
+
 (deftest a-closed-workstream-whose-run-is-stuck-stays-on-the-board
   (with-ws
     (fn [c ws-id]
