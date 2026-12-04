@@ -36,9 +36,9 @@
      project's Explore tab, whichever tab of the slice it was begun from; it is never pinned
      elsewhere or unlinked, so only that tab lists it and it is kept for that project. Its agent runs in a
      read-only copy of that project's main that `nido.session.snapshot` makes for the chat alone —
-     no repository behind it — is told the Explore guideline nido ships, and is denied Bash and every
-     file-editing tool on top of the deny list every chat has, and reading the project's checkout
-     and its sessions' worktrees by path. Closing it ends its conversation and
+     no repository inside it — is told the Explore guideline nido ships, and is denied Bash and every
+     file-editing tool on top of the deny list every chat has. It is not confined to the copy: a
+     path named outright is read wherever it is. Closing it ends its conversation and
      deletes the copy — refused while a turn runs — decided under a lock its sends are accepted
      under too, and a send is accepted only while the chat is live, so none makes the copy again
      after the close. The Explore tab starts one through `new` with
@@ -319,30 +319,6 @@ consequence of a chat message.")))
    not the agent can resume the conversation."
   [id]
   (str (fs/path (store-dir) id "history.edn")))
-
-(defonce ^:private stores (atom {}))
-
-(defn- stores-of
-  "The git stores behind the checkout `dir`, whatever its layout (`project/stores`), asked once per
-   directory — a conversation is made for every request — and kept only once one is answered."
-  [dir]
-  (or (get @stores dir)
-      (let [s (project/stores dir)] (when (seq s) (swap! stores assoc dir s)) s)))
-
-(defn- repository-denials
-  "The read rules that keep an Explorer on project `p` out of the repository behind its copy of
-   main: its agent's read tools (Read, and Grep and Glob, which Claude Code holds to Read's rules)
-   are denied the project's checkout, its sessions' worktrees and every git store behind the
-   checkout, whatever its layout (`project/stores`) — one a jj workspace or a linked git worktree
-   shares with its source, or one kept apart — with the checkout around a store named `.git`, by
-   absolute path, since a path named outright reaches them whatever directory the agent runs in."
-  [p]
-  (when-let [dir (get-in (project/list-projects) [(str p) :directory])]
-    (let [ss (stores-of dir)]
-      (vec (for [d (distinct (concat [dir (lifecycle/worktrees-dir (str p) dir)]
-                                     ss
-                                     (for [s ss :when (= ".git" (str (fs/file-name s)))] (fs/parent s))))]
-             (str "Read(/" (fs/normalize (fs/absolutize d)) "/**)"))))))
 
 (defn- conversation-file
   "Where chat `id` keeps its ACP conversation id: in its own directory, so whatever moves the chat
@@ -660,7 +636,7 @@ consequence of a chat message.")))
          {:project nil :session "explorer" :name id :instructions (explorer-instructions p)
           :dir (fn [_] (let [r (snapshot/checkout! p id)]
                          (or (:dir r) (throw (ex-info (str "No copy of " p "'s main to explore: " (:why r)) r)))))
-          :denied (into ["Bash" "Edit" "Write" "MultiEdit" "NotebookEdit"] (repository-denials p))
+          :denied ["Bash" "Edit" "Write" "MultiEdit" "NotebookEdit"]
           :id-file (conversation-file id)
           :history-file (history-file id)
           :on-turn-end ended})

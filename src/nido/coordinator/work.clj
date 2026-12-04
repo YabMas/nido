@@ -38,6 +38,7 @@
    [nido.platform.io :as io]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.drain :as rdrain]
+   [nido.coordinator.record.establish :as restablish]
    [nido.coordinator.record.workstream :as cws]
    [nido.coordinator.source.queue :as queue]
    [nido.coordinator.source.drain :as source-drain]
@@ -684,16 +685,25 @@
    :engagement (:engagement a)
    :doing      (:doing a)})
 
+(defn- proposed?
+  "Whether the workstream record `w` is an Establish workstream whose proposal awaits the person
+   (record-establish's `establish-position` :establish-proposed) — theirs to decide, whatever
+   closed it: its own landing closes it before the person decides."
+  [w]
+  (= :establish-proposed (restablish/establish-position w)))
+
 (defn- finished?
-  "Whether a workstream is finished for the board: its records close it other than between phases
-   (`closure`), or its row reads :done (`stage`) — and no run of it is stuck (`stuck?`, the core's
-   `nido.core.domain/activity` :stuck). A stuck run's process will not exit, whatever closed the
+  "Whether the workstream record `w` is finished for the board: its records close it other than
+   between phases (`closure`), or its row reads :done (`stage`) — and no run of it is stuck
+   (`stuck?`, the core's `nido.core.domain/activity` :stuck), and no Establish proposal of it
+   awaits the person (`proposed?`). A stuck run's process will not exit, whatever closed the
    workstream, and only its recorded exit finishes it. The one reading the band, winding-down and
-   the listing take, so none of them can place a stuck row where the others do not."
-  [closure stage stuck?]
+   the listing take, so none of them can place a stuck or undecided row where the others do not."
+  [w closure stage stuck?]
   (boolean (and (not stuck?)
                 (or (and closure (not= :between-phases (:outcome closure)))
-                    (= :done stage)))))
+                    (= :done stage))
+                (not (proposed? w)))))
 
 (defn- with-status
   "A spine row with its band, position and coordination.
@@ -706,6 +716,10 @@
    A row the core reads stuck (`nido.core.domain/activity` :stuck) is :in-progress whatever else
    would place it — settled, closed by the core, a background run — so no band the board leaves
    undrawn hides a process that will not exit; only its recorded exit moves it on.
+
+   An Establish workstream whose proposal awaits the person (record-establish's
+   `establish-position` :establish-proposed) is :in-progress and the person's move whatever closed
+   it — its own landing closes it before the person decides.
 
    A row the ledger settled takes its band from its closure and reads no status — ~1000
    workstreams sit on a board and nearly all are settled and drawn nowhere, so skipping it is
@@ -725,8 +739,12 @@
            cw      (or held (core-of project ws-id))
            obs     #(act/of (observation project ws-id cw %1 %2 %3))
            settled (and closed (not= :between-phases outcome))
-           stuck?  (let [a (wcore/activity cw)] (boolean (or (= :stuck (:kind a)) (:stuck a))))]
-       (if (finished? closed nil stuck?)
+           stuck?  (let [a (wcore/activity cw)] (boolean (or (= :stuck (:kind a)) (:stuck a))))
+           ;; An Establish workstream its own landing closed while its proposal awaits the person
+           ;; is theirs to decide, not finished: status places it at :establish-proposed, and the
+           ;; board shows it there, in progress and owed by the person.
+           proposed? (proposed? w)]
+       (if (finished? w closed nil stuck?)
          (let [stage  (if (= :dismissed outcome) :dismissed :done)
                shown? (or whole? (= :dismissed outcome))
                st     (when shown? (pipeline/status project ws-id))]
@@ -745,6 +763,7 @@
                              (landing-position? (:at pos)))
                band     (cond
                           stuck?                                 :in-progress
+                          proposed?                              :in-progress
                           core-closed?                           :done
                           closed                                 :awaiting-gate
                           :else (let [b (band-of project ws-id (:origin spine) pos)]
@@ -759,7 +778,9 @@
                                  :stage      band
                                  :dismissed? false
                                  :position   placed)
-                          (coordination (obs (boolean (or (= :done band) settled core-closed?)) band facts)))
+                          (coordination (obs (boolean (and (not proposed?)
+                                                           (or (= :done band) settled core-closed?)))
+                                             band facts)))
              (not (contains? unrendered-bands band))
              (assoc :phase (wsv/phase-progress project ws-id)))))))))
 
@@ -864,7 +885,7 @@
                      ;; Between phases is closed and not finished: it has its own band,
                      ;; and a row is on exactly one.
                      (when (let [row (row-of (:id w))]
-                             (finished? closed (:stage row) (get-in row [:status :stuck])))
+                             (finished? w closed (:stage row) (get-in row [:status :stuck])))
                        (let [sessions (cws/sessions project (:id w))
                              live-s   (filterv #(contains? live (:name %)) sessions)]
                          (when (seq live-s)
@@ -2481,7 +2502,7 @@
                          (not (and settled? (not= :awaiting-gate (:stage row)))))
           closed    (cws/closure w)
           ;; Not finished while stuck: a listing refresh reaches the row, so its exit is seen.
-          done?     (finished? closed (:stage row) (get-in row [:status :stuck]))
+          done?     (finished? w closed (:stage row) (get-in row [:status :stuck]))
           e         {:row       row
                      :page-id   page-id
                      :covers    (set (remove nil? [page-id (:id (wsv/ledger-ref w))]))

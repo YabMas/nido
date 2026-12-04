@@ -23,7 +23,7 @@
   {:about [ui-views structure-page establish-page drains-page] :evidence "round"})
 
 (Claim explorer-reads-main-only
-  "An explorer side chat names, in its started entry, the project focused where it was started. Its agent runs in a read-only copy of that project's main, with no repository behind it, that session-snapshot makes for that chat alone and deletes when the chat closes; it is denied Bash and every file-editing tool on top of the deny list every chat has, so it can read the project's code and change nothing; and it is told the Explore guideline."
+  "An explorer side chat names, in its started entry, the project focused where it was started. Its agent runs in a read-only copy of that project's main that session-snapshot makes for that chat alone and deletes when the chat closes, a copy holding no repository, workspace or link into one; it is denied Bash and every file-editing tool on top of the deny list every chat has, so it can read the project's code and change nothing; it is not confined to the copy, and reads any path named outright; and it is told the Explore guideline."
   {:about [ui-side-chat session-snapshot session-chat] :evidence "round"})
 
 (Claim explorer-chats-kept-per-project
@@ -43,7 +43,7 @@
   {:about [lane-establish] :evidence "round"})
 
 (Claim establish-placed-by-standard-arc
-  "lane-pipeline places an Establish workstream by the standard arc, except that it is at :establish-proposed, the person's move, whenever record-establish's establish-position reads so — a decidable proposal awaits the person — and no blocker or open findings stand, ranked ahead of its close so a landed workstream awaiting confirmation is the person's move rather than shipped. No other workstream reads that position."
+  "lane-pipeline places an Establish workstream by the standard arc, except that it is at :establish-proposed, the person's move, whenever record-establish's establish-position reads so — a decidable proposal awaits the person — and no blocker or open findings stand, ranked ahead of its close so a landed workstream awaiting confirmation is the person's move rather than shipped; the board follows that placement, so such a workstream reads in progress and owed by the person, never done or winding down. No other workstream reads that position."
   {:about [lane-pipeline record-establish] :evidence "round"})
 
 (Claim drain-needs-established-workstream

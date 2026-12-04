@@ -3,6 +3,7 @@
    [nido.test.fake-core :as fake-core]
    [nido.test.units :as units]
    [nido.coordinator.record.history :as history]
+   [nido.coordinator.record.establish :as establish]
  [babashka.fs :as fs]
    [clojure.set :as set]
    [clojure.string :as str]
@@ -206,6 +207,23 @@
         (workstream/close! :brian (:id w) :done))
       (is (= :done (:stage (first (work/list-workstreams :brian))))
           "a closed scratch workstream is :done, not :in-progress"))))
+
+(deftest a-landed-establish-workstream-awaiting-confirmation-is-the-persons-move
+  (with-tmp
+    (fn [_]
+      (let [id (establish/start-establish! :brian "readers go through the door")]
+        (establish/propose-outcome! :brian id {:outcome    :established
+                                               :pattern    "every reader goes through the door"
+                                               :edge-cases ["a reader inside the door"]
+                                               :leverages  {:own-landing? true :commits []}
+                                               :counter    {:command "bb countdown"}})
+        (workstream/append-entry! :brian id {:kind :merged}
+                                  (pr-str {:format :merged :commit "abcdef1234" :url "u" :title "t"}))
+        (workstream/close! :brian id :done)
+        (let [row (some #(when (= id (:ws-id %)) %) (work/list-workstreams :brian))]
+          (is (= :in-progress (:stage row)) "closed by its own landing, it is not done on the board")
+          (is (= :establish-proposed (get-in row [:position :at])))
+          (is (= :person (get-in row [:status :owed-by])) "the person owes the move"))))))
 
 (deftest list-workstreams-preserves-ref-stage
   (with-tmp

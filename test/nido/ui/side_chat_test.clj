@@ -667,9 +667,7 @@
          (let [c (#'side-chat/conversation id)]
            (testing "it reads a copy of main made for it alone, denied Bash and every edit"
              (is (fn? (:dir c)))
-             (is (= ["Bash" "Edit" "Write" "MultiEdit" "NotebookEdit"] (take 5 (:denied c))))
-             (is (some #{"Read(//src/nido/**)"} (:denied c))
-                 "and reading the project's checkout by path, which its copy has no link into")
+             (is (= ["Bash" "Edit" "Write" "MultiEdit" "NotebookEdit"] (:denied c)))
              (is (str/includes? (:instructions c) "read-only copy of the project's main")
                  "told the Explore guideline")
              (is (str/includes? (:instructions c) "The project you explore is nido")))
@@ -715,45 +713,3 @@
                   (.getBytes ^String (json/generate-string {"chat" {(str "chat_" (str/replace id "-" "_")) {"text" "still there?"}}})))})
        (is (empty? @sent) "no turn starts, so nothing makes its copy of main again"))))
 
-(deftest an-explorer-is-denied-the-store-behind-a-workspace-checkout
-  (let [tmp  (fs/create-temp-dir)
-        repo (fs/path tmp "repo")
-        ws   (fs/path tmp "ws")
-        jj!  (fn [& args] (apply babashka.process/shell {:dir (str repo) :out :string :err :string} "jj" args))]
-    (try
-      (fs/create-dirs repo)
-      (jj! "git" "init" "--no-colocate")
-      (jj! "workspace" "add" "--name" "other" (str ws))
-      (let [store (str/trim (:out (jj! "--ignore-working-copy" "git" "root")))]
-        (with-redefs [project/list-projects (constantly {"p" {:directory (str ws)}})]
-          (is (some #{(str "Read(/" (fs/normalize (fs/absolutize store)) "/**)")}
-                    (#'side-chat/repository-denials "p"))
-              "the git store jj keeps the workspace in is denied, though the checkout holds none")))
-      (finally (fs/delete-tree tmp)))))
-
-(deftest an-explorer-is-denied-the-store-behind-a-git-checkout-of-any-layout
-  (let [tmp  (fs/create-temp-dir)
-        git! (fn [dir & args]
-               (apply babashka.process/shell
-                      {:dir (str dir) :out :string :err :string
-                       :extra-env {"GIT_AUTHOR_NAME" "t" "GIT_AUTHOR_EMAIL" "t@t"
-                                   "GIT_COMMITTER_NAME" "t" "GIT_COMMITTER_EMAIL" "t@t"}}
-                      "git" args))
-        rule (fn [d] (str "Read(/" (fs/normalize (fs/absolutize (fs/real-path d))) "/**)"))
-        denied (fn [dir] (with-redefs [project/list-projects (constantly {"p" {:directory (str dir)}})]
-                           (set (#'side-chat/repository-denials "p"))))]
-    (try
-      (let [repo (fs/path tmp "repo") wt (fs/path tmp "wt")
-            apart (fs/path tmp "apart") store (fs/path tmp "store.git")]
-        (fs/create-dirs repo)
-        (git! repo "init" "-q" "-b" "main")
-        (git! repo "commit" "-q" "--allow-empty" "-m" "one")
-        (git! repo "worktree" "add" "-q" "-b" "other" (str wt) "main")
-        (fs/create-dirs apart)
-        (git! apart "init" "-q" "-b" "main" (str "--separate-git-dir=" store))
-        (testing "a linked worktree: the store it shares, and the source checkout around it"
-          (is (contains? (denied wt) (rule (fs/path repo ".git"))))
-          (is (contains? (denied wt) (rule repo))))
-        (testing "a checkout whose git directory is kept apart: that directory"
-          (is (contains? (denied apart) (rule store)))))
-      (finally (fs/delete-tree tmp)))))
