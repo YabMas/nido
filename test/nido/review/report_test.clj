@@ -2467,6 +2467,31 @@
     (is (true? (:review-aborted? (report/as-final r)))
         "it read nothing, so the round before's repairs are still unchecked")))
 
+(deftest a-round-stopped-before-its-repairs-reads-unfixable-and-read
+  ;; The round reviewed and ruled; the stop came after the warden, ahead of any
+  ;; repair, because the park it carries would stop the next round.
+  (let [ruled [{:id "aa11" :title "x" :disposition :fix}]
+        r (drive
+           [{:event :run-started :run-id "r" :cwd "/w" :base "main" :at "t0"}
+            {:event :phase-started :iter 3 :phase :review :at "t1"}
+            {:event :phase-finished :iter 3 :phase :review :at "t2"
+             :ctx {:findings [{:id "aa11" :title "x"}]}}
+            {:event :phase-started :iter 3 :phase :warden :at "t3"}
+            {:event :phase-finished :iter 3 :phase :warden :at "t4"
+             :ctx {:warden {:decision :continue} :findings ruled}}
+            {:event :phase-started :iter 3 :phase :reshape :at "t5"}
+            {:event :phase-finished :iter 3 :phase :reshape :at "t6"
+             :ctx {:findings ruled :parks-stood ["edc1d304"] :unfixable ["edc1d304"]
+                   :status :unfixable}}
+            {:event :run-finalized :status :unfixable
+             :ctx {:findings ruled :unfixable ["edc1d304"]} :at "t7"}])
+        round   (first (:rounds r))
+        reshape (some #(when (= "reshape" (:phase %)) %) (:phases round))]
+    (is (= ["edc1d304"] (:parks-stood reshape)))
+    (is (= "unfixable" (:status round)) "not `continued`: nothing was repaired")
+    (is (false? (:review-aborted? (report/as-final r)))
+        "the stopping round read the branch, so the fold reads it as the last check")))
+
 (deftest a-standing-verdicts-needs-is-flagged-as-owed
   (let [summary (fn [v] (report/verdict-summary
                          (report/with-verdict

@@ -7111,8 +7111,33 @@
                                             :carry {:parks parks}})]
         (is (= :unfixable (:status ctx)))
         (is (= ["edc1d304"] (:parks-stood ctx) (:unfixable ctx)))
-        (is (:review-aborted? ctx)
-            "the round read nothing, so the round before's repairs stay unchecked")))))
+        (is (not (:review-aborted? ctx))
+            "the round before ran no repair, so reading nothing leaves nothing unchecked")))))
+
+(deftest a-round-whose-park-stops-the-next-dispatches-no-repair
+  ;; Round 5 repaired two findings, round 6 stopped on a round-3 park before it
+  ;; read a line, and nothing ever reviewed the repairs (4e4595b3, 59716e6b).
+  (let [parks    {"edc1d304" {:since 1 :title "who owns the cut"}}
+        findings [{:id "aa11" :handle "aa11" :title "x" :disposition :fix}
+                  {:id "bb22" :handle "bb22" :title "y" :disposition :recut
+                   :kind :duplicated-across-layers :remedy :split :layers ["lower" "upper"]}]
+        ctx      {:config {:cwd "/w" :base "main"} :iter 3 :control :continue
+                  :carry {:parks parks} :findings findings}]
+    (with-redefs [stages/session-stack (fn [& _] (throw (ex-info "nothing may be repaired" {})))]
+      (let [out ((:run stages/reshape-stage) ctx)]
+        (is (= :unfixable (:status out)))
+        (is (= :stop (:control out)))
+        (is (= ["edc1d304"] (:parks-stood out) (:unfixable out)))
+        (is (= findings (:findings out))
+            "the round's rulings are what the run hands on, owed")))
+    (testing "a park that would not yet stand next round leaves the round to repair"
+      (with-redefs [stages/session-stack (fn [& _] [])]
+        (is (nil? (:status ((:run stages/reshape-stage)
+                            (assoc ctx :iter 2 :findings [])))))))
+    (testing "an escalating round is the run's last anyway, and keeps its repairs"
+      (let [out ((:run stages/reshape-stage) (assoc ctx :control :escalate))]
+        (is (nil? (:status out)))
+        (is (= :escalate (:control out)))))))
 
 (deftest a-layer-held-only-by-its-park-is-answered-from-the-park
   ;; ledger-entries sat at hash 5f810601 from R2 to R5 owing nothing but a

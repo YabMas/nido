@@ -282,7 +282,7 @@
   [round]
   (let [phases (:phases round)
         ph     (fn [n] (last (filter #(= n (:phase %)) phases)))
-        review (ph "review") warden (ph "warden") fix (ph "fix")
+        review (ph "review") warden (ph "warden") fix (ph "fix") reshape (ph "reshape")
         judge  (ph "judge")  amend  (ph "amend")
         ;; Rows a reviewer actually opened. A skipped row is a converged layer
         ;; deliberately not re-read, which says nothing about whether the rest
@@ -349,6 +349,10 @@
       ;; round that ended a run printed `escalated` while the run printed
       ;; `unfixable`, and the two words came out of the same phase.
       (seq (:unfixable warden))                                    "unfixable"
+      ;; The same overruling one stage on: the warden's round ruled, and the
+      ;; park it carries would stop the next round, so the run ends before the
+      ;; repairs that round would not read.
+      (seq (:unfixable reshape))                                   "unfixable"
       (= "escalate" (:decision warden))                            "escalated"
 
       ;; Before "continued", which is what a round holding a landed fix reads as
@@ -1075,7 +1079,10 @@
       ;; Kept because a reshape is the only remedy a recut has — the warden
       ;; withholds it from the fixers — so an empty reshape phase is the report
       ;; saying nothing about the one path the finding was left.
-      :reshape (assoc ph :reshapes (vec (:reshapes ctx)))
+      ;; :parks-stood when the stage ended the run instead — see `stages/run-reshape-stage`.
+      :reshape (cond-> (assoc ph :reshapes (vec (:reshapes ctx)))
+                 (seq (:parks-stood ctx)) (assoc :unfixable (vec (:unfixable ctx))
+                                                 :parks-stood (vec (:parks-stood ctx))))
       ph)))
 
 (def ^:private briefless-context

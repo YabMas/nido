@@ -1823,8 +1823,8 @@
                            (for [k (:parks-stood final)
                                  :let [since (get-in final [:carry :parks k :since])]]
                              (str k (when since
-                                      (str " (parked round " since ", stood "
-                                           (- (:iter final) since) " rounds)")))))))
+                                      (str " (parked round " since ", stopped round "
+                                           (:iter final) ")")))))))
 
       ;; Rulings the last warden made that no fixer was launched for — see
       ;; `report/ruled-not-dispatched`. A re-run re-reads and re-rules them, so the sweep

@@ -2390,9 +2390,9 @@
    all, then review it.
 
    A park that has stood too long ends the run before anything is read — see
-   `stood-too-long`. The round then read nothing, so the round before it is the
-   last that read the branch and its repairs are unchecked; `:review-aborted?`
-   is what says so to `nido.review.verdict/fold-rulings`.
+   `stood-too-long`. Only a round that ran no repair reaches it: one that did
+   was stopped before its repairs by `run-reshape-stage`, which asks the same
+   question of the round after it.
 
    A stack holding conflict markers is not reviewable: the markers are in
    committed text, so a reviewer reads a namespace that does not parse and a
@@ -2420,7 +2420,7 @@
       (cond-> (cond
                 stood
                 (assoc ctx :control :stop :status :unfixable :unfixable stood :parks-stood stood
-                       :findings [] :review-aborted? true)
+                       :findings [])
 
                 (seq conflicted)
                 (assoc ctx :control :stop :status :stack-conflicted :conflicted conflicted)
@@ -4406,13 +4406,13 @@
    is answering a different question. Once a park has stood this long the loop
    has nothing further to offer it, and stopping is the report — even while
    other findings are still fixable, because those fixes are not what the
-   branch is waiting on.
+   branch is waiting on — and no repair is dispatched that no round will read.
 
-   Asked at the START of a round, and only there: whether the round runs is
-   decided by parks the rounds before it carried, which nothing this round
-   reads can change. Asked after the warden instead, it let a read-once round
-   go past it — that round has no warden — and let a warden round fan out its
-   reviewers, rule repairs, and then throw the repairs away to stop."
+   Asked at the START of a round for whether the round runs: that is decided by
+   parks the rounds before it carried, which nothing this round reads can
+   change, and a read-once round has no warden to ask it after. Asked of
+   `(inc iter)` once the warden has ruled, by `run-reshape-stage`, for whether
+   the round's repairs would be read."
   [parks iter]
   (not-empty (vec (for [[k p] (sort-by key parks)
                         :when (and (park-blocks? p)
@@ -5189,12 +5189,26 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
 (declare reshape-round)
 
 (defn- run-reshape-stage
+  "The first stage after the judgement, so the one that asks whether anything
+   this round repairs would be read.
+
+   A park the next round's `stood-too-long` will stop on ends the run here, on
+   the rulings the warden just made: the next round would read nothing, so a
+   reshape or fix dispatched now is a repair no round reads, and its rulings are
+   handed on owed instead. The carried parks are final once the warden has
+   ruled — `park-refused-recuts` only adds parks raised this round, which stand
+   one round."
   [ctx]
-  ;; Not under an escalation: a recut rewrites the cut, and the question escalated may be about
-  ;; the cut. The round's fixes still run — see `escalation-repairs`.
-  (if (= :escalate (:control ctx))
-    ctx
-    (reshape-round ctx)))
+  (let [parks (get-in ctx [:carry :parks])
+        stood (when (and (seq parks) (not= :escalate (:control ctx)))
+                (stood-too-long parks (inc (:iter ctx))))]
+    (cond
+      ;; Not under an escalation: a recut rewrites the cut, and the question escalated may be
+      ;; about the cut. The round's fixes still run — see `escalation-repairs`. Nor does a
+      ;; standing park outrank it: an escalating round is the run's last either way.
+      (= :escalate (:control ctx)) ctx
+      stood (assoc ctx :control :stop :status :unfixable :unfixable stood :parks-stood stood)
+      :else (reshape-round ctx))))
 
 (defn- reshape-round
   [ctx]
