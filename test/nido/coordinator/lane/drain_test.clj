@@ -55,14 +55,11 @@
      :grant!      (fn [proj slice by k]
                     (let [o (client/command! (client/ws-key proj slice) (or k (str (random-uuid)))
                                              {:command :give-grant :grant :merge :by by})]
-                      (#'ws/forget! proj slice)
                       (when (and (:events o) (= "person" by)) (swap! landed conj slice))
                       o))
      :spend!      (fn [proj slice k]
-                    (let [o (client/command! (client/ws-key proj slice) (or k (str (random-uuid)))
-                                             {:command :spend-grant :grant :merge})]
-                      (#'ws/forget! proj slice)
-                      o))}))
+                    (client/command! (client/ws-key proj slice) (or k (str (random-uuid)))
+                                     {:command :spend-grant :grant :merge}))}))
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -705,6 +702,24 @@
             (is (= {:under-way? true :grant-by "person"} (select-keys (grants-of d s) [:under-way? :grant-by])))
             (is (= :landing-under-way (refused #(lane/land! *core* p s)))
                 "a landing under way is refused, not granted twice")))))))
+
+(deftest a-failed-turn-of-any-unit-of-a-slice-fails-its-landing
+  ;; [failed-landing-renewed-to-a-cap]: the :merge grant is the slice's, held over every unit of it
+  ;; not merged, so a unit turn ended under it fails the landing whichever unit it was.
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            s     (cleared-slice d c)]
+        (is (= :granted (:granted (lane/land! *core* p s))))
+        (units/open-unit! p s "zz-second" {:session "zz-second"})
+        (#'ws/forget! p s)
+        (is (= 2 (count (filter :granted? (ws/units p s)))) "the grant is held over both units")
+        (slice-cmd! s "t2" {:command :start-turn :turn "t2" :unit "zz-second"
+                            :spec {:executor :fake :instructions "land"}})
+        (slice-cmd! s "t2-end" {:command :record-outcome :turn "t2" :run 1 :outcome :failed})
+        (is (= {:failed? true :under-way? false} (select-keys (grants-of d s) [:failed? :under-way?]))
+            "the second unit's failed turn fails the slice's landing")
+        (is (= :granted (:granted (lane/land! *core* p s))) "so the person's Land renews it")))))
 
 (deftest nido-grants-nothing-a-slice-the-land-checks-refuse-or-the-coordinator-did-not-clear
   (with-tmp

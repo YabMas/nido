@@ -148,6 +148,10 @@
      workstream's lock always asks the core."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe Workstream]]
      :delegates [client/state client/states]})
+  (Operation forget-state!
+    "Drop what a project's sweep or an enclosing pass holds of one workstream, so a caller that
+     wrote to the core by a command of its own, not an append, reads its own write next."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :any]})
   (Operation project-records
     "Every workstream record of a project the core holds, in id order, read in one request — the
      open ones only on request, as the core's summary says — with every closure's entry fetched

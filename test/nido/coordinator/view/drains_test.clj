@@ -250,7 +250,7 @@
       (let [{:keys [d v]} (drain-with [{:group "a.x" :n 1}])]
         (drain/record-census! p d {:recipe v :remaining 0 :groups []})
         (is (= [:close] (map :kind (:needs (view/drain p d)))))
-        (let [n (drain/observe-exit! p d (constantly true))]
+        (let [n (drain/observe-exit! p d (constantly true) :person)]
           (ws/append-entry! p d {:kind :closed}
                             (pr-str {:format :closed :outcome :done :by :person
                                      :note (str "the drain's exit was observed at entry " n)})))

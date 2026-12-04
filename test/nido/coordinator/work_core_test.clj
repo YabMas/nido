@@ -587,22 +587,27 @@
                    (select-keys (:status row) [:owed-by :stalled :needs-you])))
             (is (empty? (work/gates :brian)))))))))
 
-(deftest a-granted-ready-slice-is-the-seat-s-move
-  ;; The person's Land, given through the drain, is a :merge grant the core holds until the landing
-  ;; spends it: the slice is placed :land-granted, the seat's move, and no landing. (Idle under a
-  ;; grant it stalls as every :land-granted row does — a-land-the-core-already-holds-is-no-landing.)
-  (with-ws
-    (fn [c ws-id]
-      (fake-core/seed! c :brian ws-id
-                       [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}
-                        {:command :give-grant :grant :merge :by "person"}])
-      (as-slice-at :slice-reviewed
-        (fn []
-          (let [row (first (work/list-workstreams :brian))]
-            (is (= :land-granted (get-in row [:position :at])))
-            (is (= :agent (get-in row [:status :owed-by])))
-            (is (not= :landing (get-in row [:status :needs])))
-            (is (empty? (work/gates :brian)) "no landing card offers Land again")))))))
+(deftest a-slice-whose-held-grant-failed-is-placed-by-its-drain-not-by-the-grant
+  ;; [positions-owed-by-mode]: record-drain's `slice-position` places a slice whose :merge grant the
+  ;; core still holds — :slice-landing while its landing is under way, its owner's position once that
+  ;; landing failed. The grant's presence alone never re-places it :land-granted: a failed supervised
+  ;; landing (or an autonomous one whose three requests are spent) is the person's Land, on the gate
+  ;; inbox as on the drain's page, never a Wake.
+  (doseq [at [:slice-reviewed :slice-cleared]]
+    (with-ws
+      (fn [c ws-id]
+        (fake-core/seed! c :brian ws-id
+                         [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}
+                          {:command :give-grant :grant :merge :by "person"}])
+        (as-slice-at at
+          (fn []
+            (let [row (first (work/list-workstreams :brian))]
+              (is (= at (get-in row [:position :at])) (str at " stays where its drain places it"))
+              (is (= {:owed-by :person :needs :landing}
+                     (select-keys (:status row) [:owed-by :needs])))
+              (is (= [[ws-id :landing [:land-slice]]]
+                     (map (juxt :ws-id :needs #(mapv :id (:actions %))) (work/gates :brian)))
+                  "Land slice, the drain page's Land, and no Wake"))))))))
 
 (deftest a-slice-whose-own-work-is-idle-still-stalls
   (doseq [at [:slice-started :implementing :slice-implemented]]

@@ -303,14 +303,12 @@
       (= v (:recipe grant))   {:mode :autonomous :version v}
       :else                   {:mode :supervised :lapsed-from (:recipe grant)})))
 
-(defn ^{:malli/schema [:=> [:cat :any] :boolean]}
-  autonomous?
+(defn- autonomous?
   "Whether drain `w` is autonomous now (`autonomy`)."
   [w]
   (= :autonomous (:mode (autonomy w))))
 
-(defn ^{:malli/schema [:=> [:cat :any :any] :any]}
-  landing-requests
+(defn- landing-requests
   "nido's :landing-granted entries on drain `w` for slice `slice-ws-id`, oldest first."
   [w slice-ws-id]
   (filterv #(= slice-ws-id (:slice %)) (entries-in w :landing-granted)))
@@ -324,17 +322,19 @@
   "Slice `slice-ws-id`'s landing as drain `w` and the slice say it: `:requests`, every
    :landing-granted on the drain for it, oldest first; and from the slice's units as
    record-workstream's `units` gives them from the core — `:granted?` a unit of it holds the
-   :merge grant, `:grant-by` who gave it, `:failed?` that grant's landing failed since it was given,
-   `:under-way?` granted and not failed, `:turn-running?` a turn of a unit of it is active. The
-   ledger's landing steps are never read here: the core marked them."
+   :merge grant, `:grant-by` who gave it, `:failed?` that grant's landing failed since it was given
+   on any unit of it — the grant is the workstream's, so a failed turn of any of its units fails
+   it — `:under-way?` granted and not failed, `:turn-running?` a turn of a unit of it is active.
+   The ledger's landing steps are never read here: the core marked them."
   [project w slice-ws-id]
   (let [us      (ws/units project slice-ws-id)
-        granted (first (filter :granted? us))]
+        granted (filter :granted? us)
+        failed? (boolean (some :landing-failed? granted))]
     {:requests      (landing-requests w slice-ws-id)
-     :granted?      (some? granted)
-     :grant-by      (:grant-by granted)
-     :failed?       (boolean (:landing-failed? granted))
-     :under-way?    (boolean (and granted (not (:landing-failed? granted))))
+     :granted?      (boolean (seq granted))
+     :grant-by      (:grant-by (first granted))
+     :failed?       failed?
+     :under-way?    (boolean (and (seq granted) (not failed?)))
      :turn-running? (boolean (some :turn-running? us))}))
 
 ;; ── appending ───────────────────────────────────────────────────────────────
@@ -716,14 +716,12 @@
              (not (some #(and (:slice %) (landed? (:slice %))) (covering-plans w item))))
            (residue w)))
 
-(defn ^{:malli/schema [:function [:=> [:cat :ProjectName :WorkstreamId :any] :any]
-                       [:=> [:cat :ProjectName :WorkstreamId :any [:enum :person :nido]] :any]]}
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any [:enum :person :nido]] :any]}
   observe-exit!
   "The exit criterion observed against the newest census, which must read zero, with every residue
-   item covered by a landed slice — by the person, or `by` :nido closing an autonomous drain, whose
+   item covered by a landed slice, `by` the person — or by :nido closing an autonomous drain, whose
    mode it then checks under the same lock. Answers the :exit-observed seq."
-  ([project ws-id landed?] (observe-exit! project ws-id landed? :person))
-  ([project ws-id landed? by]
+  [project ws-id landed? by]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
                (let [c (last (censuses w))]
@@ -736,7 +734,7 @@
                             {:ws-id ws-id}))
                  (when (and (= :nido by) (not= :autonomous (:mode (autonomy w))))
                    (refuse! (str ws-id " is not autonomous: its close is the person's") {:ws-id ws-id}))
-                 (append! {:format :exit-observed :exit (:exit (charter w)) :census (:seq c) :by by}))))))
+                 (append! {:format :exit-observed :exit (:exit (charter w)) :census (:seq c) :by by})))))
 
 (defn ^{:malli/schema [:=> [:cat :any :any] :keyword]}
   landing-outcome

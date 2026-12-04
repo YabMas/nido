@@ -148,13 +148,13 @@
             a (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census census})
             s (drain/start-slice! p d a :nido)]
         (drain/clear-slice! p d s [{:site "left" :disposition {:to :closing}}])
-        (is (refused? #(drain/observe-exit! p d (constantly true))) "census still reads 10")
+        (is (refused? #(drain/observe-exit! p d (constantly true) :person)) "census still reads 10")
         (let [z (drain/record-census! p d {:recipe version :remaining 0 :groups []})]
-          (is (refused? #(drain/observe-exit! p d (constantly true))) "residue 'left' is covered by no slice")
+          (is (refused? #(drain/observe-exit! p d (constantly true) :person)) "residue 'left' is covered by no slice")
           (let [r (drain/plan-slice! p d {:sites ["left"] :rests-on [] :census z})
                 rs (drain/start-slice! p d r :nido)]
-            (is (refused? #(drain/observe-exit! p d #{s})) "the residue slice has not landed")
-            (drain/observe-exit! p d #{s rs})
+            (is (refused? #(drain/observe-exit! p d #{s} :person)) "the residue slice has not landed")
+            (drain/observe-exit! p d #{s rs} :person)
             (is (some? (drain/exit-observed (ws/read-ws p d))))))))))
 
 (deftest a-refused-verb-leaves-none-of-its-entries
@@ -212,7 +212,7 @@
         (let [z (drain/record-census! p d {:recipe version :remaining 0 :groups []})]
           (is (= ["a"] (map :site (drain/uncovered-residue (ws/read-ws p d) #{s})))
               "the slice that left 'a' has landed, and covers nothing it left")
-          (is (refused? #(drain/observe-exit! p d #{s})))
+          (is (refused? #(drain/observe-exit! p d #{s} :person)))
           (let [r  (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census z})
                 rs (drain/start-slice! p d r :nido)]
             (is (empty? (drain/uncovered-residue (ws/read-ws p d) #{s rs}))
@@ -236,7 +236,7 @@
             (drain/record-census! p d {:recipe version :remaining 0 :groups []})
             (is (= ["a2"] (map :site (drain/uncovered-residue (ws/read-ws p d) #{s bs})))
                 "a landed slice planned for 'b' covers nothing at 'a2'")
-            (is (refused? #(drain/observe-exit! p d #{s bs})))))))))
+            (is (refused? #(drain/observe-exit! p d #{s bs} :person)))))))))
 
 (deftest a-closing-residue-a-started-plan-covers-is-not-disposed-again
   (with-tmp

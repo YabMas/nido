@@ -365,20 +365,25 @@
     (refuse! "A rejection gives its reason" :no-reason {:ws-id drain-id}))
   (drain/reject-proposal! project drain-id proposal-seq (str/trim (str reason))))
 
-(defn ^{:malli/schema [:function [:=> [:cat :map :ProjectName :WorkstreamId] :any]
-                       [:=> [:cat :map :ProjectName :WorkstreamId [:enum :person :nido]] :any]]}
+(declare close-as!)
+
+(defn ^{:malli/schema [:=> [:cat :map :ProjectName :WorkstreamId] :any]}
   close!
-  "The person closing the drain — or, `by` :nido, advance! closing an autonomous one, which
-   record-drain refuses on a supervised drain: refused (:closed) on a drain closed already; then the exit observed
+  "The person closing the drain — or nido's advance! closing an autonomous one (`close-as!` :nido,
+   which record-drain refuses on a supervised drain): refused (:closed) on a drain closed already; then the exit observed
    — the newest census reads zero and every residue item is covered by a landed slice, or it is
    refused; an exit observed by an earlier close that went no further is taken as it stands — then
    the drain's workstream closed in the core through `core`'s keyed close, so its conductor runs no
    more, and only then the drain closed done on its ledger, the one close record-workstream takes as
    a drain's :done. A close the core refuses is refused (:core-refused) before the ledger is closed.
    Answers the :exit-observed seq."
-  ([core project drain-id] (close! core project drain-id :person))
-  ([core project drain-id by]
-   (let [w (ws/read-ws project drain-id)]
+  [core project drain-id]
+  (close-as! core project drain-id :person))
+
+(defn- close-as!
+  "`close!`, the :exit-observed and the close naming `by` — :person or :nido — as who closed it."
+  [core project drain-id by]
+  (let [w (ws/read-ws project drain-id)]
      (when (some-> w ws/closure)
        (refuse! (str drain-id " is closed already") :closed {:ws-id drain-id}))
      (let [n (or (:seq (drain/exit-observed w))
@@ -387,7 +392,7 @@
        (ws/append-entry! project drain-id {:kind :closed}
                          (pr-str {:format :closed :outcome :done :by by
                                   :note (str "the drain's exit was observed at entry " n)}))
-       n))))
+       n)))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword] :any]}
   set-mode!
@@ -686,6 +691,14 @@
 
 (defn- admitted? [o] (contains? o :events))
 
+(defn- wrote!
+  "Answer `outcome`, a command `core` ran on slice `slice-id`, once what a sweep or a pass held of
+   the slice is dropped: its units are read again after it, and a held copy would answer them as
+   before the command — a grant just given read as none, and requested again."
+  [project slice-id outcome]
+  (ws/forget-state! project slice-id)
+  outcome)
+
 (defn- request-landing!
   "One landing request of slice `slice-id`, by `by`, keyed by `key` (nil: unkeyed, as the person's
    Land is): the held :merge grant spent first when its landing failed (`g`, record-drain's
@@ -694,8 +707,8 @@
    Answers the give's outcome."
   [core project slice-id by key g]
   (when (and (:granted? g) (:failed? g))
-    ((:spend! core) project slice-id (some-> key (str "/spend"))))
-  ((:grant! core) project slice-id by (some-> key (str "/give"))))
+    (wrote! project slice-id ((:spend! core) project slice-id (some-> key (str "/spend")))))
+  (wrote! project slice-id ((:grant! core) project slice-id by (some-> key (str "/give")))))
 
 (defn ^{:malli/schema [:=> [:cat :map :ProjectName :WorkstreamId] :map]}
   land!
@@ -756,7 +769,8 @@
         ;; Only the give is asked again: a request whose give the core answered is done, granted or
         ;; refused, and one whose renewal's spend went through but not its give gives it now.
         replay (when-let [r (last (:requests g0))]
-                 ((:grant! core) project slice-id "nido" (str (request-key project drain-id (:seq r)) "/give")))
+                 (wrote! project slice-id
+                         ((:grant! core) project slice-id "nido" (str (request-key project drain-id (:seq r)) "/give"))))
         g1     (if replay (g) g0)
         owed?  (and (< (count (:requests g1)) drain/landing-request-cap)
                     (or (not (:granted? g1))
@@ -783,7 +797,7 @@
    making its keyed core writes again under the same keys, then grant the landing of each such
    slice that holds no grant, and renew the failed landing of such a slice — whether nido or the
    person gave its grant — once no turn of the slice runs, neither path past record-drain's cap per
-   slice; and close the drain (`close!` by :nido) once its exit holds. Nothing on a supervised
+   slice; and close the drain (`close!`'s close, by :nido) once its exit holds. Nothing on a supervised
    drain, and no grant given before it turned supervised is withdrawn. A refusal on one slice or
    drain is logged and leaves the rest to act on; the next pass asks again. Answers what each grant
    and close answered."
@@ -796,13 +810,13 @@
                         [])))]
     (vec
      (for [w (drains project)
-           :when (and (nil? (ws/closure w)) (drain/autonomous? w))
+           :when (and (nil? (ws/closure w)) (= :autonomous (:mode (drain/autonomy w))))
            r (concat
               (mapcat (fn [s] (logged (str "advancing " s " of " (:id w))
                                       #(advance-slice! core project (:id w) s)))
                       (grantable project w))
               (logged (str "closing " (:id w))
                       #(let [w' (ws/read-ws project (:id w))]
-                         (when (and (nil? (ws/closure w')) (drain/autonomous? w') (exit-holds? project w'))
-                           [{:closed (:id w) :exit (close! core project (:id w) :nido)}]))))]
+                         (when (and (nil? (ws/closure w')) (= :autonomous (:mode (drain/autonomy w'))) (exit-holds? project w'))
+                           [{:closed (:id w) :exit (close-as! core project (:id w) :nido)}]))))]
        r))))

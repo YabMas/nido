@@ -51,8 +51,8 @@
     "The newest census reading citing the current recipe, or nil."
     {:signature [:=> [:catn [:w :any]] :any]})
   (Operation observe-exit!
-    "The person observing the exit criterion against the newest census, which must read zero, with every residue item covered by a landed slice. Answers the :exit-observed seq."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:landed? :any]] :any]})
+    "The exit criterion observed against the newest census, which must read zero, with every residue item covered by a landed slice, `by` the person — or by nido closing a drain that is autonomous, refused on a supervised one. Answers the :exit-observed seq."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:landed? :any] [:by [:enum :person :nido]]] :any]})
   (Operation open-misfits
     "The misfits no :misfit-answered names."
     {:signature [:=> [:catn [:w :any]] :any]})
@@ -162,5 +162,5 @@
     "nido's :landing-granted of a slice of an autonomous drain, naming the slice and nido. Refuses a slice that is no slice of the drain, a drain that is not autonomous, and a slice whose :landing-granted entries, counted under the drain's append lock, already number three. Answers the seq."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:grant :any]] :any]})
   (Operation landing-grants
-    "Slice `slice-ws-id`'s landing as drain `w` and the slice say it: every :landing-granted on the drain for it, oldest first, and whether its landing is under way — a unit of the slice holds a landing granted on it that record-workstream's units does not answer as failed."
+    "Slice `slice-ws-id`'s landing as drain `w` and the slice say it: every :landing-granted on the drain for it, oldest first, and whether its landing is under way — a unit of the slice holds a landing granted on it, and record-workstream's units answers no unit of the slice that holds it as failed: the grant is the slice's, so a failed turn of any of its units fails it."
     {:signature [:=> [:catn [:project ProjectName] [:w :any] [:slice-ws-id :any]] :any]}))

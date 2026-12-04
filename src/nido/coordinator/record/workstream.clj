@@ -128,6 +128,13 @@
   (swap! swept dissoc (sweep-key project ws-id))
   (when-let [p *pass*] (swap! p update :states dissoc (sweep-key project ws-id))))
 
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
+  forget-state!
+  "Drop what a sweep or a pass held of workstream `ws-id` (`forget!`): for a caller that wrote to
+   the core by a command of its own, never an append, and reads the workstream again after it."
+  [project ws-id]
+  (forget! project ws-id))
+
 (defonce ^:private by-stamp
   ;; {[root key] [stamp state]}: the last state this process read of each workstream, beside the
   ;; stamp it was read under. Readers call `read-ws` on the same workstream many times over (one

@@ -776,9 +776,11 @@
                core-closed? (get-in cw [:state :closed?])
                ;; The person's Land is a grant the core holds until a merge spends it, never a
                ;; ledger record: until then the candidate is landing, the seat's move on nido's
-               ;; instruction.
+               ;; instruction. Never a slice's: record-drain's `slice-position` places a slice
+               ;; whose grant is held — :slice-landing while its landing is under way, its owner's
+               ;; position once it failed — so grant presence alone must not re-place it.
                granted? (contains? (get-in cw [:state :grants]) :merge)
-               landing? (and granted? (landing-position? (:at pos)))
+               landing? (and granted? (landing-positions (:at pos)))
                band     (cond
                           stuck?                                 :in-progress
                           proposed?                              :in-progress
