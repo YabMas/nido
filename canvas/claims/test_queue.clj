@@ -20,7 +20,7 @@
   {:about [test-slot/platform-test-slot] :evidence "round"})
 
 (Claim queue-demonstrated
-  "The change lands with tests, each run against a slot directory of its own and never the machine's, showing two full runs started together run one after the other — the second admitted only once the first released — and a holder killed mid-run with SIGKILL, so that no cleanup of its own runs, freeing the slot and the next waiter being admitted."
+  "The change lands with tests, each run against a slot directory of its own and never the machine's, showing two held runs started together run one after the other — the second admitted only once the first released — and a holder killed mid-run with SIGKILL, so that no cleanup of its own runs, freeing the slot and the next waiter being admitted."
   {:about [test-slot/platform-test-slot] :evidence "round"})
 
 (Claim slot-apart-from-admission
