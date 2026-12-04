@@ -91,6 +91,38 @@
                   "handing it the :db-user of every cluster home"))
             (finally (future-cancel f) (reset! @#'intake/!in-background? false))))))))
 
+(deftest a-file-whose-read-failed-is-read-after-a-restart-though-it-has-not-changed-since
+  ;; conv-2 does not read at the first process's passes; the process stops — taking what it
+  ;; held in memory with it — and access comes back with no write, so conv-2's mtime is older
+  ;; than the newest pass the store holds, the watermark the next process starts from.
+  (with-tmp [root]
+    (with-tmp [logs]
+      (let [quiet {:fast 100000 :jvm 100000 :pg 100000 :dirs 100000}
+            old 1000000
+            f (fs/path logs "claude/-proj-b/conv-2.jsonl")
+            opts {:root root :agents? true :cadence (assoc quiet :agents 40)
+                  :agent-roots {:claude (str logs "/claude")}}
+            held #(get (store/latest root (System/currentTimeMillis)) "agent/claude/conv-2")]
+        (fs/copy-tree "test/fixtures/metrology/agents/claude" (str logs "/claude"))
+        (doseq [x (fs/glob logs "**") :when (fs/regular-file? x)]
+          (fs/set-last-modified-time x (java.nio.file.attribute.FileTime/fromMillis old)))
+        (fs/set-posix-file-permissions f "---------")
+        (let [stop! (binding [*err* (java.io.StringWriter.)] (sut/start! opts))]
+          (try
+            (is (await-until #(some? (#'sut/last-agents-pass root)) 5000))
+            (Thread/sleep 200)
+            (finally (stop!))))
+        (Thread/sleep 100)
+        (is (nil? (held)) "the first process never read it")
+        (fs/set-posix-file-permissions f "rw-r--r--")
+        (reset! @#'sample/unread #{})
+        (reset! @#'sample/file-cache {})
+        (let [stop! (binding [*err* (java.io.StringWriter.)] (sut/start! opts))]
+          (try
+            (is (await-until #(some? (held)) 5000)
+                "the next process reads it, though it has not changed since the store's newest pass")
+            (finally (stop!))))))))
+
 (deftest an-agents-pass-reads-what-changed-since-the-last-one-kept
   (with-tmp [root]
     (let [t0 (- (System/currentTimeMillis) (* 5 60000))
@@ -98,6 +130,7 @@
           quiet {:fast 100000 :jvm 100000 :pg 100000 :dirs 100000}]
       (store/append! root {:kind :agents :at t0 :covered #{"agent-pass"}
                            :points [{:unit "agent-pass" :metric :agent/pass :t t0 :v 1}]})
+      (#'sut/keep-unread! root #{})
       (with-redefs [sample/sample! (fn [kind opts]
                                      (if (= :agents kind)
                                        (do (swap! sinces conj (:since-ms opts))
@@ -110,6 +143,21 @@
             (is (= t0 (first @sinces)) "after a restart, since the newest agent-pass the store holds")
             (is (apply < (take 3 @sinces)) "each pass since the one before it")
             (finally (stop!)))))
+      (testing "a store with no record of the files whose read had failed is read whole once"
+        (fs/delete (#'sut/unread-file root))
+        (let [sinces (atom [])]
+          (with-redefs [sample/sample! (fn [kind opts]
+                                         (if (= :agents kind)
+                                           (do (swap! sinces conj (:since-ms opts))
+                                               {:kind :agents :at (System/currentTimeMillis) :covered #{} :points []})
+                                           {:failed kind :at 0 :why "not under test"}))]
+            (let [stop! (binding [*err* (java.io.StringWriter.)]
+                          (sut/start! {:root root :agents? true :cadence (assoc quiet :agents 40)}))]
+              (try
+                (is (await-until #(<= 2 (count @sinces)) 5000))
+                (is (nil? (first @sinces)))
+                (is (some? (second @sinces)) "and from then on since the last pass")
+                (finally (stop!)))))))
       (testing "a clutch that does not read the agent conversations runs no :agents pass"
         (let [kinds (atom #{})]
           (with-redefs [sut/collect! (fn [kind _ _] (swap! kinds conj kind) {:kind kind})]

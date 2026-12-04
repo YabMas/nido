@@ -561,6 +561,48 @@
             "pass 2 reads it, though it has not changed since pass 1"))
       (finally (fs/delete-tree tmp)))))
 
+(deftest a-conversation-a-file-of-which-does-not-read-and-was-never-read-answers-nothing
+  ;; A process that restarted, or a cache that dropped the file, has no last reading of it: the
+  ;; conversation's counters without that file's messages would be lower than those kept, and
+  ;; their recovery counted as new spend. Codex's two rollouts here are two conversations of
+  ;; their own, so a two-rollout conversation is written for it.
+  (let [tmp (str (fs/create-temp-dir))
+        id  "0199aaaa-bbbb-cccc-dddd-eeeeffff0009"
+        tc  (fn [ts total in out]
+              (str "{\"timestamp\": \"" ts "\", \"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": "
+                   "{\"total_token_usage\": {\"total_tokens\": " total "}, \"last_token_usage\": "
+                   "{\"input_tokens\": " in ", \"cached_input_tokens\": 0, \"output_tokens\": " out "}}}}"))
+        meta (str "{\"timestamp\": \"2026-12-01T10:00:00.000Z\", \"type\": \"session_meta\", \"payload\": {\"id\": \"" id "\"}}\n"
+                  "{\"timestamp\": \"2026-12-01T10:00:01.000Z\", \"type\": \"turn_context\", \"payload\": {\"model\": \"gpt-5\"}}\n")
+        codex (str "agent/codex/" id)]
+    (try
+      (fs/copy-tree (str fx "/agents/claude") (str tmp "/claude"))
+      (fs/create-dirs (fs/path tmp "codex/2026/12/01"))
+      (spit (str (fs/path tmp "codex/2026/12/01" (str "rollout-2026-12-01T10-00-00-" id ".jsonl")))
+            (str meta (tc "2026-12-01T10:00:10.000Z" 1100 1000 100) "\n"))
+      (spit (str (fs/path tmp "codex/2026/12/01" (str "rollout-2026-12-01T11-00-00-" id ".jsonl")))
+            (str meta (tc "2026-12-01T11:00:10.000Z" 1210 100 10) "\n"))
+      (let [roots {:claude (str tmp "/claude") :codex (str tmp "/codex")}
+            units #(set (map :unit %))
+            first-read (sut/agent-points roots nil 1)]
+        (is (= {:in 1100 :out 110 :cr 0} (tokens first-read codex "gpt-5")))
+        (doseq [[what f unit] [["a transcript" "claude/-proj-b/conv-2.jsonl" "agent/claude/conv-2"]
+                               ["a subagent's transcript" "claude/-proj-a/conv-1/subagents/agent-a2.jsonl" conv-1]
+                               ["a subagent's meta file" "claude/-proj-a/conv-1/subagents/agent-a1.meta.json" conv-1]
+                               ["a rollout" (str "codex/2026/12/01/rollout-2026-12-01T10-00-00-" id ".jsonl") codex]]]
+          (testing what
+            (let [f (fs/path tmp f)]
+              (reset! @#'sut/file-cache {})
+              (fs/set-posix-file-permissions f "---------")
+              (try
+                (let [pts (sut/agent-points roots nil 2)]
+                  (is (not-any? #(str/starts-with? % unit) (units pts))
+                      "its conversation answers nothing this pass, rather than counters without that file"))
+                (finally (fs/set-posix-file-permissions f "rw-r--r--")))
+              (is (= (set first-read) (set (sut/agent-points roots nil 1)))
+                  "and once it reads, every figure is what it was")))))
+      (finally (fs/delete-tree tmp)))))
+
 (deftest a-subagent-s-meta-arriving-after-its-transcript-is-read-on-the-next-pass
   (let [tmp (str (fs/create-temp-dir))]
     (try

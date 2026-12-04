@@ -6,12 +6,14 @@
    60, :pg every 5 minutes, :dirs every hour, a downsample after each :fast — that the :agents pass,
    whose logs are the machine's and not a clutch's, runs only in the clutch `store/agents-clutch?`
    names, each pass reading the conversations changed since the one before it (since the newest
-   `agent-pass` point the store holds, after a restart) — and that each kind runs on a
+   `agent-pass` point the store holds, after a restart) and those whose read failed, which the store
+   keeps beside it — and that each kind runs on a
    thread of its own, so a pass that throws or overruns costs only its own sample: a pass due while
    the previous one of its kind still runs is skipped, and no other kind waits on it. Nothing here
    reads the halt flag or the intake tick; a halt stops intake, never measurement."
   (:require
    [babashka.fs :as fs]
+   [clojure.edn :as edn]
    [nido.metrology.sample :as sample]
    [nido.metrology.store :as store]
    [nido.platform.clutch :as clutch]
@@ -29,6 +31,28 @@
 
 (defn- warn [& xs] (binding [*out* *err*] (apply println "nido collector:" xs) (flush)))
 
+(defn- unread-file
+  "Where the store at `root` keeps the agent log files whose read had failed as of its newest
+   :agents pass — beside the `agent-pass` point whose time the next pass reads changes after."
+  [root]
+  (str (fs/path root "agents-unread.edn")))
+
+(defn- keep-unread!
+  "Write `paths` as the store at `root`'s unread agent log files, whole or not at all."
+  [root paths]
+  (let [f (unread-file root)
+        tmp (str f ".tmp")]
+    (fs/create-dirs root)
+    (spit tmp (pr-str (into (sorted-set) paths)))
+    (fs/move tmp f {:replace-existing true :atomic-move true})))
+
+(defn- kept-unread
+  "The agent log files whose read had failed as of the newest :agents pass the store at `root`
+   holds, or nil where that is not known — no file, or one that does not read."
+  [root]
+  (try (let [x (edn/read-string (slurp (unread-file root)))] (when (set? x) x))
+       (catch Exception _ nil)))
+
 (defn ^{:malli/schema [:=> [:cat :keyword :int :map] :any]}
   collect!
   "Run one pass of kind `pass` at `now`: sample it and append the pass — its kind, time, coverage
@@ -36,10 +60,26 @@
    `sample!` answers failed, append nothing. While it reads, the store holds the minute of `now`
    open (`store/holding-open`), so a slow pass's points land before their bucket is aggregated; a
    pass still reading past `store/hold-deadline` appends nothing and is answered failed. Answers
-   what `sample!` answered, or that failure. `opts` is handed to `sample!` too (its :db-user-by-home)."
+   what `sample!` answered, or that failure. `opts` is handed to `sample!` too (its :db-user-by-home,
+   and for an :agents pass its :since-ms and :unread). An :agents pass's :unread — the log files
+   whose read still fails — is kept in the store before the pass is appended, together with
+   `(:unread opts)`, and alone once it is: whenever the store holds a pass, it holds every file whose
+   read had failed by then, so no restart reads past one. A pass whose :unread cannot be kept is
+   answered failed and appends nothing."
   [pass now opts]
   (let [root (or (:root opts) (store-root))
-        r (store/holding-open root now #(sample/sample! pass opts))]
+        agents? (= :agents pass)
+        r (store/holding-open root now
+                              #(let [r (sample/sample! pass opts)]
+                                 (if (and agents? (not (:failed r)))
+                                   (try (keep-unread! root (into (set (:unread opts)) (:unread r))) r
+                                        (catch Exception e
+                                          {:failed pass :at (:at r)
+                                           :why (str "could not keep its unread files: " (ex-message e))}))
+                                   r)))]
+    (when (and agents? (not (:failed r)))
+      ;; a failure here leaves the union written above: files read again, never one skipped
+      (try (keep-unread! root (:unread r)) (catch Exception e (warn "agents unread not narrowed —" (ex-message e)))))
     (when (and (= :fast pass) (not (:failed r))) (store/downsample! root now))
     r))
 
@@ -56,8 +96,9 @@
 
 (defn- pass-loop
   "Run `kind` every `every` ms from now while `running` holds. An :agents pass is handed, as
-   :since-ms, the time of the last one that was kept — `since` — and moves it on to its own."
-  [kind every opts running since]
+   :since-ms, the time of the last one that was kept — `since` — and as :unread the files whose
+   read had failed as of it — `unread` — and moves both on to its own."
+  [kind every opts running since unread]
   (loop [due (System/currentTimeMillis)]
     (when @running
       (let [wait (- due (System/currentTimeMillis))]
@@ -66,8 +107,10 @@
       (when @running
         (try
           (let [r (collect! kind (System/currentTimeMillis)
-                            (cond-> opts (= :agents kind) (assoc :since-ms @since)))]
-            (when (and (= :agents kind) (not (:failed r))) (reset! since (:at r)))
+                            (cond-> opts (= :agents kind) (assoc :since-ms @since :unread @unread)))]
+            (when (and (= :agents kind) (not (:failed r)))
+              (reset! since (:at r))
+              (reset! unread (set (:unread r))))
             (when (:failed r) (warn (name kind) "pass failed —" (:why r))))
           (catch Throwable t (warn (name kind) "pass threw —" (ex-message t))))
         (recur (next-due due every (System/currentTimeMillis)))))))
@@ -84,11 +127,16 @@
         agents? (if (contains? opts :agents?)
                   (:agents? opts)
                   (try (store/agents-clutch? (clutch/clutches) (clutch/current)) (catch Exception _ false)))
-        since (atom (when agents?
-                      (try (last-agents-pass (or (:root opts) (store-root))) (catch Exception _ nil))))
+        root (or (:root opts) (store-root))
+        last-pass (when agents? (try (last-agents-pass root) (catch Exception _ nil)))
+        kept (when last-pass (kept-unread root))
+        ;; With no record of which files had failed their read as of the last pass, every
+        ;; conversation is read whole once, rather than one read past.
+        since (atom (when kept last-pass))
+        unread (atom (or kept #{}))
         kinds (cond-> (merge cadence (:cadence opts)) (not agents?) (dissoc :agents))
         threads (vec (for [[kind every] kinds]
-                       (doto (Thread. ^Runnable (fn [] (pass-loop kind every opts running since))
+                       (doto (Thread. ^Runnable (fn [] (pass-loop kind every opts running since unread))
                                       (str "nido-collector-" (name kind)))
                          (.setDaemon true)
                          (.start))))]

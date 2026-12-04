@@ -667,7 +667,20 @@
                (reduce + 0 (keep (fn [[a b]] (let [g (- b a)] (when (< g busy-gap) g))) (partition 2 1 ts))))
         (cond-> (point unit :agent/first-message-ms t (apply min held-ts)) dir (assoc :label dir))]))))
 
-(defn- mtime [p] (.lastModified (java.io.File. (str p))))
+(defn- absent?
+  "Whether `p` is known not to exist — never where that cannot be told, which `fs/exists?` answers
+   as absent."
+  [p]
+  (java.nio.file.Files/notExists (fs/path p) (make-array java.nio.file.LinkOption 0)))
+
+(defn- changed-after?
+  "Whether `p` was written after `since-ms`: true where its time cannot be read and it is not known
+   absent, so a file a pass cannot stat is read — and its read, failing, kept unread — rather than
+   left behind a watermark that pass moves on."
+  [p since-ms]
+  (let [m (.lastModified (java.io.File. (str p)))]
+    ;; 0 is how File answers a time it could not read, as well as an absent file's
+    (if (pos? m) (> m since-ms) (not (absent? p)))))
 
 (defn- glob
   "The paths under `root` matching `pat`; none where `root` is no directory. A listing that fails
@@ -678,7 +691,10 @@
 (def ^:private unread
   "The log files — transcripts, subagents' files and their .meta.json, rollouts — whose last read
    failed: each is read again at every pass until it reads, whatever its mtime, since the
-   watermark a pass moves on would otherwise exclude a file that does not change again."
+   watermark a pass moves on would otherwise exclude a file that does not change again. `sample!`
+   sets it, before an :agents pass, to the set its caller kept from the last pass that was kept,
+   and answers what it holds after — so a pass that is not kept, or a process that restarts,
+   loses no file whose read failed."
   (atom #{}))
 
 (defn- read-logged
@@ -687,6 +703,14 @@
   [path f fallback]
   (try (let [r (f)] (swap! unread disj path) r)
        (catch Exception _ (swap! unread conj path) (fallback))))
+
+(defn- last-read
+  "What file `path` folded to at its last read, or `::withheld` where none is cached: a
+   conversation one of whose files answers `::withheld` answers nothing this pass, since a reading
+   without that file's messages would publish counters lower than those already kept, and their
+   recovery's rise would be counted as new spend."
+  [path]
+  (if-let [c (get @file-cache path)] (:data c) ::withheld))
 
 (defn- claude-conversations
   "Claude Code's conversations under `root` (~/.claude/projects): by session id, its transcripts —
@@ -702,14 +726,16 @@
             {} (concat mains subs))))
 
 (defn- agent-type
-  "The agent type a subagent's meta file names, else \"unknown\"."
+  "The agent type a subagent's meta file names, else \"unknown\" — or `::withheld` where the meta
+   file is there and does not read: naming its unit \"unknown\" meanwhile would move its counted
+   spend to another unit and back."
   [path]
   (let [meta-path (str/replace path #"\.jsonl$" ".meta.json")]
-    (or (when (fs/exists? meta-path)
+    (or (when-not (absent? meta-path)
           (read-logged meta-path
                        #(let [t (get (json/parse-string (slurp meta-path)) "agentType")]
                           (when (and (string? t) (not (str/blank? t))) t))
-                       (constantly nil)))
+                       (constantly ::withheld)))
         "unknown")))
 
 (def ^:private conversation-metric
@@ -733,47 +759,49 @@
 (defn- claude-points
   "One Claude conversation's points at `t`: each message its copies in all of the conversation's
    files merged by id (`merge-usage`), then handed to one unit — the first subagent, by agent id,
-   whose file holds its id, and the parent only when none does."
+   whose file holds its id, and the parent only when none does. Nothing, where one of its files or
+   a subagent's meta file does not read and has no last reading (`last-read`, `agent-type`)."
   [id {:keys [main subagents]} t]
   (let [read (fn [p] (read-logged p #(file-data :claude p)
                                   ;; a file that does not read this pass is read as it last did, so the
                                   ;; messages it holds are not handed to another unit for a pass
-                                  #(:data (get @file-cache p))))
-        subs (for [[agent-id p] (sort-by key subagents)]
-               [agent-id p (read p)])
-        mains (keep read main)
-        ;; Every copy of a message, in any of the conversation's files, is merged by its id
-        ;; before the message is handed to a unit, so the most complete copy's usage and the
-        ;; earliest time are what each unit counts, wherever they were read.
-        ds   (concat (keep #(nth % 2) subs) mains)
-        all  (apply merge-with merge-usage {} (map :msgs ds))
-        all-t (apply merge-with min {} (map :times ds))
-        ;; A message's time goes where its usage goes: to the first subagent holding its id, and
-        ;; to the parent only when no subagent does — so busy time, like tokens, counts it once.
-        [sub-units claimed claimed-t]
-        (reduce (fn [[acc claimed claimed-t] [agent-id p d]]
-                  (if d
-                    (let [ids  (keys (:msgs d))
-                          tids (keys (:times d))
-                          mine (remove claimed ids)
-                          mine-t (remove claimed-t tids)]
-                      [(conj acc [(subagent-unit :claude id (agent-type p) agent-id)
-                                  (vals (select-keys all ids)) (vals (select-keys all mine))
-                                  (vals (select-keys all-t tids)) (vals (select-keys all-t mine-t)) nil])
-                       (into claimed mine)
-                       (into claimed-t mine-t)])
-                    [acc claimed claimed-t]))
-                [[] #{} #{}] subs)
-        main-ids  (distinct (mapcat (comp keys :msgs) mains))
-        main-tids (distinct (mapcat (comp keys :times) mains))
-        units (cond-> sub-units
-                (seq mains) (conj [(conversation-unit :claude id)
-                                   (vals (select-keys all main-ids)) (vals (select-keys all (remove claimed main-ids)))
-                                   (vals (select-keys all-t main-tids)) (vals (select-keys all-t (remove claimed-t main-tids)))
-                                   (some :cwd mains)]))]
-    (with-conversation-totals (conversation-unit :claude id)
-      (mapcat (fn [[unit held usages held-ts ts dir]] (conversation-points unit held usages held-ts ts dir t)) units)
-      t)))
+                                  #(last-read p)))
+        subs (vec (for [[agent-id p] (sort-by key subagents)]
+                    [agent-id (agent-type p) (read p)]))
+        mains (vec (keep read main))]
+    (when-not (some #{::withheld} (concat mains (mapcat rest subs)))
+      (let [;; Every copy of a message, in any of the conversation's files, is merged by its id
+            ;; before the message is handed to a unit, so the most complete copy's usage and the
+            ;; earliest time are what each unit counts, wherever they were read.
+            ds   (concat (keep #(nth % 2) subs) mains)
+            all  (apply merge-with merge-usage {} (map :msgs ds))
+            all-t (apply merge-with min {} (map :times ds))
+            ;; A message's time goes where its usage goes: to the first subagent holding its id, and
+            ;; to the parent only when no subagent does — so busy time, like tokens, counts it once.
+            [sub-units claimed claimed-t]
+            (reduce (fn [[acc claimed claimed-t] [agent-id type d]]
+                      (if d
+                        (let [ids  (keys (:msgs d))
+                              tids (keys (:times d))
+                              mine (remove claimed ids)
+                              mine-t (remove claimed-t tids)]
+                          [(conj acc [(subagent-unit :claude id type agent-id)
+                                      (vals (select-keys all ids)) (vals (select-keys all mine))
+                                      (vals (select-keys all-t tids)) (vals (select-keys all-t mine-t)) nil])
+                           (into claimed mine)
+                           (into claimed-t mine-t)])
+                        [acc claimed claimed-t]))
+                    [[] #{} #{}] subs)
+            main-ids  (distinct (mapcat (comp keys :msgs) mains))
+            main-tids (distinct (mapcat (comp keys :times) mains))
+            units (cond-> sub-units
+                    (seq mains) (conj [(conversation-unit :claude id)
+                                       (vals (select-keys all main-ids)) (vals (select-keys all (remove claimed main-ids)))
+                                       (vals (select-keys all-t main-tids)) (vals (select-keys all-t (remove claimed-t main-tids)))
+                                       (some :cwd mains)]))]
+        (with-conversation-totals (conversation-unit :claude id)
+          (mapcat (fn [[unit held usages held-ts ts dir]] (conversation-points unit held usages held-ts ts dir t)) units)
+          t)))))
 
 (def ^:private rollout-id-re
   #"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$")
@@ -796,9 +824,10 @@
    record once by its id, and each token_count once by its running total; then each response once,
    by its record where one covers it — a token_count whose usage a record of the conversation
    carries is that record's, each record covering at most one — and by its token_count otherwise,
-   so a response one rollout holds as a token_count and another as a record counts once."
+   so a response one rollout holds as a token_count and another as a record counts once. Nothing,
+   where one of its rollouts does not read and has no last reading (`last-read`)."
   [key paths t]
-  (let [ds (keep (fn [p] (read-logged p #(file-data :codex p) #(:data (get @file-cache p)))) (sort paths))
+  (let [ds (vec (keep (fn [p] (read-logged p #(file-data :codex p) #(last-read p))) (sort paths)))
         id (or (some :id ds) key)
         ;; A usage no turn_context preceded is labelled the conversation's first model — fixed
         ;; once known, so a later model never relabels it and leaves its earlier label's counter
@@ -816,7 +845,7 @@
                           (sort-by (juxt #(or (:at %) 0) usage-identity)
                                    (vals (apply merge-with (fn [a b] (if (< (or (:at b) Long/MAX_VALUE) (or (:at a) Long/MAX_VALUE)) b a))
                                                 {} (map :fallback ds))))))]
-    (when (seq ds)
+    (when (and (seq ds) (not-any? #{::withheld} ds))
       (let [held (concat (vals records) (mapcat (comp vals :fallback) ds))
             ;; One time per response, as its tokens are counted: each record's and each uncovered
             ;; token_count's :at — a covered one's is its record's, a repeated total's its first —
@@ -852,7 +881,7 @@
    read costs only its own figures, and a file that does not read this pass is read as it last did."
   [{:keys [claude codex]} since-ms t]
   (let [;; a file written after the last pass's time, or whose last read failed
-        changed? (fn [paths] (or (nil? since-ms) (some #(or (contains? @unread %) (> (mtime %) since-ms)) paths)))
+        changed? (fn [paths] (or (nil? since-ms) (some #(or (contains? @unread %) (changed-after? % since-ms)) paths)))
         claude-pts (when claude
                      (for [[id {:keys [main subagents] :as c}] (sort-by key (claude-conversations claude))
                            :when (changed? (concat main (vals subagents)
@@ -868,7 +897,7 @@
                       p))
         pts (conj (into (vec claude-pts) codex-pts) (point pass-unit :agent/pass t t))]
     (forget-idle! t)
-    (swap! unread (fn [ps] (into #{} (filter fs/exists?) ps)))
+    (swap! unread (fn [ps] (into #{} (remove absent?) ps)))
     pts))
 
 ;; ── the live pass ────────────────────────────────────────────────────────────
@@ -944,10 +973,12 @@
    that overruns is killed and costs only the points that call would have read. An :agents pass
    reads the conversations changed after `:since-ms` (every one, where it is nil) under
    `:agent-roots` — by default ~/.claude/projects and ~/.codex/sessions — through `agent-points`,
-   covering every unit it answers a point of. `:proc-root`, `:cgroup-root` and `:home` default to
-   the host's own."
+   covering every unit it answers a point of; it reads again, whatever their mtime, the files
+   `:unread` names — those whose read had failed as of the last pass its caller kept — and answers
+   as :unread the files whose read still fails, for its caller to keep once it keeps the pass.
+   `:proc-root`, `:cgroup-root` and `:home` default to the host's own."
   [pass {:keys [db-user-by-home proc-root cgroup-root home tool-limits-ms agent-roots since-ms]
-         :or {proc-root "/proc" cgroup-root "/sys/fs/cgroup"}}]
+         :or {proc-root "/proc" cgroup-root "/sys/fs/cgroup"} :as opts}]
   (let [t (System/currentTimeMillis)
         home (or home (str (core/nido-home)))
         limits (merge tool-limits tool-limits-ms)
@@ -1010,7 +1041,8 @@
         (let [user-home (System/getProperty "user.home")
               roots (or agent-roots {:claude (str (fs/path user-home ".claude" "projects"))
                                      :codex (str (fs/path user-home ".codex" "sessions"))})
+              _ (when (contains? opts :unread) (reset! unread (set (:unread opts))))
               points (agent-points roots since-ms t)]
-          {:kind :agents :at t :covered (set (map :unit points)) :points points}))
+          {:kind :agents :at t :covered (set (map :unit points)) :points points :unread @unread}))
       (catch Exception e
         {:failed pass :at t :why (str (.getSimpleName (class e)) ": " (ex-message e))}))))
