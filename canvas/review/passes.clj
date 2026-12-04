@@ -824,6 +824,13 @@
      fixer wrote is kept."
     {:signature [:=> [:catn [:answers :any] [:siblings :any] [:edited :any] [:findings :any]
                          [:design :any]] :any]})
+  (Operation unswept
+    "A fixer's answers with each first-swept finding whose SWEPT line names no `<file>:<line>`
+     read as residual: a sweep that shows no site examined is a sweep that did not run. One
+     that wrote \"not enumerated again\" left a member in a file it could edit, and the class
+     took another round. Only a finding otherwise counted repaired; a SWEEP AGAIN answer is a
+     common source, not a list of sites, and an answer the fixer wrote is kept."
+    {:signature [:=> [:catn [:answers :any] [:text :any] [:findings :any]] :any]})
   (Operation fixer-verified
     "What a fixer says it ran to check its own repair, read from its required VERIFIED line;
      a missing line is nothing run. A repair nobody executed otherwise reads exactly like a

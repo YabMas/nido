@@ -5805,6 +5805,41 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
             answers
             siblings)))
 
+(def ^:private swept-re
+  "A SWEPT line of a fixer's final message, its id and the rest of the line."
+  #"(?m)^[^\S\n]*(?:[-*>•][^\S\n]*)?`?SWEPT`?[^\S\n]+`?([^\s`]+?)`?(?:[^\S\n]+(.*))?$")
+
+(defn ^{:malli/schema [:=> [:cat :any :any :any] :any]}
+  unswept
+  "`answers` with each swept finding whose SWEPT line names no `<file>:<line>`
+   read as `:residual` — a sweep that did not run.
+
+   The line is what separates a sweep that found nothing from one never made,
+   and it is asked to name every site examined, the repaired instance at least.
+   One naming none showed no search: its fixer had written \"not enumerated
+   again\" and left a member in a file it could edit, and the class came back.
+
+   Only a first sweep, and only a finding otherwise counted repaired. Under
+   SWEEP AGAIN the answer asked for is a common source, or that there is none,
+   and neither is a list of sites; an answer the fixer wrote is its word and is
+   kept; and a finding with no SWEPT line at all is `landed-silence`'s to read."
+  [answers text findings]
+  (let [lines (reduce (fn [m [_ id rest]] (if (contains? m id) m (assoc m id (str rest))))
+                      {}
+                      (re-seq swept-re (str text)))]
+    (reduce (fn [answers f]
+              (let [id   (or (:handle f) (:id f))
+                    line (get lines id)]
+                (if (and (:sweep f) (empty? (:swept-before f))
+                         line (not (re-find #"[^\s`:]+:\d+" line))
+                         (= :repaired (:kind (get answers id))))
+                  (assoc answers id {:kind :residual
+                                     :evidence (str "the SWEPT line names no site it examined, so the sweep is read as not run: "
+                                                    (str/trim (str/replace line #"^[\s:—–-]+" "")))})
+                  answers)))
+            answers
+            findings)))
+
 (def ^:private verified-re
   #"(?m)^[^\S\n]*(?:[-*>•][^\S\n]*)?`?VERIFIED`?[^\S\n]+`?(ran|nothing)`?\b(.*)$")
 
@@ -6595,6 +6630,12 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
           ;; fixer: its rows go to `:unattempted` with jj's reason, and every
           ;; other layer's fixer still runs.
           frozen (if (seq stack) (layers/read-only cwd stack base) {})
+          ;; What an unlayered change touches, read before any fixer edits, so
+          ;; the fixer is told which files are its own — see
+          ;; `prompts/flat-change-block`. A layered one is told by its row.
+          flat-base  (when (empty? (:toc ctx))
+                       (try (pass/merge-base cwd base) (catch Exception _ nil)))
+          flat-files (when flat-base (pass/changed-files cwd flat-base "@"))
           plan  (mapv #(if-let [why (get frozen (:label %))] (assoc % :read-only why) %)
                       (fix-plan stack (with-sweep-memory to-fix (:history ctx))))
           ;; The round's own rulings are conjoined on because the warden runs
@@ -6747,6 +6788,8 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                                           :stack (:toc ctx)
                                           :design (:design ctx)
                                           :scratch (fixer-log run-id label (:iter ctx) "-scratch")
+                                          :files flat-files
+                                          :base-rev flat-base
                                           :settled (get decided label)
                                           :handoffs (accounts-naming
                                                      @!said
@@ -6853,12 +6896,13 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                            answers (if result-error?
                                      (zipmap handed (repeat {:kind :residual
                                                              :evidence "the fixer ended on an error"}))
-                                     (own-regressions
-                                      (fixer-answers result-text handed
-                                                     (landed-silence result-text timed-out?))
-                                      (fixer-siblings result-text)
-                                      (pass/changed-files cwd (str cid "-") cid)
-                                      findings (:design ctx)))
+                                     (-> (fixer-answers result-text handed
+                                                        (landed-silence result-text timed-out?))
+                                         (own-regressions
+                                          (fixer-siblings result-text)
+                                          (pass/changed-files cwd (str cid "-") cid)
+                                          findings (:design ctx))
+                                         (unswept result-text findings)))
                            ans (answered {:cwd cwd :ctx ctx :stack stack :label label
                                           :findings findings :answers answers
                                           :landed? true})

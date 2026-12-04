@@ -1267,6 +1267,30 @@
                   "whose own file is listed there is never handed to you — it\n"
                   "goes to the highest layer touching that file.\n\n"))))))
 
+(defn- flat-change-block
+  "Which files are this fixer's own when the branch has no layers — the flat
+   counterpart of `stacked-change-block`, rendered exactly where that one is not.
+
+   Without it the only file list a flat fixer held was a finding's \"the repair
+   is written in\", and it took that for its fence: one filed the very defect the
+   next round reported as a SIBLING \"in a file I couldn't edit\", in a file the
+   change touched. The sweep's rule that a sibling in a file you may edit is
+   repaired, and one outside this change is named, cannot be applied by a
+   reader never told what this change is.
+
+   The list is capped like every file map, so the command that prints it whole
+   rides with it: the question this block answers is membership, and a reader
+   holding a path past the cap must still be able to settle it."
+  [stack files base-rev]
+  (when (and (empty? stack) (seq files))
+    (str "YOUR CHANGE — this branch has no layers, so every file it touches is\n"
+         "yours to edit: " (file-list files) "\n"
+         (when base-rev
+           (str "The whole list: `jj diff --name-only --from " base-rev " --to @`.\n"))
+         "A finding's `the repair is written in` line says where its repair\n"
+         "starts, not where your edits must stop. A file outside this list is\n"
+         "outside this change; any file in it is one you may edit.\n\n")))
+
 (defn- handoffs-block
   "What fixers below this one said this stage about files this layer touches —
    see `nido.review.stages/accounts-naming`.
@@ -1404,7 +1428,11 @@
    nobody executed otherwise reads exactly like a REPL-checked one, and the
    report separates the two on this line alone.
 
-   The SWEPT form is asked of a fixer handed a sweep, and of no other."
+   The SWEPT form is asked of a fixer handed a sweep, and of no other. One that
+   names no site is read as no sweep (`nido.review.stages/unswept`): a fixer
+   wrote \"not enumerated again; the class is closed at its source\", filed a
+   member in a file it could edit as a harmless SIBLING, and the class took a
+   third round."
   [sweep?]
   (str "WHAT YOU DID NOT FINISH — answer it, in lines the orchestrator reads.\n"
        "End your final message with one line per finding you did NOT fully\n"
@@ -1455,7 +1483,10 @@
               "and what it ruled out — a sweep that found nothing has only this to show\n"
               "it ran:\n"
               "  SWEPT <id> — searched <what>; dismissed <file>:<line> because <why>\n"
-              "Name every site you examined and left alone, each with its reason.\n"))
+              "Name every site you examined and left alone, each with its reason —\n"
+              "at least the instance you repaired, where a search hit nothing else.\n"
+              "A SWEPT line that names no <file>:<line> is read as a sweep that did\n"
+              "not run, and keeps its finding open as `residual`.\n"))
        "These lines are read whole by the next reviewer; prose around them may\n"
        "be cut.\n"
        "Last, exactly one line saying what you ran to check your repair:\n"
@@ -1492,8 +1523,14 @@
    `scratch` is this fixer's own directory beside its logs in the run dir. With
    none named, a fixer whose REPL client hung wrote probe namespaces and a
    hand-built nREPL client into shared /tmp, where no reader of the run finds
-   them and another fixer can collide with them. Nil renders no SCRATCH clause."
-  [scratch]
+   them and another fixer can collide with them. Nil renders no SCRATCH clause.
+
+   The closing limit clause yields to a SWEEP when one was handed. Read alone it
+   told a swept fixer that a member of the class it had itself enumerated was a
+   limit for its account, and the fixer declined it on the belief that the input
+   does not occur; the next round's reviewer reported that member, and a whole
+   fix round closed it."
+  [scratch sweep?]
   (str "VERIFY — before you report done.\n"
        "Run the tests covering every namespace you changed and every caller you\n"
        "re-routed, and the test namespaces this layer adds or touches — its own\n"
@@ -1528,7 +1565,12 @@
        "the parent repository, finds nothing, and reports clean. Its result is\n"
        "not evidence: do not spend a call on it and do not cite it.\n"
        "Do not add a code path for an input you believe does not occur. A limit\n"
-       "you know about goes in your account, not into shipped code.\n\n"))
+       "you know about goes in your account, not into shipped code"
+       (if sweep?
+         (str " — except a\n"
+              "member of a class a SWEEP below names, in a file you may edit: that is\n"
+              "the sweep's to repair or to show is no member, and belief is neither.\n\n")
+         ".\n\n")))
 
 (declare fixer-design-block)
 
@@ -1550,7 +1592,9 @@
    \"make the MINIMAL change\" is the only guidance there is, and for a defect
    that spans a cut the minimal change is a patch on whichever side the finding
    happened to be reported from; without the files above, an edit that resolves
-   the finding perfectly can still be thrown away by the rebase.
+   the finding perfectly can still be thrown away by the rebase. On a branch
+   with no layers `:files` — what the change touches since `:base-rev` — is the
+   same map with one row, rendered by `flat-change-block`.
 
    `:sweep` widens one finding into its family. The warden recognises a recurring
    class unprompted and had no channel to say so, so rounds surfaced its members
@@ -1652,7 +1696,7 @@
    repairs that created a later round's defect were, run after run, ones that
    satisfied the cited clause and contradicted an uncited one in the same
    files, which the fixer had never been shown."
-  [{:keys [findings layer stack settled handoffs design scratch]}]
+  [{:keys [findings layer stack settled handoffs design scratch files base-rev]}]
   (str
    "Fix the following code-review findings in this working directory. Make the\n"
    "MINIMAL change that resolves each. Do NOT commit — the orchestrator commits.\n\n"
@@ -1688,6 +1732,7 @@
    "here, and it is the one the next round otherwise reports as new.\n\n"
    (fixer-design-block design)
    (stacked-change-block stack layer)
+   (flat-change-block stack files base-rev)
    (handoffs-block handoffs)
    (settled-block settled)
    (->> findings
@@ -1754,11 +1799,16 @@
                              "  clause, not only the call sites that share a token.\n"
                              "  Finding them one per round is what this is here to\n"
                              "  stop — the minimal change rule does not apply to the\n"
-                             "  search, only to each edit. A sibling in a file you\n"
-                             "  may edit is to be FIXED, not named: leaving it is not\n"
-                             "  an option. A sibling you may not touch here — another\n"
-                             "  layer's, or outside this change — is to be\n"
-                             "  NAMED in your final message, never silently left.\n"
+                             "  search, only to each edit. A member of the class in a\n"
+                             "  file you may edit is REPAIRED, or shown not to be a\n"
+                             "  member — the line, and what there keeps the invariant\n"
+                             "  true. It is never a limit in your account, never a\n"
+                             "  SIBLING you judged harmless, and never \"I believe it\n"
+                             "  does not occur\": a member you found and left is the\n"
+                             "  next round's finding. A sibling you may not touch\n"
+                             "  here — another layer's, or outside this change — is\n"
+                             "  to be NAMED in your final message, never silently\n"
+                             "  left.\n"
                              "  A site you looked at and kept unchanged needs its\n"
                              "  reason in your final message, said against the\n"
                              "  invariant: that it is outside the words of the\n"
@@ -1766,7 +1816,7 @@
                     "  " (:body f))))
         (str/join "\n\n"))
    "\n\n"
-   (verification-block scratch)
+   (verification-block scratch (some :sweep findings))
    (answers-block (some :sweep findings))))
 
 (defn- bullets [xs] (str/join "\n" (map #(str "- " %) xs)))

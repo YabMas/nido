@@ -1202,6 +1202,31 @@
     (is (= {:ran? false :stated? false} (stages/fixer-verified "I did not run the tests."))
         "a repair with no VERIFIED line is unverified, not unknown")))
 
+(deftest a-swept-line-that-names-no-site-is-a-sweep-that-did-not-run
+  ;; A fixer wrote "not enumerated again; the class is closed at its source",
+  ;; filed a member in a file it could edit as a harmless SIBLING, and the class
+  ;; took a third round. A SWEPT line with no site is no evidence of a search.
+  (let [findings [{:id "aa11" :sweep true}
+                  {:id "bb22" :sweep true :swept-before [1]}
+                  {:id "cc33"}]
+        repaired {"aa11" {:kind :repaired} "bb22" {:kind :repaired} "cc33" {:kind :repaired}}
+        read     (fn [text] (stages/unswept repaired text findings))]
+    (let [a (read "SWEPT aa11 — not enumerated again; the class is closed at its source\n")]
+      (is (= :residual (:kind (a "aa11"))) "no site named, so no sweep is shown to have run")
+      (is (str/includes? (:evidence (a "aa11")) "closed at its source")
+          "the line itself is what the next warden rules on"))
+    (is (= repaired (read "- `SWEPT` aa11 — searched `(locking`; dismissed src/a.clj:40 because it holds no wait\n"))
+        "a line naming a site examined is a sweep that ran")
+    (is (= repaired (read "SWEPT bb22 — the class is derived from one guard now\n"))
+        "under SWEEP AGAIN the answer is a common source, not a list of sites")
+    (is (= repaired (read "SWEPT cc33 — nothing\n"))
+        "a finding handed no sweep owes no SWEPT line")
+    (is (= repaired (read "Fixed it.\n"))
+        "an account with no SWEPT line is landed-silence's to read")
+    (let [answered (assoc repaired "aa11" {:kind :partial :evidence "kept one site"})]
+      (is (= answered (stages/unswept answered "SWEPT aa11 — not enumerated\n" findings))
+          "an answer the fixer wrote is its word and is kept"))))
+
 (deftest a-sibling-of-the-fixers-own-repair-is-that-findings-residual
   ;; A fixer filed a contract-unchanged regression its repair made, in a file
   ;; it had edited, as a SIBLING; nothing held the finding open, and the next

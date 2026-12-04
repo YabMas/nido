@@ -773,6 +773,41 @@ layers, it is not yours"))
   (let [out (prompts/fix-prompt {:findings [{:priority 1 :title "t" :body "b"}]})]
     (is (not (str/includes? out "ONE LAYER OF A STACKED CHANGE")))))
 
+(deftest a-fixer-on-a-flat-change-is-told-every-file-it-touches-is-its-own
+  ;; A flat fixer held only a finding's "the repair is written in" and took it
+  ;; for its fence: it filed the defect the next round reported as a SIBLING
+  ;; "in a file I couldn't edit", in a file the change touched.
+  (let [out (prompts/fix-prompt {:findings [{:priority 1 :title "t" :body "b"
+                                             :repair-files ["a.clj"]}]
+                                 :files ["a.clj" "b.clj"] :base-rev "abc123"})]
+    (is (str/includes? out "YOUR CHANGE — this branch has no layers"))
+    (is (str/includes? out "yours to edit: a.clj, b.clj"))
+    (is (str/includes? out "jj diff --name-only --from abc123 --to @")
+        "a path past the list's cap can still be settled")
+    (is (str/includes? out "starts, not where your edits must stop")
+        "the repair line is a place to start, not a fence"))
+  (is (not (str/includes? (prompts/fix-prompt {:findings [{:priority 1 :title "t" :body "b"}]
+                                                :stack a-toc :layer {:label "core"}
+                                                :files ["a.clj"]})
+                          "YOUR CHANGE"))
+      "a layered fixer's own files are its row in the stack"))
+
+(deftest a-swept-member-in-an-editable-file-is-never-a-limit
+  ;; A swept fixer enumerated a member and declined it under "a limit you know
+  ;; about goes in your account" ("I believe that doesn't happen"); the next
+  ;; round reported it and a whole fix round closed it.
+  (let [swept (prompts/fix-prompt {:findings [{:priority 1 :title "t" :body "b" :sweep true}]})
+        plain (prompts/fix-prompt {:findings [{:priority 1 :title "t" :body "b"}]})]
+    (is (str/includes? swept "never a limit in your account"))
+    (is (str/includes? swept "SIBLING you judged harmless"))
+    (is (str/includes? swept "the sweep's to repair or to show is no member")
+        "the limit clause yields to the sweep")
+    (is (str/includes? swept "is read as a sweep that did\nnot run")
+        "a SWEPT line with no site is told what it is read as")
+    (is (str/includes? plain "not into shipped code.\n")
+        "with no sweep the limit clause stands as it was")
+    (is (not (str/includes? plain "SWEEP below")))))
+
 (deftest a-layer-that-declared-nothing-is-still-told-it-is-in-a-stack
   ;; The block used to be gated on the brief, so a stack whose layers carry no
   ;; Claims and no Out of scope told its fixer nothing about being in a stack at
@@ -1790,7 +1825,7 @@ layers, it is not yours"))
     (is (str/includes? out "INVARIANT this defect breaks"))
     (is (str/includes? out "other INPUTS")
         "a family living in one function's inputs was found one member per round by grepping call sites")
-    (is (str/includes? out "is to be FIXED, not named")
+    (is (str/includes? out "file you may edit is REPAIRED")
         "a fixer that named two siblings in its own file and left both cost a round")))
 
 (deftest reviewers-hold-the-strata-and-the-swept-claims
