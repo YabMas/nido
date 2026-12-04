@@ -252,38 +252,65 @@
            (binding [*out* *err*]
              (println (str "bb nido:test: could not record the namespaces' times: " (ex-message e))))))))
 
+(def ^:private machine-root-env
+  "Names the directory a run makes its children's machine directories in, /tmp when unset. A test
+   that runs the runner names a directory of its own, so what the run leaves there is the run's."
+  "NIDO_TEST_MACHINE_ROOT")
+
 (defn- short-machine-dir!
-  "A new machine directory for one child, /tmp/nt-<6 hex>: the home lies inside it, at homes/t,
-   and a Unix socket a test binds in a temp directory nested below that home must stay under the
-   path cap, so the name is kept as short as a collision-free one can be — create-temp-dir's would
-   spend nineteen digits on it. Taken by creating it, so two children never share one."
+  "A new machine directory for one child, <root>/nt-<6 hex>, the root /tmp unless
+   NIDO_TEST_MACHINE_ROOT names another: the home lies inside it, at homes/t, and a Unix socket a
+   test binds in a temp directory nested below that home must stay under the path cap, so the name
+   is kept as short as a collision-free one can be — create-temp-dir's would spend nineteen digits
+   on it. Taken by creating it, so two children never share one."
   []
-  (loop [n 0]
-    (let [d (format "/tmp/nt-%06x" (rand-int 0x1000000))]
-      (if (try (fs/create-dir d) true
-               (catch java.nio.file.FileAlreadyExistsException _ (when (> n 100) (throw (ex-info "no free test machine directory" {}))) false))
-        d
-        (recur (inc n))))))
+  (let [root (or (not-empty (System/getenv machine-root-env)) "/tmp")]
+    (loop [n 0]
+      (let [d (str (fs/path root (format "nt-%06x" (rand-int 0x1000000))))]
+        (if (try (fs/create-dir d) true
+                 (catch java.nio.file.FileAlreadyExistsException _ (when (> n 100) (throw (ex-info "no free test machine directory" {}))) false))
+          d
+          (recur (inc n)))))))
+
+;; ── What a run holds ────────────────────────────────────────────────────────
+
+(defn- holdings
+  "What one run holds, to be let go of once: the machine directories it made (each with the home,
+   the temp dir and the band in it) and the child processes it started, each added the moment it
+   exists. `release!` lets go of them all, from the run's own end or from the shutdown hook an
+   interrupt runs, whichever comes first."
+  []
+  {:lock (Object.) :held (atom {:machines [] :procs []}) :closed (atom false) :released (promise)})
+
+(defn- hold!
+  "Make `make` — a machine directory, or a started child process — under `k` of `h`, and add it,
+   under the lock `release!` takes, so nothing is made after the release began and missed by it.
+   Throws once the release has begun."
+  [h k make]
+  (locking (:lock h)
+    (when @(:closed h)
+      (throw (ex-info "bb nido:test is ending: nothing more is started" {:holding k})))
+    (let [v (make)]
+      (swap! (:held h) update k conj v)
+      v)))
 
 (defn- reserve-children!
-  "A machine directory and a band reserve-band! holds for it, for each of `n` children — or, when
-   the clutch's band cannot hold them all, nothing kept, and why, naming the shortage."
-  [n]
+  "A machine directory and a band reserve-band! holds for it, for each of `n` children, each
+   machine held in `h` as it is made — or, when the clutch's band cannot hold them all, why, naming
+   the shortage. What was reserved stays held in `h` either way, for `release!`."
+  [h n]
   (loop [got []]
     (if (= n (count got))
       {:children got}
-      (let [machine (short-machine-dir!)
+      (let [machine (hold! h :machines short-machine-dir!)
             band    (try (process/reserve-band! machine child-band-size)
                          (catch clojure.lang.ExceptionInfo e e))]
         (if (instance? Exception band)
-          (do (doseq [m (cons machine (map :machine got))]
-                (fs/delete-tree m)
-                (process/release-ports! m))
-              {:refused (str "the run needs " n " bands of " child-band-size " consecutive free ports, "
-                             (* n child-band-size) " in all — one for each of its " (dec n)
-                             " bb shard(s) and its JVM suite — and the band of the clutch it starts from"
-                             " held only " (count got) " (" (ex-message band) "). Run fewer shards"
-                             " with :shards <n>, or once other runs have ended.")})
+          {:refused (str "the run needs " n " bands of " child-band-size " consecutive free ports, "
+                         (* n child-band-size) " in all — one for each of its " (dec n)
+                         " bb shard(s) and its JVM suite — and the band of the clutch it starts from"
+                         " held only " (count got) " (" (ex-message band) "). Run fewer shards"
+                         " with :shards <n>, or once other runs have ended.")}
           (recur (conj got {:machine machine :band band})))))))
 
 (defn- test-gate-env
@@ -388,10 +415,116 @@
 
 (defn- secs [ms] (format "%.1fs" (/ ms 1000.0)))
 
+(def ^:private child-stop-wait-ms
+  "How long `release!` waits for a child it ended to exit before it ends it by force."
+  10000)
+
+(defn- stop-child!
+  "End `proc` and every process below it that is still there, and wait for it to exit: asked
+   first, by force once child-stop-wait-ms has passed. A process its child detached from the tree
+   before this runs is not reached."
+  [proc]
+  (let [^Process jp (:proc proc)]
+    (when (.isAlive jp)
+      (p/destroy-tree proc))
+    (when-not (.waitFor jp child-stop-wait-ms java.util.concurrent.TimeUnit/MILLISECONDS)
+      (doseq [d (iterator-seq (.iterator (.descendants (.toHandle jp))))]
+        (.destroyForcibly d))
+      (.destroyForcibly jp)
+      (.waitFor jp))))
+
+(defn- release!
+  "Let go of everything `h` holds, once: end every child process and wait for each to exit, then
+   remove every machine directory — the home, the temp dir and what register! kept beside it — and
+   release its band. The first call does it; any later one, the run's own end or the shutdown hook,
+   whichever comes second, waits for the first to finish and does nothing again — so a hook run
+   while the run's end is mid-release does not let the process halt before it is done. Answers
+   whether this call was the one that released."
+  [h]
+  (let [first? (locking (:lock h) (compare-and-set! (:closed h) false true))]
+    (if-not first?
+      (do @(:released h) false)
+      (try
+        ;; an interrupt of this thread would cut each wait short: set aside while they run, and
+        ;; put back after
+        (let [interrupted? (Thread/interrupted)
+              {:keys [procs machines]} @(:held h)]
+          (doseq [proc procs]
+            (try (stop-child! proc) (catch Exception _ nil)))
+          (doseq [machine machines]
+            (try (remove-child! machine) (catch Exception _ nil)))
+          (when interrupted? (.interrupt (Thread/currentThread)))
+          true)
+        (finally (deliver (:released h) true))))))
+
+(defn- run-in-children!
+  "The parent's run, over `h`: plan, reserve, start every child at once and wait for them all; then
+   print each one's output whole, one summary over them all, and record the shards' times. Answers
+   the exit code — the worst child's, or 2 on a refusal. Every machine directory and child process
+   is held in `h` the moment it exists, so `release!` reaches all of them however this ends."
+  [h opts n]
+  (let [root   (core/nido-source-dir)
+        only   (some-> (:only opts) str)
+        named  (named-set opts)
+        nses   (discover-test-namespaces root only named)
+        plan   (shard-plan nses (read-timings) n)
+        jvm    (jvm-namespaces root only named)
+        wanted (+ (count plan) (if (= ::none jvm) 0 1))]
+    (when (empty? nses)
+      (println "No bb test namespaces found." (when only (str "filter: " only))))
+    (if (zero? wanted)
+      0
+      (let [{:keys [children refused]} (reserve-children! h wanted)]
+        (if refused
+          (do (binding [*out* *err*] (println (str "bb nido:test refused: " refused)))
+              2)
+          (let [t0      (System/currentTimeMillis)
+                begun   (fn [start] (let [c (atom nil)]
+                                      (hold! h :procs #(:proc (reset! c (start))))
+                                      @c))
+                made    (mapv make-child! children)
+                shards  (mapv (fn [i c ns]
+                                (assoc (begun #(start-bb-shard! root c ns))
+                                       :label (str "bb shard " (inc i) "/" (count plan))))
+                              (range) made plan)
+                started (cond-> shards
+                          (not= ::none jvm)
+                          (conj (assoc (begun #(start-jvm-suite! root (peek made) only jvm))
+                                       :label "JVM suite")))
+                ;; each child's time is taken as it exits, not as this thread reaches it
+                waits   (mapv (fn [{:keys [proc]}]
+                                (future (let [r (deref proc)]
+                                          {:exit (:exit r) :ms (- (System/currentTimeMillis) t0)})))
+                              started)
+                done    (mapv (fn [c w] (merge c @w)) started waits)
+                wall    (- (System/currentTimeMillis) t0)
+                outputs (mapv #(assoc % :text (try (slurp (:out %)) (catch Exception _ ""))) done)
+                total   (apply merge-with + (map (comp counts :text) outputs))]
+            (doseq [{:keys [label text exit nses]} outputs]
+              (println (str "\n══ " label (when nses (str " · " (count nses) " namespaces"))
+                            " · exit " exit " ══"))
+              (print text)
+              (flush))
+            (record-timings!
+             (into {} (mapcat (fn [{:keys [timings-file]}]
+                                (when (and timings-file (fs/exists? timings-file))
+                                  (try (io/read-edn timings-file) (catch Exception _ nil)))))
+                   outputs))
+            (println)
+            (println (str "══ bb nido:test · " (:tests total) " tests, " (:assertions total)
+                          " assertions, " (:failures total) " failures, " (:errors total)
+                          " errors · wall " (secs wall) " ══"))
+            (doseq [{:keys [label ms exit]} outputs]
+              (println (str "  " label " · " (secs ms) " · exit " exit)))
+            (reduce max 0 (map :exit outputs))))))))
+
 (defn- run-children!
-  "The parent: plan, reserve, start every child at once and wait for them all; then print each
-   one's output whole, one summary over them all, record the shards' times, remove every child's
-   machine directory and home, release their bands, and exit with the worst child's code."
+  "The parent: run the suite in children (`run-in-children!`), let go of everything the run held
+   (`release!`), and exit with its code. An interrupt — Ctrl-C, SIGINT, SIGTERM — ends the process
+   without unwinding this thread, so the release is also the shutdown hook's: whichever of the two
+   comes first ends the children, removes their machine directories, homes and temp dirs, and
+   releases their bands, and the other does nothing again. A launch that failed part-way is
+   released the same way, over what it had made."
   [args]
   (let [opts (second (task-args/split-args args))
         n    (shard-count opts)]
@@ -399,76 +532,15 @@
       (binding [*out* *err*]
         (println (str "bb nido:test refused: :shards is a positive integer, not " (pr-str (:shards opts)))))
       (System/exit 2))
-    (let [root   (core/nido-source-dir)
-          only   (some-> (:only opts) str)
-          named  (named-set opts)
-          nses   (discover-test-namespaces root only named)
-          plan   (shard-plan nses (read-timings) n)
-          jvm    (jvm-namespaces root only named)
-          wanted (+ (count plan) (if (= ::none jvm) 0 1))]
-      (when (empty? nses)
-        (println "No bb test namespaces found." (when only (str "filter: " only))))
-      (when (zero? wanted)
-        (System/exit 0))
-      (let [{:keys [children refused]} (reserve-children! wanted)]
-        (when refused
-          (binding [*out* *err*] (println (str "bb nido:test refused: " refused)))
-          (System/exit 2))
-        (let [t0    (System/currentTimeMillis)
-              ;; every child process as it starts, so no exit from here releases a home or a
-              ;; band while one still runs
-              procs (atom [])
-              begun (fn [c] (swap! procs conj (:proc c)) c)
-              exit (try
-                     (let [made    (mapv make-child! children)
-                           shards  (mapv (fn [i c ns]
-                                           (assoc (begun (start-bb-shard! root c ns))
-                                                  :label (str "bb shard " (inc i) "/" (count plan))))
-                                         (range) made plan)
-                           started (cond-> shards
-                                     (not= ::none jvm)
-                                     (conj (assoc (begun (start-jvm-suite! root (peek made) only jvm))
-                                                  :label "JVM suite")))
-                           ;; each child's time is taken as it exits, not as this thread reaches it
-                           waits   (mapv (fn [{:keys [proc]}]
-                                           (future (let [r (deref proc)]
-                                                     {:exit (:exit r) :ms (- (System/currentTimeMillis) t0)})))
-                                         started)
-                           done    (mapv (fn [c w] (merge c @w)) started waits)
-                           wall    (- (System/currentTimeMillis) t0)
-                           outputs (mapv #(assoc % :text (try (slurp (:out %)) (catch Exception _ ""))) done)
-                           total   (apply merge-with + (map (comp counts :text) outputs))]
-                       (doseq [{:keys [label text exit nses]} outputs]
-                         (println (str "\n══ " label (when nses (str " · " (count nses) " namespaces"))
-                                       " · exit " exit " ══"))
-                         (print text)
-                         (flush))
-                       (record-timings!
-                        (into {} (mapcat (fn [{:keys [timings-file]}]
-                                           (when (and timings-file (fs/exists? timings-file))
-                                             (try (io/read-edn timings-file) (catch Exception _ nil)))))
-                              outputs))
-                       (println)
-                       (println (str "══ bb nido:test · " (:tests total) " tests, " (:assertions total)
-                                     " assertions, " (:failures total) " failures, " (:errors total)
-                                     " errors · wall " (secs wall) " ══"))
-                       (doseq [{:keys [label ms exit]} outputs]
-                         (println (str "  " label " · " (secs ms) " · exit " exit)))
-                       (reduce max 0 (map :exit outputs)))
-                     (finally
-                       ;; a launch that failed part-way, a wait that threw or an interrupt leaves
-                       ;; children running: end them, and wait for each to exit, before anything
-                       ;; they live in is removed
-                       ;; an interrupt that brought us here would cut each wait short: set aside
-                       ;; while they run, and put back after
-                       (let [interrupted? (Thread/interrupted)]
-                         (doseq [proc @procs]
-                           (try (when (p/alive? proc) (p/destroy-tree proc)) (catch Exception _ nil))
-                           (try (deref proc) (catch Exception _ nil)))
-                         (doseq [{:keys [machine]} children]
-                           (try (remove-child! machine) (catch Exception _ nil)))
-                         (when interrupted? (.interrupt (Thread/currentThread))))))]
-          (System/exit exit))))))
+    (let [h (holdings)]
+      (.addShutdownHook (Runtime/getRuntime)
+                        (Thread. ^Runnable
+                                 (fn []
+                                   (when (release! h)
+                                     (binding [*out* *err*]
+                                       (println "\nbb nido:test interrupted: its children were ended and their homes removed"))))))
+      (System/exit (try (run-in-children! h opts n)
+                        (finally (release! h)))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   run [& args]

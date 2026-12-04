@@ -1,7 +1,10 @@
 (ns tasks.nido-test-test
   (:require
    [babashka.fs :as fs]
+   [babashka.process :as p]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [nido.platform.io :as io]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [tasks.nido-test :as nido-test]))
@@ -114,3 +117,60 @@
     (is (= [] (vec (narrow nses nil (named-set {:namespaces []}))))
         "an empty set names nothing, which is not the same as naming no set")
     (is (= nses (vec (narrow nses nil (named-set {})))) "no set runs everything")))
+
+(defn- wait-until
+  "Poll `f` every 100 ms until it answers truthy, or `ms` have passed: its answer, or nil."
+  [ms f]
+  (let [end (+ (System/currentTimeMillis) ms)]
+    (loop []
+      (or (f)
+          (when (< (System/currentTimeMillis) end)
+            (Thread/sleep 100)
+            (recur))))))
+
+(deftest an-interrupted-run-leaves-nothing-behind
+  ;; The runner itself, in a process of its own on a small slice — one bb namespace and one JVM
+  ;; one — acting for a home made here and making its children's machine directories in a
+  ;; directory made here, so what the run leaves is told apart from any other run's. It is
+  ;; signalled once its children are up; neither a child process, nor a machine directory with
+  ;; the home and temp dir inside it, nor a band survives it.
+  (let [base     (fs/create-temp-dir {:prefix "interrupted-"})
+        home     (str (fs/create-dirs (fs/path base "home")))
+        machine  (str (fs/create-dirs (fs/path base "machine")))
+        machines (str (fs/create-dirs (fs/path base "children")))
+        root     (core/nido-source-dir)
+        env      (-> (into {} (System/getenv))
+                     ;; not a shard: the nested runner is the parent of its own run
+                     (dissoc "NIDO_TEST_HOME" "NIDO_TEST_TIMINGS_OUT")
+                     (assoc "NIDO_HOME" home "NIDO_MACHINE" machine "NIDO_TEST_MACHINE_ROOT" machines))
+        proc     (p/process {:dir root :env env :out :string :err :out}
+                            "bb" "--config" (str (fs/path root "bb.edn")) "nido:test"
+                            ":namespaces" "[nido.platform.task-args-test nido.core.store-test]"
+                            ":shards" "1")
+        children (fn [] (filter #(and (fs/directory? %) (str/starts-with? (str (fs/file-name %)) "nt-"))
+                               (fs/list-dir machines)))]
+    (try
+      (let [up?    (wait-until 120000
+                               #(and (= 2 (count (children)))
+                                     (every? (fn [m] (fs/exists? (fs/path m "out.log"))) (children))))
+            ;; everything below the runner just before it is signalled, grandchildren included
+            below  (vec (iterator-seq (.iterator (.descendants (.toHandle ^Process (:proc proc))))))
+            _      (is up? (str "both children started — the runner said: "
+                                (when-not up? (do (p/destroy-tree proc) (:out @proc)))))
+            _      (is (some #(.isAlive %) below)
+                       "a child was still running when the runner was signalled")
+            _      (p/shell {:continue true} "kill" "-TERM" (str (.pid ^Process (:proc proc))))
+            ended  (deref proc 60000 nil)]
+        (is ended "the runner exited once signalled")
+        (is (not= 0 (:exit ended)) "an interrupted run does not read as a pass")
+        (is (re-find #"interrupted" (str (:out ended))) "the runner said it was interrupted")
+        (is (not-any? (fn [h] (.isAlive h)) below)
+            "no child process, nor anything a child started, outlives the runner: it waits for each")
+        (is (= [] (mapv str (fs/list-dir machines)))
+            "no machine directory — nor the home and temp dir inside it, nor a lock beside it — is left")
+        (is (empty? (filter (fn [[_ owner]] (str/starts-with? (str owner) machines))
+                            (or (io/read-edn (str (fs/path home "state" "ports.edn"))) {})))
+            "every band the run reserved is released"))
+      (finally
+        (when (p/alive? proc) (p/destroy-tree proc))
+        (fs/delete-tree base)))))
