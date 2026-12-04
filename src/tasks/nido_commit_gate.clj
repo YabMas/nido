@@ -30,8 +30,8 @@
 (def ^:private person-kinds
   "The ledger kinds only a person's act writes."
   #{:intent :triage-accepted :phase-gate :blocker-answered :grant :merged :closed
-    ;; a drain's: approving or rejecting a recipe, and observing its exit
-    :recipe :recipe-rejected :exit-observed
+    ;; a drain's: approving or rejecting a recipe, setting its mode, and observing its exit
+    :recipe :recipe-rejected :autonomy-granted :autonomy-revoked :exit-observed
     ;; an Establish workstream's: starting it, and deciding its session's proposal
     :establish :establish-rejected :establish-concluded})
 
@@ -46,6 +46,7 @@
     "nido:findings:resolve" "nido:improvement:reserve" "nido:status:backfill"
     "nido:improvement:discharge" "nido:workstream:fork"
     "nido:drain:start" "nido:drain:approve" "nido:drain:reject" "nido:drain:land" "nido:drain:close"
+    "nido:drain:mode"
     "nido:establish:start" "nido:establish:confirm" "nido:establish:reject"
     ;; a landing of the workstream — a unit's turn's only under a :merge grant (`granted?`)
     "nido:workstream:pr:land"

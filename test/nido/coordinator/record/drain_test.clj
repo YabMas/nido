@@ -6,7 +6,9 @@
    [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
    [nido.coordinator.record.drain :as drain]
-   [nido.coordinator.record.workstream :as ws]))
+   [nido.coordinator.record.workstream :as ws]
+   [nido.core.client :as client]
+   [nido.test.units :as units]))
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -357,3 +359,86 @@
         (is (= [version] (map :seq (drain/recipes w))))
         (is (= proposal (:proposal (first (drain/recipes w)))))
         (is (= [] (drain/misfits w)))))))
+
+;; ── the mode, and nido's landing requests ───────────────────────────────────
+
+(deftest a-drains-mode-is-the-persons-and-of-a-recipe-version
+  ;; [drain-mode-is-the-persons] [trust-is-of-a-recipe-version]
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)]
+        (is (= {:mode :supervised} (drain/autonomy (ws/read-ws p d))) "every drain starts supervised")
+        (is (refused? #(drain/grant-autonomy! p d)) "no recipe version to trust yet")
+        (is (refused? #(drain/revoke-autonomy! p d)) "nothing granted to revoke")
+        (let [{:keys [version]} (with-recipe-and-census d)]
+          (drain/grant-autonomy! p d)
+          (is (= {:mode :autonomous :version version} (drain/autonomy (ws/read-ws p d))))
+          (is (= :person (:by (last (ws/entries-of p d :autonomy-granted)))))
+          (is (refused? #(drain/grant-autonomy! p d)) "autonomous already")
+          (testing "a pending proposal leaves the mode as it was"
+            (let [prop (drain/propose-recipe! p d {:reason "widen" :recipe a-recipe})]
+              (is (= :autonomous (:mode (drain/autonomy (ws/read-ws p d)))))
+              (testing "approving it lapses the mode, writing nothing"
+                (let [n  (count (:entries (ws/read-ws p d)))
+                      v2 (drain/approve-recipe! p d prop)]
+                  (is (= {:mode :supervised :lapsed-from version} (drain/autonomy (ws/read-ws p d))))
+                  (is (= (inc n) (count (:entries (ws/read-ws p d)))) "only the :recipe was written")
+                  (testing "and the person may trust the new version, or stay supervised"
+                    (drain/grant-autonomy! p d)
+                    (is (= {:mode :autonomous :version v2} (drain/autonomy (ws/read-ws p d))))
+                    (drain/revoke-autonomy! p d)
+                    (is (= {:mode :supervised} (drain/autonomy (ws/read-ws p d))))
+                    (is (refused? #(drain/revoke-autonomy! p d)) "revoked already"))))))
+          (testing "a closed drain is granted nothing"
+            (ws/append-entry! p d {:kind :closed} (pr-str {:format :closed :outcome :dropped :by :person}))
+            (is (refused? #(drain/grant-autonomy! p d)))))))))
+
+(deftest nido-requests-a-slices-landing-at-most-three-times-and-only-autonomous
+  ;; [autonomous-pass-grants-cleared-landings] [failed-landing-renewed-to-a-cap]
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [census]} (with-recipe-and-census d)
+            plan (drain/plan-slice! p d {:sites ["quiz"] :rests-on [] :census census})
+            s    (drain/start-slice! p d plan :nido)]
+        (is (refused? #(drain/grant-landing! p d {:slice s})) "supervised: the person's")
+        (drain/grant-autonomy! p d)
+        (is (refused? #(drain/grant-landing! p d {:slice "ws-other"})) "no slice of the drain")
+        (dotimes [_ 3] (drain/grant-landing! p d {:slice s}))
+        (is (refused? #(drain/grant-landing! p d {:slice s})) "a fourth request is refused")
+        (let [g (drain/landing-grants p (ws/read-ws p d) s)]
+          (is (= 3 (count (:requests g))))
+          (is (every? #(= :nido (:by %)) (:requests g)))
+          (is (= {:granted? false :under-way? false :failed? false}
+                 (select-keys g [:granted? :under-way? :failed?]))
+              "no unit holds a grant: no landing under way"))))))
+
+(deftest only-an-autonomous-drain-is-closed-by-nido
+  ;; [drain-closes-on-observed-exit]
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [version]} (with-recipe-and-census d)]
+        (drain/record-census! p d {:recipe version :remaining 0 :groups []})
+        (is (refused? #(drain/observe-exit! p d (constantly true) :nido)) "supervised: the person's close")
+        (drain/grant-autonomy! p d)
+        (drain/observe-exit! p d (constantly true) :nido)
+        (is (= :nido (:by (drain/exit-observed (ws/read-ws p d)))))))))
+
+(deftest a-slices-landing-is-under-way-while-its-held-grant-has-not-failed
+  ;; [positions-owed-by-mode] [landing-refusal-marked]: read off the slice's units, never its steps.
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [census]} (with-recipe-and-census d)
+            s    (drain/start-slice! p d (drain/plan-slice! p d {:sites ["quiz"] :rests-on [] :census census}) :nido)
+            g    #(drain/landing-grants p (ws/read-ws p d) s)]
+        (units/open-unit! p s "u1" {:session "s1"})
+        (is (false? (:under-way? (g))))
+        (client/command! (client/ws-key p s) "grant-1" {:command :give-grant :grant :merge :by "person"})
+        (#'ws/forget! p s)
+        (is (= {:granted? true :grant-by "person" :under-way? true :failed? false}
+               (select-keys (g) [:granted? :grant-by :under-way? :failed?])))
+        (ws/append-entry! p s {:kind :landing} (pr-str {:format :landing :step :refused :words "conflict"}))
+        (is (= {:under-way? false :failed? true} (select-keys (g) [:under-way? :failed?]))
+            "a refused step under the grant fails the landing")))))

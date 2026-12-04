@@ -4830,12 +4830,37 @@
    [:by          [:= :coordinator]]])
 
 (def ExitObserved
-  "The person observing the drain's exit criterion against the census it cites, before its close."
+  "The drain's exit criterion observed against the census it cites, before its close — by the
+   person, or by nido closing a drain the person made autonomous."
   [:map {:closed true}
    [:format [:= :exit-observed]]
    [:exit   [:string {:min 1}]]
    [:census pos-int?]
+   [:by     [:enum :person :nido]]])
+
+(def AutonomyGranted
+  "The person granting the drain autonomy under the recipe version it cites: while that version is
+   the drain's current one and no :autonomy-revoked is newer, nido lands its cleared slices and
+   closes it on its observed exit."
+  [:map {:closed true}
+   [:format [:= :autonomy-granted]]
+   [:recipe pos-int?]
    [:by     [:= :person]]])
+
+(def AutonomyRevoked
+  "The person returning the drain to supervised: landing a slice and closing the drain are theirs
+   again."
+  [:map {:closed true}
+   [:format [:= :autonomy-revoked]]
+   [:by     [:= :person]]])
+
+(def LandingGranted
+  "nido's request to land a slice of an autonomous drain: the key its :merge grant on the slice is
+   given under. At most three per slice."
+  [:map {:closed true}
+   [:format [:= :landing-granted]]
+   [:slice  DrainWsId]
+   [:by     [:= :nido]]])
 
 (def StartRefused
   "lane-drain refusing a planned slice's start because the work its plan rests on cannot be read or
@@ -4908,7 +4933,7 @@
    appended only through `nido.coordinator.record.drain`."
   #{:drain :slice :recipe-proposed :recipe-rejected :recipe :census :slice-planned :slice-withdrawn :slice-started
     :slice-rebased :misfit :misfit-answered :slice-cleared :residue :residue-disposed
-    :exit-observed :start-refused})
+    :exit-observed :start-refused :autonomy-granted :autonomy-revoked :landing-granted})
 
 
 (def Generation
@@ -5010,6 +5035,9 @@
    :residue-disposed         ResidueDisposed
    :exit-observed            ExitObserved
    :start-refused            StartRefused
+   :autonomy-granted         AutonomyGranted
+   :autonomy-revoked         AutonomyRevoked
+   :landing-granted          LandingGranted
    :establish                EstablishBirth
    :establish-proposed       EstablishProposed
    :establish-rejected       EstablishRejected
@@ -6943,6 +6971,9 @@
      :residue-disposed         (str "Residue " (:residue report) " → " (name (get-in report [:disposition :to])))
      :exit-observed            (str "Exit observed at census " (:census report))
      :start-refused            (str "Start of plan " (:plan report) " refused: " (first-line (:detail report)))
+     :autonomy-granted         (str "Autonomy granted under recipe " (:recipe report))
+     :autonomy-revoked         "Returned to supervised"
+     :landing-granted          (str "nido granted the landing of " (:slice report))
      :establish                (str "Establish: " (first-line (:candidate report)))
      :establish-proposed       (str "Proposed " (name (get-in report [:proposal :outcome])) ": "
                                     (first-line (or (get-in report [:proposal :pattern])

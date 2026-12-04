@@ -29,3 +29,14 @@
           (is (re-find #"even under their grant" (gate/refusal (bash "gh pr merge 12" "/wt/u") unit-env))))
         (testing "pushing is not a person's act"
           (is (nil? (gate/refusal (bash "jj git push -b feat" "/wt/u") conductor-env))))))))
+
+(deftest a-drains-mode-is-never-set-from-a-turn
+  ;; [drain-mode-is-the-persons]: the mode verb is a person's task, refused from a drain's
+  ;; coordinator turn and a slice's turn alike, and a mode kind through the generic append too.
+  (let [mode "bb --config /n/bb.edn nido:drain:mode :drain ws-d :mode autonomous"]
+    (is (re-find #"person's to do" (gate/refusal (bash mode "/x") {"NIDO_CORE_WS" "brian/ws-d"})))
+    (is (re-find #"person's to do" (gate/refusal (bash mode "/x") {"NIDO_CORE_WS" "brian/ws-s" "NIDO_CORE_UNIT" "u"})))
+    (is (re-find #"person's to do"
+                 (gate/refusal (bash "bb nido:workstream:entry:add :kind autonomy-granted :content x" "/x")
+                               {"NIDO_CORE_WS" "brian/ws-d"})))
+    (is (nil? (gate/refusal (bash mode "/x") {})) "outside every turn it is the person's")))

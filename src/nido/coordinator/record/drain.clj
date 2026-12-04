@@ -1,7 +1,10 @@
 (ns nido.coordinator.record.drain
   "A drain's records: its charter, recipe versions, census readings, slice plans and roster,
-   misfits, clearances, residue items and their dispositions, and its exit observation — all on the
-   drain's ledger — and each slice's birth and rebase entries naming its drain and recipe version.
+   misfits, clearances, residue items and their dispositions, its mode and nido's landing requests
+   under it, and its exit observation — all on the drain's ledger — and each slice's birth and
+   rebase entries naming its drain and recipe version. One reading joins more than the drain's
+   ledger: whether a slice's landing is under way (`landing-grants`), read off the slice's units as
+   record-workstream gives them from the core.
 
    READ, NEVER STORED. A workstream is a drain because its ledger holds a :drain birth entry, a
    slice because its ledger holds a :slice one. The recipe version is the seq of the :recipe entry.
@@ -265,6 +268,59 @@
       (some #(= :layer-completed (:kind %)) (:entries w))         :implementing
       :else                                                       :slice-started)))
 
+;; ── the mode, and nido's landings under it ──────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :any] :map]}
+  autonomy
+  "Drain `w`'s mode, read off its ledger alone: `{:mode :autonomous :version v}` while the newest
+   of its :autonomy-granted and :autonomy-revoked entries is a grant citing v and v is its current
+   recipe version; otherwise `{:mode :supervised}`, with `:lapsed-from` the version a newest grant
+   cites when a newer recipe was approved since. A drain with neither entry is supervised, so every
+   drain starts supervised. A pending proposal moves nothing: only an approval makes a version."
+  [w]
+  (let [newest (last (filter #(#{:autonomy-granted :autonomy-revoked} (:kind %)) (:entries w)))
+        grant  (when (= :autonomy-granted (:kind newest))
+                 (ws/entry-at-seq (:project w) (:id w) (:seq newest)))
+        v      (version w)]
+    (cond
+      (nil? grant)            {:mode :supervised}
+      (= v (:recipe grant))   {:mode :autonomous :version v}
+      :else                   {:mode :supervised :lapsed-from (:recipe grant)})))
+
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]}
+  autonomous?
+  "Whether drain `w` is autonomous now (`autonomy`)."
+  [w]
+  (= :autonomous (:mode (autonomy w))))
+
+(defn ^{:malli/schema [:=> [:cat :any :any] :any]}
+  landing-requests
+  "nido's :landing-granted entries on drain `w` for slice `slice-ws-id`, oldest first."
+  [w slice-ws-id]
+  (filterv #(= slice-ws-id (:slice %)) (entries-in w :landing-granted)))
+
+(def landing-request-cap
+  "How many times nido requests one slice's landing: past it, landing the slice is the person's."
+  3)
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :any :any] :any]}
+  landing-grants
+  "Slice `slice-ws-id`'s landing as drain `w` and the slice say it: `:requests`, every
+   :landing-granted on the drain for it, oldest first; and from the slice's units as
+   record-workstream's `units` gives them from the core — `:granted?` a unit of it holds the
+   :merge grant, `:grant-by` who gave it, `:failed?` that grant's landing failed since it was given,
+   `:under-way?` granted and not failed, `:turn-running?` a turn of a unit of it is active. The
+   ledger's landing steps are never read here: the core marked them."
+  [project w slice-ws-id]
+  (let [us      (ws/units project slice-ws-id)
+        granted (first (filter :granted? us))]
+    {:requests      (landing-requests w slice-ws-id)
+     :granted?      (some? granted)
+     :grant-by      (:grant-by granted)
+     :failed?       (boolean (:landing-failed? granted))
+     :under-way?    (boolean (and granted (not (:landing-failed? granted))))
+     :turn-running? (boolean (some :turn-running? us))}))
+
 ;; ── appending ───────────────────────────────────────────────────────────────
 
 (defn- refuse! [message data]
@@ -450,6 +506,55 @@
                (when-not (contains? (refused-plans w) plan-seq)
                  (append! {:format :start-refused :plan plan-seq :cause cause :detail (str detail) :by :nido})))))
 
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
+  grant-autonomy!
+  "The person's grant of autonomy: an :autonomy-granted citing the drain's current recipe version.
+   Refuses a drain with no version, a closed drain, and one already autonomous — a drain whose
+   autonomy lapsed with a newer version is granted it anew. Answers the seq."
+  [project ws-id]
+  (in-drain! project ws-id
+             (fn [{:keys [w append!]}]
+               (let [v (version w)]
+                 (cond
+                   (nil? v)        (refuse! (str ws-id " has no recipe version to trust yet") {:ws-id ws-id})
+                   (ws/closure w)  (refuse! (str ws-id " is closed") {:ws-id ws-id})
+                   (autonomous? w) (refuse! (str ws-id " is autonomous already") {:ws-id ws-id}))
+                 (append! {:format :autonomy-granted :recipe v :by :person})))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
+  revoke-autonomy!
+  "The person's return of the drain to supervised: an :autonomy-revoked. Refuses unless the newest
+   of the drain's :autonomy-granted and :autonomy-revoked entries is a grant — a lapsed one
+   included, which the revocation then settles. Answers the seq."
+  [project ws-id]
+  (in-drain! project ws-id
+             (fn [{:keys [w append!]}]
+               (when-not (= :autonomy-granted
+                            (:kind (last (filter #(#{:autonomy-granted :autonomy-revoked} (:kind %))
+                                                 (:entries w)))))
+                 (refuse! (str ws-id " was granted no autonomy to revoke") {:ws-id ws-id}))
+               (append! {:format :autonomy-revoked :by :person}))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
+  grant-landing!
+  "nido's :landing-granted of a slice of an autonomous drain, naming the slice and nido — the key
+   nido's :merge grant on the slice is then given under. Refuses a slice that is no slice of the
+   drain, a drain that is not autonomous, and a slice whose :landing-granted entries, counted under
+   the drain's append lock, already number `landing-request-cap`. Answers the seq."
+  [project ws-id {:keys [slice]}]
+  (in-drain! project ws-id
+             (fn [{:keys [w append!]}]
+               (when-not (some #(= slice (:ws-id %)) (slices w))
+                 (refuse! (str slice " is no slice of " ws-id) {:ws-id ws-id :slice slice}))
+               (when-not (autonomous? w)
+                 (refuse! (str ws-id " is not autonomous: landing " slice " is the person's")
+                          {:ws-id ws-id :slice slice}))
+               (when (<= landing-request-cap (count (landing-requests w slice)))
+                 (refuse! (str "nido requested " slice "'s landing " landing-request-cap
+                               " times already: it is the person's to land")
+                          {:ws-id ws-id :slice slice}))
+               (append! {:format :landing-granted :slice slice :by :nido}))))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
   record-misfit!
   "A slice's :misfit on its drain. Answers its seq."
@@ -595,11 +700,14 @@
              (not (some #(and (:slice %) (landed? (:slice %))) (covering-plans w item))))
            (residue w)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
+(defn ^{:malli/schema [:function [:=> [:cat :ProjectName :WorkstreamId :any] :any]
+                       [:=> [:cat :ProjectName :WorkstreamId :any [:enum :person :nido]] :any]]}
   observe-exit!
-  "The person observing the exit criterion against the newest census, which must read zero, with
-   every residue item covered by a landed slice. Answers the :exit-observed seq."
-  [project ws-id landed?]
+  "The exit criterion observed against the newest census, which must read zero, with every residue
+   item covered by a landed slice — by the person, or `by` :nido closing an autonomous drain, whose
+   mode it then checks under the same lock. Answers the :exit-observed seq."
+  ([project ws-id landed?] (observe-exit! project ws-id landed? :person))
+  ([project ws-id landed? by]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
                (let [c (last (censuses w))]
@@ -610,7 +718,9 @@
                    (refuse! (str "Residue not yet covered by a landed slice: "
                                  (str/join ", " (map :site left)))
                             {:ws-id ws-id}))
-                 (append! {:format :exit-observed :exit (:exit (charter w)) :census (:seq c) :by :person})))))
+                 (when (and (= :nido by) (not= :autonomous (:mode (autonomy w))))
+                   (refuse! (str ws-id " is not autonomous: its close is the person's") {:ws-id ws-id}))
+                 (append! {:format :exit-observed :exit (:exit (charter w)) :census (:seq c) :by by}))))))
 
 (defn ^{:malli/schema [:=> [:cat :any :any] :keyword]}
   landing-outcome
