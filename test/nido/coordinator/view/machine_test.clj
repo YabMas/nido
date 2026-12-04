@@ -147,6 +147,10 @@
   (is (= {:lane :workstream-turn :project "nido" :ws-id "ws-1" :turn "feat-abc" :run 1} (sut/owner-of run-scope)))
   (is (= {:lane :trigger-run :project "nido" :trigger-run "r-1" :turn "r-1 first" :run 1} (sut/owner-of trigger-scope)))
   (is (= {:lane :review-loop :loop "loop-7"} (sut/owner-of agent-scope)) "the loop its log's run directory names")
+  (is (= {:lane :review-loop :loop "loop-9"}
+         (sut/owner-of (process/scope-name {:kind :agent
+                                            :parts ["/home/x/.nido/homes/mothership/runs/loop-9/round-1.log"]})))
+      "a clutch's home keeps its loops under homes/<clutch>/runs/")
   (is (= {:lane :database :home "state" :cluster "nido--feat"} (sut/owner-of pg-scope)))
   (is (= {:lane :fukan-check :verb "elements" :worktree "/w/feat"}
          (sut/owner-of (process/scope-name {:kind :fukan :parts ["elements" "/w/feat"]}))))
@@ -155,6 +159,7 @@
     (doseq [u [legacy "user@1000.service" "nido-session-0123456789abcdef0123456789abcdef.scope"
                (process/scope-name {:kind :run :parts ["ws" "t" "1"]})
                (process/scope-name {:kind :agent :parts ["/tmp/elsewhere.log"]})
+               (process/scope-name {:kind :agent :parts ["/home/x/.nido/homes/runs/loop-9/round-1.log"]})
                (process/scope-name {:kind :run :parts [(apply str (repeat 300 "x")) "t" "1"]})]]
       (let [o (sut/owner-of u)]
         (is (= :unattributed (:lane o)) u)

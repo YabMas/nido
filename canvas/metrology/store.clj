@@ -14,9 +14,9 @@
    closes — never while a pass that began in it is still being read.
 
    Outside, the collector reads each pass through holding-open and then calls downsample!; the
-   show task reads read-window, units and latest; the throughput reading reads events and
-   read-series; the machine read model reads read-span and events. append! is holding-open's
-   internal step."
+   show task reads read-window and latest; the throughput reading reads events and read-series;
+   the machine read model reads read-span, events and tiers — each tier's bucket width and
+   retention. units has no caller outside it, and append! is holding-open's internal step."
   (Operation append!
     "Append one pass: its kind, its time, what it covered and the points it read. Unit lifecycle
      events are derived here, from :fast passes alone — what a :fast pass covered compared with

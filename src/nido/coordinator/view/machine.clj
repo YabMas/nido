@@ -148,20 +148,24 @@
         (unattributed (str "a run scope whose stream key " (pr-str stream)
                            " names neither a workstream nor a trigger run"))))))
 
-(defn- agent-owner [x]
-  (if-let [[_ id] (re-find #"/\.nido/runs/([^/]+)/" (str x))]
+(defn- agent-owner
+  "A review loop's agent by the runs/<run-id>/ directory of the nido home its log is under: the
+   legacy home's ~/.nido/runs/<run-id>/, or a clutch's ~/.nido/homes/<clutch>/runs/<run-id>/ —
+   every clutch's home lives inside the machine directory."
+  [x]
+  (if-let [[_ id] (re-find #"/\.nido/(?:homes/[^/]+/)?runs/([^/]+)/" (str x))]
     {:lane :review-loop :loop id}
     (if (and (seq x) (not (str/includes? x "/")))
       {:lane :review-loop :loop x}
-      (unattributed "an agent scope whose log path names no ~/.nido/runs/<run-id>/ directory"))))
+      (unattributed "an agent scope whose log path names no runs/<run-id>/ directory of a nido home"))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :Owner]}
   owner-of
   "Whose unit `unit` is, from its name alone: `nido.platform.process/scope-owner`'s answer read
    into a lane and the keys that join it to nido's records — a run scope by its stream key
    (<project>/<ws-id> a workstream's turn, run:<project>/<run-id> a trigger run's), an agent
-   scope by the loop run id its ~/.nido/runs/<run-id>/ log path names (or the run id it was
-   named by), a service scope by its runtime's instance id <project>--<runtime key> (a bare
+   scope by the loop run id its log path's runs/<run-id>/ directory names under a nido home
+   (or the run id it was named by), a service scope by its runtime's instance id <project>--<runtime key> (a bare
    project name: that project's own checkout), a Postgres scope by its home and cluster, a fukan
    scope by its verb and worktree. nido's own three services are read by their exact names.
    Anything else — a name nido did not build, one built before owners were named, one shortened
