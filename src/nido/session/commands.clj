@@ -67,7 +67,10 @@
    context:      template substitution context.
    opts:         {:continue? bool — default false (throw on non-zero exit)
                   :out       :inherit|:string (default :inherit)
-                  :err       :inherit|:string (default :inherit)}
+                  :err       :inherit|:string (default :inherit)
+                  :extra-env a map of variables, added to the command's environment, over its
+                             own :env: what the caller hands the command, which it cannot hand
+                             through its own environment because the shell's is built here}
 
    The command def looks like:
      {:cmd \"bb db:dump staging\"   ; shell command, may contain {{refs}}
@@ -87,7 +90,7 @@
   ([commands-map ref context]
    (run-command! commands-map ref context {}))
   ([commands-map ref context opts]
-   (let [{:keys [continue? out err]
+   (let [{:keys [continue? out err extra-env]
           :or {continue? false out :inherit err :inherit}} opts
          cmd-def (resolve-command commands-map ref)
          resolved (ctx/substitute context cmd-def)
@@ -101,7 +104,7 @@
      ;; a runtime even from a login shell whose PATH has been reordered (see
      ;; resolve-java-home). The command's own :env always wins.
      (let [java-home (when-not (get env "JAVA_HOME") (resolve-java-home))
-           env       (cond-> env java-home (assoc "JAVA_HOME" java-home))
+           env       (merge (cond-> env java-home (assoc "JAVA_HOME" java-home)) extra-env)
            ;; Always :continue, so a failure surfaces as the throw below —
            ;; which names the command — rather than babashka's own, which
            ;; carries only the process map.

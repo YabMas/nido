@@ -55,8 +55,14 @@
     {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string] [:worktree Path]
                             [:keep [:sequential :string]] [:f [:=> [:cat Path] :any]]] :any]
      :delegates [committed-tip checkout-root]})
-  (Operation run-command-in-session! "Resolve a session's worktree and run a named command there."
-    {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string] [:ref :any]] :any]
+  (Operation run-command-in-session!
+    "Resolve a session's worktree and run a named command there, with an environment to add when
+     given: the shell it starts is given an environment built from this process's own, which a
+     caller holding something its command must see cannot change from inside itself."
+    {:signature [:function
+                 [:=> [:catn [:project-name ProjectName] [:session-name :string] [:ref :any]] :any]
+                 [:=> [:catn [:project-name ProjectName] [:session-name :string] [:ref :any]
+                             [:extra-env [:map-of :string :string]]] :any]]
      :delegates [session-context with-committed-checkout*]}))
 
 (Module session-reclaim

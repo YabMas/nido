@@ -36,6 +36,28 @@
             (is (fs/exists? (fs/path wt "ran-here.txt"))))))
       (finally (fs/delete-tree tmp)))))
 
+(deftest hands-the-command-an-environment-to-add
+  ;; What the caller passes reaches the command's shell over the command's own :env; without it
+  ;; the command runs as it always did.
+  (let [tmp  (fs/create-temp-dir)
+        pdir (str (fs/path tmp "proj"))
+        wt   (str (fs/path tmp "wt" "feat"))]
+    (fs/create-dirs pdir)
+    (fs/create-dirs wt)
+    (try
+      (with-redefs [config/read-projects   (constantly {"p" {:directory pdir}})
+                    lifecycle/worktree-path (constantly wt)
+                    engine/load-session-edn (constantly
+                                             {:project-commands
+                                              {:env-probe {:cwd "{{session.worktree}}"
+                                                           :env {"HANDED" "own" "OWN" "kept"}
+                                                           :cmd "printf '%s %s' \"$HANDED\" \"$OWN\" > env.txt"}}})]
+        (is (zero? (:exit (run/run-command-in-session! "p" "feat" :env-probe {"HANDED" "given"}))))
+        (is (= "given kept" (slurp (str (fs/path wt "env.txt")))))
+        (is (zero? (:exit (run/run-command-in-session! "p" "feat" :env-probe))))
+        (is (= "own kept" (slurp (str (fs/path wt "env.txt"))))))
+      (finally (fs/delete-tree tmp)))))
+
 (deftest unknown-ref-throws
   (let [tmp (fs/create-temp-dir)
         wt  (str (fs/path tmp "wt" "feat"))]
