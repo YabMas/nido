@@ -14,11 +14,12 @@
    closes — never while a pass that began in it is still being read.
 
    Outside, the collector reads each pass through holding-open and then calls downsample!, and
-   asks agents-clutch? whether to run the :agents pass; the show task reads read-window and
-   latest; the throughput reading reads events and read-series; the machine read model reads
-   read-span, events and tiers — each tier's bucket width and retention; the spend read model
-   reads read-span from the store agent-store-root names. units has no caller outside it, and append!
-   is holding-open's internal step."
+   asks agents-clutch? whether to run the :agents pass and keeps the pass's unread log files with
+   keep-agents-unread!; the show task reads read-window and latest; the throughput reading reads
+   events and read-series; the machine read model reads read-span, events and tiers — each tier's
+   bucket width and retention; the spend read model reads read-span and agents-unread from the
+   store agent-store-root names. units has no caller outside it, and append! is holding-open's
+   internal step."
   (Operation append!
     "Append one pass: its kind, its time, what it covered and the points it read. Unit lifecycle
      events are derived here, from :fast passes alone — what a :fast pass covered compared with
@@ -65,6 +66,13 @@
     "The root of the store that holds the agent conversations' series, whichever clutch asks."
     {:signature [:function [:=> [:catn] :string]
                  [:=> [:catn [:clutches [:sequential :map]] [:home :string]] :string]]})
+  (Operation keep-agents-unread!
+    "Keep the agent log files whose read had failed as of an :agents pass, whole or not at all."
+    {:signature [:=> [:catn [:root :string] [:paths [:sequential :string]]] :any]})
+  (Operation agents-unread
+    "The agent log files whose read had failed as of the newest :agents pass, or nil where no such
+     record is kept; a record that does not read throws, never reads as none."
+    {:signature [:=> [:catn [:root :string]] [:maybe [:set :string]]]})
   (Operation events
     "Unit lifecycle events in a window: each unit's appearance and vanishing."
     {:signature [:=> [:catn [:root :string] [:from :int] [:to :int]] [:vector :map]]})

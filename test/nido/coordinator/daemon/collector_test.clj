@@ -144,7 +144,7 @@
             (is (apply < (take 3 @sinces)) "each pass since the one before it")
             (finally (stop!)))))
       (testing "a store with no record of the files whose read had failed is read whole once"
-        (fs/delete (#'sut/unread-file root))
+        (fs/delete (str (fs/path root "agents-unread.edn")))
         (let [sinces (atom [])]
           (with-redefs [sample/sample! (fn [kind opts]
                                          (if (= :agents kind)

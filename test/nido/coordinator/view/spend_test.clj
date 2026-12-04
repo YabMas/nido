@@ -486,6 +486,25 @@
     (is (= {:survey {[:input "m"] 10}} (:by-stage (first (:workstreams m))))
         "a baseline loop's spend is :survey whatever the ledger says")))
 
+(deftest a-loop-launch-s-subagent-s-spend-is-its-loop-s-stage
+  (let [sub (assoc (dissoc (conv "f/s1" [[2 7 0]]) :dir)
+                   :kind :subagent :unit "agent/claude/f/Explore/s1"
+                   :parent "f" :agent-type "Explore" :agent-id "s1")
+        in  (fn [ledger]
+              (input :conversations [(conv "f" [[1 100 0]]) sub]
+                     :loops [{:project "nido" :ws "ws-1" :loop "L" :kind :diff :started-at t0
+                              :ended-at nil :status nil}]
+                     :launches [{:loop "L" :launch "x" :conversation "f" :stage :fix :round 1
+                                 :attempt :first :role :review-fixer :started-at t0 :ended-at nil
+                                 :outcome :running}]
+                     :ledgers ledger))]
+    (is (= {:review {[:input "m"] 107}}
+           (:by-stage (first (:workstreams (spend/model (in {"nido/ws-1" [{:seq 1 :kind :design-cleared :at (- t0 1)}]}))))))
+        "a fixer's subagent's spend is the diff review's, as the fixer's own is, while the ledger says :build")
+    (is (= {:review {[:input "m"] 107}}
+           (:by-stage (first (:workstreams (spend/model (in {}))))))
+        "with its ledger unread, a loop launch's subagent's stage is still its loop's")))
+
 ;; ── wall clock ───────────────────────────────────────────────────────────────
 
 (deftest a-range-s-wait-is-clipped-to-its-workstreams-lifetimes
@@ -647,6 +666,29 @@
             "a source that could not be read is listed, never read as empty")
         (testing "and the model of it validates"
           (is (valid? "SpendModel" (spend/model in))))))))
+
+(deftest gather-lists-an-agent-log-the-agents-pass-could-not-read
+  (let [root  (str (babashka.fs/create-temp-dir))
+        sroot (str (babashka.fs/path root "metrology"))
+        now   (System/currentTimeMillis)
+        t1    (- now (* 5 min))]
+    (nido.metrology.store/append! sroot {:kind :agents :at t1 :covered #{}
+                                         :points [{:unit "agent-pass" :metric :agent/pass :t t1 :v t1}]})
+    (nido.metrology.store/keep-agents-unread! sroot ["/p/proj/c.jsonl"])
+    (with-redefs [nido.metrology.store/agent-store-root (constantly sroot)
+                  nido.platform.project/list-projects (constantly {:nido {}})
+                  nido.coordinator.record.turns/turns (constantly [])
+                  nido.coordinator.record.records/loops (constantly {})
+                  nido.coordinator.record.workstream/session-places (constantly [])
+                  nido.coordinator.record.workstream/list-ids (constantly [])
+                  nido.coordinator.record.session-events/conversation-logs (fn [& _] [])
+                  nido.platform.clutch/clutches (constantly [])]
+      (let [in (spend/gather root now {:from (- now (* 10 min)) :to now})
+            m  (spend/model in)]
+        (is (some #(= "store: /p/proj/c.jsonl" (:source %)) (:unreadable in)) (pr-str (:unreadable in)))
+        (is (re-find #"c\.jsonl" (str (get-in m [:unattributed :tokens [:input "*"] :unavailable])))
+            "a conversation whose log did not read is no spend: the figure says what it lacks")
+        (is (re-find #"c\.jsonl" (str (get-in m [:operator :tokens [:input "*"] :unavailable]))))))))
 
 (deftest gather-lists-a-store-row-that-does-not-parse
   (let [root  (str (babashka.fs/create-temp-dir))

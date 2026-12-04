@@ -562,3 +562,30 @@
   ([] (agent-store-root (clutch/clutches) (core/nido-home)))
   ([clutches home]
    (str (fs/path (or (:home (first clutches)) home) "metrology"))))
+
+(defn- agents-unread-file
+  "Where the store at `root` keeps the agent log files whose read had failed as of its newest
+   :agents pass."
+  [root]
+  (str (fs/path root "agents-unread.edn")))
+
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :string]] :any]}
+  keep-agents-unread!
+  "Write `paths` as the store at `root`'s unread agent log files, whole or not at all."
+  [root paths]
+  (let [f (agents-unread-file root)
+        tmp (str f ".tmp")]
+    (fs/create-dirs root)
+    (spit tmp (pr-str (into (sorted-set) paths)))
+    (fs/move tmp f {:replace-existing true :atomic-move true})))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe [:set :string]]]}
+  agents-unread
+  "The agent log files whose read had failed as of the newest :agents pass the store at `root`
+   holds, or nil where it holds no such pass's record of them. Throws where that record does not
+   read, so a reader never takes an unread record for a store that read every file."
+  [root]
+  (let [f (agents-unread-file root)]
+    (when (fs/exists? f)
+      (let [x (edn/read-string (slurp f))]
+        (if (set? x) x (throw (ex-info (str f " holds no set of paths") {:file f})))))))

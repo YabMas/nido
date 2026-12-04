@@ -13,7 +13,6 @@
    reads the halt flag or the intake tick; a halt stops intake, never measurement."
   (:require
    [babashka.fs :as fs]
-   [clojure.edn :as edn]
    [nido.metrology.sample :as sample]
    [nido.metrology.store :as store]
    [nido.platform.clutch :as clutch]
@@ -31,27 +30,16 @@
 
 (defn- warn [& xs] (binding [*out* *err*] (apply println "nido collector:" xs) (flush)))
 
-(defn- unread-file
-  "Where the store at `root` keeps the agent log files whose read had failed as of its newest
-   :agents pass — beside the `agent-pass` point whose time the next pass reads changes after."
-  [root]
-  (str (fs/path root "agents-unread.edn")))
-
 (defn- keep-unread!
   "Write `paths` as the store at `root`'s unread agent log files, whole or not at all."
   [root paths]
-  (let [f (unread-file root)
-        tmp (str f ".tmp")]
-    (fs/create-dirs root)
-    (spit tmp (pr-str (into (sorted-set) paths)))
-    (fs/move tmp f {:replace-existing true :atomic-move true})))
+  (store/keep-agents-unread! root (vec paths)))
 
 (defn- kept-unread
   "The agent log files whose read had failed as of the newest :agents pass the store at `root`
-   holds, or nil where that is not known — no file, or one that does not read."
+   holds, or nil where that is not known — no record, or one that does not read."
   [root]
-  (try (let [x (edn/read-string (slurp (unread-file root)))] (when (set? x) x))
-       (catch Exception _ nil)))
+  (try (store/agents-unread root) (catch Exception _ nil)))
 
 (defn ^{:malli/schema [:=> [:cat :keyword :int :map] :any]}
   collect!

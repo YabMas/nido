@@ -561,6 +561,10 @@
         owner     (owners input)
         ws-key    (fn [o] (when (:ws o) (str (:project o) "/" (:ws o))))
         loops-by  (into {} (map (juxt :loop identity)) loops)
+        ;; The loop whose launch an owner's spend was spent in: a loop launch's own, or for a
+        ;; specialist the loop of the parent's launch it was spent within — so its spend keeps
+        ;; that loop's stage, as the launch's own does.
+        loop-of   (fn [o] (or (:loop o) (:loop (:within o))))
         ;; A conversation several launches or turns ran in — a fixer resumed round after round, a
         ;; conductor turn after turn — has each spend event placed with the record of it that
         ;; started latest before the event: its own share, never the conversation's whole spend.
@@ -634,13 +638,13 @@
                     (let [o (:owner e) k (ws-key o)]
                       (cond
                         (nil? k)  :unattributed
-                        (:loop o) (loop-stage (:kind (loops-by (:loop o))) :review)
+                        (loop-of o) (loop-stage (:kind (loops-by (loop-of o))) :review)
                         :else     (stage-at (get ledgers k) (:at e)))))
         ;; On the hourly tier an event's spend is placed at its bucket's last pass: a stage change
         ;; since the pass before leaves which stage it was spent in approximate to the hour.
         stage-moved? (fn [e]
                        (let [o (:owner e) m (get ledgers (ws-key o))]
-                         (and (= :1h tier) m (not (:loop o))
+                         (and (= :1h tier) m (not (loop-of o))
                               (not= (stage-at m (or (:from e) (* g (quot (:at e) g)))) (stage-at m (:at e))))))
         approx    (fn [xs stages?]
                     (let [held (frequencies (keep :split xs))]
@@ -713,7 +717,7 @@
                        :tokens (ptoks st owned es)
                        :by-stage (if marks
                                    (grp stage-of true)
-                                   (let [{looped true other false} (group-by #(some? (:loop (:owner %))) es)]
+                                   (let [{looped true other false} (group-by #(some? (loop-of (:owner %))) es)]
                                      (cond-> (into {} (map (fn [[s xs]] [s (ptoks st owned xs)])) (group-by stage-of looped))
                                        (seq other) (assoc :unattributed
                                                           (unavailable-tokens "its ledger could not be read, so the stage of its spend outside review loops is unknown")))))
@@ -1147,6 +1151,9 @@
         [since e-since] (if span (attempt (str "store " sroot) #(first-pass sroot now)) [nil nil])
         ;; A bucketed tier lags the passes it aggregates: what it does not hold yet is told.
         [held e-held]   (if span (attempt (str "store " sroot) #(held-to sroot span from to)) [nil nil])
+        ;; A log file the :agents pass could not read leaves its conversation's spend out of the
+        ;; store, or kept as it last read: the store is not every conversation's whole spend.
+        [unread-logs e-logs] (if sroot (attempt (str "store " sroot) #(store/agents-unread sroot)) [nil nil])
         ;; The conversations with spend placed in the window: a point before it alone is no spend
         ;; of it, and admits no record into it.
         conv-ids (set (keep #(when (seq (:points %)) (:conversation %)) convs))
@@ -1247,8 +1254,11 @@
              :clutches (or clutches [])
              :turns turns :loops loops :launches launches :sessions sessions
              :ledgers (into {} (keep (fn [[k [v _]]] (when v [k v]))) ledgers)
-             :unreadable (vec (concat (remove nil? [e-root e-store e-parse e-since e-held e-proj e-turns e-places e-sess e-clutches e-loops e-list])
+             :unreadable (vec (concat (remove nil? [e-root e-store e-parse e-since e-held e-logs e-proj e-turns e-places e-sess e-clutches e-loops e-list])
                                       unreadable
+                                      (for [p (sort unread-logs)]
+                                        {:source (str "store: " p)
+                                         :why "the :agents pass could not read it, so its conversation's spend is missing or stale"})
                                       untimed
                                       unread
                                       (:unreadable sess-data)
