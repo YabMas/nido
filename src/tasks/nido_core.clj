@@ -3,6 +3,7 @@
 
      bb nido:core:install            install this checkout as a release and the supervised service
      bb nido:core:upgrade            make this checkout's code the running release, or restore the last
+     bb nido:core:update             bring the clutch's own checkout onto origin's main, then upgrade from it
      bb nido:core:status             which release runs, and whether it answers
      bb nido:core:start / stop       the supervised service
 
@@ -11,6 +12,7 @@
    dashboard bb against that release's bb.edn. So an upgrade moves that link and restarts them;
    none of them reads the checkout's code. The units are the current clutch's, named by
    platform-clutch through the supervisor."
+  (:refer-clojure :exclude [update])
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.edn :as edn]
@@ -20,6 +22,7 @@
             [nido.core.release :as release]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
+            [nido.platform.jj :as jj]
             [nido.platform.process :as proc]))
 
 (defn- nido-dir [] (str (fs/canonicalize (System/getProperty "user.dir"))))
@@ -30,15 +33,26 @@
   []
   (let [e (clutch/child-env)] {:nido-home (get e "NIDO_HOME") :nido-machine (get e "NIDO_MACHINE")}))
 
+(defn- checkout-base
+  "The newest commit of origin's main checkout `dir`'s working copy contains, as the checkout last
+   fetched main@origin, or nil when it is no jj checkout or knows no main@origin."
+  [dir]
+  (let [{:keys [exit out]} (jj/jj! dir "log" "--no-graph" "-r" "heads(::@ & ::present(main@origin))" "-T" "commit_id")]
+    (when (zero? exit)
+      (let [c (str/trim (str out))]
+        (when (re-matches #"[0-9a-f]{40,}" c) c)))))
+
 (defn ^{:malli/schema [:=> [:cat :string] :string]} release-name
-  "The name a release of checkout `dir` is installed under: its working-copy commit, and the time,
-   so the same commit installed twice is told apart."
+  "The name a release of checkout `dir` is installed under: the time, so the same commit installed
+   twice is told apart, its working-copy commit and, when the checkout knows main@origin, the newest
+   commit of that main its working copy contains — the base the release records."
   [dir]
   (let [commit (try (str/trim (:out (p/sh {:dir dir} "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id.short(12)")))
                     (catch Exception _ ""))
+        base  (try (checkout-base dir) (catch Exception _ nil))
         stamp (.format (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss")
                        (java.time.LocalDateTime/now))]
-    (str stamp (when (seq commit) (str "-" commit)))))
+    (str stamp (when (seq commit) (str "-" commit)) (when base (str "-" (subs base 0 12))))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :map]} service-spec
   "The core's supervised service, for the nido checkout `dir`. Stopping it stops the daemon only:
@@ -197,7 +211,7 @@
    either of the others is not installed or does not serve."
   [& _]
   (let [ps (release/paths) dir (nido-dir) rev (release-name dir)
-        rdir (release/install-release! ps dir rev)]
+        rdir (release/install-release! ps dir rev (checkout-base dir))]
     (fs/create-dirs (:core ps))
     (fs/delete-if-exists (:current ps))
     (fs/create-sym-link (:current ps) rdir)
@@ -277,36 +291,167 @@
     (when-not (zero? (:exit r)) (throw (ex-info (str "store conversion failed: " (:err r)) {:dir release-dir})))
     (println " " (str/trim (:out r)))))
 
+(defn- exit! [code] (System/exit code))
+
+(defn- serves-now
+  "nil when the core serves as the release `current` names and the intake host and the dashboard
+   serve, else what does not — read within a short wait, for a verdict after an upgrade that never
+   stopped anything."
+  [ps]
+  (let [rel  (some-> (release/current-release ps) fs/file-name str)
+        core (when-not (and rel (release/serving? (assoc ps :rev rel) 10000))
+               [(str "the core does not serve as " (or rel "any release"))])
+        end  (+ (System/currentTimeMillis) 30000)
+        down (loop []
+               (let [down (remove #(serving? % (- (System/currentTimeMillis) 120000)) others)]
+                 (if (and (seq down) (< (System/currentTimeMillis) end))
+                   (do (Thread/sleep 1000) (recur))
+                   down)))]
+    (when-let [all (seq (concat core (map #(str (name %) " does not serve") down)))]
+      (str/join "; " all))))
+
+(defn- verdict!
+  "Print the upgrade's one verdict line for answer `r` and answer the verb's exit code. A {:refused}
+   answer — a failure before the core was stopped — reads restored only when everything serves on
+   the release `current` still names [upgrade-refuses-before-it-stops]."
+  [ps r tried]
+  (cond
+    (:live r)
+    (do (println "core upgraded: release" (:live r) "is live, with the intake host and the dashboard")
+        (report-ended! tried)
+        0)
+
+    (contains? r :restored)
+    (do (println "core upgrade REFUSED —" (:why r) "— restored" (:restored r)) 1)
+
+    (contains? r :unrestored)
+    (do (println "core upgrade FAILED —" (:why r) "— previous" (:unrestored r) "not restored") 1)
+
+    :else
+    (let [prev (or (some-> (release/current-release ps) fs/file-name str) "none")]
+      (if-let [down (serves-now ps)]
+        (println "core upgrade FAILED —" (str (:refused r) "; " down) "— previous" prev "not restored")
+        (println "core upgrade REFUSED —" (:refused r) "— restored" prev))
+      1)))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} upgrade
   "One gated restart of all three services onto a release of this checkout, through
    release/upgrade!, given the reinstall of the intake host and the dashboard as its :start-others!:
    the release is kept only once the core serves and both others serve on it; otherwise the
    previous release is restored, the core started on it and the others put back on it
    (`restore-others!`, with the definitions read before anything changed), and the verb exits 1. Acts on the
-   current clutch's services alone. Every start writes the service's unit as it renders now and
-   reloads the manager first. Before it stops the core it tries to adopt every live session's
-   process out of the units and run scopes the stop and the restarts reach
+   current clutch's services alone, under its upgrade lock: a second upgrade of the clutch is
+   refused, naming the process holding it, and changes nothing. Every start writes the service's
+   unit as it renders now and reloads the manager first. Before it stops the core it tries to adopt
+   every live session's process out of the units and run scopes the stop and the restarts reach
    (`adopt-live-sessions!`), and names each process it could not, and each one a restart then
-   ended."
+   ended.
+
+   It prints one verdict line: `core upgraded: release <rev> is live…`; `core upgrade REFUSED —
+   <why> — restored <previous>` when the previous release serves again, or a failure before the
+   stop left everything serving on it; `core upgrade FAILED — <why> — previous <previous> not
+   restored` otherwise. It exits 1 for both of the latter."
   [& _]
-  (let [dir (nido-dir) rev (release-name dir)
-        before (definitions)
-        ;; Before the stop: a live session's process the core, a bb service or a run started is
-        ;; moved out of what the stop and the restarts reach, wherever the manager will move it.
-        tried (adopt-live-sessions! (release/paths))
-        _ (report-adoptions! tried)
-        r (release/upgrade! {:from-dir dir :rev rev
-                             :stop! #(service! supervisor/stop!)
-                             :start! #(service! (fn [] (supervisor/install! (service-spec dir))))
-                             :rebuild! rebuild!
-                             :decode-store! decode-store!
-                             :start-others! start-others!
-                             :restore-others! #(restore-others! before)})]
-    (if (:live r)
-      (do (println "core upgraded: release" (:live r) "is live, with the intake host and the dashboard")
-          (report-ended! tried))
-      (do (println "core upgrade REFUSED —" (:why r) "— restored" (:restored r))
-          (System/exit 1)))))
+  (let [ps (release/paths)
+        tried (atom [])
+        r (release/with-upgrade-lock
+           ps
+           (fn []
+             (let [prep (try
+                          (let [dir (nido-dir)]
+                            {:dir dir :rev (release-name dir) :base (checkout-base dir) :before (definitions)
+                             ;; Before the stop: a live session's process the core, a bb service or a
+                             ;; run started is moved out of what the stop and the restarts reach.
+                             :tried (adopt-live-sessions! ps)})
+                          (catch Exception e
+                            {:refused (str "preparing the upgrade failed: " (or (ex-message e) (str (class e))))}))]
+               (if (:refused prep)
+                 prep
+                 (let [{:keys [dir rev base before]} prep]
+                   (reset! tried (:tried prep))
+                   (report-adoptions! (:tried prep))
+                   (release/upgrade! {:from-dir dir :rev rev :base base
+                                      :stop! #(service! supervisor/stop!)
+                                      :start! #(service! (fn [] (supervisor/install! (service-spec dir))))
+                                      :rebuild! rebuild!
+                                      :decode-store! decode-store!
+                                      :start-others! start-others!
+                                      :restore-others! #(restore-others! before)}))))))
+        code (verdict! ps r @tried)]
+    (when (pos? code) (exit! code))))
+
+;; ── the person's update ──────────────────────────────────────────────────────
+
+(def ^:private copied-parts
+  "What a release copies of a checkout: a change of the checkout's own to any of them would reach
+   the release an update installs."
+  ["bb.edn" "deps.edn" "src/" "resources/"])
+
+(defn- update-step [& xs] (println (apply str "update · " xs)) (flush))
+
+(defn- own-copied-changes
+  "The paths the checkout's own commits above main@origin change that a release copies."
+  [dir]
+  (let [{:keys [exit out err]} (jj/jj! dir "diff" "--name-only" "--from" "heads(::@ & ::main@origin)" "--to" "@")]
+    (when-not (zero? exit) (throw (ex-info (str "its own changes could not be read: " err) {})))
+    (filterv (fn [path] (some #(if (str/ends-with? % "/") (str/starts-with? path %) (= path %)) copied-parts))
+             (remove str/blank? (str/split-lines (str out))))))
+
+(defn- update*
+  "The update's steps, under the upgrade lock: answers the exit code."
+  [source]
+  (let [refuse (fn [why] (println (str "update REFUSED · " why)) 1)]
+    (update-step "checkout " source)
+    (cond
+      (not (jj/repo? source))
+      (refuse (str source " is not a jj repository"))
+
+      :else
+      (do
+        (update-step "fetching origin")
+        (let [{:keys [exit err]} (jj/jj! source "git" "fetch")]
+          (if-not (zero? exit)
+            (refuse (str "origin could not be fetched: " err))
+            (let [main  (:out (jj/jj! source "log" "--no-graph" "-r" "main@origin" "-T" "commit_id"))
+                  own   (try (own-copied-changes source) (catch Exception e (ex-message e)))]
+              (cond
+                (str/blank? main) (refuse "the checkout knows no main@origin")
+                (string? own)     (refuse own)
+                (seq own)         (refuse (str "the checkout's own changes above origin's main touch what a release copies: "
+                                               (str/join ", " own)))
+                :else
+                (do
+                  (update-step "rebasing onto origin's main " (subs main 0 12))
+                  (let [{:keys [op failed]} (jj/rebase-onto-main! source main)]
+                    (if failed
+                      (refuse failed)
+                      (do
+                        (update-step "upgrading from " source)
+                        (let [{code :exit} (p/shell {:dir source :continue true :extra-env (clutch/child-env)}
+                                                    "bb" "--config" (str source "/bb.edn") "nido:core:upgrade")]
+                          (when-not (zero? code)
+                            (if-not op
+                              (update-step "checkout put back · the rebase recorded no operation to revert")
+                              (let [{:keys [exit err]} (jj/jj! source "op" "revert" op)]
+                                (if (zero? exit)
+                                  (update-step "checkout put back · reverted its rebase " op)
+                                  (update-step "checkout NOT put back · reverting its rebase " op " failed: " err)))))
+                          code)))))))))))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} update
+  "`bb nido:core:update`: bring the current clutch's own nido checkout — the source its running
+   release records — onto origin's main and upgrade the clutch from it: under the upgrade lock,
+   fetch origin there, refuse while the checkout is no jj repository or its own changes above
+   origin's main touch a part a release copies, rebase its working copy onto main@origin
+   (`jj/rebase-onto-main!`, which undoes itself when it fails), then run nido:core:upgrade in it as
+   a child, under the hold. When that upgrade exits non-zero, revert the rebase's own operation, so
+   the checkout holds again what it held before. Prints one `update · ` line per step, whether the
+   checkout was put back among them, and exits non-zero on any refusal or a failed upgrade."
+  [& _]
+  (let [r (release/with-upgrade-lock (release/paths) #(update* (core/nido-source-dir)))]
+    (cond
+      (map? r) (do (println (str "update REFUSED · " (:refused r))) (System/exit 1))
+      (pos? r) (System/exit r))))
 
 (defn- gib [n] (format "%.1fG" (/ (double n) 1024 1024 1024)))
 

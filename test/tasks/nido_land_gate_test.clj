@@ -291,6 +291,7 @@
                   nido.coordinator.daemon.supervisor/with-service (fn [_ _] {:installed? true})
                   jj/jj! (fn [_ & args] {:exit 0 :out (if (some #{"(main@origin..@) & conflicts()"} args) "" "op1") :err ""})
                   layers/resolve-rev (fn [_ _] "tip")
+                  nido.core.release/with-upgrade-lock (fn [_ f] (f))
                   nido.platform.clutch/current (constantly [:clutch {:name "mothership" :mothership? true
                                                                      :home "/home/me/.nido-mothership"
                                                                      :machine "/home/me/.nido"}])
@@ -482,3 +483,15 @@
       (with-redefs [land/gate! (fn [& args] (reset! seen (vec args)) {:refused "stop here" :way-out "w"})]
         (with-out-str (land/land ":cwd" "/nowhere" ":rev" rev)))
       (is (= rev (second @seen)) rev))))
+
+(deftest a-landing-rebases-nothing-while-another-upgrade-holds-the-lock
+  (let [calls (atom [])]
+    (with-redefs [land/mothership-checkout (constantly "/root")
+                  nido.coordinator.daemon.supervisor/with-service (fn [_ _] {:installed? true})
+                  nido.core.release/with-upgrade-lock (fn [_ _] {:refused "another upgrade of this clutch runs (pid 42)" :held-by 42})
+                  jj/jj! (fn [_ & args] (swap! calls conj (vec args)) {:exit 0 :out "" :err ""})
+                  p/sh (fn [& _] (swap! calls conj :upgrade) {:exit 0 :out "" :err ""})]
+      (let [r (#'land/restart-daemon! "tip")]
+        (is (re-find #"pid 42" (:failed r)) "it says which process holds the lock")
+        (is (:way-out r))
+        (is (empty? @calls) "and rebases and upgrades nothing")))))

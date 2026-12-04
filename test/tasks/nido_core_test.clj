@@ -210,3 +210,110 @@
           (is (= {:intake "intake unit" :dashboard nil} @put)
               "the intake host gets its old unit back; the dashboard, which had none, is removed")))
       (finally (babashka.fs/delete-tree root)))))
+
+;; ── the verdict lines, and the person's update ──────────────────────────────
+
+(defn- verdict [r serves]
+  (let [code (atom nil)
+        out  (with-redefs [nido-core/serves-now (constantly serves)
+                           release/current-release (constantly "/h/core/releases/r1")]
+               (with-out-str (reset! code (#'nido-core/verdict! {} r []))))]
+    [@code (str/trim out)]))
+
+(deftest an-upgrade-prints-one-verdict-of-three
+  (is (= 0 (first (verdict {:live "r2"} nil))))
+  (is (= [1 "core upgrade REFUSED — r2 did not serve — restored r1"] (verdict {:restored "r1" :why "r2 did not serve"} nil)))
+  (is (= [1 "core upgrade FAILED — r2 did not serve; dashboard did not serve — previous r1 not restored"]
+         (verdict {:unrestored "r1" :why "r2 did not serve; dashboard did not serve"} nil)))
+  (testing "a failure before the stop reads restored only while everything serves on the release current names"
+    (is (= [1 "core upgrade REFUSED — installing failed — restored r1"] (verdict {:refused "installing failed"} nil)))
+    (is (= [1 "core upgrade FAILED — installing failed; dashboard does not serve — previous r1 not restored"]
+           (verdict {:refused "installing failed"} "dashboard does not serve")))))
+
+(deftest a-preparation-that-throws-is-a-refusal-not-an-escape
+  (let [root (str (babashka.fs/create-temp-dir {:prefix "rel-"}))
+        printed (atom nil) exited (atom nil)]
+    (try
+      (with-redefs [release/paths                  (constantly {:core root :current (str root "/current")})
+                    nido-core/definitions          (fn [] (throw (ex-info "manager unreachable" {})))
+                    release/upgrade!               (fn [_] (throw (ex-info "must not run" {})))
+                    nido-core/verdict!             (fn [_ r _] (reset! printed r) 1)
+                    nido-core/exit!                (fn [c] (reset! exited c))
+                    nido-core/adopt-live-sessions! (constantly [])]
+        (nido-core/upgrade))
+      (is (= 1 @exited))
+      (is (re-find #"manager unreachable" (:refused @printed)))
+      (finally (babashka.fs/delete-tree root)))))
+
+(defn- sh! [dir & args]
+  (let [{:keys [exit out err]} (apply babashka.process/shell {:dir (str dir) :out :string :err :string :continue true} args)]
+    (when-not (zero? exit) (throw (ex-info (str args " failed: " err) {})))
+    (str/trim out)))
+
+(defn- update-repo!
+  "A checkout of an origin whose main moved on after it was cloned, with `own` (path → text)
+   committed above its main."
+  [own]
+  (let [root   (babashka.fs/create-temp-dir {:prefix "update"})
+        origin (str (babashka.fs/path root "origin.git"))
+        seed   (str (babashka.fs/path root "seed"))
+        co     (str (babashka.fs/path root "co"))]
+    (sh! root "git" "init" "--bare" "-b" "main" origin)
+    (sh! root "jj" "git" "clone" origin seed)
+    (spit (str (babashka.fs/path seed "bb.edn")) "{}")
+    (sh! seed "jj" "commit" "-m" "base")
+    (sh! seed "jj" "bookmark" "set" "main" "-r" "@-")
+    (sh! seed "jj" "git" "push" "-b" "main")
+    (sh! root "jj" "git" "clone" origin co)
+    (doseq [[path text] own]
+      (babashka.fs/create-dirs (babashka.fs/parent (babashka.fs/path co path)))
+      (spit (str (babashka.fs/path co path)) text))
+    (sh! co "jj" "commit" "-m" "own")
+    (spit (str (babashka.fs/path seed "new.txt")) "x")
+    (sh! seed "jj" "commit" "-m" "move")
+    (sh! seed "jj" "bookmark" "set" "main" "-r" "@-")
+    (sh! seed "jj" "git" "push" "-b" "main")
+    {:co co :seed seed}))
+
+(defn- run-update [co upgrade-exit]
+  (let [ran (atom nil) code (atom nil)
+        out (with-redefs [babashka.process/shell (let [real babashka.process/shell]
+                                                   (fn [opts & args]
+                                                     (if (some #{"nido:core:upgrade"} args)
+                                                       (do (reset! ran (:dir opts)) {:exit upgrade-exit})
+                                                       (apply real opts args))))]
+              (with-out-str (reset! code (#'nido-core/update* co))))]
+    {:out out :code @code :upgraded-in @ran}))
+
+(deftest an-update-rebases-its-checkout-and-upgrades-from-it
+  (let [{:keys [co]} (update-repo! {"docs/note.md" "mine"})
+        {:keys [out code upgraded-in]} (run-update co 0)]
+    (is (= 0 code) out)
+    (is (= co upgraded-in) "the upgrade runs in the checkout")
+    (is (str/includes? out "update · upgrading from"))
+    (is (not (str/blank? (sh! co "jj" "log" "--no-graph" "-r" "main@origin & ::@" "-T" "commit_id")))
+        "the checkout holds origin's main")))
+
+(deftest an-update-whose-upgrade-fails-puts-the-checkout-back
+  (let [{:keys [co]} (update-repo! {"docs/note.md" "mine"})
+        before (sh! co "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id")
+        {:keys [out code]} (run-update co 1)]
+    (is (= 1 code))
+    (is (str/includes? out "update · checkout put back") out)
+    (is (= before (sh! co "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id")) "the checkout holds what it held")))
+
+(deftest an-update-refuses-own-changes-a-release-would-copy
+  (let [{:keys [co]} (update-repo! {"src/x.clj" "(ns x)"})
+        before (sh! co "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id")
+        {:keys [out code upgraded-in]} (run-update co 0)]
+    (is (= 1 code))
+    (is (str/includes? out "update REFUSED · the checkout's own changes above origin's main touch what a release copies: src/x.clj") out)
+    (is (nil? upgraded-in))
+    (is (= before (sh! co "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id")) "nothing rebased")))
+
+(deftest an-update-refuses-a-checkout-that-is-not-jj
+  (let [dir (str (babashka.fs/create-temp-dir {:prefix "plain"}))
+        {:keys [out code upgraded-in]} (run-update dir 0)]
+    (is (= 1 code))
+    (is (str/includes? out "is not a jj repository"))
+    (is (nil? upgraded-in))))

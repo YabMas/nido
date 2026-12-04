@@ -9,6 +9,8 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.core.release :as release]
             [canvas.platform.clutch :as clutch]
+            [canvas.platform.core :as core]
+            [canvas.platform.jj :as jj]
             [canvas.platform.process :as proc]
             [canvas.coordinator.daemon.lifecycle :as lifecycle]
             [fukan.common.typing.malli]))
@@ -16,7 +18,8 @@
 (Module nido-core
   "Bb task entry points for the core's, the intake host's and the dashboard's supervised services."
   (Operation release-name
-    "The name a release of a checkout is installed under: its working-copy commit and the time."
+    "The name a release of a checkout is installed under: the time, its working-copy commit and,
+     when the checkout knows main@origin, the newest commit of that main its working copy contains."
     {:signature [:=> [:catn [:dir :string]] :string]})
   (Operation service-spec
     "The core's supervised service: run a release under the nido home's `core/current`, given as
@@ -47,10 +50,25 @@
      previous release after a refused upgrade, does the same when that release carries a bb.edn,
      and otherwise puts back the definitions it read — removing a service that had none — and
      waits for them as well. The release is kept only once the core and both others serve;
-     otherwise the verb exits 1 [services-run-a-release]."
+     otherwise the verb exits 1 [services-run-a-release]. It prints one verdict line: `core
+     upgraded: release <rev> is live…` for {:live}, `core upgrade REFUSED — <why> — restored
+     <previous>` for {:restored}, and `core upgrade FAILED — <why> — previous <previous> not
+     restored` for {:unrestored}; a failure before the core is stopped prints one of those two,
+     by whether the release current still names serves [upgrade-refuses-before-it-stops]."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [release/upgrade! lifecycle/install! lifecycle/definition lifecycle/put-definition!
-                 lifecycle/with-service]})
+     :delegates [release/upgrade! release/with-upgrade-lock lifecycle/install! lifecycle/definition
+                 lifecycle/put-definition! lifecycle/with-service]})
+  (Operation update
+    "`bb nido:core:update`: bring the current clutch's own nido checkout — the source its running
+     release records — onto origin's main and upgrade the clutch from it: under the upgrade lock,
+     fetch origin there, refuse while the checkout's own changes above origin's main touch a part a
+     release copies, rebase its working copy onto main@origin, then run nido:core:upgrade in it;
+     when that upgrade exits non-zero, revert the rebase's own operation, so the checkout holds
+     again what it held before [update-puts-its-checkout-back]. Prints one `update · ` line per
+     step, whether the checkout was put back among them, and exits non-zero on any refusal or a
+     restored upgrade."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [release/current-release release/with-upgrade-lock jj/rebase-onto-main! jj/jj! core/nido-source-dir]})
   (Operation adopt-live-sessions!
     "Move every process a live session claims, with its descendants, out of the clutch's services
      an upgrade restarts into a session scope of its own, owned as the record claiming it names it,

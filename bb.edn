@@ -73,6 +73,11 @@
    :doc "Make this checkout the running core release through a gated restart; the previous release is restored when the new one does not serve."
    :task (nido-core/upgrade)}
 
+  nido:core:update
+  {:requires ([tasks.nido-core :as nido-core])
+   :doc "Bring this clutch's own nido checkout (the source its running release records) onto origin's main and upgrade the clutch from it, under the upgrade lock: fetch origin, refuse while the checkout's own changes above main touch bb.edn, deps.edn, src/ or resources/, rebase, then bb nido:core:upgrade there; a failed upgrade puts the checkout back. What the dashboard's Update runs."
+   :task (nido-core/update)}
+
   nido:clutch:list
   {:requires ([tasks.nido-clutch :as nido-clutch])
    :doc "The machine's clutches — name, home, band, which is the mothership — and which one this process acts for."

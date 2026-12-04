@@ -32,6 +32,7 @@
    [nido.session.change :as change]
    [nido.session.lifecycle :as lifecycle]
    [nido.platform.task-args :as task-args]
+   [nido.core.release :as release]
    [nido.platform.jj :as jj]
    [nido.platform.process :as proc]
    [nido.coordinator.work :as work]))
@@ -922,6 +923,16 @@
     {:skipped "the mothership's core is not installed under a supervisor, so nothing was upgraded"
      :way-out (str "bb nido:core:install in " checkout)}))
 
+(defn- lock-refusal
+  "`r`, what a step run under the clutch's upgrade lock answered — or, when the lock refused it
+   because another process holds it, the step's failure: it rebased and upgraded nothing, and says
+   which process holds the lock."
+  [r]
+  (if (and (map? r) (contains? r :held-by) (:refused r))
+    {:failed  (str (:refused r) ", so the checkout was not rebased and nothing was upgraded")
+     :way-out (str "once it has finished: " restart-by-hand)}
+    r))
+
 (defn ^{:malli/schema [:=> [:cat :string] :map]}
   restart-daemon!
   "Put the mothership's core, intake host and dashboard on the code that landed at `landed`: rebase
@@ -934,17 +945,24 @@
 
    A rebase that fails, conflicts or leaves the checkout without the landing is undone and upgrades
    nothing — a release copied from a conflicted tree carries conflict markers. A turn the core
-   runs survives the upgrade: the new release takes it back at start."
+   runs survives the upgrade: the new release takes it back at start.
+
+   It holds the clutch's upgrade lock from before the rebase through the upgrade, which runs under
+   the hold handed down to it; while another process holds the lock — a person's update, a
+   hand-run upgrade — it rebases and upgrades nothing and says which process holds it."
   [landed]
   (let [checkout (mothership-checkout)]
     (or (not-upgradable checkout)
-        (rebase-checkout! checkout landed)
-        (let [{:keys [exit out err]} (p/sh {:dir checkout :extra-env (clutch/child-env)}
+        (lock-refusal
+         (release/with-upgrade-lock
+          (release/paths)
+          #(or (rebase-checkout! checkout landed)
+              (let [{:keys [exit out err]} (p/sh {:dir checkout :extra-env (clutch/child-env)}
                                            "bb" "--config" (str checkout "/bb.edn") "nido:core:upgrade")]
           (if (zero? exit)
             {:upgraded landed}
             {:failed (str "the core upgrade refused: " (str/trim (str out err)))
-             :way-out "the previous release still serves; fix the cause, then bb nido:core:upgrade in the checkout"})))))
+             :way-out "the previous release still serves; fix the cause, then bb nido:core:upgrade in the checkout"}))))))))
 
 (defn- dashboard-reload-url
   "The dashboard's reload route, on the loopback port this clutch's dashboard serves: its band's
@@ -1002,14 +1020,17 @@
   [landed seeds]
   (let [checkout (mothership-checkout)]
     (or (not-upgradable checkout)
-        (rebase-checkout! checkout landed)
-        (if (empty? seeds)
-          {:reloaded []}
-          (let [{:keys [confirmed unconfirmed pid]} (ask-reload! seeds)]
-            (if confirmed
-              {:reloaded confirmed}
-              (do (when pid (end-process! pid))
-                  (assoc (restart-daemon! landed) :unconfirmed unconfirmed :ended pid))))))))
+        (lock-refusal
+         (release/with-upgrade-lock
+          (release/paths)
+          #(or (rebase-checkout! checkout landed)
+              (if (empty? seeds)
+                {:reloaded []}
+                (let [{:keys [confirmed unconfirmed pid]} (ask-reload! seeds)]
+                  (if confirmed
+                    {:reloaded confirmed}
+                    (do (when pid (end-process! pid))
+                        (assoc (restart-daemon! landed) :unconfirmed unconfirmed :ended pid)))))))))))
 
 (defn- after-push!
   "What follows a push, by the footprint the gate carried: the in-place reload for a Surface-only
@@ -1056,7 +1077,8 @@
         {:keys [landed refused way-out footprint]} (if-let [r (some-> (:rev opts) str)] (gate! cwd r) (gate! cwd))
         restart (fn [code]
                   ;; Even when the record failed: main holds the landing, so the services are put onto it too.
-                  (max code (report-restart! (after-push! landed footprint))))]
+                  (max code (report-restart! (lock-refusal (release/with-upgrade-lock
+                                                            (release/paths) #(after-push! landed footprint))))))]
     (cond
       refused
       (do (println (str "land REFUSED · " refused))

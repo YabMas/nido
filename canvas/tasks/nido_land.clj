@@ -9,7 +9,9 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.daemon.lifecycle :as daemon]
             [canvas.design.footprint :as footprint]
+            [canvas.core.release :as release]
             [canvas.platform.clutch :as clutch]
+            [canvas.platform.jj :as jj]
             [canvas.platform.test-slot :as test-slot]
             [fukan.common.typing.malli]))
 
@@ -60,7 +62,9 @@
     {:signature [:=> [:catn [:cwd :string] [:rev [:? :string]]] :map]
      :delegates [check footprint/footprint clutch/current test-slot/with-slot test-slot/hold-env]})
   (Operation restart-daemon!
-    "Put the mothership's core, intake host and dashboard on the code that landed: rebase the
+    "Put the mothership's core, intake host and dashboard on the code that landed, holding the
+     clutch's upgrade lock from before its rebase through the upgrade it runs, which runs under the
+     hold handed down to it, and rebasing nothing while another process holds it: rebase the
      checkout the mothership's projects registry names as the nido project's :directory onto
      origin's main, then upgrade the mothership's core from it (`nido:core:upgrade`, run as a child
      given the mothership's child-env, the mothership found among clutches, or the legacy home's
@@ -69,16 +73,19 @@
      the checkout without the landing is undone and upgrades nothing.
      {:upgraded <commit>} | {:skipped :way-out} | {:failed :way-out}."
     {:signature [:=> [:catn [:landed :string]] :map]
-     :delegates [clutch/current clutch/clutches clutch/child-env]})
+     :delegates [clutch/current clutch/clutches clutch/child-env jj/rebase-onto-main!
+                 release/with-upgrade-lock]})
   (Operation land
     "bb nido:land: the gate over the revision given, else the worktree's tip read once; a line
      saying origin's main took the push, once it has; then the recording, on the worktree's
      workstream, of the commit the gate landed; then the services put onto it by what the gate
-     classified — for a Surface-only arc the checkout rebased and the running dashboard asked to
+     classified, under the clutch's upgrade lock as restart-daemon! holds it — for a Surface-only
+     arc the checkout rebased and the running dashboard asked to
      reload in place, with no core upgrade; for every other, or a reload the dashboard does not
      confirm once the dashboard it asked has exited, restart-daemon!. One `land · ` line says which.
      No option of the verb skips that step."
-    {:signature [:=> [:catn [:args [:* :any]]] :int] :delegates [gate! record restart-daemon!]})
+    {:signature [:=> [:catn [:args [:* :any]]] :int]
+     :delegates [gate! record restart-daemon! release/with-upgrade-lock]})
   (Operation land-cmd
     "bb entry point for land: exits non-zero when nothing was landed, the landing was not recorded, or the restart failed."
     {:signature [:=> [:catn [:args [:* :any]]] :any] :delegates [land]}))
