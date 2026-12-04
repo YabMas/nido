@@ -164,3 +164,35 @@
         (is (not-any? #(= "/w/killed" (:worktree %)) (records)) "and the dead record is removed")
         (deliver rb true) @b)
       (finally (p/destroy-tree holder)))))
+
+(deftest a-relative-slot-root-reaches-a-child-in-another-cwd
+  ;; The holder names its slot relatively; its child starts in another directory, where the same
+  ;; name would be another slot — one where the lease names no live hold, so the child would start
+  ;; a hold of its own beside its parent's. hold-env hands it the slot as the holder resolved it,
+  ;; so the child runs under the parent's hold.
+  (let [root  (core/nido-source-dir)
+        cp    (str (fs/path root "src") ":" (fs/path root "resources"))
+        else  (str (fs/create-dirs (fs/path @dir "elsewhere")))
+        inner (str (fs/path @dir "inner.clj"))
+        outer (str (fs/path @dir "outer.clj"))]
+    (spit inner (pr-str '(do (require '[nido.platform.test-slot :as s])
+                             (s/with-slot {:worktree "/w/inner" :command "inner"} {}
+                                          (fn [h] (println "inner ran under" (:id h)))))))
+    (spit outer (pr-str `(do (require '[nido.platform.test-slot :as ~'s] '[babashka.process :as ~'p])
+                             (~'s/with-slot {:worktree "/w/outer" :command "outer"} {}
+                              (fn [~'h]
+                                (let [~'c (~'p/process {:dir ~else :out :string :err :inherit
+                                                        :env (merge (into {} (System/getenv)) (~'s/hold-env ~'h))}
+                                           "bb" "--classpath" ~cp ~inner)
+                                      ~'r (deref ~'c 30000 nil)]
+                                  (if ~'r
+                                    (print (str (:out ~'r) "outer held " (:id ~'h) "\n"))
+                                    (do (println "inner waited") (~'p/destroy-tree ~'c)))))))))
+    (let [r @(p/process {:dir (str @dir) :out :string :err :inherit
+                         :env (assoc (proc-env) "NIDO_TEST_SLOT_ROOT" "slot")}
+                        "bb" "--classpath" cp outer)]
+      (is (= 0 (:exit r)))
+      (let [[_ inner-id] (re-find #"inner ran under (\S+)" (:out r))
+            [_ outer-id] (re-find #"outer held (\S+)" (:out r))]
+        (is (some? outer-id) (:out r))
+        (is (= outer-id inner-id) "the child ran at once under its parent's hold, in the same slot")))))

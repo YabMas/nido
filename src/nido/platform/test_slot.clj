@@ -59,11 +59,12 @@
   (System/getenv k))
 
 (defn- ^:dynamic *root*
-  "Where the records live: the machine's slot, unless `NIDO_TEST_SLOT_ROOT` names another. Tests
-   rebind this."
+  "Where the records live: the machine's slot, unless `NIDO_TEST_SLOT_ROOT` names another. Always
+   absolute — a relative name is resolved against this process's cwd here, once — so a child handed
+   it (`hold-env`) names the same directory from whatever cwd it starts in. Tests rebind this."
   []
   (let [declared (*getenv* root-env)]
-    (io/file (if (str/blank? declared) host-root declared))))
+    (.getAbsoluteFile (io/file (if (str/blank? declared) host-root declared)))))
 
 (defn- ^:dynamic *log-root*
   "Where the log of holds lives: under the machine directory, which a reboot keeps. Tests rebind
@@ -321,4 +322,4 @@
    it: what a suite runs each child's environment through, so nothing a test runs reaches the
    machine's slot or the suite's own hold."
   [env dir]
-  (-> env (dissoc lease-env) (assoc root-env (str dir))))
+  (-> env (dissoc lease-env) (assoc root-env (.getAbsolutePath (io/file (str dir))))))

@@ -89,6 +89,51 @@
           (is (nil? (#'tasks.nido-test/session-here)) "the project's own checkout is no session")))
       (finally (fs/delete-tree root)))))
 
+(deftest a-project-with-no-worktrees-yet-stops-no-one
+  (let [root (fs/create-temp-dir {:prefix "nido-test-nowt"})
+        wt   (fs/path root "p-worktrees" "s")]
+    (try
+      (fs/create-dirs (fs/path root "q"))
+      (fs/create-dirs (fs/path wt ".jj"))
+      (with-redefs [nido.platform.config/read-projects   (constantly (array-map "q" {:directory (str (fs/path root "q"))}
+                                                                                "p" {:directory (str (fs/path root "p"))}))
+                    nido.session.lifecycle/session-from-cwd (constantly nil)]
+        (with-redefs [tasks.nido-test/cwd (constantly (str (fs/path root "q")))]
+          (is (nil? (#'tasks.nido-test/session-here))
+              "q's worktrees dir does not exist: outside every session, and nothing throws"))
+        (with-redefs [tasks.nido-test/cwd (constantly (str wt))]
+          (is (= ["p" "s"] ((juxt :project :session) (#'tasks.nido-test/session-here)))
+              "a project after it is still found")))
+      (finally (fs/delete-tree root)))))
+
+(deftest a-lite-session-is-the-session-its-link-is-named-as
+  (let [root (fs/create-temp-dir {:prefix "nido-test-lite"})
+        co   (fs/path root "p")
+        link (fs/path root "p-worktrees" "lite")]
+    (try
+      (fs/create-dirs (fs/path co ".jj"))
+      (fs/create-dirs (fs/path co "src"))
+      (fs/create-dirs (fs/parent link))
+      (fs/create-sym-link link co)
+      (with-redefs [nido.platform.config/read-projects   (constantly {"p" {:directory (str co)}})
+                    nido.session.lifecycle/session-from-cwd (constantly nil)]
+        (with-redefs [tasks.nido-test/cwd (constantly (str (fs/path link "src")))]
+          (is (= ["p" "lite"] ((juxt :project :session) (#'tasks.nido-test/session-here)))))
+        (with-redefs [tasks.nido-test/cwd (constantly (str (fs/path co "src")))]
+          (is (nil? (#'tasks.nido-test/session-here)) "the checkout it links to is no session")))
+      (testing "the cwd keeps the name a shell reached it by, and only that shell's"
+        (let [src  (core/nido-source-dir)
+              here (fn [pwd]
+                     (-> (p/process {:dir (str (fs/path link "src")) :out :string :err :inherit
+                                     :extra-env {"PWD" pwd}}
+                                    "bb" "--config" (str (fs/path src "bb.edn"))
+                                    "-e" "(require 'tasks.nido-test) (print ((var tasks.nido-test/cwd)))")
+                         deref :out))]
+          (is (= (str (fs/path link "src")) (here (str (fs/path link "src")))))
+          (is (= (str (fs/canonicalize (fs/path co "src"))) (here (str root)))
+              "a $PWD naming another directory is not taken")))
+      (finally (fs/delete-tree root)))))
+
 (deftest a-declared-argv-runs-in-the-sessions-worktree-under-the-hold
   (let [wt  (str (fs/create-temp-dir {:prefix "nido-test-wt"}))
         out (str (fs/path wt "seen"))]

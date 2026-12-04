@@ -574,28 +574,46 @@
     (println (str "bb nido:test refused: " why)))
   2)
 
-(defn- cwd [] (System/getProperty "user.dir"))
+(defn- cwd
+  "The cwd as it was named: $PWD when it names the same directory as user.dir, so a cwd reached
+   through a symlink — a `:lite` session's worktree, a link to the project checkout — keeps the
+   path it was reached by; user.dir otherwise (a $PWD inherited from another directory)."
+  []
+  (let [dir (System/getProperty "user.dir")
+        pwd (System/getenv "PWD")]
+    (if (and (not (str/blank? pwd)) (= (lifecycle/canonical pwd) (lifecycle/canonical dir)))
+      pwd
+      dir)))
+
+(defn- path-forms
+  "`p` as named (absolute, normalized) and as resolved, each a path; the resolved form falls back
+   to the named one where `p` does not exist, so neither ever throws."
+  [p]
+  (distinct [(fs/normalize (fs/absolutize p)) (fs/path (lifecycle/canonical p))]))
 
 (defn- retained-session
   "The session whose worktree holds `here`, read from the disk alone — running or stopped, since a
    stopped session keeps its worktree but not its registry entry: the outermost directory strictly
    under a registered project's worktrees dir, on the way down to `here`, that is a jj workspace or
-   git worktree root. Its path relative to the worktrees dir is the session's name. Nil when `here`
-   is in none."
+   git worktree root. `here` and the worktrees dir are each matched as named and as resolved, the
+   named form first, so a `:lite` worktree — a symlink to the checkout — is the session it is
+   named as, while the checkout itself is none. Its path relative to the worktrees dir is the
+   session's name. Nil when `here` is in none."
   [here]
-  (let [here* (fs/canonicalize here)]
-    (some (fn [[proj {:keys [directory]}]]
-            (let [base (fs/canonicalize (lifecycle/worktrees-dir proj directory))]
-              (when (and (fs/starts-with? here* base) (not= here* base))
-                (when-let [root (->> (iterate fs/parent here*)
-                                     (take-while #(and % (not= % base)))
-                                     (filter #(or (fs/exists? (fs/path % ".jj"))
-                                                  (fs/exists? (fs/path % ".git"))))
-                                     last)]
-                  (let [session (str (fs/relativize base root))]
-                    {:project proj :session session
-                     :worktree (lifecycle/worktree-path proj directory session)})))))
-          (config/read-projects))))
+  (some (fn [[proj {:keys [directory]}]]
+          (let [wd (lifecycle/worktrees-dir proj directory)]
+            (some (fn [[h base]]
+                    (when (and (fs/starts-with? h base) (not= h base))
+                      (when-let [root (->> (iterate fs/parent h)
+                                           (take-while #(and % (not= % base)))
+                                           (filter #(or (fs/exists? (fs/path % ".jj"))
+                                                        (fs/exists? (fs/path % ".git"))))
+                                           last)]
+                        (let [session (str (fs/relativize base root))]
+                          {:project proj :session session
+                           :worktree (lifecycle/worktree-path proj directory session)}))))
+                  (for [h (path-forms here) base (path-forms wd)] [h base]))))
+        (config/read-projects)))
 
 (defn- session-here
   "The session the cwd belongs to — standing in its worktree or its session home — as {:project
