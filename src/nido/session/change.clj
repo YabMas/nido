@@ -234,6 +234,20 @@
                      "git" "rebase" "--autostash" commit)
             (git-conflicts dir))))))
 
+(defn ^{:malli/schema [:=> [:cat :any :string :string] [:vector :string]]}
+  rebase-conflicts
+  "The paths still conflicted in `session`'s arc above `commit` — what a rebase onto it left that
+   is not yet resolved — empty when none. A git rebase stopped part-way and resolved but not
+   continued reads as unfinished: one entry saying so, since what it has yet to replay is not on
+   the branch."
+  [project session commit]
+  (let [dir (worktree project session)]
+    (cond
+      (jj-dir? dir)        (conflicts dir (str commit "..@"))
+      (seq (git-conflicts dir)) (git-conflicts dir)
+      (git-rebasing? dir)  ["(git rebase not finished: run `git rebase --continue`)"]
+      :else                [])))
+
 (defn ^{:malli/schema [:=> [:cat :any :string] :any]}
   abandon-rebase!
   "Return `session`'s arc to the commits it had before its last `rebase-onto!`: in a jj workspace

@@ -15,6 +15,10 @@
    [nido.coordinator.record.proposal :as proposal]
    [clojure.pprint :as pprint]
    [nido.core.client :as core-client]
+   [nido.core.domain :as d]
+   [nido.core.provision :as provision]
+   [nido.coordinator.record.clock :as clock]
+   [nido.session.change :as change]
    [nido.coordinator.record.fork :as fork]
    [nido.review.merge :as unit-merge]
    [nido.platform.task-args :as task-args]
@@ -1071,6 +1075,98 @@
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   backfill-landings-cmd [& args]
   (let [[_ opts] (task-args/split-args args)] (backfill-landings* opts)))
+
+;; ── the unit's rebase onto a moved main ──────────────────────────────────────
+
+(defn- rebase-turn
+  "The workstream and unit of the core turn this verb runs in — NIDO_CORE_WS and NIDO_CORE_UNIT, as
+   the core sets them for a unit's turn — with the workstream's committed state, the unit's project
+   and session, and the newest main noted for that project; nil when it runs in no unit's turn."
+  [env]
+  (let [k    (get env "NIDO_CORE_WS")
+        unit (not-empty (get env "NIDO_CORE_UNIT"))
+        [project ws-id] (some-> k core-client/split-key)]
+    (when (and project ws-id unit)
+      (let [st (core-client/value! (core-client/state k) :state)
+            u  (get-in st [:units unit])]
+        (when u
+          {:key k :ws-id ws-id :unit unit :state st
+           :project (:project u)
+           :session (provision/session-name {:unit unit :cwd (get-in u [:session :cwd])})
+           :noted   (get-in st [:mains (:project u) :commit])
+           :owed    (:onto (first (filter #(= unit (:unit %)) (d/rebases-owed st))))})))))
+
+(defn- rebase-command!
+  "Commit `command` on the turn's workstream, keyed by what it records so a retry is answered
+   rather than recorded twice; answers the outcome."
+  [{:keys [key unit]} command what]
+  (core-client/command! key (str "rebase/" key "/" unit "/" (:onto command) "/" what) command))
+
+(defn- say-outcome! [o done]
+  (cond
+    (contains? o :events)  (do (println done) 0)
+    (contains? o :refused) (do (println "refused by the core:" (pr-str (:refused o))) 1)
+    :else                  (do (println "the core gave no answer:" (pr-str (or (:error o) o))) 1)))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  rebase*
+  "The unit's one seat verb for a rebase onto the main its workstream owes it, for the workstream
+   and unit of the core turn it runs in [rebase-recorded-by-the-unit]. Answers the exit code.
+     (no flag)                  rebase the unit's arc onto the owed commit and print the conflicted paths
+     :abandon true              return the arc to the commits it had before the rebase
+     :abandon true :reason <s>  ...and record the failed attempt — :record-rebase-failed onto the owed
+                                commit with that reason — once the arc no longer holds it, so it is not
+                                tried onto that commit again
+     :record true               record the rebase — :record-rebase onto the noted main — only once the
+                                working copy holds it with no conflict left"
+  ([opts] (rebase* opts (System/getenv)))
+  ([{:keys [abandon reason record]} env]
+   (if-let [{:keys [project session noted owed] :as t} (rebase-turn env)]
+     (cond
+       record
+       (cond
+         (nil? noted)
+         (do (println "nothing to record: no main is noted for" project) 1)
+         (not (change/holds? project session noted))
+         (do (println "not recorded: the working copy does not hold" noted "— run the rebase first") 1)
+         (seq (change/rebase-conflicts project session noted))
+         (do (println "not recorded: conflicts remain —" (str/join ", " (change/rebase-conflicts project session noted))) 1)
+         :else
+         (say-outcome! (rebase-command! t {:command :record-rebase :unit (:unit t) :onto noted
+                                           :at (clock/now-iso)} "record")
+                       (str "recorded: " (:unit t) " rebased onto " noted)))
+
+       abandon
+       (do (try (change/abandon-rebase! project session)
+                (println "abandoned: the arc is back on the commits it had before the rebase")
+                (catch clojure.lang.ExceptionInfo e
+                  (println (ex-message e))))
+           (cond
+             (str/blank? (str reason)) 0
+             (nil? owed)
+             (do (println "no failure recorded: this unit owes no rebase now") 1)
+             (change/holds? project session owed)
+             (do (println "no failure recorded: the working copy still holds" owed "— the rebase is still applied") 1)
+             :else
+             (say-outcome! (rebase-command! t {:command :record-rebase-failed :unit (:unit t) :onto owed
+                                               :reason (str reason) :at (clock/now-iso)} "failed")
+                           (str "recorded: the rebase onto " owed " failed — not tried onto it again"))))
+
+       :else
+       (if-not owed
+         (do (println "no rebase owed:" (:unit t) "is on" (or noted "its project's main") "already, or its attempt on it failed") 0)
+         (let [paths (change/rebase-onto! project session owed)]
+           (if (seq paths)
+             (println (str "rebased onto " owed " — conflicted, resolve each:\n  " (str/join "\n  " paths)))
+             (println "rebased onto" owed "— no conflicts. Run the project's checks, then record it with :record true."))
+           0)))
+     (do (println "nido:workstream:rebase runs only in a unit's turn the core started (NIDO_CORE_WS and NIDO_CORE_UNIT)")
+         2))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  rebase-cmd [& args]
+  (let [[_ opts] (task-args/split-args args #{:reason})]
+    (System/exit (rebase* opts))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   show-cmd [& args]

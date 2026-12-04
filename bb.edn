@@ -806,6 +806,11 @@
    :doc "Land the workstream from its session by the procedure its project declares (:landing in its registry entry — :pr-auto auto-merge/merge queue, the default; :pr-squash squash-merge; :push-main nido:land). [:pr <owner/repo#n | n>] — the workstream's own PR, required by the PR procedures. A seat on the conductor's instruction may run it only under the person's :merge grant."
    :task (apply nido-workstream/pr-land-cmd *command-line-args*)}
 
+  nido:workstream:rebase
+  {:requires ([tasks.nido-workstream :as nido-workstream])
+   :doc "The unit's seat verb for the rebase its workstream owes it onto a moved main, run in a unit's turn the core started: rebase onto the owed commit and print the conflicted paths; [:abandon true] return the arc to its commits before the rebase, and with [:reason <why>] record the failed attempt so it is not tried onto that commit again; [:record true] record the rebase once the working copy holds the noted main with no conflict left."
+   :task (apply nido-workstream/rebase-cmd *command-line-args*)}
+
   nido:workstream:show
   {:requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Print a workstream's active ledger (own entries else ticket) + latest entry."
