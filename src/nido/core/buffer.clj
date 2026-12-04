@@ -487,6 +487,25 @@
    turn's to answer or rephrase."
   "- A design review run's question reaches the person only on the blocker that run appends when it stops. An ask a unit raises over a design run's question is returned with return_call naming that blocker's entry, never answered by you and never raised to the person.")
 
+(def ^:private watch-rule
+  "- A turn that ends waiting on anything — a review run to let go of the workstream, a unit's session to come up, an entry, a moment, an event — ends by setting a watch on it with the watch tool, never by saying it will check again: nothing else wakes you, and nido wakes you when it happens or the watch lapses. Withdraw a watch you no longer wait on with unwatch.")
+
+(defn- watch-lines
+  "What the conductor is told of its workstream's review claim and its open watches: where a run
+   holds the claim, to watch it free rather than look again later; and each watch still open."
+  [state]
+  (let [claim   (:review-claim state)
+        watches (sort-by :id (vals (:watches state)))]
+    (concat
+     (when claim
+       [(str "A review run (" (:run-id claim) ", " (name (:kind claim)) ") holds this workstream's review claim. "
+             "To act once it lets go, set a watch {kind: review-claim-free} and end your turn — do not plan to look again later.")])
+     (when (seq watches)
+       (cons "Open watches:"
+             (for [w watches]
+               (str "- " (:id w) " (set by " (name (:by w)) "): until " (:why w) " — " (pr-str (:on w))))))
+     (when (or claim (seq watches)) [""]))))
+
 (defn- since-and-now
   "What a conductor turn has not yet heard, and the workstream now: its units and its recipe."
   [state items owed]
@@ -523,8 +542,10 @@
      "- Never ask the person whether to land. Once the implementation review converges and its QA passes or does not apply, a workstream becomes a release candidate, which the person lands with its Land button; you hear it when they do."
      "- While the workstream is a release candidate, a published draft, a granted Land or a refused landing, you decide whether the person's word sends the work back for rework. When it does, record that with send_back BEFORE you direct any unit to the rework, naming in `asks` every open operator ask about landing or about the candidate it sends back, and none about a decision the rework leaves standing. A word that only asks a question, or says to land, sends nothing back. send_back is the one record you write; units write every other."
      "- Start a unit's next turn with start_unit_turn when its goal needs more work; it runs in the unit's own session. Stop when there is nothing left to decide."
+     watch-rule
      chat-rule
      ""]
+    (watch-lines state)
     (since-and-now state items owed))))
 
 (defn- drain?
@@ -547,11 +568,22 @@
      "- For a decision only the person can make, ask with mcp__nido__ask as the ONLY tool call in its turn."
      (str "- How an ask is written and read, for every ask you make:\n\n" (ask-tool/briefing) "\n")
      design-run-rule
+     watch-rule
      chat-rule
      ""]
+    (watch-lines state)
     (since-and-now state items owed))))
 
 ;; ── the conductor tools ──────────────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]} watch-condition
+  "A watch condition as a tool's JSON carries it, with its snake_case keys (`entry_kind`) named as
+   the core's condition names them. Only the keys are renamed: the core parses the rest when the
+   watch is set."
+  [condition]
+  (if (map? condition)
+    (into {} (map (fn [[k v]] [(keyword (str/replace (name k) "_" "-")) v])) condition)
+    condition))
 
 (def ^:private tools
   "Each tool: its input schema, and the command its arguments become. A description that is a fn is
@@ -606,6 +638,24 @@
                             :properties {:words {:type "string"} :asks {:type "array" :items {:type "string"}}}
                             :required ["words"]
                             :verb true}
+   "watch"                 {:description (str "Wait for something without ending on 'I'll check again': nido wakes you when `condition` holds, "
+                                               "or when the watch lapses (`lapse_minutes`, default 24h, at most 7 days). `why` says what you wait for, "
+                                               "in words you will read when it fires. `condition` is one of: "
+                                               "{kind: review-claim-free} — the review claim on this workstream is released or its lease ends; "
+                                               "{kind: session, unit, status} — a unit's session reaches a status (ready, failed, stopped, …); "
+                                               "{kind: entry, entry_kind, after} — a ledger entry of that kind is appended after seq `after`; "
+                                               "{kind: time, at} — a moment, epoch ms; "
+                                               "any of these with `ws` (\"<project>/<ws-id>\") to watch another workstream; "
+                                               "{kind: event, source, filter} — an event from a source nido already runs, named by its id, whose payload matches `filter`. "
+                                               "At most eight watches are open at once; a new readiness watch on a unit's session replaces the open one.")
+                            :properties {:condition {:type "object"} :why {:type "string"} :lapse_minutes {:type "number"}}
+                            :required ["condition" "why"]
+                            :command (fn [{:keys [condition why lapse_minutes]}]
+                                       (cond-> {:command :set-watch :on (watch-condition condition) :why why :by :conductor}
+                                         (number? lapse_minutes) (assoc :lapse-ms (long (* 60000 lapse_minutes)))))}
+   "unwatch"               {:description "Withdraw an open watch you no longer wait on. It wakes nobody."
+                            :properties {:watch {:type "string"}} :required ["watch"]
+                            :command (fn [{:keys [watch]}] {:command :withdraw-watch :watch watch})}
    "settle_unknown"        {:description "Settle an unknown on a unit, saying how you established what happened."
                             :properties {:unit {:type "string"} :key {:type "string"} :how {:type "string"}}
                             :required ["unit" "key" "how"]

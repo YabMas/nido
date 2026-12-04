@@ -308,3 +308,60 @@
     (is (= failed (turn/classify-exhaustion failed "boom" nil 7)) "nor where nothing counts")
     (is (= {:outcome :completed} (turn/classify-exhaustion {:outcome :completed} "EAGAIN" 4 7))
         "a run that completed stays completed")))
+
+(defn- heard-kinds [s]
+  (set (for [t (conductor-turns s), i (vals (:hears t))] (:kind i))))
+
+(deftest a-conductor-that-watched-the-review-claim-is-woken-by-its-release
+  (run-core
+   (fn [sock ws t _state items]
+     (str/join "\n" (concat (when (some #(= :turn-ended (:kind %)) items)
+                              [(tool-line sock ws t "watch" {:condition {:kind "review-claim-free"}
+                                                            :why "the review run lets go"})])
+                            ["echo '{:outcome :completed}'"])))
+   (fn [{:keys [s cmd!]}]
+     (is (:events (cmd! {:command :create-workstream :identity {:project :p :created-at "2026-12-05"}})))
+     (is (:events (cmd! {:command :take-review-claim :run-id "r" :kind :diff-review :target nil :lease-ms 600000})))
+     (open-up! s cmd! "u" "g" {:executor :fake :instructions "echo '{:outcome :completed}'"})
+     (is (await-until #(seq (:watches (store/state s "ws"))) 60000)
+         "the conductor ended its turn by setting a watch, through its tool")
+     (is (= {:kind :review-claim-free} (:on (first (vals (:watches (store/state s "ws")))))))
+     (is (:events (cmd! {:command :release-review-claim :run-id "r"})))
+     (is (await-until #(contains? (heard-kinds s) :watch-fired) 60000)
+         "the release woke it — nobody pressed Wake")
+     (is (not (contains? (heard-kinds s) :woken)))
+     (is (empty? (:watches (store/state s "ws")))))))
+
+(deftest a-watch-on-a-moment-fires-with-no-commit-to-announce-it
+  (run-core
+   (fn [_sock _ws _t _state _items] "echo '{:outcome :completed}'")
+   (fn [{:keys [s cmd!]}]
+     (is (:events (cmd! {:command :create-workstream :identity {:project :p :created-at "2026-12-05"}})))
+     (open-up! s cmd! "u" "g" {:executor :fake :instructions "echo '{:outcome :completed}'"})
+     (is (await-until #(and (empty? (:inbox (store/state s "ws")))
+                            (seq (conductor-turns s))
+                            (every? (comp #{:completed} :status) (conductor-turns s)))
+                      30000))
+     (is (:events (cmd! {:command :set-watch :on {:kind :time :at (+ (System/currentTimeMillis) 1500)}
+                         :why "a moment passes" :by :person})))
+     (is (await-until #(contains? (heard-kinds s) :watch-fired) 30000)
+         "the buffer woke at the moment, fired it, and the conductor heard it"))))
+
+(deftest a-conductor-that-retried-a-session-is-woken-when-it-comes-up
+  (run-core
+   (fn [sock ws t _state items]
+     (str/join "\n" (concat (for [i items :when (= :session-failed (:kind i))]
+                              (tool-line sock ws t "retry_session" {:unit (:unit i)}))
+                            ["echo '{:outcome :completed}'"])))
+   (fn [{:keys [s cmd!]}]
+     (is (:events (cmd! {:command :create-workstream :identity {:project :p :created-at "2026-12-05"}})))
+     (cmd! {:command :open-unit :unit "u" :project "p" :goal "g"})
+     (let [a1 (await-until #(get-in (store/state s "ws") [:units "u" :session :attempt :id]) 10000)]
+       (is (:events (cmd! {:command :record-provision-outcome :unit "u" :attempt a1 :outcome :failed :detail "boom"}))))
+     (is (await-until #(seq (:watches (store/state s "ws"))) 60000)
+         "the conductor retried it, and the retry set the core's readiness watch")
+     (is (= :core (:by (first (vals (:watches (store/state s "ws")))))))
+     (up! s cmd! "u" "/tmp")
+     (is (await-until #(contains? (heard-kinds s) :watch-fired) 60000)
+         "the session coming up woke the conductor that waited — nobody pressed Wake")
+     (is (empty? (:watches (store/state s "ws")))))))
