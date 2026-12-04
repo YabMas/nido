@@ -5,9 +5,10 @@
    HIDES the revsets that say what a session has not landed and what it is landing, how a change is
    sealed — the working copy moves to a new change above it — how the worktree is brought onto main
    — a rebase that drops what main's content empties — or onto a named commit in a jj workspace or
-   a git worktree, and how such a rebase is undone (`abandon-rebase!`), how a revert is made, and
-   that publishing is the landing verb run as a process in the session's worktree, told the sealed
-   revision.
+   a git worktree, and how such a rebase is undone (`abandon-rebase!`), how a revert is made, that
+   publishing is the landing verb run in the session's worktree, told the sealed revision and
+   started through platform-kept-run under the label publish, and where publish output is kept and
+   which of it is kept. How the landing is detached and its exit line written are kept-run's.
 
    A change is a value, `{:description :files :rev :conflicts}`: the description of its newest
    described commit (what it would land as; blank when the agent has not described it), every path
@@ -25,6 +26,7 @@
             [clojure.string :as str]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
+            [nido.platform.kept-run :as kept-run]
             [nido.session.lifecycle :as lifecycle]))
 
 (def ^:private unlanded "main@origin..@")
@@ -541,51 +543,6 @@
     (jj! dir "abandon" (str "main@origin.." old))
     nil))
 
-(def ^:private own-session
-  "Becomes a process in a session and process group of its own — so neither a signal to the
-   publisher's group nor a supervisor ending the publisher's process group reaches it — that runs
-   the command in its argv after the output file's path, waits for it, appends the exit line to
-   that file — on a line of its own, after whatever the command left unfinished — and exits with
-   the command's code. The line is written whether or not the publisher still runs, on every way
-   it ends but SIGKILL, and never while a command it started runs: a SIGTERM, SIGHUP or SIGINT it
-   receives never ends it — one that arrives before the command's handle is held is kept and
-   passed on once it is, one after is passed on at once — and the line waits for the command's
-   exit whatever else went wrong. A command that cannot be started, or a signal before its start,
-   writes why and an exit of -1."
-  (str "import os,signal,subprocess,sys\n"
-       "p=None\n"
-       "pending=[]\n"
-       "def fwd(n,_):\n"
-       "  if p is None: pending.append(n); return\n"
-       "  try: p.send_signal(n)\n"
-       "  except OSError: pass\n"
-       "for s in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT): signal.signal(s,fwd)\n"
-       "code=-1\n"
-       "try:\n"
-       "  os.setsid()\n"
-       "  if pending: raise SystemExit(128+pending[0])\n"
-       "  p=subprocess.Popen(sys.argv[2:])\n"
-       "  for n in pending:\n"
-       "    try: p.send_signal(n)\n"
-       "    except OSError: pass\n"
-       "  code=p.wait()\n"
-       "except BaseException as e:\n"
-       "  if p is None:\n"
-       "    sys.stderr.write('The landing could not be started: %r\\n' % (e,))\n"
-       "    sys.stderr.flush()\n"
-       "finally:\n"
-       "  while p is not None and p.returncode is None:\n"
-       "    try: code=p.wait()\n"
-       "    except Exception: break\n"
-       "  f=open(sys.argv[1],'ab+')\n"
-       "  f.seek(0,2)\n"
-       "  n=f.tell()\n"
-       "  f.seek(max(n-1,0))\n"
-       "  nl=b'' if n==0 or f.read(1)==b'\\n' else b'\\n'\n"
-       "  f.write(nl+('publish exited \\u00b7 %d\\n' % code).encode('utf-8'))\n"
-       "  f.close()\n"
-       "sys.exit(code)\n"))
-
 (def ^:private exit-line #"^publish exited · (-?\d+)$")
 
 (def ^:private kept
@@ -642,22 +599,6 @@
       (try (fs/delete-if-exists old) (catch Exception _ nil)))
     (str f)))
 
-(defn- own-scope
-  "On Linux under a user systemd manager, what to run in front of a command so it is in a transient
-   scope of its own — outside the cgroup of the service that started it, which systemd empties when
-   that service's main process exits; empty where no manager can start one, and on macOS, where a
-   session of its own is what takes it out of the service launchd ends."
-  []
-  (if-let [sr (when (str/starts-with? (str/lower-case (System/getProperty "os.name")) "linux")
-                (some-> (fs/which "systemd-run") str))]
-    (let [argv [sr "--user" "--scope" "--quiet" "--collect" "--"]]
-      (if (try (zero? (:exit (deref (p/process (conj argv "true") {:out :discard :err :discard})
-                                   10000 {:exit -1})))
-               (catch Exception _ false))
-        argv
-        []))
-    []))
-
 (defn ^{:malli/schema [:=> [:cat :any :string :string :any] [:map [:exit :int] [:log :string]]]}
   publish!
   "Land `session`'s sealed revision `rev` on origin's main by running `bb nido:land :rev <rev>` in
@@ -675,33 +616,24 @@
    cannot be made.
 
    The landing outlives the process that publishes it — the dashboard, which the landing itself
-   restarts or ends after the push: it runs in a session and scope of its own and writes to the
-   file this follows, so the end of its publisher neither kills it nor breaks the pipe it prints to."
+   restarts or ends after the push: it is started through platform-kept-run and writes to the file
+   this follows, so the end of its publisher neither kills it nor breaks the pipe it prints to."
   [project session rev on-line]
   (let [log  (new-output! project session rev)
-        ;; The scope in front of the process that writes the exit line, so that it too outlives a
-        ;; publisher whose cgroup systemd empties.
-        proc (try (p/process (into (own-scope)
-                                   ["python3" "-c" own-session log "bb" "nido:land" ":rev" rev])
-                             {:dir (worktree project session) :in :inherit :out :append :out-file (fs/file log)
-                              :err :out :extra-env (clutch/child-env)})
-                  (catch Exception e
-                    (spit log (str "The landing could not be started: " (or (ex-message e) (str e)) "\n"
-                                   "publish exited · -1\n")
-                          :append true)
-                    nil))]
+        proc (kept-run/start! {:argv ["bb" "nido:land" ":rev" rev] :dir (worktree project session)
+                               :log log :label "publish" :env (clutch/child-env)})]
     (if-not proc
       {:exit -1 :log log}
-      (let [recorded (atom false)]
+      (do
         ;; Bytes, decoded a whole line at a time: a character the landing has half written when the
         ;; file's end is reached is read whole on the next pass.
         (with-open [in (io/input-stream log)]
           (let [line (java.io.ByteArrayOutputStream.)
                 emit! #(let [l (.toString line "UTF-8")]
                          (.reset line)
-                         (if (exit-of l) (reset! recorded true) (on-line l)))]
+                         (when-not (exit-of l) (on-line l)))]
             (loop []
-              (let [ended? (not (p/alive? proc))
+              (let [ended? (realized? (:settled proc))
                     b      (.read in)]
                 (cond
                   (= b -1) (if ended?
@@ -709,15 +641,4 @@
                              (do (Thread/sleep 100) (recur)))
                   (= b 10) (do (emit!) (recur))
                   :else    (do (.write line (int b)) (recur)))))))
-        ;; The wrapper that writes the exit line never ran — what puts it in a scope of its own
-        ;; refused, or found no python3 — when the process ended unsignalled and left none: no
-        ;; landing started, so the publisher records the end. A SIGKILLed wrapper (exit ≥ 128)
-        ;; may have left its landing running, and gets no line it could not vouch for.
-        (let [code (:exit @proc)]
-          (when (and (not @recorded) (< -1 code 128))
-            (let [f (fs/file log)
-                  nl (if (and (pos? (.length f)) (not (str/ends-with? (slurp f) "\n"))) "\n" "")]
-              (spit log (str nl "The landing could not be started (exit " code ")\n"
-                             "publish exited · -1\n")
-                    :append true)))
-          {:exit code :log log})))))
+        {:exit @(:settled proc) :log log}))))

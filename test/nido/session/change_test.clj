@@ -6,6 +6,7 @@
             [clojure.test :refer [deftest is testing]]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
+            [nido.platform.kept-run :as kept-run]
             [nido.session.change :as change]
             [nido.test.repos :as repos]
             [nido.ui.chat-change :as chat-change]))
@@ -236,14 +237,14 @@
         (with-redefs [core/nido-root   (constantly home)
                       change/worktree  (fn [_ _] (str (fake-land!)))
                       clutch/child-env (constantly {"PATH" (str bin)})
-                      change/own-scope (constantly [])]
+                      kept-run/own-scope (constantly [])]
           (let [{:keys [log]} (change/publish! :p "s" "aaaaaaaaaaaaaaaa" (fn [_]))]
           (is (= -1 (exit-recorded log)) (slurp log))
             (is (str/includes? (slurp log) "could not be started"))))))
     (testing "a wrapper that never runs"
       (with-redefs [core/nido-root  (constantly home)
                     change/worktree (fn [_ _] (str (fake-land!)))
-                    change/own-scope (constantly ["false"])]
+                    kept-run/own-scope (constantly ["false"])]
         (let [{:keys [log]} (change/publish! :p "s" "bbbbbbbbbbbbbbbb" (fn [_]))]
           (is (= -1 (exit-recorded log)) (slurp log)))))
     (testing "a wrapper that is signalled while its landing runs"
@@ -296,7 +297,7 @@
                   "    os.kill(os.getpid(),signal.SIGTERM)\n"
                   "subprocess.Popen=P\n")
         _    (spit log "")
-        r    @(p/process ["python3" "-c" (str hook @#'change/own-session) log
+        r    @(p/process ["python3" "-c" (str hook @#'kept-run/own-session) log "publish"
                           "sh" "-c" "sleep 1; echo late; exit 4"]
                          {:out :append :out-file (fs/file log) :err :out})]
     ;; Long enough for a landing left running to print after the line.

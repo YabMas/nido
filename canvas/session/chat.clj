@@ -7,6 +7,7 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.integration.acp :as acp]
+            [canvas.platform.kept-run :as kept-run]
             [fukan.common.typing.malli]))
 
 (Module session-chat
@@ -104,8 +105,10 @@
    HIDES the revsets that say what a session has not landed and what it is landing, how a change
    is sealed (the working copy moves to a new change above it), how the worktree is brought onto
    main (a rebase that drops what main's content empties) or onto a named commit, and how such a
-   rebase is undone [rebase-is-undoable], how a revert is made, and that
-   publishing is the landing verb run as a process, told the sealed revision."
+   rebase is undone [rebase-is-undoable], how a revert is made, that publishing is the landing
+   verb, told the sealed revision and started through platform-kept-run under the label publish,
+   and where publish output is kept and which of it is kept. How the process is detached and its
+   exit line written are platform-kept-run's."
   (Operation pending
     "The change the session holds that origin's main does not — {:description :files :rev
      :conflicts}, :rev the revision it was read as, :conflicts the paths left conflicted — or nil. Given a sealed revision that is landing or has landed,
@@ -182,7 +185,8 @@
      its own, so the end of the process that publishes it — the dashboard the landing restarts or
      ends after its push — does not end it."
     {:signature [:=> [:catn [:project :any] [:session :string] [:rev :string] [:on-line :any]]
-                 [:map [:exit :int] [:log :string]]]})
+                 [:map [:exit :int] [:log :string]]]
+     :delegates [kept-run/start! kept-run/outcome]})
   (Operation latest-output
     "The path of the session's newest kept publish output, which a publish running now is writing,
      or nil when none is kept."
