@@ -1084,6 +1084,15 @@
 (deftest a-record-round-that-gave-something-up-says-so
   (is (= "weakened" (record-round-status [{:cites ["a"]}] [{:what :health-dropped :detail "d"}]))))
 
+(deftest a-record-round-whose-only-retreats-a-finding-ordered-or-the-amender-declared-continued
+  ;; The headline counts these as requested and declared, not as weakenings; the row agrees.
+  (is (= "continued" (record-round-status [{:cites ["a"]}]
+                                          [{:what :disjunct-lost :detail "d" :ordered true}
+                                           {:what :exception-added :detail "e" :declared true}])))
+  (is (= "weakened" (record-round-status [{:cites ["a"]}]
+                                         [{:what :disjunct-lost :detail "d" :ordered true}
+                                          {:what :health-dropped :detail "h"}]))))
+
 (deftest a-record-round-whose-judgement-the-ledger-refused-says-so
   ;; It read `clean` off its verdict, over a review no ledger entry holds.
   (let [refused {:message "Baseline-review stands on the goal at entry 1, which a later intent has replaced"

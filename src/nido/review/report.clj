@@ -4,7 +4,8 @@
    (apply-event). Pure — the report is kept as its loop stream's records, never as a file."
   (:require
    [clojure.string :as str]
-   [nido.coordinator.report :as creport]))
+   [nido.coordinator.report :as creport]
+   [nido.review.retreat :as retreat]))
 
 (def schema-version 1)
 
@@ -312,7 +313,10 @@
            (contains? #{nil "proceed"} (:recommend judge)))        "clean"
       (and amend (= "failed" (:status amend)))                     "amend-failed"
       (and amend (:unappended amend))                              "amend-refused"
-      (and amend (seq (:retreats amend)))                          "weakened"
+      ;; The headline's weakenings, and only those: a retreat a finding ordered, one the amender
+      ;; declared or one that relocated is counted beside them, never as one, and a round of
+      ;; only those reads as the round that continued.
+      (and amend (seq (retreat/unasked (:retreats amend))))        "weakened"
       (and judge amend)                                            "continued"
       judge                                                        "ended"
 
