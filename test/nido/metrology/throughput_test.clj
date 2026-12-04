@@ -1,0 +1,138 @@
+(ns nido.metrology.throughput-test
+  "The throughput reading from records stated here — admission lines, unit lifecycle events and
+   counter series — with every figure it gives checked against what those records say, and every
+   figure they cannot give read :unknown."
+  (:require
+   [babashka.fs :as fs]
+   [clojure.test :refer [deftest is testing]]
+   [nido.metrology.store :as store]
+   [nido.metrology.throughput :as sut]
+   [nido.platform.admission :as admission]))
+
+(def ^:private reading @#'sut/reading)
+
+(def ^:private s 1000)
+(def ^:private h (* 3600 s))
+(def ^:private from (* 1000 h))
+(def ^:private to (+ from (* 24 h)))
+
+(defn- scope [n] (str "nido-run-p:ws" n "-t-1-0123456789abcdef.scope"))
+
+(defn- adm [id unit at & {:as more}]
+  (merge {:id id :kind :agent-run :unit unit :at at :arrival (- at (* 10 s)) :nested? false} more))
+
+(defn- life [unit appeared vanished]
+  (cond-> [{:at appeared :unit unit :event :appeared}]
+    vanished (conj {:at vanished :unit unit :event :vanished})))
+
+(defn- counter [& tvs] (vec (for [[t v] (partition 2 tvs)] {:t t :v v})))
+
+(def ^:private records
+  (let [a (scope 1) b (scope 2) c (scope 3) d (scope 4) e (scope 5) f (scope 6) g (scope 7)]
+    {:from from :to to :now (+ to (* 2 h))
+     :admissions
+     [(adm "a" a (+ from h))                                 ; ends cleanly after 1h
+      (adm "b" b (+ from (* 2 h)))                           ; killed at its own cap
+      (adm "c" c (+ from (* 3 h)))                           ; gone; its slice counted a kill meanwhile
+      (adm "c2" c (+ from (* 3 h) s) :nested? true)          ; nested in c: never an allocation
+      (adm "d" d (+ from (* 4 h)))                           ; never read by a pass
+      (adm "e" e (+ from (* 5 h)) :kind :fukan)              ; shares its unit with e2
+      (adm "e2" e (+ from (* 5 h) s) :kind :fukan)
+      (adm "f" f (- to h))                                   ; still running when read
+      (adm "y" g (- from h))]                                ; admitted the day before, ends in it
+     :events
+     (concat (life (scope 1) (+ from h 15000) (+ from (* 2 h)))
+             (life (scope 2) (+ from (* 2 h) 15000) (+ from (* 3 h)))
+             (life (scope 3) (+ from (* 3 h) 15000) (+ from (* 3 h) (* 30 s)))
+             (life (scope 5) (+ from (* 5 h) 15000) (+ from (* 6 h)))
+             (life (scope 6) (- to h -15000) nil)
+             (life (scope 7) (- from h -15000) (+ from h))
+             (life "nido-run-p:wsX-t-1-aaaaaaaaaaaaaaaa.scope" (+ from (* 8 h)) (+ from (* 9 h))))
+     :series
+     {[(scope 1) :unit/oom-kills nil]  (counter (+ from h 15000) 0 (+ from (* 2 h) -15000) 0)
+      [(scope 1) :unit/oom-events nil] (counter (+ from h 15000) 0)
+      [(scope 2) :unit/oom-kills nil]  (counter (+ from (* 2 h) 15000) 0 (+ from (* 3 h) -15000) 3)
+      [(scope 2) :unit/oom-events nil] (counter (+ from (* 3 h) -15000) 1)
+      [(scope 3) :unit/oom-kills nil]  (counter (+ from (* 3 h) 15000) 0)
+      [(scope 5) :unit/oom-kills nil]  (counter (+ from (* 5 h) 15000) 0)
+      [(scope 7) :unit/oom-kills nil]  (counter (- from h -15000) 0 (+ from h -15000) 0)
+      ["nido-jobs.slice" :unit/oom-kills nil]
+      (counter from 4 (+ from (* 3 h)) 4 (+ from (* 3 h) (* 20 s)) 5 to 5)
+      ["nido-core.service" :unit/oom-kills nil] (counter from 0 (+ from (* 12 h)) 2 (- to s) 2)
+      ["host" :host/psi-memory-some-us nil] (counter from 0 (+ from (* 10 h)) (* 360 1000000))
+      ["host" :host/psi-cpu-some-us nil] (counter from 1000 (+ from (* 10 h)) 1000)}}))
+
+(deftest each-allocation-is-told-ended-killed-running-or-unknown
+  (let [r   (reading records)
+        row (fn [kind] (first (filter #(= kind (:kind %)) (:by r))))
+        ar  (row :agent-run)]
+    (is (= {:admitted 6 :ended 1 :killed-at-cap 1 :killed-outside-cap 0 :running 1 :unknown 3}
+           (select-keys ar [:admitted :ended :killed-at-cap :killed-outside-cap :running :unknown]))
+        "a ended; b killed at its cap; f running; c (its slice killed meanwhile), c2 (nested) and d
+         (never read) unknown — y was admitted the day before and is not this day's admission")
+    (is (= :unknown (:class ar)) "a log line states no class before phase 2")
+    (is (= {:admitted 2 :unknown 2} (select-keys (row :fukan) [:admitted :unknown]))
+        "two admissions sharing one scope: neither scope's life is its own")
+    (testing "wait from the log, run from admission to the scope's vanishing"
+      (is (= 10.0 (get-in ar [:wait-s :p50])))
+      (is (= 3 (get-in ar [:run-s :n])) "a, b and c have a seen end")
+      (is (= 3600.0 (get-in ar [:run-s :p50]))))))
+
+(deftest a-kill-outside-the-scopes-own-cap-is-told-apart
+  (let [u (scope 9)
+        r (reading {:from from :to to :now to
+                    :admissions [(adm "k" u (+ from h))]
+                    :events (life u (+ from h 15000) (+ from (* 2 h)))
+                    :series {[u :unit/oom-kills nil] (counter (+ from (* 2 h) -15000) 1)
+                             [u :unit/oom-events nil] (counter (+ from (* 2 h) -15000) 0)}})]
+    (is (= 1 (:killed-outside-cap (first (:by r)))))))
+
+(deftest littles-law-over-the-allocations-whose-span-is-known
+  (let [{:keys [allocations completed l lambda-per-hour w-s lambda-w]} (:little (reading records))]
+    (is (= 5 allocations) "a, b, c, y with a seen end and f running; the never-read and shared ones are not")
+    (is (= 4 completed) "a, b, c and y ended inside the day")
+    (is (< (Math/abs (- lambda-per-hour (/ 4 24.0))) 1e-9))
+    (is (number? w-s))
+    (is (number? l))
+    (is (number? lambda-w) "L and λW both given, so a person can compare them")))
+
+(deftest what-started-outside-admission-and-what-the-kernel-killed-in-services
+  (let [r (reading records)]
+    (is (= ["nido-run-p:wsX-t-1-aaaaaaaaaaaaaaaa.scope"] (get-in r [:unadmitted :jobs-slice-units]))
+        "a job scope that appeared in the day and no admission names")
+    (is (= :unknown (get-in r [:unadmitted :started-by-services])) "no launcher declared yet")
+    (is (= {"nido-core.service" 2} (:service-oom-kills r)))
+    (is (< (Math/abs (- 1.0 (get-in r [:pressure :memory-some :pct]))) 1e-9)
+        "360 s stalled over the 10 h the series covers: 1%")
+    (is (= 0.0 (get-in r [:pressure :cpu-some :pct])))))
+
+(deftest a-day-with-no-records-is-unknown-never-an-error
+  (let [r (reading {:from from :to to :now to :admissions [] :events [] :series {}})]
+    (is (= [] (:by r)))
+    (is (= :unknown (:little r)))
+    (is (= :unknown (:service-oom-kills r)))
+    (is (= {:memory-some :unknown :cpu-some :unknown} (:pressure r)))))
+
+(deftest a-day-is-read-from-the-store-and-the-log
+  (let [d    (str (fs/create-temp-dir))
+        unit (scope 1)
+        day  "2026-12-01"
+        [f]  (#'sut/day-bounds day)]
+    (try
+      (with-redefs [nido.platform.core/nido-home (constantly d)]
+        (with-redefs-fn {#'admission/*log-root* (constantly (fs/file d "log"))}
+          (fn []
+            (let [root (str (fs/path d "metrology"))
+                  t1   (+ f h)]
+              (store/append! root {:kind :fast :at t1 :covered #{unit}
+                                   :points [{:unit unit :metric :unit/oom-kills :t t1 :v 0}]})
+              (store/append! root {:kind :fast :at (+ t1 h) :covered #{} :points []})
+              (fs/create-dirs (fs/path d "log"))
+              (spit (str (fs/path d "log" (str (* 86400000 (quot t1 86400000)) ".edn")))
+                    (pr-str (adm "a" unit (- t1 s))) :append true)
+              (let [r (sut/day day)]
+                (is (= day (:day r)))
+                (is (= 1 (:admitted (first (:by r)))))
+                (is (= 1 (+ (:ended (first (:by r))) (:unknown (first (:by r)))))
+                    "its end is seen; with no slice counter recorded it cannot be called ended"))))))
+      (finally (fs/delete-tree d)))))
