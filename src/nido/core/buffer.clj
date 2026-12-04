@@ -275,7 +275,7 @@
                           (if refused?
                             (str ", and the landing stands refused. "
                                  "Whether a unit is directed to land is said under Recipe below, and only there: do what it says, "
-                                 "and where it says to direct no unit, direct none")
+                                 "and where it says to direct no unit, direct none, save a unit's rebase onto a moved main said under Rebase")
                             (str ". "
                                  "Direct it now, without asking anything: start_unit_turn on the open unit whose working copy holds the change, "
                                  "instructing it to run `bb --config ~/Code/nido/bb.edn nido:workstream:pr:land` in that working copy — "
@@ -306,6 +306,8 @@
                           "LAPSED before it happened: look at where it stands, and set another watch if you still wait on it"
                           (str "fired: " (describe-observed (:on item) (:observed item))
                                ". Act on it now")))
+    :main-moved    (str "nido observed " (:project item) "'s main move to " (:commit item)
+                        " (not the person's word; it owes no reply) — the rebase it owes is said under Rebase below")
     (pr-str kind)))
 
 (defn- recipe-running? [state]
@@ -356,7 +358,7 @@
                   "  They are asked to try again or send it back; their Land still stands.")
              (str "The landing was refused, and no Land of the person's is held for it, in these words:\n"
                   (quoted words) "\n  Landing it again is theirs, with Land."))
-           " Direct no unit."))))
+           " Direct no unit, save a unit's rebase onto a moved main said under Rebase, which is not this landing's."))))
 
 (defn- owed-direction
   "What the conductor is told the recipe owes now, from `owed` — `bb nido:owed`'s answer
@@ -373,7 +375,8 @@
        (str "  Owed: nothing — at " at ", and this arc is over.")
 
        person
-       (str "  Owed: " (name person) " — at " at ", and it is the person's to do. Direct no unit to do it.")
+       (str "  Owed: " (name person) " — at " at ", and it is the person's to do. Direct no unit to do it; "
+            "a unit's rebase onto a moved main said under Rebase is still directed.")
 
        (= :release mode)
        (str "  Owed: nothing — at " at ": the workstream is a release candidate, and the person lands it with Land.")
@@ -460,7 +463,7 @@
           (d/code-held state)
           [(str "Recipe: running, and the design is NOT cleared"
                 (if (seq recorded) (str " (recorded: " (str/join ", " (map name recorded)) ")") " (nothing recorded yet)")
-                ". Until it is, every unit turn runs read-only on the code, save the declaration dirs its session names — do not direct a unit to build.")
+                ". Until it is, every unit turn runs read-only on the code, save the declaration dirs its session names and a unit's owed rebase onto a moved main (said under Rebase) — do not direct a unit to build.")
            "  Direct units through what the recipe owes, in order: the intent (the person's to state: ask them, or for an :intent grant so a unit may write it), the baseline (the survey, written first and verified by no round of its own), the design (/design, judged and cleared by `bb nido:review:design`, whose round checks the survey claims the design rests on; the landing waits on premises it confirmed)."
            "  A product question is a design question: put it to the person while designing, never after building."]
 
@@ -481,8 +484,51 @@
       (and (recipe-running? state) (d/code-held state))
       (conj lines (str "  The landing was refused, in these words:\n" (quoted (get-in owed [:refusal :words])) "\n"
                        "  The refusal is worked only once the design clears: direct no unit to rebase, resolve or land it "
-                       "until then, whatever the person's Land and however many refusals stand in a row."))
+                       "until then, whatever the person's Land and however many refusals stand in a row — save a unit's "
+                       "rebase onto a moved main said under Rebase, which is not this refusal's and is directed all the same."))
       :else [(first lines) (refusal-direction owed (contains? (:grants state) :merge))])))
+
+(defn ^{:malli/schema [:=> [:cat :string :string] :string]} rebase-instructions
+  "What the turn started as a unit's rebase onto `project`'s main `onto` is told
+   [rebase-turn-contract]: rebase with nido's verb, resolve every conflict itself, run the checks,
+   record the rebase — and, when it cannot finish, abandon it and record the failure with its
+   reason, so it is not tried onto the same commit again — asking the person only when it can name
+   the done-when condition or design claim the move breaks."
+  [project onto]
+  (str "Rebase this working copy onto " onto ", the commit " project "'s main moved to. "
+       "1. Run `" d/rebase-verb "` here: it rebases the arc onto the commit the workstream owes and prints the conflicted paths. "
+       "2. Resolve every conflict yourself, keeping what the arc means on top of what the new main says. "
+       "3. Run the project's checks (in nido: `bb nido:test` and `bb nido:land:check`; elsewhere the project's own). "
+       "4. Record the rebase with `" d/rebase-verb " :record true`. "
+       "If it cannot finish — a conflict you cannot resolve, or checks that fail on the new main for a reason "
+       "that leaves the design intact, such as a broken main — abandon it and record the failure with `"
+       d/rebase-verb " :abandon true :reason \"<why>\"` before you end: the working copy returns to what it "
+       "was, and the rebase is not tried onto this commit again. "
+       "Ask the person through the core (mcp__nido__ask) instead — after `" d/rebase-verb " :abandon true` — "
+       "only when you can name, by id, the intent's done-when condition or the design claim that the conflicts "
+       "or the new main break, naming it in the ask; anything else you settle yourself."))
+
+(defn- rebase-lines
+  "What the conductor is told of the rebases its units owe [conductor-directs-the-rebase]: for
+   each unit `rebases-owed` names, the commit it owes, and either to start its next turn as the
+   rebase, before any other direction to it, or — while a turn of it is active — to direct nothing
+   to it and wait for that turn to end. Nothing when none is owed."
+  [state]
+  (when-let [owed (seq (d/rebases-owed state))]
+    (concat
+     ["" "Rebase:"]
+     (for [{:keys [unit project onto]} owed
+           :let [active (first (filter #(and (= unit (:unit %)) (d/active-statuses (:status %)))
+                                       (vals (:turns state))))]]
+       (if active
+         (str "- unit " unit " owes a rebase onto " onto ", " project "'s new main. A turn of it is "
+              (name (:status active)) " (" (:id active) "): direct nothing to that unit now and wait to hear "
+              "that turn end; the rebase is its next turn then. Never cancel the turn for it.")
+         (str "- unit " unit " owes a rebase onto " onto ", " project "'s new main. Start its next turn as that "
+              "rebase now, before any other direction to that unit and without asking the person: "
+              "start_unit_turn with rebase: true and these instructions:\n"
+              (quoted (rebase-instructions project onto)))))
+     ["  A rebase is never the person's to approve: never ask them whether to rebase."])))
 
 (def ^:private chat-rule
   "- The person's chat messages reach you as they decided, often passed on by the workstream's chat agent, which answers their questions itself; each is the person's word. Answer every chat message the person sent with reply_chat. What you settle in chat takes effect only through the same tools.")
@@ -524,6 +570,7 @@
    (for [u (sort-by :id (vals (:units state)))]
      (str "- " (:id u) " [" (name (:status u)) (when (:held? u) ", HELD")
           ", session " (name (get-in u [:session :status] :none)) "] in " (:project u) ": " (:goal u)))
+   (rebase-lines state)
    [""]
    (recipe-lines state owed)))
 
@@ -618,12 +665,12 @@
                             :properties {:unit {:type "string"} :project {:type "string"} :goal {:type "string"}}
                             :required ["unit" "project" "goal"]
                             :command (fn [{:keys [unit project goal]}] {:command :open-unit :unit unit :project project :goal goal})}
-   "start_unit_turn"       {:description "Start a unit's next turn: an agent working in the unit's session on `instructions`. While the recipe holds the workstream's design uncleared, the turn runs read-only on the code, save the declaration dirs its session names."
+   "start_unit_turn"       {:description "Start a unit's next turn: an agent working in the unit's session on `instructions`. While the recipe holds the workstream's design uncleared, the turn runs read-only on the code, save the declaration dirs its session names — and save the turn started with `rebase: true` on a unit that owes a rebase onto a moved main, which may resolve that rebase's conflicts."
                             :properties {:unit {:type "string"} :instructions {:type "string"}
-                                         :executor {:type "string"}}
+                                         :executor {:type "string"} :rebase {:type "boolean"}}
                             :required ["unit" "instructions"]
-                            :command (fn [{:keys [unit instructions executor]}]
-                                       {:command :start-turn :unit unit
+                            :command (fn [{:keys [unit instructions executor rebase]}]
+                                       {:command :start-turn :unit unit :rebase? (true? rebase)
                                         :turn (str unit "-" (subs (str (random-uuid)) 0 8))
                                         ;; No executor unless the conductor named one: the
                                         ;; runner's default runs the rest.

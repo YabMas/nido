@@ -535,3 +535,73 @@
     (testing "a watch on another workstream still lapses"
       (let [[f] (#'b/fires-due {"p/ws" {:state s :pos 4}} (+ t0 d/default-lapse-ms))]
         (is (= :lapsed (get-in f [:command :how])))))))
+
+;; ── the owed rebase onto a moved main [conductor-directs-the-rebase] [rebase-turn-contract] ──
+
+(defn- rebasing-ws
+  "A recorded workstream with unit u1 in project p, its session ready, and p's main noted at c1."
+  [& more]
+  (state-after (concat [{:command :create-workstream :identity {:project :nido :external-refs [] :created-at "2026-12-04T00:00:00Z"}}
+                        {:command :open-unit :unit "u1" :project "p" :goal "g" :session-cwd "/w"}
+                        {:command :note-main-moved :project "p" :commit "c1" :observed-at 10 :holding []}]
+                       more)))
+
+(deftest a-unit-owing-a-rebase-is-directed-to-it-as-its-next-turn
+  (let [t (b/brief "nido/ws" (rebasing-ws) [])]
+    (is (re-find #"Rebase:" t))
+    (is (re-find #"unit u1 owes a rebase onto c1, p's new main\. Start its next turn as that rebase now, before any other direction to that unit" t))
+    (is (re-find #"start_unit_turn with rebase: true" t))
+    (is (re-find #"never ask them whether to rebase" t))
+    (testing "the turn's instructions carry the whole contract"
+      (doseq [re [#"nido:workstream:rebase`" #"Resolve every conflict yourself" #"Run the project's checks"
+                  #":record true" #":abandon true :reason" #"not tried onto this commit again"
+                  #"only when you can name, by id, the intent's done-when condition or the design claim"]]
+        (is (re-find re t) (str re))))
+    (testing "the :main-moved item says what it is and points at the rebase"
+      (let [s (rebasing-ws)
+            t (b/brief "nido/ws" s (vals (:inbox s)))]
+        (is (re-find #"nido observed p's main move to c1 .*said under Rebase below" t))))))
+
+(deftest a-unit-whose-turn-is-active-is-left-to-finish-it
+  (doseq [[label more] [["running" [{:command :start-turn :turn "t1" :unit "u1" :spec spec}]]
+                        ["asked"   [{:command :start-turn :turn "t1" :unit "u1" :spec spec}
+                                    {:command :record-outcome :turn "t1" :outcome :asked
+                                     :call {:id "c" :question "Go?" :explored "x"
+                                            :options [{:option "A" :consequence "x"}]}}]]]]
+    (let [t (b/brief "nido/ws" (apply rebasing-ws more) [])]
+      (is (re-find #"A turn of it is \w+ \(t1\): direct nothing to that unit now and wait to hear that turn end" t) label)
+      (is (not (re-find #"start_unit_turn with rebase: true" t)) label))))
+
+(deftest no-rebase-is-said-of-a-unit-that-owes-none
+  (let [t (b/brief "nido/ws" (rebasing-ws {:command :note-main-moved :project "p" :commit "c2"
+                                            :observed-at 20 :holding ["u1"]}) [])]
+    (is (not (re-find #"Rebase:" t)))
+    (is (not (re-find #"owes a rebase" t)))))
+
+(deftest a-held-or-refused-workstream-still-directs-the-rebase
+  (let [add (fn [s kind] (first (d/step s {:command :append-entry :after (d/latest-seq s)
+                                           :row {:kind kind :at "t" :ext "edn"} :content "{}"})))
+        held (reduce add (rebasing-ws) [:activated :design])
+        refused {:at :landing-refused :stage :landing-refused :mode :human :person :landing-refused
+                 :refusal {:words "main moved" :in-a-row 3 :row [{:words "main moved"}]}}]
+    (testing "held: the read-only line excepts the owed rebase, and the rebase is directed"
+      (let [t (b/brief "nido/ws" held [])]
+        (is (re-find #"save the declaration dirs its session names and a unit's owed rebase onto a moved main" t))
+        (is (re-find #"start_unit_turn with rebase: true" t))))
+    (testing "held under a refused landing: the no-rebase line excepts the owed main rebase"
+      (let [t (b/brief "nido/ws" held [] refused)]
+        (is (re-find #"direct no unit to rebase, resolve or land it until then.*save a unit's rebase onto a moved main" t))
+        (is (re-find #"start_unit_turn with rebase: true" t))))
+    (testing "the person's move at a refused landing: every direct-no-unit line excepts it"
+      (let [cleared (reduce add (rebasing-ws) [:activated :design :design-cleared])
+            t       (b/brief "nido/ws" cleared [] refused)]
+        (is (re-find #"Direct no unit, save a unit's rebase onto a moved main said under Rebase" t))
+        (is (re-find #"start_unit_turn with rebase: true" t))
+        (doseq [line (str/split-lines t)
+                :when (re-find #"(?i)direct no unit" line)]
+          (is (re-find #"rebase onto a moved main" line) line))))))
+
+(deftest start-unit-turn-marks-the-rebase-only-when-asked
+  (let [cmd (:command (get @#'b/tools "start_unit_turn"))]
+    (is (true? (:rebase? (cmd {:unit "u1" :instructions "i" :rebase true}))))
+    (is (false? (:rebase? (cmd {:unit "u1" :instructions "i"}))))))
