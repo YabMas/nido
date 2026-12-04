@@ -16,9 +16,14 @@
   "bb-task entry points for the workstream ledger: append an entry, advance the"
   (Operation rebase*
     "The unit's seat verb for a rebase onto the main its workstream owes it, run in the unit's
-     working copy: rebase and print the conflicted paths; abandon on request; record on request,
-     only once the working copy holds the owed commit with no conflicts [rebase-recorded-by-the-unit]."
-    {:signature [:=> [:catn [:opts :map]] :any]})
+     working copy, one step a call, answering and printing that step's outcome — a failure named in
+     it, never thrown [rebase-recorded-by-the-unit]."
+    {:signature [:=> [:catn [:opts :map]]
+                 [:or [:map [:conflicts [:vector :string]]]
+                      [:map [:restored :string]]
+                      [:map [:recorded :keyword]]
+                      [:map [:refused :string]]
+                      [:map [:failed :string]]]]})
   (Operation entry-add*
     "Append one entry. The body comes from :file when given, else :content — the"
     {:signature [:=> [:catn [:opts [:* :any]]] :any]})

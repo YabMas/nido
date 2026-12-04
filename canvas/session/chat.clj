@@ -135,17 +135,28 @@
     {:signature [:=> [:catn [:project :any] [:session :string]] [:vector :string]]})
   (Operation holds?
     "Whether the session's working copy already contains `commit`, fetching it first when the
-     repository does not know it."
-    {:signature [:=> [:catn [:project :any] [:session :string] [:commit :string]] :boolean]})
+     repository does not know it — {:holds? b}, or {:failed reason} when the fetch or the read
+     fails, never a throw."
+    {:signature [:=> [:catn [:project :any] [:session :string] [:commit :string]]
+                 [:or [:map [:holds? :boolean]] [:map [:failed :string]]]]})
   (Operation rebase-onto!
     "Bring the session's unlanded arc onto the named commit — in a jj workspace or a plain git
-     worktree — and answer the paths left conflicted, empty when none. Never onto origin's main by
+     worktree — answering {:conflicts paths}, the paths left conflicted in its own commits, empty
+     when none, or {:failed reason} when it could not, never a throw. While an earlier
+     rebase-onto! of the session is not abandoned and its own commits still hold conflicts it
+     left, a rebase onto a commit the working copy does not hold answers {:failed reason},
+     changing nothing and keeping the record of that earlier rebase. Never onto origin's main by
      another name: the commit it is handed is the one it rebases onto."
-    {:signature [:=> [:catn [:project :any] [:session :string] [:commit :string]] [:vector :string]]})
+    {:signature [:=> [:catn [:project :any] [:session :string] [:commit :string]]
+                 [:or [:map [:conflicts [:vector :string]]] [:map [:failed :string]]]]})
   (Operation abandon-rebase!
-    "Return the session's arc to the commits it had before its last rebase-onto!, changing no
-     other workspace or worktree of the repository; answers the commit that rebase tried."
-    {:signature [:=> [:catn [:project :any] [:session :string]] :any]})
+    "Return the session's arc to the commits it had before its last rebase-onto!, and put each
+     other workspace whose working copy that rebase carried along, and that still stands where the
+     rebase put it, back on the commit it had; it changes no other workspace or worktree of the
+     repository — {:restored commit}, the commit that rebase tried, only once the arc holds those
+     commits again, else {:failed reason}, never a throw."
+    {:signature [:=> [:catn [:project :any] [:session :string]]
+                 [:or [:map [:restored :string]] [:map [:failed :string]]]]})
   (Operation revert!
     "Throw the session's unlanded change away, leaving its working copy empty on origin's main."
     {:signature [:=> [:catn [:project :any] [:session :string]] :any]})
