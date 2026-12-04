@@ -82,6 +82,11 @@
    :agent/cache-read-tokens    {:layer :agent :kind :counter :uom "tokens" :label "the model that spent them" :source "Claude transcripts: message.usage cache_read_input_tokens; Codex rollouts: cached_input_tokens"}
    :agent/cache-write-tokens   {:layer :agent :kind :counter :uom "tokens" :label "the model that spent them" :source "Claude transcripts: message.usage cache_creation_input_tokens; Codex rollouts: cache_write_input_tokens, where the rollout carries it"}
    :agent/busy-ms              {:layer :agent :kind :counter :uom "ms" :source "the conversation's message timestamps, in time order: the sum of every gap between consecutive ones shorter than 5 minutes"}
+   :agent/conversation-input-tokens       {:layer :agent :kind :counter :uom "tokens" :source "under the conversation's unit: the input tokens of every unit of the conversation, its subagents' included, every model summed — each message once, by its id, across all of its files"}
+   :agent/conversation-output-tokens      {:layer :agent :kind :counter :uom "tokens" :source "as :agent/conversation-input-tokens, of output tokens"}
+   :agent/conversation-cache-read-tokens  {:layer :agent :kind :counter :uom "tokens" :source "as :agent/conversation-input-tokens, of cache-read tokens"}
+   :agent/conversation-cache-write-tokens {:layer :agent :kind :counter :uom "tokens" :source "as :agent/conversation-input-tokens, of cache-write tokens"}
+   :agent/conversation-busy-ms {:layer :agent :kind :counter :uom "ms" :source "under the conversation's unit: the busy ms of every unit of the conversation, its subagents' included, summed"}
    :agent/first-message-ms     {:layer :agent :kind :gauge :uom "epoch ms" :source "the conversation's earliest message timestamp"}
    :agent/pass                 {:layer :agent :kind :gauge :uom "epoch ms" :source "one point per :agents pass, under unit agent-pass, whose value is the pass's own time"}})
 
@@ -667,6 +672,24 @@
              (catch Exception _ nil))
         "unknown")))
 
+(def ^:private conversation-metric
+  {:agent/input-tokens :agent/conversation-input-tokens :agent/output-tokens :agent/conversation-output-tokens
+   :agent/cache-read-tokens :agent/conversation-cache-read-tokens
+   :agent/cache-write-tokens :agent/conversation-cache-write-tokens
+   :agent/busy-ms :agent/conversation-busy-ms})
+
+(defn- with-conversation-totals
+  "`pts`, one conversation's points at `t`, with the conversation's totals under its `unit`: each
+   kind of token over every unit and model the points carry, and their busy ms — what the
+   conversation spent, whichever unit or model a message is counted under at this pass, so a
+   message whose unit or model changes between passes moves within the totals and never adds to
+   them."
+  [unit pts t]
+  (when (seq pts)
+    (concat pts
+            (for [gm (sort-by str (set (vals conversation-metric)))]
+              (point unit gm t (reduce + 0 (keep #(when (= gm (conversation-metric (:metric %))) (:v %)) pts)))))))
+
 (defn- claude-points
   "One Claude conversation's points at `t`: a message whose id a subagent file holds is that
    subagent's — the first, by agent id, that holds it — and never its parent's."
@@ -690,7 +713,9 @@
         msgs (apply dissoc all claimed)
         units (cond-> sub-units
                 (seq mains) (conj [(conversation-unit :claude id) (vals all) (vals msgs) (mapcat :ts mains)]))]
-    (mapcat (fn [[unit held usages ts]] (conversation-points unit held usages ts t)) units)))
+    (with-conversation-totals (conversation-unit :claude id)
+      (mapcat (fn [[unit held usages ts]] (conversation-points unit held usages ts t)) units)
+      t)))
 
 (def ^:private rollout-id-re
   #"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$")
@@ -737,10 +762,12 @@
         ;; held: every usage the rollouts carry, covered token_counts included, and each one no
         ;; model named under "unknown" too, so a label a pass counted under reads 0 when its
         ;; usage is counted under another.
-        (conversation-points (conversation-unit :codex id)
-                             (concat (map fill held) (filter (comp nil? :model) held))
-                             (map fill (concat (vals records) fallback))
-                             (mapcat :ts ds) t)))))
+        (with-conversation-totals (conversation-unit :codex id)
+          (conversation-points (conversation-unit :codex id)
+                               (concat (map fill held) (filter (comp nil? :model) held))
+                               (map fill (concat (vals records) fallback))
+                               (mapcat :ts ds) t)
+          t)))))
 
 (defn ^{:malli/schema [:=> [:cat [:map [:claude {:optional true} :string] [:codex {:optional true} :string]]
                             [:maybe :int] :int]

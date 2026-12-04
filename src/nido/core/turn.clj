@@ -187,29 +187,39 @@
 (defn ^{:malli/schema [:=> [:cat :string :string :string]
                        [:map [:conversation [:maybe :string]]
                         [:runs [:vector [:map [:run :int] [:launched-ms [:maybe :int]]
-                                         [:last-write-ms [:maybe :int]] [:asked? :boolean]]]]]]}
+                                         [:last-write-ms [:maybe :int]] [:asked? :boolean]]]]
+                        [:unreadable [:vector [:map [:file :string] [:why :string]]]]]]}
   run-facts
   "Turn `turn` of workstream `ws` under turns root `root`, as its directory holds it: the
    conversation the executor ran it in (nil where it kept none), and each run in run order — when
    it was launched, when its output was last written, and whether it ended asking. A run ended
    asking when the outcome kept for it is `asked`, or when a later run of the turn exists, since
-   only an asked turn is resumed. Whatever the directory lacks reads nil; it never throws."
+   only an asked turn is resumed. Whatever the directory lacks reads nil; a file it holds that does
+   not read reads nil too and is named under :unreadable — its path in the turn's directory and
+   why — so a reader can say what it could not tell. It never throws."
   [root ws turn]
   (let [tdir (turn-dir root ws turn)
         nums (->> (or (try (.listFiles (io/file tdir)) (catch Exception _ nil)) [])
                   (keep run-number) sort vec)
         last-n (peek nums)
         mtime (fn [^File f] (try (when (.exists f) (.lastModified f)) (catch Exception _ nil)))
-        kept (fn [f parse] (try (read-kept f parse) (catch Throwable _ nil)))]
-    {:conversation (kept (conversation-file tdir) identity)
-     :runs (mapv (fn [n]
-                   (let [rdir (run-dir tdir n)]
-                     {:run n
-                      :launched-ms (kept (launched-file rdir) parse-long)
-                      :last-write-ms (mtime (io/file rdir "out"))
-                      :asked? (boolean (or (not= n last-n)
-                                           (= :asked (kept (outcome-file rdir) keyword))))}))
-                 nums)}))
+        bad (atom [])
+        kept (fn [^File f parse]
+               (try (when (.exists f) (some-> (slurp f) str/trim not-empty parse))
+                    (catch Throwable t
+                      (swap! bad conj {:file (str (.relativize (.toPath (io/file tdir)) (.toPath f)))
+                                       :why (or (ex-message t) (.getSimpleName (class t)))})
+                      nil)))
+        facts {:conversation (kept (conversation-file tdir) identity)
+               :runs (mapv (fn [n]
+                             (let [rdir (run-dir tdir n)]
+                               {:run n
+                                :launched-ms (kept (launched-file rdir) parse-long)
+                                :last-write-ms (mtime (io/file rdir "out"))
+                                :asked? (boolean (or (not= n last-n)
+                                                     (= :asked (kept (outcome-file rdir) keyword))))}))
+                           nums)}]
+    (assoc facts :unreadable @bad)))
 
 (defn- lock-free?
   "Whether no process holds the run's lock: true once the run has ended."

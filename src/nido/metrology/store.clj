@@ -117,7 +117,9 @@
 (defn- unit-lines
   "The rows of the segment at `path` whose unit begins with `prefix`, parsed with `parse`: every
    other row is passed over before it is parsed, so a reader of a few series does not pay for the
-   machine's. Not kept in the parse cache — the rows a prefix keeps are a reader's, not the file's."
+   machine's. Not kept in the parse cache — the rows a prefix keeps are a reader's, not the file's.
+   A kept row that does not parse throws, naming the segment and the row: a reader of a few series
+   reads them whole or says it could not, never a part of them as if it were all."
   [path parse prefix]
   (let [f (java.io.File. ^String path)
         pre (str prefix)]
@@ -126,7 +128,11 @@
         (into [] (keep (fn [^String l]
                          (let [i (.indexOf l "\t")]
                            (when (and (pos? i) (.startsWith l pre (inc i)))
-                             (try (parse l) (catch Exception _ nil))))))
+                             (try (parse l)
+                                  (catch Exception e
+                                    (throw (ex-info (str "segment " path " holds a row that does not parse: "
+                                                         (pr-str l))
+                                                    {:path path :row l} e))))))))
               (line-seq r)))
       [])))
 

@@ -28,7 +28,8 @@
       (put! root "ws-1" "t-1" "run-2" "outcome" "completed")
       (is (= {:conversation "conv-abc"
               :runs [{:run 1 :launched-ms 1000 :last-write-ms 2000 :asked? true}
-                     {:run 2 :launched-ms 3000 :last-write-ms 4000 :asked? false}]}
+                     {:run 2 :launched-ms 3000 :last-write-ms 4000 :asked? false}]
+              :unreadable []}
              (turn/run-facts root "ws-1" "t-1"))
           "a run a later one resumes asked; the last run asked only as its kept outcome says"))))
 
@@ -38,7 +39,8 @@
       (put! root "ws-1" "t-2" "run-1" "launched" "1000")
       (put! root "ws-1" "t-2" "run-1" "outcome" "asked")
       (is (= {:conversation nil
-              :runs [{:run 1 :launched-ms 1000 :last-write-ms nil :asked? true}]}
+              :runs [{:run 1 :launched-ms 1000 :last-write-ms nil :asked? true}]
+              :unreadable []}
              (turn/run-facts root "ws-1" "t-2"))
           "no conversation kept and no output written read nil"))))
 
@@ -46,17 +48,25 @@
   (with-root
     (fn [root]
       (testing "no turn directory at all"
-        (is (= {:conversation nil :runs []} (turn/run-facts root "ws-none" "t-none"))))
+        (is (= {:conversation nil :runs [] :unreadable []} (turn/run-facts root "ws-none" "t-none"))))
       (testing "a run directory holding nothing, beside entries that are not runs"
         (fs/create-dirs (io/file root "ws-1" "t-3" "run-1"))
         (put! root "ws-1" "t-3" "run-x" "launched" "5")
         (put! root "ws-1" "t-3" "launched" "garbage")
         (is (= {:conversation nil
-                :runs [{:run 1 :launched-ms nil :last-write-ms nil :asked? false}]}
+                :runs [{:run 1 :launched-ms nil :last-write-ms nil :asked? false}]
+                :unreadable []}
                (turn/run-facts root "ws-1" "t-3"))))
       (testing "an unparseable launch time reads nil rather than throwing"
         (put! root "ws-1" "t-4" "run-1" "launched" "not-a-number")
-        (is (nil? (-> (turn/run-facts root "ws-1" "t-4") :runs first :launched-ms)))))))
+        (is (nil? (-> (turn/run-facts root "ws-1" "t-4") :runs first :launched-ms))))
+      (testing "a kept file that does not read reads nil, and is named with why"
+        (fs/create-dirs (io/file root "ws-1" "t-6" "claude-session-id"))
+        (put! root "ws-1" "t-6" "run-1" "launched" "9")
+        (let [f (turn/run-facts root "ws-1" "t-6")]
+          (is (nil? (:conversation f)))
+          (is (= ["claude-session-id"] (map :file (:unreadable f))))
+          (is (string? (:why (first (:unreadable f))))))))))
 
 (deftest runs-are-in-run-order-not-name-order
   (with-root
@@ -71,5 +81,6 @@
       ;; The runner names a turn's directory by the core's key for its workstream, encoded.
       (put! root "nido%2Fws-1" "t-1" "claude-session-id" "conv-k")
       (put! root "nido%2Fws-1" "t-1" "run-1" "launched" "7")
-      (is (= {:conversation "conv-k" :runs [{:run 1 :launched-ms 7 :last-write-ms nil :asked? false}]}
+      (is (= {:conversation "conv-k" :runs [{:run 1 :launched-ms 7 :last-write-ms nil :asked? false}]
+              :unreadable []}
              (turn/run-facts root "nido/ws-1" "t-1"))))))

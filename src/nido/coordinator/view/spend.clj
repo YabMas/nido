@@ -106,37 +106,67 @@
                       :busy-ms (increase (:busy-ms prev) (:busy-ms cur))}))))
          vec)))
 
-(defn- carry-moves
-  "One conversation family's changes at one pass — the conversation's and its subagents' — with
-   what a counter lost carried against what the others gained: a message one pass read in the
-   parent's file and the next in a subagent's moves its tokens from one unit to the other, and is
-   spent once. Answers each change's increases alone."
-  [changes]
-  (let [ks (distinct (mapcat (comp keys :tokens) changes))
-        moved (into {} (map (fn [k] [k (reduce + 0 (keep #(let [d (get-in % [:tokens k] 0)] (when (neg? d) (- d))) changes))])) ks)]
-    (second
-     (reduce (fn [[left out] ch]
-               (let [[left tk] (reduce (fn [[left tk] k]
-                                         (let [d (get-in ch [:tokens k] 0)
-                                               c (min (max d 0) (left k))]
-                                           [(update left k - c) (cond-> tk (pos? (- d c)) (assoc k (- d c)))]))
-                                       [left {}] ks)]
-                 [left (conj out (assoc ch :tokens tk))]))
-             [moved []]
-             (sort-by :unit changes)))))
+(defn- allocate
+  "Deal `g` out over `xs` — [key n] with n positive — in their order, each taking what it rose by
+   until `g` is spent: {key share}, the shares summing to the lesser of `g` and the rises."
+  [g xs]
+  (second (reduce (fn [[left out] [k n]]
+                    (let [c (min n left)]
+                      [(- left c) (cond-> out (pos? c) (assoc k c))]))
+                  [(max 0 g) {}] xs)))
+
+(defn- family-events
+  "One conversation family's changes at one pass — the conversation's and its subagents', and its
+   totals' where it has them — as spend events. What the family spent is the rise of its totals,
+   per kind over every unit and model, and of their busy time: a message whose unit, agent type
+   or model changed between passes moves within the totals and adds nothing, wherever its old
+   counter was left. That rise is dealt out over the units and models whose counters rose, so no
+   event says more than its counter rose by. A family with no totals spends what its counters
+   rose by, less what they fell by."
+  [changes total-changes]
+  (let [nets (reduce (fn [m ch]
+                       (reduce (fn [m [k d]] (update m [(:unit ch) k] (fnil + 0) d))
+                               (update m [(:unit ch) :busy] (fnil + 0) (:busy-ms ch))
+                               (:tokens ch)))
+                     (sorted-map-by (fn [a b] (compare (str a) (str b))))
+                     changes)
+        rises (fn [pick] (filter (fn [[[_ k] d]] (and (pick k) (pos? d))) nets))
+        total (fn [kind] (reduce + 0 (keep #(get-in % [:tokens [kind "*"]]) total-changes)))
+        g-tok (fn [kind] (if (seq total-changes)
+                           (total kind)
+                           (reduce + 0 (keep (fn [[[_ k] d]] (when (and (vector? k) (= kind (first k))) d)) nets))))
+        g-busy (if (seq total-changes)
+                 (reduce + 0 (map :busy-ms total-changes))
+                 (reduce + 0 (keep (fn [[[_ k] d]] (when (= :busy k) d)) nets)))
+        shares (merge (into {} (mapcat (fn [kind] (allocate (g-tok kind) (rises #(and (vector? %) (= kind (first %)))))))
+                            token-kinds)
+                      (allocate g-busy (rises #{:busy})))
+        at (:at (first changes))]
+    (for [unit (distinct (map :unit changes))
+          :let [tk (into {} (keep (fn [[[u k] n]] (when (and (= u unit) (vector? k)) [k n]))) shares)
+                busy (get shares [unit :busy] 0)]
+          :when (or (seq tk) (pos? busy))]
+      {:unit unit :at at :tokens tk :busy-ms busy})))
 
 (defn- spend-events
   "Every conversation's spend events — {:unit :at :tokens :busy-ms} — one per point in the window
-   that spent anything, each the increase of its counters since the point before it, a move
-   between a conversation's units carried (`carry-moves`)."
+   that spent anything, its family's spend at that pass dealt out (`family-events`)."
   [conversations since]
-  (->> (mapcat #(changes-of % since) conversations)
-       (group-by (juxt :family :at))
-       vals
-       (mapcat carry-moves)
-       (keep (fn [e] (when (or (seq (:tokens e)) (pos? (:busy-ms e))) (dissoc e :family))))
-       (sort-by (juxt :unit :at))
-       vec))
+  (let [family (fn [c] [(:provider c) (or (:parent c) (:conversation c))])
+        first-at (update-vals (group-by family conversations)
+                              (fn [cs] (some->> cs (keep :first-message-at) seq (apply min))))
+        totals (for [c conversations :when (:totals c)
+                     ch (changes-of {:before (get-in c [:totals :before]) :points (get-in c [:totals :points])
+                                     :first-message-at (first-at (family c)) :unit (:unit c)
+                                     :provider (:provider c) :conversation (:conversation c)}
+                                    since)]
+                 ch)
+        totals-at (group-by (juxt :family :at) totals)]
+    (->> (mapcat #(changes-of % since) conversations)
+         (group-by (juxt :family :at))
+         (mapcat (fn [[k chs]] (family-events chs (get totals-at k))))
+         (sort-by (juxt :unit :at))
+         vec)))
 
 ;; ── owners ───────────────────────────────────────────────────────────────────
 
@@ -531,11 +561,52 @@
 
 (defn- ms-of [iso-str] (try (.toEpochMilli (java.time.Instant/parse (str iso-str))) (catch Exception _ nil)))
 
+(def ^:private total-metric
+  {:agent/conversation-input-tokens :input :agent/conversation-output-tokens :output
+   :agent/conversation-cache-read-tokens :cache-read :agent/conversation-cache-write-tokens :cache-write})
+
+(defn- counters
+  "One unit's counters as `key-of` ([metric label] → a token key, or nil) and `busy` name them:
+   its last before the window, {:at :tokens :busy-ms}, and one point per pass in the window, oldest
+   first — a counter a pass did not carry kept at its last value."
+  [bf sr key-of busy]
+  (let [counter-m? (fn [m label] (or (key-of m label) (= busy m)))
+        state  (fn [acc [[_ metric label] p]]
+                 (if-let [k (key-of metric label)]
+                   (assoc-in acc [:tokens k] (value-of p))
+                   (if (= busy metric) (assoc acc :busy-ms (value-of p)) acc)))
+        bf     (filter (fn [[[_ m l]]] (counter-m? m l)) bf)
+        before* (when (seq bf)
+                  (-> (reduce state {:tokens {} :busy-ms 0} bf)
+                      (assoc :at (apply max (map (comp :t val) bf)))
+                      (update :busy-ms long)))
+        at-t   (->> (for [[[_ m l :as k] ps] sr :when (counter-m? m l), p ps] [(:t p) [k p]])
+                    (group-by first) (sort-by key))
+        pt     (fn [t acc] {:at t :tokens (update-vals (:tokens acc) long) :busy-ms (long (:busy-ms acc 0))})
+        start  (or (some-> before* (dissoc :at)) {:tokens {} :busy-ms 0})
+        ;; A bucket's :last is its counters at its last pass. The unit's first pass in its
+        ;; first bucket is the earliest :first-t of its counters there; the counters read
+        ;; at that pass, each at its :first, are kept as a point of their own, and a
+        ;; counter first read at a later pass is not in it — so the spend between that
+        ;; pass and the bucket's last is never taken for spend before the series.
+        [t0 kps0] (first at-t)
+        firsts  (filter (fn [[_ [_ p]]] (:first-t p)) kps0)
+        pass0   (some->> firsts (map (fn [[_ [_ p]]] (:first-t p))) seq (apply min))
+        initial (when pass0
+                  (pt t0 (reduce state start (keep (fn [[_ [k p]]] (when (= pass0 (:first-t p)) [k {:v (:first p)}]))
+                                                   firsts))))]
+    {:before (some-> before* (update :tokens update-vals long))
+     :points (into (if initial [initial] [])
+                   (map (fn [[t acc]] (pt t acc)))
+                   (rest (reductions (fn [[_ cur] [t kps]] [t (reduce state cur (map second kps))])
+                                     [nil start] at-t)))}))
+
 (defn- agent-series
   "Every agent conversation `span` (a `store/read-span` answer) holds a point of, as AgentSeries:
    its unit read back by `sample/agent-unit`, its last counters before the window, and its
    cumulative counters at each pass in the window — a counter a pass did not carry kept at its
-   last value, so a model that pass left out is never read as reset."
+   last value, so a model that pass left out is never read as reset — and, for a conversation, its
+   totals over all of its units and models alike, under :totals with every model as \"*\"."
   [{:keys [series before]}]
   (let [by-unit (group-by (fn [[[u]]] u) (concat series (map (fn [[k p]] [k [p]]) before)))
         units   (keep (fn [u] (when-let [id (sample/agent-unit u)] [u id])) (keys by-unit))]
@@ -544,51 +615,21 @@
            :let [mine   (fn [m] (filter (fn [[[uu]]] (= u uu)) m))
                  bf     (mine before)
                  sr     (mine series)
-                 state  (fn [acc [[_ metric label] p]]
-                          (cond
-                            (token-metric metric) (assoc-in acc [:tokens [(token-metric metric) (str label)]] (value-of p))
-                            (= :agent/busy-ms metric) (assoc acc :busy-ms (value-of p))
-                            :else acc))
-                 before* (when (seq (filter (fn [[[_ m]]] (or (token-metric m) (= :agent/busy-ms m))) bf))
-                           (-> (reduce state {:tokens {} :busy-ms 0} bf)
-                               (assoc :at (apply max (map (comp :t val) bf)))
-                               (update :busy-ms long)))
-                 at-t   (->> (for [[k ps] sr, p ps] [(:t p) [k p]])
-                             (group-by first) (sort-by key))
-                 counter? (fn [kps] (some (fn [[_ [[_ m]]]] (or (token-metric m) (= :agent/busy-ms m))) kps))
-                 pt     (fn [t acc] {:at t :tokens (update-vals (:tokens acc) long) :busy-ms (long (:busy-ms acc 0))})
-                 start  (or (some-> before* (dissoc :at)) {:tokens {} :busy-ms 0})
-                 ;; A bucket's :last is its counters at its last pass. The unit's first pass in its
-                 ;; first bucket is the earliest :first-t of its counters there; the counters read
-                 ;; at that pass, each at its :first, are kept as a point of their own, and a
-                 ;; counter first read at a later pass is not in it — so the spend between that
-                 ;; pass and the bucket's last is never taken for spend before the series.
-                 [t0 kps0] (first at-t)
-                 firsts  (filter (fn [[_ [[_ m] p]]] (and (:first-t p) (or (token-metric m) (= :agent/busy-ms m)))) kps0)
-                 pass0   (some->> firsts (map (fn [[_ [_ p]]] (:first-t p))) seq (apply min))
-                 initial (when pass0
-                           (pt t0 (reduce state start (keep (fn [[_ [k p]]] (when (= pass0 (:first-t p)) [k {:v (:first p)}]))
-                                                            firsts))))
-                 points (second
-                         (reduce (fn [[cur out] [t kps]]
-                                   (let [nxt (reduce state cur (map second kps))]
-                                     (if (counter? kps)
-                                       [nxt (conj out (pt t nxt))]
-                                       [nxt out])))
-                                 [start (if initial [initial] [])]
-                                 at-t))
+                 own    (counters bf sr (fn [m label] (when-let [k (token-metric m)] [k (str label)])) :agent/busy-ms)
+                 totals (counters bf sr (fn [m _] (when-let [k (total-metric m)] [k "*"])) :agent/conversation-busy-ms)
                  first-msg (some->> (concat (mine series) (map (fn [[k p]] [k [p]]) bf))
                                     (filter (fn [[[_ m]]] (= :agent/first-message-ms m)))
                                     (mapcat (fn [[_ ps]] (map value-of (if (map? ps) [ps] ps))))
                                     seq (apply min) long)]]
        (merge {:unit u :provider (:provider id)
                :first-message-at first-msg
-               :before (some-> before* (update :tokens update-vals long))
-               :points points}
+               :before (:before own)
+               :points (:points own)}
               (if (:parent id)
                 {:kind :subagent :conversation (:conversation id) :parent (:parent id)
                  :agent-type (:agent-type id) :agent-id (:agent-id id)}
-                {:kind :conversation :conversation (:conversation id)}))))))
+                (cond-> {:kind :conversation :conversation (:conversation id)}
+                  (or (:before totals) (seq (:points totals))) (assoc :totals totals))))))))
 
 (defn- pass-at
   "The time of the pass an `agent-pass` point marks — the value the pass wrote, its own time, never
@@ -627,12 +668,14 @@
 
 (defn- turn-fact
   "A core turn as a TurnFact, with ::untimed — how many of its runs record no launch time and so
-   are no run of it — for gather to list before the fact leaves it."
-  [{:keys [project ws turn unit status conversation runs]}]
+   are no run of it — and ::unread — the files of its directory that did not read — for gather to
+   list before the fact leaves it."
+  [{:keys [project ws turn unit status conversation runs unreadable]}]
   {:project (str project) :ws ws :turn turn :unit unit :conversation conversation :status status
    :runs (vec (for [{:keys [launched-ms last-write-ms asked?]} runs :when launched-ms]
                 {:launched-at launched-ms :last-write-at last-write-ms :asked? (boolean asked?)}))
-   ::untimed (count (remove :launched-ms runs))})
+   ::untimed (count (remove :launched-ms runs))
+   ::unread (vec unreadable)})
 
 (defn- place-owner
   "Whose directory `cwd` is: the session of a workstream's unit whose worktree or home holds it,
@@ -791,6 +834,7 @@
         sroot (str (store/agent-store-root))
         [span e-store] (attempt (str "store " sroot) #(store/read-span sroot from to {:unit-prefix "agent"}))
         convs (if span (agent-series span) [])
+        [since e-since] (if span (attempt (str "store " sroot) #(first-pass sroot now)) [nil nil])
         ;; The conversations with spend placed in the window: a point before it alone is no spend
         ;; of it, and admits no record into it.
         conv-ids (set (keep #(when (seq (:points %)) (:conversation %)) convs))
@@ -831,6 +875,7 @@
                                                    (or (nil? nxt) (< from (:launched-at nxt)))))
                                 (map vector (:runs t) (concat (rest (:runs t)) [nil]))))
         ;; A run meets the window when it launched before its end and last wrote after its start.
+        all-turns turns
         ran-in? (fn [t] (some #(and (< (:launched-at %) to) (< from (or (:last-write-at %) (:launched-at %))))
                               (:runs t)))
         ;; A turn's runs that record no launch time are told of for every turn of a workstream in
@@ -848,7 +893,16 @@
                                    (and (#{:failed :cancelled} (:status %)) (ran-in? %))
                                    (and (live (ws-key (:project %) (:ws %))) (asked-in? %))))
                          (or turns []))
-        turns   (mapv #(dissoc % ::untimed) turns)
+        ;; A turn whose directory holds a file that does not read is told of whatever it spent:
+        ;; its conversation, unread, names whose tokens are whose — a record of every owner — and
+        ;; a run's launch or outcome, unread, is that workstream's runs.
+        unread  (for [t (or all-turns [])
+                      :when (ws-ok? (:project t) (:ws t))
+                      {:keys [file why]} (::unread t)]
+                  {:source (str (if (= "claude-session-id" file) "turns: " "runs: ")
+                                (:project t) "/" (:ws t) "/" (:turn t))
+                   :why (str file " does not read: " why)})
+        turns   (mapv #(dissoc % ::untimed ::unread) turns)
         session-ws (fn [s] (when (= :session (get-in s [:owner :kind]))
                              (ws-key (get-in s [:owner :project]) (get-in s [:owner :ws]))))
         sessions (filterv #(and (or (conv-ids (:conversation %)) (live (session-ws %)))
@@ -869,14 +923,15 @@
         ledgers (concat listed-ledgers (map read-ledger (remove live ws-keys)))
         tier    (or (:tier span) :raw)]
     (cond-> {:window {:from from :to to :tier tier}
-             :since (when span (first-pass sroot now))
+             :since since
              :passes (if span (pass-times span) [])
              :conversations convs
              :turns turns :loops loops :launches launches :sessions sessions
              :ledgers (into {} (keep (fn [[k [v _]]] (when v [k v]))) ledgers)
-             :unreadable (vec (concat (remove nil? [e-store e-proj e-turns e-places e-sess e-loops e-list])
+             :unreadable (vec (concat (remove nil? [e-store e-since e-proj e-turns e-places e-sess e-loops e-list])
                                       unreadable
                                       untimed
+                                      unread
                                       (:unreadable sess-data)
                                       (keep (fn [[_ [_ e]]] e) ledgers)))}
       compare (assoc :compare compare))))

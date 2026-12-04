@@ -18,5 +18,6 @@
      unit (nil for the conductor's), its status or outcome as the core holds it, and run-facts."
     {:signature [:=> [:catn [:ws [:? [:maybe :string]]]]
                  [:vector [:map [:ws :string] [:turn :string] [:unit [:maybe :string]]
-                           [:status :keyword] [:conversation [:maybe :string]] [:runs [:vector :map]]]]]
+                           [:status :keyword] [:conversation [:maybe :string]] [:runs [:vector :map]]
+                           [:unreadable [:vector :map]]]]]
      :delegates [turn/run-facts]}))

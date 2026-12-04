@@ -1,6 +1,7 @@
 (ns nido.coordinator.view.spend-test
   (:require
    [clojure.java.io]
+   [clojure.string]
    [clojure.test :refer [deftest is testing]]
    [clojure.walk]
    [babashka.fs]
@@ -199,6 +200,88 @@
                                   :since (- t1 (* 60 min))
                                   :conversations (#'spend/agent-series span)))]
     (is (= 100 (reduce + (for [c (:conversations m) [[k _] n] (:tokens c) :when (= :input k)] n))))))
+
+(defn- spent-over-passes
+  "Every token of `kind` the model spends over passes a minute apart from 10:05, each run after
+   `steps`' next one changed the provider logs under `roots`, the series begun an hour before."
+  [roots kind steps]
+  (let [ms    #(.toEpochMilli (java.time.Instant/parse %))
+        t1    (ms "2026-12-01T10:05:00Z")
+        ts    (map #(+ t1 (* % min)) (range (count steps)))
+        pts   (doall (mapcat (fn [step t] (step) (nido.metrology.sample/agent-points roots nil t)) steps ts))
+        span  {:tier :raw :before {}
+               :series (update-vals (group-by (juxt :unit :metric :label) pts)
+                                    (fn [ps] (mapv #(select-keys % [:t :v]) ps)))}
+        m     (spend/model (input :window {:from (- t1 (* 30 min)) :to (+ (last ts) min) :tier :raw}
+                                  :since (- t1 (* 60 min))
+                                  :conversations (#'spend/agent-series span)))]
+    (reduce + (for [c (:conversations m) [[k _] n] (:tokens c) :when (= kind k)] n))))
+
+(defn- claude-line
+  ([id n] (claude-line id n "m"))
+  ([id n model]
+   (str "{\"type\": \"assistant\", \"timestamp\": \"2026-12-01T10:00:00.000Z\", \"message\": {\"id\": \"" id "\", "
+        (when model (str "\"model\": \"" model "\", ")) "\"usage\": {\"input_tokens\": " n "}}}\n")))
+
+(deftest a-claude-message-whose-model-becomes-known-is-spent-once
+  (let [root (str (babashka.fs/create-temp-dir))
+        f    (str (babashka.fs/path root "-proj" "c.jsonl"))]
+    (babashka.fs/create-dirs (babashka.fs/path root "-proj"))
+    (is (= 100 (spent-over-passes {:claude root} :input
+                                  [#(spit f (claude-line "msg_M" 100 nil))
+                                   #(spit f (str (claude-line "msg_M" 100 nil) (claude-line "msg_M" 100 "m")))])))))
+
+(deftest a-subagent-whose-type-arrives-late-is-spent-once
+  (let [root (str (babashka.fs/create-temp-dir))
+        dir  (babashka.fs/path root "-proj")
+        sub  (str (babashka.fs/path dir "c" "subagents" "agent-x.jsonl"))]
+    (babashka.fs/create-dirs (babashka.fs/path dir "c" "subagents"))
+    (spit (str (babashka.fs/path dir "c.jsonl")) (claude-line "msg_P" 7))
+    (is (= 37 (spent-over-passes {:claude root} :input
+                                 [#(spit sub (claude-line "msg_S" 30))
+                                  #(spit (clojure.string/replace sub #"\.jsonl$" ".meta.json") "{\"agentType\": \"Explore\"}")])))))
+
+(deftest a-subagent-file-that-disappears-hands-the-parent-nothing-to-spend-again
+  ;; The parent's file holds a copy of msg_S, which its subagent's file claims until that file is
+  ;; gone; the parent meanwhile spends msg_N.
+  (let [root (str (babashka.fs/create-temp-dir))
+        dir  (babashka.fs/path root "-proj")
+        main (str (babashka.fs/path dir "c.jsonl"))
+        sub  (str (babashka.fs/path dir "c" "subagents" "agent-x.jsonl"))]
+    (babashka.fs/create-dirs (babashka.fs/path dir "c" "subagents"))
+    (is (= 108 (spent-over-passes {:claude root} :input
+                                  [#(do (spit main (str (claude-line "msg_M" 100) (claude-line "msg_S" 5)))
+                                        (spit sub (claude-line "msg_S" 5)))
+                                   #(do (babashka.fs/delete sub)
+                                        (spit main (str (claude-line "msg_M" 100) (claude-line "msg_S" 5)
+                                                        (claude-line "msg_N" 3))))])))))
+
+(defn- codex-lines [& ls] (apply str (map #(str % "\n") ls)))
+
+(defn- codex-meta [id] (str "{\"timestamp\": \"2026-12-01T10:00:00.000Z\", \"type\": \"session_meta\", \"payload\": {\"id\": \"" id "\"}}"))
+
+(defn- codex-count [total n]
+  (str "{\"timestamp\": \"2026-12-01T10:00:01.000Z\", \"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": {\"total_token_usage\": {\"total_tokens\": " total "}, \"last_token_usage\": {\"input_tokens\": " n ", \"output_tokens\": 0}}}}"))
+
+(defn- codex-ctx [model]
+  (str "{\"timestamp\": \"2026-12-01T10:00:02.000Z\", \"type\": \"turn_context\", \"payload\": {\"model\": \"" model "\"}}"))
+
+(deftest a-codex-usage-is-spent-once-whatever-model-it-is-labelled-with-later
+  (let [id   "0199aaaa-bbbb-cccc-dddd-eeeeffff0007"
+        root (str (babashka.fs/create-temp-dir))
+        _    (babashka.fs/create-dirs (babashka.fs/path root "2026"))
+        a    (str (babashka.fs/path root "2026" (str "rollout-2026-12-01T10-00-00-" id ".jsonl")))
+        b    (str (babashka.fs/path root "2026" (str "rollout-2026-12-01T11-00-00-" id ".jsonl")))]
+    (testing "a usage read before any model is named, then named"
+      (is (= 100 (spent-over-passes {:codex root} :input
+                                    [#(spit a (codex-lines (codex-meta id) (codex-count 100 100)))
+                                     #(spit a (codex-lines (codex-meta id) (codex-count 100 100) (codex-ctx "gpt-a")))]))))
+    (testing "an earlier rollout naming its first model after a later one named another"
+      (babashka.fs/delete a)
+      (is (= 150 (spent-over-passes {:codex root} :input
+                                    [#(do (spit a (codex-lines (codex-meta id) (codex-count 100 100)))
+                                          (spit b (codex-lines (codex-meta id) (codex-ctx "gpt-b") (codex-count 150 50))))
+                                     #(spit a (codex-lines (codex-meta id) (codex-count 100 100) (codex-ctx "gpt-a")))]))))))
 
 (deftest a-message-repeated-in-the-store-is-not-counted-twice-by-the-model
   (is (= 70 (tokens-of (spend/model (input :conversations [(conv "a" [[1 70 0] [2 70 0] [3 70 0]])])) some?))
@@ -399,6 +482,33 @@
             "a source that could not be read is listed, never read as empty")
         (testing "and the model of it validates"
           (is (valid? "SpendModel" (spend/model in))))))))
+
+(deftest gather-lists-a-store-row-that-does-not-parse
+  (let [root  (str (babashka.fs/create-temp-dir))
+        sroot (str (babashka.fs/path root "metrology"))
+        now   (System/currentTimeMillis)
+        t1    (- now (* 5 min))
+        seg   (* 5 min (quot t1 (* 5 min)))]
+    (nido.metrology.store/append! sroot {:kind :agents :at t1 :covered #{}
+                                         :points [{:unit "agent/claude/c" :metric :agent/input-tokens :t t1 :v 5 :label "m"}
+                                                  {:unit "agent-pass" :metric :agent/pass :t t1 :v t1}]})
+    ;; a counter row cut off before its value
+    (spit (str (babashka.fs/path sroot "raw" (str seg ".tsv"))) (str t1 "\tagent/claude/c\tagent/output-tokens\n") :append true)
+    (with-redefs [nido.metrology.store/agent-store-root (constantly sroot)
+                  nido.platform.project/list-projects (constantly {:nido {}})
+                  nido.coordinator.record.turns/turns (constantly [])
+                  nido.coordinator.record.records/loops (constantly {})
+                  nido.coordinator.record.workstream/session-places (constantly [])
+                  nido.coordinator.record.workstream/list-ids (constantly [])
+                  nido.coordinator.record.session-events/conversation-logs (fn [& _] [])
+                  nido.coordinator.record.session-events/chat-conversations (constantly [])]
+      (let [in (spend/gather root now {:from (- now (* 10 min)) :to now})]
+        (is (some #(and (clojure.string/starts-with? (:source %) "store ")
+                        (re-find #"does not parse" (:why %)))
+                  (:unreadable in))
+            (pr-str (:unreadable in)))
+        (is (re-find #"does not parse" (str (get-in (spend/model in) [:unattributed :tokens [:input "*"] :unavailable])))
+            "no token figure reads as measured")))))
 
 (deftest gather-keeps-what-a-filter-asks-for-and-every-owner-of-the-window-s-spend
   (let [root  (str (babashka.fs/create-temp-dir))

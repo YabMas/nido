@@ -71,7 +71,10 @@
    unit read back into provider and conversation id; or a subagent, which carries its parent, agent
    type and agent id together. Each has the time of its first message as its points carry it,
    its last point before the window where the store holds one, and each pass's cumulative tokens
-   by kind and model and cumulative busy milliseconds in the window, oldest first."
+   by kind and model and cumulative busy milliseconds in the window, oldest first. A conversation
+   also carries, where the store holds them, its totals over all of its units and models — each
+   kind under the model \"*\" — in the same shape: what the conversation spent, whichever unit or
+   model a message was counted under at each pass."
   [:multi {:dispatch :kind}
    [:conversation
     [:map {:closed true}
@@ -85,7 +88,17 @@
      [:points [:vector [:map {:closed true}
                         [:at :int]
                         [:tokens [:map-of [:tuple TokenKind :string] :int]]
-                        [:busy-ms :int]]]]]]
+                        [:busy-ms :int]]]]
+     [:totals {:optional true}
+      [:map {:closed true}
+       [:before [:maybe [:map {:closed true}
+                         [:at :int]
+                         [:tokens [:map-of [:tuple TokenKind :string] :int]]
+                         [:busy-ms :int]]]]
+       [:points [:vector [:map {:closed true}
+                          [:at :int]
+                          [:tokens [:map-of [:tuple TokenKind :string] :int]]
+                          [:busy-ms :int]]]]]]]]
    [:subagent
     [:map {:closed true}
      [:kind [:= :subagent]]

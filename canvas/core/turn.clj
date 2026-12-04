@@ -43,11 +43,12 @@
     "A turn's runs as its directory holds them, for a reader of what the turn spent: each run's
      number, when it was launched, when its stream was last written and whether it ended asking;
      and the conversation the executor ran the turn in, as the executor recorded it — nil where
-     it recorded none."
+     it recorded none; and every file the directory holds that does not read, with why."
     {:signature [:=> [:catn [:root :string] [:ws :string] [:turn :string]]
                  [:map [:conversation [:maybe :string]]
                   [:runs [:vector [:map [:run :int] [:launched-ms [:maybe :int]] [:last-write-ms [:maybe :int]]
-                                   [:asked? :boolean]]]]]]})
+                                   [:asked? :boolean]]]]
+                  [:unreadable [:vector [:map [:file :string] [:why :string]]]]]]})
   (Operation start
     "Start a runner that starts and cancels runs as committed state says, after the commit."
     {:signature [:=> [:catn [:opts :map]] :map]})
