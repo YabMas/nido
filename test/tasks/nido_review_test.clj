@@ -952,7 +952,7 @@
                                   (assoc :control :continue
                                          :warden {:decision :continue
                                                   :standing [{:what "a continuation's transcript basis grows without bound"}]})))}]
-    (with-redefs [agent/launch!        (fn [_] {:num-turns 4 :result-text "done\nUNREPAIRED none"})
+    (with-redefs [agent/launch!        (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-text "done\nUNREPAIRED none"})
                   stages/session-stack (fn [_ _] [{:bookmark "s--lower" :slug "lower"}
                                                   {:bookmark "s--middle" :slug "middle"}
                                                   {:bookmark "s--upper" :slug "upper"}])

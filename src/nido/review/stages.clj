@@ -6250,11 +6250,11 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
          (when label (str " (" label ")")))))
 
 (defn- save-fixer-patch!
-  "Copy what a fixer left on the disk since `from` to its
-   `fix-<layer>-round-N.patch` in the run dir, and answer the path — nil when
-   no copy could be read or written.
+  "Keep `wrote`, what a fixer left on the disk, as its `fix-<layer>-round-N.patch`
+   in the run dir, and answer the path — nil when there is nothing to keep or it
+   could not be written.
 
-   Taken before anything that can refuse it. The edits exist only as files
+   Read before anything that can refuse it. The edits exist only as files
    until jj records them, and a working copy that went stale while the fixer
    ran refuses every jj command, `jj diff` included: a repair lost that way was
    re-derived by the next run, identically, in the same 19 turns.
@@ -6262,10 +6262,13 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
 
    Written even when empty, so a missing file means the stage never got to
    look, not that the fixer wrote nothing."
-  [cwd from run-id label iter]
-  (when-let [p (layers/working-copy-patch cwd from)]
+  [wrote run-id label iter]
+  (when wrote
     (let [path (fixer-log run-id label iter ".patch")]
-      (try (spit path p) path (catch Throwable _ nil)))))
+      (try (fs/create-dirs (fs/parent (fs/absolutize path)))
+           (spit path wrote)
+           path
+           (catch Throwable _ nil)))))
 
 (defn- stranded-row
   "A fixer that ran and whose outcome the stage never settled: the workspace
@@ -6709,7 +6712,7 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                        ;; budget, and the number is the whole of what a reader
                        ;; would do about the kill.
                        wall   (fix-budget budget (count findings))
-                       {:keys [num-turns result-text timed-out? lapsed? exit-code result-error?] :as launch}
+                       {:keys [tool-calls result-text timed-out? exit-code result-error?] :as launch}
                        (agent/launch!
                         {:run-id run-id :cwd cwd
                          :system-prompt sys-prompt
@@ -6750,28 +6753,29 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                        ;; Whatever becomes of this repair below, the stage
                        ;; launches nothing after it — see `until-usage-limited`.
                        _      (vreset! !limited (usage-limited "fixer" launch))
-                       ;; A KILL COUNTS AS HAVING RUN, and everything below turns
-                       ;; on it. The budget timer destroys the process before
-                       ;; claude emits its `result` event, so `num-turns` comes
-                       ;; back nil for a fixer that made 32 edits and for one
-                       ;; claude rejected at the door alike, and `:timed-out?` is
-                       ;; the only field that separates them. Read only the count,
-                       ;; and the tree is never even asked: one killed fixer's
-                       ;; completed repair was filed as a fixer that never started
-                       ;; and left on the working copy, where `restore-top!`
-                       ;; stranded it mid-stack as an undescribed, unbookmarked
-                       ;; commit inside the range of the layer above.
-                       ;;
-                       ;; The count still vetoes a landing when the launch
-                       ;; produced a `result` event saying zero turns, and that is
-                       ;; not the same concession. There the agent demonstrably
-                       ;; did nothing, so anything the tree holds was already
-                       ;; there — on an unstacked branch `position-for-fix!` is a
-                       ;; no-op and a session worktree routinely carries a human's
-                       ;; uncommitted work, which landing would commit under a
-                       ;; fixer's name.
-                       ;; A fixer stopped with the run's review claim was killed the same way.
-                       ran?   (boolean (or (pos? (or num-turns 0)) timed-out? lapsed?))
+                       ;; Before anything reads the tree, and for every launch:
+                       ;; whether the tree moved is half of what says the fixer
+                       ;; ran, and a stale copy refuses the jj calls after this
+                       ;; one. Measured from `start`, so it holds only what was
+                       ;; written while the fixer ran, never a human's uncommitted
+                       ;; work the insert left in place.
+                       wrote  (layers/working-copy-patch cwd start)
+                       patch  (save-fixer-patch! wrote run-id label (:iter ctx))
+                       ;; WHAT IT DID, NEVER HOW IT ENDED, and everything below
+                       ;; turns on it. A fixer killed before claude emits its
+                       ;; `result` event — by the budget, by the run's lapsed
+                       ;; claim, by a signal from outside — comes back with no
+                       ;; turn count and no account, exactly like one claude
+                       ;; rejected at the door; only its own transcript and the
+                       ;; tree tell them apart. Read off the count, a fixer killed
+                       ;; by a signal after 44 tool calls was filed as never
+                       ;; having started, and `restore-top!` moved `@` off its
+                       ;; repair. A launch with neither a tool call nor a moved
+                       ;; tree did nothing, so whatever the tree holds was
+                       ;; already there, and landing it would commit someone
+                       ;; else's work under a fixer's name.
+                       ran?   (boolean (or (seq tool-calls)
+                                           (not (str/blank? wrote))))
                        ;; Entered before the outcome is decided, so no branch
                        ;; below can forget it: the session exists whatever becomes
                        ;; of the repair.
@@ -6782,12 +6786,6 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                        _      (when (and ran? (not (str/blank? (str result-text))))
                                 (vswap! !said conj {:layer label :account (str result-text)
                                                     :handed (count findings)}))
-                       ;; Before the check below, whose first jj call is the one
-                       ;; a stale copy refuses. Only for a fixer that ran: a
-                       ;; launch that never started wrote nothing, and returned
-                       ;; within seconds of the insert.
-                       patch  (when ran?
-                                (save-fixer-patch! cwd start run-id label (:iter ctx)))
                        ;; Ran, and settled as nothing yet: what it wrote is in
                        ;; `patch` and on no layer, until a branch below lands it
                        ;; or finds it wrote nothing.
