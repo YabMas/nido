@@ -504,3 +504,47 @@
         (let [kept (map #(clojure.edn/read-string (slurp (str %))) (fs/list-dir (queue/quarantine-dir)))]
           (is (= [{:error :unknown-project :project :nido}] (map :why kept)) "kept, saying why")
           (is (= {:id "review-1"} (:payload (:value (first kept))))))))))
+
+(deftest an-event-watch-is-fired-by-the-source-it-names-and-starts-none
+  (with-home
+    (fn [c]
+      (let [started (atom [])]
+        (reset! @#'intake/!recorded-sources nil)
+        (sources/register-source! {:type :test-push :schema [:map] :events [:map]
+                                   :start! (fn [sc _] (swap! started conj sc) {:stop! (fn [])})})
+        (let [tbp {:brian [{:name :push :skill :fix :payload "{{event/id}}" :source {:type :test-push :x 1}
+                            :limits {:budget "1h"}}]}
+              cmd (fn [k command] (nido.coordinator.work.core/request! {:op :command :ws "brian/ws-1" :key k :command command}))
+              watch (fn [k src filter] (cmd k {:command :set-watch :by :conductor :why "the PR merges"
+                                              :on {:kind :event :source src :filter filter}}))]
+          (fake-core/seed! c :brian "ws-1" [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
+          (#'intake/reconcile-sources! tbp)
+          (#'intake/record-running-sources!)
+          (let [[sc] @started
+                src (#'intake/instance-key sc)
+                env (fn [id payload at] {:id id :received-at at
+                                         :broadcast {:type :test-push :source-config sc :payload payload}})
+                now-iso #(str (java.time.Instant/now))]
+            (is (contains? (:running-sources (get @(:states c) nido.core.domain/sources-stream)) src)
+                "the host recorded the instance it runs, by its id")
+            (is (= :source-not-running (get-in (watch "w-bad" "github:nope" {}) [:refused :reason]))
+                "a watch names only a source the host runs, and starts none")
+            (is (= 1 (count @started)))
+            (let [before (str (java.time.Instant/ofEpochMilli (- (System/currentTimeMillis) 60000)))]
+              (is (:events (watch "w-ok" src {:kind "pr-merged"})))
+              (intake/event-watches! (env "e0" {:kind "pr-merged"} before))
+              (is (seq (:watches (get @(:states c) "brian/ws-1"))) "an event admitted before the watch was set fires nothing")
+              (intake/event-watches! (env "e1" {:kind "pr-opened"} (now-iso)))
+              (is (seq (:watches (get @(:states c) "brian/ws-1"))) "one its filter refuses fires nothing")
+              (intake/dispatch! (env "e2" {:kind "pr-merged" :pr 7} (now-iso)) tbp)
+              (let [st (get @(:states c) "brian/ws-1")
+                    [item] (filter #(= :watch-fired (:kind %)) (vals (:inbox st)))]
+                (is (empty? (:watches st)) "the event fired it, through :fire-watch")
+                (is (= "the PR merges" (:why item)))
+                (is (= {:source src :event-id "e2" :payload {:kind "pr-merged" :pr 7}} (:observed item))))))
+          (#'intake/reconcile-sources! {:brian []})
+          (#'intake/record-running-sources!)
+          (is (not-any? #(str/starts-with? % "test-push:")
+                        (:running-sources (get @(:states c) nido.core.domain/sources-stream)))
+              "a stopped instance is recorded as no longer running")
+          (doseq [k (keys @@#'intake/!sources)] (#'intake/stop-source! k)))))))

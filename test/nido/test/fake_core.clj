@@ -12,11 +12,16 @@
     :state   {:state (get @states ws d/empty-state)}
     :command (do (swap! sent conj req)
                  (or (get @outcomes key)
-                     (let [[s2 evs r] (d/step (get @states ws d/empty-state) command)
+                     (let [[s2 evs r] (d/step (get @states ws d/empty-state)
+                                              (d/stamped command (System/currentTimeMillis)
+                                                         (get @states d/sources-stream)))
                            o (if r {:refused r} {:events (vec evs)})]
                        (when-not r (swap! states assoc ws s2))
                        (swap! outcomes assoc key o)
                        o)))
+    :project-states {:states (into {} (filter (fn [[k st]] (and (.startsWith (str k) (str (:project req) "/"))
+                                                                  (not (and (:open? req) (:closed? st))))))
+                                   @states)}
     {:error :unknown-op}))
 
 (defn ^{:malli/schema [:=> [:cat fn?] :any]} with-fake-core

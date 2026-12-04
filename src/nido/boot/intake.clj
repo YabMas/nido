@@ -41,6 +41,7 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.source.drain :as drain-source]
    [nido.coordinator.source.events :as events]
+   [nido.coordinator.source.filter :as source-filter]
    [nido.coordinator.source.github :as github-source]
    [nido.coordinator.source.improvement :as improvement-source]
    [nido.coordinator.source.notion :as nsource]
@@ -56,6 +57,7 @@
    [nido.coordinator.source.sweep :as sweep-source]
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
+   [nido.core.domain :as d]
    [nido.github.config :as gh-config]
    [nido.notion.views :as views]
    [nido.platform.clutch :as clutch]
@@ -628,6 +630,42 @@
 
       nil)))
 
+(defn- instance-key
+  "The id of the source instance `sc` configures: its type and config hash. The id a running
+   instance is kept under here, recorded in the core as running, and named by an :event watch."
+  [sc]
+  (str (name (:type sc)) ":" (sources/config-hash sc)))
+
+(defn- epoch-ms [iso]
+  (try (.toEpochMilli (java.time.Instant/parse (str iso))) (catch Exception _ nil)))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  event-watches!
+  "Fire every open :event watch of the projects held that the source event `env` satisfies: the
+   watch names the source instance that delivered it, the event was admitted after the watch was
+   set, and the watch's filter accepts its payload. Each by one :fire-watch, attested by :intake,
+   keyed by the watch and the event, carrying the event — so a dispatch of the same event again is
+   answered with what the core committed. A watch starts no source: these name only instances
+   this host runs from configuration, whose ids it records in the core (`record-running-sources!`)."
+  [{{:keys [source-config payload]} :broadcast :as env}]
+  (when (map? source-config)
+    (let [src      (instance-key source-config)
+          at       (epoch-ms (or (:received-at env) (:created-at env)))
+          projects (if-let [p (:project source-config)] [p] (registered-projects))]
+      (when at
+        (doseq [p projects
+                :let [r (wcore/request! {:op :project-states :project (name p) :open? true})]
+                [k st] (sort-by key (:states r))
+                w (sort-by :id (vals (:watches st)))
+                :let [on (:on w)]
+                :when (and (= :event (:kind on)) (= src (:source on))
+                           (>= at (:set-at w))
+                           (source-filter/accept? (:filter on {}) payload))]
+          (wcore/committed!
+           (wcore/request! {:op :command :ws k :key (str "intake/watch/" k "/" (:id w) "/" (:id env))
+                            :command {:command :fire-watch :watch (:id w) :how :fired :observer :intake
+                                      :observed {:source src :event-id (:id env) :payload payload}}})))))))
+
 (defn ^{:malli/schema [:=> [:cat :map :map] :any]}
   dispatch!
   "Route one drained envelope: a drain source's fire to lane-drain, which no trigger names; an
@@ -649,9 +687,11 @@
     (= :drain (get-in env [:broadcast :type]))
     (let [payload (get-in env [:broadcast :payload])
           k       (write-key (:project payload) :drain (:id env))]
+      (event-watches! env)
       (ws/with-write-key k (applied-store k) #(work/drain-fire! payload)))
 
-    :else (do (consume! env)
+    :else (do (event-watches! env)
+              (consume! env)
               (doseq [routed (events/route env triggers-by-project)]
                 (if (:error routed)
                   ;; aimed at a project or trigger this clutch does not hold: no later pass can
@@ -697,8 +737,6 @@
 ;; ── sources ──────────────────────────────────────────────────────────────────
 
 (defonce ^:private !sources (atom {}))
-
-(defn- instance-key [sc] (str (name (:type sc)) ":" (sources/config-hash sc)))
 
 (defn- source-configs
   "The sources to run: every enabled trigger's registered source, each project's board views no
@@ -815,6 +853,23 @@
            false))
     true))
 
+(defonce ^:private !recorded-sources (atom nil))
+
+(defn- record-running-sources!
+  "Record in the core the ids of the source instances this host runs, whenever that set changed
+   since it last recorded it — so an :event watch can name only one of them. Unrecorded (the core
+   unreachable, or refusing) it is tried again on the next tick."
+  []
+  (let [ids (vec (sort (keys @!sources)))]
+    (when (not= ids @!recorded-sources)
+      (let [o (try (wcore/request! {:op :command :ws d/sources-stream
+                                    :key (str "intake/sources/" (System/currentTimeMillis) "/" (fingerprint ids))
+                                    :command {:command :record-running-sources :sources ids}})
+                   (catch Exception e {:error (ex-message e)}))]
+        (if (contains? o :events)
+          (reset! !recorded-sources ids)
+          (warn "running sources not recorded in the core — " (pr-str (or (:refused o) (:error o) o))))))))
+
 (defn- reconcile-sources! [triggers-by-project]
   (let [want (into {} (map (juxt instance-key identity)) (source-configs triggers-by-project))]
     (doseq [k (set/difference (set (keys @!sources)) (set (keys want)))] (stop-source! k))
@@ -901,9 +956,12 @@
     (heartbeat! (boolean (halt/read-halt-info)))
     (off-the-loop :attention #(notify-attention! now-ms))
     ;; Halted, no instance observes anything; each catches up from its cursor once resumed.
-    (when (halt/read-halt-info) (doseq [k (keys @!sources)] (stop-source! k)))
+    (when (halt/read-halt-info)
+      (doseq [k (keys @!sources)] (stop-source! k))
+      (record-running-sources!))
     (when-not (halt/read-halt-info)
       (reconcile-sources! tbp)
+      (record-running-sources!)
       (off-the-loop :dispatch #(do (dispatch-claims! tbp) (retry-pass! tbp) (held-pass! tbp)))
       (off-the-loop :titles #(when (due? :titles now-ms (:titles-interval-ms defaults))
                                (let [ps (registered-projects)]
