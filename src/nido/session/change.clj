@@ -1,11 +1,13 @@
 (ns nido.session.change
   "A session's unlanded change: what it is, sealing and landing it, bringing the worktree onto main
-   after a landing, and throwing the change away.
+   after a landing or onto a named commit, undoing that, and throwing the change away.
 
    HIDES the revsets that say what a session has not landed and what it is landing, how a change is
    sealed — the working copy moves to a new change above it — how the worktree is brought onto main
-   — a rebase that drops what main's content empties — how a revert is made, and that publishing is
-   the landing verb run as a process in the session's worktree, told the sealed revision.
+   — a rebase that drops what main's content empties — or onto a named commit in a jj workspace or
+   a git worktree, and how such a rebase is undone (`abandon-rebase!`), how a revert is made, and
+   that publishing is the landing verb run as a process in the session's worktree, told the sealed
+   revision.
 
    A change is a value, `{:description :files :rev :conflicts}`: the description of its newest
    described commit (what it would land as; blank when the agent has not described it), every path
@@ -18,6 +20,7 @@
    as only its own commits; publishing fetches for itself."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.platform.clutch :as clutch]
@@ -141,6 +144,119 @@
     (when (str/blank? (jj! dir "log" "--no-graph" "-r" "main@origin & ::@" "-T" "commit_id"))
       (jj! dir "rebase" "-b" "@" "-d" "main@origin" "--skip-emptied"))
     (conflicts dir unlanded)))
+
+;; ── bringing the arc onto a named commit, and undoing that ─────────────────────
+;;
+;; A jj workspace and a plain git worktree are both served: the commit is named, never origin's
+;; main by another name, and the arc's commits before the rebase are kept under the home, so the
+;; rebase is undone by bringing back exactly those — never by restoring or undoing an operation of
+;; the whole repository, which would move every other workspace and worktree with it.
+
+(defn- git! [dir & args]
+  (let [{:keys [exit out err]} (apply p/shell {:dir dir :continue true :out :string :err :string}
+                                      "git" args)]
+    (when-not (zero? exit)
+      (throw (ex-info (str "git " (str/join " " args) " failed: " (str/trim (str err)))
+                      {:exit exit :err err})))
+    (str/trim (str out))))
+
+(defn- git-ok? [dir & args]
+  (zero? (:exit (apply p/shell {:dir dir :continue true :out :string :err :string} "git" args))))
+
+(defn- jj-dir? [dir] (fs/directory? (fs/path dir ".jj")))
+
+(defn- known?
+  "Whether the repository at `dir` knows `commit`."
+  [dir commit]
+  (if (jj-dir? dir)
+    (try (some? (one-commit dir commit)) (catch Exception _ false))
+    (git-ok? dir "cat-file" "-e" (str commit "^{commit}"))))
+
+(defn- fetch-unknown!
+  "Fetch from origin when the repository at `dir` does not know `commit`."
+  [dir commit]
+  (when-not (known? dir commit)
+    (if (jj-dir? dir) (jj! dir "git" "fetch") (git! dir "fetch" "origin"))))
+
+(defn- contains-commit? [dir commit]
+  (if (jj-dir? dir)
+    (not (str/blank? (jj! dir "log" "--no-graph" "-r" (str "present(" commit ") & ::@") "-T" "commit_id")))
+    (git-ok? dir "merge-base" "--is-ancestor" commit "HEAD")))
+
+(defn ^{:malli/schema [:=> [:cat :any :string :string] :boolean]}
+  holds?
+  "Whether `session`'s working copy already contains `commit`, fetching it first when the
+   repository does not know it. Throws when the worktree cannot be read."
+  [project session commit]
+  (let [dir (worktree project session)]
+    (fetch-unknown! dir commit)
+    (and (known? dir commit) (contains-commit? dir commit))))
+
+(defn- rebase-record-path
+  "Where the commits `session`'s arc had before its last `rebase-onto!` are kept: under the home,
+   outside every worktree."
+  [project session]
+  (fs/path (core/nido-root) "rebases" (name project) (str session ".edn")))
+
+(defn- git-conflicts [dir]
+  (vec (remove str/blank? (str/split-lines (git! dir "diff" "--name-only" "--diff-filter=U")))))
+
+(defn- git-rebasing? [dir]
+  (some #(fs/exists? (git! dir "rev-parse" "--path-format=absolute" "--git-path" %))
+        ["rebase-merge" "rebase-apply"]))
+
+(defn ^{:malli/schema [:=> [:cat :any :string :string] [:vector :string]]}
+  rebase-onto!
+  "Bring `session`'s unlanded arc onto `commit` — the commit named, fetched first when the
+   repository does not know it — and answer the paths left conflicted, empty when none. In a jj
+   workspace the arc is rebased whole, dropping commits `commit`'s content empties, and a conflict
+   stays in its commits for the agent to resolve; in a git worktree the branch is rebased, a
+   conflict stopping the rebase where it stands. The arc's commits before the rebase are kept, so
+   `abandon-rebase!` can bring them back. Throws, having changed nothing, when the commit cannot
+   be found."
+  [project session commit]
+  (let [dir (worktree project session)]
+    (fetch-unknown! dir commit)
+    (when-not (known? dir commit)
+      (throw (ex-info (str "commit " commit " is not known to the repository, even after a fetch")
+                      {:commit commit})))
+    (let [jj?    (jj-dir? dir)
+          before (if jj?
+                   (jj! dir "log" "--no-graph" "-r" "@" "-T" "commit_id")
+                   (git! dir "rev-parse" "HEAD"))
+          rec    (rebase-record-path project session)]
+      (fs/create-dirs (fs/parent rec))
+      (spit (str rec) (pr-str {:before before :onto commit :vcs (if jj? :jj :git)}))
+      (if jj?
+        (do (jj! dir "rebase" "-b" "@" "-d" commit "--skip-emptied")
+            (conflicts dir (str commit "..@")))
+        (do (p/shell {:dir dir :continue true :out :string :err :string}
+                     "git" "rebase" "--autostash" commit)
+            (git-conflicts dir))))))
+
+(defn ^{:malli/schema [:=> [:cat :any :string] :any]}
+  abandon-rebase!
+  "Return `session`'s arc to the commits it had before its last `rebase-onto!`: in a jj workspace
+   the working copy is put back on its old commit — which brings its arc back with it — and every
+   commit the rebase made of the arc is abandoned; in a git worktree a rebase still under way is
+   aborted and the branch reset to its old commit. No other workspace or worktree of the
+   repository changes. Throws when no rebase of the session is recorded."
+  [project session]
+  (let [dir  (worktree project session)
+        rec  (rebase-record-path project session)
+        {:keys [before onto vcs]} (when (fs/exists? rec) (edn/read-string (slurp (str rec))))]
+    (when-not before
+      (throw (ex-info (str "no rebase of " session " is recorded to abandon") {:session session})))
+    (if (= :jj vcs)
+      (let [made (remove str/blank?
+                         (str/split-lines (jj! dir "log" "--no-graph" "-r" (str onto "..@ ~ ::" before)
+                                               "-T" "commit_id ++ \"\\n\"")))]
+        (jj! dir "edit" before)
+        (when (seq made) (apply jj! dir "abandon" made)))
+      (do (when (git-rebasing? dir) (git! dir "rebase" "--abort"))
+          (git! dir "reset" "--hard" before)))
+    (fs/delete-if-exists rec)
+    nil))
 
 (defn ^{:malli/schema [:=> [:cat :any :string] :any]}
   revert!

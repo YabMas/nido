@@ -319,3 +319,124 @@
                                                  (apply real args))]
       (is (= 3 (:exit (change/publish! :p "s" "abc" (fn [_])))))
       (is (= {"NIDO_HOME" "/tmp/x-m" "NIDO_MACHINE" "/tmp/x"} (:extra-env @opts))))))
+
+;; ── rebasing onto a named commit, and undoing it ─────────────────────────────
+
+(defn- move-main!
+  "Another workspace pushes a commit to origin's main writing `path` with `text`; answers it."
+  [wt path text]
+  (let [other (str (fs/path (fs/parent wt) (str "mover-" (random-uuid))))]
+    (jj wt "workspace" "add" "--name" (str (fs/file-name other)) "-r" "main@origin" other)
+    (spit (str (fs/path other path)) text)
+    (jj other "describe" "-m" (str "main writes " path))
+    (jj other "bookmark" "set" "main" "-r" "@")
+    (jj other "git" "push" "-b" "main")
+    (rev other "@")))
+
+(defmacro with-home [[home] & body]
+  `(let [~home (str (fs/create-temp-dir {:prefix "rebase-home"}))]
+     (try (with-redefs [core/nido-root (constantly ~home)] ~@body)
+          (finally (fs/delete-tree ~home)))))
+
+(deftest holds-answers-whether-the-working-copy-contains-a-commit
+  (with-wt [wt]
+    (with-home [_]
+      (is (change/holds? :nido "s" (rev wt "main@origin")) "its base is held")
+      (let [m (move-main! wt "m.txt" "m\n")]
+        (is (not (change/holds? :nido "s" m)) "a newer main is not")
+        (change/rebase-onto! :nido "s" m)
+        (is (change/holds? :nido "s" m) "until it is rebased onto it")))))
+
+(deftest a-rebase-onto-a-named-commit-moves-the-arc-there
+  (with-wt [wt]
+    (with-home [_]
+      (let [m1 (move-main! wt "m.txt" "m\n")
+            m2 (move-main! wt "n.txt" "n\n")]
+        (is (= [] (change/rebase-onto! :nido "s" m1)))
+        (is (= m1 (rev wt "@-")) "onto the commit named, not origin's newer main")
+        (is (not (change/holds? :nido "s" m2)))
+        (is (fs/exists? (fs/path wt "a.txt")) "the arc's own work stays")))))
+
+(deftest an-abandoned-rebase-returns-the-arc-to-its-commits
+  (with-wt [wt]
+    (with-home [_]
+      (let [before (rev wt "@")
+            m      (move-main! wt "a.txt" "a, by main\n")]
+        (is (= ["a.txt"] (change/rebase-onto! :nido "s" m)) "a conflict is named")
+        (change/abandon-rebase! :nido "s")
+        (is (= before (rev wt "@")) "the working copy is its old commit again")
+        (is (= "a\n" (slurp (str (fs/path wt "a.txt")))))
+        (is (= "" (jj wt "log" "--no-graph" "-r" "conflicts()" "-T" "commit_id")) "no conflicted commit is left")
+        (is (= "" (jj wt "log" "--no-graph" "-r" "divergent()" "-T" "commit_id")) "nor a divergent copy")
+        (is (thrown? clojure.lang.ExceptionInfo (change/abandon-rebase! :nido "s"))
+            "a rebase is abandoned once")))))
+
+(deftest an-abandoned-rebase-changes-no-other-workspace
+  (with-wt [wt]
+    (with-home [_]
+      (let [other (str (fs/path (fs/parent wt) "bystander"))]
+        (jj wt "workspace" "add" "--name" "bystander" "-r" "main@origin" other)
+        (spit (str (fs/path other "x.txt")) "x\n")
+        (jj other "describe" "-m" "bystander's work")
+        (let [theirs (rev other "@")
+              m      (move-main! wt "m.txt" "m\n")]
+          (change/rebase-onto! :nido "s" m)
+          (change/abandon-rebase! :nido "s")
+          (is (= theirs (rev other "@")) "another workspace's working copy is untouched"))))))
+
+(defn- git [dir & args] (apply sh! dir "git" args))
+
+(defn- build-git-repo!
+  "At `root`: a bare origin and a plain git clone `wt` on a branch with one commit writing a.txt
+   above main."
+  [root]
+  (let [bare (str (fs/path root "origin.git"))
+        seed (str (fs/path root "seed"))
+        wt   (str (fs/path root "wt"))]
+    (sh! root "git" "init" "--bare" "-q" "-b" "main" bare)
+    (sh! root "git" "init" "-q" "-b" "main" seed)
+    (spit (str (fs/path seed "base.txt")) "base\n")
+    (git seed "add" ".")
+    (git seed "-c" "user.name=t" "-c" "user.email=t@t" "commit" "-q" "-m" "base")
+    (git seed "remote" "add" "origin" bare)
+    (git seed "push" "-q" "origin" "main")
+    (sh! root "git" "clone" "-q" bare wt)
+    (git wt "checkout" "-q" "-b" "work")
+    (spit (str (fs/path wt "a.txt")) "a\n")
+    (git wt "add" ".")
+    (git wt "-c" "user.name=t" "-c" "user.email=t@t" "commit" "-q" "-m" "Write a")))
+
+(defn- git-move-main! [wt path text]
+  (let [seed (str (fs/path (fs/parent wt) "seed"))]
+    (git seed "pull" "-q" "origin" "main")
+    (spit (str (fs/path seed path)) text)
+    (git seed "add" ".")
+    (git seed "-c" "user.name=t" "-c" "user.email=t@t" "commit" "-q" "-m" (str "main writes " path))
+    (git seed "push" "-q" "origin" "main")
+    (git seed "rev-parse" "HEAD")))
+
+(defmacro with-git-wt [[wt] & body]
+  `(let [~wt (str (fs/path (repos/copy! ::git-repo build-git-repo!) "wt"))]
+     (try
+       (with-redefs [change/worktree (fn [_# _#] ~wt)]
+         ~@body)
+       (finally (fs/delete-tree (fs/parent ~wt))))))
+
+(deftest a-git-worktree-is-rebased-and-the-rebase-undone
+  (with-git-wt [wt]
+    (with-home [_]
+      (let [before (git wt "rev-parse" "HEAD")
+            m      (git-move-main! wt "m.txt" "m\n")]
+        (is (not (change/holds? :nido "s" m)) "fetched, and not yet held")
+        (is (= [] (change/rebase-onto! :nido "s" m)))
+        (is (change/holds? :nido "s" m))
+        (is (= m (git wt "rev-parse" "HEAD~1")))
+        (change/abandon-rebase! :nido "s")
+        (is (= before (git wt "rev-parse" "HEAD")) "back on its old commit")))
+    (with-home [_]
+      (let [before (git wt "rev-parse" "HEAD")
+            m      (git-move-main! wt "a.txt" "a, by main\n")]
+        (is (= ["a.txt"] (change/rebase-onto! :nido "s" m)) "a conflict stops the rebase and is named")
+        (change/abandon-rebase! :nido "s")
+        (is (= before (git wt "rev-parse" "HEAD")))
+        (is (= "a\n" (slurp (str (fs/path wt "a.txt")))))))))
