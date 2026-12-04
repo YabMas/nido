@@ -1816,7 +1816,9 @@
                                  (when-let [p (:premise design)]
                                    (str " · on the baseline at entry " p))
                                  (when-let [u (seq (:unconfirmed design))]
-                                   (str " · " (count u) " premise(s) for a round to confirm before it lands")))]
+                                   (str " · " (count u) " premise(s) for a round to confirm before it lands"))
+                                 (when-let [o (seq (:out-of-reach design))]
+                                   (str " · " (count o) " premise(s) out of the code's reach, for you to vouch for")))]
                   :else
                   [:span.no "not yet cleared to build"]))
      [:div.hold.empty [:div.hh [:span.hk "design"]] [:div.hb "nothing committed to"]])])

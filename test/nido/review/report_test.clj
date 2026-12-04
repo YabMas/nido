@@ -753,6 +753,21 @@
     (is (= ["grooming"] (:unruled ph)))
     (is (= ["grooming"] (:unchecked-over-held ph)))))
 
+(deftest a-judge-phase-explains-its-premise-rulings
+  ;; design-loop-56106d7d: a run ended :premise-unconfirmed and the report held no premise ruling;
+  ;; why was only in each round's raw out.json.
+  (let [rulings [{:id "store-read-cost" :ruling :unchecked :out-of-reach true
+                  :reason "the ~1 s read time is a host measurement"}
+                 {:id "c2" :ruling :confirmed :reason "read" :checked-at ["src/a.clj:3"]}]
+        r  (-> (report/init {:run-id "r" :cwd "/w" :base nil :started-at "t0"})
+               (report/apply-event {:event :phase-started :iter 1 :phase :judge :at "t1"} nil)
+               (report/apply-event {:event :phase-finished :iter 1 :phase :judge :at "t2"
+                                    :ctx {:record {:format :design-decision :recommend :proceed
+                                                   :premise-rulings rulings}
+                                          :findings []}} nil))
+        ph (first (:phases (first (:rounds r))))]
+    (is (= rulings (:premise-rulings ph)))))
+
 (deftest a-design-judge-phase-keeps-what-the-round-decided
   (let [[_ ph] (design-judge-phase
                 {:format :design-decision :recommend :proceed :asks "worth it now?"

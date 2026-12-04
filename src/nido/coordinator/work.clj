@@ -1382,6 +1382,8 @@
                              :cleared? (boolean (:buildable? st))
                              ;; What the landing still waits on: premises no round confirmed.
                              :unconfirmed (get-in st [:premises :unconfirmed])
+                             ;; What no round can confirm, named for the person who lands it.
+                             :out-of-reach (get-in st [:premises :out-of-reach])
                              :blocked (:blocked st)
                              :record design}))))
 

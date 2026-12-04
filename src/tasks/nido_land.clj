@@ -141,6 +141,16 @@
   (when-not (some-> (cws/read-ws project ws-id) standing/deactivated?)
     (standing/governing-design project ws-id)))
 
+(defn- out-of-reach-note
+  "What a landing of `design` carries that no design round could check: the premises `ids` its
+   rounds ruled out of the code's reach. Named at the landing, the one place a person reads before
+   the design's work reaches main, because nothing else will ever ask them."
+  [design ids]
+  (str "  " (count ids) " premise(s) of the survey at entry " (get-in design [:baseline :seq])
+       " are out of the code's reach, so no round confirmed them — the lander vouches for: "
+       (str/join ", " (map #(str "[" % "]") ids))
+       "\n  — each design decision's :premise-rulings says why."))
+
 (defn- uncleared-refusal
   "Why `design`, whose standing `st` is not cleared, may not land: what blocks it, else the premises
    no design round has confirmed — named, for a design that stands and is buildable — else that its
@@ -180,10 +190,14 @@
                             (if-let [c (:cleared-by st)]
                               (str "cleared at entry " c)
                               (str "approved at entry " (:approved-by st)))
-                            (let [n (count (get-in st [:premises :confirmed]))]
-                              (if (pos? n)
-                                (str ", " n " premise(s) confirmed")
-                                ", resting on no survey claim"))))
+                            (let [n (count (get-in st [:premises :confirmed]))
+                                  m (count (get-in st [:premises :out-of-reach]))]
+                              (cond
+                                (pos? n) (str ", " n " premise(s) confirmed")
+                                (zero? m) ", resting on no survey claim"
+                                :else    ""))))
+              (when-let [ids (not-empty (get-in st [:premises :out-of-reach]))]
+                (println (out-of-reach-note design ids)))
               0)
           (let [b (uncleared-refusal design st)]
             (println (str "land:check REFUSED · " (name (:reason b))))

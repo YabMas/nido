@@ -2083,7 +2083,7 @@
 (defn- refuse-judging-a-cleared-design!
   "No decision joins a design something already let be built and whose premises are confirmed — a
    round's :design-cleared recording every premise the design rests on (`report-model/premises`)
-   as confirmed against the survey it cites, or a grant naming a design that rests on none, in the
+   as confirmed, or out of the code's reach, against the survey it cites, or a grant naming a design that rests on none, in the
    current generation. Its review is over: what is built on it is judged by the diff review, and a
    design to be revisited is a superseding design, which a round of its own decides. Judged again,
    it could be sent back while the arc builds on it.
@@ -2098,7 +2098,9 @@
                                 (or (empty? premises)
                                     (and (= :design-cleared kind)
                                          (= bseq (get-in r [:premises :baseline :seq]))
-                                         (every? (set (get-in r [:premises :confirmed])) premises))))]
+                                         (every? (into (set (get-in r [:premises :confirmed]))
+                                                               (get-in r [:premises :out-of-reach]))
+                                                 premises))))]
                  (some (fn [kind]
                          (some #(let [r (read-entry-at w (:seq %))]
                                   (when (and (= design-seq (get-in r [:design :seq])) (covers? kind r)) %))

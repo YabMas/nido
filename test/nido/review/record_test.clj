@@ -5020,6 +5020,19 @@
         "a confirmation citing nothing it read, and a premise left unruled, are unchecked")
     (is (= ["src/a.clj:3"] (:checked-at (first (:premise-rulings r)))))))
 
+(deftest a-premise-the-judge-rules-unchecked-with-a-reason-is-out-of-the-code-s-reach
+  ;; store-read-cost, graph-replaced-whole, drain-holds-no-design: unchecked in 22 runs for a
+  ;; measurement, a past revision, a production ledger — what no later round can read either.
+  (let [r (record/parse-design-decision
+           (premise-answer "proceed" [{:id "agg-sums" :ruling "unchecked" :reason "a host measurement"}
+                                      {:id "inv-renders" :ruling "unchecked" :reason ""}])
+           4 any-era nil nil nil ["agg-sums" "inv-renders" "agg-third"])]
+    (is (= [{:id "agg-sums" :ruling :unchecked :reason "a host measurement" :out-of-reach true}
+            {:id "inv-renders" :ruling :unchecked :reason "the judge gave no reason"}
+            {:id "agg-third" :ruling :unchecked :reason "left without a ruling"}]
+           (:premise-rulings r))
+        "only the judge's own reasoned unchecked is out of reach; the rest are asked again")))
+
 (deftest a-nested-resurvey-judges-only-the-refuted-premises
   (let [narrowed #'record/narrowed-to
         subject  {:model {:elements [{:id "m" :sort :module}]

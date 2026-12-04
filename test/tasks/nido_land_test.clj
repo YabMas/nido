@@ -501,6 +501,17 @@
     (is (zero? code))
     (is (str/includes? out "1 premise(s) confirmed"))))
 
+(deftest a-cleared-design-names-the-premises-out-of-the-code-s-reach-to-its-lander
+  (let [[code out] (run {:session? true :design a-design
+                         :standing {:decidable? true :buildable? true :cleared? true :cleared-by 7
+                                    :premises {:derived ["agg-sums" "store-read-cost"]
+                                               :confirmed ["agg-sums"]
+                                               :out-of-reach ["store-read-cost"]
+                                               :unconfirmed []}}})]
+    (is (zero? code) "no round can confirm it, so the landing does not wait on one")
+    (is (str/includes? out "1 premise(s) confirmed"))
+    (is (str/includes? out "[store-read-cost]") "and whoever lands it is told what it vouches for")))
+
 (deftest the-landing-checks-act-for-the-clutch-that-lands
   ;; They run in the landing's workspace, outside the home: a mothership resolved from cwd hands
   ;; itself on, or nido:test and nido:land:check resolve no clutch.

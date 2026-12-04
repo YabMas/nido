@@ -1301,10 +1301,13 @@
          "  refuted   — it is false of the code. File a finding naming its id under\n"
          "              claim-id, and recommend resurvey: the premise is wrong, and the\n"
          "              survey is repaired before the design is.\n"
-         "  unchecked — you could not check it here; say why.\n"
+         "  unchecked — no reading of the code can decide it: what it adds to the code\n"
+         "              is a measurement, a production record, a past revision or the\n"
+         "              host's behaviour. Say which in the reason. No later round is\n"
+         "              asked it again; the landing names it for the person to vouch for.\n"
          "A design that is sound over a false premise is still standing on a false\n"
-         "premise. Nothing else checks these: the landing waits on premises a design\n"
-         "round confirmed.\n"
+         "premise. Nothing else checks these against the code: a premise you can read\n"
+         "is confirmed or refuted here, never left unchecked.\n"
          (str/join "\n"
                    (map (fn [{:keys [id about statement falsified-by]}]
                           (str "- [" id "] " statement
@@ -3442,7 +3445,13 @@
    it is then filed under. A confirmation citing nothing it read is no
    confirmation, a refutation no finding names is the judge's word only, and a premise left
    without a ruling is unchecked — each said in its :reason, so a later round sees why it is asked
-   again."
+   again.
+
+   A premise the judge itself ruled unchecked, saying why, is :out-of-reach: ruled as beyond what
+   any reading of the code decides — a measurement, a production record, a past revision — as a
+   subject only :unchecked is (`held-to-clauses`). No later round can confirm it, so no round owes
+   it; the clearance carries it and the landing names it (`standing/of-design`). One ruled
+   unchecked with no reason is not ruled out of reach, and is asked again."
   [raw premises findings]
   (let [by-id    (reduce (fn [acc e]
                            (let [id (when (map? e) (slug (:id e)))]
@@ -3470,8 +3479,11 @@
                  :reason (str "ruled refuted with no finding naming it"
                               (when-not (str/blank? reason) (str ": " reason)))}
 
+                (and (= :unchecked ruling) (not (str/blank? reason)))
+                {:id id :ruling :unchecked :reason reason :out-of-reach true}
+
                 (= :unchecked ruling)
-                {:id id :ruling :unchecked :reason (if (str/blank? reason) "the judge gave no reason" reason)}
+                {:id id :ruling :unchecked :reason "the judge gave no reason"}
 
                 :else
                 {:id id :ruling :unchecked :reason "left without a ruling"})))
@@ -4771,26 +4783,32 @@
      (when-let [design (ws/entry-at-seq project ws-id design-seq)]
        (:cleared? (standing/of-design project ws-id design))))))
 
-(defn- confirmed-premises
-  "The premises of `design` (`model/premises`) the design rounds confirmed against the code, in the
-   survey's order: each a decision naming the design ruled :confirmed while reading the survey the
-   design cites, with no later decision of it refuting it. A premise confirmed in an earlier round
-   counts, so a round that confirms the rest completes the set rather than starting it again."
+(defn- ruled-premises
+  "The premises of `design` (`model/premises`) the design rounds ruled on for good, in the survey's
+   order: {:confirmed […] :out-of-reach […]}. Each is read off the decisions naming the design
+   while reading the survey it cites. A premise confirmed counts, with no later decision refuting
+   it; one ruled out of the code's reach (`premise-rulings`, :out-of-reach) counts as that until a
+   decision confirms or refutes it. A premise ruled in an earlier round counts, so a round that
+   rules the rest completes the set rather than starting it again."
   [project ws-id design]
   (let [bseq     (get-in design [:baseline :seq])
         premises (model/premises (when bseq (ws/entry-at-seq project ws-id bseq)) design)
         held     (reduce (fn [acc d]
-                           (reduce (fn [acc {:keys [id ruling]}]
+                           (reduce (fn [acc {:keys [id ruling out-of-reach]}]
                                      (case ruling
-                                       :confirmed (conj acc id)
-                                       :refuted   (disj acc id)
+                                       :confirmed (assoc acc id :confirmed)
+                                       :refuted   (dissoc acc id)
+                                       :unchecked (cond-> acc
+                                                    (and out-of-reach (not (contains? acc id)))
+                                                    (assoc id :out-of-reach))
                                        acc))
                                    acc (:premise-rulings d)))
-                         #{}
+                         {}
                          (filter #(and (= (:seq design) (:design-seq %))
                                        (= bseq (:premise-baseline %)))
                                  (ws/entries-of project ws-id :design-decision)))]
-    (filterv held premises)))
+    {:confirmed    (filterv #(= :confirmed (held %)) premises)
+     :out-of-reach (filterv #(= :out-of-reach (held %)) premises)}))
 
 (defn- clear-proceeding!
   "Append a `:design-cleared` for the design a decision just recommended
@@ -4846,8 +4864,12 @@
                         project ws-id at {:kind :design-cleared}
                         (pr-str (cond-> {:format :design-cleared
                                          :design {:seq design-seq}}
-                                  bseq (assoc :premises {:baseline  {:seq bseq}
-                                                         :confirmed (confirmed-premises project ws-id design)}))))]
+                                  bseq (assoc :premises
+                                              (let [{:keys [confirmed out-of-reach]}
+                                                    (ruled-premises project ws-id design)]
+                                                (cond-> {:baseline  {:seq bseq}
+                                                         :confirmed confirmed}
+                                                  (seq out-of-reach) (assoc :out-of-reach out-of-reach)))))))]
               (when (= :stale (:refused res))
                 (recur (inc attempts))))))))))
 
@@ -4959,7 +4981,8 @@
    asked for and could not be written.
 
      :cleared              a clearance names the design and confirms its every premise
-     :premise-unconfirmed  a clearance names it, short of a premise no round has confirmed
+     :premise-unconfirmed  a clearance names it, short of a premise no round has confirmed or
+                           ruled out of the code's reach
      :clearance-contended  the clearance is still unwritten
      standing's reason     the design no longer stands
 

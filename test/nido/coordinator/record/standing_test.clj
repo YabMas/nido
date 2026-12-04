@@ -127,7 +127,23 @@
         (is (false? (:cleared? (st))) "a confirmation against another survey confirms nothing here")
         (clear-at! id d {:baseline {:seq b} :confirmed ["c1"]})
         (is (true? (:cleared? (st))))
-        (is (= {:derived ["c1"] :confirmed ["c1"] :unconfirmed []} (:premises (st))))))))
+        (is (= {:derived ["c1"] :confirmed ["c1"] :out-of-reach [] :unconfirmed []} (:premises (st))))))))
+
+(deftest a-premise-ruled-out-of-the-code-s-reach-is-owed-by-no-round-and-named-for-the-landing
+  (with-tmp
+    (fn [_]
+      (let [[id add] (ledger)
+            b  (add :baseline a-baseline)
+            d  (add :design (a-design b))
+            _  (add :design-decision {:format :design-decision :recommend :proceed :design-seq d
+                                      :reason "r" :checks [{:check :relation-honest :status :held :note "n"}]})
+            st #(standing/of-design :brian id (ws/entry-at-seq :brian id d))]
+        (clear-at! id d {:baseline {:seq b} :confirmed [] :out-of-reach ["c1"]})
+        (is (true? (:cleared? (st))) "no round can confirm it, so none is waited on")
+        (is (= {:derived ["c1"] :confirmed [] :out-of-reach ["c1"] :unconfirmed []} (:premises (st))))
+        (clear-at! id d {:baseline {:seq b} :confirmed ["c1"] :out-of-reach ["c1"]})
+        (is (= {:derived ["c1"] :confirmed ["c1"] :out-of-reach [] :unconfirmed []} (:premises (st)))
+            "a premise confirmed is no longer named as out of reach")))))
 
 (deftest retracting-the-premise-stops-a-design-that-was-already-decided
   ;; The case the whole change exists for.

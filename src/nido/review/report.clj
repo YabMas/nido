@@ -847,6 +847,11 @@
                 (:by-hand ctx)                          (assoc :by-hand (:by-hand ctx))
                 (seq (:knock-ons ctx))                  (assoc :knock-ons (vec (:knock-ons ctx)))
                 (seq (get-in ctx [:record :unchecked])) (assoc :unchecked (get-in ctx [:record :unchecked]))
+                ;; A design round's ruling on each premise, with its reason: what a status of
+                ;; :premise-unconfirmed, or a premise the landing names as out of the code's reach,
+                ;; is explained by.
+                (seq (get-in ctx [:record :premise-rulings]))
+                (assoc :premise-rulings (get-in ctx [:record :premise-rulings]))
                 (seq (get-in ctx [:record :relation-rulings]))
                 (assoc :relation-rulings (get-in ctx [:record :relation-rulings]))
                 (seq (get-in ctx [:record :relation-reversals]))

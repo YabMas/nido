@@ -582,6 +582,21 @@
         (is (= :premise-unconfirmed (record/clear! "/w")) "asked again, it says the same")
         (is (= 1 (clearances id)) "without a second clearance")))))
 
+(deftest a-proceed-over-a-premise-out-of-the-code-s-reach-clears-and-carries-it
+  ;; design-loop-dab69716: ended :premise-unconfirmed advising another round over a premise about a
+  ;; production ledger, which every round before it had ruled unchecked for that same reason.
+  (with-redefs [record/run-round! (fn [_] (throw (ex-info "no round may run" {})))]
+    (let [[id decide!] (clearance-ledger {:relation :conforms}
+                                         {:recommend :proceed
+                                          :checks [{:check :relation-honest :status :held :note "n"}]
+                                          :premise-rulings [{:id "c1" :ruling :unchecked :out-of-reach true
+                                                             :reason "production ledger state"}]})]
+      (with-redefs [stages/project+ws-from-cwd (fn [_] [:brian id])]
+        (decide!)
+        (is (= :cleared (record/clear! "/w")))
+        (is (= {:baseline {:seq 2} :confirmed [] :out-of-reach ["c1"]}
+               (:premises (first (ws/entries-of :brian id :design-cleared)))))))))
+
 (deftest an-advisory-only-decision-clears-through-the-real-append-boundary
   ;; The append boundary is a reader of the clearance answer too, and the one a
   ;; stubbed `record/append!` never reaches. Asking for a literal :proceed there

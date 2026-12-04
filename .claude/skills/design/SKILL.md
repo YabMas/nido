@@ -1006,6 +1006,9 @@ claims the design breaks (as context), and has it rule each premise
 re-surveys just that claim, and the design is amended against the corrected
 survey. The landing waits on premises those rounds confirmed: `bb nido:land:check`
 refuses an unconfirmed one by name, with `bb nido:review:design` as the way out.
+A premise a round rules `unchecked` — out of the code's reach, a measurement, a
+production record or a past revision — is owed by no later round; `land:check`
+names it to whoever lands, so keep such figures out of a claim the code can check.
 
 So name what you rest on. A claim you depend on and never name an element of
 is a premise nobody checks; cite it — `[its-id]` in the shape or a claim — and

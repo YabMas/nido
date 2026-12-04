@@ -33,7 +33,8 @@
    survey before any design over it could be judged; the design round now checks the survey's
    claims the design rests on — its PREMISES, `model/premises` — and a refuted one re-surveys
    exactly that claim. What a premise's confirmation decides is whether the design is CLEARED: a
-   round's clearance counts only once it records every premise confirmed.
+   round's clearance counts only once it records every premise confirmed, or ruled out of the
+   code's reach.
 
    Both causes are answerable, and by records this vocabulary already has: a
    superseding design cites the corrected baseline, and a superseding design
@@ -190,10 +191,12 @@
    :buildable? adds that something said it may be built — the round's clearance,
    or a person's grant. :cleared? asks more of it: a clearance that records, against
    the cited survey's seq, every premise the design rests on (`model/premises`) as
-   confirmed by the design rounds. A grant does not stand in for that confirmation,
-   and a clearance recording no premises counts only for a design that has none.
-   What lands, and what no round judges again, is :cleared?. :premises says which
-   are derived, which confirmed and which not. :decided? is the grant alone.
+   confirmed by the design rounds, or ruled by them out of the code's reach. A grant
+   does not stand in for either, and a clearance recording no premises counts only
+   for a design that has none. What lands, and what no round judges again, is
+   :cleared?. :premises says which are derived, which confirmed, which out of reach —
+   what the landing names for a person to vouch for, since no round can — and which
+   still owed. :decided? is the grant alone.
 
    Supersession never blocks. A baseline corrected but not retracted still
    stands, and a design citing it is decidable. The correction is reported as
@@ -364,13 +367,14 @@
                 ;; What the design rests on of its survey, and how much of it the newest
                 ;; clearance naming it records as confirmed by the design rounds against that
                 ;; same survey. A clearance confirming against another survey confirms nothing
-                ;; here; one recording no premises confirms none.
+                ;; here; one recording no premises confirms none. A premise it records as out
+                ;; of the code's reach is owed by no round: it is named, for the landing.
                 derived     (model/premises premise-rec design)
-                confirmed   (let [p (:premises clearance)]
-                              (if (and p (= premise-seq (get-in p [:baseline :seq])))
-                                (set (:confirmed p))
-                                #{}))
-                unconfirmed (filterv (complement confirmed) derived)
+                same-survey (let [p (:premises clearance)]
+                              (when (and p (= premise-seq (get-in p [:baseline :seq]))) p))
+                confirmed   (set (:confirmed same-survey))
+                beyond      (set (:out-of-reach same-survey))
+                unconfirmed (filterv (complement (some-fn confirmed beyond)) derived)
                 buildable?  (and (nil? blocked) (or (some? approval) (some? clearance)))]
             ;; :blocked answers ONE question — what stops this design being
             ;; DECIDABLE — and the absence of a clearance is deliberately not in
@@ -380,9 +384,10 @@
             ;; that gates on the arc asks that.
             (cond-> {:live?       (nil? (retracted design-seq))
                      :premise     premise
-                     :premises    {:derived     derived
-                                   :confirmed   (filterv confirmed derived)
-                                   :unconfirmed unconfirmed}
+                     :premises    {:derived      derived
+                                   :confirmed    (filterv confirmed derived)
+                                   :out-of-reach (filterv (every-pred beyond (complement confirmed)) derived)
+                                   :unconfirmed  unconfirmed}
                      :approved-by (:seq approval)
                      ;; BESIDE :approved-by, never folded into it. `:decided?`
                      ;; goes on meaning `nothing blocks this and a person granted
@@ -398,8 +403,9 @@
                      ;; round's clearance, or a person's grant.
                      :buildable?  buildable?
                      ;; What lands, and what no round judges again: buildable, and every
-                     ;; premise the design rests on confirmed by a clearance. A grant lets a
-                     ;; design be built and does not stand in for the confirmation.
+                     ;; premise the design rests on confirmed by a clearance, or ruled by one
+                     ;; out of the code's reach. A grant lets a design be built and does not
+                     ;; stand in for either.
                      :cleared?    (and buildable? (empty? unconfirmed))}
               blocked (assoc :blocked blocked))))))))
 

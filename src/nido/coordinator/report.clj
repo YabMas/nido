@@ -3549,15 +3549,18 @@
                 ;; The cited survey's claims this design rests on (`report.model/premises`), each
                 ;; checked against the code and ruled: :confirmed with where it was read, :refuted
                 ;; when a finding of this decision names its id, :unchecked with why. A premise the
-                ;; judge left without a ruling is :unchecked with that said. What the clearance's
-                ;; :premises is taken from. Optional: a decision over a design with no premises, or
-                ;; made before premises were checked, carries none.
+                ;; judge left without a ruling is :unchecked with that said. :out-of-reach marks an
+                ;; :unchecked the judge itself ruled, with a reason: beyond what any reading of the
+                ;; code decides, so owed by no later round. What the clearance's :premises is taken
+                ;; from. Optional: a decision over a design with no premises, or made before
+                ;; premises were checked, carries none.
                 [:premise-rulings       {:optional true}
                  [:vector [:map {:closed true}
                            [:id     string?]
                            [:ruling [:enum :confirmed :refuted :unchecked]]
                            [:reason string?]
-                           [:checked-at {:optional true} [:vector string?]]]]]
+                           [:checked-at {:optional true} [:vector string?]]
+                           [:out-of-reach {:optional true} [:= true]]]]]
                 ;; The survey :seq the premises were read from.
                 [:premise-baseline      {:optional true} int?]
                 ;; The step the judge took on each hot area it found against. Asked for, never
@@ -4013,13 +4016,16 @@
    ;; The cited survey's claims the design rests on (`report.model/premises`) that the design
    ;; rounds confirmed against the code — in the proceeding round, or in an earlier round of the
    ;; same design — keyed on the survey's :seq. Standing counts the clearance toward cleared only
-   ;; when this covers every premise the reading derives. Optional because a clearance written
-   ;; before premises were confirmed carries none, and then counts only for a design that has no
-   ;; premises.
+   ;; when this, with :out-of-reach, covers every premise the reading derives. Optional because a
+   ;; clearance written before premises were confirmed carries none, and then counts only for a
+   ;; design that has no premises.
    [:premises {:optional true}
     [:map {:closed true}
      [:baseline [:map {:closed true} [:seq int?]]]
-     [:confirmed [:vector string?]]]]])
+     [:confirmed [:vector string?]]
+     ;; The premises a design round ruled out of the code's reach and none has confirmed since:
+     ;; owed by no round, and named to whoever lands the design.
+     [:out-of-reach {:optional true} [:vector string?]]]]])
 
 (def ^:private advisory-checks
   "The derived checks that may not block: `decomposable` alone.
