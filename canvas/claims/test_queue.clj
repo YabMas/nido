@@ -67,6 +67,10 @@
   "gate! takes the slot after its mothership check and before it fetches, prints `land · queued for the test slot …` while it waits, and holds it until origin has answered its push or it refuses, releasing it before the landing is recorded and the services are put onto it; its inner bb nido:test runs with hold-env's environment, so it runs under that hold and never waits on it. No other bb nido:land on the machine pushes main between a landing's fetch and its push."
   {:about [nido-land/nido-land nido-land/gate!] :evidence "round"})
 
+(Claim local-ci-through-test-verb
+  "The /local-ci skill, which lives in nido's tree at .claude/skills/local-ci/SKILL.md, starts brian's full CI from the session home with `nido test` instead of `bb nido:run … ci`, so the slot is held for the whole Docker CI run; brian's registry entry declares :test-command {:project-command :ci}, its existing :ci project-command; the skill edit lands with this change through `bb nido:land`; and the change edits nothing in brian's main checkout."
+  {:about [nido-test/nido-test project/test-command] :evidence "round"})
+
 (Claim briefing-names-the-verb
   "Every session's briefing, as render-context writes it, carries one line telling its agent to run a full test suite through nido's test verb — `nido test`, or `nido test -- <command>` — so it waits its turn for the machine's test slot."
   {:about [briefing/session-launcher] :evidence "round"})
