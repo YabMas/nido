@@ -469,3 +469,69 @@
       (is (re-find rule (b/brief "brian/ws" s []))))
     (testing "a drain's brief, as conductor-spec-fn composes it"
       (is (re-find rule (:instructions (f "brian/ws-d" "conductor-1" d (vals (:inbox d)))))))))
+
+;; ── watches ──────────────────────────────────────────────────────────────────
+
+(def ^:private t0 1000000)
+
+(defn- step [s c] (let [[s2 _ r] (d/step s c)] (assert (nil? r) (pr-str r c)) s2))
+
+(def ^:private unit-ws
+  (state-after [{:command :create-workstream :identity {:project :p :created-at "2026-12-05"}}
+                {:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}]))
+
+(deftest a-released-review-claim-wakes-the-conductor-that-watched-it
+  (let [held  (step unit-ws {:command :take-review-claim :run-id "r" :kind :diff-review :target nil :now t0 :lease-ms 60000})
+        s     (step held {:command :set-watch :on {:kind :review-claim-free} :why "the review lets go"
+                          :by :conductor :now t0})
+        heard (count (:inbox s))]
+    (is (empty? (b/watch-fires {"p/ws" {:state s :pos 4}} (+ t0 10))) "nothing while the claim holds")
+    (let [released (step s {:command :release-review-claim :run-id "r"})
+          [f & more] (b/watch-fires {"p/ws" {:state released :pos 5}} (+ t0 10))]
+      (is (nil? more))
+      (is (= "buffer/watch/p/ws/w1/fired/5" (:key f)))
+      (let [fired (step released (assoc (:command f) :now (+ t0 11)))
+            items (vals (:inbox fired))]
+        (is (= (inc heard) (count items)))
+        (is (some #(and (= :watch-fired (:kind %)) (= "the review lets go" (:why %))) items))
+        (testing "and the conductor is woken for it, under the cap, with no person's Wake"
+          (is (b/wake-owed? fired 3))
+          (is (not (b/person-input? fired))))
+        (testing "the brief says why in words, never the raw kind"
+          (let [text (b/brief "p/ws" fired (sort-by :id items))]
+            (is (str/includes? text "the review lets go"))
+            (is (not (str/includes? text ":watch-fired")))))))
+    (testing "a lease that ends fires it with no commit, keyed by the moment it ended"
+      (let [[f] (b/watch-fires {"p/ws" {:state s :pos 4}} (+ t0 60000))]
+        (is (= "buffer/watch/p/ws/w1/fired/4/1060000" (:key f)))
+        (is (= 60001 (b/next-watch-in {"p/ws" {:state s :pos 4}} t0)))))))
+
+(deftest a-retried-session-coming-up-wakes-the-conductor
+  (let [failed (-> unit-ws
+                   (step {:command :record-session-lost :unit "u"})
+                   (step {:command :record-provision-attempt :unit "u" :attempt "a1" :want :up})
+                   (step {:command :record-provision-outcome :unit "u" :attempt "a1" :outcome :failed :detail "x"}))
+        retried (step failed {:command :retry-provision :unit "u" :now t0})]
+    (is (empty? (b/watch-fires {"p/ws" {:state retried :pos 9}} (+ t0 1))))
+    (let [up (-> retried
+                 (step {:command :record-provision-attempt :unit "u" :attempt "a2" :want :up})
+                 (step {:command :record-provision-outcome :unit "u" :attempt "a2" :outcome :done :cwd "/w"}))
+          [f] (b/watch-fires {"p/ws" {:state up :pos 11}} (+ t0 2))
+          fired (step up (assoc (:command f) :now (+ t0 2)))]
+      (is (= :fire-watch (get-in f [:command :command])))
+      (is (empty? (:watches fired)))
+      (is (= 1 (count (filter #(= :watch-fired (:kind %)) (vals (:inbox fired))))) "heard once")
+      (is (b/wake-owed? fired 3)))))
+
+(deftest a-watch-on-another-workstream-is-decided-over-its-state-and-attested
+  (let [s (step unit-ws {:command :set-watch :on {:kind :entry :entry-kind :design-cleared :after 2 :ws "p/other"}
+                         :why "the other design clears" :by :conductor :now t0})
+        other (assoc d/empty-state :ledger [{:seq 3 :kind :design-cleared}])
+        [f] (b/watch-fires {"p/ws" {:state s :pos 4} "p/other" {:state other :pos 77}} (+ t0 1))]
+    (is (= "buffer/watch/p/ws/w1/fired/4/p/other@77" (:key f)))
+    (is (= {:command :fire-watch :watch "w1" :how :fired :observer :core
+            :observed {:ws "p/other" :pos 77 :saw {:entry 3 :entry-kind :design-cleared}}}
+           (:command f)))
+    (testing "a watch on another workstream still lapses"
+      (let [[f] (b/watch-fires {"p/ws" {:state s :pos 4}} (+ t0 d/default-lapse-ms))]
+        (is (= :lapsed (get-in f [:command :how])))))))

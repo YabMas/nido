@@ -17,6 +17,9 @@
        the next wake by a doubling backoff and raises nothing
      - a unit whose session is not what it should be gets a provisioning attempt recorded, which
        core-provision then makes
+     - a watch whose condition the core decides — over its workstream's state, another
+       workstream's or the time — is fired once it holds, and any watch once it lapses; between
+       commits the rules wait no longer than the next moment one can come to fire
    Each rule's command is keyed, so the same state seen twice issues nothing twice, and each is
    checked against the domain before it is sent, so a rule never commits a refusal.
 
@@ -165,6 +168,65 @@
           (recur state more out)
           (recur s more (conj out (assoc c :ws ws))))))))
 
+;; ── firing watches ───────────────────────────────────────────────────────────
+
+(defn- watch-due-at
+  "The moment the time decided `fired` ({:how …}) of `watch` on `state`, read in `read-state` (the
+   state its condition is decided over), or nil when a commit, not the time, made it fire: a
+   lapse's moment, a :time condition's, or the end of the lease a freed review claim had."
+  [watch fired read-state now]
+  (let [on (:on watch)]
+    (cond
+      (= :lapsed (:how fired)) (:lapses-at watch)
+      (= :time (:kind on)) (:at on)
+      (= :review-claim-free (:kind on))
+      (some-> (get-in read-state [:review-claim :lease-until]) (#(when (<= % now) %))))))
+
+(defn- watch-fire
+  "The keyed :fire-watch for open `watch` of workstream `ws` (committed `state` at `pos`) at `now`,
+   or nil when it does not fire. `states` is {ws {:state :pos}} as last committed: a condition
+   naming another workstream is decided over that workstream's state there, and the fire attests
+   what was read. The key names the observation the attempt was made over — the workstream, the
+   watch, fired or lapsed, the committed position of each workstream read, and the moment the time
+   decided — so a refusal committed under one attempt never answers a later one."
+  [states ws state pos watch now]
+  (let [on    (:on watch)
+        other (when (and (:ws on) (= :core (d/observer-of on)))
+                ;; a moment is the same moment whichever workstream names it
+                (or (get states (:ws on)) (when (= :time (:kind on)) {:state {} :pos 0})))
+        seen  (when other (d/condition-observed (:state other) on now))
+        fired (if seen
+                {:how :fired :observer :core :observed {:ws (:ws on) :pos (:pos other) :saw seen}}
+                (d/watch-fires state watch now))]
+    (when fired
+      (let [due (watch-due-at watch fired (if other (:state other) state) now)]
+        {:key (str "buffer/watch/" ws "/" (:id watch) "/" (name (:how fired)) "/" pos
+                   (when seen (str "/" (:ws on) "@" (:pos other)))
+                   (when due (str "/" due)))
+         :ws ws
+         :command (cond-> {:command :fire-watch :watch (:id watch) :how (:how fired)}
+                    (:observer fired) (assoc :observer (:observer fired) :observed (:observed fired)))}))))
+
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int] [:sequential :map]]} watch-fires
+  "The keyed :fire-watch commands for every open watch among `states` ({ws {:state :pos}}, as last
+   committed) that fires at epoch ms `now` — over its own workstream's state and the time, or over
+   another workstream's state the buffer holds — each one the domain admits at `now`."
+  [states now]
+  (for [[ws {:keys [state pos]}] (sort-by key states)
+        :when (and (seq (:watches state)) (not (:closed? state)))
+        w (sort-by :id (vals (:watches state)))
+        :let [f (watch-fire states ws state pos w now)]
+        :when (and f (nil? (nth (d/step state (assoc (:command f) :now now)) 2)))]
+    f))
+
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int] [:maybe :int]]} next-watch-in
+  "Milliseconds from `now` until the earliest moment a watch among `states` ({ws {:state :pos}})
+   can come to fire with no commit to announce it (`d/watch-next-due`), or nil when none can."
+  [states now]
+  (some-> (d/watch-next-due (into {} (map (fn [[ws {:keys [state]}]] [ws state])) states) now)
+          (- now)
+          inc))
+
 ;; ── the conductor's brief ────────────────────────────────────────────────────
 
 (defn- indent-answer
@@ -172,6 +234,24 @@
    several-line answer still reads as that one item."
   [answer]
   (str/join "\n" (map #(str "    " %) (str/split-lines answer))))
+
+(defn- describe-observed
+  "What a fired watch's condition `on` was seen as, in words, from what its firer `observed`."
+  [on observed]
+  (let [where (if-let [w (or (:ws on) (:ws observed))] (str " on " w) "")
+        saw   (or (:saw observed) observed)]
+    (case (:kind on)
+      :review-claim-free (str "the review claim" where " is free"
+                              (when (= :lapsed (:review-claim saw))
+                                (str " (run " (:run-id saw) "'s lease ended without a release)")))
+      :session (str "unit " (:unit on) "'s session" where " is " (name (:status on)))
+      :entry (str "a " (name (:entry-kind on)) " entry" where " was appended"
+                  (when-let [n (:entry saw)] (str " at seq " n)))
+      :time "the moment it waited for came"
+      :event (str "source " (:source on) " delivered an event it accepts"
+                  (when-let [e (:event-id observed)] (str " (" e ")"))
+                  (when-let [p (:payload observed)] (str ": " (pr-str p))))
+      (pr-str observed))))
 
 (defn- describe-item
   "One line of what a conductor turn has not yet heard. `refused?` says the landing stands
@@ -215,6 +295,11 @@
     :hand-over     (str "this workstream was handed over to you from the old coordinator: " (:summary item))
     :arrival       (str "work arrived and waits for the person to promote or dismiss it: " (:summary item))
     :notice        (str "nido observed (notice " (:notice item) ", not the person's word; it owes no reply): " (:text item))
+    :watch-fired   (str "your watch " (:watch item) " — waiting until " (:why item) " — "
+                        (if (= :lapsed (:how item))
+                          "LAPSED before it happened: look at where it stands, and set another watch if you still wait on it"
+                          (str "fired: " (describe-observed (:on item) (:observed item))
+                               ". Act on it now")))
     (pr-str kind)))
 
 (defn- recipe-running? [state]
@@ -721,6 +806,9 @@
                              ;; pending then is waited for even when it has ended since. A wake
                              ;; withheld then is decided again no later than `withheld-retry-ms` on.
                              (let [x (if-let [ms (some->> [(next-retry-in @states decided)
+                                                          ;; a watch's lapse, a :time condition or a
+                                                          ;; lease's end, which no commit announces
+                                                          (next-watch-in @states decided)
                                                           (when withheld? withheld-retry-ms)]
                                                          (remove nil?) seq (apply min))]
                                        (or (.poll q (long (- ms (- (System/currentTimeMillis) decided)))
@@ -733,6 +821,12 @@
                                    (doseq [envelope (try (decisions (assoc opts :wakes? false) ws state pos)
                                                          (catch Throwable e (log! ws e) nil))]
                                      (submit envelope)))
+                                 ;; Every watch that fires now, over the states as committed —
+                                 ;; on the commit that set it too, so one set while its condition
+                                 ;; already holds fires at once.
+                                 (doseq [envelope (try (watch-fires @states (System/currentTimeMillis))
+                                                       (catch Throwable e (log! "watches" e) nil))]
+                                   (submit envelope))
                                  (let [owing (set (filter #(wake-owed? (:state (@states %)) max-failures) (keys @states)))]
                                    (swap! owed-order #(into (vec (filter owing %)) (remove (set %) (sort owing)))))
                                  (let [now (System/currentTimeMillis)
