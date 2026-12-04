@@ -1167,11 +1167,22 @@
              :evidence ["src/order/invoice.clj:90"]}]
            (:disputes answer)))))
 
+(deftest a-number-no-line-carries-is-named-for-the-answer-to-go-back-over
+  (let [answer (record/parse-amend-answer
+                {:disputes     [{:finding 7 :because "no"} {:finding 1 :because "yes"}]
+                 :out-of-reach [{:finding 2 :because "a person's"} {:finding "1" :because "a string"}]}
+                [a-finding] record/baseline-finding-base-key)]
+    (is (= 1 (count (:disputes answer))) "the in-range objection is still read")
+    (is (= [] (:out-of-reach answer)))
+    (is (= [{:field :disputes :finding 7}
+            {:field :out-of-reach :finding 2}
+            {:field :out-of-reach :finding "1"}]
+           (:out-of-range answer))))
+  (is (= [] (:out-of-range (record/parse-amend-answer
+                            {:disputes [{:finding 1 :because "yes"}]} [a-finding]
+                            record/baseline-finding-base-key)))))
+
 (deftest an-objection-that-cannot-be-answered-is-dropped
-  (testing "out of range"
-    (is (= [] (:disputes (record/parse-amend-answer
-                          {:disputes [{:finding 7 :because "no"}]} [a-finding]
-                          record/baseline-finding-base-key)))))
   (testing "no reason given — an objection with no reason is not an appeal"
     (is (= [] (:disputes (record/parse-amend-answer
                           {:disputes [{:finding 1 :because "  "}]} [a-finding]

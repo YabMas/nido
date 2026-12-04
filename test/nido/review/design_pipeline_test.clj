@@ -325,7 +325,7 @@
     (is (= (record/design-finding-base-key (assoc (gap ["src/queue.clj:40"]) :claim-ids ["c"]))
            (record/design-finding-base-key (assoc (gap ["src/view.clj:12"]) :claim-ids ["c"])))
         "a claim is still the whole identity of a finding that names one"))
-  (testing "the judge stage hands a broken check the evidence of the findings filed under it"
+  (testing "the judge stage hands each claimless filing under a broken check its own line, told by its evidence"
     (with-redefs [record/design-decision!
                   (fn [_] (decision :amend :checks [(check :goal-served :broken)]
                                     :findings [{:cites ["c"] :claim "x" :check :goal-served
@@ -333,7 +333,8 @@
                                                {:cites ["d"] :claim "y" :check :goal-served
                                                 :evidence ["src/view.clj:12"]}]))
                   record/append! (fn [_ _] nil)]
-      (is (= [[:check :goal-served :claims [] :evidence ["src/queue.clj:40" "src/view.clj:12"]]]
+      (is (= [[:check :goal-served :claims [] :evidence ["src/queue.clj:40"]]
+              [:check :goal-served :claims [] :evidence ["src/view.clj:12"]]]
              (mapv record/design-finding-base-key (:findings (run record/design-judge-stage (ctx)))))))))
 
 (deftest a-design-claim-refuted-again-elsewhere-after-an-amend-is-movement
@@ -2987,6 +2988,57 @@
       (is (= [:check :goal-served :claims ["event-is-whole"]]
              (record/design-finding-base-key (first (:findings out)))))
       (is (= [["no-tool-internals"]] (mapv :claim-ids (:asked-findings out)))))))
+
+(deftest every-filing-under-a-broken-check-gets-a-numbered-line-of-its-own
+  ;; One line per check carried two claims; the amender answered per claim, numbered a line past
+  ;; the list, and its :out-of-reach was dropped. A claimless filing beside a claim-bound one was in
+  ;; no line at all, and the amender left it alone.
+  (with-redefs [record/design-decision!
+                (fn [_] (decision :ask :checks [(check :goal-served :broken)]
+                                  :findings [{:cites ["c"] :claim "the hold is the attach"
+                                              :check :goal-served :claim-id "attach-is-a-hold"}
+                                             {:cites ["c"] :claim "one writer only"
+                                              :check :goal-served :claim-id "one-writer"}
+                                             {:cites ["c"] :claim "no clause commits to the SIGKILL test"
+                                              :evidence ["src/a.clj:9"] :check :goal-served}
+                                             {:cites ["c"] :claim "settle before landing?"
+                                              :check :goal-served :claim-id "asked" :for-person true}]))
+                record/append! (fn [_ _] {:seq 1})]
+    (let [out (run record/design-judge-stage (ctx))]
+      (is (= [["attach-is-a-hold"] ["one-writer"] []] (mapv :claim-ids (:findings out))))
+      (is (= ["src/a.clj:9"] (:evidence (nth (:findings out) 2))))
+      (is (= [["asked"]] (mapv :claim-ids (:asked-findings out)))
+          "the person's half is their question, kept whole")
+      (let [p (record/design-amend-prompt
+               {:design a-design :recommend :amend :reason "r" :out-path "/o"
+                :raised (:findings out)
+                :findings (vec (remove :for-person (:findings (:record out))))})]
+        (is (str/includes? p "1. goal-served [attach-is-a-hold] — the hold is the attach\n"))
+        (is (str/includes? p "2. goal-served [one-writer] — one writer only\n"))
+        (is (str/includes? p "3. goal-served — no clause commits to the SIGKILL test"))))))
+
+(deftest an-answer-naming-a-number-no-line-carries-goes-back-to-the-amender
+  (let [line    (assoc (check :goal-served :broken) :claim-ids ["one-row-per-content"])
+        prompts (atom [])
+        n       (atom 0)
+        writes  (fn [p] (spit p (pr-str (if (= 1 (swap! n inc))
+                                           {:out-of-reach [{:finding 2 :because "the done-when says zero"}]}
+                                           {:out-of-reach [{:finding 1 :because "the done-when says zero"}]}))))
+        [out _] (with-amend {:writes writes :prompts prompts}
+                            (ctx :findings [line] :record (decision :ask)))]
+    (is (= 2 (count @prompts)) "handed back once")
+    (is (str/includes? (second @prompts) "under :out-of-reach, :finding 2"))
+    (is (str/includes? (second @prompts) "1 numbered line, 1 to 1"))
+    (is (= :asked (:status out)) "the renumbered :out-of-reach reaches the person")
+    (is (= [[{:field :out-of-reach :finding 2}]] (:amend-renumbered out))))
+  (testing "and one that keeps naming it ends the round, as a refused amendment does"
+    (let [prompts (atom [])
+          [out _] (with-amend {:writes (fn [p] (spit p (pr-str {:disputes [{:finding 9 :because "x"}]})))
+                               :prompts prompts}
+                              (ctx :findings [(check :goal-served :broken)] :record (decision :amend)))]
+      (is (= 3 (count @prompts)))
+      (is (= :amend-invalid (:status out)))
+      (is (= :stop (:control out))))))
 
 (deftest the-amender-s-numbered-line-reads-as-the-claims-filed-under-it
   ;; The line showed the check's note, which carried the person's question, while the claim filed

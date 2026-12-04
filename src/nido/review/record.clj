@@ -6026,9 +6026,10 @@
 
    Disputes are made BY NUMBER against the findings as they were listed. The
    amender never computes a key, and nothing has to match text back to text: a
-   number is either in range or it is not. One out of range is dropped rather
-   than guessed at, along with one that objects without saying why — an
-   objection with no reason cannot be answered and is not an appeal.
+   number is either in range or it is not. One out of range is never guessed at:
+   it is named under :out-of-range, `[{:field :disputes|:out-of-reach :finding n}]`, for the
+   round to hand the answer back over (`renumbered-answer!`). One that objects without saying
+   why is dropped — an objection with no reason cannot be answered and is not an appeal.
 
    :out-of-reach is read the same way: a line whose repair, or what is left of it, lies in no record
    the amender may write. Each carries the line it names as :finding, since what it is handed to
@@ -6041,11 +6042,11 @@
   (when (map? raw)
     (let [record   (if (:format raw) raw (:record raw))
           stale    (when-not (:format raw) (let [s (:stale raw)] (when (sequential? s) s)))
+          in-range? (fn [n] (and (int? n) (<= 1 n (count findings))))
+          entries  (fn [k] (when-not (:format raw) (let [es (get raw k)] (when (sequential? es) (filter map? es)))))
           numbered (fn [entries]
                      (vec (keep (fn [{:keys [finding because evidence]}]
-                                  (let [i (dec (long (or finding 0)))
-                                        f (when (and (nat-int? i) (< i (count findings)))
-                                            (nth findings i))]
+                                  (let [f (when (in-range? finding) (nth findings (dec finding)))]
                                     (when (and f (not (str/blank? (str because))))
                                       [f {:key      (base-key f)
                                           ;; What `disputed-n` tells this defect from another under the key by.
@@ -6055,11 +6056,15 @@
                                                         (str f))
                                           :because  (str because)
                                           :evidence (vec (map str evidence))}])))
-                                (when (sequential? entries) (filter map? entries)))))]
+                                entries)))]
       {:record   (when (map? record) record)
-       :disputes (mapv second (numbered (when-not (:format raw) (:disputes raw))))
+       :disputes (mapv second (numbered (entries :disputes)))
        :out-of-reach (mapv (fn [[f o]] (assoc (dissoc o :sites :evidence) :finding f))
-                           (numbered (when-not (:format raw) (:out-of-reach raw))))
+                           (numbered (entries :out-of-reach)))
+       :out-of-range (vec (for [k [:disputes :out-of-reach]
+                                {:keys [finding]} (entries k)
+                                :when (not (in-range? finding))]
+                            {:field k :finding finding}))
        :standing-ask (vec (keep (fn [{:keys [id because]}]
                                   (when-not (str/blank? (str because))
                                     (cond-> {:because (str because)}
@@ -6855,6 +6860,74 @@
     (:canvas-check written) (assoc :canvas-check (:canvas-check written))
     (:appended-seq written) (assoc :amend-appended-seq (:appended-seq written)
                                    :declaration-owed (:declaration-owed written))))
+
+(defn- renumber-prompt
+  "Instruction handing an answer back to its amender over the finding numbers in it no line of the
+   round's `n` carries (`parse-amend-answer`'s :out-of-range, `bad`), its refused answer kept at
+   `kept`, with `message`, the round as first put to it, beneath."
+  [bad n kept message]
+  (str "Your answer to this round named finding numbers that are not lines of the numbered\n"
+       "list, so it was not read:\n"
+       (str/join (for [{:keys [field finding]} bad]
+                   (str "  - under " field ", :finding " (pr-str finding) "\n")))
+       "\n"
+       (if (pos? n)
+         (str "The list has " n " numbered line" (when (< 1 n) "s") ", 1 to " n ". Every :finding names one\n"
+              "of them by its number as printed. A line that covers several things you answered\n"
+              "is answered once, its :because covering each of them.\n\n")
+         "The list has no numbered lines: answer with no :disputes and no :out-of-reach.\n\n")
+       "Your refused answer is kept at\n\n  " kept "\n\n"
+       "Read it, and answer again in full to the answer file named below: the same answer, every\n"
+       "number naming the line it is about.\n\n"
+       "THE ROUND AS IT WAS PUT TO YOU:\n\n"
+       message))
+
+(defn- renumbered-answer!
+  "Launch the amender on `opts` (`launch-amender!`'s), read its answer over `findings`, the round's
+   numbered lines (`parse-amend-answer` with `base-key`), and hand an answer naming a number no line
+   carries back to it — up to `amend-reasks` times, as a refused amendment is — rather than read
+   past the number: an objection or an :out-of-reach dropped there is one nobody hears.
+
+   `launched`, when given, is called with each launch's trespass reading. Returns the last launch's
+   `{:trespass :launch :answer}`, with :renumbered, the :out-of-range of each answer handed back,
+   oldest first, when there was one; and :invalid, the last answer's, when the re-asks ran out on
+   it. A launch whose writes trespass ends the re-asks, for the caller to stop on."
+  [ctx {:keys [findings base-key launched out-path first-message label] :as opts}]
+  (let [dir (cstate/run-dir (:run-id (:config ctx)))]
+    (loop [n 0, message first-message, renumbered []]
+      (let [label  (if (zero? n) label (str label "-renumber-" n))
+            {:keys [trespass launch]}
+            (launch-amender! ctx (-> opts
+                                     (select-keys [:permitted :out-path :check-cmd :over])
+                                     (assoc :label label :first-message message)))
+            _      (when launched (launched trespass))
+            raw    (when (fs/exists? out-path)
+                     (try (edn/read-string (slurp out-path)) (catch Exception _ nil)))
+            answer (parse-amend-answer raw findings base-key)
+            bad    (:out-of-range answer)
+            out    (cond-> {:trespass trespass :launch launch :answer answer}
+                     (seq renumbered) (assoc :renumbered renumbered))]
+        (cond
+          (or (empty? bad) (seq (:attributed trespass))) out
+          (= amend-reasks n)                             (assoc out :invalid bad)
+          :else
+          (let [kept (str (fs/path dir (str label "-out-of-range.edn")))]
+            (fs/copy out-path kept {:replace-existing true})
+            (fs/delete-if-exists out-path)
+            (recur (inc n) (renumber-prompt bad (count findings) kept first-message)
+                   (conj renumbered bad))))))))
+
+(defn- out-of-range-stop
+  "End the round on an answer whose finding numbers no line carries, after `renumbered-answer!`
+   handed it back as many times as it may: :amend-invalid, as an amendment the ledger kept refusing
+   is, its answer file kept as :amend-unappended."
+  [ctx {:keys [invalid renumbered]} out-path]
+  (assoc ctx :control :stop :status :amend-invalid
+         :amend-error (str "the answer named finding numbers no numbered line carries: "
+                           (str/join ", " (for [{:keys [field finding]} invalid]
+                                            (str field " " (pr-str finding)))))
+         :amend-renumbered renumbered
+         :amend-unappended out-path))
 
 (def ^:private stale-rule
   "What an amender does with every subject a finding it accepted bears on beyond the one it names.
@@ -8650,18 +8723,17 @@
         ;; an earlier run under this run-id would otherwise be read as this
         ;; round's answer and appended to the ledger as a superseding record.
         (fs/delete-if-exists out-path)
-        (let [{:keys [trespass launch]}
-                       (launch-amender!
+        (let [{:keys [trespass launch answer invalid renumbered] :as got}
+                       ;; Read before the tree is judged, so an answer the round will not
+                       ;; append is still described where the stop is.
+                       (renumbered-answer!
                         ctx {:label (str "amend-round-" (:iter ctx))
                              :over prev
                              :out-path out-path
                              :check-cmd (when check-cmd (check-cmd out-path))
-                             :first-message (baseline-amend-message ctx prev out-path)})
-              ;; Read before the tree is judged, so an answer the round will not
-              ;; append is still described where the stop is.
-              raw      (when (fs/exists? out-path)
-                         (try (edn/read-string (slurp out-path)) (catch Exception _ nil)))
-              answer   (parse-amend-answer raw (:findings ctx) baseline-finding-base-key)
+                             :first-message (baseline-amend-message ctx prev out-path)
+                             :findings (:findings ctx)
+                             :base-key baseline-finding-base-key})
               ctx      (cond-> (assoc (dissoc ctx :widened-spent)
                                 :stale (vec (sort (:stale answer))) :amend-launch launch
                                 :stale-because (:stale-because answer) :swept (:swept answer))
@@ -8669,13 +8741,18 @@
                          (assoc :amend-tree (amend-tree trespass out-path answer))
                          (seq (:stale answer))
                          (update :carry assoc :stale (:stale answer)
-                                 :stale-because (:stale-because answer)))]
+                                 :stale-because (:stale-because answer))
+                         (seq renumbered)
+                         (assoc :amend-renumbered renumbered))]
           (cond
             (seq (:attributed trespass))
             (trespass-stop ctx trespass out-path answer)
 
             (not (fs/exists? out-path))
             (unanswered-stop ctx launch)
+
+            invalid
+            (out-of-range-stop ctx got out-path)
 
             :else
             (let [{:keys [record disputes]} answer
@@ -9903,12 +9980,21 @@
    handed. A broken check with findings filed under it is named by their claim ids and reads as
    their claims: those are the case the amender answers, and the check's :note may be about a claim
    that went to the person — an amender shown it is handed the person's question as a repair. A
-   check with none filed reads as its note; any other line as its claim."
-  [{:keys [check claim-ids note claim status] :as f} findings]
-  (let [ids   (set claim-ids)
+   check line with no claim id reads as the filings of that check that name no claim, those its
+   :evidence is drawn from; a check with none filed reads as its note; any other line as its claim.
+   A line holds only filings on its own side of the person's question (:for-person), as the round
+   split them (`raised-lines`)."
+  [{:keys [check claim-ids note claim status evidence for-person] :as f} findings]
+  (let [ids   (set (map str claim-ids))
+        mine? (fn [g]
+                (if (seq ids)
+                  (contains? ids (str (:claim-id g)))
+                  (and (str/blank? (str (:claim-id g)))
+                       (or (empty? evidence) (= (vec (distinct (:evidence g))) (vec evidence))))))
         filed (when status
                 (filter #(and (= check (:check %))
-                              (or (empty? ids) (contains? ids (:claim-id %))))
+                              (= (boolean for-person) (boolean (:for-person %)))
+                              (mine? %))
                         findings))]
     (str (design-finding-label f)
          (when (and check (seq claim-ids)) (str " [" (str/join ", " claim-ids) "]"))
@@ -10570,6 +10656,17 @@
         ;; What a broken check with no claim to name is told apart by, and what tells one
         ;; counterexample to it from the next: the code its findings cite.
         evidence-of #(into [] (comp (mapcat :evidence) (distinct)) %)
+        ;; The amender's lines for one half: one per claim its filings name, and one per filing
+        ;; that names none. One line per check let an amender answering per claim number a line
+        ;; past the list, and left a claimless filing beside a claim-bound one out of every line.
+        ;; The person's half is their question, handed to no amender, and stays one.
+        split     (fn [person? fs]
+                    (if (or person? (empty? fs))
+                      [fs]
+                      (let [id #(not-empty (str (:claim-id %)))]
+                        (into (mapv (fn [c] (filterv #(= c (id %)) fs)) (claims-of fs))
+                              (comp (remove id) (map vector))
+                              fs))))
         handle    (fn [f] (assoc f :disputed-n (disputed-n (:history ctx) design-finding-base-key f)))
         ;; A finding that broke none of the four, carried under the claim it is about.
         ;; `amend` is `a derivable defect in the record itself` and `resurvey` is `the
@@ -10593,7 +10690,8 @@
         findings  (raised-since
                    design-finding-base-key (:iter ctx) (:history ctx)
                    (-> (vec (for [c (broken-checks record)
-                                  [person? fs] (halves c)]
+                                  [person? half] (halves c)
+                                  fs (split person? half)]
                               (handle (cond-> (assoc c :claim-ids (claims-of fs))
                                         (seq (evidence-of fs)) (assoc :evidence (evidence-of fs))
                                         person?                (assoc :for-person true)))))
@@ -11881,8 +11979,8 @@
                                       :declared-before (declared-statements canvas-before)}
                                declared (assoc :canvas-before (canvas-digest code-cwd (vec permitted))))))
     (try
-    (let [{:keys [trespass launch]}
-                   (launch-amender!
+    (let [{:keys [trespass launch answer invalid renumbered] :as got}
+                   (renumbered-answer!
                     ctx {:label stem
                          :over prev
                          :permitted permitted
@@ -11890,11 +11988,10 @@
                          :check-cmd (when check-cmd (check-cmd out-path))
                          :first-message (design-amend-message ctx prev recommend baseline out-path
                                                               (some? declared)
-                                                              (when check-cmd (check-cmd out-path)))})
-          _        (launched trespass)
-          raw      (when (fs/exists? out-path)
-                     (try (edn/read-string (slurp out-path)) (catch Exception _ nil)))
-          answer   (parse-amend-answer raw (:findings ctx) design-finding-base-key)
+                                                              (when check-cmd (check-cmd out-path)))
+                         :findings (:findings ctx)
+                         :base-key design-finding-base-key
+                         :launched launched})
           ctx      (cond-> (assoc (dissoc ctx :widened-spent)
                                 :stale (vec (sort (:stale answer))) :amend-launch launch
                                 :stale-because (:stale-because answer) :swept (:swept answer)
@@ -11903,7 +12000,9 @@
                      (assoc :amend-tree (amend-tree trespass out-path answer))
                      (seq (:stale answer))
                      (update :carry assoc :stale (:stale answer)
-                             :stale-because (:stale-because answer)))]
+                             :stale-because (:stale-because answer))
+                     (seq renumbered)
+                     (assoc :amend-renumbered renumbered))]
       (settle
        (let [out
        (cond
@@ -11912,6 +12011,9 @@
 
         (not (fs/exists? out-path))
         (unanswered-stop ctx launch)
+
+        invalid
+        (out-of-range-stop ctx got out-path)
 
         :else
         (let [{:keys [record disputes out-of-reach]} answer

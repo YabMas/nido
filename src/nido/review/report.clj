@@ -923,6 +923,8 @@
                                 :resurveyed (some-> (:resurveyed ctx) name))
                 (:amend-error ctx) (assoc :amend-error (:amend-error ctx))
                 (seq (:amend-refusals ctx)) (assoc :refusals (vec (:amend-refusals ctx)))
+                ;; Each answer handed back for naming a finding number no line carries.
+                (seq (:amend-renumbered ctx)) (assoc :renumbered (vec (:amend-renumbered ctx)))
                 (seq (:stale ctx)) (assoc :stale (vec (:stale ctx)))
                 (seq (:stale-because ctx)) (assoc :stale-because (into (sorted-map) (:stale-because ctx)))
                 (seq (:swept ctx)) (assoc :swept (vec (:swept ctx)))
