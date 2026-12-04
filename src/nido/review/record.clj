@@ -1038,6 +1038,13 @@
        "under :about so the design has to route it. A declared stratum holding a\n"
        "module this area lists, which the survey does not list, blocks stratified.\n"))
 
+(defn- derivation-round?
+  "Whether a baseline round holding `settled` outside its checks and owing rulings on `owed`
+   (`owed-rulings`) checks no subject and asks only whether the derivations can still be made. A
+   record with nothing settled and nothing owed claims nothing, and is asked as any other."
+  [settled owed]
+  (boolean (and (seq settled) (empty? owed))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   baseline-prompt
   "The verification prompt.
@@ -1068,9 +1075,7 @@
   (let [full     (judged-alone baseline)
         baseline (checks-of full (set (keys settled)))
         owed     (owed-rulings full settled)
-        ;; Nothing owed and something settled: the judge checks no subject. A record with nothing
-        ;; settled and nothing owed claims nothing, and keeps the prompt it always had.
-        derive?  (and (seq settled) (empty? owed))]
+        derive?  (derivation-round? settled owed)]
    (str
    (if derive?
      (str "You are checking whether a BASELINE of an area is ENOUGH. None of it is put\n"
@@ -4316,7 +4321,8 @@
                 (let [before   (if (contains? opts :code-identity)
                                  (:code-identity opts)
                                  (settled/code-identity code-cwd))
-                      owed     (clauses-owed baseline asked)
+                      ;; A derivation round's prompt lists no clause, so it owes none.
+                      owed     (if (derivation-round? outside asked) {} (clauses-owed baseline asked))
                       checks   (set (keys (apply dissoc (settled/subjects baseline) (keys outside))))
                       round    {:cwd code-cwd :run-id run-id :kind :baseline-review
                                 :label label :reviewer reviewer :budget budget

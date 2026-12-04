@@ -2045,6 +2045,19 @@
     (is (= :sufficient (:verdict r)))
     (is (nil? (:carried-from r)))))
 
+(deftest a-derivation-rounds-schema-owes-no-clause-its-prompt-never-lists
+  ;; The schema once pinned clause_rulings to the record's across-shape clauses, which the prompt of a
+  ;; round with every subject settled never shows: the judge answered each one held with no evidence,
+  ;; and the report filed every one as an incomplete clause of a clean round.
+  (let [verified     (update a-baseline :load-bearing conj {:id "c2" :property "the invoice asks the aggregate"})
+        [r launched] (all-settled a-baseline (verified-ledger verified))
+        schema       (json/parse-string (:schema launched) true)]
+    (is (not (str/includes? (:prompt launched) "across-shape")) "the prompt lists no clause")
+    (is (= [0 0] ((juxt :minItems :maxItems) (get-in schema [:properties :clause_rulings])))
+        "so the schema admits no clause ruling")
+    (is (= :sufficient (:verdict r)))
+    (is (empty? (:incomplete-clauses r)) "and a clean answer leaves none open")))
+
 (deftest an-all-settled-round-with-no-verified-record-asks-about-the-whole-record
   (let [[_ launched] (all-settled a-baseline (assoc (verified-ledger a-baseline) :reviews []))]
     (is (str/includes? (:prompt launched) "No verified record precedes this one"))
