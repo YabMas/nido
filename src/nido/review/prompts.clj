@@ -1490,7 +1490,7 @@
        "These lines are read whole by the next reviewer; prose around them may\n"
        "be cut.\n"
        "Last, exactly one line saying what you ran to check your repair:\n"
-       "  VERIFIED ran — the tests or REPL checks, and what they showed\n"
+       "  VERIFIED — the tests or REPL checks, and what they showed\n"
        "  VERIFIED nothing — why nothing could be run\n"
        "A missing VERIFIED line is read as nothing run.\n"))
 

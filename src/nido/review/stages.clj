@@ -5872,19 +5872,22 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
             findings)))
 
 (def ^:private verified-re
-  #"(?m)^[^\S\n]*(?:[-*>•][^\S\n]*)?`?VERIFIED`?[^\S\n]+`?(ran|nothing)`?\b(.*)$")
+  #"(?m)^[^\S\n]*(?:[-*>•][^\S\n]*)?`?VERIFIED`?:?[^\S\n]+(.*)$")
 
 (defn ^{:malli/schema [:=> [:cat :any] :map]}
   fixer-verified
   "What a fixer says it ran to check its own repair, from its VERIFIED line:
-   `{:ran? true :what …}` for `VERIFIED ran — …`, `{:ran? false :what …}` for
-   `VERIFIED nothing — …`, and `{:ran? false :stated? false}` when it wrote no
-   such line. A repair nobody ran reads like a REPL-checked one on every other
+   `{:ran? false :what …}` for `VERIFIED nothing — …`, `{:ran? true :what …}`
+   for any other VERIFIED line, and `{:ran? false :stated? false}` when it wrote
+   no such line. A stated line is a run whatever word opens it (`VERIFIED red
+   on the pre-repair copy, green after`): only `nothing` says it was not. A
+   repair nobody ran reads like a REPL-checked one on every other
    field of its row, so silence is unverified rather than unknown."
   [text]
-  (if-let [[_ kind rest] (re-find verified-re (str text))]
-    {:ran? (= "ran" kind)
-     :what (str/trim (str/replace (str rest) #"^[\s:—–-]+" ""))}
+  (if-let [[_ line] (re-find verified-re (str text))]
+    (let [[_ opener rest] (re-find #"^`?(nothing\b|ran\b)?`?(.*)$" (str/trim line))]
+      {:ran? (not= "nothing" opener)
+       :what (str/trim (str/replace (str rest) #"^[\s:—–-]+" ""))})
     {:ran? false :stated? false}))
 
 (defn- absent-ruling

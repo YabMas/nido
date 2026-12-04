@@ -1249,6 +1249,15 @@
     (is (= {:ran? false :stated? false} (stages/fixer-verified "I did not run the tests."))
         "a repair with no VERIFIED line is unverified, not unknown")))
 
+(deftest any-verified-line-but-nothing-is-a-run
+  (is (= {:ran? true :what "red on pre-repair copies, green after"}
+         (stages/fixer-verified "Done.\nVERIFIED red on pre-repair copies, green after\n"))
+      "a stated verification is not misread as silence for want of a keyword")
+  (is (= {:ran? true :what "all five regression tests pass"}
+         (stages/fixer-verified "- `VERIFIED`: all five regression tests pass")))
+  (is (= {:ran? false :what "no REPL"} (stages/fixer-verified "VERIFIED `nothing` — no REPL")))
+  (is (= {:ran? false :stated? false} (stages/fixer-verified "Fixed it; nothing VERIFIED here."))))
+
 (deftest a-swept-line-that-names-no-site-is-a-sweep-that-did-not-run
   ;; A fixer wrote "not enumerated again; the class is closed at its source",
   ;; filed a member in a file it could edit as a harmless SIBLING, and the class
