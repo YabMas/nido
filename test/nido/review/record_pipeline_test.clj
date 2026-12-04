@@ -179,6 +179,15 @@
       (is (= outcome (:status (run record/judge-stage (ctx))))
           (str outcome " must terminate under its own name")))))
 
+(deftest a-judge-the-account-refused-stops-the-baseline-run-usage-limited
+  (let [limit {:agent "judge" :type "seven_day" :resets-at "2026-11-29T06:00:00Z"}]
+    (with-redefs [record/baseline-review! (fn [_] {:outcome :usage-limited :usage-limit limit :detail "d"})
+                  record/append! (fn [_ _] nil)]
+      (let [out (run record/judge-stage (ctx))]
+        (is (= :usage-limited (:status out))
+            "the amender, the warden and the fixers stop on this status; a refused judge is the same wait")
+        (is (= limit (:usage-limit out)) "the reset is what tells a reader when a re-run can answer")))))
+
 (deftest a-baseline-run-judges-the-ledger-it-pinned-at-start
   (let [seen (atom nil)]
     (with-redefs [stages/project+ws-from-cwd (fn [_] nil)

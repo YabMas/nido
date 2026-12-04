@@ -270,6 +270,8 @@
     (= :timed-out (:status report))   (assoc :timed-out true)
     (= :lapsed (:status report))      (assoc :lapsed true)
     (= :unavailable (:status report)) (assoc :unavailable (:unavailable report))
+    (:usage-limit report)             (assoc :usage-limit (:usage-limit report)
+                                             :result-text (:result-text report))
     (:usage report)                   (assoc :usage (:usage report))))
 
 (defn- room?
@@ -335,8 +337,9 @@
 
    Returns {:exit <int> :log-path <str> :judged-by <map>}, plus :unavailable when the last run left
    no answer because the reviewer could not be run — {:signal :message :retry-at}, so a caller
-   tells an absent reviewer from a failed review without reading a log — and :usage, the last
-   run's token usage. :exit and :log-path are the LAST run's, since the stand-in's log is a
+   tells an absent reviewer from a failed review without reading a log — :usage-limit and
+   :result-text when the account's usage limit refused it, the launch report's own two fields that
+   `nido.review.stages/usage-limited` reads, and :usage, the last run's token usage. :exit and :log-path are the LAST run's, since the stand-in's log is a
    different file. :judged-by says who that was: {:reviewer <kw> :executes? <bool>}, plus
    :instead-of and :because (the line that made it stand in) when it was a stand-in.
 

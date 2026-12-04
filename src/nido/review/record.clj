@@ -3740,11 +3740,19 @@
          ".\n\n"
          ";\na claim only a running process could settle is unchecked, cause out-of-code.\n\n")))
 
+(defn- usage-limit-line
+  "`stages/usage-limited`'s map as the phrase a reader acts on: which limit, and when it resets."
+  [{:keys [type resets-at]}]
+  (str "usage limit" (when type (str " (" type ")"))
+       (if resets-at (str ", resets " resets-at) ", no reset time given")))
+
 (defn- run-round!
   "One read-only reviewer pass over a record — `:reviewer`, or codex, with
    codex's stand-in when codex has run out of quota (`launch/run-reviewer!`).
    Returns {:ok <json-string> :judged-by <map> :log-path <str>} or {:outcome <kw> :detail <str>} —
-   never nil, and never throws. :judged-by is `launch/run-reviewer!`'s, naming a stand-in when one
+   never nil, and never throws. `:usage-limited` carries the limit as `:usage-limit`
+   (`stages/usage-limited`): the amender, the warden and the fixers stop on the same status, and a
+   judge the account refused is the same wait for the same reset. :judged-by is `launch/run-reviewer!`'s, naming a stand-in when one
    answered, and :log-path the stream of whoever did.
 
    The outcome is tagged rather than collapsed because a judgment surface cannot
@@ -3775,16 +3783,18 @@
           prompt      (str (judge-reading kind) prompt)]
       (spit schema-path (or schema (schemas kind)))
       (spit (str (fs/path dir (str n "-prompt.txt"))) prompt)
-      (let [{:keys [exit judged-by unavailable timed-out lapsed stalled] ran-log :log-path}
+      (let [{:keys [exit judged-by unavailable timed-out lapsed stalled] ran-log :log-path :as launched}
             (launch/run-reviewer! {:reviewer reviewer :cwd cwd :schema-path schema-path
                                   :out-path out-path :log-path log-path
                                   :prompt prompt :budget budget})
-            who (name (:reviewer judged-by))]
+            who   (name (:reviewer judged-by))
+            limit (stages/usage-limited "judge" launched)]
         ;; :codex-failed names the outcome whichever reviewer ran: it is the
         ;; lanes' vocabulary for a judge that did not answer, and the detail is
         ;; where the reviewer is named. A judge its vendor would not run is
         ;; told apart, with the vendor's line verbatim — the wait or the login
-        ;; it calls for is in that line and nowhere else.
+        ;; it calls for is in that line and nowhere else — save one the
+        ;; account's usage limit refused, whose wait the launch states as data.
         (cond
           ;; Before the others: a killed judge also exited non-zero and wrote nothing, and what
           ;; stopped it was the claim or the clock, which neither of those outcomes says.
@@ -3795,6 +3805,13 @@
           timed-out                   {:outcome :timed-out
                                        :detail (str (or stalled (str who " was killed on its wall-clock budget"))
                                                     " — see " ran-log)}
+          ;; Before :reviewer-unavailable, which a refused account also is: re-running before the
+          ;; reset meets the same refusal, so the remedy is to wait, not to clear a vendor fault.
+          limit                       {:outcome :usage-limited :usage-limit limit
+                                       :detail (str who " was refused by the account's "
+                                                    (usage-limit-line limit)
+                                                    " — nothing was judged; re-run after the reset — see "
+                                                    ran-log)}
           unavailable                 {:outcome :reviewer-unavailable
                                        :detail (str who " could not be run: " (:message unavailable))}
           (not (zero? exit))          {:outcome :codex-failed
@@ -6657,12 +6674,6 @@
       failed (assoc :failed failed)
       limit  (assoc :usage-limit limit))))
 
-(defn- usage-limit-line
-  "`stages/usage-limited`'s map as the phrase a reader acts on: which limit, and when it resets."
-  [{:keys [type resets-at]}]
-  (str "usage limit" (when type (str " (" type ")"))
-       (if resets-at (str ", resets " resets-at) ", no reset time given")))
-
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :string]]}
   amender-account
   "One line on how an amender's agent ended, from the amend phase's `:launch` (`amender-launch`) —
@@ -8614,7 +8625,8 @@
       (with-appended
        (cond
         (:outcome record)
-        (assoc ctx :record record :status (:outcome record))
+        (cond-> (assoc ctx :record record :status (:outcome record))
+          (:usage-limit record) (assoc :usage-limit (:usage-limit record)))
 
         ;; Left open, not re-asked: the next round's judge is the other one (`stalled?` bounds it).
         (and (= :sufficient (:verdict record)) (seq (:unruled record)))
@@ -10748,7 +10760,8 @@
         disputed?   #(>= (:disputed-n %) 2)]
     (cond
       (:outcome record)
-      (with-appended (assoc ctx :record record :status (:outcome record))
+      (with-appended (cond-> (assoc ctx :record record :status (:outcome record))
+                       (:usage-limit record) (assoc :usage-limit (:usage-limit record)))
                      (put! ledger record))
 
       ;; A refuted premise outranks every other end the round could reach — a second reading, an

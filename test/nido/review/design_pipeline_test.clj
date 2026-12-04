@@ -869,6 +869,14 @@
                   record/append! (fn [_ _] nil)]
       (is (= outcome (:status (run record/design-judge-stage (ctx))))))))
 
+(deftest a-judge-the-account-refused-stops-the-design-run-usage-limited
+  (let [limit {:agent "judge" :type "seven_day" :resets-at "2026-11-29T06:00:00Z"}]
+    (with-redefs [record/design-decision! (fn [_] {:outcome :usage-limited :usage-limit limit :detail "d"})
+                  record/append! (fn [_ _] nil)]
+      (let [out (run record/design-judge-stage (ctx))]
+        (is (= :usage-limited (:status out)))
+        (is (= limit (:usage-limit out)) "the reset is what tells a reader when a re-run can answer")))))
+
 (deftest an-escalated-decision-carries-how-it-was-arrived-at
   ;; The whole reason the trajectory field exists: the gate shows the LATEST
   ;; ledger entry, so this is the only place a weakening can reach the human it

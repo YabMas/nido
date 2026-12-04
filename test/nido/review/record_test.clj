@@ -3212,6 +3212,25 @@
               "the refused judge read nothing, so a run of only such rounds is not analysed")))
       (finally (fs/delete-tree dir)))))
 
+(deftest a-judge-the-account-refused-ends-usage-limited-naming-the-reset
+  (let [dir  (str (fs/create-temp-dir))
+        text "You've hit your weekly limit · resets Nov 29, 6am (UTC)"]
+    (try
+      (with-redefs [cstate/run-dir      (constantly dir)
+                    launch/run-reviewer! (fn [_] {:exit 1 :log-path "l" :judged-by {:reviewer :claude}
+                                                 :unavailable {:signal :usage-limit :message text}
+                                                 :usage-limit {:type "seven_day" :resets-at-ms 1795932000000}
+                                                 :result-text text})]
+        (let [r (#'record/run-round! {:run-id "r" :kind :design-decision :prompt "p"})]
+          (is (= :usage-limited (:outcome r))
+              "a refused account is a wait for the reset, which neither :codex-failed nor :reviewer-unavailable says")
+          (is (= {:agent "judge" :type "seven_day" :resets-at "2026-11-29T06:00:00Z" :message text}
+                 (:usage-limit r)))
+          (is (str/includes? (:detail r) "resets 2026-11-29T06:00:00Z"))
+          (is (not (contains? @#'record/judge-outcomes (name (:outcome r))))
+              "the refused judge read nothing, so a run of only such rounds is not analysed")))
+      (finally (fs/delete-tree dir)))))
+
 (deftest a-judgement-keeps-who-made-it
   (let [json (baseline-json {:verdict "sufficient" :reason "r" :confirmed [] :findings []})
         r    (#'record/judged {:ok json :judged-by stand-in} #(record/parse-baseline-review % 3))]

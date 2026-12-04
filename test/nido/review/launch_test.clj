@@ -187,6 +187,15 @@
     (is (str/ends-with? log-path "stack-round-1-claude.log"))
     (is (= {:reviewer :claude :executes? false :instead-of :codex :because (:message quota)} judged-by))))
 
+(deftest a-usage-limit-keeps-the-limit-the-launch-read
+  (let [limit {:type "seven_day" :resets-at-ms 1795932000000}
+        {:keys [usage-limit result-text]}
+        (attempted {:claude [{:status :unavailable :exit-code 1 :unavailable quota
+                              :usage-limit limit :result-text "weekly limit"}]}
+                   {:reviewer :claude})]
+    (is (= limit usage-limit) "the reset, as data, is what the round's stop names")
+    (is (= "weekly limit" result-text))))
+
 (deftest only-a-quota-is-stood-in-for
   (let [{:keys [exit calls unavailable]} (attempted {:codex [{:unavailable credential}]})]
     (is (= [[:codex "stack-round-1.log"]] calls) "a stand-in would hide the broken login")
