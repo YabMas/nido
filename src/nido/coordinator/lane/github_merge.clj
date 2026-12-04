@@ -317,22 +317,35 @@
     (or (seq (of (ws/project-records project {:open? true})))
         (of (ws/project-records project)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :ProjectName :map [:? [:maybe :map]]] :any]}
   on-queue-step!
   "Consume one merge-queue-step event of `project` — `step` its payload {:repo :pr :number :step
    \"added\"|\"removed\" :queue-event :at (:reason)} — recording it on the workstream one of whose
    landings submitted that PR (`landing-of`): :queued for an add, :ejected for a removal whose reason
    is not the PR's merge — whether or not the PR has merged since, since an ejection followed by a
-   merge is still an ejection. At most once per GitHub event id. Writes nothing outside the ledger."
-  [project {:keys [repo pr number step queue-event at reason] :as e}]
-  (when-not (and (= "removed" step) (merge-removal? e))
-    (doseq [w (landing-of project repo number)]
-      (ws/append-entry-once! project (:id w) {:kind :landing}
-                             (pr-str (cond-> {:format   :landing
-                                              :step     (if (= "added" step) :queued :ejected)
-                                              :pr       pr
-                                              :event-id queue-event
-                                              :event-at at}
-                                       (and (= "removed" step) reason) (assoc :reason reason)))
-                             #(= queue-event (:event-id %)))))
-  nil)
+   merge is still an ejection. At most once per GitHub event id.
+
+   An ejection is a refused landing that no unit turn's end reports, so on a workstream whose core
+   holds the person's :merge grant — `core`'s :granted?, (fn [project ws-id]) — it also posts the
+   workstream's conductor a notice keyed by GitHub's event id, through `core`'s :notice!,
+   (fn [project ws-id key text]), which the core keeps once per key. With no `core`, the ledger
+   alone is written."
+  ([project step] (on-queue-step! project step nil))
+  ([project {:keys [repo pr number step queue-event at reason] :as e} {:keys [granted? notice!]}]
+   (when-not (and (= "removed" step) (merge-removal? e))
+     (doseq [w (landing-of project repo number)]
+       (ws/append-entry-once! project (:id w) {:kind :landing}
+                              (pr-str (cond-> {:format   :landing
+                                               :step     (if (= "added" step) :queued :ejected)
+                                               :pr       pr
+                                               :event-id queue-event
+                                               :event-at at}
+                                        (and (= "removed" step) reason) (assoc :reason reason)))
+                              #(= queue-event (:event-id %)))
+       (when (and (= "removed" step) granted? notice! (granted? project (:id w)))
+         (notice! project (:id w) (str "landing-ejected/" queue-event)
+                  (str "The merge queue removed " pr " without merging it"
+                       (if (str/blank? (str reason)) "" (str " (GitHub: " reason ")"))
+                       ". The person's Land stands: the landing is refused, and the recipe says how "
+                       "to clear it and land again.")))))
+   nil))

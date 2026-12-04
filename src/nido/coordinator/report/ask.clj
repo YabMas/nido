@@ -112,6 +112,10 @@
      :promote      "Starts implementing the workstream in a session of its own."
      :restore      "Puts the workstream back on the triage queue."
      :start-triage "Starts the triage that never ran."
+     :try-again    (str "Keeps your Land: nido clears the refusal — rebasing onto main, re-running the "
+                        "tests and checks — and lands again, asking you once more only after three more refusals.")
+     :send-back    (str "Sends the work back for rework: your Land is spent, and the workstream goes back "
+                        "to being built and reviewed.")
      ;; `:answers` names the resolver the words reach when it is not a parked agent's resume.
      :reply        (case answers
                      :ledger    (str "Records your words on the ledger as the blocker's answer. Nobody "
@@ -271,6 +275,16 @@
                             (some (comp seq :directions) (report/triage-questions r))
                             (some #(= :apply (:id %)) actions))
                    :apply))}
+
+   ;; The third refusal in a row of a landing the person's Land granted: the record is the refusal
+   ;; that placed it, carrying the refusals in a row (`work/ledger-gate`), each quoted in its words.
+   :answer-refusal
+   {:record   (fn [report _ _] report)
+    :question (fn [{:keys [refusal]}]
+                (str "nido could not land this after " (or (:in-a-row refusal) 3)
+                     " refusals in a row — try again, or send it back for rework?"))
+    :context  (fn [{:keys [refusal]}]
+                (apply non-blank (map #(str "Refused: " (:words %)) (:row refusal))))}
 
    :land
    {:record   (fn [_ newest _] (newest :pr-opened))

@@ -526,6 +526,18 @@
    :close!  (fn [project ws-id outcome]
               (work/core-resolve! project ws-id (if (= :done outcome) :done :drop) nil))})
 
+;; How the merge-queue consumer tells a conductor of an ejection under the person's Land: whether
+;; the core holds the :merge grant, and a notice it keeps once per key.
+(def ^:private queue-core
+  {:granted? (fn [project ws-id] (contains? (:grants (wcore/state project ws-id)) :merge))
+   ;; Keyed by the notice: a dispatch run again over the same ejection asks under the same key and
+   ;; is answered once, and the core keeps a notice once per id whatever key asks. Only a command
+   ;; the core gave no answer is thrown, so the dispatch is not retired.
+   :notice!  (fn [project ws-id k text]
+               (wcore/committed!
+                (wcore/act! project ws-id {:command :post-notice :notice k :text text}
+                            {:key (str "queue/" (name project) "/" ws-id "/" k)})))})
+
 ;; ── the applied store ────────────────────────────────────────────────────────
 ;;
 ;; One guard for every Lane consumer against applying one event twice: a mark per consumer and
@@ -599,7 +611,7 @@
         (once :github-merge #(github-merge/on-merged! project cfg payload core-settlement)))
 
       [:github "merge-queue-step"]
-      (once :github-merge-queue #(github-merge/on-queue-step! project payload))
+      (once :github-merge-queue #(github-merge/on-queue-step! project payload queue-core))
 
       ([:github "issue-assigned"] [:github "issue-unassigned"])
       (once :github-issue-intake #(github-issue-intake/on-assignment! project (assoc payload :event-id eid)))

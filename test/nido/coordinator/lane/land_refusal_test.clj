@@ -6,11 +6,14 @@
   (:require
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
+   [nido.coordinator.lane.github-merge :as github-merge]
    [nido.coordinator.lane.landing :as landing]
    [nido.coordinator.lane.pipeline :as p]
    [nido.coordinator.record.sent-back-test :as fixture]
    [nido.coordinator.record.state :as cstate]
+   [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as ws]
+   [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
    [nido.core.buffer :as buffer]
    [nido.platform.core :as core]
@@ -169,3 +172,95 @@
           (is (re-find #"no Land of the person's is held" b))
           (is (re-find #"Direct no unit" b))
           (is (re-find #"land REFUSED · the copy conflicts" b)))))))
+
+;; ── what the person sees ────────────────────────────────────────────────────
+
+(defn- row [id] (first (filter #(= id (:ws-id %)) (work/list-workstreams :brian))))
+(defn- card [id] (#'work/row-gate :brian (row id)))
+(defn- offers [id] (set (map :id (:actions (card id)))))
+(defn- notices [id] (set (:notices (wcore/state :brian id))))
+
+(defn- with-board [f]
+  (with-tmp (fn [tmp] (with-redefs [standing/activated? (constantly true)] (f tmp)))))
+
+(deftest with-the-land-held-the-row-reads-nido-clearing-the-refusal
+  (with-board
+    (fn [_]
+      (let [[id] (fixture/candidate!)]
+        (grant! id)
+        (refuse! id eight-files)
+        (let [r (row id)]
+          (is (= :landing-refused (get-in r [:position :at])) "never :land-granted or :release-candidate")
+          (is (= eight-files (get-in r [:position :refusal :words])) "the refusal's words, verbatim")
+          (is (not (:needs-you r)) "nido clears it: the person is not needed")
+          (is (nil? (card id)))
+          (is (not (contains? (offers id) :land)) "Land is not offered while their Land is held"))))))
+
+(deftest at-the-third-refusal-the-person-tries-again-or-sends-it-back
+  (with-board
+    (fn [_]
+      (let [[id] (fixture/candidate!)]
+        (grant! id)
+        (refuse! id "one") (refuse! id "two") (refuse! id "three")
+        (let [r (row id) c (card id)]
+          (is (= :ask (:needs r)) "it needs the person")
+          (is (= #{:try-again :send-back} (offers id)) "Try again and Send back — never Land")
+          (is (= ["Refused: one" "Refused: two" "Refused: three"]
+                 (get-in c [:ask :questions 0 :context]))
+              "quoting the words of each refusal in the row"))
+        (testing "Try again records the person's :renewed, keeps their Land and wakes the conductor"
+          (let [at (get-in (row id) [:position :placed-by])
+                r  (work/resolve-gate! :brian id :try-again {:seq at})]
+            (is (= :renewed (:decision r)) (pr-str r))
+            (let [renewed (last (ws/entries-of :brian id :landing))]
+              (is (= :renewed (:step renewed)))
+              (is (contains? (:grants (wcore/state :brian id)) :merge) "the grant stands")
+              (is (contains? (notices id) (str "landing-renewed/" (:seq renewed))) "a notice keyed by it"))
+            (is (not (:needs-you (row id))) "the refusals in a row start again: nido clears it")))
+        (testing "a stale Try again is refused"
+          (refuse! id "four") (refuse! id "five") (refuse! id "six")
+          (is (= :option-stale (:decision (work/resolve-gate! :brian id :try-again {:seq 1})))))
+        (testing "Send back passes the person's word to the conductor"
+          (is (= :posted (:decision (work/resolve-gate! :brian id :send-back nil))))
+          (is (re-find #"Send it back for rework" (:text (last (:chat (wcore/state :brian id)))))))))))
+
+(deftest with-no-land-held-the-person-is-offered-land
+  (with-board
+    (fn [_]
+      (let [[id] (fixture/candidate!)]
+        (refuse! id eight-files)
+        (let [r (row id)]
+          (is (= :landing-refused (get-in r [:position :at])))
+          (is (= :landing (:needs r)) "a landing the person ran themselves is theirs to land again")
+          (is (= #{:land} (offers id)))
+          (is (re-find #"refused: land REFUSED" (:note (card id)))))
+        (testing "Land grants it, and then the refusal is nido's to clear"
+          (is (= :granted (:decision (work/resolve-gate! :brian id :land nil))))
+          (is (not (:needs-you (row id))))
+          (is (not (contains? (offers id) :land))))))))
+
+(deftest an-ejection-under-the-land-wakes-the-conductor-once
+  (with-board
+    (fn [_]
+      (let [[id] (fixture/candidate!)
+            _    (ws/append-entry! :brian id {:kind :landing}
+                                   (pr-str {:format :landing :step :submitted :pr "o/r#5" :via :queue}))
+            posted (atom [])
+            core {:granted? (fn [p w] (contains? (:grants (wcore/state p w)) :merge))
+                  :notice!  (fn [p w k text]
+                              (swap! posted conj k)
+                              (wcore/act! p w {:command :post-notice :notice k :text text}))}
+            step {:repo "o/r" :pr "o/r#5" :number 5 :step "removed" :queue-event "QE_1"
+                  :at "2026-12-04T00:00:00Z" :reason "CI failed"}]
+        (do
+          (testing "no grant held: the ledger alone"
+            (github-merge/on-queue-step! :brian step core)
+            (is (empty? @posted)))
+          (grant! id)
+          (testing "under the grant: a notice keyed by GitHub's event id, held once"
+            (github-merge/on-queue-step! :brian (assoc step :queue-event "QE_2") core)
+            (github-merge/on-queue-step! :brian (assoc step :queue-event "QE_2") core)
+            (is (contains? (notices id) "landing-ejected/QE_2"))
+            (is (= 1 (count (filter #(= "landing-ejected/QE_2" %) (notices id)))))
+            (is (= 1 (count (filter #(= :ejected (:step %)) (filter #(= "QE_2" (:event-id %))
+                                                                       (ws/entries-of :brian id :landing))))))))))))

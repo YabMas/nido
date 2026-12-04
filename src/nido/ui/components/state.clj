@@ -53,6 +53,7 @@
    :reviewed          "Reviewed"
    :awaiting-gate     "Awaiting gate"
    :published         "Ready for your Land"
+   :landing-refused   "Landing refused"
    :land-granted      "Landing"
    :release-candidate "Release candidate"
    :shipped           "Merged"
@@ -87,6 +88,8 @@
    :answer-ask            "your answer"
    :assert-gate           "your gate"
    :land                  "your landing"
+   :clear-refusal         "clear the refusal and land again"
+   :answer-refusal        "try again or send it back"
    :accept-triage         "your triage call"})
 
 (declare needs-words)
@@ -418,6 +421,7 @@
       :refused   "refused"
       :queued    "queued"
       :ejected   (str "ejected" (when reason (str " (" reason ")")))
+      :renewed   "tried again"
       (some-> step name))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :string]]}

@@ -166,7 +166,7 @@
    its descriptor, and a resolver that compares it before acting."
   [action-id]
   (or (option-action? action-id)
-      (contains? #{:apply :defer :land :answer-questions :approve-recipe} action-id)))
+      (contains? #{:apply :defer :land :answer-questions :approve-recipe :try-again} action-id)))
 
 (defn- lettered-actions
   "One button per branch of an enumerated question, lettered by position. `:kind
@@ -312,6 +312,13 @@
            (= :assert-gate awaiting)
            [(cond-> {:id :assert-gate :label "Assert gate" :kind :evidence :style :primary}
               gate-criterion (assoc :criterion gate-criterion))]
+
+           ;; The third refusal in a row of a landing their Land granted: the person tries again —
+           ;; their Land standing — or sends the work back. Land is never offered here.
+           (= :answer-refusal awaiting)
+           [(cond-> {:id :try-again :label "Try again" :kind :mutation :style :primary}
+              entry-seq (assoc :seq entry-seq))
+            {:id :send-back :label "Send back" :kind :mutation :style :danger}]
 
            ;; A session that failed to start is a failure only the person clears: Retry hands its
            ;; bring-up back to the core.
@@ -626,6 +633,14 @@
   [at]
   (boolean (or (landing-positions at) (slice-landing-positions at))))
 
+(defn- person-lands?
+  "Whether the person's Land lands `position`: a landing position, or a refused landing no Land of
+   theirs is held for — which `with-status` places with :land next. While the core holds their Land
+   a refused landing is nido's to clear, and Land is not offered."
+  [position]
+  (or (landing-position? (:at position))
+      (and (= :landing-refused (:at position)) (= :land (get-in position [:next :stage])))))
+
 (def ^:private intake-bands
   "The bands whose rows wait on the person's Promote or Apply, which the board offers them."
   #{:incoming :triage :ready})
@@ -664,7 +679,7 @@
      ;; pass. A Land the core already holds as a grant (placed :land-granted) is the seat's move, owed by an agent: no landing.
      ;; Read off the declared landing positions, never the move's mode: a cleared slice's :land
      ;; is its drain's to make.
-     :landing?   (landing-position? (get-in facts [:position :at]))
+     :landing?   (person-lands? (:position facts))
      :failure    (wcore/failure cw)
      :paused?    (boolean (or (:paused facts) (wcore/held-units? cw)))
      :held?    (some? cw)
@@ -760,8 +775,8 @@
                ;; The person's Land is a grant the core holds until a merge spends it, never a
                ;; ledger record: until then the candidate is landing, the seat's move on nido's
                ;; instruction.
-               landing? (and (contains? (get-in cw [:state :grants]) :merge)
-                             (landing-position? (:at pos)))
+               granted? (contains? (get-in cw [:state :grants]) :merge)
+               landing? (and granted? (landing-position? (:at pos)))
                band     (cond
                           stuck?                                 :in-progress
                           proposed?                              :in-progress
@@ -773,7 +788,12 @@
                ;; are read off it, never off the unplaced status.
                placed   (cond-> (or core-at pos)
                           landing? (assoc :at :land-granted
-                                          :next {:stage :land :mode :working-copy}))
+                                          :next {:stage :land :mode :working-copy})
+                          ;; A refused landing nobody's Land is held for — one the person ran
+                          ;; themselves — is theirs to land again, with Land. Held, it is nido's to
+                          ;; clear, or theirs from the third refusal in a row: the pipeline's next.
+                          (and (= :landing-refused (:at pos)) (not granted?))
+                          (assoc :next {:stage :land :mode :release}))
                facts    (assoc st :position placed :owed-by (pipeline/owed-by placed))]
            (cond-> (merge (assoc spine
                                  :stage      band
@@ -2143,8 +2163,10 @@
   [project row]
   (when-let [owed (awaiting-human (:position row))]
     (let [ws-id   (:ws-id row)
-          report  (try (answered-report project ws-id (latest-report project ws-id) (:position row))
-                       (catch Exception _ nil))
+          report  (cond-> (try (answered-report project ws-id (latest-report project ws-id) (:position row))
+                               (catch Exception _ nil))
+                    ;; The refusals in a row, each in its words, which the card quotes.
+                    (= :answer-refusal owed) (assoc :refusal (get-in row [:position :refusal])))
           ;; The actions are the owed move's, never the board band's: a triage verdict is
           ;; accepted as the triage band offers, and a cleared slice lands by its drain.
           actions (gate-actions (if (= :accept-triage owed) :triage (:stage row)) false (:origin row)
@@ -2169,16 +2191,19 @@
   [project row]
   (let [at (get-in row [:position :at])]
     (cond
-      (landing-positions at)
-      (card project row :land nil "Ready to land."
-            (gate-actions (:stage row) false nil {:awaiting :land :landable? true}))
-
       (slice-landing-positions at)
       (card project row :land-slice nil
             (if (= :slice-cleared at)
               "Ready to land — its drain cleared it."
               "Ready to land — its drain has not cleared it, so landing it is your override.")
-            (gate-actions (:stage row) false nil {:awaiting :land-slice})))))
+            (gate-actions (:stage row) false nil {:awaiting :land-slice}))
+
+      (person-lands? (:position row))
+      (card project row :land nil
+            (if-let [words (get-in row [:position :refusal :words])]
+              (str "The landing was refused: " words)
+              "Ready to land.")
+            (gate-actions (:stage row) false nil {:awaiting :land :landable? true})))))
 
 (defn- held-start?
   "Whether a start failure the clutch keeps for session `session` of `project` is held on a nido
@@ -4203,7 +4228,8 @@
       ;; release candidate, or one whose review did not pass (:published). A grant given
       ;; anywhere else would be spent on whatever the arc reaches next.
       (= :land action-id)
-      (if (landing-positions (:at (pipeline/of project ws-id)))
+      (if (let [at (:at (pipeline/of project ws-id))]
+            (or (landing-positions at) (= :landing-refused at)))
         (core-decision (act! {:command :give-grant :grant :merge :by "person"}) :granted)
         {:decision :nothing-to-land})
 
@@ -4337,6 +4363,39 @@
             (wcore/act! p ws-id {:command :give-grant :grant g :by "person"}))
           {:decision :answered-unresumed}))))
 
+(defn- answer-refusal!
+  "The person's answer to a landing their Land granted and nido could not land three times in a
+   row, while that is still what is owed (`pipeline/of` owes :answer-refusal, placed by the refusal
+   the click names, and the core holds the :merge grant). Try again appends a :landing :renewed —
+   the person's act, which leaves the grant held, so the refusals in a row start again — and posts
+   the conductor a notice keyed by that entry, since no unit turn's end will wake it. Send back
+   passes the person's word to the conductor, which records the :sent-back."
+  [project ws-id action-id payload]
+  (let [p     (keyword (name project))
+        pos   (pipeline/of p ws-id)
+        owed? (and (= :answer-refusal (get-in pos [:next :stage]))
+                   (contains? (:grants (wcore/state p ws-id)) :merge))]
+    (cond
+      (not owed?) {:decision :core-refused :because "no refused landing waits on you"}
+
+      (= :send-back action-id)
+      (core-decision (wcore/act! p ws-id {:command :post-chat :message (str "m-" (random-uuid))
+                                          :text (str "Send it back for rework: nido could not land it after "
+                                                     (get-in pos [:refusal :in-a-row]) " refusals in a row, "
+                                                     "and I am not trying again.")})
+                     :posted)
+
+      (not= (click-seq payload) (:placed-by pos)) {:decision :option-stale}
+
+      :else
+      (let [n (cws/append-entry! p ws-id {:kind :landing} (pr-str {:format :landing :step :renewed}))]
+        (core-decision (wcore/act! p ws-id {:command :post-notice :notice (str "landing-renewed/" n)
+                                            :text (str "The person pressed Try again at the refused landing "
+                                                       "(entry " n "): their Land stands. Clear the refusal "
+                                                       "and land again, as the recipe says.")}
+                                   {:key (str "renewed/" (name p) "/" ws-id "/" n)})
+                       :renewed)))))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any [:? :any]] :map]}
   resolve-gate!
   "Apply a gate follow-action, dispatching on `action-id`. A workstream-less ws-id
@@ -4401,6 +4460,10 @@
      (= :land-slice action-id)
      (drain-decision (try {:ok (drain-land! (keyword (name project)) ws-id)}
                           (catch clojure.lang.ExceptionInfo e {:refused (ex-message e)})))
+
+     ;; The person's answer to the third refusal in a row: try again under their Land, or send
+     ;; the work back.
+     (#{:try-again :send-back} action-id) (answer-refusal! project ws-id action-id payload)
 
      ;; Coordination is the core's: every action it answers is the person's command to it.
      (contains? #{:reply :withdraw :wake :land :retry-start :promote :done :drop :answer-questions} action-id)
