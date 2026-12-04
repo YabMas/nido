@@ -840,13 +840,37 @@
   {:before (or (last (filter #(< (:at %) from) points)) before)
    :points (filterv #(and (<= from (:at %)) (< (:at %) to)) points)})
 
+(defn- align-to-totals
+  "AgentSeries `rows`, each still holding its unit's uncut counters under ::own and, for a
+   conversation, its uncut totals under :totals, with each unit's points kept only at the passes
+   its family's totals hold a point at — where the family has totals — and both then cut to
+   [`from`, `to`) (`cut-to`): the unit's as :before and :points, the totals' as :totals."
+  [from to rows]
+  (let [family (fn [r] [(:provider r) (or (:parent r) (:conversation r))])
+        grid   (into {} (keep (fn [r] (when-let [t (:totals r)]
+                                        [(family r) (set (keep :at (cons (:before t) (:points t))))])))
+                     rows)]
+    (vec (for [r rows
+               :let [g   (grid (family r))
+                     own (cond-> (::own r) g (update :points (partial filterv #(g (:at %)))))
+                     cut (cut-to own from to)]]
+           (cond-> (-> r (dissoc ::own) (assoc :before (:before cut) :points (:points cut)))
+             (:totals r) (update :totals cut-to from to))))))
+
 (defn- agent-series
   "Every agent conversation `span` (a `store/read-span` answer) holds a point of, as AgentSeries:
    its unit read back by `sample/agent-unit`, its last counters before the window, and its
    cumulative counters at each pass in the window — a counter a pass did not carry kept at its
    last value, so a model that pass left out is never read as reset — and, for a conversation, its
    totals over all of its units and models alike, under :totals with every model as \"*\". Every
-   reading is placed at its pass's own time and cut to [`from`, `to`) by it (`cut-to`)."
+   reading is placed at its pass's own time and cut to [`from`, `to`) by it (`cut-to`).
+
+   A family's spend at a pass is the rise of its totals there, so each of its units is read only
+   at the passes its totals hold a point at: a bucket keeps a counter's first reading only for the
+   pass its unit was first read at, and a unit first read after its family — renamed by a late
+   .meta.json, newly holding a message — would otherwise have a point at a pass where the totals
+   have none, its whole standing read as that pass's spend. Its next point is at its bucket's last
+   pass, where the totals have one."
   [{:keys [series before]} from to]
   (let [;; A bucket's :t is the hour or minute it floors to; the pass marker's bucket of the same :t
         ;; holds its last pass's own time, which is where its spend is placed.
@@ -856,15 +880,14 @@
         at-of   (fn [t] (get last-at t t))
         by-unit (group-by (fn [[[u]]] u) (concat series (map (fn [[k p]] [k [p]]) before)))
         units   (keep (fn [u] (when-let [id (sample/agent-unit u)] [u id])) (keys by-unit))]
-    (vec
+    (align-to-totals
+     from to
      (for [[u id] (sort-by first units)
            :let [mine   (fn [m] (filter (fn [[[uu]]] (= u uu)) m))
                  bf     (mine before)
                  sr     (mine series)
-                 own    (cut-to (counters bf sr (fn [m label] (when-let [k (token-metric m)] [k (str label)])) :agent/busy-ms at-of)
-                                from to)
-                 totals (cut-to (counters bf sr (fn [m _] (when-let [k (total-metric m)] [k "*"])) :agent/conversation-busy-ms at-of)
-                                from to)
+                 own    (counters bf sr (fn [m label] (when-let [k (token-metric m)] [k (str label)])) :agent/busy-ms at-of)
+                 totals (counters bf sr (fn [m _] (when-let [k (total-metric m)] [k "*"])) :agent/conversation-busy-ms at-of)
                  first-msg (some->> (concat (mine series) (map (fn [[k p]] [k [p]]) bf))
                                     (filter (fn [[[_ m]]] (= :agent/first-message-ms m)))
                                     (mapcat (fn [[_ ps]] (map value-of (if (map? ps) [ps] ps))))
@@ -874,8 +897,7 @@
                            (sort-by (fn [[[_ _ l]]] (str l)) (concat sr bf)))]]
        (merge {:unit u :provider (:provider id)
                :first-message-at first-msg
-               :before (:before own)
-               :points (:points own)}
+               ::own own}
               (if (:parent id)
                 {:kind :subagent :conversation (:conversation id) :parent (:parent id)
                  :agent-type (:agent-type id) :agent-id (:agent-id id)}

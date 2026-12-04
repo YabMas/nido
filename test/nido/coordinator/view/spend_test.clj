@@ -289,6 +289,35 @@
                                  :conversations (#'spend/agent-series span (- t1 (* 30 min)) (+ t1 (* 2 min)))))]
     (is (= 50 (reduce + (for [c (:conversations m) [[k _] f] (:tokens c) :when (= :input k)] (figure-value f)))))))
 
+(deftest a-subagent-renamed-inside-an-hour-bucket-keeps-only-what-it-spent-after-the-series-began
+  ;; As above, read from the 1h tier: the family's first pass is 10:05, the renamed unit's first
+  ;; 10:06, the bucket's last 10:07. The renamed unit is read at the passes its family's totals
+  ;; hold, so its whole standing is not taken for 10:06's spend: the family spent 50.
+  (let [root (str (babashka.fs/create-temp-dir))
+        dir  (babashka.fs/path root "-proj")
+        sub  (str (babashka.fs/path dir "c" "subagents" "agent-x.jsonl"))
+        _    (babashka.fs/create-dirs (babashka.fs/path dir "c" "subagents"))
+        _    (spit (str (babashka.fs/path dir "c.jsonl")) (claude-line "msg_P" 7))
+        ms   #(.toEpochMilli (java.time.Instant/parse %))
+        h0   (ms "2026-12-01T10:00:00Z")
+        t1   (ms "2026-12-01T10:05:00Z")
+        pts  (doall (mapcat (fn [step t] (step) (nido.metrology.sample/agent-points {:claude root} nil t))
+                            [#(spit sub (claude-line "msg_S" 100))
+                             #(do (spit (clojure.string/replace sub #"\.jsonl$" ".meta.json") "{\"agentType\": \"Explore\"}")
+                                  (spit sub (str (claude-line "msg_S" 100) (claude-line "msg_T" 50))))
+                             (fn [])]
+                            [t1 (+ t1 min) (+ t1 (* 2 min))]))
+        span {:tier :1h :before {}
+              :series (update-vals (group-by (juxt :unit :metric :label) (#'nido.metrology.store/aggregate pts 3600000))
+                                   (fn [xs] (mapv #(dissoc % :unit :metric :label) xs)))}
+        m    (spend/model (input :window {:from h0 :to (+ h0 3600000) :tier :1h}
+                                 :since (- t1 min) :passes [t1 (+ t1 min) (+ t1 (* 2 min))]
+                                 :conversations (#'spend/agent-series span h0 (+ h0 3600000))))
+        figs (for [c (:conversations m) [[k _] f] (:tokens c) :when (= :input k)] f)]
+    (is (= 50 (reduce + (map figure-value figs))))
+    (is (every? #(re-find #"counted spend moved between models or units" (str (:partial %))) figs)
+        "the pass's split between the old unit and the renamed one is approximate")))
+
 (deftest a-claude-message-whose-model-becomes-known-is-spent-once
   (let [root (str (babashka.fs/create-temp-dir))
         f    (str (babashka.fs/path root "-proj" "c.jsonl"))]
