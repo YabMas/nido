@@ -24,7 +24,7 @@
   {:about [drain-position drain-standing slice-position lane-pipeline view-drains] :evidence "round"})
 
 (Claim slice-column-follows-its-position
-  "Each slice in view-drains' value sits in exactly one board column, read from its slice-position, whether the core holds a landing on it, and whether it stands landed: :landed once landed; else :closed once its workstream is closed (a slice closed without landing, given up on); else :landing while a landing is granted; else :awaiting-land at :slice-cleared; :ready-to-clear at :slice-reviewed; :in-review at :slice-implemented; :building at :slice-started or :implementing. An open plan is a :planned card. A slice is in flight while its column is neither :landed nor :closed. A slice at :slice-implemented never reads as started or building, and a closed slice never sits under a working column."
+  "Each slice in view-drains' value sits in exactly one board column, read from its slice-position, whether the core holds a landing on it, and whether it stands landed: :landed once landed; else :closed once its workstream is closed (a slice closed without landing, given up on); else :landing while its landing is under way (record-drain's landing-grants: a :merge grant held whose landing has not failed) or at :slice-landing; else :awaiting-land at :slice-cleared or :slice-autonomous; :ready-to-clear at :slice-reviewed; :in-review at :slice-implemented; :building at :slice-started or :implementing. An open plan is a :planned card. A slice is in flight while its column is neither :landed nor :closed. A slice at :slice-implemented never reads as started or building, and a closed slice never sits under a working column."
   {:about [view-drains] :evidence "round"})
 
 (Claim view-takes-what-runs-as-a-value

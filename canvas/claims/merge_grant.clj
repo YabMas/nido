@@ -31,5 +31,5 @@
   {:about [coordinator-report core-domain] :evidence "round"})
 
 (Claim grants-from-the-persons-words
-  "A grant is given only by a person's act — their pick of an option carrying it, :grants they pass beside their words, or the gate's Land — and reaches coordination only as a core command [person-acts-by-command], which core-domain admits into the workstream's state. No ledger entry and no text is read for a grant."
+  "A grant is given only by a person's act — their pick of an option carrying it, :grants they pass beside their words, the gate's Land, or a drain slice's Land through its drain (lane-drain's land!) — or, for a cleared slice of an autonomous drain, by nido's drain pass (lane-drain's advance!) as [autonomous-pass-grants-cleared-landings] (canvas.claims.drain-autonomy) says, and reaches coordination only as a core command [person-acts-by-command], which core-domain admits into the workstream's state. No ledger entry and no text is read for a grant."
   {:about [coordinator-work core-domain core-api] :evidence "round"})

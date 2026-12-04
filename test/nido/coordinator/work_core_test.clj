@@ -609,6 +609,31 @@
                      (map (juxt :ws-id :needs #(mapv :id (:actions %))) (work/gates :brian)))
                   "Land slice, the drain page's Land, and no Wake"))))))))
 
+(deftest a-landing-under-way-or-a-drain-pass-move-is-no-stall
+  ;; [positions-owed-by-mode]: a slice whose landing is under way, a cleared slice nido's drain pass
+  ;; lands on an autonomous drain, and an exhausted autonomous drain nido's pass closes are no
+  ;; person's move. Idle in the core, each rests on a deliberate wait — the landing's outcome, or
+  ;; the drain pass — so none reads stalled, raises a gate or reaches Needs you.
+  (doseq [[at place] [[:slice-landing #(as-slice-at :slice-landing %)]
+                      [:slice-autonomous #(as-slice-at :slice-autonomous %)]
+                      [:drain-closing #(with-redefs [nido.coordinator.record.drain/drain?          (constantly true)
+                                                     nido.coordinator.record.drain/drain-position (constantly :drain-closing)
+                                                     nido.coordinator.record.drain/slices         (constantly [])]
+                                         (%))]]]
+    (with-ws
+      (fn [c ws-id]
+        (fake-core/seed! c :brian ws-id
+                         [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
+        (place
+         (fn []
+           (let [row (first (work/list-workstreams :brian))]
+             (is (= at (get-in row [:position :at])))
+             (is (= {:stalled false :needs-you false}
+                    (select-keys (:status row) [:stalled :needs-you]))
+                 (str at " is no stall and needs nobody"))
+             (is (empty? (work/gates :brian)) (str at " is on no gate"))
+             (is (empty? (#'work/stall-gates :brian #{}))))))))))
+
 (deftest a-slice-whose-own-work-is-idle-still-stalls
   (doseq [at [:slice-started :implementing :slice-implemented]]
     (with-ws

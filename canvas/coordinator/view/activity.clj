@@ -166,7 +166,7 @@
    [:held?      {:optional true} :boolean]
    [:core       {:optional true} [:maybe :map]]
    [:movable?   {:optional true} :boolean]
-   [:waits-on   {:optional true} [:maybe [:enum :person-act :open-slice]]]
+   [:waits-on   {:optional true} [:maybe [:enum :person-act :open-slice :landing-under-way :drain-pass]]]
    [:claim      {:optional true} [:maybe :map]]])
 
 (Module view-activity

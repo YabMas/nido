@@ -645,13 +645,24 @@
   "The bands whose rows wait on the person's Promote or Apply, which the board offers them."
   #{:incoming :triage :ready})
 
+(def ^:private drain-pass-positions
+  "The positions record-drain places as nido's move on an autonomous drain: a cleared slice whose
+   landing nido's drain pass grants or renews, and an exhausted drain it closes. That pass, not
+   the core, makes the move, so the idle core owes it nothing."
+  #{:slice-autonomous :drain-closing})
+
 (defn- waits-on
-  "The deliberate wait workstream `ws-id`, open in band `band`, rests on, or nil: :person-act for
-   a row on an intake band, :open-slice for a drain while a slice of it is open — that slice's
-   own row says whether it is stalled. A slice is closed as its row reads it: by its ledger's
-   closure, or by the core's, which Done and Drop record without one."
-  [project ws-id band]
+  "The deliberate wait workstream `ws-id`, open in band `band` at position `at`, rests on, or nil:
+   :landing-under-way for a slice whose landing is under way (record-drain's :slice-landing),
+   which its merge or its landing's failure moves; :drain-pass for a position nido's drain pass
+   moves (`drain-pass-positions`); :person-act for a row on an intake band; :open-slice for a
+   drain while a slice of it is open — that slice's own row says whether it is stalled. A slice
+   is closed as its row reads it: by its ledger's closure, or by the core's, which Done and Drop
+   record without one."
+  [project ws-id band at]
   (cond
+    (= :slice-landing at)          :landing-under-way
+    (drain-pass-positions at)      :drain-pass
     (contains? intake-bands band) :person-act
     (= :drained band)
     (let [w (cws/read-ws project ws-id)]
@@ -688,7 +699,7 @@
      :core     core
      :movable? (boolean (some #(and (= :open (:status %)) (not (:held? %)))
                               (vals (get-in cw [:state :units]))))
-     :waits-on (when-not closed? (waits-on project ws-id band))
+     :waits-on (when-not closed? (waits-on project ws-id band (get-in facts [:position :at])))
      :claim    (when (and (not closed?) (= :working (:kind core))) (act/observe project ws-id))}))
 
 (defn- coordination
