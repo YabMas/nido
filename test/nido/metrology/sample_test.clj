@@ -613,3 +613,17 @@
     (spit (str (fs/path tmp "2026/12/01" (str "rollout-2026-12-01T11-00-00-" id ".jsonl"))) (str meta rec))
     (is (= {:in 100 :out 10 :cr 0} (tokens (sut/agent-points {:codex tmp} nil 7) (str "agent/codex/" id) "gpt-5"))
         "one rollout's token_count and another's record of the same response count it once")))
+
+(deftest a-codex-token-count-written-before-its-record-counts-once
+  (let [tmp (str (fs/create-temp-dir))
+        id  "0199aaaa-bbbb-cccc-dddd-eeeeffff0007"
+        meta (str "{\"timestamp\": \"2026-12-01T10:00:00.000Z\", \"type\": \"session_meta\", \"payload\": {\"id\": \"" id "\"}}\n"
+                  "{\"timestamp\": \"2026-12-01T10:00:01.000Z\", \"type\": \"turn_context\", \"payload\": {\"model\": \"gpt-5\"}}\n")
+        tc   "{\"timestamp\": \"2026-12-01T10:00:09.000Z\", \"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": {\"total_token_usage\": {\"total_tokens\": 110}, \"last_token_usage\": {\"input_tokens\": 100, \"cached_input_tokens\": 0, \"output_tokens\": 10}}}}\n"
+        tc2  "{\"timestamp\": \"2026-12-01T10:00:20.000Z\", \"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": {\"total_token_usage\": {\"total_tokens\": 140}, \"last_token_usage\": {\"input_tokens\": 20, \"cached_input_tokens\": 0, \"output_tokens\": 10}}}}\n"
+        rec  "{\"timestamp\": \"2026-12-01T10:00:10.000Z\", \"type\": \"token_usage_record\", \"payload\": {\"response_id\": \"r1\", \"usage\": {\"input_tokens\": 100, \"cached_input_tokens\": 0, \"output_tokens\": 10}}}\n"]
+    (fs/create-dirs (fs/path tmp "2026/12/01"))
+    (spit (str (fs/path tmp "2026/12/01" (str "rollout-2026-12-01T10-00-00-" id ".jsonl"))) (str meta tc tc2))
+    (spit (str (fs/path tmp "2026/12/01" (str "rollout-2026-12-01T11-00-00-" id ".jsonl"))) (str meta rec))
+    (is (= {:in 120 :out 20 :cr 0} (tokens (sut/agent-points {:codex tmp} nil 7) (str "agent/codex/" id) "gpt-5"))
+        "r1 counted by its record though its token_count is earlier; the token_count no record covers still counts")))

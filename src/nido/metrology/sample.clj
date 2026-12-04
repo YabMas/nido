@@ -692,21 +692,33 @@
   (group-by (fn [p] (or (second (re-find rollout-id-re p)) (str/replace (fs/file-name p) #"\.jsonl$" "")))
             (glob root "**/rollout-*.jsonl")))
 
+(defn- usage-identity
+  "What names one Codex response's usage when no response id does: its four counts, a missing one
+   as 0 — a response's token_count carries the same usage as its record."
+  [u]
+  (mapv #(or (get u %) 0) [:input :output :cache-read :cache-write]))
+
 (defn- codex-points
   "One Codex conversation's points at `t`, from the union of its rollouts' usage: each response
-   record once by its id, and each token_count once by its running total; a response is counted
-   by its record from the conversation's first record on, and by its token_count only before it
-   — a Codex that writes records writes one for every response — so a response one rollout holds
-   as a token_count and another as a record counts once."
+   record once by its id, and each token_count once by its running total; then each response once,
+   by its record where one covers it — a token_count whose usage a record of the conversation
+   carries is that record's, each record covering at most one — and by its token_count otherwise,
+   so a response one rollout holds as a token_count and another as a record counts once."
   [key paths t]
   (let [ds (keep #(try (file-data :codex %) (catch Exception _ nil)) (sort paths))
         id (or (some :id ds) key)
         final-model (some :model (reverse ds))
         fill #(update % :model (fn [m] (or m final-model)))
         records (apply merge-with merge-usage {} (map :records ds))
-        first-record (some->> (vals records) (keep :at) seq (apply min))
-        fallback (cond->> (vals (apply merge {} (map :fallback ds)))
-                   (seq records) (filter #(and (:at %) first-record (< (:at %) first-record))))]
+        fallback (second
+                  (reduce (fn [[covers out] u]
+                            (let [k (usage-identity u)]
+                              (if (pos? (get covers k 0))
+                                [(update covers k dec) out]
+                                [covers (conj out u)])))
+                          [(frequencies (map usage-identity (vals records))) []]
+                          (sort-by (juxt #(or (:at %) 0) usage-identity)
+                                   (vals (apply merge {} (map :fallback ds))))))]
     (when (seq ds)
       (conversation-points (conversation-unit :codex id) (map fill (concat (vals records) fallback))
                    (mapcat :ts ds) t))))

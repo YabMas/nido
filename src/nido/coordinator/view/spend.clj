@@ -299,7 +299,7 @@
   "The repeated or wasted spend nido's records name, whatever workstream it is of: every launch of
    a round after its loop's first, of a loop that timed out, every relaunch and stand-in, every
    failed or cancelled turn — each listed once, under the first reason that holds, with the
-   workstream key it is of and the conversation whose tokens it spent."
+   workstream key it is of, its loop for a launch, and the conversation whose tokens it spent."
   [{:keys [launches loops turns unreadable]}]
   (let [untimed  (into {} (keep (fn [{:keys [source why]}]
                                   (when-let [[_ k] (re-matches #"runs: (.+)" source)]
@@ -317,7 +317,7 @@
                             (= :timed-out (:status lp)) :timed-out-loop
                             (> (:round l) (first-round (:loop l))) :later-round)]
             :when (and lp why)]
-        {:why why :ref (:launch l) :key (str (:project lp) "/" (:ws lp)) :conversation (:conversation l)
+        {:why why :ref (:launch l) :loop (:loop l) :key (str (:project lp) "/" (:ws lp)) :conversation (:conversation l)
          :wall-ms (if (:ended-at l)
                     (- (:ended-at l) (:started-at l))
                     {:unavailable "the launch has not ended"})})
@@ -348,7 +348,7 @@
    unattributed total; each workstream's wall clock split into agent working, waiting on a person
    and neither; its repeated or wasted spend; daily totals per project; a comparison when one was
    asked for; when the agent series began; and what could not be read. Reads no source."
-  [{:keys [window since passes conversations turns loops sessions ledgers compare unreadable]
+  [{:keys [window since passes conversations turns loops launches sessions ledgers compare unreadable]
     :as input}]
   (let [{:keys [from to tier]} window
         st        (series-state since from to)
@@ -360,12 +360,38 @@
         toks      (fn [st sources counts] (tokens-figures st counts (blocked sources)))
         owned     #{:store :records}
         owner     (owners input)
-        owner-at  (fn [e] (owner (:unit e)))
+        ws-key    (fn [o] (when (:ws o) (str (:project o) "/" (:ws o))))
+        loops-by  (into {} (map (juxt :loop identity)) loops)
+        ;; A conversation several launches or turns ran in — a fixer resumed round after round, a
+        ;; conductor turn after turn — has each spend event placed with the record of it that
+        ;; started latest before the event: its own share, never the conversation's whole spend.
+        conv-of   (into {} (keep (fn [c] (when (= :conversation (:kind c)) [(:unit c) (:conversation c)])))
+                        conversations)
+        starts    (fn [xs start-of] (->> xs
+                                         (keep (fn [x] (when-let [s (and (:conversation x) (start-of x))] [s x])))
+                                         (group-by (comp :conversation second))
+                                         (into {} (map (fn [[c ss]] [c (sort-by first ss)])))))
+        launch-starts (starts launches :started-at)
+        turn-starts   (starts turns #(some->> (:runs %) seq (map :launched-at) (apply min)))
+        record-at (fn [ss at] (second (last (filter #(< (first %) at) ss))))
+        owner-at  (memoize
+                   (fn [e]
+                     (let [o (owner (:unit e)) c (conv-of (:unit e))]
+                       (cond
+                         (:launch o) (let [l  (record-at (launch-starts c) (:at e))
+                                           lp (some-> l :loop loops-by)]
+                                       (if lp
+                                         (assoc o :role (:role l) :project (:project lp) :ws (:ws lp)
+                                                  :loop (:loop l) :launch (:launch l))
+                                         o))
+                         (:turn o)   (if-let [t (record-at (turn-starts c) (:at e))]
+                                       (assoc o :role (if (:unit t) :seat :conductor) :project (:project t)
+                                                :ws (:ws t) :turn (:turn t))
+                                       o)
+                         :else       o))))
         evs       (vec (mapcat #(events-of % passes) conversations))
         by-unit   (group-by :unit evs)
         unit-of   (into {} (map (juxt :conversation :unit)) conversations)
-        ws-key    (fn [o] (when (:ws o) (str (:project o) "/" (:ws o))))
-        loops-by  (into {} (map (juxt :loop identity)) loops)
         stage-of  (fn [e]
                     (let [o (owner-at e) k (ws-key o)]
                       (cond
@@ -377,9 +403,15 @@
         tf        (fn [counts] (toks st #{:store} counts))
         tfw       (fn [counts] (toks st owned counts))
         wastes    (waste-items input)
+        ;; A waste item's spend is the events placed with that launch or turn alone.
+        waste-evs (fn [w] (filter (fn [e] (let [o (owner-at e)]
+                                            (if (:loop w)
+                                              (and (= (:loop w) (:loop o)) (= (:ref w) (:launch o)))
+                                              (and (= (:ref w) (:turn o)) (= (:key w) (ws-key o))))))
+                                  (get by-unit (unit-of (:conversation w)))))
         waste-row (fn [w] (-> (select-keys w [:why :ref])
                               (assoc :wall-ms (fig st #{:records} (:wall-ms w)))
-                              (assoc :tokens (tfw (sum-tokens (get by-unit (unit-of (:conversation w))))))))
+                              (assoc :tokens (tfw (sum-tokens (waste-evs w))))))
         conv-rows (vec (for [c conversations
                              :let [es (by-unit (:unit c))]]
                          {:unit (:unit c) :owner (owner (:unit c))
@@ -427,8 +459,7 @@
                          {:project p :day d
                           :tokens (toks dst owned (sum-tokens es))
                           :working-ms (fig dst owned (:working (split-wall-clock a b g (keep #(when (pos? (:busy-ms %)) (:at %)) es) [])))}))
-        waste-tokens (fn [ws]
-                       (tfw (sum-tokens (mapcat #(get by-unit (unit-of (:conversation %))) ws))))
+        waste-tokens (fn [ws] (tfw (sum-tokens (distinct (mapcat waste-evs ws)))))
         ;; A side names a workstream as project/ws, or by its id alone — the first project's that
         ;; holds it, so one id two projects share is told apart by project/ws or gather's :project.
         ws-side   (fn [id]
@@ -448,11 +479,11 @@
                            waits (mapcat (fn [k] (waiting-spans k (get ledgers k) (:turns input) sessions))
                                          (keys ledgers))
                            split (split-wall-clock a b g (keep #(when (pos? (:busy-ms %)) (:at %)) es) waits)
-                           wasted (set (keep #(unit-of (:conversation %)) wastes))]
+                           wasted (set (mapcat waste-evs wastes))]
                        (side sp
                              (toks rst #{:store} (sum-tokens es))
                              (wall-clock-figures rst split (blocked (conj owned [:ledger :any] [:runs :any])))
-                             (toks rst owned (sum-tokens (filter #(wasted (:unit %)) es))))))]
+                             (toks rst owned (sum-tokens (filter wasted es))))))]
     (cond-> {:window window
              :since since
              :conversations conv-rows
@@ -720,7 +751,9 @@
         sroot (str (store/agent-store-root))
         [span e-store] (attempt (str "store " sroot) #(store/read-span sroot from to {:unit-prefix "agent"}))
         convs (if span (agent-series span) [])
-        conv-ids (set (map :conversation convs))
+        ;; The conversations with spend placed in the window: a point before it alone is no spend
+        ;; of it, and admits no record into it.
+        conv-ids (set (keep #(when (seq (:points %)) (:conversation %)) convs))
         [projects e-proj] (attempt "projects" #(cond->> (sort (map name (keys (project/list-projects))))
                                                  project (filter #{project})))
         ;; A workstream is (project, workstream): a filter keeps a record only when both match.
@@ -752,13 +785,20 @@
                          r)
         live    (set (map first listed-ledgers))
         ws-key  (fn [p w] (str p "/" w))
-        ran-in? (fn [t] (some #(< from (or (:last-write-at %) (:launched-at %)) ) (:runs t)))
+        ;; A wait on an asked run meets the window when it began before the window's end and its
+        ;; turn's next run had not launched by the window's start.
+        asked-in? (fn [t] (some (fn [[r nxt]] (and (:asked? r) (:last-write-at r) (< (:last-write-at r) to)
+                                                   (or (nil? nxt) (< from (:launched-at nxt)))))
+                                (map vector (:runs t) (concat (rest (:runs t)) [nil]))))
+        ;; A run meets the window when it launched before its end and last wrote after its start.
+        ran-in? (fn [t] (some #(and (< (:launched-at %) to) (< from (or (:last-write-at %) (:launched-at %))))
+                              (:runs t)))
         ;; A turn or session of a live workstream is kept for the waits it holds even when its
         ;; conversation spent nothing the store holds.
         turns   (filterv #(and (ws-ok? (:project %) (:ws %))
                                (or (conv-ids (:conversation %))
                                    (and (#{:failed :cancelled} (:status %)) (ran-in? %))
-                                   (and (live (ws-key (:project %) (:ws %))) (some :asked? (:runs %)))))
+                                   (and (live (ws-key (:project %) (:ws %))) (asked-in? %))))
                          (or turns []))
         untimed (keep #(when (pos? (::untimed %))
                          {:source (str "runs: " (:project %) "/" (:ws %) "/" (:turn %))

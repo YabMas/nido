@@ -443,3 +443,51 @@
         (is (some #(= {:source "sessions: z" :why "2 of its lines do not parse"} %)
                   (:unreadable (spend/gather root now {:from (- now (* 10 min)) :to now})))
             "a session log line that does not parse is named")))))
+
+;; ── round 3: a conversation's spend split by the record it ran under ────────
+
+(deftest a-resumed-conversation-s-spend-is-split-among-its-launches
+  (let [launch (fn [id round start end] {:loop "L" :launch id :conversation "f" :stage :fix :round round
+                                         :attempt :first :role :review-fixer :started-at (at start)
+                                         :ended-at (at end) :outcome :answered})
+        m (spend/model (input :conversations [(conv "f" [[1 100 0] [4 150 0] [7 175 0]])]
+                              :loops [{:project "nido" :ws "ws-1" :loop "L" :kind :diff :started-at t0
+                                       :ended-at nil :status nil}]
+                              :launches [(launch "x1" 1 0 1) (launch "x2" 2 3 4) (launch "x3" 3 6 7)]
+                              :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}
+                              :compare {:workstreams ["nido/ws-1" "nido/ws-1"]}))
+        w (:waste (first (:workstreams m)))]
+    (is (= {"x2" 50 "x3" 25} (into {} (map (fn [x] [(:ref x) (get-in x [:tokens [:input "m"]])])) w))
+        "each later round carries the counter's rise while it ran, not the conversation's whole spend")
+    (is (= 75 (get-in m [:compare :sides 0 :waste-tokens [:input "m"]])) "and the side sums each once")))
+
+(deftest a-conductor-conversation-s-spend-is-split-among-its-turns
+  (let [turn (fn [id start] {:project "nido" :ws "ws-1" :turn id :unit nil :conversation "c" :status :done
+                             :runs [{:launched-at (at start) :last-write-at (at (inc start)) :asked? false}]})
+        m (spend/model (input :conversations [(conv "c" [[1 10 0] [5 30 0]])]
+                              :turns [(turn "t1" 0) (turn "t2" 3)]
+                              :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}))]
+    (is (= {"t1" {[:input "m"] 10} "t2" {[:input "m"] 20}} (:by-turn (first (:workstreams m)))))))
+
+(deftest gather-admits-a-failed-turn-only-when-its-runs-meet-the-window
+  (let [root  (str (babashka.fs/create-temp-dir))
+        sroot (str (babashka.fs/path root "metrology"))
+        now   (System/currentTimeMillis)
+        turn  (fn [id launched] {:project "nido" :ws "ws-1" :turn id :unit "u" :status :failed :conversation nil
+                                 :runs [{:launched-ms launched :last-write-ms (+ launched min) :asked? false}]})]
+    (nido.metrology.store/append! sroot {:kind :agents :at (- now (* 30 min)) :covered #{}
+                                         :points (nido.metrology.sample/agent-points {} nil (- now (* 30 min)))})
+    (with-redefs [nido.metrology.store/agent-store-root (constantly sroot)
+                  nido.platform.clutch/current (constantly [:clutch {:name "brian" :home root}])
+                  nido.platform.project/list-projects (constantly {:nido {}})
+                  nido.coordinator.record.turns/turns (fn [& _] [(turn "inside" (- now (* 15 min)))
+                                                                 (turn "after" (- now (* 2 min)))])
+                  nido.coordinator.record.records/loops (constantly {})
+                  nido.coordinator.record.workstream/session-places (constantly [])
+                  nido.coordinator.record.workstream/list-ids (constantly [])
+                  nido.coordinator.record.workstream/read-ws
+                  (fn [_ _] {:entries [{:seq 1 :kind :intent :at (str (java.time.Instant/ofEpochMilli (- now (* 60 min))))}]})
+                  nido.coordinator.record.session-events/conversation-logs (fn [] [])
+                  nido.coordinator.record.session-events/chat-conversations (constantly [])]
+      (is (= ["inside"] (map :turn (:turns (spend/gather root now {:from (- now (* 20 min)) :to (- now (* 10 min))}))))
+          "a turn that ran wholly after the window is not of it"))))
