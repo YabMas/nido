@@ -541,6 +541,26 @@
             "nothing changed since: only the pass marker"))
       (finally (fs/delete-tree tmp)))))
 
+(deftest a-transcript-whose-read-failed-is-read-again-though-it-has-not-changed-since
+  ;; conv-2 changed before pass 1 but could not be read then; access comes back with no write, so
+  ;; its mtime is older than pass 1's time, the watermark pass 2 is handed.
+  (let [tmp (str (fs/create-temp-dir))]
+    (try
+      (fs/copy-tree (str fx "/agents") tmp)
+      (let [old 1000000 recent 2000000
+            touch (fn [p t] (fs/set-last-modified-time p (java.nio.file.attribute.FileTime/fromMillis t)))
+            roots {:claude (str tmp "/claude")}
+            f     (fs/path tmp "claude/-proj-b/conv-2.jsonl")]
+        (doseq [x (fs/glob tmp "**") :when (fs/regular-file? x)] (touch x old))
+        (touch f recent)
+        (fs/set-posix-file-permissions f "---------")
+        (is (not (contains? (set (map :unit (sut/agent-points roots 1500000 3000000))) "agent/claude/conv-2"))
+            "pass 1 could not read it")
+        (fs/set-posix-file-permissions f "rw-r--r--")
+        (is (= {:in 1 :out 2 :cr 3 :cw 4} (tokens (sut/agent-points roots 3000000 4000000) "agent/claude/conv-2" opus))
+            "pass 2 reads it, though it has not changed since pass 1"))
+      (finally (fs/delete-tree tmp)))))
+
 (deftest a-subagent-s-meta-arriving-after-its-transcript-is-read-on-the-next-pass
   (let [tmp (str (fs/create-temp-dir))]
     (try

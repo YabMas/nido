@@ -669,8 +669,24 @@
 
 (defn- mtime [p] (.lastModified (java.io.File. (str p))))
 
-(defn- glob [root pat]
-  (try (when (fs/directory? root) (map str (fs/glob root pat))) (catch Exception _ nil)))
+(defn- glob
+  "The paths under `root` matching `pat`; none where `root` is no directory. A listing that fails
+   throws, failing the pass, so its watermark is not moved past files it never saw."
+  [root pat]
+  (when (fs/directory? root) (mapv str (fs/glob root pat))))
+
+(def ^:private unread
+  "The log files — transcripts, subagents' files and their .meta.json, rollouts — whose last read
+   failed: each is read again at every pass until it reads, whatever its mtime, since the
+   watermark a pass moves on would otherwise exclude a file that does not change again."
+  (atom #{}))
+
+(defn- read-logged
+  "`(f)` — a read of `path` — with `path` kept in `unread` while its read fails: answers what
+   `(f)` does, or `fallback`'s answer when it throws."
+  [path f fallback]
+  (try (let [r (f)] (swap! unread disj path) r)
+       (catch Exception _ (swap! unread conj path) (fallback))))
 
 (defn- claude-conversations
   "Claude Code's conversations under `root` (~/.claude/projects): by session id, its transcripts —
@@ -689,9 +705,11 @@
   "The agent type a subagent's meta file names, else \"unknown\"."
   [path]
   (let [meta-path (str/replace path #"\.jsonl$" ".meta.json")]
-    (or (try (let [t (get (json/parse-string (slurp meta-path)) "agentType")]
-               (when (and (string? t) (not (str/blank? t))) t))
-             (catch Exception _ nil))
+    (or (when (fs/exists? meta-path)
+          (read-logged meta-path
+                       #(let [t (get (json/parse-string (slurp meta-path)) "agentType")]
+                          (when (and (string? t) (not (str/blank? t))) t))
+                       (constantly nil)))
         "unknown")))
 
 (def ^:private conversation-metric
@@ -717,10 +735,10 @@
    files merged by id (`merge-usage`), then handed to one unit — the first subagent, by agent id,
    whose file holds its id, and the parent only when none does."
   [id {:keys [main subagents]} t]
-  (let [read (fn [p] (try (file-data :claude p)
-                          ;; a file that does not read this pass is read as it last did, so the
-                          ;; messages it holds are not handed to another unit for a pass
-                          (catch Exception _ (:data (get @file-cache p)))))
+  (let [read (fn [p] (read-logged p #(file-data :claude p)
+                                  ;; a file that does not read this pass is read as it last did, so the
+                                  ;; messages it holds are not handed to another unit for a pass
+                                  #(:data (get @file-cache p))))
         subs (for [[agent-id p] (sort-by key subagents)]
                [agent-id p (read p)])
         mains (keep read main)
@@ -780,7 +798,7 @@
    carries is that record's, each record covering at most one — and by its token_count otherwise,
    so a response one rollout holds as a token_count and another as a record counts once."
   [key paths t]
-  (let [ds (keep #(try (file-data :codex %) (catch Exception _ (:data (get @file-cache %)))) (sort paths))
+  (let [ds (keep (fn [p] (read-logged p #(file-data :codex p) #(:data (get @file-cache p)))) (sort paths))
         id (or (some :id ds) key)
         ;; A usage no turn_context preceded is labelled the conversation's first model — fixed
         ;; once known, so a later model never relabels it and leaves its earlier label's counter
@@ -824,15 +842,17 @@
    conversation one of whose files changed after `since-ms` (all, where it is nil) is read whole,
    and answers its full-life figures as of the pass: per unit — the conversation, and each of its
    subagents as a unit of its own — cumulative input, output, cache-read and cache-write tokens
-   labelled by model, cumulative busy ms and the first message's time. A conversation unchanged
-   since `since-ms` answers nothing: its last figures are already kept. One point under
+   labelled by model, cumulative busy ms and the first message's time. A conversation none of
+   whose files changed after `since-ms` answers nothing: its last figures are already kept —
+   unless one of them failed its last read, which is read again at every pass until it reads. One point under
    `agent-pass` marks that the pass ran, its value `t`, so the pass's own time survives a bucket
    flooring the point's :t. Every point is stamped `t`. Each Claude message counts once
    by its message id across the conversation's files, and a counter a unit's own files carry is
    answered every time the unit is, 0 where its messages are another unit's; a line that does not
    read costs only its own figures, and a file that does not read this pass is read as it last did."
   [{:keys [claude codex]} since-ms t]
-  (let [changed? (fn [paths] (or (nil? since-ms) (some #(> (mtime %) since-ms) paths)))
+  (let [;; a file written after the last pass's time, or whose last read failed
+        changed? (fn [paths] (or (nil? since-ms) (some #(or (contains? @unread %) (> (mtime %) since-ms)) paths)))
         claude-pts (when claude
                      (for [[id {:keys [main subagents] :as c}] (sort-by key (claude-conversations claude))
                            :when (changed? (concat main (vals subagents)
@@ -848,6 +868,7 @@
                       p))
         pts (conj (into (vec claude-pts) codex-pts) (point pass-unit :agent/pass t t))]
     (forget-idle! t)
+    (swap! unread (fn [ps] (into #{} (filter fs/exists?) ps)))
     pts))
 
 ;; ── the live pass ────────────────────────────────────────────────────────────
