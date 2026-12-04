@@ -5,6 +5,7 @@
    or Send back, never Land again."
   (:require
    [babashka.fs :as fs]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.lane.github-merge :as github-merge]
    [nido.coordinator.lane.landing :as landing]
@@ -17,6 +18,8 @@
    [nido.coordinator.work.core :as wcore]
    [nido.core.buffer :as buffer]
    [nido.platform.core :as core]
+   [nido.platform.project :as project]
+   [nido.review.stages :as stages]
    [tasks.nido-owed :as owed]
    [tasks.nido-workstream :as task]))
 
@@ -264,3 +267,66 @@
             (is (= 1 (count (filter #(= "landing-ejected/QE_2" %) (notices id)))))
             (is (= 1 (count (filter #(= :ejected (:step %)) (filter #(= "QE_2" (:event-id %))
                                                                        (ws/entries-of :brian id :landing))))))))))))
+
+;; ── the refusal that prompted this, replayed ────────────────────────────────
+
+(def ^:private conflicting-files
+  ["src/nido/coordinator/work.clj" "src/nido/coordinator/lane/pipeline.clj" "src/nido/core/buffer.clj"
+   "src/nido/ui/views.clj" "src/tasks/nido_workstream.clj" "test/nido/coordinator/work_test.clj"
+   "canvas/coordinator/work.clj" "canvas/claims/land_status.clj"])
+
+(def ^:private land-output
+  "What `bb nido:land` printed on ws-20261202-851db1 at 22:33 on 2026-12-03, its copy conflicting
+   with origin's main over eight files."
+  (str "land · fetching origin\n"
+       "land · copying the arc onto origin's main\n"
+       "land REFUSED · the change conflicts with origin's main: " (str/join ", " conflicting-files) "\n"
+       "\nHow to clear it:\n"
+       "  jj rebase -b @ -d main@origin in the worktree, resolve the conflicts, then run it again\n"))
+
+(defn- finished-run [exit out]
+  (let [m {:exit exit :out (java.io.ByteArrayInputStream. (.getBytes (str out) "UTF-8"))
+           :err (java.io.ByteArrayInputStream. (byte-array 0))}]
+    (reify
+      clojure.lang.IDeref (deref [_] m)
+      clojure.lang.ILookup (valAt [_ k] (get m k)) (valAt [_ k d] (get m k d)))))
+
+(deftest a-land-refused-on-eight-conflicting-files-is-rebased-and-landed-again
+  (with-board
+    (fn [tmp]
+      (let [[id] (fixture/candidate!)]
+        (ws/activate! :brian id nil)
+        (with-redefs [project/landing              (constantly :push-main)
+                      stages/project+ws-from-cwd   (fn [_] [:brian id])
+                      babashka.process/process     (fn [_ _] (finished-run 1 land-output))]
+          (testing "the person presses Land on the release candidate"
+            (is (= :release-candidate (get-in (row id) [:position :at])))
+            (is (= :granted (:decision (work/resolve-gate! :brian id :land nil)))))
+          (testing "the seat's one landing verb runs bb nido:land, which refuses over eight files"
+            (let [r (binding [*out* (java.io.StringWriter.) *err* (java.io.StringWriter.)]
+                      (task/pr-land* {}))]
+              (is (= :refused (:error r)))
+              (is (re-find #"conflicts with origin's main: .*canvas/claims/land_status\.clj" (:detail r)))))
+          (testing "the refusal is recorded in its words, and the person's Land is still held"
+            (let [refused (last (ws/entries-of :brian id :landing))]
+              (is (= :refused (:step refused)))
+              (is (re-find #"^land REFUSED · the change conflicts with origin's main: " (:words refused)))
+              (is (re-find #"How to clear it:\njj rebase -b @ -d main@origin" (:words refused))))
+            (is (contains? (:grants (wcore/state :brian id)) :merge)))
+          (testing "the next conductor brief directs a unit to rebase, resolve, re-check and land again"
+            (let [b (brief-of id)]
+              (is (re-find #"Owed now: clear the refused landing" b))
+              (is (re-find #"rebase onto main@origin" b))
+              (is (re-find #"resolve the conflicts" b))
+              (is (re-find #"`bb nido:test` and `bb nido:land:check`" b))
+              (is (re-find #"nido:workstream:pr:land` again" b))
+              (is (re-find #"the change conflicts with origin's main: src/nido/coordinator/work\.clj" b)
+                  "quoting the refusal's words")
+              (is (not (re-find #"(?i)ready to land" b)))
+              (is (not (re-find #"Owed: nothing" b)))))
+          (testing "the board neither reads it ready nor offers Land"
+            (let [r (row id)]
+              (is (= :landing-refused (get-in r [:position :at])))
+              (is (not (#{:release-candidate :land-granted} (get-in r [:position :at]))))
+              (is (not (contains? (offers id) :land)))
+              (is (not (:needs-you r))))))))))
