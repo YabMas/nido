@@ -517,9 +517,10 @@
 
 (defn- fold-codex
   "A Codex rollout's line folded into {:id :cwd :model :first-model :records {response-id usage} :fallback {total
-   usage} :last-total :times {message-key epoch-ms}}: each line's time under what names it — its
-   payload's id or response id, else its type and time — so a line two rollouts both hold has one
-   time; the directory its session_meta names; each response's usage record — by its response id, or
+   usage} :last-total :times {message-key epoch-ms}}: each line's time but a usage's under what
+   names it — its payload's id, else its type and time — so a line two rollouts both hold has one
+   time (a usage's time is its :at, settled with its tokens by `codex-points`); the directory its
+   session_meta names; each response's usage record — by its response id, or
    one with none by its time and usage, so a record two rollouts both hold counts once — and each
    token_count's last usage where its running total moved, by that running total, so a
    token_count two rollouts of one conversation both hold counts once; each with the :at of its
@@ -528,8 +529,9 @@
   (let [ty (get o "type")
         p (let [p (get o "payload")] (if (map? p) p {}))
         ts (epoch-ms (get o "timestamp"))
-        mid (or (let [i (or (get p "id") (get p "response_id"))] (when (string? i) i)) [ty (get p "type") ts])
-        acc (cond-> acc (and ts (#{"response_item" "event_msg" "token_usage_record"} ty)) (update :times earliest mid ts))]
+        mid (or (let [i (get p "id")] (when (string? i) i)) [ty (get p "type") ts])
+        usage? (or (= "token_usage_record" ty) (and (= "event_msg" ty) (= "token_count" (get p "type"))))
+        acc (cond-> acc (and ts (not usage?) (#{"response_item" "event_msg"} ty)) (update :times earliest mid ts))]
     (cond
       (= "session_meta" ty)
       (-> acc
@@ -784,10 +786,15 @@
                                 [covers (conj out u)])))
                           [(frequencies (map usage-identity (vals records))) []]
                           (sort-by (juxt #(or (:at %) 0) usage-identity)
-                                   (vals (apply merge {} (map :fallback ds))))))]
+                                   (vals (apply merge-with (fn [a b] (if (< (or (:at b) Long/MAX_VALUE) (or (:at a) Long/MAX_VALUE)) b a))
+                                                {} (map :fallback ds))))))]
     (when (seq ds)
       (let [held (concat (vals records) (mapcat (comp vals :fallback) ds))
-            times (vals (apply merge-with min {} (map :times ds)))]
+            ;; One time per response, as its tokens are counted: each record's and each uncovered
+            ;; token_count's :at — a covered one's is its record's, a repeated total's its first —
+            ;; beside every other line's, by what names it.
+            times (concat (vals (apply merge-with min {} (map :times ds)))
+                          (keep :at (concat (vals records) fallback)))]
         ;; held: every usage the rollouts carry, covered token_counts included, and each one no
         ;; model named under "unknown" too, so a label a pass counted under reads 0 when its
         ;; usage is counted under another.

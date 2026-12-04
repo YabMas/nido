@@ -659,3 +659,17 @@
              (v (sut/agent-points {:codex tmp} nil 9) (str "agent/codex/" id) :agent/first-message-ms "/w/x"))
           "a Codex rollout's session_meta names it")
       (finally (fs/delete-tree tmp)))))
+
+(deftest a-repeated-codex-running-total-is-one-message-s-time
+  (let [tmp (str (fs/create-temp-dir))
+        id  "0199aaaa-bbbb-cccc-dddd-eeeeffff0043"
+        tc  (fn [ts] (str "{\"timestamp\": \"" ts "\", \"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": {\"total_token_usage\": {\"total_tokens\": 5}, \"last_token_usage\": {\"input_tokens\": 5, \"output_tokens\": 0}}}}\n"))]
+    (try
+      (fs/create-dirs (str tmp "/2026"))
+      (spit (str tmp "/2026/rollout-2026-12-01T10-00-00-" id ".jsonl")
+            (str "{\"timestamp\": \"2026-12-01T10:00:00.000Z\", \"type\": \"session_meta\", \"payload\": {\"id\": \"" id "\"}}\n"
+                 (tc "2026-12-01T10:00:00.000Z") (tc "2026-12-01T10:04:00.000Z") (tc "2026-12-01T10:08:00.000Z")))
+      (let [pts (sut/agent-points {:codex tmp} nil 9)]
+        (is (= 5 (v pts (str "agent/codex/" id) :agent/input-tokens "unknown")) "its tokens once, by the running total")
+        (is (= 0 (v pts (str "agent/codex/" id) :agent/busy-ms)) "and its time once: no gap, so no busy time"))
+      (finally (fs/delete-tree tmp)))))

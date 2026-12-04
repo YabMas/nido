@@ -735,13 +735,24 @@
   [p end]
   (long (if (contains? p :v) (:v p) (get p end))))
 
+(defn- cut-to
+  "Counters `cs` ({:before :points}, each point at its pass's own time) cut to [from, to): a point
+   placed before `from` is the last before the window — the latest such, over the store's own
+   :before — and one placed at or after `to` is no point of it. A bucket is selected by the hour or
+   minute it floors to; its readings are placed by when they were read, so a window that begins or
+   ends inside a bucket takes exactly the readings whose passes fall in it."
+  [{:keys [before points]} from to]
+  {:before (or (last (filter #(< (:at %) from) points)) before)
+   :points (filterv #(and (<= from (:at %)) (< (:at %) to)) points)})
+
 (defn- agent-series
   "Every agent conversation `span` (a `store/read-span` answer) holds a point of, as AgentSeries:
    its unit read back by `sample/agent-unit`, its last counters before the window, and its
    cumulative counters at each pass in the window — a counter a pass did not carry kept at its
    last value, so a model that pass left out is never read as reset — and, for a conversation, its
-   totals over all of its units and models alike, under :totals with every model as \"*\"."
-  [{:keys [series before]}]
+   totals over all of its units and models alike, under :totals with every model as \"*\". Every
+   reading is placed at its pass's own time and cut to [`from`, `to`) by it (`cut-to`)."
+  [{:keys [series before]} from to]
   (let [;; A bucket's :t is the hour or minute it floors to; the pass marker's bucket of the same :t
         ;; holds its last pass's own time, which is where its spend is placed.
         pk      ["agent-pass" :agent/pass nil]
@@ -755,8 +766,10 @@
            :let [mine   (fn [m] (filter (fn [[[uu]]] (= u uu)) m))
                  bf     (mine before)
                  sr     (mine series)
-                 own    (counters bf sr (fn [m label] (when-let [k (token-metric m)] [k (str label)])) :agent/busy-ms at-of)
-                 totals (counters bf sr (fn [m _] (when-let [k (total-metric m)] [k "*"])) :agent/conversation-busy-ms at-of)
+                 own    (cut-to (counters bf sr (fn [m label] (when-let [k (token-metric m)] [k (str label)])) :agent/busy-ms at-of)
+                                from to)
+                 totals (cut-to (counters bf sr (fn [m _] (when-let [k (total-metric m)] [k "*"])) :agent/conversation-busy-ms at-of)
+                                from to)
                  first-msg (some->> (concat (mine series) (map (fn [[k p]] [k [p]]) bf))
                                     (filter (fn [[[_ m]]] (= :agent/first-message-ms m)))
                                     (mapcat (fn [[_ ps]] (map value-of (if (map? ps) [ps] ps))))
@@ -789,12 +802,26 @@
        (apply min)))
 
 (defn- pass-times
-  "The :agents passes `span` holds in the window, and the last before it, each at its own time —
-   of a bucket, its last pass's."
-  [{:keys [series before]}]
-  (let [k ["agent-pass" :agent/pass nil]]
-    (vec (sort (concat (map #(pass-at % :max) (get series k))
-                       (some-> (get before k) (pass-at :max) vector))))))
+  "The :agents passes `span` holds in [from, to), and the last before it, each at its own time —
+   of a bucket, its first pass's and its last's, the two it keeps — and selected by that time, not
+   by the hour or minute its bucket floors to."
+  [{:keys [series before]} from to]
+  (let [k   ["agent-pass" :agent/pass nil]
+        all (sort (distinct (concat (mapcat #(vector (pass-at % :min) (pass-at % :max)) (get series k))
+                                    (some-> (get before k) (pass-at :max) vector))))]
+    (vec (concat (some-> (last (filter #(< % from) all)) vector)
+                 (filter #(and (<= from %) (< % to)) all)))))
+
+(defn- read-agent-span
+  "The agent series over [from, to) at `root`, read from the tier `store/read-span` takes for the
+   window; from a bucketed tier, every bucket that overlaps it — the one holding `from` and the one
+   holding `to` included — so `cut-to` can place each reading by its pass's own time."
+  [root from to]
+  (let [s (store/read-span root from to {:unit-prefix "agent"})
+        g (grain (:tier s))]
+    (if (= :raw (:tier s))
+      s
+      (store/read-span root (* g (quot from g)) (* g (quot (+ to g -1) g)) {:tier (:tier s) :unit-prefix "agent"}))))
 
 (defn- attempt
   "Run `f`, answering [value nil], or [nil {:source source :why …}] when it throws."
@@ -952,9 +979,16 @@
   [root now {:keys [from to project ws compare] :as opts}]
   (let [to    (or to now)
         from  (or from (- to 86400000))
-        sroot (str (store/agent-store-root))
-        [span e-store] (attempt (str "store " sroot) #(store/read-span sroot from to {:unit-prefix "agent"}))
-        convs (if span (agent-series span) [])
+        ;; Which clutch's store holds the series is read off the clutch registry, which can fail
+        ;; to read like any source.
+        [sroot e-root] (attempt "store" #(str (store/agent-store-root)))
+        [span e-store] (if sroot (attempt (str "store " sroot) #(read-agent-span sroot from to)) [nil nil])
+        ;; Parsing what the store held is reading it too: a row that read but does not parse into
+        ;; a series is the store's to name.
+        [[convs passes] e-parse] (if span
+                                   (attempt (str "store " sroot) #(vector (agent-series span from to) (pass-times span from to)))
+                                   [[[] []] nil])
+        convs (or convs [])
         [since e-since] (if span (attempt (str "store " sroot) #(first-pass sroot now)) [nil nil])
         ;; The conversations with spend placed in the window: a point before it alone is no spend
         ;; of it, and admits no record into it.
@@ -1046,12 +1080,12 @@
         tier    (or (:tier span) :raw)]
     (cond-> {:window {:from from :to to :tier tier}
              :since since
-             :passes (if span (pass-times span) [])
+             :passes (or passes [])
              :conversations convs
              :clutches (or clutches [])
              :turns turns :loops loops :launches launches :sessions sessions
              :ledgers (into {} (keep (fn [[k [v _]]] (when v [k v]))) ledgers)
-             :unreadable (vec (concat (remove nil? [e-store e-since e-proj e-turns e-places e-sess e-clutches e-loops e-list])
+             :unreadable (vec (concat (remove nil? [e-root e-store e-parse e-since e-proj e-turns e-places e-sess e-clutches e-loops e-list])
                                       unreadable
                                       untimed
                                       unread

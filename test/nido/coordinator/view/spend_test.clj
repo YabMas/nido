@@ -127,7 +127,7 @@
                                    (fn [xs] (mapv #(dissoc % :unit :metric :label) xs)))}
         m (spend/model (input :window {:from h0 :to (+ h0 3600000) :tier :1h}
                               :since since :passes (mapv first passes)
-                              :conversations (#'spend/agent-series span)))]
+                              :conversations (#'spend/agent-series span h0 (+ h0 3600000))))]
     (reduce + (for [c (:conversations m) [[k _] f] (:tokens c) :when (= :input k)]
                 (if (map? f) (:value f) f)))))
 
@@ -173,7 +173,7 @@
                                     (fn [ps] (mapv #(select-keys % [:t :v]) ps)))}
         m     (spend/model (input :window {:from (- t1 (* 30 min)) :to (+ t2 min) :tier :raw}
                                   :since (- t1 (* 60 min))
-                                  :conversations (#'spend/agent-series span)))]
+                                  :conversations (#'spend/agent-series span (- t1 (* 30 min)) (+ t2 min))))]
     (reduce + (keep #(get-in % [:tokens [:input "m"]]) (:conversations m)))))
 
 (deftest a-message-read-in-the-parent-and-then-in-a-subagent-is-spent-once
@@ -204,7 +204,7 @@
                                     (fn [ps] (mapv #(select-keys % [:t :v]) ps)))}
         m     (spend/model (input :window {:from (- t1 (* 30 min)) :to (+ t2 min) :tier :raw}
                                   :since (- t1 (* 60 min))
-                                  :conversations (#'spend/agent-series span)))]
+                                  :conversations (#'spend/agent-series span (- t1 (* 30 min)) (+ t2 min))))]
     (is (= 100 (reduce + (for [c (:conversations m) [[k _] n] (:tokens c) :when (= :input k)] n))))))
 
 (defn- spent-over-passes
@@ -220,7 +220,7 @@
                                     (fn [ps] (mapv #(select-keys % [:t :v]) ps)))}
         m     (spend/model (input :window {:from (- t1 (* 30 min)) :to (+ (last ts) min) :tier :raw}
                                   :since (- t1 (* 60 min))
-                                  :conversations (#'spend/agent-series span)))]
+                                  :conversations (#'spend/agent-series span (- t1 (* 30 min)) (+ (last ts) min))))]
     (reduce + (for [c (:conversations m) [[k _] n] (:tokens c) :when (= kind k)] n))))
 
 (defn- claude-line
@@ -749,7 +749,7 @@
                                    (fn [xs] (mapv #(dissoc % :unit :metric :label) xs)))}]
     (spend/model (merge (input :window {:from h0 :to (+ h0 3600000) :tier :1h}
                                :since (- h0 (* 600 min)) :passes (mapv first passes)
-                               :conversations (#'spend/agent-series span))
+                               :conversations (#'spend/agent-series span h0 (+ h0 3600000)))
                         more))))
 
 (deftest an-hour-s-spend-is-placed-at-its-last-pass-not-at-the-hour
@@ -814,3 +814,78 @@
     (is (= (* 2 min) (:wall-ms (first (:waste row)))) "a session log that does not read leaves a turn's duration whole")
     (is (contains? (get-in row [:tokens [:input "*"]]) :unavailable)
         "while whose tokens are whose — a person's session among the owners — cannot be told")))
+
+;; ── round 5: a window that begins or ends inside an hour bucket ─────────────
+
+(defn- gather-hourly
+  "What gather reads of conversation c — first message at h+5m, its input read as 100 at h+10m
+   and 300 at h+55m, the store's first pass at h−2h, every pass 20 days ago so the window is read
+   from the 1h tier — over [from, to) given as minutes from h."
+  [from-m to-m]
+  (let [root  (str (babashka.fs/create-temp-dir))
+        sroot (str (babashka.fs/path root "metrology"))
+        now   (System/currentTimeMillis)
+        hour  3600000
+        h     (* hour (quot (- now (* 20 86400000)) hour))
+        pass  (fn [t pts] {:kind :agents :at t :covered #{}
+                           :points (conj pts {:unit "agent-pass" :metric :agent/pass :t t :v t})})
+        conv  (fn [t n] [{:unit "agent/claude/c" :metric :agent/input-tokens :label "m" :t t :v n}
+                         {:unit "agent/claude/c" :metric :agent/busy-ms :t t :v 0}
+                         {:unit "agent/claude/c" :metric :agent/first-message-ms :t t :v (+ h (* 5 min))}])]
+    (nido.metrology.store/append! sroot (pass (- h (* 2 hour)) []))
+    (nido.metrology.store/append! sroot (pass (+ h (* 10 min)) (conv (+ h (* 10 min)) 100)))
+    (nido.metrology.store/append! sroot (pass (+ h (* 55 min)) (conv (+ h (* 55 min)) 300)))
+    ;; each call closes the tier buckets one step further
+    (dotimes [_ 4] (nido.metrology.store/downsample! sroot (+ h (* 3 hour))))
+    (with-redefs [nido.metrology.store/agent-store-root (constantly sroot)
+                  nido.platform.project/list-projects (constantly {:nido {}})
+                  nido.coordinator.record.turns/turns (constantly [])
+                  nido.coordinator.record.records/loops (constantly {})
+                  nido.coordinator.record.workstream/session-places (constantly [])
+                  nido.coordinator.record.workstream/list-ids (constantly [])
+                  nido.coordinator.record.session-events/conversation-logs (fn [& _] [])
+                  nido.platform.clutch/clutches (constantly [])]
+      (let [in (spend/gather root now {:from (+ h (* from-m min)) :to (+ h (* to-m min))})]
+        {:tier (get-in in [:window :tier])
+         :passes (mapv #(quot (- % h) min) (:passes in))
+         :spent (get-in (spend/model in) [:conversations 0 :tokens [:input "m"]])}))))
+
+(deftest a-window-inside-an-hour-bucket-takes-the-readings-whose-passes-fall-in-it
+  (testing "a window beginning at :30 holds the :55 reading, measured from the :10 one"
+    (is (= {:tier :1h :passes [10 55] :spent 200} (gather-hourly 30 90))))
+  (testing "a window ending at :30 holds the :10 reading and not the :55 one"
+    (is (= {:tier :1h :passes [-120 10] :spent 100} (gather-hourly -30 30)))))
+
+(deftest gather-lists-a-clutch-registry-that-does-not-read
+  (let [root (str (babashka.fs/create-temp-dir))
+        now  (System/currentTimeMillis)]
+    (with-redefs [nido.platform.clutch/clutches (fn [] (throw (ex-info "clutches.edn does not parse" {})))
+                  nido.platform.project/list-projects (constantly {:nido {}})
+                  nido.coordinator.record.turns/turns (constantly [])
+                  nido.coordinator.record.records/loops (constantly {})
+                  nido.coordinator.record.workstream/session-places (constantly [])
+                  nido.coordinator.record.workstream/list-ids (constantly [])
+                  nido.coordinator.record.session-events/conversation-logs (fn [& _] [])]
+      (let [in (spend/gather root now {:from (- now (* 10 min)) :to now})]
+        (is (some #(= {:source "store" :why "clutches.edn does not parse"} %) (:unreadable in))
+            "which store holds the series could not be told: listed, not thrown")
+        (is (valid? "SpendInput" in))
+        (is (contains? (get-in (spend/model in) [:operator :tokens [:input "*"]]) :unavailable))))))
+
+(deftest gather-lists-a-store-span-that-does-not-parse-into-series
+  (let [root (str (babashka.fs/create-temp-dir))
+        now  (System/currentTimeMillis)]
+    (with-redefs [nido.metrology.store/agent-store-root (constantly "/s")
+                  nido.metrology.store/read-span
+                  (constantly {:tier :1h :before {}
+                               :series {["agent-pass" :agent/pass nil] [{:t (- now 3600000) :count 1}]}})
+                  nido.platform.clutch/clutches (constantly [])
+                  nido.platform.project/list-projects (constantly {:nido {}})
+                  nido.coordinator.record.turns/turns (constantly [])
+                  nido.coordinator.record.records/loops (constantly {})
+                  nido.coordinator.record.workstream/session-places (constantly [])
+                  nido.coordinator.record.workstream/list-ids (constantly [])
+                  nido.coordinator.record.session-events/conversation-logs (fn [& _] [])]
+      (let [in (spend/gather root now {:from (- now (* 10 min)) :to now})]
+        (is (some #(= "store /s" (:source %)) (:unreadable in)) "a pass bucket with no pass time is listed, not thrown")
+        (is (valid? "SpendInput" in))))))
