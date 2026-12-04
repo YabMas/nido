@@ -1070,20 +1070,25 @@
    report, and the turn recording the review in the ledger."
   (* 10 60 1000))
 
-(defn- wall-clock-ms
-  "`wall-clock` (or `default-run-wall-clock`) as milliseconds, cut to what the hosting core turn's
-   deadline leaves less `finalisation-margin-ms` — never below zero — when the loop runs inside one
-   (`env`'s NIDO_CORE_DEADLINE, epoch milliseconds). Refuses a wall clock that does not parse.
+(defn- run-clock
+  "The clock a loop runs under, as `{:wall-clock-ms :wall-clock-source}`: `wall-clock` (or
+   `default-run-wall-clock`) as milliseconds, source `:own` — or, when the loop runs inside a core
+   turn whose deadline (`env`'s NIDO_CORE_DEADLINE, epoch milliseconds) less
+   `finalisation-margin-ms` leaves less, that remainder, never below zero, source
+   `:turn-deadline`. Refuses a wall clock that does not parse.
 
    The turn kills its run at that deadline; a loop whose own clock outlasts it is killed mid-round
-   and its run is left for the orphan settler, with no status and its round's work unrecorded."
-  ([wall-clock] (wall-clock-ms wall-clock (System/getenv) (System/currentTimeMillis)))
+   and its run is left for the orphan settler, with no status and its round's work unrecorded.
+   The report's `:launch` records this map, not the clock asked for: a run cut to twenty minutes
+   reads as inexplicable beside a requested two hours."
+  ([wall-clock] (run-clock wall-clock (System/getenv) (System/currentTimeMillis)))
   ([wall-clock env now]
    (let [own  (agent/parse-budget-ms (or wall-clock default-run-wall-clock))
-         host (some-> (get env "NIDO_CORE_DEADLINE") parse-long)]
-     (if host
-       (max 0 (min own (- host finalisation-margin-ms now)))
-       own))))
+         left (some-> (get env "NIDO_CORE_DEADLINE") parse-long (- finalisation-margin-ms now)
+                      (max 0))]
+     (if (and left (< left own))
+       {:wall-clock-ms left :wall-clock-source :turn-deadline}
+       {:wall-clock-ms own :wall-clock-source :own}))))
 
 (def ^:private record-loop-kinds
   "The record loops name themselves with a string that reaches the terminal and
@@ -1685,8 +1690,8 @@
    :nothing-to-review "every diff was empty — nothing was read, so this is not a clean bill; check the base you passed"
    :review-failed "the reviewer broke, or the round could not be prepared for one (the error above says which) — this is not a clean bill, and the branch is unjudged"
    :reviewer-unavailable "the reviewer could not be run — every target it did not read is unjudged, and a loop launched in the next five minutes is refused rather than sent to the same wall"
-   :claim-lapsed "a reviewer was stopped because the run's review claim lapsed — the error above says why: the core refused a renewal because another run holds the workstream, or the run's lease ran out with the core answering (a host too loaded to renew); no clock was reached, so more :wall-clock changes nothing — re-run once the holder is done or the host has room"
-   :timed-out "a reviewer was killed on its wall-clock budget, or went silent and stayed so on its relaunch, or the run reached its own :wall-clock — every target not read by then is unjudged; a longer :wall-clock helps only the last, since it can shorten a launch but never lengthen one"
+   :claim-lapsed "a reviewer, or the run between rounds, was stopped because the run's review claim lapsed — the line above says why: the core refused a renewal because another run holds the workstream, or the run's lease ran out with the core answering (a host too loaded to renew); no clock was reached, so more :wall-clock changes nothing — re-run once the holder is done or the host has room"
+   :timed-out "a clock stopped the run, and the line above names it — every target not read by then is unjudged; where it names a core turn's deadline, more :wall-clock buys nothing"
    :warden-indeterminate "the warden returned no decision, so nothing was attributed and no repair was attempted — re-run"
    :workspace-drifted "the working copy moved after the reviewers read it, so no further repair could land on the tree they judged — the repairs that landed first are kept; re-run"
    :usage-limited "the account's usage limit refused an agent the run needed, so nothing past that point was decided — no relaunch was attempted, since it meets the same limit; re-run after the reset named above"
@@ -1718,6 +1723,11 @@
       ;; got that from.
       unavailable
       (conj (str "  " (:message unavailable)))
+
+      ;; Which clock stopped the run, or why its claim lapsed: the loop's sentence when it stopped
+      ;; between rounds, the stopped launch's otherwise. The remedy line leans on it.
+      (and (#{:timed-out :claim-lapsed} status) (or (:stopped final) (:error final)))
+      (conj (str "  " (or (:stopped final) (:error final))))
 
       ;; What the reviewer DID read before it became unavailable, which the
       ;; remedy line cannot say: a run that lost its reviewer in round two had
@@ -2089,6 +2099,7 @@
   (let [base       (or base "main")
         run-id     (str "review-" (random-uuid))
         clock      #(Instant/now)
+        clock-ran  (run-clock wall-clock)
         context    (run-context cwd)
         config     {:cwd cwd :base base
                     :repl (:repl context)
@@ -2096,7 +2107,8 @@
                     ;; escalates, or stops making progress. :max-iters only
                     ;; caps it when the caller explicitly asks for a cap.
                     :max-iters max-iters
-                    :wall-clock-ms (wall-clock-ms wall-clock)
+                    :wall-clock-ms (:wall-clock-ms clock-ran)
+                    :wall-clock-source (:wall-clock-source clock-ran)
                     ;; The per-launch wall clock, which is a different thing and
                     ;; DOES default — see default-launch-budget.
                     :budget    (or budget default-launch-budget)
@@ -2280,8 +2292,8 @@
    :ledger-lost "the workstream this run was judging stopped resolving from its worktree mid-run — the session was restarting under it; nothing is missing, so re-run once the session is back up"
    :codex-failed "the judge did not run — this is NOT a clean result"
    :reviewer-unavailable "the judge's vendor would not run it, retries included — the judge phase's detail quotes why; NOT a clean result"
-   :claim-lapsed "the judge was stopped because the run's review claim lapsed — the judge phase's detail says why: the core refused a renewal because another run holds the workstream, or the run's lease ran out with the core answering (a host too loaded to renew); no :budget or :wall-clock was reached, so more of either changes nothing — re-run once the holder is done or the host has room; nothing was recorded as verified; NOT a clean result"
-   :timed-out "the judge was killed on the run's :budget, or went silent and stayed so on its relaunch and its stand-in, or the run reached its :wall-clock — the judge phase's detail says which; nothing was recorded as verified; NOT a clean result"
+   :claim-lapsed "the judge, or the run between rounds, was stopped because the run's review claim lapsed — the line above says why: the core refused a renewal because another run holds the workstream, or the run's lease ran out with the core answering (a host too loaded to renew); no :budget or :wall-clock was reached, so more of either changes nothing — re-run once the holder is done or the host has room; nothing was recorded as verified; NOT a clean result"
+   :timed-out "a clock stopped the run, and the line above names it — where it names a core turn's deadline, more :wall-clock buys nothing; nothing was recorded as verified; NOT a clean result"
    :no-output  "the judge ran and wrote nothing — NOT a clean result"
    :unusable-answer "the judge answered, but not in a form a record accepts"
    :round-crashed "the round threw before it could degrade"
@@ -2497,7 +2509,7 @@
    command always did."
   [{:keys [cwd code-cwd survey-cwd kind run-id clock title report-atom
            plain emit pipeline finding-key changed? max-iters dry-run? budget baseline
-           remedies epilogue reviewer judged-tree read-at in-place-design declaration-home ledger wall-clock]}]
+           remedies epilogue reviewer judged-tree read-at in-place-design declaration-home ledger ran-under]}]
   (let [final  (try
                  (frontend/with-live-frame
                    {:frame-fn #(render/record-frame @report-atom % {:title title})
@@ -2519,7 +2531,8 @@
                                  :ledger ledger
                                  :run-id run-id
                                  :max-iters max-iters
-                                 :wall-clock-ms (wall-clock-ms wall-clock)
+                                 :wall-clock-ms (:wall-clock-ms ran-under)
+                                 :wall-clock-source (:wall-clock-source ran-under)
                                  :dry-run? (boolean dry-run?)
                                  :budget budget
                                  :reviewer reviewer
@@ -2581,7 +2594,8 @@
     ;; stopped because the design cites an unverified baseline said which status it
     ;; ended in and never said WHICH baseline, which is the only part a reader
     ;; needs to act.
-    (when-let [detail (or (:amend-error final) (get-in final [:record :detail]))]
+    (when-let [detail (or (:amend-error final) (:stopped final) (get-in final [:record :detail])
+                          (when (#{:timed-out :claim-lapsed} status) (:error final)))]
       (println (str "  " detail)))
     (when-let [asks (when (= :standing (:asked-by final)) (not-empty (str (get-in final [:record :asks]))))]
       (println (str "  " (str/replace (str/trim asks) "\n" "\n  "))))
@@ -2684,15 +2698,16 @@
         ledger (claimed-workstream cwd)
         run-id (str kind "-loop-" (random-uuid))
         clock  #(Instant/now)
+        ran-under (run-clock wall-clock)
         title  (record-loop-title cwd kind)
         report-atom (frontend/report-atom (report/init {:run-id run-id :cwd cwd :base nil
                                         :started-at (str (clock))
                                         :machinery (provenance/loaded-from cwd)
                                         :host (host cwd)
-                                        :launch (cond-> {:caller (or caller "cli")
-                                                         :max-iters max-iters
-                                                         :budget budget
-                                                         :wall-clock (or wall-clock default-run-wall-clock)}
+                                        :launch (cond-> (merge {:caller (or caller "cli")
+                                                                :max-iters max-iters
+                                                                :budget budget}
+                                                               ran-under)
                                                   seq-n     (assoc :seq seq-n)
                                                   code-cwd  (assoc :code-cwd (str code-cwd))
                                                   reviewer  (assoc :reviewer (name reviewer))
@@ -2770,7 +2785,7 @@
               :clock clock :title title
               :report-atom report-atom :plain plain :emit emit :pipeline pipeline
               :finding-key finding-key :changed? changed? :max-iters max-iters :dry-run? dry-run?
-              :budget budget :reviewer reviewer :ledger ledger :wall-clock wall-clock
+              :budget budget :reviewer reviewer :ledger ledger :ran-under ran-under
               :baseline baseline :remedies remedies :epilogue epilogue}))))))))
 
 (def ^:private baseline-remedies

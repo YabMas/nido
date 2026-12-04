@@ -357,12 +357,33 @@
    then stood in for like a refusal; a stall nothing recovered answers :timed-out true with
    :stalled, the line saying so. A launch ended because the review claim it runs under lapsed
    answers :lapsed true, and nothing is launched after it. With nothing left on the deadline
-   nothing is launched, and the answer is :timed-out with :exit -1."
+   nothing is launched, and the answer is :timed-out with :exit -1.
+
+   A :timed-out answer that is not a stall carries `:killed-on`: `:budget` when the launch ran its
+   own budget, `:wall-clock` when the caller's deadline had cut it shorter — see `killed-line`."
   [{:keys [reviewer log-path budget] :as opts}]
   (let [reviewer  (or reviewer (agent/default-agent))
-        budget-ms (agent/capped-budget-ms (agent/parse-budget-ms (or budget judge-budget)))
+        own-ms    (agent/parse-budget-ms (or budget judge-budget))
+        budget-ms (agent/capped-budget-ms own-ms)
         opts      (assoc opts :budget-ms budget-ms)
-        judged-by {:reviewer reviewer :executes? (executes? reviewer)}]
-    (if (zero? budget-ms)
-      {:exit -1 :log-path log-path :judged-by judged-by :timed-out true}
-      (run-within! reviewer opts log-path judged-by))))
+        judged-by {:reviewer reviewer :executes? (executes? reviewer)}
+        r         (if (zero? budget-ms)
+                    {:exit -1 :log-path log-path :judged-by judged-by :timed-out true}
+                    (run-within! reviewer opts log-path judged-by))]
+    (cond-> r
+      (and (:timed-out r) (not (:stalled r)))
+      (assoc :killed-on (if (< budget-ms own-ms) :wall-clock :budget)))))
+
+(defn ^{:malli/schema [:=> [:cat :string [:maybe :keyword]] :string]}
+  killed-line
+  "How `who`, a launch `run-reviewer!` answered :timed-out for, was killed, by the clock
+   `killed-on` names: its own budget, or the run's wall clock — saying so when the hosting core
+   turn's deadline had cut that clock (`agent/*deadline-source*`), since more :wall-clock then
+   buys nothing."
+  [who killed-on]
+  (case killed-on
+    :wall-clock (str who " was killed on the run's wall clock"
+                     (when (= :turn-deadline agent/*deadline-source*)
+                       ", which its core turn's deadline had cut"))
+    :budget     (str who " was killed on its launch :budget")
+    (str who " was killed on its wall-clock budget")))

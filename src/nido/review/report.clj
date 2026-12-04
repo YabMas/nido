@@ -104,10 +104,16 @@
    the class. `:because` is where the warden scoped a sweep.
 
    Read off the launch record (`:carry :fixer-launches`), which every fixer launch enters with
-   the ids it was handed, so a ruling a fixer was handed and declined is not one of these."
+   the ids it was handed, so a ruling a fixer was handed and declined is not one of these. The
+   launches matched are the round the findings were ruled in: the terminal round's, or — for a
+   run the loop stopped between rounds (`:stopped`), whose `:iter` is the round that never
+   started — the last round in its history."
   [ctx]
   (let [hid      #(or (:handle %) (:id %))
-        launched (into #{} (comp cat (filter #(= (:iter ctx) (:round %))) (mapcat :handed))
+        round    (if (:stopped ctx)
+                   (:iter (last (:history ctx)))
+                   (:iter ctx))
+        launched (into #{} (comp cat (filter #(= round (:round %))) (mapcat :handed))
                        (vals (get-in ctx [:carry :fixer-launches])))]
     (into [] (comp (filter #(= :fix (:disposition %)))
                    (remove #(contains? launched (hid %)))
@@ -198,6 +204,10 @@
    if started now — `nido.review.tree/reading`'s `{:rev :overlay :ahead}`, `:ahead` counting the
    paths outside the spec dirs that differ from the fork point.
 
+   `:stopped` is the loop's own sentence on a run it stopped between rounds — a wall clock that
+   ran out or left less than a round, or a review claim that lapsed — which no round's phase
+   records, since no round was running.
+
    `:judge-reason` is a record run's last judgement's own reason — a proceed's included, which no
    status names — so the report says why the run ended where it did without opening the answer
    file of its last round."
@@ -213,6 +223,9 @@
                         (:owed ctx))]
     (not-empty
      (cond-> {}
+       (:stopped ctx)
+       (assoc :stopped (:stopped ctx))
+
        (:unavailable ctx)
        (assoc :unavailable (:unavailable ctx))
 

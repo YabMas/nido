@@ -306,6 +306,19 @@
     (is (= [[:codex "stack-round-1.log"]] calls))
     (is (= ["120s"] budgets) "one launch, under the budget it was given")))
 
+(deftest a-killed-judge-names-the-clock-that-killed-it
+  (is (= :budget (:killed-on (attempted {:codex [{:status :timed-out :exit-code 143}]} {:budget "2m"})))
+      "its own budget, which the deadline left whole")
+  (is (= :wall-clock (:killed-on (binding [agent/*deadline-ms* (+ (System/currentTimeMillis) 60000)]
+                                   (attempted {:codex [{:status :timed-out :exit-code 143}]}
+                                              {:budget "2m"}))))
+      "the run's wall clock, which had cut its budget")
+  (is (str/includes? (binding [agent/*deadline-source* :turn-deadline]
+                       (launch/killed-line "codex" :wall-clock))
+                     "core turn's deadline")
+      "a wall clock the turn's deadline cut says so")
+  (is (= "codex was killed on its launch :budget" (launch/killed-line "codex" :budget))))
+
 (deftest a-judge-runs-under-the-default-budget-cut-to-the-deadline
   (is (= ["1800s"] (:budgets (attempted {}))) "judge-budget when the caller names none")
   (is (= ["3600s"] (:budgets (attempted {} {:budget "60m"}))) "the caller's, when it names one")

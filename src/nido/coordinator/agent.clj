@@ -61,6 +61,12 @@
    Conveyed into futures by `binding`, as dynamic vars are."
   nil)
 
+(def ^:dynamic *deadline-source*
+  "What set `*deadline-ms*`: `:own` for a run's own wall clock, `:turn-deadline` for the hosting
+   core turn's deadline that cut it shorter, or nil when nothing says. A launch killed at the
+   deadline names this, because a run's clock and its turn's are remedied in different places."
+  nil)
+
 (defn ^{:malli/schema [:=> [:cat [:maybe :int]] [:maybe :int]]}
   capped-budget-ms
   "`budget-ms` cut to what `*deadline-ms*` leaves, never below zero; `budget-ms` itself when no

@@ -4001,7 +4001,7 @@
           prompt      (str (judge-reading kind) prompt)]
       (spit schema-path (or schema (schemas kind)))
       (spit (str (fs/path dir (str n "-prompt.txt"))) prompt)
-      (let [{:keys [exit judged-by unavailable timed-out lapsed stalled] ran-log :log-path :as launched}
+      (let [{:keys [exit judged-by unavailable timed-out lapsed stalled killed-on] ran-log :log-path :as launched}
             (launch/run-reviewer! {:reviewer reviewer :cwd cwd :schema-path schema-path
                                   :out-path out-path :log-path log-path
                                   :prompt prompt :budget budget})
@@ -4022,7 +4022,7 @@
                                                     (or (activity/lapse-cause) "its lease ran out unrenewed")
                                                     " — see " ran-log)}
           timed-out                   {:outcome :timed-out
-                                       :detail (str (or stalled (str who " was killed on its wall-clock budget"))
+                                       :detail (str (or stalled (launch/killed-line who killed-on))
                                                     " — see " ran-log)}
           ;; Before :reviewer-unavailable, which a refused account also is: re-running before the
           ;; reset meets the same refusal, so the remedy is to wait, not to clear a vendor fault.

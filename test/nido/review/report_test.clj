@@ -2395,6 +2395,23 @@
     (is (nil? (report/stopped-on (update ctx :findings (partial filterv #(not= "h2" (:handle %))))))
         "a run whose rulings all reached a fixer says nothing about it")))
 
+(deftest a-run-stopped-between-rounds-matches-launches-against-its-last-round
+  ;; review-93796fdb: stopped before round 8, its round-7 fixer handed f26a4fa7 was reported
+  ;; "ruled, never dispatched" because the launches were matched against round 8.
+  (let [ctx {:iter 8 :stopped "the run's wall clock of 1000ms ran out before round 8"
+             :history [{:iter 6} {:iter 7}]
+             :findings [{:id "a" :handle "f26a4fa7" :disposition :fix :owner-layer "lower"}
+                        {:id "b" :handle "h2" :disposition :fix :owner-layer "upper"}]
+             :carry {:fixer-launches {"lower" [{:round 7 :handed ["f26a4fa7"] :ran? true}]}}}]
+    (is (= ["h2"] (mapv :id (report/ruled-not-dispatched ctx)))
+        "the fixer handed it in the round its findings came from dispatched it")))
+
+(deftest a-run-the-loop-stopped-says-why-on-its-reason
+  (let [why "the run's wall clock of 900000ms (cut to its core turn's deadline) leaves 400000ms, less than the 600000ms its shortest round took, so round 3 did not start"]
+    (is (= why (:stopped (report/stopped-on {:status :timed-out :error why :stopped why}))))
+    (is (nil? (:stopped (report/stopped-on {:status :timed-out :error "codex was killed on its launch :budget"})))
+        "a stage's throw is no stop of the loop's")))
+
 (deftest a-cap-on-owed-readings-is-on-the-reason
   (is (= {:read-once ["lower"]}
          (:owed-reading (report/stopped-on {:owed-reading {:read-once ["lower"]}})))))

@@ -3166,15 +3166,16 @@
   (let [now 1000000000000
         h   (* 60 60 1000)]
     (testing "outside a turn the loop's own wall clock stands"
-      (is (= (* 2 h) (#'t/wall-clock-ms nil {} now))))
-    (testing "a turn ending sooner cuts it, leaving the turn ten minutes to record the review"
-      (is (= (- h (* 10 60 1000))
-             (#'t/wall-clock-ms nil {"NIDO_CORE_DEADLINE" (str (+ now h))} now))))
+      (is (= {:wall-clock-ms (* 2 h) :wall-clock-source :own} (#'t/run-clock nil {} now))))
+    (testing "a turn ending sooner cuts it, leaving the turn ten minutes to record the review, and says so"
+      (is (= {:wall-clock-ms (- h (* 10 60 1000)) :wall-clock-source :turn-deadline}
+             (#'t/run-clock nil {"NIDO_CORE_DEADLINE" (str (+ now h))} now))))
     (testing "a turn ending later than the loop's own clock does not lengthen it"
-      (is (= (* 30 60 1000)
-             (#'t/wall-clock-ms "30m" {"NIDO_CORE_DEADLINE" (str (+ now (* 5 h)))} now))))
+      (is (= {:wall-clock-ms (* 30 60 1000) :wall-clock-source :own}
+             (#'t/run-clock "30m" {"NIDO_CORE_DEADLINE" (str (+ now (* 5 h)))} now))))
     (testing "a turn with less than the margin left gives the loop nothing"
-      (is (zero? (#'t/wall-clock-ms nil {"NIDO_CORE_DEADLINE" (str (+ now 1000))} now))))))
+      (is (= {:wall-clock-ms 0 :wall-clock-source :turn-deadline}
+             (#'t/run-clock nil {"NIDO_CORE_DEADLINE" (str (+ now 1000))} now))))))
 
 (deftest a-run-holding-an-undecided-design-check-has-not-converged
   (testing "the gap is owed for the status the run stops as, and is no row of the ledger's — the

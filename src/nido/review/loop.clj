@@ -392,7 +392,10 @@
    :wall-clock-ms caps the RUN: every launch inside it is cut to what is left
    (`agent/*deadline-ms*`), and a round does not start past it, nor with less left
    than the shortest round this run has finished took — the run ends :timed-out. A run whose
-   review claim lapsed starts no round after it, and ends :claim-lapsed.
+   review claim lapsed starts no round after it, and ends :claim-lapsed. Either stop between
+   rounds puts the loop's sentence on the terminal ctx as `:stopped`, which no stage sets.
+   :wall-clock-source names what set :wall-clock-ms — `:own`, or `:turn-deadline` when the
+   hosting core turn's deadline cut it — and the sentence and `agent/*deadline-source*` say so.
    A round that could not finish would only be killed mid-step, recording no
    verdict. nil leaves the run uncapped.
    :pipeline and :finding-key are REQUIRED: the engine runs what its caller
@@ -490,7 +493,10 @@
                       (filterv #(contains? owing (finding-key %)) (:findings ctx))))
                   :findings)
            impl-session-id (str (random-uuid))
-           deadline (when-let [ms (:wall-clock-ms config)] (+ (System/currentTimeMillis) ms))]
+           deadline (when-let [ms (:wall-clock-ms config)] (+ (System/currentTimeMillis) ms))
+           clock-of (str "the run's wall clock of " (:wall-clock-ms config) "ms"
+                         (when (= :turn-deadline (:wall-clock-source config))
+                           " (cut to its core turn's deadline)"))]
        (emit {:event :run-started :run-id run-id
               :cwd (:cwd config) :base (:base config) :at (str (clock))})
        (loop [iter 1, counted 1, rereading? false, history [], prev-findings nil, carry nil, opens []
@@ -503,16 +509,15 @@
                                           (or (activity/lapse-cause) "its lease ran out unrenewed"))]
 
                       (and deadline (>= now deadline))
-                      [:timed-out (str "the run reached its wall clock of " (:wall-clock-ms config)
-                                       "ms before round " iter)]
+                      [:timed-out (str clock-of " ran out before round " iter)]
 
                       (and deadline shortest (< (- deadline now) shortest))
-                      [:timed-out (str "the run's wall clock of " (:wall-clock-ms config) "ms leaves "
-                                       (- deadline now) "ms, less than the " shortest
-                                       "ms its shortest round took, so round " iter " did not start")]))]
+                      [:timed-out (str clock-of " leaves " (- deadline now) "ms, less than the "
+                                       shortest "ms its shortest round took, so round " iter
+                                       " did not start")]))]
            (let [final {:config config :iter iter :history history :carry carry
                         :findings (or prev-findings []) :status status
-                        :error stop}
+                        :error stop :stopped stop}
                  final (assoc final :owed (vec (owed final)))]
              (emit {:event :run-finalized :status status :ctx final :at (str (clock))})
              final)
@@ -542,7 +547,10 @@
                      :iter iter :counted counted :max-iters max-iters}
                end? (fn [c prior judged?] (terminal cfg c prior judged?))
                ctx  (try
-                      (binding [agent/*deadline-ms* (or deadline agent/*deadline-ms*)]
+                      (binding [agent/*deadline-ms* (or deadline agent/*deadline-ms*)
+                                agent/*deadline-source* (if deadline
+                                                          (:wall-clock-source config :own)
+                                                          agent/*deadline-source*)]
                         (run-pipeline ctx0 pipeline emit clock judged-after end? owed ends-run?
                                       repair-before-escalate?))
                       (catch clojure.lang.ExceptionInfo e

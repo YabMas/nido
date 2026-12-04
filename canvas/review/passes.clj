@@ -68,7 +68,12 @@
      and its stand-in in its place on the same prompt when its refusal is one the stand-in covers —
      saying which one judged, and, when the last run could not be run at all, why."
     {:signature [:=> [:catn [:opts :map]] :map]
-     :delegates [read-roots]}))
+     :delegates [read-roots]})
+  (Operation killed-line
+    "How a reviewer run-reviewer! answered killed was killed: on its own launch budget, or on the
+     run's wall clock — and whether the hosting core turn's deadline had cut that clock, where a
+     longer wall clock buys nothing."
+    {:signature [:=> [:catn [:who :string] [:killed-on [:maybe :keyword]]] :string]}))
 
 (Module review-pass
   "The diff review pass: one revision range reviewed against the design, and what the reviewer

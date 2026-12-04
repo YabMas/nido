@@ -883,6 +883,30 @@
     (is (re-find #"shortest round" (:error out)))
     (is (= :timed-out (:status (last @events))))))
 
+(deftest a-run-stopped-between-rounds-names-its-clock-as-what-stopped-it
+  (let [pipe [(stage :review (fn [c] (Thread/sleep 300) (assoc c :findings [{:title "x"}])))]
+        own  (run-loop {:run-id "r1" :pipeline pipe :wall-clock-ms 500})
+        cut  (run-loop {:run-id "r1" :pipeline pipe :wall-clock-ms 500
+                        :wall-clock-source :turn-deadline})]
+    (is (= (:error own) (:stopped own)) "the stop sentence is the loop's own, kept apart from a throw's")
+    (is (not (str/includes? (:stopped own) "core turn")))
+    (is (str/includes? (:stopped cut) "cut to its core turn's deadline")
+        "a clock the turn's deadline cut says so, since more :wall-clock would not lengthen it")))
+
+(deftest a-run-that-ends-inside-a-round-carries-no-stop-of-the-loop-s
+  (let [out (run-loop {:run-id "r1" :wall-clock-ms 60000
+                       :pipeline [(stage :review (fn [c] (assoc c :control :stop)))]})]
+    (is (nil? (:stopped out)))))
+
+(deftest every-launch-in-a-round-sees-what-set-the-run-s-deadline
+  (let [seen (atom nil)
+        pipe [(stage :review (fn [c] (reset! seen nido.coordinator.agent/*deadline-source*)
+                               (assoc c :control :stop)))]]
+    (run-loop {:run-id "r1" :pipeline pipe :wall-clock-ms 60000 :wall-clock-source :turn-deadline})
+    (is (= :turn-deadline @seen))
+    (run-loop {:run-id "r1" :pipeline pipe :wall-clock-ms 60000})
+    (is (= :own @seen) "a clock nobody cut is the run's own")))
+
 (deftest a-run-with-no-time-left-starts-no-round-at-all
   (let [rounds (atom 0)
         pipe [(stage :review (fn [c] (swap! rounds inc) (assoc c :control :stop)))]
