@@ -22,7 +22,7 @@
 
    HIDES where each figure comes from and how its text is parsed: /proc's stat, loadavg,
    meminfo, vmstat, diskstats, pressure, file-nr and per-pid io and comm; cgroup v2's memory, cpu, pids,
-   io, pressure and cgroup.controllers files; df's columns; jstat's columns; psql's rows; du's
+   io, pressure, memory.events and cgroup.controllers files; df's columns; jstat's columns; psql's rows; du's
    lines — how long each tool call may run before it is killed — and which units exist,
    discovered from the cgroup tree at each pass. Every reader is a
    pure function of the roots and captured outputs it is handed, so a fixture tests it; the live
@@ -40,9 +40,9 @@
     {:signature [:=> [:catn [:proc-root :string] [:cgroup-root :string] [:df-out :string] [:t :int]]
                  [:vector Point]]})
   (Operation unit-census
-    "Every nido unit's cgroup under a cgroup root, as {unit-name dir} — each scope under nido.slice's
-     job and session slices and nido's own service units — or a throw where the walk does not
-     complete."
+    "Every nido unit's cgroup under a cgroup root, as {unit-name dir} — nido.slice's job and session
+     slices themselves, each scope under them and nido's own service units — or a throw where the
+     walk does not complete."
     {:signature [:=> [:catn [:cgroup-root :string]] [:map-of :string :string]]})
   (Operation unit-points
     "The points of every unit in a census unit-census took, read from each unit's cgroup directory,

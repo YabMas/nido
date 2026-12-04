@@ -360,6 +360,21 @@
      (cond-> {:tier tier :unit unit :metric metric :from from :to to :points (vec (sort-by :t pts))}
        label (assoc :label label)))))
 
+(defn ^{:malli/schema [:=> [:cat :string [:set :keyword] :int :int] :map]}
+  read-series
+  "Every series of the `metrics` over [from, to), whatever its unit and label, read in one pass of
+   the finest tier whose retention covers the window, as `read-window` reads one:
+   {:tier :series {[unit metric label] [point-or-bucket …]}}, each series in time order — for a
+   reader that wants a metric of every unit and would otherwise read the window once per unit."
+  [root metrics from to]
+  (let [tier (or (tier-for from (System/currentTimeMillis)) :1h)
+        xs (filter #(metrics (:metric %))
+                   (if (= :raw tier) (raw-points root from to) (tier-buckets root tier from to)))]
+    {:tier tier
+     :series (->> xs
+                  (group-by (juxt :unit :metric :label))
+                  (into {} (map (fn [[k ys]] [k (vec (sort-by :t (map #(dissoc % :unit :metric :label) ys)))]))))}))
+
 (defn ^{:malli/schema [:=> [:cat :string :int :int] [:vector :string]]}
   units
   "The units the store holds points of in [from, to), from the tier `read-window` would read it

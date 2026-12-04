@@ -17,6 +17,7 @@
 
 (def ^:private run-unit "nido-run-p:ws1-t-1-0123456789abcdef.scope")
 (def ^:private svc-unit "nido-service-brian_a-repl-fedcba9876543210.scope")
+(def ^:private slices #{"nido-jobs.slice" "nido-sessions.slice"})
 
 (defn- by [points]
   (into {} (map (fn [p] [[(:unit p) (:metric p) (:label p)] p])) points))
@@ -81,8 +82,8 @@
   (is (every? #(= 7 (:t %)) host)))
 
 (deftest unit-figures-from-each-units-cgroup
-  (is (= #{run-unit svc-unit "nido-core.service"} (set (map :unit units)))
-      "the scopes under the job and session slices and nido's services — nobody else's")
+  (is (= (into #{run-unit svc-unit "nido-core.service"} slices) (set (map :unit units)))
+      "the job and session slices, the scopes under them and nido's services — nobody else's")
   (testing "a run scope with io.stat"
     (is (= 104857600 (v units run-unit :unit/mem-bytes)))
     (is (= 209715200 (v units run-unit :unit/mem-peak-bytes)))
@@ -103,6 +104,12 @@
     (is (= 8216 (v units svc-unit :unit/io-write-bytes)))
     (is (true? (:partial (get (by units) [svc-unit :unit/io-read-bytes nil]))))
     (is (true? (:partial (get (by units) [svc-unit :unit/io-write-bytes nil])))))
+  (testing "OOM counters from memory.events: a scope's own, and its slice's, which keeps a kill
+            the scope it happened in did not live to be read with"
+    (is (= 1 (v units run-unit :unit/oom-events)))
+    (is (= 2 (v units run-unit :unit/oom-kills)))
+    (is (= 5 (v units "nido-jobs.slice" :unit/oom-kills)))
+    (is (nil? (v units svc-unit :unit/oom-kills)) "no memory.events: no point, never a zero"))
   (testing "a figure with no source yields no point"
     (is (= 1073741824 (v units "nido-core.service" :unit/mem-bytes)))
     (is (nil? (v units "nido-core.service" :unit/io-read-bytes)) "no io.stat and no members")
@@ -189,7 +196,7 @@
       (let [r (sut/sample! :fast {:proc-root proc-root :cgroup-root cgroup-root :home "/home/u/.nido"})]
         (is (= :fast (:kind r)))
         (is (int? (:at r)))
-        (is (= #{run-unit svc-unit "nido-core.service"} (:covered r)))
+        (is (= (into #{run-unit svc-unit "nido-core.service"} slices) (:covered r)))
         (is (= (* 553334104 1024) (v (:points r) "mapper/ubuntu--vg-nido" :disk/free-bytes))
             "free space from the df it captured")
         (is (= ["df" "-Pk" "/home/u/.nido"] (:argv (first @calls))))
@@ -212,7 +219,7 @@
       (let [r (sut/sample! :fast {:proc-root proc-root :cgroup-root cgroup-root :home "/h"})
             measured (set (keep #(when (str/starts-with? (str (namespace (:metric %))) "unit") (:unit %)) (:points r)))]
         (is (= 1 @walks) "one walk of the tree per pass")
-        (is (= #{svc-unit "nido-core.service"} (:covered r)))
+        (is (= (into #{svc-unit "nido-core.service"} slices) (:covered r)))
         (is (set/subset? measured (:covered r)) "no point of a unit the pass does not cover")))))
 
 (deftest a-jvm-pass-reads-each-java-under-its-units-name
@@ -379,7 +386,7 @@
           (let [[r ms] (elapsed-ms #(sut/sample! :fast {:proc-root proc-root :cgroup-root cgroup-root
                                                         :home tmp :tool-limits-ms {"df" 300}}))]
             (is (< ms 3000) "the :fast pass is not stalled")
-            (is (= #{run-unit svc-unit "nido-core.service"} (:covered r)))
+            (is (= (into #{run-unit svc-unit "nido-core.service"} slices) (:covered r)))
             (is (some? (v (:points r) "host" :host/load1)) "every other host figure is read")
             (is (some? (v (:points r) svc-unit :unit/mem-bytes)) "and every unit's")
             (is (not-any? #(#{:disk/free-bytes :disk/size-bytes} (:metric %)) (:points r))

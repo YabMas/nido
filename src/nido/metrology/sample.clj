@@ -10,7 +10,7 @@
 
    HIDES where each figure comes from and how its text is parsed: /proc's stat, loadavg, meminfo,
    vmstat, diskstats, pressure, file-nr and per-pid io and comm; cgroup v2's memory, cpu, pids, io,
-   pressure and cgroup.controllers files; df's, jstat's, psql's and du's output — and which units
+   pressure, memory.events and cgroup.controllers files; df's, jstat's, psql's and du's output — and which units
    exist, discovered from the cgroup tree at each pass. Every reader is a pure function of the
    roots and captured outputs it is handed, so a fixture tests it; `sample!` alone reads the live
    host and runs the tools, each call under a time limit. A figure with no source — a tool call
@@ -53,6 +53,8 @@
    :unit/mem-peak-bytes        {:layer :unit :kind :gauge :uom "bytes" :source "the unit's memory.peak"}
    :unit/cpu-usec              {:layer :unit :kind :counter :uom "µs" :source "the unit's cpu.stat usage_usec"}
    :unit/pids                  {:layer :unit :kind :gauge :uom "tasks" :source "the unit's pids.current"}
+   :unit/oom-events            {:layer :unit :kind :counter :uom "events" :source "the unit's memory.events `oom`: times its memory reached a limit and an allocation was about to fail, its own limit or, for a slice, any below it"}
+   :unit/oom-kills             {:layer :unit :kind :counter :uom "processes" :source "the unit's memory.events `oom_kill`: its processes killed by any OOM killer, at its own limit or outside it"}
    :unit/psi-cpu-some-us       {:layer :unit :kind :counter :uom "µs" :source "the unit's cpu.pressure `some` total="}
    :unit/psi-memory-some-us    {:layer :unit :kind :counter :uom "µs" :source "the unit's memory.pressure `some` total="}
    :unit/psi-memory-full-us    {:layer :unit :kind :counter :uom "µs" :source "the unit's memory.pressure `full` total="}
@@ -199,10 +201,12 @@
 
 (defn ^{:malli/schema [:=> [:cat :string] [:map-of :string :string]]}
   unit-census
-  "Every nido unit's cgroup under `cgroup-root`, as {unit-name dir}: each cgroup directly under
-   nido.slice's nido-jobs.slice and nido-sessions.slice, and each nido-*.service a user manager
-   runs. Throws where a directory cannot be listed, so a walk that does not complete is a failure,
-   never an empty set."
+  "Every nido unit's cgroup under `cgroup-root`, as {unit-name dir}: nido.slice's nido-jobs.slice
+   and nido-sessions.slice themselves and each cgroup directly under them, and each nido-*.service
+   a user manager runs. A slice is a unit of its own because what it counts outlives the scopes
+   under it: a scope the kernel killed whole is gone before a pass can read it, and its kill is
+   then in its slice's memory.events alone. Throws where a directory cannot be listed, so a walk
+   that does not complete is a failure, never an empty set."
   [cgroup-root]
   (into (sorted-map)
         (concat
@@ -210,8 +214,7 @@
            (for [slice ["nido-jobs.slice" "nido-sessions.slice"]
                  :let [d (str ns "/" slice)]
                  :when (fs/directory? d)
-                 u (fs/list-dir d)
-                 :when (fs/directory? u)]
+                 u (cons d (filter fs/directory? (fs/list-dir d)))]
              [(str (fs/file-name u)) (str u)]))
          (for [m (manager-dirs cgroup-root)
                u (fs/glob m "*/nido-*.service")
@@ -247,6 +250,10 @@
            [[:unit/mem-bytes "memory.current"] [:unit/mem-peak-bytes "memory.peak"] [:unit/pids "pids.current"]])
      (some->> (read-text (str dir "/cpu.stat")) (re-find #"(?m)^usage_usec (\d+)") second parse-long
               (point unit :unit/cpu-usec t) vector)
+     (when-let [events (read-text (str dir "/memory.events"))]
+       (keep (fn [[m k]] (some->> (re-find (re-pattern (str "(?m)^" k " (\\d+)$")) events) second parse-long
+                                  (point unit m t)))
+             [[:unit/oom-events "oom"] [:unit/oom-kills "oom_kill"]]))
      (psi-points dir unit "unit" t)
      (unit-io-points unit dir proc-root t))))
 

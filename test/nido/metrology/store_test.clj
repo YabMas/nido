@@ -290,3 +290,22 @@
       (is (= [{:t base :min 1 :max 1 :sum 1 :count 1 :last 1}]
              (:points (sut/read-window root u m base (+ base hour)))))
       (is (= (set (cons nil labels)) (set (keys (get-in (sut/latest root (System/currentTimeMillis)) [u m]))))))))
+
+(deftest every-series-of-a-metric-is-read-in-one-pass
+  (with-root [root]
+    (let [now (System/currentTimeMillis)
+          t0 (- now (* 10 minute))]
+      (sut/append! root {:kind :fast :at t0 :covered #{"a.scope" "b.scope"}
+                         :points [(pt "a.scope" :unit/oom-kills t0 0)
+                                  (pt "b.scope" :unit/oom-kills t0 1)
+                                  (pt "a.scope" :unit/mem-bytes t0 100)
+                                  (assoc (pt "c.scope" :jvm/threads t0 3) :label "7")]})
+      (sut/append! root {:kind :fast :at (+ t0 15000) :covered #{"a.scope"}
+                         :points [(pt "a.scope" :unit/oom-kills (+ t0 15000) 2)]})
+      (let [r (sut/read-series root #{:unit/oom-kills :jvm/threads} (- now hour) now)]
+        (is (= :raw (:tier r)))
+        (is (= {["a.scope" :unit/oom-kills nil] [{:t t0 :v 0} {:t (+ t0 15000) :v 2}]
+                ["b.scope" :unit/oom-kills nil] [{:t t0 :v 1}]
+                ["c.scope" :jvm/threads "7"]    [{:t t0 :v 3}]}
+               (:series r))
+            "every unit's series of each metric asked for, by unit, metric and label; nothing else")))))

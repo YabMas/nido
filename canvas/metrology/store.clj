@@ -14,7 +14,8 @@
    closes — never while a pass that began in it is still being read.
 
    Outside, the collector reads each pass through holding-open and then calls downsample!; the
-   show task reads read-window, units and latest. append! is holding-open's internal step."
+   show task reads read-window, units and latest; the throughput reading reads events and
+   read-series. append! is holding-open's internal step."
   (Operation append!
     "Append one pass: its kind, its time, what it covered and the points it read. Unit lifecycle
      events are derived here, from :fast passes alone — what a :fast pass covered compared with
@@ -39,6 +40,10 @@
      still covers it, saying which."
     {:signature [:=> [:catn [:root :string] [:unit :string] [:metric :keyword] [:from :int] [:to :int]
                       [:label [:? [:maybe :string]]]] :map]})
+  (Operation read-series
+    "Every series of a set of metrics over a window, whatever its unit and label, read in one pass
+     of the finest tier that still covers it, saying which."
+    {:signature [:=> [:catn [:root :string] [:metrics [:set :keyword]] [:from :int] [:to :int]] :map]})
   (Operation events
     "Unit lifecycle events in a window: each unit's appearance and vanishing."
     {:signature [:=> [:catn [:root :string] [:from :int] [:to :int]] [:vector :map]]})
