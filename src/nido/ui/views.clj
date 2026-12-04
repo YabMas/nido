@@ -2893,7 +2893,37 @@
                 (list (str project "/" ws) (cond run? " (run)" discarded? " (discarded)" closed? " (closed)")
                       " · unit " unit " — kept " [:code (str path)]))}))
 
-(defn ^{:malli/schema [:=> [:cat :any [:maybe :map] [:maybe [:vector :map]] [:maybe [:vector :map]] [:maybe :map] :HostModel] :any]}
+(defn- fetched-words
+  "When origin was last fetched, as a person reads it: `ms` epoch millis, or nil when unknown."
+  [ms]
+  (if ms (str (runs-view/format-age (str (java.time.Instant/ofEpochMilli ms))) " ago") "never"))
+
+(defn- release-headline
+  "What the nido release card says of a ReleaseStanding: current only for a fresh reading 0
+   behind; otherwise how far behind main, as of when origin was last fetched while the reading is
+   not fresh; or that it could not be read."
+  [{:keys [reading behind fresh fetched-at]}]
+  (cond
+    (not= :read reading)          "could not be read"
+    (and (zero? behind) fresh)    "current"
+    :else                         (str behind " behind main"
+                                       (when-not fresh (str ", as of " (fetched-words fetched-at))))))
+
+(defn- release-card
+  "The nido release card: whether the release this clutch's services run is current or behind
+   nido's main — never current over a fetch of origin that is not fresh — opening its page."
+  [standing]
+  (ops-card
+   {:href     "/operations/release"
+    :title    "nido release"
+    :headline (if standing (release-headline standing) "could not be read")
+    :tone     (when (or (nil? standing) (not= :read (:reading standing)) (pos? (:behind standing))) :you)
+    :lines    (cond
+                (nil? standing) nil
+                (= :read (:reading standing)) [(:release standing)]
+                :else [(:release standing) (str (name (:part standing)) ": " (:why standing))])}))
+
+(defn ^{:malli/schema [:=> [:cat :any [:maybe :map] [:maybe [:vector :map]] [:maybe [:vector :map]] [:maybe :map] :HostModel [:maybe :ReleaseStanding]] :any]}
   operations-home-cards
   "The card for each operational concern, read from the same values their own
    pages render — so a card and the page behind it cannot disagree about a count.
@@ -2905,8 +2935,10 @@
    is one: a notice of nothing is noise. `:refused` is nil when it could not be read, which its
    notice says rather than showing none.
 
-   `host` is `nido.coordinator.view.host/host-model`'s answer, `{:unreadable :host}` included."
-  [proposals recovery holds queues {:keys [casualties] :as notices} host]
+   `host` is `nido.coordinator.view.host/host-model`'s answer, `{:unreadable :host}` included.
+   `release` is the clutch's ReleaseStanding (`nido.coordinator.control.release/standing`), nil
+   when it could not be asked: its card says whether the clutch runs nido's main."
+  [proposals recovery holds queues {:keys [casualties] :as notices} host release]
   (let [{:keys [open queued waiting]} (group-by proposal-band proposals)
         stuck (count (filter #(#{:stuck :waiting-on-you} (:state %)) holds))
         {:keys [needs-you recovering waiting-rec]}
@@ -2943,6 +2975,7 @@
          (review-queue-card [{:stage nil}])
          (review-queue-card queues)))
      (host-card host)
+     (release-card release)
      (ops-card
       {:href     "/operations/spend"
        :title    "Spend"
@@ -2976,6 +3009,72 @@
 
 (defn- ops-crumb [title]
   [:div.ops-crumb [:a {:href "/operations"} "Operations"] " / " title])
+
+(defn- update-outcome-line
+  "How the newest update went, in a line."
+  [{:keys [outcome release why checkout-back]}]
+  (let [back (if checkout-back "the checkout was put back" "the checkout was NOT put back")]
+    (case outcome
+      :running    "An update is running. The dashboard restarts when the upgrade swaps its release; this page comes back on its own."
+      :upgraded   (str "Updated: release " release " is live.")
+      :restored   (str "The upgrade did not keep the new release; " release " serves again (" why "); " back ".")
+      :unrestored (str "The upgrade failed and the previous release " (or release "—") " could not be brought back to serving ("
+                       why "); " back ". Run bb nido:core:status in a terminal.")
+      :refused    (str "The update changed nothing: " why ".")
+      :unknown    (str "How the update ended is not known: " why ".")
+      nil)))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :ReleaseStanding] [:maybe :UpdateOutcome]] :string]}
+  release-fragment
+  "The clutch's nido release: which release runs, the main commit it contains, origin's main as
+   last fetched and when, how far behind it is, how the newest update went, and — while the
+   release is behind and no update runs — the action that starts one, which POSTs
+   /operations/release/update."
+  [standing last-update]
+  (let [{:keys [reading release base main source fetched-at behind part why]} standing
+        short #(when % (subs % 0 (min 12 (count %))))
+        running? (= :running (:outcome last-update))]
+    (str
+     (h/html
+      [:div {:id "release"}
+       (cond
+         (nil? standing)
+         [:p.ops-empty "The release could not be read — see the dashboard log."]
+
+         (not= :read reading)
+         (list [:div.ops-head [:strong "nido release could not be read"]]
+               [:p.meta (str (name part) ": " why)]
+               (when release [:p.meta (str "release " release)]))
+
+         :else
+         (list
+          [:div.ops-head [:strong (release-headline standing)]]
+          [:table
+           [:tr [:th "release"] [:td.mono release]]
+           [:tr [:th "contains main at"] [:td.mono (short base)]]
+           [:tr [:th "origin's main"] [:td.mono (short main)]]
+           [:tr [:th "origin fetched"] [:td (fetched-words fetched-at)]]
+           [:tr [:th "checkout"] [:td.mono source]]]))
+       (when last-update
+         (list [:h3.rec-title "Last update"]
+               [:p.meta (update-outcome-line last-update)]
+               [:p.meta (list "output: " [:code (:log last-update)])]))
+       (when (and (= :read reading) (pos? behind) (not running?))
+         [:div.actions
+          (c/button {:emphasis :primary "data-on:click" "@post('/operations/release/update')"}
+                    (str "Update to main (" behind " behind)"))])
+       (when (and (= :read reading) (pos? behind) (not running?))
+         [:p.meta "Brings this clutch's nido checkout onto origin's main and runs the gated core upgrade from it; a release that does not serve is rolled back and the checkout put back."])]))))
+
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :ReleaseStanding] [:maybe :UpdateOutcome]] :any]}
+  release-page
+  "The nido release page: release-fragment, refreshed by a poll."
+  [ctx standing last-update]
+  (shell
+   (assoc ctx :active :operations :title "nido release")
+   [:div.ops-col {:data-on-interval__duration.5s (when-visible "@get('/_fragment/operations/release')")}
+    (ops-crumb "nido release")
+    (h/raw (release-fragment standing last-update))]))
 
 (defn ^{:malli/schema [:=> [:cat :map :any [:maybe [:vector :map]]] :any]}
   improvements-page

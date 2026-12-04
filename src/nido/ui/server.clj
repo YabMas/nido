@@ -17,6 +17,7 @@
             [nido.session.fleet :as fleet]
             [nido.ui.dev :as dev]
             [nido.coordinator.control :as control]
+            [nido.coordinator.control.release :as control-release]
             [nido.libraries.ui.wire :as wire]
             [nido.ui.catalog.chat :as catalog-chat]
             [nido.ui.side-chat :as side-chat]
@@ -560,7 +561,12 @@
                                (review-queues)
                                {:casualties (try (:casualties (work/shown-revivals)) (catch Throwable _ []))
                                 :refused    (try (work/refused-sessions) (catch Throwable _ nil))}
-                               (host-model)))
+                               (host-model)
+                               (try (control-release/standing) (catch Throwable _ nil))))
+
+(defn- release-fragment-response []
+  (sse-response (sse-fragment (views/release-fragment (try (control-release/standing) (catch Throwable _ nil))
+                                                      (try (control-release/last-update) (catch Throwable _ nil))))))
 
 (defn- operations-home-fragment-response []
   (sse-response (sse-fragment (views/operations-home-fragment (operations-home-cards)))))
@@ -927,6 +933,14 @@
               (println "[nido ui] work/file-findings! failed:" (ex-message e)))))
         (ws-pane-fragment-response project ws-id))
 
+      ;; POST /operations/release/update — the person's Update: bring this clutch's nido checkout
+      ;; onto origin's main and run the gated upgrade from it. The only caller of update!.
+      (= ["operations" "release" "update"] segs)
+      (do (let [r (control-release/update!)]
+            (when-let [why (:refused r)]
+              (binding [*out* *err*] (println (str "[nido ui] update refused: " why)))))
+          (release-fragment-response))
+
       ;; POST /operations/review-queue/:project/run — fire a grooming. The plan run
       ;; reads the queue and drafts; nothing it does writes to Notion.
       (and (= 4 (count segs)) (= ["operations" "review-queue"] (subvec segs 0 2))
@@ -1133,6 +1147,7 @@
     {:path "/operations/recovery" :title "Session recovery"}
     {:path "/operations/machine" :title "Machine"}
     {:path "/operations/review-queue" :title "Review queue"}
+    {:path "/operations/release" :title "nido release"}
     {:path "/structure" :title "Structure"}
     {:path "/structure/establish" :title "Establish"}
     {:path "/structure/drains" :title "Drains"}
@@ -1313,6 +1328,16 @@
 
       ["_fragment" "operations" "recovery"]
       (recovery-fragment-response (feed-position req))
+
+      ;; GET /operations/release — the release this clutch runs, how it stands to main, its update
+      ["operations" "release"]
+      (html-response 200 (views/release-page
+                          (let [vs (view-state req)] (rail-ctx req :operations (:scope vs) (needs-screen vs)))
+                          (try (control-release/standing) (catch Throwable _ nil))
+                          (try (control-release/last-update) (catch Throwable _ nil))))
+
+      ["_fragment" "operations" "release"]
+      (release-fragment-response)
 
       ;; GET /operations/review-queue — run the grooming and go through its plan
       ["operations" "review-queue"]

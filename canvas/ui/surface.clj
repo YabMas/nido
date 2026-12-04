@@ -9,6 +9,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.control :as control]
+            [canvas.coordinator.control.release :as control-release :refer [ReleaseStanding UpdateOutcome]]
             [canvas.coordinator.view.host :refer [HostModel]]
             [canvas.coordinator.view.machine :refer [MachineModel]]
             [canvas.coordinator.view.spend :refer [SpendModel]]
@@ -418,12 +419,23 @@
     "One card per operational concern — its name, whether it needs a person, a line or two —
      read from the same values its own page renders, so a card and its page cannot disagree.
      A concern that could not be read says so on its card rather than reading as zero; the
-     review-queue card appears only where some project declares the grooming trigger. Beside
+     review-queue card appears only where some project declares the grooming trigger, and the
+     nido release card says whether the clutch's release is current or behind nido's main, never
+     current over a fetch of origin that is not fresh. Beside
      them, the operational notices — host casualties to revive — each only
      when there is one: what nido wants a person to know that is no workstream's question."
     {:signature [:=> [:catn [:proposals :any] [:recovery [:maybe :map]]
                   [:holds [:maybe [:vector :map]]] [:queues [:maybe [:vector :map]]]
-                  [:notices [:maybe :map]] [:host HostModel]] :any]})
+                  [:notices [:maybe :map]] [:host HostModel] [:release [:maybe ReleaseStanding]]] :any]})
+  (Operation release-fragment
+    "The clutch's nido release: which release runs, the main commit it contains, origin's main as
+     last fetched and when, how far behind it is, how the newest update went, and — while the
+     release is behind and no update runs — the action that starts one."
+    {:signature [:=> [:catn [:standing [:maybe ReleaseStanding]] [:last-update [:maybe UpdateOutcome]]] :string]})
+  (Operation release-page
+    "The nido release page: release-fragment, refreshed by a poll."
+    {:signature [:=> [:catn [:ctx :map] [:standing [:maybe ReleaseStanding]] [:last-update [:maybe UpdateOutcome]]] :any]
+     :delegates [shell release-fragment]})
   (Operation review-queue-fragment
     "Each project's latest review-queue grooming: where it stands, the levers that fit that
      stage (run, approve the undecided, apply the approved), the queue in rank order with each
@@ -568,7 +580,8 @@
                  work/with-request-read
                  structure/ensure! structure/forward
                  presentation/target presentation/forward
-                 reload/reload!]})
+                 reload/reload!
+                 control-release/standing control-release/update! control-release/last-update]})
   (Operation start!
     "Start the dashboard server. It calls handle-request, and the slow-request wrapper around it,
      through their vars on every request, so a reload's definitions answer the next request."

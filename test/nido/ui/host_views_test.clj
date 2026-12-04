@@ -20,7 +20,7 @@
 (defn- home
   "The Host card alone, out of the home's grid — the other cards carry tones of their own."
   [host]
-  (let [grid (str (views/operations-home-fragment (views/operations-home-cards [] nil [] [] {} host)))]
+  (let [grid (str (views/operations-home-fragment (views/operations-home-cards [] nil [] [] {} host nil)))]
     (re-find #"<a class=\"ops-card\" href=\"/operations/machine\">.*?</a>" grid)))
 
 (deftest host-card-shows-the-figures

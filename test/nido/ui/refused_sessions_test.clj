@@ -56,7 +56,7 @@
                  (mapv (juxt :ws :unit :path :closed? :discarded?) rs)))
           (testing "and listed on the Operations page with workstream, unit and kept path"
             (let [html (str (views/operations-home-fragment
-                             (views/operations-home-cards [] nil [] [] {:casualties [] :refused rs} host)))]
+                             (views/operations-home-cards [] nil [] [] {:casualties [] :refused rs} host nil)))]
               (is (str/includes? html "Refused destroys"))
               (is (str/includes? html "2 sessions kept"))
               (doseq [s ["nido/ws-closed" "unit a" "/src/nido" "nido/ws-discarded" "(discarded)" "/home/me/Code/nido"]]
@@ -64,7 +64,7 @@
       (finally (fs/delete-tree tmp)))))
 
 (deftest the-notice-says-when-it-could-not-read-and-is-absent-when-nothing-was-refused
-  (let [cards (fn [n] (str (views/operations-home-fragment (views/operations-home-cards [] nil [] [] n host))))]
+  (let [cards (fn [n] (str (views/operations-home-fragment (views/operations-home-cards [] nil [] [] n host nil))))]
     (is (not (str/includes? (cards {:casualties [] :refused []}) "Refused destroys")))
     (is (not (str/includes? (cards nil) "Refused destroys")))
     (is (str/includes? (cards {:casualties [] :refused nil}) "could not be read"))))
