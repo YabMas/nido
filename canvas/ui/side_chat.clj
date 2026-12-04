@@ -44,7 +44,9 @@
    HIDES the roles — for each, what its agent is told and where it runs: the operator in the
    clutch's operator directory, reaching a workstream's conductor only through nido's tell verb, by
    its own judgment; a UI specialist in a session of its own, named from its chat, whose change is
-   previewed, published and thrown away through ui-chat-change — each chat's anchor log, where it
+   previewed, published and thrown away through ui-chat-change, told at each agent start the
+   command that runs nido's verbs for the dashboard's clutch, through which it may start a
+   workstream when the person asks for one — each chat's anchor log, where it
    is kept and the one parse through which a stored chat becomes a trusted log or is refused, when
    the person last had each chat open and when each of its permission requests began, the paths a
    chat's actions are served under,

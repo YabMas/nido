@@ -26,7 +26,10 @@
      `nido.ui.chat-change`: its open row carries the change bar of its own session, and a link that
      opens the page its latest message was sent from as its session's preview draws it, in a tab of
      its own on the preview's origin. The dashboard the person browses serves none of its code until
-     Publish lands it. Closing it ends its conversation, stops its preview and destroys its session —
+     Publish lands it. It is told, at each agent start, the command that runs nido's verbs for the
+     dashboard's clutch on nido's live source, through which it may start a workstream when the
+     person asks for one and read where one stands — and nothing else of nido's work it may change.
+     Closing it ends its conversation, stops its preview and destroys its session —
      refused while it holds a change main does not have, or while a publish or a turn runs.
 
    Every chat of either role is a `nido.session.chat` conversation, denied, like every chat, the
@@ -127,9 +130,29 @@ nido yourself, say so and offer to report it; send nothing until the person asks
 
 Answer briefly, and name workstreams and tickets as the dashboard does.")
 
-(def ^:private ui-instructions
-  "What a UI specialist's agent is told, appended to its system prompt."
-  "You are a UI specialist: the agent of a side chat in nido's dashboard that the person opened to
+(defn- sq
+  "`s` single-quoted for a shell."
+  [s]
+  (str "'" (str/replace (str s) "'" "'\"'\"'") "'"))
+
+(defn- verb-command
+  "The one command through which a UI specialist runs nido's verbs: the shell-env of the
+   dashboard clutch's child-env — the clutch the operator's briefing names — then bb told nido's
+   own bb.edn in its live source, the one the operator's directory links, never the worktree's."
+  []
+  (str (clutch/shell-env (clutch/child-env))
+       "bb --config " (sq (fs/path (core/nido-source-dir) "bb.edn"))))
+
+(defn- ui-instructions
+  "What a UI specialist's agent is told, appended to its system prompt — rendered at each of its
+   agent starts, so it carries the command that runs nido's verbs for the dashboard's clutch
+   (`verb-command`)."
+  []
+  (let [cmd (try (verb-command)
+                 (catch clojure.lang.ExceptionInfo e
+                   (when-not (= :no-clutch (:refused (ex-data e))) (throw e))
+                   nil))]
+    (str "You are a UI specialist: the agent of a side chat in nido's dashboard that the person opened to
 change the dashboard itself — how its pages look and read. The person runs nido, the orchestrator
 of their development workstreams, and asks you for small changes to the page they are on.
 
@@ -170,10 +193,34 @@ read that, and the file it names. This session's kept landing outputs, newest la
 publishes/nido/<this worktree's directory name>/ under nido's home ($NIDO_HOME, or ~/.nido when it
 is unset).
 
-You change the dashboard; you do not operate nido's work. Do not change workstreams, tickets,
-sessions, triggers or breakers, and post nothing to Slack, Notion or GitHub. Never push,
-fast-forward or move main, and never record a landing: landing is the person's own deliberate act —
-Publish in the chat, or a terminal — never a consequence of a chat message.")
+"
+         (if cmd
+           (str "Run nido's verbs only through this command, which acts for the dashboard's clutch on nido's
+live source — never through this worktree's own bb.edn:
+
+    " cmd " <verb> ...
+
+When the person asks you to start a workstream — work outside the change you were asked for, such
+as a change to nido beyond the dashboard — start it yourself:
+
+    " cmd " nido:workstream:start :project <p> <session> :brief \"…\"
+
+under a session name of your own choosing that no session has, with a brief that says the goal and
+what you found. Read where a workstream you started stands with
+
+    " cmd " nido:workstream:show :project <p> :ws-id <id>
+    " cmd " nido:workstream:list :project <p>
+
+")
+           "This dashboard resolves no clutch, so you can run none of nido's verbs: when the person asks
+you to start a workstream, say that you cannot, and why.
+
+")
+         "Beyond starting a workstream the person asked for, you change the dashboard; you do not operate
+nido's work. Do not change existing workstreams, tickets, sessions, triggers or breakers, and post
+nothing to Slack, Notion or GitHub. Never push, fast-forward or move main, and never record a
+landing: landing is the person's own deliberate act — Publish in the chat, or a terminal — never a
+consequence of a chat message.")))
 
 (def ^:private roles
   "The roles a chat may start in, as the panel offers them: each its value and its name."
@@ -508,7 +555,7 @@ Publish in the chat, or a terminal — never a consequence of a chat message.")
                 (when (watching? id) (seen! id)))]
     (merge
      (if ui?
-       {:project "nido" :session id :name id :instructions ui-instructions
+       {:project "nido" :session id :name id :instructions (ui-instructions)
         :on-turn-end (fn [c] (ended c) (change/after-turn! (desk id)))}
        {:project nil :session "operator" :name id :instructions instructions
         :dir (fn [_] (write-operator!))

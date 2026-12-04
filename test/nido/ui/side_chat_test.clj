@@ -500,7 +500,7 @@
     (testing "a UI specialist runs with no :dir in a session named by its chat alone"
       (is (= ui (:session (c ui))))
       (is (not (contains? (c ui) :dir)))
-      (is (= @#'side-chat/ui-instructions (:instructions (c ui))))
+      (is (= (#'side-chat/ui-instructions) (:instructions (c ui))))
       (is (str/includes? (:instructions (c ui)) "ui-principles")))
     (testing "two UI specialists never share a session"
       (is (not= (:session (c ui)) (:session (c ui2)))))))
@@ -606,3 +606,28 @@
     (#'side-chat/append! id :pinned {:path "/t"})
     (is (= :closed (:event (peek (log-of id)))))
     (is (some? (log-of id)) "the log still parses")))
+
+(deftest a-ui-specialist-may-start-a-workstream-through-the-clutchs-command
+  (with-redefs [clutch/current       (constantly [:clutch {:name "m" :home "/h/m" :machine "/h" :band [8800 8899]
+                                                           :mothership? true}])
+                core/nido-source-dir (constantly "/src/nido")]
+    (let [i   (:instructions (#'side-chat/conversation (new-chat-in! "/i" "ui")))
+          cmd "NIDO_HOME='/h/m' NIDO_MACHINE='/h' bb --config '/src/nido/bb.edn'"]
+      (testing "its verbs run for the dashboard's clutch, on nido's live source"
+        (is (str/includes? i (str cmd " <verb>")))
+        (is (str/includes? i "never through this worktree's own bb.edn")))
+      (testing "it may start a workstream when the person asks, under a session name no session has"
+        (is (str/includes? i (str cmd " nido:workstream:start :project <p> <session> :brief")))
+        (is (str/includes? i "When the person asks you to start a workstream"))
+        (is (str/includes? i "no session has"))
+        (is (not (re-find #"TUI|Operator chat" i)) "it is not sent to the person to start one"))
+      (testing "and reads where one stands through the same command"
+        (is (str/includes? i (str cmd " nido:workstream:show :project <p> :ws-id <id>")))
+        (is (str/includes? i (str cmd " nido:workstream:list :project <p>"))))
+      (testing "every other prohibition stands"
+        (doseq [w ["Do not change existing workstreams, tickets, sessions, triggers or breakers"
+                   "post\nnothing to Slack, Notion or GitHub" "Never push, fast-forward or move main"
+                   "never record a\nlanding"]]
+          (is (str/includes? i w) w)))
+      (testing "it is told what the publish reference says"
+        (is (str/includes? i "publish · …"))))))
