@@ -345,6 +345,18 @@
           (is (= {:live false :stalled true :paused false} (dissoc (status) :owed-by)))
           (is (= :parked-at-gate (:engagement (row))) "and a stall needs the person")
           (is (= :system-error (get-in (row) [:status :needs]))))
+        (testing "an open watch is the deliberate wait it rests on: waiting on its why, never stalled"
+          (fake-core/seed! c :brian ws-id
+                           [{:command :set-watch :on {:kind :time :at 9999999999999} :why "the review lets go"
+                             :by :conductor :now 1000}])
+          (is (= {:live false :stalled false :paused false} (dissoc (status) :owed-by)))
+          (is (not (:needs-you (row))))
+          (let [cw  (get (wcore/held) (wcore/ws-key :brian ws-id))
+                obs (#'work/observation :brian ws-id cw false :in-progress nil)]
+            (is (= :watch (:waits-on obs)))
+            (is (= "the review lets go" (:watching obs))))
+          (fake-core/seed! c :brian ws-id [{:command :withdraw-watch :watch "w1"}])
+          (is (:stalled (:status (row))) "withdrawn, it reads by the stall reading again"))
         (fake-core/seed! c :brian ws-id
                          [{:command :start-turn :turn "u1" :unit "u" :spec {:executor :fake :instructions "i"}}])
         (testing "a turn the core runs is live, and is what is underway"

@@ -221,7 +221,7 @@
         held?      [false true]
         movable?   (if held? [false true] [false])
         claim      [nil claim]
-        waits-on   [nil :person-act :open-slice]]
+        waits-on   [nil :person-act :open-slice :watch]]
     {:closed? closed? :activated? activated? :landing? landing? :failure failure :paused? paused?
      :owed-by owed-by :core core :held? held?
      :band band :movable? movable? :claim claim :waits-on waits-on}))
@@ -284,7 +284,7 @@
   ;; how many observations violate it and the first of them with its activity — a message built
   ;; only when there is a violation, so the product costs the checks and nothing more.
   (is (= 17 (count invariants)) "the seventeen invariants, none dropped")
-  (is (= 51840 (count observations)) "the whole product, no observation skipped")
+  (is (= 69120 (count observations)) "the whole product, no observation skipped")
   (let [pairs      (mapv (fn [obs] [obs (act/of obs)]) observations)
         violations (reduce (fn [acc [obs a]]
                              (reduce (fn [acc [what holds?]]

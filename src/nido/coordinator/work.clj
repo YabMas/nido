@@ -681,7 +681,10 @@
    in held entry `cw` (nil when the core holds none) — its activity, whether it holds an open unit
    nobody holds, and the claim its turn holds while that turn is :working."
   [project ws-id cw closed? band facts]
-  (let [core (wcore/activity cw)]
+  (let [core    (wcore/activity cw)
+        ;; An open watch is the deliberate wait it rests on, named by the why of the one that
+        ;; lapses soonest: it wakes the conductor when it fires or lapses, so it is no stall.
+        watched (when-not closed? (first (sort-by (juxt :lapses-at :id) (vals (get-in cw [:state :watches])))))]
     {:closed?    (boolean closed?)
      :band       band
      :owed-by    (:owed-by facts)
@@ -700,7 +703,9 @@
      :core     core
      :movable? (boolean (some #(and (= :open (:status %)) (not (:held? %)))
                               (vals (get-in cw [:state :units]))))
-     :waits-on (when-not closed? (waits-on project ws-id band (get-in facts [:position :at])))
+     :waits-on (when-not closed?
+                 (if watched :watch (waits-on project ws-id band (get-in facts [:position :at]))))
+     :watching (:why watched)
      :claim    (when (and (not closed?) (= :working (:kind core))) (act/observe project ws-id))}))
 
 (defn- coordination

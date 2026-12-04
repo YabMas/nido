@@ -50,7 +50,9 @@
                  moves), :open-slice (a drain while a slice of it is open), :landing-under-way (a
                  slice whose landing is under way, which its merge or its landing's failure moves)
                  or :drain-pass (a cleared slice or an exhausted drain nido's drain pass moves on an
-                 autonomous drain).
+                 autonomous drain), or :watch (the core holds an open watch on it, which wakes its
+                 conductor when it fires or lapses).
+     :watching   with :waits-on :watch, the why of its soonest-lapsing watch, else nil.
 
    What a running turn is doing:
      :claim      the activity claim held while the core's turn is :working, with its round's
@@ -67,7 +69,8 @@
    [:held?      {:optional true} :boolean]
    [:core       {:optional true} [:maybe :map]]
    [:movable?   {:optional true} :boolean]
-   [:waits-on   {:optional true} [:maybe [:enum :person-act :open-slice :landing-under-way :drain-pass]]]
+   [:waits-on   {:optional true} [:maybe [:enum :person-act :open-slice :landing-under-way :drain-pass :watch]]]
+   [:watching   {:optional true} [:maybe :string]]
    [:claim      {:optional true} [:maybe :map]]])
 
 (def Running
