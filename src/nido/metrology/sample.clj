@@ -534,16 +534,29 @@
      :cache-read cr
      :cache-write cw}))
 
+(defn- record-total
+  "What a Codex usage record adds to its conversation's running total: its total_tokens, else its
+   input and output — the cached input inside the first, the reasoning inside the second — or nil
+   where neither reads."
+  [u]
+  (or (count-of (get u "total_tokens"))
+      (let [i (count-of (get u "input_tokens")) o (count-of (get u "output_tokens"))]
+        (when (and i o) (+ i o)))))
+
 (defn- fold-codex
   "A Codex rollout's line folded into {:id :cwd :model :first-model :records {response-id usage} :fallback {total
    usage} :last-total :times {message-key epoch-ms}}: each line's time but a usage's under what
    names it — its payload's id, else its type and time — so a line two rollouts both hold has one
    time (a usage's time is its :at, settled with its tokens by `codex-points`); the directory its
-   session_meta names; each response's usage record — by its response id, or
-   one with none by its time and usage, so a record two rollouts both hold counts once — and each
-   token_count's last usage where its running total moved, by that running total, so a
-   token_count two rollouts of one conversation both hold counts once; each with the :at of its
-   line. Which of the two counts a response is decided over the whole conversation (`codex-points`)."
+   session_meta names; each response's usage record — by its response id, or one with none by its
+   place in the running total, a line written again twice over being one record — at :pos, where
+   the running total stands once its response is spent: the total of the token_count right before
+   it when that token_count is its response's (nothing between them, the record's total its gap,
+   and stamped no earlier than the rollout began), else the rollout's cursor moved on by the
+   record's total; and each token_count's last usage where its running total moved, by that running
+   total, which places the cursor, so a token_count two rollouts of one conversation both hold
+   counts once; each with the :at of its line. Which of the two counts a response is decided over
+   the whole conversation, by place and never by equal counts (`codex-points`)."
   [acc o ord _path]
   (let [ty (get o "type")
         p (let [p (get o "payload")] (if (map? p) p {}))
@@ -554,12 +567,13 @@
         tt (when (map? info) (get-in info ["total_token_usage" "total_tokens"]))
         ks ["input_tokens" "cached_input_tokens" "cache_write_input_tokens" "output_tokens"]
         acc (cond-> acc
+              (and ts (nil? (:started acc))) (assoc :started ts)
               (and ts (not usage?) (#{"response_item" "event_msg"} ty)) (update :times earliest mid ts)
               ;; a time, a usage or a count the line carries that does not read leaves the
               ;; conversation's figures short: the line is marked, not taken as read
               (or (and (nil? ts) (some? (get o "timestamp")) (#{"response_item" "event_msg" "token_usage_record"} ty))
                   (and (= "token_usage_record" ty)
-                       (let [u (get p "usage")] (or (not (map? u)) (unread-counts? u ks))))
+                       (let [u (get p "usage")] (or (not (map? u)) (unread-counts? u ks) (nil? (record-total u)))))
                   (and (some? info) (not (map? info)))
                   (and (some? tt) (not= tt (:last-total acc))
                        (let [u (get info "last_token_usage")] (or (not (map? u)) (unread-counts? u ks)))))
@@ -575,25 +589,53 @@
                                                 (update :first-model #(or % (get p "model")))))
 
       (= "token_usage_record" ty)
-      (let [u (get p "usage")]
+      (let [u (get p "usage")
+            rid (get p "response_id")]
         (if (map? u)
-          (update-in acc [:records (or (get p "response_id") (str (get o "timestamp") " " (pr-str u)))] merge-usage
-                     (assoc (codex-usage u (:model acc)) :at ts))
+          (cond
+            ;; a response's record again: the same response, at the place it already holds
+            (and rid (contains? (:records acc) rid))
+            (update-in acc [:records rid] merge-usage (assoc (codex-usage u (:model acc)) :at ts))
+            ;; a record with no response id written again, line for line: the same record
+            (and (nil? rid) (= [(get o "timestamp") u] (:last-record acc)))
+            acc
+            :else
+            ;; a response is where the running total stands once it is spent: the token_count
+            ;; just before it, when it is that response's — nothing between them, and its gap the
+            ;; record's own total — else the cursor moved on by the record's total
+            (let [total (record-total u)
+                  {:keys [tt gap]} (:pending acc)
+                  pos (if (and tt total (= gap total)) tt (when (and total (:cursor acc)) (+ (:cursor acc) total)))]
+              (-> acc
+                  (update-in [:records (or rid (str "@" pos))] merge-usage
+                             (assoc (codex-usage u (:model acc)) :at ts :pos pos))
+                  (assoc :cursor (if (and tt total (= gap total)) (:cursor acc) pos) :pending nil
+                         :last-record [(get o "timestamp") u]))))
           acc))
 
       (and (= "event_msg" ty) (= "token_count" (get p "type")) (map? (get p "info")))
       (let [info (get p "info")
-            tt (get-in info ["total_token_usage" "total_tokens"])
+            tt (count-of (get-in info ["total_token_usage" "total_tokens"]))
             last-u (get info "last_token_usage")]
         (if (and (some? tt) (not= tt (:last-total acc)) (map? last-u))
-          (-> acc (assoc-in [:fallback tt] (assoc (codex-usage last-u (:model acc)) :at ts)) (assoc :last-total tt))
+          (-> acc (assoc-in [:fallback tt] (assoc (codex-usage last-u (:model acc)) :at ts)) (assoc :last-total tt)
+              ;; A total the cursor already reached is a response a record before it spent, told
+              ;; again. One it moves to is a response the record right after it may tell — unless
+              ;; the token_count is stamped before its rollout began: a resumed rollout's copy of
+              ;; an earlier one's, which places the cursor and is no response of this rollout's.
+              (as-> a (if (and (:cursor acc) (<= tt (:cursor acc)))
+                        (assoc a :pending nil)
+                        (assoc a :cursor tt
+                               :pending (when (and (:cursor acc) (or (nil? ts) (nil? (:started acc)) (>= ts (:started acc))))
+                                          {:tt tt :gap (- tt (:cursor acc))})))))
           acc))
 
       :else acc)))
 
 (def ^:private folds
   {:claude {:fold fold-claude :empty {:msgs {} :times {} :cwd nil}}
-   :codex  {:fold fold-codex :empty {:id nil :cwd nil :model nil :records {} :fallback {} :last-total nil :times {}}}})
+   :codex  {:fold fold-codex :empty {:id nil :cwd nil :model nil :records {} :fallback {} :last-total nil :times {}
+                                    :started nil :cursor 0 :pending nil}}})
 
 (defn- fold-lines
   "`acc` with every complete line of `bytes` folded in by `fold`, line ordinals from `line`; a
@@ -865,19 +907,14 @@
   (group-by (fn [p] (or (second (re-find rollout-id-re p)) (str/replace (fs/file-name p) #"\.jsonl$" "")))
             (glob root "**/rollout-*.jsonl")))
 
-(defn- usage-identity
-  "What names one Codex response's usage when no response id does: its four counts, a missing one
-   as 0 — a response's token_count carries the same usage as its record."
-  [u]
-  (mapv #(or (get u %) 0) [:input :output :cache-read :cache-write]))
-
 (defn- codex-points
   "One Codex conversation's points at `t`, from the union of its rollouts' usage: each response
    record once by its id, and each token_count once by its running total; then each response once,
-   by its record where one covers it — a token_count whose usage a record of the conversation
-   carries is that record's, each record covering at most one — and by its token_count otherwise,
-   so a response one rollout holds as a token_count and another as a record counts once. Nothing,
-   where one of its rollouts does not read and has no last reading (`last-read`)."
+   by its record where one stands at its place in the running total — a token_count whose total is
+   a record's position (`fold-codex`) is that record's response — and by its token_count otherwise,
+   so a response one rollout holds as a token_count and another as a record counts once, and two
+   responses that spent the same counts count twice. Nothing, where one of its rollouts does not
+   read and has no last reading (`last-read`)."
   [key paths t]
   (let [ds (vec (keep (fn [p] (read-logged p #(file-data :codex p) #(last-read p))) (sort paths)))
         id (or (some :id ds) key)
@@ -887,16 +924,11 @@
         first-model (some :first-model ds)
         fill #(update % :model (fn [m] (or m first-model)))
         records (apply merge-with merge-usage {} (map :records ds))
-        fallback (second
-                  (reduce (fn [[covers out] u]
-                            (let [k (usage-identity u)]
-                              (if (pos? (get covers k 0))
-                                [(update covers k dec) out]
-                                [covers (conj out u)])))
-                          [(frequencies (map usage-identity (vals records))) []]
-                          (sort-by (juxt #(or (:at %) 0) usage-identity)
-                                   (vals (apply merge-with (fn [a b] (if (< (or (:at b) Long/MAX_VALUE) (or (:at a) Long/MAX_VALUE)) b a))
-                                                {} (map :fallback ds))))))]
+        covered (set (keep :pos (vals records)))
+        fallback (vals (apply dissoc
+                              (apply merge-with (fn [a b] (if (< (or (:at b) Long/MAX_VALUE) (or (:at a) Long/MAX_VALUE)) b a))
+                                     {} (map :fallback ds))
+                              covered))]
     (when (and (seq ds) (not-any? #{::withheld} ds))
       (let [held (concat (vals records) (mapcat (comp vals :fallback) ds))
             ;; One time per response, as its tokens are counted: each record's and each uncovered

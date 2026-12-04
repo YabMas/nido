@@ -754,6 +754,35 @@
     (is (= {:in 120 :out 20 :cr 0} (tokens (sut/agent-points {:codex tmp} nil 7) (str "agent/codex/" id) "gpt-5"))
         "r1 counted by its record though its token_count is earlier; the token_count no record covers still counts")))
 
+(deftest two-codex-responses-that-spent-the-same-counts-count-twice
+  ;; A response is its place in the running total, never its counts: every response below spent
+  ;; the same 100 in and 10 out. Each case writes its rollouts afresh, in a directory of its own.
+  (let [id  "0199aaaa-bbbb-cccc-dddd-eeeeffff0006"
+        meta (fn [ts] (str "{\"timestamp\": \"" ts "\", \"type\": \"session_meta\", \"payload\": {\"id\": \"" id "\"}}\n"
+                           "{\"timestamp\": \"" ts "\", \"type\": \"turn_context\", \"payload\": {\"model\": \"gpt-5\"}}\n"))
+        tc   (fn [ts total] (str "{\"timestamp\": \"" ts "\", \"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": {\"total_token_usage\": {\"total_tokens\": " total "}, \"last_token_usage\": {\"input_tokens\": 100, \"cached_input_tokens\": 0, \"output_tokens\": 10}}}}\n"))
+        rec  (fn [ts r] (str "{\"timestamp\": \"" ts "\", \"type\": \"token_usage_record\", \"payload\": {\"response_id\": \"" r "\", \"usage\": {\"input_tokens\": 100, \"cached_input_tokens\": 0, \"output_tokens\": 10}}}\n"))
+        spent (fn [& rollouts]
+                (let [tmp (str (fs/create-temp-dir))]
+                  (try
+                    (fs/create-dirs (fs/path tmp "2026/12/01"))
+                    (doseq [[n body] (map-indexed vector rollouts)]
+                      (spit (str (fs/path tmp "2026/12/01" (str "rollout-2026-12-01T1" n "-00-00-" id ".jsonl"))) body))
+                    (tokens (sut/agent-points {:codex tmp} nil 7) (str "agent/codex/" id) "gpt-5")
+                    (finally (fs/delete-tree tmp)))))]
+    (is (= {:in 200 :out 20 :cr 0}
+           (spent (str (meta "2026-12-01T10:00:00.000Z") (rec "2026-12-01T10:00:10.000Z" "A"))
+                  (str (meta "2026-12-01T11:00:00.000Z") (tc "2026-12-01T11:00:10.000Z" 220))))
+        "A by its record at 110, B by its token_count at 220")
+    (is (= {:in 200 :out 20 :cr 0}
+           (spent (str (meta "2026-12-01T10:00:00.000Z") (tc "2026-12-01T10:00:10.000Z" 110))
+                  (str (meta "2026-12-01T11:00:00.000Z") (tc "2026-12-01T10:00:10.000Z" 110) (rec "2026-12-01T11:00:10.000Z" "B"))))
+        "a resumed rollout's copy of an earlier token_count is no response the record after it tells")
+    (is (= {:in 200 :out 20 :cr 0}
+           (spent (str (meta "2026-12-01T10:00:00.000Z") (tc "2026-12-01T10:00:10.000Z" 110) (rec "2026-12-01T10:00:10.000Z" "A")
+                       (rec "2026-12-01T10:00:20.000Z" "B") (tc "2026-12-01T10:00:20.000Z" 220))))
+        "a token_count and the record right after it in one rollout are one response, either way round")))
+
 (deftest a-message-s-time-counts-once-as-its-tokens-do
   (let [tmp  (str (fs/create-temp-dir))
         dir  (str tmp "/-proj")
