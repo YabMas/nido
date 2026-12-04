@@ -20,7 +20,9 @@
    Time. Every command is decided with :now set to the writer's own clock at the moment it is
    decided, whatever its sender put there: a command that judges a lease (a review claim's take or
    renewal, a generation's opening) is judged at the time it is decided, not the time it was sent,
-   so one that waited in the queue past a lease's end cannot revive it.
+   so one that waited in the queue past a lease's end cannot revive it. A `:set-watch` is likewise
+   decided with the ids of the source instances the core holds as running (`d/stamped`), so a
+   watch on an event names only a source the intake host recorded running when it was set.
 
    Idle, the thread blocks on the queue and executes nothing."
   (:require [nido.core.domain :as d]
@@ -57,7 +59,9 @@
         (if-let [o (or (get seen key) (store/command-outcome store key))]
           (update acc :answers conj [p o])
           (let [st (or (get states ws) (store/state store ws))
-                [st' evs refused] (decide st (assoc command :now (clock)))
+                srcs (when (= :set-watch (:command command))
+                       (or (get states d/sources-stream) (store/state store d/sources-stream)))
+                [st' evs refused] (decide st (d/stamped command (clock) srcs))
                 o (if refused {:refused refused} {:events (vec evs)})]
             (-> acc
                 (assoc-in [:states ws] st')

@@ -248,3 +248,21 @@
         (testing "nor does a stale time keep refusing another taker"
           (is (:events (cmd "take2" {:command :take-review-claim :run-id "r2" :kind :design-round
                                      :target nil :now 1050 :lease-ms 100}))))))))
+
+(deftest a-set-watch-is-decided-with-the-sources-the-core-holds-running
+  (with-writer [w s db {}]
+    (let [watch (fn [k src] {:key k :ws "ws" :command {:command :set-watch :why "it arrives" :by :conductor
+                                                       :on {:kind :event :source src}
+                                                       ;; a sender's own list is never read
+                                                       :running-sources [src]}})]
+      (is (:events (answer (writer/submit! w (open-unit "ws" "k0" "u")))))
+      (is (= :source-not-running (get-in (answer (writer/submit! w (watch "k1" "github:abc"))) [:refused :reason]))
+          "before the intake host records any, no source is running")
+      (is (:events (answer (writer/submit! w {:key "src1" :ws d/sources-stream
+                                              :command {:command :record-running-sources :sources ["github:abc"]}}))))
+      (is (= :watch-set (:event (first (:events (answer (writer/submit! w (watch "k2" "github:abc"))))))))
+      (is (= :source-not-running (get-in (answer (writer/submit! w (watch "k3" "slack-channel:x"))) [:refused :reason])))
+      (testing "the sources stream names no project and takes no workstream's commands"
+        (is (= :not-a-workstream
+               (get-in (answer (writer/submit! w (open-unit d/sources-stream "k4" "u"))) [:refused :reason]))))
+      (is (empty? (store/verify s))))))
