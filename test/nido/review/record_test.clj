@@ -2969,6 +2969,46 @@
     (is (= "Design decision: ask — as asked at entry 14"
            (report/report-title (dissoc d :widens))))))
 
+;; Watched (design-loop-fff3a65f, entries 86 and 89; 296f33b6; 4cf0e37e): the amend stage's ask
+;; carried its own judge's questions as ones "this reading neither asked it again nor named what
+;; settled it" — the same run, judging the same design, had asked them one entry before.
+(deftest an-amend-ask-keeps-the-questions-its-own-judge-asked
+  (let [judged   {:format :design-decision :seq 86 :design-seq 85 :recommend :ask :run-id "r1"
+                  :asks "Keep teachers excluded?" :asks-about ["students-only-audience"]
+                  :questions [{:id "q1" :text "Keep teachers excluded, or relax the goal?"}]}
+        asked    {:seq 86 :of 85 :asks (:asks judged) :questions (:questions judged)}
+        decision (assoc judged :checks [{:check :goal-served :status :broken :note "n"}])
+        line     [{:claim "goal-served" :because "the done-when names a record the amender may not write"
+                   :finding {:check :goal-served :claim-ids ["one-row"]}}]
+        ask      (fn [entry run-id standing]
+                   (with-redefs [ws/entry-at-seq (fn [_ _ n] (when (= 86 n) entry))]
+                     (#'record/amend-ask [:nido "ws-1"] {:seq 85} decision line asked run-id 1 nil standing)))]
+    (testing "asked by this run's judge of the same design"
+      (let [a (ask judged "r1" nil)]
+        (is (= ["q1" "q2"] (mapv :id (:questions a)))
+            "the judge's question keeps its id beside the amend stage's own")
+        (is (nil? (:carried-questions a)) "a question this reading asked is kept, not carried")
+        (is (= ["q2"] (:widens a)))
+        (is (str/includes? (:asks a) "Asked at entry 86 by this reading's judge, awaiting your answer:\n- Keep teachers excluded, or relax the goal?"))
+        (is (not (str/includes? (:asks a) "neither asked it again"))
+            "the person is not told a question was dropped that this reading asked")
+        (is (= 86 (:reasks a)) "and the ask still reads as the one entry 86 posed")
+        (is (report/validate-event :design-decision a) "the ledger takes it")))
+    (testing "and kept standing by the amender"
+      (let [a (ask judged "r1" [{:id "students-only-audience" :because "Left exactly as written"}])]
+        (is (str/includes? (:asks a) "- Keep teachers excluded, or relax the goal?\n  kept standing by the amender: Left exactly as written"))))
+    (testing "asked by an earlier run, the question is carried"
+      (let [a (ask (assoc judged :run-id "r0") "r1" nil)]
+        (is (= ["q1"] (:carried-questions a)))
+        (is (str/includes? (:asks a) "Still open from entry 86 — this reading neither asked it again nor named what settled it:\n- Keep teachers excluded")
+            "a later reading that really dropped the question still says so")))
+    (testing "asked by an earlier run and kept standing by the amender"
+      (let [a (ask (assoc judged :run-id "r0") "r1" [{:id "students-only-audience" :because "Left exactly as written"}])]
+        (is (= ["q1"] (:carried-questions a)))
+        (is (str/includes? (:asks a) "Still open from entry 86:\n- Keep teachers excluded, or relax the goal?\n  kept standing by the amender: Left exactly as written"))
+        (is (not (str/includes? (:asks a) "neither asked it again"))
+            "a question the amender named as standing was not dropped")))))
+
 (deftest a-first-ask-numbers-its-questions
   (let [d (#'record/questions-carried {:recommend :ask :asks "Keep it?"} nil nil)]
     (is (= [{:id "q1" :text "Keep it?"}] (:questions d))

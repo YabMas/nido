@@ -4544,9 +4544,14 @@
    id that the judge named as one already answered (`answered-questions`) keeps that name under
    :repeats, and is told to the person as one.
 
+   A carried question `kept-standing` names a reason for — an amender said, under :standing-ask,
+   that the question still stands — is told to the person as kept standing, for that reason, and
+   not as one the reading dropped.
+
    A standing ask with no :questions — appended before asks carried ids — has nothing to hold the
    decision to, and its questions are numbered from q1."
-  [decision asked answers]
+  ([decision asked answers] (questions-carried decision asked answers (constantly nil)))
+  ([decision asked answers kept-standing]
   (if (str/blank? (str (:asks decision)))
     (dissoc decision :questions :settled-questions)
     (let [open     (vec (:questions asked))
@@ -4574,17 +4579,25 @@
           gone     (into kept (map :id) settled)
           carried  (filterv #(not (gone (:id %))) open)
           own      (numbered said open-ids (map :id open))
-          widens   (when (seq open) (filterv (complement open-ids) (map :id own)))]
+          widens   (when (seq open) (filterv (complement open-ids) (map :id own)))
+          standing (filterv kept-standing carried)
+          dropped  (filterv (complement kept-standing) carried)]
       (cond-> (-> decision
                   (assoc :questions (into own carried))
                   (dissoc :settled-questions))
         (seq settled) (assoc :settled-questions settled)
         (seq carried) (assoc :carried-questions (mapv :id carried)
-                             :asks (str (str/trim (:asks decision)) "\n\n"
-                                        "Still open from entry " (:seq asked)
-                                        " — this reading neither asked it again nor named what settled it:\n"
-                                        (str/join "\n" (map #(str "- " (:text %)) carried))))
-        (seq widens)  (assoc :widens widens)))))
+                             :asks (str (str/trim (:asks decision))
+                                        (when (seq standing)
+                                          (str "\n\nStill open from entry " (:seq asked) ":\n"
+                                               (str/join "\n" (map #(str "- " (:text %) "\n  kept standing by the amender: "
+                                                                         (kept-standing %))
+                                                                   standing))))
+                                        (when (seq dropped)
+                                          (str "\n\nStill open from entry " (:seq asked)
+                                               " — this reading neither asked it again nor named what settled it:\n"
+                                               (str/join "\n" (map #(str "- " (:text %)) dropped))))))
+        (seq widens)  (assoc :widens widens))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   design-decision!
@@ -11848,9 +11861,30 @@
 
    `open` is the :open notes the amendment appended beside the stop rewrote (`subject-delta`):
    the run ends before any judge reads them, so the ask says each one's text is unjudged rather
-   than leave the person to take it as checked."
-  [ledger design decision out-of-reach asked run-id iter open]
-  (let [qs   (for [l out-of-reach
+   than leave the person to take it as checked.
+
+   When `asked` is `decision` itself on the ledger — this run's judgement of the same design, an
+   :ask the amend stage now stands beside — its questions are this reading's own: the ask keeps
+   them, by their ids, and tells the person they await an answer. Only an ask from another reading
+   can have been dropped (`questions-carried`). `standing` is the amender's :standing-ask; a
+   question about a claim it names there is told as kept standing, for the amender's reason."
+  [[project ws-id :as ledger] design decision out-of-reach asked run-id iter open standing]
+  (let [asked-e (when (and project asked)
+                  (try (ws/entry-at-seq project ws-id (:seq asked)) (catch Exception _ nil)))
+        own?  (and asked-e (some? run-id) (= (str run-id) (str (:run-id asked-e)))
+                   (= (:design-seq decision) (:design-seq asked-e)))
+        ;; The claims a question of `asked` is about: those its text names in brackets, those it was
+        ;; filed under, and — the ask posing it alone — everything the ask was about.
+        about (fn [q]
+                (into #{} (comp (map slug) (map (comp first clause-ref)) (remove str/blank?))
+                      (concat (map second (re-seq #"\[([^\]\s]+)\]" (str (:text q))))
+                              (keep #(when (= (:claim %) (:text q)) (:claim-id %)) (:findings asked-e))
+                              (when (= 1 (count (:questions asked)))
+                                (concat (:asks-about asked-e)
+                                        (keep #(when (:for-person %) (:claim-id %)) (:findings asked-e)))))))
+        kept-standing (fn [q] (let [ids (about q)] (some #(when (ids (:id %)) (:because %)) standing)))
+        own-qs (when own? (vec (:questions asked)))
+        qs   (for [l out-of-reach
                    :let [ids   (line-ids l)
                          label (if (seq ids) (str "[" (str/join "] [" ids) "]") (str (:claim l)))]]
                {:ids ids
@@ -11872,9 +11906,15 @@
                                        (str/join "\n" (map #(str "- " (:text %)) qs))
                                        (str/join (for [[id {:keys [now]}] open :when now]
                                                    (str "\nUnjudged: the amendment rewrote [" id "] and no judge has"
-                                                        " read it against the code — \"" now "\""))))
+                                                        " read it against the code — \"" now "\"")))
+                                       (when (seq own-qs)
+                                         (str "\n\nAsked at entry " (:seq asked) " by this reading's judge, awaiting your answer:\n"
+                                              (str/join "\n" (for [q own-qs]
+                                                                (str "- " (:text q)
+                                                                     (when-let [b (kept-standing q)]
+                                                                       (str "\n  kept standing by the amender: " b))))))))
                       :checks     (:checks decision)
-                      :questions  (mapv #(hash-map :id "" :text (:text %)) qs)}
+                      :questions  (into (or own-qs []) (map #(hash-map :id "" :text (:text %))) qs)}
                (seq ids) (assoc :asks-about ids)
                (some #(or (seq (:ids %)) (:check (:under %))) qs)
                (assoc :findings (vec (for [q qs
@@ -11883,7 +11923,7 @@
                                          id (assoc :claim-id id)))))
                run-id    (assoc :run-id (str run-id)))
         ask  (merge ask (select-keys decision [:confirmed :code-identity :subject-identities :unruled :relation-unruled]))
-        ask  (questions-carried ask asked nil)]
+        ask  (questions-carried ask asked nil kept-standing)]
     (if-let [k (reasked ledger ask asked)]
       (assoc ask :reasks k)
       ask)))
@@ -11917,7 +11957,7 @@
           ask      (when (and (int? (:design-seq decision)) (seq (:checks decision)))
                      (amend-ask ledger design decision (:out-of-reach out)
                                 (or (:asked answers) (open-ask project ws-id answers)) run-id (:iter out)
-                                (:open (:amend-delta out))))
+                                (:open (:amend-delta out)) (:standing-ask out)))
           answer   (when ask (append! ledger ask))
           out      (cond-> (assoc out :asked-by :amend-stage)
                      (:refused answer) (assoc :ask-refused (:refused answer)))]
