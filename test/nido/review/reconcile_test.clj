@@ -285,13 +285,39 @@
   (in-tmp-home
    (fn []
      (with-redefs [queue/enqueue! (constantly "/q/1.edn")]
-       (write-run! (report-in "review-dead" tree fixing) 0
+       (write-run! (report-in "review-dead" tree fixing) (* 10 60 1000)
                    {"agent.log" (* 5 60 1000)})
        (reconcile/settle! {:cwd tree :run-id "review-mine"})
-       (is (< (* 4 60 1000) (ended-ms-ago "review-dead"))
+       (is (< (* 4 60 1000) (ended-ms-ago "review-dead") (* 6 60 1000))
            "`:ended-at` is a fact about the run, so it has to be when the run
             stopped PRODUCING — dating it to the engine's dying write hands the
             analysis a run that went on working after everything was reaped")))))
+
+(deftest an-orphan-is-never-dated-before-a-phase-its-report-started
+  (in-tmp-home
+   (fn []
+     (with-redefs [queue/enqueue! (constantly "/q/1.edn")]
+       ;; The agents went quiet ten minutes ago; the loop then ran a stage of
+       ;; its own and opened the warden two minutes ago, writing nothing to
+       ;; the run dir, and died there.
+       (let [t      (System/currentTimeMillis)
+             at     #(str (Instant/ofEpochMilli (- t %)))
+             phases [{:phase "review" :status "ok" :started-at (at (* 20 60 1000))
+                      :ended-at (at (* 2 60 1000)) :layers [{:label "a1" :status "reviewed"
+                                                             :findings 1}]}
+                     {:phase "warden" :status "running" :started-at (at (* 2 60 1000))
+                      :ended-at nil}]]
+         (write-run! (-> (report-in "review-dead" tree phases)
+                         (assoc :started-at (at (* 20 60 1000))))
+                     (* 20 60 1000)
+                     {"agent.log" (* 10 60 1000)})
+         (reconcile/settle! {:cwd tree :run-id "review-mine"})
+         (let [r      (read-back "review-dead")
+               warden (get-in r [:rounds 0 :phases 1])]
+           (is (< (ended-ms-ago "review-dead") (* 3 60 1000))
+               "the run was alive when it opened the warden, whatever its agents last wrote")
+           (is (not (neg? (compare (:ended-at warden) (:started-at warden))))
+               "a settled phase ends no earlier than it began")))))))
 
 (deftest an-orphan-whose-agents-never-wrote-is-dated-by-its-start
   (in-tmp-home

@@ -434,25 +434,45 @@
         (catch Exception e
           {:ledger :refused :ws-id reviewed-ws-id :because (ex-message e)})))))
 
+(defn- instant-ms
+  "`s`, an instant string, in epoch millis — nil for nil or anything unparseable."
+  [s]
+  (try (some-> s str Instant/parse .toEpochMilli) (catch Exception _ nil)))
+
+(defn- report-progress-ms
+  "The newest moment `report` itself records, in epoch millis: its start, and
+   every round's and phase's start and end. nil when it records none.
+
+   The loop's own stages — the design check, the warden's bookkeeping — move the
+   report forward without any agent writing to the run dir, so this is the half
+   of `observed-ms` that `last-write-ms` cannot see."
+  [report]
+  (let [ms (keep instant-ms
+                 (concat [(:started-at report)]
+                         (mapcat (fn [round]
+                                   (concat [(:started-at round) (:ended-at round)]
+                                           (mapcat (juxt :started-at :ended-at) (:phases round))))
+                                 (:rounds report))))]
+    (when (seq ms) (reduce max ms))))
+
 (defn- observed-ms
   "`observed-at`, in epoch millis."
   [{:keys [last-write report]}]
-  (or last-write
-      (try (some-> (:started-at report) str Instant/parse .toEpochMilli) (catch Exception _ nil))
+  (or (some->> [last-write (report-progress-ms report)] (remove nil?) seq (reduce max))
       (System/currentTimeMillis)))
 
 (defn- observed-at
   "When this orphan was last seen alive, as the instant string `report/orphaned`
    stamps as its `:ended-at`.
 
-   Its agents' newest write when there is one: that is the moment the run
-   stopped producing anything, which is what an `:ended-at` reconstructed after
-   the fact can honestly claim to be.
+   The later of its agents' newest write and the newest time its report records.
+   Either alone dates the run too early: the agents go quiet while the loop runs
+   a stage of its own, and the report moves only at a phase's edges while an
+   agent works inside it. Never before a phase the report says had started, so a
+   settled phase never ends before it began.
 
-   The run's start for a run none of whose agents ever wrote. There is no agent
-   moment to name, and when it started is then the one thing its report can say
-   about when it was alive — a nil left to reach `Instant` would date it to
-   1970."
+   `last-write-ms` is the agents' half only because the writer-quiet test needs
+   exactly that; here it is one witness of two."
   [orphan]
   (str (Instant/ofEpochMilli (observed-ms orphan))))
 
