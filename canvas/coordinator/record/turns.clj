@@ -18,8 +18,11 @@
      with the stream it belongs to (a workstream's id, or a run's id and trigger), its id, unit
      (nil for the conductor's), its status or outcome as the core holds it, and run-facts."
     {:signature [:=> [:catn [:ws [:? [:maybe :string]]]]
-                 [:vector [:map [:ws [:maybe :string]]
-                           [:run {:optional true} [:map [:id :string] [:trigger :string]]]
+                 [:vector [:map
+                           [:stream [:multi {:dispatch :kind}
+                                     [:ws [:map {:closed true} [:kind [:= :ws]] [:ws :string]]]
+                                     [:run [:map {:closed true} [:kind [:= :run]] [:run :string]
+                                            [:trigger :string]]]]]
                            [:turn :string] [:unit [:maybe :string]]
                            [:status :keyword] [:conversation [:maybe :string]] [:runs [:vector :map]]
                            [:unreadable [:vector :map]]]]]

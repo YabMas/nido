@@ -120,13 +120,18 @@
                         [:tokens [:map-of [:tuple TokenKind :string] :int]]
                         [:busy-ms :int]]]]]]])
 
+(Kind TurnStream
+  "The stream a core turn belongs to, one alternative per kind: a workstream's, naming it, or a
+   trigger run's, naming the run and its trigger — exactly one, never both and never neither."
+  [:multi {:dispatch :kind}
+   [:ws [:map {:closed true} [:kind [:= :ws]] [:ws :string]]]
+   [:run [:map {:closed true} [:kind [:= :run]] [:run :string] [:trigger :string]]]])
+
 (Kind TurnFact
-  "A core turn: whose — a workstream's, naming it, or a trigger run's, naming the run and its
-   trigger, never both — its conversation where its executor recorded one, how it ended, and each
-   run's launch, last write and whether it ended asking."
+  "A core turn: its project and the stream it belongs to, its conversation where its executor
+   recorded one, how it ended, and each run's launch, last write and whether it ended asking."
   [:map {:closed true}
-   [:project :string] [:ws [:maybe :string]]
-   [:run {:optional true} [:map {:closed true} [:id :string] [:trigger :string]]]
+   [:project :string] [:stream TurnStream]
    [:turn :string] [:unit [:maybe :string]]
    [:conversation [:maybe :string]]
    [:status [:enum :running :done :asked :failed :cancelled]]

@@ -34,17 +34,19 @@
      outcome, as the only word on why an agent that crashed died."
     {:signature [:=> [:catn [:run-dir :string]] [:maybe :string]]})
   (Operation turn-dir
-    "The directory of a workstream's turn under the runs root."
-    {:signature [:=> [:catn [:root :string] [:ws :string] [:turn :string]] :string]})
+    "The directory of a turn under the runs root — a workstream's or a trigger run's, named by its
+     stream's key."
+    {:signature [:=> [:catn [:root :string] [:stream :string] [:turn :string]] :string]})
   (Operation run-dir
     "The directory of one run of a turn: the run's handle, fixed before launch."
     {:signature [:=> [:catn [:turn-dir :string] [:run :int]] :string]})
   (Operation run-facts
-    "A turn's runs as its directory holds them, for a reader of what the turn spent: each run's
+    "Any turn's runs — a workstream's turn's or a trigger run's, its directory named by its stream's
+     key — as its directory holds them, for a reader of what the turn spent: each run's
      number, when it was launched, when its stream was last written and whether it ended asking;
      and the conversation the executor ran the turn in, as the executor recorded it — nil where
      it recorded none; and every file the directory holds that does not read, with why."
-    {:signature [:=> [:catn [:root :string] [:ws :string] [:turn :string]]
+    {:signature [:=> [:catn [:root :string] [:stream :string] [:turn :string]]
                  [:map [:conversation [:maybe :string]]
                   [:runs [:vector [:map [:run :int] [:launched-ms [:maybe :int]] [:last-write-ms [:maybe :int]]
                                    [:asked? :boolean]]]]
