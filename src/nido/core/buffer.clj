@@ -173,17 +173,24 @@
   [answer]
   (str/join "\n" (map #(str "    " %) (str/split-lines answer))))
 
-(defn- describe-item [{:keys [kind unit turn outcome actions-unknown? key] :as item}]
+(defn- describe-item
+  "One line of what a conductor turn has not yet heard. `refused?` says the landing stands
+   refused now (`owed` at :landing-refused): a Land pressed then directs nothing of its own, since
+   whether a unit lands is the refusal direction's alone (`refusal-direction`)."
+  [{:keys [kind unit turn outcome actions-unknown? key] :as item} refused?]
   (case kind
     :turn-ended    (str "unit " unit ": turn " turn " ended " (name outcome)
                         (when actions-unknown? " — what it did is UNKNOWN; settle it before anything else runs on this unit"))
     :turn-asked    (str "unit " unit ": turn " turn " ASKED — dispose of its call exactly once")
     :unit-merged   (str "unit " unit " merged")
-    :landing-granted (str "the person pressed Land: the workstream's landing is granted. "
-                          "Direct it now, without asking anything: start_unit_turn on the open unit whose working copy holds the change, "
-                          "instructing it to run `bb --config ~/Code/nido/bb.edn nido:workstream:pr:land` in that working copy — "
-                          "it lands by the procedure the project declares, its own PR included — and to report what it printed. "
-                          "Where the recipe below says the landing was refused, the unit clears the refusal first, as it says")
+    :landing-granted (if refused?
+                       (str "the person pressed Land: the workstream's landing is granted, and the landing stands refused. "
+                            "Whether a unit is directed to land is said under Recipe below, and only there: do what it says, "
+                            "and where it says to direct no unit, direct none")
+                       (str "the person pressed Land: the workstream's landing is granted. "
+                            "Direct it now, without asking anything: start_unit_turn on the open unit whose working copy holds the change, "
+                            "instructing it to run `bb --config ~/Code/nido/bb.edn nido:workstream:pr:land` in that working copy — "
+                            "it lands by the procedure the project declares, its own PR included — and to report what it printed"))
     :unit-released (str "unit " unit " was released by the person after a hold")
     :unit-ready    (str "unit " unit ": its session is up and nothing has been directed there yet — "
                         "start its work with start_unit_turn, from what the workstream holds")
@@ -384,7 +391,8 @@
   [state items owed]
   (concat
    ["Since you last heard:"]
-   (map #(str "- " (describe-item %)) items)
+   (let [refused? (= :landing-refused (:at owed))]
+     (map #(str "- " (describe-item % refused?)) items))
    [""
     "Units:"]
    (for [u (sort-by :id (vals (:units state)))]

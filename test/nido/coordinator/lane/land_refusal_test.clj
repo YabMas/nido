@@ -204,6 +204,25 @@
     (is (re-find #"land:check REFUSED · no-design" b) "the refusal's words")
     (is (re-find #"Owed now: clear the refused landing" b))))
 
+;; A Land pressed at the third refusal in a row, made with no grant held, gives the core its
+;; grant while the pipeline still owes :answer-refusal. The brief that tells the conductor of that
+;; Land must not direct a landing beside the refusal's direction saying to direct no unit.
+(deftest a-land-at-a-refusal-the-person-owns-directs-no-unit
+  (let [row   [{:seq 3 :words "land REFUSED · conflict"} {:seq 4 :words "land REFUSED · conflict"}
+               {:seq 5 :words "land REFUSED · conflict"}]
+        state {:ledger [{:seq 1 :kind :activated} {:seq 2 :kind :pr-opened}
+                        {:seq 3 :kind :landing} {:seq 4 :kind :landing} {:seq 5 :kind :landing}]
+               :grants {:merge {:by "person" :occurrence 1}}}
+        owed  {:at :landing-refused :stage :answer-refusal :mode :person
+               :refusal {:seq 5 :words "land REFUSED · conflict" :in-a-row 3 :row row}}
+        b     (buffer/brief "brian/ws-x" state [{:kind :landing-granted}] owed)]
+    (is (re-find #"the person pressed Land" b) "the Land is told")
+    (is (re-find #"Direct no unit" b) "the refusal's direction holds")
+    (is (not (re-find #"start_unit_turn on the open unit" b)) "and no landing is directed beside it"))
+  (testing "with no refusal standing, a Land directs the landing"
+    (let [b (buffer/brief "brian/ws-x" {:ledger [{:seq 1 :kind :pr-opened}]} [{:kind :landing-granted}] nil)]
+      (is (re-find #"start_unit_turn on the open unit" b)))))
+
 ;; ── what the person sees ────────────────────────────────────────────────────
 
 (defn- row [id] (first (filter #(= id (:ws-id %)) (work/list-workstreams :brian))))
