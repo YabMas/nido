@@ -1,0 +1,72 @@
+(ns canvas.claims.watches
+  "The claims the watches design commits nido to: a generic way for anything that ends a turn
+   waiting on something to say \"wake me when X\", held by the core, fired by one command whoever
+   decided X, heard by the conductor, and read on the board as a deliberate wait.
+
+   Each Claim's name is the claim's id, its docstring the statement, and its :about the elements it
+   is about — the same three the design record states, which the landing check compares."
+  (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.boot.intake :refer [boot-intake event-watches!]]
+            [canvas.coordinator.source.core :refer [source-registry]]
+            [canvas.coordinator.view.activity :refer [of]]
+            [canvas.coordinator.work :refer [coordinator-work]]
+            [canvas.core.buffer :refer [core-buffer call-tool brief]]
+            [canvas.core.domain :refer [core-domain Watch watch-fires watch-next-due]]
+            [canvas.core.writer :refer [core-writer]]
+            [canvas.tasks.nido-workstream :refer [watch*]]))
+
+(Claim watch-is-core-state
+  "A workstream's open watches are part of its core state, each a Watch numbered by the fold; one is added only by :set-watch (or by a command whose events include :watch-set) and removed only by firing, by :withdraw-watch, by a :set-watch that takes over the open readiness watch on the same unit's session ([conductor-watch-replaces-core-watch]), or by the workstream closing. A workstream holds at most eight open watches; a ninth is refused."
+  {:about [core-domain Watch] :evidence "round"})
+
+(Claim condition-parsed-at-set
+  "The domain holds one registry of watch kinds, each naming whether the core decides it (over a workstream's state and the time) or an observer attests it, and :set-watch refuses a condition whose kind the registry lacks or whose fields do not parse; nothing downstream re-checks a condition's shape. Seed kinds: :review-claim-free, :session (a unit's session in a named status), :entry (a ledger entry of a kind after a seq), :time (a moment) — each optionally naming another workstream — and :event (an admitted event of a named running source passing a filter), attested by the intake host. An :event condition names its source by the opaque id nido already gives a configured source instance, never by a source config, so the core parses no plugin's config ([event-names-running-source])."
+  {:about [core-domain] :evidence "round"})
+
+(Claim every-watch-lapses
+  "Every watch carries a lapse, defaulting to 24 hours after it is set and refused beyond seven days; at its lapse it fires as lapsed, so its waiter is woken whether or not X happened."
+  {:about [core-domain Watch] :evidence "round"})
+
+(Claim one-fire-command
+  "A watch ends with delivery only through :fire-watch, whoever decided it. For a condition the core decides over the watching workstream's own state or the time, and for a lapse, decide refuses :fire-watch unless watch-fires holds at the writer's :now; for any other condition decide refuses it unless the watch is open and the command names the observer its kind names, and it carries what was observed."
+  {:about [core-domain watch-fires] :evidence "round"})
+
+(Claim fire-is-heard
+  ":watch-fired removes the watch and puts exactly one :watch-fired item in the conductor's inbox, naming the watch, its why, and what was observed or that it lapsed; it is not a person's input, so its wake is under the cap. The brief renders it in those words, never as its raw kind."
+  {:about [core-domain brief] :evidence "round"})
+
+(Claim buffer-fires-core-watches
+  "The buffer issues a :fire-watch for every open watch that watch-fires says fires over committed state at now, keyed by the observation the attempt was made over — the workstream, the watch's number, whether it fires or lapses, the committed position of each workstream it read, and for a fire the time decides the moment it fell due — as the buffer's other rules key by committed position, so a refusal the writer committed under one attempt's key is never replayed for a later observation, while :watch-fired removing the watch keeps its retirement once-only. It does so on every commit, the commit that set the watch included, so a watch set while X already holds fires at once, and for a condition the core decides over another workstream's state it attests what it read there. Between commits it waits no longer than watch-next-due over every workstream's committed state, beside the exhaustion backoff."
+  {:about [core-buffer watch-fires watch-next-due] :evidence "round"})
+
+(Claim intake-fires-event-watches
+  "For each event a source the intake host runs from configuration delivers, after an open :event watch naming that source was set, that the watch's filter accepts, the intake host submits :fire-watch carrying the event — so an external arrival and a core event retire a watch by the same command. A watch starts no source; a new external condition is a source configured as today plus an :event watch, and the core does not change."
+  {:about [boot-intake event-watches! source-registry] :evidence "round"})
+
+(Claim conductor-can-watch
+  "The conductor's tools include watch (a condition, a why and an optional lapse, sent as :set-watch) and unwatch (:withdraw-watch). The brief tells the conductor that a turn which ends waiting on anything ends by setting a watch on it, never by saying it will check again, and, where a run holds the workstream, to watch the review claim being free instead of looking again later."
+  {:about [call-tool brief] :evidence "round"})
+
+(Claim verb-sets-watch
+  "A nido verb sets, lists and withdraws watches on the workstream resolved from cwd or named, through the same core commands the conductor's tools send, so a unit's process or a person sets a watch as the conductor does."
+  {:about [watch*] :evidence "round"})
+
+(Claim retry-sets-watch
+  ":retry-provision yields, with the retry, a watch set by the core on that unit's session being ready — unless a readiness watch on that session is already open, whoever set it, in which case it sets none and the open one stays ([conductor-watch-replaces-core-watch]) — so whoever retried it, the conductor is woken once when the session comes up; a session's failure is already heard as :session-failed. A :retry-provision whose watch would be a ninth is refused, as any ninth watch is ([watch-is-core-state])."
+  {:about [core-domain] :evidence "round"})
+
+(Claim watched-is-not-stalled
+  "A workstream the core holds with an open watch has :waits-on :watch and :watching the why of its soonest-lapsing watch, and so is never stalled; a stall is then a workstream with no watch, nothing running and nothing owed."
+  {:about [of coordinator-work] :evidence "round"})
+
+(Claim conductor-watch-replaces-core-watch
+  "A unit's session holds at most one open watch waiting for it to be ready, whoever set it. A :set-watch from anyone other than the core waiting for a unit's session to be ready, when a readiness watch on that session is already open, removes the open one and adds the new one in the same events, so the session coming up is heard once, in the newest setter's words, in one slot of the eight; the core's own retry defers to an open one ([retry-sets-watch]). A :session watch on any other status of that session neither removes the readiness watch nor is removed by it."
+  {:about [core-domain Watch] :evidence "round"})
+
+(Claim withdraw-is-silent
+  ":withdraw-watch, whoever sends it — the conductor's unwatch, the verb, or a person's control on the dashboard — removes the watch and puts nothing in the conductor's inbox, so a withdrawal starts no conductor turn; the workstream is then read by the watches it still holds, or by [watched-is-not-stalled]'s stall reading when it holds none."
+  {:about [core-domain watch*] :evidence "round"})
+
+(Claim event-names-running-source
+  "The intake host records in the core, by a command, the ids of the source instances it runs from configuration whenever that set changes; the core holds the set as its own state outside every workstream, and the writer stamps it onto each :set-watch as it stamps :now, so decide refuses an :event watch whose source id is not in it. A source id is opaque to the core: it parses no source config and never reaches the source registry. An :event watch starts no source; if the source it names stops, the watch waits until it fires or lapses ([every-watch-lapses])."
+  {:about [core-domain core-writer boot-intake] :evidence "round"})

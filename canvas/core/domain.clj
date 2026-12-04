@@ -1,9 +1,33 @@
 (ns canvas.core.domain
   "Self-spec: `nido.core.domain`, a module of the target coordination core (the
    nido-archetecture-review design). Its claims are in canvas.claims.core-target."
-  (:require [fukan.common.vocab.code.module :refer [Module]]
+  (:require [fukan.common.vocab.code.kind :refer [Kind]]
+            [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.typing.malli]))
+
+(Kind Watch
+  "A standing wait a workstream holds: wake its conductor when a condition holds. Numbered by the
+   fold, set by whoever sent :set-watch (:by — the conductor, a person, a unit's process, or the
+   core itself), with the words saying what is awaited (:why), and a lapse no later than seven days
+   after it was set, at which it fires as lapsed. :on is a condition of a kind the watch-kind
+   registry names, parsed when the watch is set: one the core decides over a workstream's state and
+   the time, or one an observer above the core attests (an :event from a source the intake host runs from
+   configuration, named by its opaque id — never a source config, which the core does not parse)."
+  [:map
+   [:id :string]
+   [:on [:multi {:dispatch :kind}
+         [:review-claim-free [:map [:kind [:= :review-claim-free]] [:ws {:optional true} :string]]]
+         [:session [:map [:kind [:= :session]] [:unit :any] [:status :keyword]
+                    [:ws {:optional true} :string]]]
+         [:entry [:map [:kind [:= :entry]] [:entry-kind :keyword] [:after :int]
+                  [:ws {:optional true} :string]]]
+         [:time [:map [:kind [:= :time]] [:at :int] [:ws {:optional true} :string]]]
+         [:event [:map [:kind [:= :event]] [:source :string] [:filter :map]]]]]
+   [:why :string]
+   [:by :keyword]
+   [:set-at :int]
+   [:lapses-at :int]])
 
 (Module core-domain
   "The rules a workstream and its units of work change by. A unit of
@@ -153,4 +177,15 @@
   (Operation review-claim
     "The review claim that holds on a workstream's state at a moment: its lease while unexpired,
      else nothing. A claim is a lease, so a dead holder's lapses with it."
-    {:signature [:=> [:catn [:state :map] [:now :int]] [:maybe :map]]}))
+    {:signature [:=> [:catn [:state :map] [:now :int]] [:maybe :map]]})
+  (Operation watch-fires
+    "Whether an open watch fires on a workstream's state at a moment, and how: :lapsed once its
+     lapse has come, else :fired when its condition is one the core decides over that state and
+     the time and it holds; nothing otherwise, and nothing for a condition only an observer attests."
+    {:signature [:=> [:catn [:state :map] [:watch Watch] [:now :int]] [:maybe :map]]})
+  (Operation watch-next-due
+    "The earliest moment after now at which an open watch of any of the given workstreams' states
+     can come to fire with no commit to say so — its lapse, a time condition's moment, the end of
+     the review claim's lease it waits on, read in the state of the workstream the condition names
+     — or nothing."
+    {:signature [:=> [:catn [:states [:map-of :string :map]] [:now :int]] [:maybe :int]]}))

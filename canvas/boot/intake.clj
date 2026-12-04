@@ -105,6 +105,13 @@
                  [:=> [:catn [:projects [:sequential :keyword]] [:mothership? :boolean]] [:sequential :map]]
                  [:=> [:catn [:projects [:sequential :keyword]] [:mothership? :boolean] [:enabled-only? :boolean]]
                   [:sequential :map]]]})
+  (Operation event-watches!
+    "Fire every open :event watch of the projects held that an event just admitted from the source
+     its watch names satisfies — admitted after the watch was set, accepted by the watch's filter —
+     by one :fire-watch command keyed by the watch, carrying the event. Such watches name only
+     sources tick! already starts from configuration, whose ids the host records in the core; a
+     watch starts none."
+    {:signature [:=> [:catn [:event :map]] :any]})
   (Operation run!
     "Run the intake host until the process ends: register the source plugins — the :github adapter
      given its landings reading and the Notion adapters their linked-pages reading — warn of a

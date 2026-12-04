@@ -92,6 +92,11 @@
   (Operation blocker-answer*
     "Record a person's answer to a blocker, in their words — the newest unanswered one unless named."
     {:signature [:=> [:catn [:opts :map]] :string]})
+  (Operation watch*
+    "Set, list or withdraw a watch on the workstream resolved from cwd (or named), through the same
+     core commands the conductor's watch tools send — so a unit's process or a person sets a watch
+     as the conductor does."
+    {:signature [:=> [:catn [:opts :map]] :string]})
   (Operation generation-open*
     "Open the next generation of the design from a re-cut, in a person's words, from a base
      revision, retiring every seat occupant of the generation it closes — refused, as the ledger
