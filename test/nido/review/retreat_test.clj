@@ -740,6 +740,46 @@
         curr   (assoc-in model-design [:model :claims 0 :statement] after)]
     (is (= [[:scope-restricted]] (map :signals (narrowed (retreat/design-retreats prev curr)))))))
 
+(defn- statement-signals
+  [before after]
+  (let [prev (assoc-in model-design [:model :claims 0 :statement] before)
+        curr (assoc-in model-design [:model :claims 0 :statement] after)]
+    (mapcat :signals (narrowed (retreat/design-retreats prev curr)))))
+
+(deftest a-clause-appended-to-kept-clauses-is-no-narrowing-whatever-its-words
+  ;; Seen live (design-loop-1bd47b52): the amender added a wake source to a person's claim, '…,
+  ;; and once for each refused :landing step … marks', and was held twice as scope-restricted for
+  ;; the `once` of a count.
+  (let [before "A slice lands by a :merge grant on the slice's own workstream — the person's, or nido's on an autonomous drain — whose conductor directs the landing; the drain's conductor hears of that landing's outcome as a notice — once for the slice when it lands, once for each of its unit turns [landing-turn-marked] marks."
+        after  (str/replace before #"marks\.$" "marks, and once for each refused :landing step [landing-refusal-marked] marks.")]
+    (is (= [] (statement-signals before after))))
+  (is (= [] (statement-signals "Every widget renders." "Every widget renders. It renders again whenever its data changes."))
+      "a sentence of its own is one more commitment"))
+
+(deftest a-condition-a-kept-clause-gains-is-still-a-narrowing
+  (is (= [:scope-restricted] (statement-signals "Every widget renders." "Every widget renders, when visible."))
+      "an addition opening with a condition conditions the clause before it")
+  (is (= [:exception-added]
+         (statement-signals "Every view reads through the interface." "Every view reads through the interface; the viewer is outside this reading."))
+      "an appended exception carves what came before, wherever it stands")
+  ;; Seen in the recorded put-backs (design-loop-bfd6b753): 'The one exception is a start whose
+  ;; request no core answers' was held only for its `whose`; read by its clause, the exception is
+  ;; what says it.
+  (is (= [:exception-added]
+         (statement-signals "Every scheduled start waits for a grant." "Every scheduled start waits for a grant. The one exception is a start no core answers."))))
+
+(deftest a-condition-word-counts-against-the-clause-it-changed
+  ;; Seen live (design-loop-39d31cdb): 'the gate records no history' became 'nido keeps no record of
+  ;; when a wait for memory ended' and was held as scope-restricted, the `when` read against the
+  ;; `exactly` and `any` of clauses the amender left alone.
+  (let [head   "A workstream's elapsed span runs from its first ledger entry to its landing or closing, or to now. Each moment of it counts as exactly one of three things, at the grain of the window's tier. It is working where any of its conversations' busy time rose. Otherwise it is neither. The three therefore sum to the span. "
+        before (str head "The admission wait is unavailable, saying that the gate records no history.")
+        after  (str head "The admission wait is unavailable, saying that nido keeps no record of when a wait for memory ended.")]
+    (is (= [] (statement-signals before after))))
+  (is (= [:scope-restricted]
+         (statement-signals "Reports are kept. Every read answers today." "Reports are kept. Every read whose scope is full answers today."))
+      "a condition put on the clause that held the absolute still restricts it"))
+
 (deftest an-absolute-quantifier-lost-is-a-narrowing
   (let [curr (assoc-in model-design [:model :claims 1 :statement] "page furniture rarely reaches a passage")
         prev (assoc-in model-design [:model :claims 1 :statement] "no page furniture ever reaches any passage")]

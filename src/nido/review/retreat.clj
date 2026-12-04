@@ -160,7 +160,7 @@
 ;; ── Narrowing in place ──────────────────────────────────────────────────────
 
 (def ^:private exception-re
-  #"(?i)\b(?:other than|except|excepting|unless|excluding|apart from|aside from|save for|but not|outside|only (?:when|if|where)|does not cover|not covered|not hidden|does not hide|accepted as)\b")
+  #"(?i)\b(?:other than|except|excepting|unless|excluding|apart from|aside from|save for|but not|outside|(?:one|only|sole) exceptions?|only (?:when|if|where)|does not cover|not covered|not hidden|does not hide|accepted as)\b")
 
 (def ^:private hedge-re
   #"(?i)\b(?:can|could|may|might|mostly|typically|usually|generally|where possible)\b(?!['’]t|\s*not)")
@@ -258,6 +258,22 @@
                             (and (seq w) (>= (count (filter have w)) (* 0.6 (count w))))))
                   gone)))))
 
+(defn- unkept
+  "`before`'s clauses cut into those `after` still states word for word, its closing `.` or `;`
+   aside (`:kept`), and the rest (`:gone`), with what `after` says besides the kept ones, as
+   clauses (`:added`). The closing mark is aside because a clause extended in its own sentence —
+   `… marks, and once for each …` — still states what it did."
+  [before after]
+  (let [now  (str/lower-case after)
+        cs   (clauses before)
+        kept (filterv #(str/includes? now (str/lower-case (str/replace % #"[.;]+$" ""))) cs)
+        left (reduce #(str/replace-first %1 (str/lower-case (str/replace %2 #"[.;]+$" "")) "\u0000")
+                     now kept)]
+    {:kept  kept
+     :gone  (remove (set kept) cs)
+     :added (into [] (comp (mapcat clauses) (map #(str/replace % #"^[\s,.;:—–-]+" "")) (remove str/blank?))
+                  (str/split left #"\u0000"))}))
+
 (defn- narrowing
   "How `after` commits to less than `before` as `field`, as the signals that say so, or nil.
 
@@ -269,25 +285,48 @@
    clause lost, a hedge added (`applies` → `can apply`), a scope condition put on an absolute
    commitment (`gets exactly today's answers` → `a read whose scope holds none answers exactly as
    today`), an absolute quantifier lost (`every` → `a`). On :falsified-by a qualifier counts only
-   where it can narrow the list (`qualifying`). A rewording that moves none of them is not
+   where it can narrow the list (`qualifying`).
+
+   Elsewhere the words are counted over the clauses that changed (`unkept`), never the whole
+   text: a `when` or `once` in a reworded clause restricts that clause, not an `every` in a clause
+   left alone. A text that keeps every clause of `before` and only adds clauses or disjuncts lost
+   nothing, so only an exception or a hedge the addition states counts — `…; the viewer is outside
+   this reading` carves what came before, while `…, and once for each refused step` is one more
+   commitment. An addition that opens with a qualifier (`…, when visible`) conditions the clause
+   it follows, and is read as a change to it. A rewording that moves none of them is not
    reported, and a narrowing worded so it moves none of them is missed: this measures, it does
    not read."
   [field before after]
   (let [before (str before) after (str after)
-        n      (fn [re s] (count (re-seq re s)))
-        q      (if (= :falsified-by field) (qualifying before after) after)]
+        n      (fn [re s] (count (re-seq re s)))]
     (when (and (not (str/blank? before)) (not (str/blank? after)) (not= before after))
       (not-empty
-       (cond-> []
-         (if (= :falsified-by field)
-           (< (count (counterexamples after)) (count (counterexamples before)))
-           (< (n disjunct-re after) (n disjunct-re before))) (conj :disjunct-lost)
-         (> (n exception-re q) (n exception-re before))      (conj :exception-added)
-         (< (count (clauses after)) (count (clauses before))) (conj :clause-lost)
-         (> (n hedge-re q) (n hedge-re before))              (conj :hedged)
-         (and (pos? (n absolute-re before))
-              (> (n scope-re q) (n scope-re before)))        (conj :scope-restricted)
-         (< (n absolute-re after) (n absolute-re before))    (conj :quantifier-lost))))))
+       (if (= :falsified-by field)
+         (let [q (qualifying before after)]
+           (cond-> []
+             (< (count (counterexamples after)) (count (counterexamples before))) (conj :disjunct-lost)
+             (> (n exception-re q) (n exception-re before))      (conj :exception-added)
+             (< (count (clauses after)) (count (clauses before))) (conj :clause-lost)
+             (> (n hedge-re q) (n hedge-re before))              (conj :hedged)
+             (and (pos? (n absolute-re before))
+                  (> (n scope-re q) (n scope-re before)))        (conj :scope-restricted)
+             (< (n absolute-re after) (n absolute-re before))    (conj :quantifier-lost)))
+         (let [{:keys [gone added]} (unkept before after)
+               was    (str/join " " gone)
+               now    (str/join " " added)
+               opens? (fn [c] (some #(opens-with? % c) [exception-re scope-re hedge-re]))]
+           (if (and (empty? gone) (not-any? opens? added))
+             (cond-> []
+               (pos? (n exception-re now)) (conj :exception-added)
+               (pos? (n hedge-re now))     (conj :hedged))
+             (cond-> []
+               (< (n disjunct-re after) (n disjunct-re before))     (conj :disjunct-lost)
+               (> (n exception-re now) (n exception-re was))        (conj :exception-added)
+               (< (count (clauses after)) (count (clauses before))) (conj :clause-lost)
+               (> (n hedge-re now) (n hedge-re was))                (conj :hedged)
+               (and (pos? (n absolute-re (if (seq gone) was before)))
+                    (> (n scope-re now) (n scope-re was)))          (conj :scope-restricted)
+               (< (n absolute-re now) (n absolute-re was))          (conj :quantifier-lost)))))))))
 
 (def ^:private signal-words
   {:disjunct-lost "lost a disjunct" :exception-added "gained an exception"
