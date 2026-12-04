@@ -1433,6 +1433,43 @@
             "the round's copy owes it of the layer that may repair it, and keeps the
              file an owed row is carried past one hop on")))))
 
+(deftest an-absent-answer-on-a-finding-from-below-is-a-broken-intermediate
+  ;; review-24817830: c9c01ea0, reported from the lower layer and owned above,
+  ;; was closed absent-at-head on the upper fixer's word; the lower layer's next
+  ;; reviewer raised it again, as its tip still held it, and a second warden
+  ;; ruling had to call it a deviation. Run 6754f509 lost 10 of 13 dispatches so.
+  (with-redefs [agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
+                                       :result-text (str "UNREPAIRED aa11 absent b.clj:4 — rewritten here\n"
+                                                         "UNREPAIRED bb22 absent b.clj:9 — already guarded")})
+                stages/working-copy-dirty? (fn [_] false)
+                stages/session-stack (fn [_ _] two-layer-stack)
+                jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
+    (let [ctx   ((:run stages/fix-stage)
+                 {:config {:cwd "/w" :run-id "r1"} :iter 2 :control :continue
+                  :toc [{:label "lower" :files ["a.clj" "b.clj"] :claim "rows keep their key"}
+                        {:label "upper" :files ["b.clj"]}]
+                  :findings [{:id "aa11" :title "x" :file "/w/b.clj" :disposition :fix
+                              :from-layer "lower" :owner-layer "upper"}
+                             {:id "bb22" :title "y" :file "/w/b.clj" :disposition :fix
+                              :from-layer "upper" :owner-layer "upper"}]})
+          by-id (into {} (map (juxt :id identity)) (:findings ctx))
+          a     (by-id "aa11")]
+      (is (= [:deviation :broken-intermediate "upper" "rows keep their key"]
+             ((juxt :disposition :kind :owner-layer :of) a))
+          "the lower tip keeps it by the stack's cut, the upper head is where it is gone")
+      (is (nil? (:authority a)) "no fixer-close authority, so a re-raise below is no dispute")
+      (is (stages/settled? a))
+      (is (str/includes? (:because a) "rewritten here"))
+      (is (= [:closed "absent-at-head"] ((juxt :disposition :authority) (by-id "bb22")))
+          "a finding from the fixer's own layer that is gone there is still closed")
+      (is (nil? (:status ctx)))
+      (testing "a later fix on that file sent up from below is still not dispatched"
+        (let [[g] (#'stages/already-rewritten-above
+                   "/w" [{:label "lower"} {:label "upper"}] [[a]]
+                   [{:id "cc33" :file "/w/b.clj" :disposition :fix
+                     :from-layer "lower" :owner-layer "upper"}])]
+          (is (= :deviation (:disposition g))))))))
+
 (deftest a-warden-can-settle-a-refused-finding-no-reviewer-raised-again
   ;; review-d28d73aa: the round-4 warden wrote 'I accept the round-3 refusal' and
   ;; the ledger still listed both findings :open :fix, because acceptance in a

@@ -1099,11 +1099,12 @@
 (defn- already-rewritten-above
   "`findings` with every `:fix` owned ABOVE the layer that reported it ruled a
    broken-intermediate `deviation` instead, when an earlier round of this run
-   closed a finding from below that same owner, on the same file, as
-   `absent-at-head`. `toc` is the stack bottom→top, `history` each earlier
+   found a finding from below that same owner, on the same file, absent at the
+   owner's head — closed as `absent-at-head`, or the deviation `absent-ruling`
+   settles that answer as. `toc` is the stack bottom→top, `history` each earlier
    round's findings.
 
-   The warden cannot read the owner's head, and that close is the evidence that
+   The warden cannot read the owner's head, and that answer is the evidence that
    the owner rewrote the code the lower layer saw: in review-82abf881 two later
    findings on the file were sent up as `fix` anyway, and the fixer found
    nothing either time. The reporting layer's tip still holds the defect by the
@@ -1117,8 +1118,11 @@
                  (and (at from-layer) (at owner-layer) (> (at owner-layer) (at from-layer))))
         gone (into #{}
                    (comp cat
-                         (filter #(and (above? %) (= :closed (:disposition %))
-                                       (= "absent-at-head" (some-> (:authority %) name))))
+                         (filter #(and (above? %)
+                                       (or (and (= :deviation (some-> (:disposition %) keyword))
+                                                (= :broken-intermediate (some-> (:kind %) keyword)))
+                                           (and (= :closed (:disposition %))
+                                                (= "absent-at-head" (some-> (:authority %) name))))))
                          (keep #(when-let [p (path (:file %))] [(:owner-layer %) p])))
                    history)
         claims (into {} (map (juxt :label :claim)) toc)]
@@ -5857,21 +5861,40 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
     {:ran? false :stated? false}))
 
 (defn- absent-ruling
-  "The ruling a finding is settled on when the fixer handed it answered that it
-   is already absent at its head, or that it was never true there: a close on
-   that authority, with the fixer's evidence as the reason. A close and not a
-   decline, because a decline keeps a defect the branch is shipping and this one
-   says the branch does not have it. A refuted finding is a false positive, and
-   it is not counted as a repair even where the fixer edited for it.
+  "The ruling a finding is settled on when the fixer handed it on layer `label`
+   answered that it is already absent at its head, or that it was never true
+   there: a close on that authority, with the fixer's evidence as the reason. A
+   close and not a decline, because a decline keeps a defect the branch is
+   shipping and this one says the branch does not have it. A refuted finding is
+   a false positive, and it is not counted as a repair even where the fixer
+   edited for it.
+
+   An absent finding reported from a layer BELOW `label` is not closed: the
+   reporting layer's tip holds it by the stack's cut, and `label` is where it is
+   gone. That is a broken intermediate, settled as a `deviation` of the
+   reporter's claim (`claims` by label) that `label` remedies. A close there was
+   contradicted by the next reviewer of the lower layer, whose re-raise then
+   cost a second warden ruling; a deviation is what that layer is shown as
+   already ruled against it.
 
    It is the fixer's word until the round after reads the code: a reviewer that
    raises the finding again there overrides it, as any later ruling does."
-  [label {:keys [kind evidence]}]
+  [label {:keys [from-layer]} {:keys [kind evidence]} below? claims]
   (let [on (str "the fixer on " (or label "the branch"))]
-    (if (= :refuted kind)
+    (cond
+      (= :refuted kind)
       {:disposition :closed
        :authority   "refuted-at-head"
        :because     (str on " refuted it, a false positive at its head: " evidence)}
+
+      below?
+      {:disposition :deviation :kind :broken-intermediate
+       :owner-layer label
+       :of          (or (get claims from-layer) from-layer)
+       :because     (str on " found it already absent at its head, above " from-layer
+                         ", whose tip holds it by the stack's cut: " evidence)}
+
+      :else
       {:disposition :closed
        :authority   absent-at-head
        :because     (str on " found it already absent at its head: " evidence)})))
@@ -5906,6 +5929,7 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                                    (map hid))
                              (:history ctx))
         height  (into {} (map-indexed (fn [k l] [(layer-label l) k])) stack)
+        claims  (into {} (map (juxt :label :claim)) (:toc ctx))
         owner   (fn [{:keys [kind file]}]
                   (when (= :belongs-in kind)
                     (let [to (placed-on cwd (:toc ctx) nil file)]
@@ -5941,7 +5965,10 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
      :revised (into {}
                     (concat
                      (for [f (concat (:absent by-fate) (:refuted by-fate))]
-                       [(hid f) (absent-ruling label (get answers (hid f)))])
+                       [(hid f) (absent-ruling label f (get answers (hid f))
+                                               (< (get height (:from-layer f) Long/MAX_VALUE)
+                                                  (get height label -1))
+                                               claims)])
                      (for [f moved]
                        [(hid f) (select-keys f [:owner-layer :because])])))
      :scoped  (into {}
