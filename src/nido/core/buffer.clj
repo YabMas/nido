@@ -179,10 +179,11 @@
                         (when actions-unknown? " — what it did is UNKNOWN; settle it before anything else runs on this unit"))
     :turn-asked    (str "unit " unit ": turn " turn " ASKED — dispose of its call exactly once")
     :unit-merged   (str "unit " unit " merged")
-    :landing-granted (str "the person pressed Land: the workstream is a release candidate and its landing is granted. "
+    :landing-granted (str "the person pressed Land: the workstream's landing is granted. "
                           "Direct it now, without asking anything: start_unit_turn on the open unit whose working copy holds the change, "
                           "instructing it to run `bb --config ~/Code/nido/bb.edn nido:workstream:pr:land` in that working copy — "
-                          "it lands by the procedure the project declares, its own PR included — and to report what it printed")
+                          "it lands by the procedure the project declares, its own PR included — and to report what it printed. "
+                          "Where the recipe below says the landing was refused, the unit clears the refusal first, as it says")
     :unit-released (str "unit " unit " was released by the person after a hold")
     :unit-ready    (str "unit " unit ": its session is up and nothing has been directed there yet — "
                         "start its work with start_unit_turn, from what the workstream holds")
@@ -218,16 +219,57 @@
 
 (def ^:private nido-verb "bb --config ~/Code/nido/bb.edn")
 
+(defn- quoted
+  "`words` indented under the line that quotes them, verbatim."
+  [words]
+  (str/join "\n" (map #(str "      " %) (str/split-lines (str words)))))
+
+(defn- refusal-direction
+  "What the conductor is told at :landing-refused, from `owed`'s :refusal (its :words, :in-a-row
+   and :row) and whether the core holds the person's :merge grant (`granted?`). The refusal's words
+   are quoted verbatim, and the workstream is never called a release candidate nor owed nothing.
+   With the grant held and the pipeline owing :clear-refusal (fewer than three in a row) a unit is
+   directed to rebase, resolve, re-check and land again, asking the person only when it can name
+   what clearing the refusal would break; otherwise the move is the person's, and no unit is
+   directed."
+  [{:keys [stage refusal]} granted?]
+  (let [{:keys [words in-a-row row]} refusal
+        n (or in-a-row 0)]
+    (if (and granted? (= :clear-refusal stage))
+      (str "  Owed now: clear the refused landing — at landing-refused. The landing the person granted with Land was "
+           "refused (" n " in a row; at three the person is asked), in these words:\n" (quoted words) "\n"
+           "  Their Land still stands: never ask them whether to land, and it is not offered to them again. Direct, "
+           "without asking the person, the unit whose working copy holds the change to: fetch and rebase onto "
+           "main@origin (`jj git fetch`, then `jj rebase -b @ -d main@origin`) — for a PR, rebase its branch onto its "
+           "base and push it —; resolve the conflicts; run `bb nido:test` and `bb nido:land:check` (for a PR project, "
+           "the project's own checks); then run `" nido-verb " nido:workstream:pr:land` again in that working copy "
+           "and report what it printed. The unit asks the person through the core instead of landing only when it "
+           "can name, by id, the intent's done-when condition or the design claim that clearing the refusal would "
+           "break — naming it in the ask; anything else it clears itself.")
+      (str "  Owed: the person — at landing-refused, and it is the person's to decide. "
+           (if granted?
+             (str "The landing the person granted was refused " n " times in a row, in these words:\n"
+                  (str/join "\n" (map #(quoted (:words %)) row)) "\n"
+                  "  They are asked to try again or send it back; their Land still stands.")
+             (str "The landing was refused, and no Land of the person's is held for it, in these words:\n"
+                  (quoted words) "\n  Landing it again is theirs, with Land."))
+           " Direct no unit."))))
+
 (defn- owed-direction
   "What the conductor is told the recipe owes now, from `owed` — `bb nido:owed`'s answer
-   ({:at :stage :mode :person :held-by :project :ws-id}). The stage is the pipeline's; only the
-   wording of how a unit does it is said here."
-  [{:keys [at stage mode person held-by project ws-id]}]
-  (let [at   (some-> at name)
+   ({:at :stage :mode :person :held-by :project :ws-id (:refusal)}) — and whether the core holds the
+   person's :merge grant. The stage is the pipeline's; only the wording of how a unit does it is
+   said here."
+  [{:keys [at stage mode person held-by project ws-id] :as owed} granted?]
+  (let [refused? (= :landing-refused at)
+        at   (some-> at name)
         held (when held-by (str " A run holds the workstream (" held-by "): something is already advancing it; "
                                 "direct nothing that would race it, and look again once it has let go."))]
     (str
      (cond
+       refused?
+       (refusal-direction owed granted?)
+
        (nil? stage)
        (str "  Owed: nothing — at " at ", and this arc is over.")
 
@@ -322,7 +364,7 @@
       :else
       ["Recipe: running, and the design is cleared: unit turns may change code, to build what the cleared design says."
        (if owed
-         (owed-direction owed)
+         (owed-direction owed (contains? (:grants state) :merge))
          (str "  What the recipe owes could not be read now. In order it owes: implement, recorded by the unit as "
               ":layer-completed entries and an :implementation-completed citing the cleared design; then the "
               "implementation review, `" nido-verb " nido:review:loop` in the unit's working copy, which records "
@@ -364,8 +406,8 @@
      (str "- How an ask is written and read, for every ask you raise or make:\n\n" (ask-tool/briefing) "\n")
      "- Directing a unit to ask several product questions, tell it to give each its own entry in the ask's `questions`."
      "- A unit with an unknown runs nothing until you settle it (settle_unknown) by observing what happened."
-     "- Never ask the person whether to land. Once the implementation review converges and its QA passes or does not apply, the workstream is a release candidate, and the person lands it with its Land button; you hear it when they do."
-     "- While the workstream is a release candidate, a published draft or a granted Land, you decide whether the person's word sends the work back for rework. When it does, record that with send_back BEFORE you direct any unit to the rework, naming in `asks` every open operator ask about landing or about the candidate it sends back, and none about a decision the rework leaves standing. A word that only asks a question, or says to land, sends nothing back. send_back is the one record you write; units write every other."
+     "- Never ask the person whether to land. Once the implementation review converges and its QA passes or does not apply, a workstream becomes a release candidate, which the person lands with its Land button; you hear it when they do."
+     "- While the workstream is a release candidate, a published draft, a granted Land or a refused landing, you decide whether the person's word sends the work back for rework. When it does, record that with send_back BEFORE you direct any unit to the rework, naming in `asks` every open operator ask about landing or about the candidate it sends back, and none about a decision the rework leaves standing. A word that only asks a question, or says to land, sends nothing back. send_back is the one record you write; units write every other."
      "- Start a unit's next turn with start_unit_turn when its goal needs more work; it runs in the unit's own session. Stop when there is nothing left to decide."
      chat-rule
      ""]
@@ -442,7 +484,7 @@
                             :command (fn [{:keys [text]} turn]
                                        {:command :reply-chat :message (str "reply " (random-uuid)) :text text :turn turn})}
    "send_back"             {:description (str "Record that the person's word sent the workstream back for rework from a landing — a release "
-                                               "candidate, a published draft or a granted Land. Appends its :sent-back, and in the same commit "
+                                               "candidate, a published draft, a granted Land or a refused landing. Appends its :sent-back, and in the same commit "
                                                "withdraws the open operator asks named in `asks` (those the rework makes moot) and spends the "
                                                "person's Land, so the workstream is work underway again. Refused, changing nothing, at any other "
                                                "position, or when a named ask is not open. `words` are the person's.")

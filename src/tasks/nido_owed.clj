@@ -31,6 +31,9 @@
    activated on it — the position is what the recipe would owe, which nothing
    owes before activation.
 
+   `:refusal` rides along at :landing-refused: the refusal that placed it, its words and how many
+   stand in a row (`pipeline/of`'s).
+
    `:person` is a stage rather than a boolean because the two callers want
    different halves of it — a boundary wants to know THAT somebody does, a
    person wants to know WHAT — and nil is already the answer to the first.
@@ -40,12 +43,15 @@
    caller nothing, whatever its position says."
   [project ws-id]
   (let [position (pipeline/of project ws-id)]
-    {:at      (:at position)
+    (cond->
+     {:at      (:at position)
      :stage   (:stage (:next position))
      :mode    (:mode (:next position))
      :person  (work/awaiting-human position)
      :held-by (:run-id (activity/read-live project ws-id))
-     :activated? (boolean (some-> (ws/read-ws project ws-id) standing/activated?))}))
+     :activated? (boolean (some-> (ws/read-ws project ws-id) standing/activated?))}
+      ;; At :landing-refused, the refusal that placed it, so the conductor is told its words.
+      (:refusal position) (assoc :refusal (:refusal position)))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   owed-line

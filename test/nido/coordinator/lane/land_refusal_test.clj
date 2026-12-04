@@ -11,7 +11,10 @@
    [nido.coordinator.record.sent-back-test :as fixture]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
+   [nido.coordinator.work.core :as wcore]
+   [nido.core.buffer :as buffer]
    [nido.platform.core :as core]
+   [tasks.nido-owed :as owed]
    [tasks.nido-workstream :as task]))
 
 (defn- with-tmp [f]
@@ -116,3 +119,53 @@
                                     {:seq 3 :format :landing :step :submitted :pr "o/r#1" :via :auto}
                                     {:seq 4 :format :landing :step :refused :words "b"}]
                                    [])))))))
+
+;; ── what the conductor is told ──────────────────────────────────────────────
+
+(defn- grant! [id] (wcore/act! :brian id {:command :give-grant :grant :merge :by "person"}))
+
+(defn- brief-of
+  "The conductor brief workstream `id` gets now: the core's state and what `bb nido:owed` answers."
+  [id]
+  (buffer/brief (str "brian/" id) (wcore/state :brian id) []
+                (assoc (owed/owed :brian id) :project :brian :ws-id id)))
+
+(deftest the-conductor-is-told-the-refusal-and-directs-it-cleared
+  (with-tmp
+    (fn [_]
+      (let [[id] (fixture/candidate!)]
+        (ws/activate! :brian id nil)
+        (grant! id)
+        (refuse! id eight-files)
+        (let [b (brief-of id)]
+          (testing "the refusal's words, verbatim"
+            (is (re-find #"land REFUSED · the copy conflicts with origin's main over 8 files" b))
+            (is (re-find #"jj rebase -b @ -d main@origin in the worktree, resolve the conflicts, then run it again" b)))
+          (testing "never a candidate, never owed nothing"
+            (is (not (re-find #"Owed: nothing" b)))
+            (is (not (re-find #"the workstream is a release candidate, and the person lands it" b))))
+          (testing "a unit rebases, re-checks and lands again, without asking the person"
+            (is (re-find #"Owed now: clear the refused landing" b))
+            (is (re-find #"without asking the person, the unit whose working copy holds the change" b))
+            (is (re-find #"main@origin" b))
+            (is (re-find #"`bb nido:test` and `bb nido:land:check`" b))
+            (is (re-find #"nido:workstream:pr:land` again" b))
+            (is (re-find #"only when it can name, by id, the intent's done-when condition or the design claim" b))))
+        (testing "at the third refusal in a row the move is the person's, and no unit is directed"
+          (refuse! id "two") (refuse! id "three")
+          (let [b (brief-of id)]
+            (is (re-find #"Owed: the person — at landing-refused" b))
+            (is (re-find #"refused 3 times in a row" b))
+            (is (re-find #"Direct no unit" b))
+            (is (not (re-find #"Owed now: clear the refused landing" b)))))))))
+
+(deftest with-no-land-held-a-refusal-is-the-persons
+  (with-tmp
+    (fn [_]
+      (let [[id] (fixture/candidate!)]
+        (ws/activate! :brian id nil)
+        (refuse! id eight-files)
+        (let [b (brief-of id)]
+          (is (re-find #"no Land of the person's is held" b))
+          (is (re-find #"Direct no unit" b))
+          (is (re-find #"land REFUSED · the copy conflicts" b)))))))

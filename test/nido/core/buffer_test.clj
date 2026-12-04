@@ -286,7 +286,7 @@
           (is (re-find #"no release candidate" line))
           (is (not (re-find #"is a release candidate|lands it with Land" line))))))
     (testing "the standing rule makes a candidate only once QA passes or does not apply"
-      (is (re-find #"converges and its QA passes or does not apply, the workstream is a release candidate"
+      (is (re-find #"converges and its QA passes or does not apply, a workstream becomes a release candidate"
                    (brief nil))))
     (testing "a release candidate owes a unit nothing"
       (is (re-find #"Owed: nothing — at release-candidate" (brief (owed :release-candidate :land :release)))))
