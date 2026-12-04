@@ -1,0 +1,28 @@
+;; Draft intent for the workstream that executes phase 0 of docs/fabric-rollout-plan.md.
+;; Shaped as an :intent record (nido.coordinator.report/Intent); not yet appended to any ledger.
+{:format :intent
+
+ :goal
+ "Measure, on real ledgers, how much of the review and trail work that followed a design supersession would have stayed valid had each verdict been keyed on the claims and content it read, instead of on the design's ledger seq."
+
+ :done-when
+ ["A task replays one workstream's ledger from a named core database and writes its report as EDN. It opens the database read-only and appends nothing to any ledger."
+
+  "For every design supersession in the replayed workstream the report states: how many claims and elements changed and how many were identical; which decisions, runs and trail records (layer-completed, implementation-completed, review, design-verdict, pr-opened, qa-plan, qa-walk) were in fact redone after it; and how many of those a per-claim reading would have kept valid."
+
+  "The rule that decides whether a verdict stays valid is written down in the report and is at least as pessimistic as today's settlement key: a verdict is kept only while the claim's content, its context (the element entries and sibling claims about the same elements), the cited intent and baseline, and the tree identity it was read at are all unchanged."
+
+  "Calibration: for verdicts given before a design was cleared, the replay's kept/not-kept answer is compared with what nido's settlement actually banked, and every disagreement is listed with its cause."
+
+  "The report lists every record kind for which the ledger holds too little to say what the record depended on, with a count, so that a trace could not be built for it."
+
+  "The report gives, over the claims of the replayed designs, the distribution of how many elements a claim is about."
+
+  "A sample of at least 60 claims about more than one element, drawn at random with a stated seed from the replayed designs and from nido's own canvas/claims, is classified by a stated rule as collective (true of the elements together), distributive (true of each), or reliant (one element promises and reads the others), with the element that would own it. The report gives the share of each kind, how many collective claims have no declared element containing all the elements they name, and how many could not be classified."
+
+  "The report gives the depth of support: the longest chain from a design claim through the baseline claims it rests on."
+
+  "The task has been run on brian/ws-20261018-90ecac and on brian/ws-20261125-c094c2, and a second run of each gives the same report."]
+
+ :context
+ "First leg of the fabric rollout (docs/fabric-rollout-plan.md, phase 0; the model is docs/fabric-model-v0.7.md). It builds nothing in fukan and changes no gate in nido: it is a measurement that decides whether the later phases are worth their cost and where the ledger must record more. The two workstreams' ledgers are in the brian clutch's core database, not the mothership's, so the task takes the database to read as an argument. Mechanical background: after clearance, clearance, verdict and every trail record are keyed on the design's seq, so a superseding design is owed all of them again; on ws-20261018-90ecac 77% of 142 supersessions changed at most 2 of 17 to 36 claims."}
