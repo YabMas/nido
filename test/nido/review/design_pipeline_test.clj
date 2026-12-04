@@ -3432,12 +3432,15 @@
                        :writes (fn [p] (spit p (pr-str {:record (if (= 1 (swap! n inc)) widened granted)})))}
                       (ctx :findings [(assoc (check :goal-served :broken) :claim-ids ["sent-upright"])]
                            :record (decision :amend :checks [(check :goal-served :broken)]))))]
-    (is (empty? @prompts) "no amender is launched over a finding only a granted claim could repair")
-    (is (nil? appended) "nothing is amended")
+    (is (= 1 (count @prompts)) "the amender is launched: the guard, not the finding's filing, holds the text")
+    (is (nil? appended) "the change to the granted text is put back, so nothing is amended")
     (is (= :asked (:status out)) "the round asks the person instead of going on to a proceed")
     (is (= :escalate (:control out)))
-    (is (some #(= "[sent-upright]" (:claim %)) (:out-of-reach out))
-        "the person is told which claim the run stopped over")))
+    (is (some #(= ["sent-upright"] (:claim-ids %)) (:out-of-reach out))
+        "the person is told which claim the run stopped over")
+    (is (some #(str/includes? (str (:because %)) "a sent image is upright, and so is a received one")
+              (:out-of-reach out))
+        "and what the repair would have made of it")))
 
 ;; Watched (design-loop-f647dfd9, -6ab2ccf5, -5042826d, -4cff9202): a session's record carried a
 ;; grant under its :supersedes, every claim it only carried was held at its text, and the session
@@ -3480,18 +3483,15 @@
                     (assoc-in [:model :elements 1 :hides] ["the rest, read once"]))
         findings [(assoc (check :goal-served :broken) :claim-ids ["sent-upright"])
                   (assoc (check :relation-honest :broken) :claim-ids ["keyed-on-medium"])]
-        ;; The guard behind the routing: a finding on a granted claim reaches no amender
-        ;; (`route-granted`), so it is handed one here as an amender reaching that claim anyway is.
         go (fn [swept & over]
              (with-redefs [ws/amended-seqs (constantly #{})
                            ws/entry-at-seq (fn [_ _ k] (when (= 4 k) granted))
                            ws/entries-of   (approving 4 "keyed-on-medium is yours to repair")]
-               (with-redefs-fn {#'record/route-granted (fn [c _ _] c)}
-                 #(with-amend {:prev granted
-                               :writes (fn [p] (spit p (pr-str {:record answer :swept swept})))}
-                              (apply ctx :findings findings
-                                     :record (decision :amend :checks [(check :goal-served :broken)])
-                                     over)))))
+               (with-amend {:prev granted
+                            :writes (fn [p] (spit p (pr-str {:record answer :swept swept})))}
+                           (apply ctx :findings findings
+                                  :record (decision :amend :checks [(check :goal-served :broken)])
+                                  over))))
         both [{:finding 1 :amended ["sent-upright" "shape" "m-send"]}
               {:finding 2 :amended ["keyed-on-medium" "m-other"]}]]
     (testing "what the sweep attributes to the held claim's finding goes back with it"
@@ -3545,12 +3545,11 @@
       (let [[out] (with-redefs [ws/amended-seqs (constantly #{})
                                 ws/entry-at-seq (fn [_ _ k] (when (= 4 k) granted))
                                 ws/entries-of   (approving 4 "keyed-on-medium is yours to repair")]
-                    (with-redefs-fn {#'record/route-granted (fn [c _ _] c)}
-                      #(with-amend {:prev granted
-                                    :writes (fn [p] (spit p (pr-str {:record answer :swept both
-                                                                     :out-of-reach [{:finding 1 :because "may received images count too?"}]})))}
-                                   (ctx :findings findings :iter 2 :config {:cwd "/w" :run-id "r1" :max-iters 2}
-                                        :record (decision :amend :checks [(check :goal-served :broken)])))))
+                    (with-amend {:prev granted
+                                 :writes (fn [p] (spit p (pr-str {:record answer :swept both
+                                                                  :out-of-reach [{:finding 1 :because "may received images count too?"}]})))}
+                                (ctx :findings findings :iter 2 :config {:cwd "/w" :run-id "r1" :max-iters 2}
+                                     :record (decision :amend :checks [(check :goal-served :broken)]))))
             lines (filter #(some #{"sent-upright"} (concat (:claim-ids %) (:claim-ids (:finding %)))) (:out-of-reach out))]
         (is (= :asked (:status out)))
         (is (= 1 (count lines)) "the amender's line and the hold are one question")

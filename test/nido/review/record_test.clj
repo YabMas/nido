@@ -4164,38 +4164,24 @@
     (is (not (str/includes? (record/design-prompt {:design (get granted-ledger 10)}) "HELD BY A GRANT"))
         "with no grant nothing is held")))
 
-(deftest a-finding-only-a-granted-claim-could-repair-is-the-persons-before-any-launch
-  ;; design-loop-b4854195, -8e1593b3: amenders spent 4–7 minutes on edits to granted claims that the
-  ;; guard was certain to refuse, and the round asked the person only afterwards.
-  (let [design  (get granted-ledger 10)
-        answers (answered-over granted-ledger 10)
-        held    {:check :goal-served :claim-ids ["a"] :claim "A misses drafts." :needs "A holds for drafts too." :cites ["x"]}
-        mixed   {:claim-id "a" :claim-ids ["a" "b"] :claim "A and B disagree." :cites ["x"]}
-        drift   {:claim-id "c" :claim-ids ["c"] :drift true :claim "canvas/ says otherwise" :cites []}
-        loose   {:check :stratified :claim-ids [] :claim "A cycle." :cites ["x"]}
-        ctx     (#'record/route-granted {:findings [held mixed drift loose]} design answers)
-        [line]  (:granted-held ctx)]
-    (is (= [mixed drift loose] (:findings ctx))
-        "a finding naming an ungranted claim, a drift or no claim stays with the amender")
-    (is (= [held] (:asked-findings ctx)) "the routed finding is the person's, held off the amender")
-    (is (= ["a"] (:claim-ids line)))
-    (is (str/includes? (:because line) "the repair it proposes: A holds for drafts too.")
-        "the judge's repair is the change the person is offered")
-    (is (= {:findings [loose]} (#'record/route-granted {:findings [loose]} design answers))
-        "nothing held, nothing moves")
-    (testing "nothing left for the amender: the round asks without launching it"
-      (let [out (with-redefs-fn {#'ws/amended-seqs (constantly #{})
-                                 #'ws/entry-at-seq (fn [_ _ n] (get granted-ledger n))
-                                 #'ws/entries-of   (fn [_ _ k] (->> (vals granted-ledger) (filter #(= k (:format %))) (sort-by :seq) vec))
-                                 #'record/amend-design!   (fn [& _] (throw (ex-info "launched" {})))
-                                 #'record/asked-on-ledger (fn [out & _] out)}
-                  #(#'record/run-design-amend-stage
-                    {:iter 2 :judged-seq 10 :findings [held]
-                     :record {:recommend :amend}
-                     :config {:ledger [:nido "ws-1"] :run-id "r"}}))]
-        (is (= [:asked :escalate] [(:status out) (:control out)]))
-        (is (= ["a"] (:claim-ids (first (:out-of-reach out)))))
-        (is (false? (:amended? (last (:history out)))))))))
+(deftest a-finding-filed-under-a-granted-claim-reaches-the-amender
+  ;; review-analysis-9b2f2455, -32e099ce, -b2b9da38 and six more: findings on grant-held claims
+  ;; whose repair edited only canvas/, the :shape or another element were asked of the person as
+  ;; "may it change so?" without an amender launched. The grant holds the claim's text; a repair
+  ;; that changes it is refused at append (`grant-covered`) and put back.
+  (let [held     {:check :goal-served :claim-ids ["a"] :claim "A misses drafts." :cites ["x"]}
+        launched (atom nil)
+        out      (with-redefs-fn {#'ws/amended-seqs (constantly #{})
+                                  #'ws/entry-at-seq (fn [_ _ n] (get granted-ledger n))
+                                  #'ws/entries-of   (fn [_ _ k] (->> (vals granted-ledger) (filter #(= k (:format %))) (sort-by :seq) vec))
+                                  #'record/amend-design! (fn [ctx & _] (reset! launched ctx) (assoc ctx :amended? true))}
+                   #(#'record/run-design-amend-stage
+                     {:iter 2 :judged-seq 10 :findings [held]
+                      :record {:recommend :amend}
+                      :config {:ledger [:nido "ws-1"] :run-id "r"}}))]
+    (is (= [held] (:findings @launched)) "the amender is handed the finding")
+    (is (nil? (:status out)) "the round does not stop for the person before the amender has run")
+    (is (empty? (:asked-findings @launched)) "nothing is held off the amender for the grant's sake")))
 
 (deftest a-narrowing-back-to-the-records-own-rejection-is-not-held
   ;; Watched (ws-20261018-253ace): the judge ordered a person's claim amended back to the record's

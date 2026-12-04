@@ -11750,13 +11750,8 @@
       ;; and the prompt tells the amender that is not its to answer. So are the
       ;; prose findings behind a line withheld at the cap (`unspent-at-cap`).
       :findings (let [spent (when (seq (:spent-findings ctx)) (set (spent-at-cap ctx)))
-                      withheld? #(let [ids (refuted-ids %)] (and spent (seq ids) (every? spent ids)))
-                      ;; What `route-granted` put to the person, unless a line still handed over names it.
-                      ids     #(cons (:claim-id %) (:claim-ids %))
-                      granted (apply disj (into #{} (comp (mapcat :claim-ids) (map str)) (:granted-held ctx))
-                                     (map str (mapcat ids (:findings ctx))))]
-                  (vec (remove #(or (:for-person %) (withheld? %) (granted (str (:claim-id %))))
-                               (get-in ctx [:record :findings]))))
+                      withheld? #(let [ids (refuted-ids %)] (and spent (seq ids) (every? spent ids)))]
+                  (vec (remove #(or (:for-person %) (withheld? %)) (get-in ctx [:record :findings]))))
       :held (let [answers (when (and project ws-id)
                             (try (answered project ws-id prev) (catch Exception _ nil)))]
               {:granted (sort (grant-held (:grant-holds answers) prev))
@@ -12489,7 +12484,6 @@
                           (update :carry #(-> (or % {})
                                               (assoc :growth growth)
                                               (update :as-authored (fn [x] (or x prev))))))))))
-              out-of-reach (into (vec (:granted-held ctx)) out-of-reach)
               declared     (declared-statements canvas-before)
               stated       (into {} (map (juxt :id #(design-check/claim-text (:statement %))))
                                  (model/claims prev))
@@ -12554,51 +12548,6 @@
           (do (when-not @settling? (settle nil))
               (throw t)))))))
 
-(defn- route-granted
-  "`ctx` with each finding the amend guard would refuse every repair of taken from the amender and
-   put to the person: one whose claims are all held by a grant at their text (`grant-held` of
-   `prev` over `answers`' :grant-holds) — any change to such a claim is a `grant-covered` move. Each
-   becomes a line of :granted-held, shaped as an amender's :out-of-reach line with the judge's
-   repair as the change it proposes, and joins :asked-findings, so the amender is held off its
-   claims as off a question's. Whatever the judge marked for_person: the hold is the grant's.
-
-   A :drift finding stays: its repair is canvas/'s, which the grant leaves the amender. So does one
-   naming any claim the grant does not hold, or none. A claim a person wrote (:authored) is held
-   only against narrowing, which no finding shows before the edit, so it is named to the amender
-   rather than routed."
-  [ctx prev answers]
-  (let [held   (if prev (grant-held (:grant-holds answers) prev) #{})
-        ids    #(into [] (comp (map str) (remove str/blank?) (distinct)) (cons (:claim-id %) (:claim-ids %)))
-        held?  #(let [is (ids %)] (and (not (:drift %)) (seq is) (every? held is)))
-        routed (filterv held? (:findings ctx))]
-    (if (empty? routed)
-      ctx
-      (-> ctx
-          (assoc :findings (filterv (complement held?) (:findings ctx))
-                 :granted-held (vec (for [f routed
-                                          :let [is (ids f)
-                                                found (str/trim (str (or (not-empty (str (:claim f)))
-                                                                         (some-> (:check f) name))))]]
-                                      {:claim     (str "[" (str/join "] [" is) "]")
-                                       :claim-ids is
-                                       :finding   f
-                                       :because   (str "a person's grant holds it at its text, and the judge found: "
-                                                       found
-                                                       (when-let [n (not-empty (str/trim (str (:needs f))))]
-                                                         (str " — the repair it proposes: " n))
-                                                       " — may it change so?")})))
-          (update :asked-findings #(into (vec %) routed))))))
-
-(defn- granted-stop
-  "The amend stage's outcome when `route-granted` left the amender nothing: no launch, and the
-   round stops :asked over its :granted-held lines, for `asked-on-ledger` to write."
-  [ctx]
-  (assoc ctx :out-of-reach (:granted-held ctx) :disputes [] :retreats []
-         :control :escalate :status :asked
-         :history (conj (vec (:history ctx))
-                        (cond-> {:iter (:iter ctx) :findings [] :retreats [] :disputes [] :amended? false}
-                          (seq (:asked-findings ctx)) (assoc :asked (:asked-findings ctx))))))
-
 (defn- run-design-amend-stage
   [ctx]
   (let [{:keys [dry-run?]} (:config ctx)
@@ -12615,12 +12564,12 @@
           (amend-design! ctx' :resurvey (:resurveyed-baseline ctx'))))
 
       :else
-      (let [prev    (or (judged-entry ctx) (newest-design project ws-id))
-            answers (when (and project ws-id prev) (try (answered project ws-id prev) (catch Exception _ nil)))
-            ctx     (route-granted ctx prev answers)]
-        (if (and (seq (:granted-held ctx)) (empty? (:findings ctx)))
-          (asked-on-ledger (granted-stop ctx) ledger prev answers (get-in ctx [:config :run-id]))
-          (amend-design! ctx recommend (stages/cited-baseline ledger prev)))))))
+      ;; A finding filed under a claim a grant holds is the amender's like any other: what the
+      ;; grant holds is the claim's text, and a repair that must change it is a `grant-covered`
+      ;; move the append guard puts back and asks the person about. Which claim a finding is
+      ;; filed under does not say whether its repair touches that text.
+      (let [prev (or (judged-entry ctx) (newest-design project ws-id))]
+        (amend-design! ctx recommend (stages/cited-baseline ledger prev))))))
 
 (def design-amend-stage
   "Repair whatever the recommendation named — the record, the cut, or the
