@@ -23,7 +23,8 @@
 
    HIDES where each figure comes from and how its text is parsed: the providers' conversation
    logs — Claude Code's transcripts and its subagents', Codex's rollouts — how a message's usage
-   is told apart from a repeat of it, and how long a gap between messages still counts as busy;
+   is told apart from a repeat of it, where a log records the directory its conversation ran in,
+   and how long a gap between messages still counts as busy;
    /proc's stat, loadavg,
    meminfo, vmstat, diskstats, pressure, file-nr and per-pid io and comm; cgroup v2's memory, cpu, pids,
    io, pressure, memory.events and cgroup.controllers files; df's columns; jstat's columns; psql's rows; du's
@@ -72,8 +73,8 @@
     "The agent conversations' points, read from the provider logs under the roots it is handed:
      per conversation — a subagent's its own, named by its parent, its agent type and its id —
      cumulative input, output, cache-read and cache-write tokens, each labelled with the model
-     that spent them, cumulative busy milliseconds and the time of its first message, all as of
-     the pass; and one point under a unit of its own, which names no conversation, marking that
+     that spent them, cumulative busy milliseconds and the time of its first message, labelled
+     with the directory the conversation's log records it ran in, all as of the pass; and one point under a unit of its own, which names no conversation, marking that
      the pass ran. Each message is counted once, by its id, whichever of the conversation's files
      holds it."
     {:signature [:=> [:catn [:roots [:map [:claude {:optional true} :string] [:codex {:optional true} :string]]]

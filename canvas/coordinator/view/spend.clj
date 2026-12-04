@@ -69,7 +69,8 @@
 (Kind AgentSeries
   "One agent conversation as the store holds it, one alternative per kind: a conversation, its
    unit read back into provider and conversation id; or a subagent, which carries its parent, agent
-   type and agent id together. Each has the time of its first message as its points carry it,
+   type and agent id together. Each has the time of its first message as its points carry it — a
+   conversation also the directory that point's label names, where it names one —
    its last point before the window where the store holds one, and each pass's cumulative tokens
    by kind and model and cumulative busy milliseconds in the window, oldest first. A conversation
    also carries, where the store holds them, its totals over all of its units and models — each
@@ -80,7 +81,7 @@
     [:map {:closed true}
      [:kind [:= :conversation]]
      [:unit :string] [:provider [:enum :claude :codex]] [:conversation :string]
-     [:first-message-at [:maybe :int]]
+     [:first-message-at [:maybe :int]] [:dir [:maybe :string]]
      [:before [:maybe [:map {:closed true}
                        [:at :int]
                        [:tokens [:map-of [:tuple TokenKind :string] :int]]
@@ -142,15 +143,13 @@
 
 (Kind SessionFact
   "A person's session's conversation, from the session-event hook: where it ran, whose that
-   directory is — a workstream's unit's session home or worktree, the clutch's operator directory
-   with the clutch it is the operator's of, or neither — and when it was prompted and when it
-   stopped."
+   directory is — a workstream's unit's session home or worktree, or neither — and when it was
+   prompted and when it stopped."
   [:map {:closed true}
    [:conversation :string] [:cwd :string]
    [:owner [:multi {:dispatch :kind}
             [:session [:map {:closed true} [:kind [:= :session]] [:project :string] [:ws :string]
                        [:session :string]]]
-            [:operator [:map {:closed true} [:kind [:= :operator]] [:clutch :string]]]
             [:none [:map {:closed true} [:kind [:= :none]]]]]]
    [:prompts [:vector :int]] [:stops [:vector :int]]])
 
@@ -168,14 +167,16 @@
 (Kind SpendInput
   "What gather read for a window, parsed: the window and its tier, when the store's agent series
    began, the times of the :agents passes in the window and of the last one before it, each agent
-   conversation's series, nido's records of turns, loops, loop launches,
-   session-event conversations and ledgers, the comparison asked for, and every source that
-   could not be read. The one shape model takes."
+   conversation's series, the machine's clutches — each by its name and its operator directory,
+   <home>/operator, or the legacy home as \"legacy\" where the machine registers none — nido's
+   records of turns, loops, loop launches, session-event conversations and ledgers, the comparison
+   asked for, and every source that could not be read. The one shape model takes."
   [:map {:closed true}
    [:window [:map {:closed true} [:from :int] [:to :int] [:tier [:enum :raw :1m :1h]]]]
    [:since [:maybe :int]]
    [:passes [:vector :int]]
    [:conversations [:vector AgentSeries]]
+   [:clutches [:vector [:map {:closed true} [:name :string] [:operator-dir :string]]]]
    [:turns [:vector TurnFact]] [:loops [:vector LoopFact]] [:launches [:vector LaunchFact]]
    [:sessions [:vector SessionFact]]
    [:ledgers [:map-of :string [:vector LedgerMark]]]
@@ -238,7 +239,8 @@
    series and nido's records of turns, loops, sessions and ledgers.
 
    HIDES how a conversation is joined to its owner — a core turn's recorded conversation, a loop
-   launch's record, a person's session by the directory it ran in, a subagent through its parent —
+   launch's record, a person's session by the directory it ran in, the operator by the directory
+   its agent series names, a subagent through its parent —
    how a stage is read off a workstream's ledger, the order of precedence that splits wall clock,
    which tier a window is read from, and what counts as repeated or wasted spend.
 
@@ -247,7 +249,8 @@
   (Operation gather
     "Read a window's agent series through read-span — each with its last point before the
      window, the pass marker's among them — from the store of the clutch that runs the machine's
-     :agents pass, resolved through the clutch registry whichever clutch gather runs in; and its
+     :agents pass, resolved through the clutch registry whichever clutch gather runs in; from that
+     registry too, the machine's clutches by name and operator directory; and its
      own clutch's records through Record — turns, loops and their launch records, session-event
      conversations, ledgers — parsing each into the model's input and listing, with its source and
      why, what could not be read or parsed."
@@ -261,6 +264,7 @@
     {:signature [:=> [:catn [:input SpendInput]] SpendModel]})
   (Operation owner-of
     "A conversation's owner, from the facts gather read: a core turn that recorded it, a loop
-     launch that recorded it, the session whose home or worktree it ran in, or its parent's for a
-     subagent; else unattributed, saying why."
+     launch that recorded it, the session whose home or worktree it ran in, the clutch among the
+     input's clutches whose operator directory its agent series names, or its parent's for a subagent; else
+     unattributed, saying why."
     {:signature [:=> [:catn [:conversation :map] [:facts :map]] SpendOwner]}))

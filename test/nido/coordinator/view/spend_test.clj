@@ -23,16 +23,18 @@
 (defn- conv
   "An agent conversation whose counters read `pts` ([minute input busy-ms] …) at those passes."
   [id pts & {:as more}]
-  (merge {:kind :conversation :unit (str "agent/claude/" id) :provider :claude :conversation id
-          :first-message-at (+ (at 0) 1000) :before nil
-          :points (mapv (fn [[n in busy]] {:at (at n) :tokens {[:input "m"] in} :busy-ms busy}) pts)}
-         more))
+  (let [c (merge {:kind :conversation :unit (str "agent/claude/" id) :provider :claude :conversation id
+                  :first-message-at (+ (at 0) 1000) :dir nil :before nil
+                  :points (mapv (fn [[n in busy]] {:at (at n) :tokens {[:input "m"] in} :busy-ms busy}) pts)}
+                 more)]
+    (if (= :subagent (:kind c)) (dissoc c :dir) c)))
 
 (defn- input [& {:as more}]
   (merge {:window {:from t0 :to (at 10) :tier :raw}
           :since (- t0 (* 60 min))
           :passes (mapv at (range -1 10))
-          :conversations [] :turns [] :loops [] :launches [] :sessions [] :ledgers {}
+          :conversations [] :clutches [{:name "mothership" :operator-dir "/h/operator"}]
+          :turns [] :loops [] :launches [] :sessions [] :ledgers {}
           :unreadable []}
          more))
 
@@ -47,8 +49,9 @@
    :loops    {"L1" {:loop "L1" :project "nido" :ws "ws-2" :kind :design}}
    :sessions {"c-person" {:conversation "c-person" :cwd "/w"
                           :owner {:kind :session :project "nido" :ws "ws-3" :session "s"}}
-              "c-op"     {:conversation "c-op" :cwd "/h/operator" :owner {:kind :operator :clutch "mothership"}}
+              "c-else-op" {:conversation "c-else-op" :cwd "/h/operator" :owner {:kind :none}}
               "c-else"   {:conversation "c-else" :cwd "/tmp" :owner {:kind :none}}}
+   :clutches [{:name "mothership" :operator-dir "/h/operator"} {:name "brian" :operator-dir "/d/operator"}]
    :parents  {"c-seat" {:role :seat :project "nido" :ws "ws-1" :turn "t2"}
               "c-op"   {:role :operator :clutch "mothership"}
               "c-none" {:role :unattributed :why "x"}}})
@@ -61,8 +64,14 @@
   (is (= {:role :review-judge :project "nido" :ws "ws-2" :loop "L1" :launch "x1"}
          (owner {:kind :conversation :conversation "c-judge"})))
   (is (= {:role :person :project "nido" :ws "ws-3" :session "s"} (owner {:kind :conversation :conversation "c-person"})))
-  (is (= {:role :operator :clutch "mothership"} (owner {:kind :conversation :conversation "c-op"}))
+  (is (= {:role :operator :clutch "mothership"} (owner {:kind :conversation :conversation "c-op" :dir "/h/operator"}))
       "the operator carries its clutch and no project or workstream")
+  (testing "the operator is joined by the directory its agent series names, whichever clutch's it is"
+    (is (= {:role :operator :clutch "brian"} (owner {:kind :conversation :conversation "c-x" :dir "/d/operator/sub"})))
+    (is (= {:role :operator :clutch "mothership"}
+           (owner {:kind :conversation :conversation "c-else-op" :dir "/h/operator"}))
+        "a session hook that names no workstream's place does not keep it from the operator")
+    (is (= :unattributed (:role (owner {:kind :conversation :conversation "c-y" :dir "/h/operator-not"})))))
   (testing "a subagent takes its parent's workstream as a specialist"
     (is (= {:role :specialist :project "nido" :ws "ws-1" :parent "c-seat" :agent-type "Explore"}
            (owner {:kind :subagent :conversation "c-seat/a1" :parent "c-seat" :agent-type "Explore"}))))
@@ -78,10 +87,7 @@
                                         (assoc-in facts [:sessions "c-seat"] (get-in facts [:sessions "c-person"]))))))))
 
 (deftest operator-spend-is-the-clutch-s-total-and-no-workstream-s
-  (let [m (spend/model (input :conversations [(conv "c-op" [[1 100 0] [2 150 0]])]
-                              :sessions [{:conversation "c-op" :cwd "/h/operator"
-                                          :owner {:kind :operator :clutch "mothership"}
-                                          :prompts [] :stops []}]))]
+  (let [m (spend/model (input :conversations [(conv "c-op" [[1 100 0] [2 150 0]] :dir "/h/operator")]))]
     (is (= 150 (get-in m [:operator :tokens [:input "m"]])) "placed whole: it began after the pass before its first point")
     (is (empty? (:workstreams m)))
     (is (= 1 (count (:conversations m))) "and it keeps a row of its own")
@@ -437,12 +443,12 @@
   (m/validate (m/schema (keyword "spend" kind) registry) x))
 
 (deftest the-model-and-its-owners-validate-as-the-design-declares-them
-  (let [in (input :conversations [(conv "a" [[1 10 1000] [2 20 2000]]) (conv "op" [[1 5 0]])
-                                  (assoc (conv "a/x" [[2 7 0]]) :kind :subagent :unit "agent/claude/a/Explore/x"
+  (let [in (input :conversations [(conv "a" [[1 10 1000] [2 20 2000]]) (conv "op" [[1 5 0]] :dir "/h/operator")
+                                  (assoc (dissoc (conv "a/x" [[2 7 0]]) :dir) :kind :subagent :unit "agent/claude/a/Explore/x"
                                          :parent "a" :agent-type "Explore" :agent-id "x")]
                   :turns [{:project "nido" :ws "ws-1" :turn "t" :unit "u" :conversation "a" :status :failed
                            :runs [{:launched-at t0 :last-write-at (at 2) :asked? true}]}]
-                  :sessions [{:conversation "op" :cwd "/h/operator" :owner {:kind :operator :clutch "c"}
+                  :sessions [{:conversation "op" :cwd "/h/operator" :owner {:kind :none}
                               :prompts [t0] :stops [(at 1)]}]
                   :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0} {:seq 2 :kind :blocker :at (at 3) :answered-at nil}]}
                   :compare {:ranges [{:from t0 :to (at 5)} {:from (at 5) :to (at 10)}]})]
@@ -471,7 +477,7 @@
                   nido.coordinator.record.workstream/session-places (constantly [])
                   nido.coordinator.record.workstream/list-ids (constantly [])
                   nido.coordinator.record.session-events/conversation-logs (fn [& _] [])
-                  nido.coordinator.record.session-events/chat-conversations (constantly [])]
+                  nido.platform.clutch/clutches (constantly [])]
       (let [in (spend/gather root now {:from (- now (* 10 min)) :to now})]
         (is (valid? "SpendInput" in) (pr-str (:errors (m/explain (m/schema :spend/SpendInput registry) in))))
         (is (seq (:conversations in)) "every conversation of the fixture logs")
@@ -501,7 +507,7 @@
                   nido.coordinator.record.workstream/session-places (constantly [])
                   nido.coordinator.record.workstream/list-ids (constantly [])
                   nido.coordinator.record.session-events/conversation-logs (fn [& _] [])
-                  nido.coordinator.record.session-events/chat-conversations (constantly [])]
+                  nido.platform.clutch/clutches (constantly [])]
       (let [in (spend/gather root now {:from (- now (* 10 min)) :to now})]
         (is (some #(and (clojure.string/starts-with? (:source %) "store ")
                         (re-find #"does not parse" (:why %)))
@@ -541,20 +547,24 @@
                   nido.coordinator.record.workstream/read-ws
                   (fn [_ _] {:entries [{:seq 1 :kind :intent :at (iso (- now (* 90 min)))}]})
                   nido.coordinator.record.session-events/conversation-logs
-                  (fn [] [{:id "conv-2" :cwd (str root "/operator") :unparsed 0 :untimed-cwd? false
+                  (fn [] [{:id "conv-2" :cwd "/elsewhere" :unparsed 0 :untimed-cwd? false
                            :events [{:event :stop :at (iso (- now (* 3 86400000)))}]}])
-                  nido.coordinator.record.session-events/chat-conversations
-                  (constantly [{:unreadable "/c/conversation.edn" :why "EOF while reading"}])]
+                  ;; conv-2's transcript records it ran in /h/operator: the first clutch's
+                  ;; operator directory, though this process acts for another.
+                  nido.platform.clutch/clutches (constantly [{:name "mothership" :home "/h"} {:name "brian" :home root}])]
       (let [in (spend/gather root now {:from (- now (* 10 min)) :to now})
             m  (spend/model in)
             owner-of (fn [c] (:owner (some #(when (= (str "agent/" c) (:unit %)) %) (:conversations m))))]
         (is (valid? "SpendInput" in) (pr-str (:errors (m/explain (m/schema :spend/SpendInput registry) in))))
-        (is (= {:role :operator :clutch "brian"} (owner-of "claude/conv-2"))
-            "the operator's clutch is the one this process acts for")
+        (is (= [{:name "mothership" :operator-dir "/h/operator"} {:name "brian" :operator-dir (str root "/operator")}]
+               (:clutches in))
+            "the machine's clutches, each by its operator directory")
+        (is (= "/h/operator" (:dir (some #(when (= "agent/claude/conv-2" (:unit %)) %) (:conversations in))))
+            "the directory the conversation's log records, read from the store")
+        (is (= {:role :operator :clutch "mothership"} (owner-of "claude/conv-2"))
+            "the operator of whichever clutch's operator directory its series names, by no record of this clutch's")
         (is (= {:role :review-judge :project "other" :ws "ws-2" :loop "L" :launch "x"} (owner-of (str "codex/" cx1)))
-            "a launch whose loop ended before the window still owns the spend placed in it")
-        (is (some #(= {:source "sessions: chat /c/conversation.edn" :why "EOF while reading"} %) (:unreadable in))
-            "a chat whose record does not read is named"))
+            "a launch whose loop ended before the window still owns the spend placed in it"))
       (let [in (spend/gather root now {:from (- now (* 10 min)) :to now :project "nido" :ws "ws-1"})]
         (is (= [["nido" "ws-1"]] (map (juxt :project :ws) (:turns in)))
             "a workstream is its project's: another project's ws-1 is not kept")
@@ -595,14 +605,17 @@
     (is (contains? (:wall-ms (first (:waste (first (:workstreams m))))) :unavailable)
         "a window wholly before the series began says so of its waste durations too")))
 
-(deftest the-operator-total-needs-the-records-that-say-whose-it-is
-  (let [m (spend/model (input :conversations [(conv "op" [[1 5 0]])]
-                              :sessions [{:conversation "op" :cwd "/h/operator" :owner {:kind :operator :clutch "c"}
-                                          :prompts [] :stops []}]
-                              :unreadable [{:source "sessions: chat /c/conversation.edn" :why "EOF"}]))
-        toks (get-in m [:operator :tokens])]
-    (is (and (seq toks) (every? :unavailable (vals toks)))
-        "a chat whose record does not read may be the operator's, so the total is not complete")))
+(deftest the-operator-total-reads-only-the-operator-s-own-sources
+  (let [total (fn [unreadable] (get-in (spend/model (input :conversations [(conv "op" [[1 5 0]] :dir "/h/operator")]
+                                                           :unreadable unreadable))
+                                       [:operator :tokens]))]
+    (doseq [src ["turns" "loops" "launches: L" "sessions" "sessions: z" "ledgers: nido/ws-1" "runs: nido/ws-1/t"]]
+      (is (= {[:input "m"] 5} (total [{:source src :why "x"}]))
+          (str "another source that could not be read leaves it whole: " src)))
+    (doseq [src ["store /s" "clutches"]]
+      (let [toks (total [{:source src :why "x"}])]
+        (is (and (seq toks) (every? :unavailable (vals toks)))
+            (str "the operator chat's own records could not be read: " src))))))
 
 (deftest a-range-s-wall-clock-is-unavailable-when-a-ledger-could-not-be-read
   (let [m (spend/model (input :conversations [(conv "a" [[1 10 1000]])]
@@ -641,7 +654,7 @@
                   nido.coordinator.record.workstream/entry-text (constantly nil)
                   nido.coordinator.record.session-events/conversation-logs
                   (fn [] [{:id "z" :cwd "/w" :events [] :unparsed 0 :untimed-cwd? false}])
-                  nido.coordinator.record.session-events/chat-conversations (constantly [])]
+                  nido.platform.clutch/clutches (constantly [])]
       (let [in (spend/gather root now {:from (- now (* 10 min)) :to now})
             m  (spend/model in)]
         (is (= ["nido/ws-old"] (keys (:ledgers in))) "an open workstream with nothing in the window; not a closed one")
@@ -710,6 +723,94 @@
                   nido.coordinator.record.workstream/read-ws
                   (fn [_ _] {:entries [{:seq 1 :kind :intent :at (str (java.time.Instant/ofEpochMilli (- now (* 60 min))))}]})
                   nido.coordinator.record.session-events/conversation-logs (fn [] [])
-                  nido.coordinator.record.session-events/chat-conversations (constantly [])]
+                  nido.platform.clutch/clutches (constantly [])]
       (is (= ["inside"] (map :turn (:turns (spend/gather root now {:from (- now (* 20 min)) :to (- now (* 10 min))}))))
           "a turn that ran wholly after the window is not of it"))))
+
+;; ── round 4: the hourly tier, lifetimes, the operator's own sources ─────────
+
+(defn- value [f] (if (map? f) (:value f) f))
+
+(defn- hourly-model
+  "The model of the hour `h0` read from the 1h tier the store aggregates `passes` — [[pass-time
+   input-tokens] …] of conversation `id`, first message at `first-msg` — into, with the pass
+   marker's own points, and `more` merged into its input."
+  [h0 id passes first-msg & {:as more}]
+  (let [unit (str "agent/claude/" id)
+        pts  (for [[t n] passes
+                   pt [{:t t :unit unit :metric :agent/input-tokens :label "m" :v n}
+                       {:t t :unit unit :metric :agent/busy-ms :v 1000}
+                       {:t t :unit unit :metric :agent/first-message-ms :v first-msg}
+                       {:t t :unit "agent-pass" :metric :agent/pass :v t}]]
+               pt)
+        bs   (#'nido.metrology.store/aggregate pts 3600000)
+        span {:tier :1h :before {}
+              :series (update-vals (group-by (juxt :unit :metric :label) bs)
+                                   (fn [xs] (mapv #(dissoc % :unit :metric :label) xs)))}]
+    (spend/model (merge (input :window {:from h0 :to (+ h0 3600000) :tier :1h}
+                               :since (- h0 (* 600 min)) :passes (mapv first passes)
+                               :conversations (#'spend/agent-series span))
+                        more))))
+
+(deftest an-hour-s-spend-is-placed-at-its-last-pass-not-at-the-hour
+  (let [h0 (* 3600000 (inc (quot t0 3600000)))
+        m  (hourly-model h0 "h" [[(+ h0 (* 10 min)) 100] [(+ h0 (* 55 min)) 200]] (+ h0 min)
+                         :turns [{:project "nido" :ws "ws-1" :turn "t" :unit "u" :conversation "h" :status :done
+                                  :runs [{:launched-at h0 :last-write-at (+ h0 (* 56 min)) :asked? false}]}]
+                         :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at (- h0 (* 60 min))}
+                                                {:seq 2 :kind :baseline :at (+ h0 (* 30 min))}]})
+        by (:by-stage (first (:workstreams m)))]
+    (is (= {:intent 100 :survey 100} (update-vals by #(value (get % [:input "m"]))))
+        "the first pass's reading at :10 is before the baseline at :30; the bucket's last pass, at :55, after it")
+    (is (= 100 (get-in by [:intent [:input "m"]])) "spend placed with no stage change since the pass before is whole")
+    (is (re-find #"approximate to the hour" (str (get-in by [:survey [:input "m"] :partial])))
+        "the stage changed between :10 and :55, so which stage that spend was in is approximate")))
+
+(deftest an-hour-two-launches-shared-is-dealt-out-and-marked-approximate
+  (let [h0 (* 3600000 (inc (quot t0 3600000)))
+        launch (fn [id round s e] {:loop "L" :launch id :conversation "f" :stage :fix :round round
+                                   :attempt :first :role :review-fixer :started-at (+ h0 (* s min))
+                                   :ended-at (+ h0 (* e min)) :outcome :answered})
+        m  (hourly-model h0 "f" [[(+ h0 (* 10 min)) 100] [(+ h0 (* 55 min)) 300]] (+ h0 min)
+                         :loops [{:project "nido" :ws "ws-1" :loop "L" :kind :diff :started-at h0
+                                  :ended-at nil :status nil}]
+                         :launches [(launch "x1" 1 5 20) (launch "x2" 2 25 50)]
+                         :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at (- h0 (* 60 min))}]})
+        row (first (:workstreams m))
+        x2  (some #(when (= "x2" (:ref %)) %) (:waste row))]
+    (is (= 100 (value (get-in x2 [:tokens [:input "m"]])))
+        "its share of what was spent from :10, when x1 still ran, to :55 — not the bucket's whole spend")
+    (is (re-find #"approximate to the hour" (str (get-in x2 [:tokens [:input "m"] :partial]))))
+    (is (= 300 (get-in row [:tokens [:input "m"]])) "the workstream holds every share: whole, and not approximate")))
+
+(deftest a-reopened-workstream-is-measured-to-its-first-end
+  (let [m (spend/model (input :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}
+                                                     {:seq 2 :kind :closed :at (at 3)}
+                                                     {:seq 3 :kind :intent :at (at 5)}
+                                                     {:seq 4 :kind :closed :at (at 8)}]}))]
+    (is (= (* 3 min) (get-in (first (:workstreams m)) [:wall-clock :span])))))
+
+(deftest a-day-s-working-time-is-clipped-to-its-workstreams-lifetimes
+  (let [turn {:project "nido" :ws "ws-1" :turn "t" :unit nil :conversation "a" :status :done :runs []}
+        day  (fn [ledger pts]
+               (let [m (spend/model (input :conversations [(conv "a" [] :points pts :first-message-at t0)]
+                                           :turns [turn] :ledgers {"nido/ws-1" ledger}))]
+                 [(get-in (first (:workstreams m)) [:wall-clock :working]) (:working-ms (first (:days m)))]))]
+    (testing "a workstream begun inside a slot counts only its part of it, as its row does"
+      (is (= [30000 30000] (day [{:seq 1 :kind :intent :at (+ t0 30000)}]
+                                [{:at (+ t0 45000) :tokens {[:input "m"] 10} :busy-ms 1000}]))))
+    (testing "activity after it closed is no working time of its day"
+      (is (= [min min] (day [{:seq 1 :kind :intent :at t0} {:seq 2 :kind :closed :at (at 2)}]
+                            [{:at (+ t0 30000) :tokens {[:input "m"] 10} :busy-ms 1000}
+                             {:at (at 5) :tokens {[:input "m"] 20} :busy-ms 2000}]))))))
+
+(deftest a-waste-duration-reads-no-session-log
+  (let [m (spend/model (input :conversations [(conv "d" [[1 40 0]])]
+                              :turns [{:project "nido" :ws "ws-1" :turn "t" :unit "u" :conversation "d"
+                                       :status :failed :runs [{:launched-at t0 :last-write-at (at 2) :asked? false}]}]
+                              :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}
+                              :unreadable [{:source "sessions: z" :why "2 of its lines do not parse"}]))
+        row (first (:workstreams m))]
+    (is (= (* 2 min) (:wall-ms (first (:waste row)))) "a session log that does not read leaves a turn's duration whole")
+    (is (contains? (get-in row [:tokens [:input "*"]]) :unavailable)
+        "while whose tokens are whose — a person's session among the owners — cannot be told")))

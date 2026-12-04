@@ -627,3 +627,35 @@
     (spit (str (fs/path tmp "2026/12/01" (str "rollout-2026-12-01T11-00-00-" id ".jsonl"))) (str meta rec))
     (is (= {:in 120 :out 20 :cr 0} (tokens (sut/agent-points {:codex tmp} nil 7) (str "agent/codex/" id) "gpt-5"))
         "r1 counted by its record though its token_count is earlier; the token_count no record covers still counts")))
+
+(deftest a-message-s-time-counts-once-as-its-tokens-do
+  (let [tmp  (str (fs/create-temp-dir))
+        dir  (str tmp "/-proj")
+        line (fn [id ts] (str "{\"type\": \"assistant\", \"timestamp\": \"" ts "\", \"message\": {\"id\": \"" id
+                              "\", \"model\": \"m\", \"usage\": {\"input_tokens\": 1}}}\n"))
+        two  (str (line "msg_A" "2026-12-01T10:00:00.000Z") (line "msg_B" "2026-12-01T10:01:00.000Z"))]
+    (try
+      (fs/create-dirs (str dir "/c/subagents"))
+      (spit (str dir "/c.jsonl") two)
+      (spit (str dir "/c/subagents/agent-x.jsonl") two)
+      (let [pts (sut/agent-points {:claude tmp} nil 9)]
+        (is (= 60000 (v pts "agent/claude/c/unknown/x" :agent/busy-ms)) "the subagent whose messages they are")
+        (is (= 0 (v pts "agent/claude/c" :agent/busy-ms)) "the parent, whose copies the subagent claimed, none")
+        (is (= 60000 (v pts "agent/claude/c" :agent/conversation-busy-ms))
+            "so the conversation is busy for the minute once, not twice"))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-conversation-s-first-message-names-the-directory-it-ran-in
+  (is (= (at "2026-12-01T09:00:00.000Z") (v agents "agent/claude/conv-2" :agent/first-message-ms "/h/operator"))
+      "the directory conv-2's transcript records it ran in, as the label of its first message's time")
+  (let [tmp (str (fs/create-temp-dir))
+        id  "0199aaaa-bbbb-cccc-dddd-eeeeffff0042"]
+    (try
+      (fs/create-dirs (str tmp "/2026"))
+      (spit (str tmp "/2026/rollout-2026-12-01T10-00-00-" id ".jsonl")
+            (str "{\"timestamp\": \"2026-12-01T10:00:00.000Z\", \"type\": \"session_meta\", \"payload\": {\"id\": \"" id "\", \"cwd\": \"/w/x\"}}\n"
+                 "{\"timestamp\": \"2026-12-01T10:00:01.000Z\", \"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": {\"total_token_usage\": {\"total_tokens\": 5}, \"last_token_usage\": {\"input_tokens\": 5, \"output_tokens\": 0}}}}\n"))
+      (is (= (at "2026-12-01T10:00:01.000Z")
+             (v (sut/agent-points {:codex tmp} nil 9) (str "agent/codex/" id) :agent/first-message-ms "/w/x"))
+          "a Codex rollout's session_meta names it")
+      (finally (fs/delete-tree tmp)))))

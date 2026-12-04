@@ -81,13 +81,13 @@
    :agent/output-tokens        {:layer :agent :kind :counter :uom "tokens" :label "the model that spent them" :source "Claude transcripts: message.usage output_tokens, once per message id; Codex rollouts: output_tokens (reasoning included)"}
    :agent/cache-read-tokens    {:layer :agent :kind :counter :uom "tokens" :label "the model that spent them" :source "Claude transcripts: message.usage cache_read_input_tokens; Codex rollouts: cached_input_tokens"}
    :agent/cache-write-tokens   {:layer :agent :kind :counter :uom "tokens" :label "the model that spent them" :source "Claude transcripts: message.usage cache_creation_input_tokens; Codex rollouts: cache_write_input_tokens, where the rollout carries it"}
-   :agent/busy-ms              {:layer :agent :kind :counter :uom "ms" :source "the conversation's message timestamps, in time order: the sum of every gap between consecutive ones shorter than 5 minutes"}
+   :agent/busy-ms              {:layer :agent :kind :counter :uom "ms" :source "the conversation's message timestamps, one per message id, in time order: the sum of every gap between consecutive ones shorter than 5 minutes"}
    :agent/conversation-input-tokens       {:layer :agent :kind :counter :uom "tokens" :source "under the conversation's unit: the input tokens of every unit of the conversation, its subagents' included, every model summed — each message once, by its id, across all of its files"}
    :agent/conversation-output-tokens      {:layer :agent :kind :counter :uom "tokens" :source "as :agent/conversation-input-tokens, of output tokens"}
    :agent/conversation-cache-read-tokens  {:layer :agent :kind :counter :uom "tokens" :source "as :agent/conversation-input-tokens, of cache-read tokens"}
    :agent/conversation-cache-write-tokens {:layer :agent :kind :counter :uom "tokens" :source "as :agent/conversation-input-tokens, of cache-write tokens"}
    :agent/conversation-busy-ms {:layer :agent :kind :counter :uom "ms" :source "under the conversation's unit: the busy ms of every unit of the conversation, its subagents' included, summed"}
-   :agent/first-message-ms     {:layer :agent :kind :gauge :uom "epoch ms" :source "the conversation's earliest message timestamp"}
+   :agent/first-message-ms     {:layer :agent :kind :gauge :uom "epoch ms" :label "the directory the conversation's log records it ran in, where it records one" :source "the conversation's earliest message timestamp; Claude transcripts' first cwd, Codex rollouts' session_meta cwd"}
    :agent/pass                 {:layer :agent :kind :gauge :uom "epoch ms" :source "one point per :agents pass, under unit agent-pass, whose value is the pass's own time"}})
 
 (defn ^{:malli/schema [:=> [:cat] :map]}
@@ -470,15 +470,27 @@
 ;; conversation costs the pass its new lines alone; a cold process reads every file from its start
 ;; and folds the same lines to the same values.
 
+(defn- earliest
+  "`times` ({message-id epoch-ms}) with message `id` at `ts`, the earlier where it is already held:
+   a message written across several lines, or held by several files, has one time."
+  [times id ts]
+  (update times id #(if % (min % ts) ts)))
+
 (defn- fold-claude
-  "A Claude transcript's line folded into {:msgs {message-id usage} :ts [epoch-ms …]}: a user or
-   assistant record's time, and an assistant record's usage under its message id — the
-   `<synthetic>` model's never."
+  "A Claude transcript's line folded into {:msgs {message-id usage} :times {message-id epoch-ms}
+   :cwd dir}: a user or assistant record's time under its message's id — an assistant record's
+   message id, a user record's uuid — so a message repeated across lines has one time; an
+   assistant record's usage under its message id — the `<synthetic>` model's never; and the
+   first directory a record names it ran in."
   [acc o _ord _path]
   (let [ty (get o "type")
         msg (get o "message")
         ts (epoch-ms (get o "timestamp"))
-        acc (cond-> acc (and ts (#{"user" "assistant"} ty)) (update :ts conj ts))]
+        mid (or (when (map? msg) (let [i (get msg "id")] (when (string? i) i))) (get o "uuid") [ty ts])
+        cwd (get o "cwd")
+        acc (cond-> acc
+              (and ts (#{"user" "assistant"} ty)) (update :times earliest mid ts)
+              (and (nil? (:cwd acc)) (string? cwd) (not (str/blank? cwd))) (assoc :cwd cwd))]
     (if (and (= "assistant" ty) (map? msg) (string? (get msg "id")) (map? (get msg "usage"))
              (not= "<synthetic>" (get msg "model")))
       (let [u (get msg "usage")]
@@ -504,8 +516,10 @@
      :cache-write cw}))
 
 (defn- fold-codex
-  "A Codex rollout's line folded into {:id :model :first-model :records {response-id usage} :fallback {total
-   usage} :last-total :ts [epoch-ms …]}: each response's usage record — by its response id, or
+  "A Codex rollout's line folded into {:id :cwd :model :first-model :records {response-id usage} :fallback {total
+   usage} :last-total :times {message-key epoch-ms}}: each line's time under what names it — its
+   payload's id or response id, else its type and time — so a line two rollouts both hold has one
+   time; the directory its session_meta names; each response's usage record — by its response id, or
    one with none by its time and usage, so a record two rollouts both hold counts once — and each
    token_count's last usage where its running total moved, by that running total, so a
    token_count two rollouts of one conversation both hold counts once; each with the :at of its
@@ -514,10 +528,13 @@
   (let [ty (get o "type")
         p (let [p (get o "payload")] (if (map? p) p {}))
         ts (epoch-ms (get o "timestamp"))
-        acc (cond-> acc (and ts (#{"response_item" "event_msg" "token_usage_record"} ty)) (update :ts conj ts))]
+        mid (or (let [i (or (get p "id") (get p "response_id"))] (when (string? i) i)) [ty (get p "type") ts])
+        acc (cond-> acc (and ts (#{"response_item" "event_msg" "token_usage_record"} ty)) (update :times earliest mid ts))]
     (cond
       (= "session_meta" ty)
-      (update acc :id #(or % (get p "id") (get p "session_id")))
+      (-> acc
+          (update :id #(or % (get p "id") (get p "session_id")))
+          (update :cwd #(or % (let [c (get p "cwd")] (when (and (string? c) (not (str/blank? c))) c)))))
 
       (= "turn_context" ty)
       (cond-> acc (string? (get p "model")) (-> (assoc :model (get p "model"))
@@ -541,8 +558,8 @@
       :else acc)))
 
 (def ^:private folds
-  {:claude {:fold fold-claude :empty {:msgs {} :ts []}}
-   :codex  {:fold fold-codex :empty {:id nil :model nil :records {} :fallback {} :last-total nil :ts []}}})
+  {:claude {:fold fold-claude :empty {:msgs {} :times {} :cwd nil}}
+   :codex  {:fold fold-codex :empty {:id nil :cwd nil :model nil :records {} :fallback {} :last-total nil :times {}}}})
 
 (defn- fold-lines
   "`acc` with every complete line of `bytes` folded in by `fold`, line ordinals from `line`; a
@@ -628,9 +645,12 @@
    token summed — a point for every kind and model any of `held`, the usages the unit's own files
    carry, carries, 0 where none of `usages`, those counted under it now, does, so a counter whose
    messages another unit claimed reads 0 rather than keeping its last value; no point for a kind
-   and model none of `held` carries — and, where it has any time, its busy milliseconds and its
-   first message's time."
-  [unit held usages ts t]
+   and model none of `held` carries — and, where its own files hold any time (`held-ts`), its busy
+   milliseconds over `ts`, the times of the messages counted under it, and its first message's
+   time, labelled `dir`, the directory its log records it ran in, where one does. Each holds one
+   time per message, so busy time, like tokens, counts a message once: a unit whose messages
+   another claimed reads 0 busy rather than keeping its last value."
+  [unit held usages held-ts ts dir t]
   (let [ts (sort ts)
         label #(or (:model %) "unknown")
         now (group-by label usages)]
@@ -640,10 +660,10 @@
                        [:cache-read :agent/cache-read-tokens] [:cache-write :agent/cache-write-tokens]]
            :when (some k hs)]
        (assoc (point unit metric t (reduce + 0 (keep k (get now model)))) :label model))
-     (when (seq ts)
+     (when (seq held-ts)
        [(point unit :agent/busy-ms t
-               (reduce + (keep (fn [[a b]] (let [g (- b a)] (when (< g busy-gap) g))) (partition 2 1 ts))))
-        (point unit :agent/first-message-ms t (first ts))]))))
+               (reduce + 0 (keep (fn [[a b]] (let [g (- b a)] (when (< g busy-gap) g))) (partition 2 1 ts))))
+        (cond-> (point unit :agent/first-message-ms t (apply min held-ts)) dir (assoc :label dir))]))))
 
 (defn- mtime [p] (.lastModified (java.io.File. (str p))))
 
@@ -700,21 +720,29 @@
                           (catch Exception _ (:data (get @file-cache p)))))
         subs (for [[agent-id p] (sort-by key subagents)]
                [agent-id p (read p)])
-        [sub-units claimed]
-        (reduce (fn [[acc claimed] [agent-id p d]]
+        ;; A message's time goes where its usage goes: to the first subagent holding its id, and
+        ;; to the parent only when no subagent does — so busy time, like tokens, counts it once.
+        [sub-units claimed claimed-t]
+        (reduce (fn [[acc claimed claimed-t] [agent-id p d]]
                   (if d
-                    (let [mine (apply dissoc (:msgs d) claimed)]
-                      [(conj acc [(subagent-unit :claude id (agent-type p) agent-id) (vals (:msgs d)) (vals mine) (:ts d)])
-                       (into claimed (keys mine))])
-                    [acc claimed]))
-                [[] #{}] subs)
+                    (let [mine (apply dissoc (:msgs d) claimed)
+                          mine-t (apply dissoc (:times d) claimed-t)]
+                      [(conj acc [(subagent-unit :claude id (agent-type p) agent-id) (vals (:msgs d)) (vals mine)
+                                  (vals (:times d)) (vals mine-t) nil])
+                       (into claimed (keys mine))
+                       (into claimed-t (keys mine-t))])
+                    [acc claimed claimed-t]))
+                [[] #{} #{}] subs)
         mains (keep read main)
         all  (apply merge-with merge-usage {} (map :msgs mains))
         msgs (apply dissoc all claimed)
+        all-t (apply merge-with min {} (map :times mains))
+        times (apply dissoc all-t claimed-t)
         units (cond-> sub-units
-                (seq mains) (conj [(conversation-unit :claude id) (vals all) (vals msgs) (mapcat :ts mains)]))]
+                (seq mains) (conj [(conversation-unit :claude id) (vals all) (vals msgs) (vals all-t) (vals times)
+                                   (some :cwd mains)]))]
     (with-conversation-totals (conversation-unit :claude id)
-      (mapcat (fn [[unit held usages ts]] (conversation-points unit held usages ts t)) units)
+      (mapcat (fn [[unit held usages held-ts ts dir]] (conversation-points unit held usages held-ts ts dir t)) units)
       t)))
 
 (def ^:private rollout-id-re
@@ -758,7 +786,8 @@
                           (sort-by (juxt #(or (:at %) 0) usage-identity)
                                    (vals (apply merge {} (map :fallback ds))))))]
     (when (seq ds)
-      (let [held (concat (vals records) (mapcat (comp vals :fallback) ds))]
+      (let [held (concat (vals records) (mapcat (comp vals :fallback) ds))
+            times (vals (apply merge-with min {} (map :times ds)))]
         ;; held: every usage the rollouts carry, covered token_counts included, and each one no
         ;; model named under "unknown" too, so a label a pass counted under reads 0 when its
         ;; usage is counted under another.
@@ -766,7 +795,7 @@
           (conversation-points (conversation-unit :codex id)
                                (concat (map fill held) (filter (comp nil? :model) held))
                                (map fill (concat (vals records) fallback))
-                               (mapcat :ts ds) t)
+                               times times (some :cwd ds) t)
           t)))))
 
 (defn ^{:malli/schema [:=> [:cat [:map [:claude {:optional true} :string] [:codex {:optional true} :string]]

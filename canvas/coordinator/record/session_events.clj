@@ -38,8 +38,4 @@
      its events, how many of its lines did not parse, the directory of its last event naming one,
      and whether that event's time does not read."
     {:signature [:=> [:catn] [:vector :map]]
-     :delegates [clutch/resolve-home-refs]})
-  (Operation chat-conversations
-    "Every conversation a dashboard chat recorded running, with the directory it ran in — what
-     ties an operator's conversation, which reports no session events, to the operator directory."
-    {:signature [:=> [:catn] [:vector :map]]}))
+     :delegates [clutch/resolve-home-refs]}))

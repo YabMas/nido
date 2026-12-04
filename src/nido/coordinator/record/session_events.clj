@@ -150,23 +150,3 @@
               :untimed-cwd? (boolean (and ev (nil? (try (java.time.Instant/parse (str (:at ev)))
                                                          (catch Exception _ nil)))))})))))
 
-(defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
-  chat-conversations
-  "Every conversation a dashboard chat recorded running, as {:id :cwd} — what ties an
-   operator's conversation, which reports no session events, to the directory it ran in. Read from
-   each chat's own directory under side-chats/: its conversation.edn names the conversation and
-   its cwd. A chat whose file is absent names none; one whose file exists but does not read, or
-   names no conversation, answers {:unreadable <path> :why …} in its place, so a reader can say
-   which chat's owner it could not tell."
-  []
-  (let [dir (fs/path (cstate/nido-root) "side-chats")]
-    (if-not (fs/directory? dir)
-      []
-      (vec (for [chat (fs/list-dir dir)
-                 :let [f (fs/path chat "conversation.edn")]
-                 :when (fs/exists? f)
-                 :let [[c why] (try [(edn/read-string (slurp (str f))) nil]
-                                    (catch Exception e [nil (or (ex-message e) (.getSimpleName (class e)))]))]]
-             (if (and (map? c) (string? (:acp-session-id c)))
-               {:id (:acp-session-id c) :cwd (:cwd c)}
-               {:unreadable (str f) :why (or why "it names no :acp-session-id")}))))))

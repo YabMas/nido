@@ -10,13 +10,14 @@
 
    HIDES the on-disk layout, the segment files and their rotation, how a tier's buckets are
    aggregated (min, max, sum, count, last, and the first reading with the time of the point it was
-   read from, per series — unit, metric and label — marked partial where what it folds is), and when an expired segment is removed. Nothing is rewritten: a point is appended once, and a tier bucket is appended once it
+   read from, per series — unit, metric and label — marked partial where what it folds is), when an expired segment is removed, and which clutch's store on a machine keeps the agent conversations' series. Nothing is rewritten: a point is appended once, and a tier bucket is appended once it
    closes — never while a pass that began in it is still being read.
 
-   Outside, the collector reads each pass through holding-open and then calls downsample!; the
-   show task reads read-window and latest; the throughput reading reads events and read-series;
-   the machine read model reads read-span, events and tiers — each tier's bucket width and
-   retention; the spend read model reads read-span. units has no caller outside it, and append!
+   Outside, the collector reads each pass through holding-open and then calls downsample!, and
+   asks agents-clutch? whether to run the :agents pass; the show task reads read-window and
+   latest; the throughput reading reads events and read-series; the machine read model reads
+   read-span, events and tiers — each tier's bucket width and retention; the spend read model
+   reads read-span from the store agent-store-root names. units has no caller outside it, and append!
    is holding-open's internal step."
   (Operation append!
     "Append one pass: its kind, its time, what it covered and the points it read. Unit lifecycle
