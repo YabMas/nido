@@ -561,6 +561,28 @@
             "pass 2 reads it, though it has not changed since pass 1"))
       (finally (fs/delete-tree tmp)))))
 
+(deftest a-log-root-or-directory-that-cannot-be-listed-fails-the-pass
+  ;; fs/glob reads a root it cannot stat as no directory, and skips a directory it cannot list,
+  ;; without a word: a pass that answered then would move its watermark past the logs it missed.
+  (let [tmp (str (fs/create-temp-dir))]
+    (try
+      (fs/copy-tree (str fx "/agents") tmp)
+      (let [roots {:claude (str tmp "/claude")}
+            proj  (fs/path tmp "claude/-proj-b")]
+        (is (= ["agent-pass"] (map :unit (sut/agent-points {:claude (str tmp "/absent")} nil 9)))
+            "a root known to be absent holds nothing")
+        (fs/set-posix-file-permissions proj "---------")
+        (try
+          (is (thrown? Exception (sut/agent-points roots nil 9)) "a directory under it that does not list")
+          (finally (fs/set-posix-file-permissions proj "rwxr-xr-x")))
+        (fs/set-posix-file-permissions tmp "---------")
+        (try
+          (is (thrown? Exception (sut/agent-points roots nil 9)) "a root that cannot be told to exist")
+          (finally (fs/set-posix-file-permissions tmp "rwxr-xr-x")))
+        (is (contains? (set (map :unit (sut/agent-points roots nil 9))) "agent/claude/conv-2")
+            "and once it lists, the pass reads it"))
+      (finally (fs/delete-tree tmp)))))
+
 (deftest a-conversation-a-file-of-which-does-not-read-and-was-never-read-answers-nothing
   ;; A process that restarted, or a cache that dropped the file, has no last reading of it: the
   ;; conversation's counters without that file's messages would be lower than those kept, and

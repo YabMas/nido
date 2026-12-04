@@ -1151,9 +1151,11 @@
         [since e-since] (if span (attempt (str "store " sroot) #(first-pass sroot now)) [nil nil])
         ;; A bucketed tier lags the passes it aggregates: what it does not hold yet is told.
         [held e-held]   (if span (attempt (str "store " sroot) #(held-to sroot span from to)) [nil nil])
-        ;; A log file the :agents pass could not read leaves its conversation's spend out of the
-        ;; store, or kept as it last read: the store is not every conversation's whole spend.
-        [unread-logs e-logs] (if sroot (attempt (str "store " sroot) #(store/agents-unread sroot)) [nil nil])
+        ;; What the :agents passes could not read leaves spend out of the store: a log file whose
+        ;; read failed — its conversation's spend missing, or kept as it last read — or, while the
+        ;; passes fail outright, everything spent since the first of them, which a window ending
+        ;; before it does not hold.
+        [unread-rec e-logs] (if sroot (attempt (str "store " sroot) #(store/agents-unread sroot)) [nil nil])
         ;; The conversations with spend placed in the window: a point before it alone is no spend
         ;; of it, and admits no record into it.
         conv-ids (set (keep #(when (seq (:points %)) (:conversation %)) convs))
@@ -1256,9 +1258,13 @@
              :ledgers (into {} (keep (fn [[k [v _]]] (when v [k v]))) ledgers)
              :unreadable (vec (concat (remove nil? [e-root e-store e-parse e-since e-held e-logs e-proj e-turns e-places e-sess e-clutches e-loops e-list])
                                       unreadable
-                                      (for [p (sort unread-logs)]
+                                      (for [p (sort (:paths unread-rec))]
                                         {:source (str "store: " p)
                                          :why "the :agents pass could not read it, so its conversation's spend is missing or stale"})
+                                      (when-let [{:keys [at why]} (:failed unread-rec)]
+                                        (when (> to at)
+                                          [{:source "store: :agents pass"
+                                            :why (str "it has failed since " (iso at) ", so spend since then is not in the store: " why)}]))
                                       untimed
                                       unread
                                       (:unreadable sess-data)

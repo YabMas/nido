@@ -123,6 +123,26 @@
                 "the next process reads it, though it has not changed since the store's newest pass")
             (finally (stop!))))))))
 
+(deftest an-agents-pass-that-fails-is-kept-until-one-is-kept
+  (with-tmp [root]
+    (let [outcome (atom :fail)]
+      (with-redefs [sample/sample! (fn [kind _]
+                                     (case @outcome
+                                       :fail {:failed kind :at 100 :why "AccessDeniedException: projects"}
+                                       :throw (throw (ex-info "append exploded" {}))
+                                       :ok {:kind :agents :at 300 :covered #{} :unread #{"/x.jsonl"}
+                                            :points [{:unit "agent-pass" :metric :agent/pass :t 300 :v 300}]}))]
+        (sut/collect! :agents 100 {:root root})
+        (is (= {:paths #{} :failed {:at 100 :why "AccessDeniedException: projects"}} (store/agents-unread root))
+            "a pass that failed outright is kept, so a reader tells its spend is not in the store")
+        (reset! outcome :throw)
+        (is (:failed (sut/collect! :agents 200 {:root root})))
+        (is (= 100 (get-in (store/agents-unread root) [:failed :at])) "since the first of the failures")
+        (is (re-find #"append exploded" (get-in (store/agents-unread root) [:failed :why])) "why the newest failed")
+        (reset! outcome :ok)
+        (sut/collect! :agents 300 {:root root})
+        (is (= {:paths #{"/x.jsonl"}} (store/agents-unread root)) "a pass kept clears the failure")))))
+
 (deftest an-agents-pass-reads-what-changed-since-the-last-one-kept
   (with-tmp [root]
     (let [t0 (- (System/currentTimeMillis) (* 5 60000))
@@ -130,7 +150,7 @@
           quiet {:fast 100000 :jvm 100000 :pg 100000 :dirs 100000}]
       (store/append! root {:kind :agents :at t0 :covered #{"agent-pass"}
                            :points [{:unit "agent-pass" :metric :agent/pass :t t0 :v 1}]})
-      (#'sut/keep-unread! root #{})
+      (#'sut/keep-unread! root #{} nil)
       (with-redefs [sample/sample! (fn [kind opts]
                                      (if (= :agents kind)
                                        (do (swap! sinces conj (:since-ms opts))

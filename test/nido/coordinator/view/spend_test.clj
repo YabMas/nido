@@ -674,7 +674,7 @@
         t1    (- now (* 5 min))]
     (nido.metrology.store/append! sroot {:kind :agents :at t1 :covered #{}
                                          :points [{:unit "agent-pass" :metric :agent/pass :t t1 :v t1}]})
-    (nido.metrology.store/keep-agents-unread! sroot ["/p/proj/c.jsonl"])
+    (nido.metrology.store/keep-agents-unread! sroot {:paths #{"/p/proj/c.jsonl"}})
     (with-redefs [nido.metrology.store/agent-store-root (constantly sroot)
                   nido.platform.project/list-projects (constantly {:nido {}})
                   nido.coordinator.record.turns/turns (constantly [])
@@ -689,6 +689,32 @@
         (is (re-find #"c\.jsonl" (str (get-in m [:unattributed :tokens [:input "*"] :unavailable])))
             "a conversation whose log did not read is no spend: the figure says what it lacks")
         (is (re-find #"c\.jsonl" (str (get-in m [:operator :tokens [:input "*"] :unavailable]))))))))
+
+(deftest gather-lists-an-agents-pass-failing-outright-for-a-window-after-it-began
+  (let [root  (str (babashka.fs/create-temp-dir))
+        sroot (str (babashka.fs/path root "metrology"))
+        now   (System/currentTimeMillis)
+        t1    (- now (* 20 min))
+        failed-at (- now (* 8 min))]
+    (nido.metrology.store/append! sroot {:kind :agents :at t1 :covered #{}
+                                         :points [{:unit "agent-pass" :metric :agent/pass :t t1 :v t1}]})
+    (nido.metrology.store/keep-agents-unread! sroot {:paths #{} :failed {:at failed-at :why "AccessDeniedException: /c"}})
+    (with-redefs [nido.metrology.store/agent-store-root (constantly sroot)
+                  nido.platform.project/list-projects (constantly {:nido {}})
+                  nido.coordinator.record.turns/turns (constantly [])
+                  nido.coordinator.record.records/loops (constantly {})
+                  nido.coordinator.record.workstream/session-places (constantly [])
+                  nido.coordinator.record.workstream/list-ids (constantly [])
+                  nido.coordinator.record.session-events/conversation-logs (fn [& _] [])
+                  nido.platform.clutch/clutches (constantly [])]
+      (let [in (spend/gather root now {:from (- now (* 30 min)) :to now})]
+        (is (some #(and (= "store: :agents pass" (:source %)) (re-find #"AccessDenied" (:why %))) (:unreadable in))
+            (pr-str (:unreadable in)))
+        (is (re-find #"AccessDenied" (str (get-in (spend/model in) [:unattributed :tokens [:input "*"] :unavailable])))
+            "spend the failing passes never read is no measured zero"))
+      (is (not-any? #(= "store: :agents pass" (:source %))
+                    (:unreadable (spend/gather root now {:from (- now (* 30 min)) :to (- now (* 10 min))})))
+          "a window that ended before the passes failed holds what they read"))))
 
 (deftest gather-lists-a-store-row-that-does-not-parse
   (let [root  (str (babashka.fs/create-temp-dir))

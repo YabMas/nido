@@ -30,16 +30,32 @@
 
 (defn- warn [& xs] (binding [*out* *err*] (apply println "nido collector:" xs) (flush)))
 
-(defn- keep-unread!
-  "Write `paths` as the store at `root`'s unread agent log files, whole or not at all."
-  [root paths]
-  (store/keep-agents-unread! root (vec paths)))
+(defn- kept-record
+  "What the store at `root` keeps of what its :agents passes could not read — {:paths :failed} —
+   or nil where that is not known: no record, or one that does not read."
+  [root]
+  (try (store/agents-unread root) (catch Exception _ nil)))
 
 (defn- kept-unread
   "The agent log files whose read had failed as of the newest :agents pass the store at `root`
-   holds, or nil where that is not known — no record, or one that does not read."
+   holds, or nil where that is not known."
   [root]
-  (try (store/agents-unread root) (catch Exception _ nil)))
+  (:paths (kept-record root)))
+
+(defn- keep-unread!
+  "Write `paths` as the store at `root`'s unread agent log files, whole or not at all, with
+   `failed` — the outright failure the passes are in, or nil once one is kept."
+  [root paths failed]
+  (store/keep-agents-unread! root {:paths (set paths) :failed failed}))
+
+(defn- keep-failed!
+  "Keep in the store at `root` that the :agents pass `r` failed outright: why, since the first
+   failure of the run it belongs to, beside every file whose read had failed by then — so a
+   reader of the store tells the spend it holds from the spend it never read."
+  [root opts r]
+  (let [k (kept-record root)]
+    (keep-unread! root (into (set (:paths k)) (:unread opts))
+                  {:at (or (get-in k [:failed :at]) (:at r)) :why (str (:why r))})))
 
 (defn ^{:malli/schema [:=> [:cat :keyword :int :map] :any]}
   collect!
@@ -53,21 +69,30 @@
    whose read still fails — is kept in the store before the pass is appended, together with
    `(:unread opts)`, and alone once it is: whenever the store holds a pass, it holds every file whose
    read had failed by then, so no restart reads past one. A pass whose :unread cannot be kept is
-   answered failed and appends nothing."
+   answered failed and appends nothing. An :agents pass answered failed, however it failed, is
+   kept in the store too — since when the passes have failed and why — until a pass is kept."
   [pass now opts]
   (let [root (or (:root opts) (store-root))
         agents? (= :agents pass)
-        r (store/holding-open root now
-                              #(let [r (sample/sample! pass opts)]
-                                 (if (and agents? (not (:failed r)))
-                                   (try (keep-unread! root (into (set (:unread opts)) (:unread r))) r
-                                        (catch Exception e
-                                          {:failed pass :at (:at r)
-                                           :why (str "could not keep its unread files: " (ex-message e))}))
-                                   r)))]
-    (when (and agents? (not (:failed r)))
-      ;; a failure here leaves the union written above: files read again, never one skipped
-      (try (keep-unread! root (:unread r)) (catch Exception e (warn "agents unread not narrowed —" (ex-message e)))))
+        r (try (store/holding-open root now
+                                   #(let [r (sample/sample! pass opts)]
+                                      (if (and agents? (not (:failed r)))
+                                        (try (keep-unread! root (into (set (:unread opts)) (:unread r))
+                                                           (:failed (kept-record root)))
+                                             r
+                                             (catch Exception e
+                                               {:failed pass :at (:at r)
+                                                :why (str "could not keep its unread files: " (ex-message e))}))
+                                        r)))
+               (catch Throwable e
+                 {:failed pass :at now :why (str (.getSimpleName (class e)) ": " (ex-message e))}))]
+    (if (:failed r)
+      (when agents?
+        (try (keep-failed! root opts r) (catch Exception e (warn "agents pass failure not kept —" (ex-message e)))))
+      (when agents?
+        ;; a pass kept clears the failure; a failure here leaves the union written above: files
+        ;; read again, never one skipped
+        (try (keep-unread! root (:unread r) nil) (catch Exception e (warn "agents unread not narrowed —" (ex-message e))))))
     (when (and (= :fast pass) (not (:failed r))) (store/downsample! root now))
     r))
 

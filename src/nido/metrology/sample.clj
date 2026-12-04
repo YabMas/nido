@@ -683,10 +683,31 @@
     (if (pos? m) (> m since-ms) (not (absent? p)))))
 
 (defn- glob
-  "The paths under `root` matching `pat`; none where `root` is no directory. A listing that fails
-   throws, failing the pass, so its watermark is not moved past files it never saw."
+  "The files under `root` whose path relative to it matches glob `pat`, hidden ones skipped and
+   links below `root` not followed, as `fs/glob` would answer them — a link at `root` itself
+   followed, which `fs/glob` reads as empty; none only where `root` is known not to exist
+   (`absent?`). A root that cannot be told to exist, cannot be listed or is no directory, and any
+   directory under it that cannot be listed, throws, failing the pass, so its watermark is not
+   moved past files it never saw — `fs/glob` skips such a directory without a word."
   [root pat]
-  (when (fs/directory? root) (mapv str (fs/glob root pat))))
+  (when-not (absent? root)
+    (when-not (fs/directory? root)
+      (throw (java.io.IOException. (str root " is no directory it can list"))))
+    ;; walked from where a link at the root leads, links below it not followed, each path
+    ;; answered under `root` as given
+    (let [base (fs/real-path root)
+          m    (.getPathMatcher (java.nio.file.FileSystems/getDefault) (str "glob:" pat))
+          hits (transient [])]
+      (fs/walk-file-tree base
+                         {:pre-visit-dir (fn [d _] (if (and (not= d base) (fs/hidden? d)) :skip-subtree :continue))
+                          :visit-file (fn [f _]
+                                        (let [rel (.relativize base f)]
+                                          (when (and (not (fs/hidden? f)) (.matches m rel))
+                                            (conj! hits (str (fs/path root rel)))))
+                                        :continue)
+                          :visit-file-failed (fn [_ ex] (throw ex))
+                          :post-visit-dir (fn [_ ex] (if ex (throw ex) :continue))})
+      (persistent! hits))))
 
 (def ^:private unread
   "The log files — transcripts, subagents' files and their .meta.json, rollouts — whose last read
