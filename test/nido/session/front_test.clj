@@ -5,15 +5,19 @@
   (:require
    [babashka.fs :as fs]
    [babashka.process]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.admission :as admission]
    [nido.platform.core :as core]
    [nido.session.cold-starts :as cold-starts]
+   [nido.session.engine :as engine]
    [nido.session.failure :as failure]
    [nido.session.front :as front]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.services.eval :as eval-svc]
+   [nido.session.services.postgresql :as pg]
    [nido.session.services.process :as process]
+   [nido.session.shared-pg :as shared]
    [nido.session.state :as state])
   (:import
    [java.net ServerSocket Socket UnixDomainSocketAddress StandardProtocolFamily]
@@ -812,3 +816,159 @@
             (is (not-any? #(and (vector? %) (= :failure (first %))) @log)
                 "asking the scope for its lease is not kept as a failed start")))
         (finally (cleanup fx))))))
+
+;; ---------------------------------------------------------------------------
+;; A shared runtime's on-demand start advances the shared cluster first
+;; ---------------------------------------------------------------------------
+
+;; Failure 20261204T142423796-8b501a92 (phoned home as defect-bf6837b006ca677abb71b0ff): brian
+;; #6743 restamped V20251125171700 as V20261204090000 on main while a shared runtime was up; its
+;; JVM was stopped as idle, and the next byte's start ran the app's Flyway against a history that
+;; still named the old version, which re-ran the migration's DDL on the shared cluster.
+
+(def ^:private foo-body "CREATE TABLE brian.foo (id int);\n")
+
+(defn- fake-cluster
+  "A shared cluster whose history holds `applied` (version → description) for `foo-body`, and a
+   main@origin whose migration files are `@main`. `:redefs` stand its psql, jj and lock in for
+   the advance's; `:flyway!` is the app's Flyway at its start, which applies every main migration
+   its history lacks and fails, as Postgres does, on a table that already exists."
+  [applied]
+  (let [checksum (let [f (fs/create-temp-file)]
+                   (spit (str f) foo-body)
+                   (try (pg/flyway-checksum (str f)) (finally (fs/delete f))))
+        history  (atom (into {} (for [[v d] applied] [v {:checksum checksum :description d}])))
+        tables   (atom (if (seq applied) #{"foo"} #{}))
+        main     (atom [])
+        version  #(parse-long (second (re-find #"^V(\d+)__" %)))
+        desc     #(-> % (str/replace #"^V\d+__" "") (str/replace #"\.sql$" "") (str/replace "_" " "))]
+    {:history history
+     :main    main
+     :flyway! (fn []
+                (doseq [f @main :let [v (version f)] :when (not (contains? @history v))]
+                  (when (contains? @tables "foo")
+                    (throw (ex-info (str "Migration " f " failed: ERROR: relation \"foo\" already exists") {})))
+                  (swap! tables conj "foo")
+                  (swap! history assoc v {:checksum checksum :description (desc f)})))
+     :redefs  {#'shared/ensure-up!                (fn [_ _] {:port 7450})
+               #'shared/with-lock                 (fn [_ f] (f))
+               #'shared/shared-applied-history    (fn [_] {:versions (set (keys @history)) :rank (count @history)})
+               #'shared/list-main-migration-files (fn [_] @main)
+               #'shared/materialize-one!          (fn [_ dest f] (spit (str (fs/path dest f)) foo-body) f)
+               #'pg/find-pg-bin-dir               (constantly "/usr/bin")
+               #'engine/source-project-root       (fn [_] "/src/brian")
+               #'babashka.process/shell
+               (fn [_opts & args]
+                 (let [sql (last args)]
+                   (cond
+                     (str/starts-with? sql "select version, checksum")
+                     {:exit 0 :err ""
+                      :out (str/join "\n" (for [[v {:keys [checksum description]}] @history]
+                                            (str v "\u001f" checksum "\u001f" description)))}
+
+                     (str/starts-with? sql "UPDATE brian.flyway_schema_history")
+                     (let [[_ to from] (re-find #"SET version = '(\d+)'.*WHERE version = '(\d+)'" sql)]
+                       (swap! history (fn [h] (-> h (dissoc (parse-long from))
+                                                  (assoc (parse-long to) (get h (parse-long from))))))
+                       {:exit 0 :out "" :err ""})
+
+                     (str/includes? sql "CREATE TABLE brian.foo")
+                     (if (contains? @tables "foo")
+                       {:exit 1 :out "" :err "ERROR:  relation \"foo\" already exists"}
+                       (let [[_ v] (re-find #"VALUES \(\d+, '(\d+)'" sql)]
+                         (swap! tables conj "foo")
+                         (swap! history assoc (parse-long v) {:checksum 0 :description "add foo"})
+                         {:exit 0 :out "" :err ""}))
+
+                     :else (throw (ex-info (str "unexpected shell: " (pr-str args)) {})))))}}))
+
+(defn- shared-session [dir]
+  {:name           "t"
+   :project-name   "brian"
+   :project-dir    dir
+   :service-defs   [{:type :postgresql :name :pg :mode :shared :db-name "brian" :db-user "user"
+                     :schema "brian" :session-connections 45}
+                    {:type :eval :name :app}]
+   :service-states {:pg {:mode :shared} :app {:bind-port 2}}})
+
+(deftest a-shared-runtimes-on-demand-start-re-keys-a-migration-main-restamped-while-it-was-up
+  (let [{:keys [cfg log redefs front dir] :as fx} (app-fixture (fn [& _] true))
+        {:keys [history main flyway!] :as cluster} (fake-cluster {100 "add foo"})]
+    (swap! front assoc-in [:cfg :idle-ms] 100)
+    (reset! main ["V100__add_foo.sql"])
+    (try
+      (with-redefs-fn (merge redefs
+                             (:redefs cluster)
+                             {#'state/read-session  (fn [_] (shared-session dir))
+                              #'eval-svc/start-app! (fn [& _] (swap! log conj :app-start) (flyway!) true)
+                              #'eval-svc/stop-app!  (fn [& _] nil)})
+        (fn []
+          (is (= "x" (call (:nrepl-port cfg) "x" 3000)) "the runtime's JVM starts on its first byte")
+          (await-phase front :running)
+          (is (await-idle front))
+          (#'front/stop-idle! front)
+          (is (= :absent (:phase @front)) "the JVM is stopped as idle")
+          ;; brian #6743: main restamps the migration the shared cluster already applied.
+          (reset! main ["V234__add_foo.sql"])
+          (is (= "y" (call (:nrepl-port cfg) "y" 3000)) "the on-demand start succeeds")
+          (await-phase front :running)
+          (is (= 2 (count (filter #{:app-start} @log))))
+          (is (not-any? #(and (vector? %) (= :failure (first %))) @log) "and no start failed")
+          (is (= [234] (keys (filter (fn [[_ r]] (= "add foo" (:description r))) @history)))
+              "the shared history holds one row for the migration, under main's new version")))
+      (finally (cleanup fx)))))
+
+(deftest a-failed-advance-fails-the-on-demand-start-with-its-cause
+  (let [{:keys [cfg log redefs front dir] :as fx} (app-fixture (fn [& _] true))]
+    (try
+      (with-redefs-fn (assoc redefs
+                             #'state/read-session         (fn [_] (shared-session dir))
+                             #'engine/source-project-root (fn [_] "/src/brian")
+                             #'shared/ensure-ready!       (fn [& _] (throw (ex-info "Advancing shared cluster failed applying V234__add_foo.sql" {})))
+                             #'eval-svc/start-app!        (fn [& _] (swap! log conj :app-start) true))
+        (fn []
+          (is (nil? (call (:nrepl-port cfg) "x" 3000)) "the held connection is closed, no reply")
+          (await-phase front :absent)
+          (wait-until #(and (seq (start-records log))
+                            (some (fn [e] (and (vector? e) (= :failure (first e)))) @log)))
+          (is (not-any? #{:app-start :start} @log) "neither the JVM nor any start form was started")
+          (is (some #(and (vector? %) (= :failure (first %))
+                          (str/starts-with? (nth % 2) "Advancing shared cluster failed"))
+                    @log)
+              "the start's kept failure is the advance's error, not Flyway's")
+          (is (= ["Advancing shared cluster failed applying V234__add_foo.sql"]
+                 (map :cause (start-records log))))))
+      (finally (cleanup fx)))))
+
+(deftest an-app-restarted-inside-a-running-jvm-advances-first-and-gets-a-failed-advance-as-its-error
+  (let [{:keys [cfg log redefs front dir] :as fx} (fixture {})
+        [pa ba] (repeatedly 2 free-port)
+        cfg     (assoc cfg :apps [{:service :app :port pa :bind-port ba}])
+        _       (swap! front assoc :cfg cfg)
+        app     (atom nil)
+        fail?   (atom false)]
+    (try
+      (with-redefs-fn (assoc redefs
+                             #'state/read-session         (fn [_] (assoc-in (shared-session dir) [:service-states :app :bind-port] ba))
+                             #'engine/source-project-root (fn [_] "/src/brian")
+                             #'shared/ensure-ready!       (fn [& _] (swap! log conj :advance)
+                                                            (when @fail? (throw (ex-info "Advancing shared cluster failed" {})))
+                                                            {:port 7450})
+                             #'eval-svc/start-app!        (fn [& _] (swap! log conj :app-start) (reset! app (tcp-echo! ba)) true))
+        (fn []
+          (is (= "x" (call (:nrepl-port cfg) "x" 3000)))
+          (await-phase front :running)
+          (is (= [:advance :app-start] (filterv #{:advance :app-start} @log)))
+          (testing "an app found down is started again only after an advance"
+            (@app) (reset! app nil)
+            (#'front/settle-jvm! front 4242)
+            (is (wait-until #(= 2 (count (filter #{:app-start} @log)))))
+            (is (= [:advance :app-start :advance :app-start] (filterv #{:advance :app-start} @log))))
+          (testing "a failed advance is that app's readiness error, and no start form runs"
+            (@app) (reset! app nil)
+            (reset! fail? true)
+            (#'front/settle-jvm! front 4242)
+            (let [r (deref (get-in @front [:ready :app]) 5000 :timeout)]
+              (is (= "Advancing shared cluster failed" (some-> (:error r) ex-message))))
+            (is (= 2 (count (filter #{:app-start} @log)))))))
+      (finally (some-> @app (apply [])) (cleanup fx)))))

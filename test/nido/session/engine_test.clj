@@ -178,6 +178,46 @@
     (is (thrown-with-msg? Exception #"nREPL is not listening"
                           (engine/reconcile-app! live-jvm-dead-app)))))
 
+(def ^:private shared-live-jvm-dead-app
+  "`live-jvm-dead-app` on the project's shared cluster."
+  (-> live-jvm-dead-app
+      (assoc :project-dir "/tmp/wt")
+      (update :service-defs conj {:type :postgresql :name :pg :mode :shared :db-name "p"
+                                  :schema "p" :session-connections 5})
+      (assoc-in [:service-states :pg] {:mode :shared})))
+
+(defn- reconcile-on-shared!
+  "Run `reconcile-app!` on `existing` with the app's port answering `app-open?`; the ordered log
+   of shared-cluster readyings and app starts."
+  [existing {:keys [app-open?]}]
+  (let [order (atom [])]
+    (with-redefs [proc/tcp-open?              (constantly (boolean app-open?))
+                  engine/source-project-root  (fn [_] "/src")
+                  shared-pg/ensure-ready!     (fn [p opts] (swap! order conj [:advance p (:source-repo opts)])
+                                                {:port 7450})
+                  eval-svc/start-app!         (fn [d & _] (swap! order conj [:start-app (:name d)]) true)]
+      (engine/reconcile-app! existing))
+    @order))
+
+(deftest reconcile-advances-a-shared-cluster-before-it-starts-a-down-app
+  (is (= [[:advance "p" "/src"] [:start-app :app]]
+         (reconcile-on-shared! shared-live-jvm-dead-app {}))
+      "the start form runs only once the cluster is at main@origin")
+  (is (= [[:start-app :app]] (reconcile-on-shared! shared-live-jvm-dead-app {:app-open? true}))
+      "an app that listens is started by no one, so nothing is advanced for it")
+  (is (= [[:start-app :app]] (reconcile-on-shared! live-jvm-dead-app {}))
+      "a runtime with no shared :postgresql service is not advanced"))
+
+(deftest reconcile-lets-a-failed-advance-through-before-any-start-form
+  (let [started (atom 0)]
+    (with-redefs [proc/tcp-open?             (constantly false)
+                  engine/source-project-root (fn [_] "/src")
+                  shared-pg/ensure-ready!    (fn [& _] (throw (ex-info "Advancing shared cluster failed applying V234__add_foo.sql" {})))
+                  eval-svc/start-app!        (fn [& _] (swap! started inc) true)]
+      (is (thrown-with-msg? Exception #"Advancing shared cluster failed"
+                            (engine/reconcile-app! shared-live-jvm-dead-app)))
+      (is (zero? @started) "no start form is evaluated after a thrown advance"))))
+
 ;; ---------------------------------------------------------------------------
 ;; Stopping a session whose start never completed
 ;; ---------------------------------------------------------------------------

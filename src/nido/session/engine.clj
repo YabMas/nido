@@ -841,18 +841,30 @@
    healthy case is a no-op. Exceptions propagate, matching `start-service! :eval`
    on a fresh boot, so the caller reports the real cause. A service with no saved
    state was never started for this session (a profile that excludes the app), so
-   it is skipped rather than provisioned here."
+   it is skipped rather than provisioned here.
+
+   When an app is down, a :shared runtime's cluster is advanced to main@origin first
+   (`pg/ready-shared-for-app!`), so the start form's Flyway finds a migration main
+   re-versioned re-keyed rather than pending; an advance that throws propagates before
+   any start form is evaluated."
   [existing]
-  (doseq [svc-def (:service-defs existing)
-          :when   (= :eval (:type svc-def))
-          :let    [saved-state (get (:service-states existing) (:name svc-def))]
-          ;; An app on an on-demand JVM that does not run is the front's to start, with the
-          ;; JVM; one whose JVM runs is recovered here like any other. The caller holds the
-          ;; runtime's lock, which the front's start and stop take too, so the JVM cannot come or
-          ;; go between this check and the start.
-          :when   (and saved-state
-                       (or (not (:on-demand? saved-state)) (eval-svc/jvm-answers? saved-state)))]
-    (eval-svc/start-app! svc-def saved-state (:context existing))))
+  (let [apps (for [svc-def (:service-defs existing)
+                   :when   (= :eval (:type svc-def))
+                   :let    [saved-state (get (:service-states existing) (:name svc-def))]
+                   ;; An app on an on-demand JVM that does not run is the front's to start, with
+                   ;; the JVM; one whose JVM runs is recovered here like any other. The caller
+                   ;; holds the runtime's lock, which the front's start and stop take too, so the
+                   ;; JVM cannot come or go between this check and the start.
+                   :when   (and saved-state
+                                (or (not (:on-demand? saved-state))
+                                    (eval-svc/jvm-answers? saved-state)))]
+               [svc-def saved-state])]
+    ;; The port the app itself binds, as `start-app!` reads it: an on-demand JVM's front holds
+    ;; :app-port whether or not the app runs.
+    (when (some (fn [[_ s]] (not (proc/tcp-open? (or (:bind-port s) (:app-port s))))) apps)
+      (pg/ready-shared-for-app! existing))
+    (doseq [[svc-def saved-state] apps]
+      (eval-svc/start-app! svc-def saved-state (:context existing)))))
 
 (defn- app-down?
   "Would `reconcile-app!` start an app of `existing` — has it an :eval service it started whose

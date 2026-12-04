@@ -34,6 +34,7 @@
    [nido.session.failure :as failure]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.services.eval :as eval-svc]
+   [nido.session.services.postgresql :as pg]
    [nido.session.services.process :as process]
    [nido.session.state :as state])
   (:import
@@ -195,6 +196,9 @@
                    (deliver (get ready k)
                             (try (lifecycle/with-runtime-lock (:instance-id cfg) :on-demand-app-restart
                                    (fn []
+                                     ;; A :shared runtime's cluster is advanced first, as at the
+                                     ;; JVM's start; an advance that throws is this app's error.
+                                     (pg/ready-shared-for-app! session)
                                      (if (eval-svc/start-app! d s (:context session))
                                        {:ok true}
                                        {:error (ex-info (str "The app " (name k) " did not open port "
@@ -274,6 +278,11 @@
              (fn []
                (let [session (or (state/read-session instance-id)
                                  (throw (ex-info (str "Runtime " instance-id " is not up") {:instance-id instance-id})))
+                     ;; A :shared runtime's cluster is advanced to main@origin before any start
+                     ;; form runs: its service's start readied it once, when the runtime came up,
+                     ;; and the app's Flyway would re-run a migration main re-versioned since. An
+                     ;; advance that throws fails this start, before the JVM is spawned.
+                     _       (pg/ready-shared-for-app! session)
                      ;; The pid is the front's and the registry's from the moment it is spawned, not
                      ;; once it answers; a start that fails settles it from whether it still runs.
                      _       (process/start-jvm!
