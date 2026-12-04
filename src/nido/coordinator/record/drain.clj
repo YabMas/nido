@@ -322,7 +322,8 @@
   "Slice `slice-ws-id`'s landing as drain `w` and the slice say it: `:requests`, every
    :landing-granted on the drain for it, oldest first; and from the slice's units as
    record-workstream's `units` gives them from the core — `:granted?` a unit of it holds the
-   :merge grant, `:grant-by` who gave it, `:failed?` that grant's landing failed since it was given
+   :merge grant, `:grant-by` who gave it, `:occurrence` the occurrence the core numbered that
+   giving with, `:failed?` that grant's landing failed since it was given
    on any unit of it — the grant is the workstream's, so a failed turn of any of its units fails
    it — `:under-way?` granted and not failed, `:turn-running?` a turn of a unit of it is active.
    The ledger's landing steps are never read here: the core marked them."
@@ -333,6 +334,7 @@
     {:requests      (landing-requests w slice-ws-id)
      :granted?      (boolean (seq granted))
      :grant-by      (:grant-by (first granted))
+     :occurrence    (:grant-occurrence (first granted))
      :failed?       failed?
      :under-way?    (boolean (and (seq granted) (not failed?)))
      :turn-running? (boolean (some :turn-running? us))}))
@@ -556,8 +558,10 @@
   "nido's :landing-granted of a slice of an autonomous drain, naming the slice and nido — the key
    nido's :merge grant on the slice is then given under. Refuses a slice that is no slice of the
    drain, a drain that is not autonomous, and a slice whose :landing-granted entries, counted under
-   the drain's append lock, already number `landing-request-cap`. Answers the seq."
-  [project ws-id {:keys [slice]}]
+   the drain's append lock, already number `landing-request-cap`. A renewal names, as `:renews`,
+   the occurrence of the failed grant it is to spend, so a pass cut off before that spend knows it
+   is still owed. Answers the seq."
+  [project ws-id {:keys [slice renews]}]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
                (when-not (some #(= slice (:ws-id %)) (slices w))
@@ -569,7 +573,8 @@
                  (refuse! (str "nido requested " slice "'s landing " landing-request-cap
                                " times already: it is the person's to land")
                           {:ws-id ws-id :slice slice}))
-               (append! {:format :landing-granted :slice slice :by :nido}))))
+               (append! (cond-> {:format :landing-granted :slice slice :by :nido}
+                          renews (assoc :renews renews))))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
   record-misfit!

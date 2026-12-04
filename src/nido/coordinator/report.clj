@@ -4856,11 +4856,13 @@
 
 (def LandingGranted
   "nido's request to land a slice of an autonomous drain: the key its :merge grant on the slice is
-   given under. At most three per slice."
+   given under. At most three per slice. A renewal names in :renews the occurrence of the failed
+   grant it spends before giving again."
   [:map {:closed true}
    [:format [:= :landing-granted]]
    [:slice  DrainWsId]
-   [:by     [:= :nido]]])
+   [:by     [:= :nido]]
+   [:renews {:optional true} pos-int?]])
 
 (def StartRefused
   "lane-drain refusing a planned slice's start because the work its plan rests on cannot be read or

@@ -159,7 +159,7 @@
     "The person's return of the drain to supervised: an :autonomy-revoked. Refuses unless the newest of the drain's :autonomy-granted and :autonomy-revoked entries is a grant. Answers the seq."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :any]})
   (Operation grant-landing!
-    "nido's :landing-granted of a slice of an autonomous drain, naming the slice and nido. Refuses a slice that is no slice of the drain, a drain that is not autonomous, and a slice whose :landing-granted entries, counted under the drain's append lock, already number three. Answers the seq."
+    "nido's :landing-granted of a slice of an autonomous drain, naming the slice and nido. Refuses a slice that is no slice of the drain, a drain that is not autonomous, and a slice whose :landing-granted entries, counted under the drain's append lock, already number three. A renewal names the occurrence of the failed grant it spends. Answers the seq."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:grant :any]] :any]})
   (Operation landing-grants
     "Slice `slice-ws-id`'s landing as drain `w` and the slice say it: every :landing-granted on the drain for it, oldest first, and whether its landing is under way — a unit of the slice holds a landing granted on it, and record-workstream's units answers no unit of the slice that holds it as failed: the grant is the slice's, so a failed turn of any of its units fails it."

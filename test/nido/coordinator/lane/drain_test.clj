@@ -754,6 +754,50 @@
         (lane/advance! p *core*)
         (is (= 1 (count (:requests (grants-of d s)))))))))
 
+(deftest a-renewal-cut-off-before-its-spend-is-completed-not-wasted
+  ;; [failed-landing-renewed-to-a-cap]: a renewal is its :landing-granted, the failed grant spent and
+  ;; the grant given again. A pass cut off after the entry — before the spend, or by a spend that
+  ;; committed nothing and threw — completes the spend and then the give under the entry's keys, so
+  ;; the request is not lost to the core refusing a grant it still holds.
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            s     (cleared-slice d c)]
+        (lane/set-mode! p d :autonomous)
+        (lane/advance! p *core*)
+        (refuse-landing-step! s)
+        (testing "cut off after the entry"
+          (drain/grant-landing! p d {:slice s :renews (:occurrence (grants-of d s))})
+          (lane/advance! p *core*)
+          (is (= 2 (count (:requests (grants-of d s)))))
+          (is (= {:under-way? true :grant-by "nido"} (select-keys (grants-of d s) [:under-way? :grant-by]))))
+        (testing "the cap's last request, whose spend throws"
+          (refuse-landing-step! s)
+          (binding [*core* (assoc *core* :spend! (fn [& _] (throw (ex-info "core down" {}))))]
+            (lane/advance! p *core*))
+          (is (= 3 (count (:requests (grants-of d s)))))
+          (is (:failed? (grants-of d s)) "the failed grant is still held")
+          (lane/advance! p *core*)
+          (is (= 3 (count (:requests (grants-of d s)))) "no request is spent on completing it")
+          (is (= {:under-way? true :grant-by "nido"} (select-keys (grants-of d s) [:under-way? :grant-by]))
+              "the last landing is attempted"))))))
+
+(deftest a-close-rests-on-no-exit-a-newer-census-undid
+  ;; [drain-closes-on-observed-exit]: an exit an earlier close observed and went no further with is
+  ;; taken only while the newest census still reads zero.
+  (with-tmp
+    (fn []
+      (let [[d _] (coordinated-drain)
+            v     (drain/version (ws/read-ws p d))]
+        (drain/record-census! p d {:recipe v :remaining 0 :groups []})
+        (drain/observe-exit! p d (constantly true) :person)
+        (drain/record-census! p d {:recipe v :remaining 2 :groups []})
+        (is (thrown? clojure.lang.ExceptionInfo (lane/close! *core* p d)))
+        (is (nil? (ws/closure (ws/read-ws p d))) "the drain stays open")
+        (drain/record-census! p d {:recipe v :remaining 0 :groups []})
+        (lane/close! *core* p d)
+        (is (= :done (:outcome (ws/closure (ws/read-ws p d)))) "closed on an exit observed again")))))
+
 (deftest nido-closes-an-autonomous-drain-once-its-exit-holds
   ;; [drain-closes-on-observed-exit]
   (with-tmp

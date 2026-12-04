@@ -231,7 +231,8 @@
    trigger whose fire opened it (absent for one a person or the conductor opened), whether it is
    open, whether it merged, and whether a landing is granted on it — :landing? the landing begun,
    which stays true until it merges, a landing that failed included; :granted? the core holding
-   the workstream's :merge grant while the unit is unmerged, with :grant-by its giver. While
+   the workstream's :merge grant while the unit is unmerged, with :grant-by its giver and
+   :grant-occurrence the occurrence the core numbered that giving with. While
    granted, :landing-failed? says whether that landing failed since the grant was last given: a
    turn of the unit, or a :landing step refused, the core marked with the occurrence of the grant
    held now — never read off the ledger's steps here. :turn-running? whether a turn of the unit is
@@ -258,7 +259,7 @@
                                                                        (= n (:merge-occurrence %)))
                                                                  mine))))
                                 :turn-running? (boolean (some #(contains? #{:running :asked :resolved} (:status %)) mine))}
-                         granted? (assoc :grant-by (:by held))
+                         granted? (assoc :grant-by (:by held) :grant-occurrence n)
                          trigger (assoc :trigger trigger))))))))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :SessionName] [:maybe :WorkstreamId]]}

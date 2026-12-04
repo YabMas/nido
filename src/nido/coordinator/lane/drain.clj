@@ -372,7 +372,8 @@
   "The person closing the drain — or nido's advance! closing an autonomous one (`close-as!` :nido,
    which record-drain refuses on a supervised drain): refused (:closed) on a drain closed already; then the exit observed
    — the newest census reads zero and every residue item is covered by a landed slice, or it is
-   refused; an exit observed by an earlier close that went no further is taken as it stands — then
+   refused; an exit observed by an earlier close that went no further is taken as it stands only
+   while it cites the newest census and the exit still holds, and is observed again otherwise — then
    the drain's workstream closed in the core through `core`'s keyed close, so its conductor runs no
    more, and only then the drain closed done on its ledger, the one close record-workstream takes as
    a drain's :done. A close the core refuses is refused (:core-refused) before the ledger is closed.
@@ -380,14 +381,23 @@
   [core project drain-id]
   (close-as! core project drain-id :person))
 
+(declare exit-holds?)
+
 (defn- close-as!
   "`close!`, the :exit-observed and the close naming `by` — :person or :nido — as who closed it."
   [core project drain-id by]
   (let [w (ws/read-ws project drain-id)]
      (when (some-> w ws/closure)
        (refuse! (str drain-id " is closed already") :closed {:ws-id drain-id}))
-     (let [n (or (:seq (drain/exit-observed w))
-                 (drain/observe-exit! project drain-id #(source-drain/landed? project %) by))]
+     ;; An exit an earlier close observed and went no further with stands only while it still
+     ;; holds as observed: it cites the newest census, the exit holds now, and — for nido — the
+     ;; drain is still autonomous. Otherwise it is observed again, which refuses what no longer holds.
+     (let [o (drain/exit-observed w)
+           n (if (and o (= (:census o) (:seq (last (drain/censuses w))))
+                      (exit-holds? project w)
+                      (or (= :person by) (= :autonomous (:mode (drain/autonomy w)))))
+               (:seq o)
+               (drain/observe-exit! project drain-id #(source-drain/landed? project %) by))]
        (retire! core project drain-id)
        (ws/append-entry! project drain-id {:kind :closed}
                          (pr-str {:format :closed :outcome :done :by by
@@ -758,26 +768,35 @@
     ws-id))
 
 (defn- advance-slice!
-  "nido's acts on slice `slice-id` of autonomous drain `drain-id`: its newest landing request's
-   give asked again under its key — answered by what the core recorded, or made now when it
-   recorded none —
+  "nido's acts on slice `slice-id` of autonomous drain `drain-id`: its newest landing request
+   completed under its keys — a renewal whose failed grant the core still holds spends it first
+   (once no turn of the slice runs; until then nothing is asked), then the give asked again,
+   answered by what the core recorded or made now when it recorded none —
    then, with fewer than the cap requested, a new request when the slice holds no grant, or when
    its held grant's landing failed and no turn of it runs. Answers what each request answered."
   [core project drain-id slice-id]
   (let [g      #(drain/landing-grants project (ws/read-ws project drain-id) slice-id)
         g0     (g)
-        ;; Only the give is asked again: a request whose give the core answered is done, granted or
-        ;; refused, and one whose renewal's spend went through but not its give gives it now.
-        replay (when-let [r (last (:requests g0))]
-                 (wrote! project slice-id
-                         ((:grant! core) project slice-id "nido" (str (request-key project drain-id (:seq r)) "/give"))))
-        g1     (if replay (g) g0)
+        r      (last (:requests g0))
+        ;; A renewal cut off before its spend: the grant it renews is still the one held.
+        spend? (and r (:renews r) (:granted? g0) (= (:renews r) (:occurrence g0)))
+        ;; A request whose give the core answered is done, granted or refused; one whose renewal's
+        ;; spend went through but not its give gives it now. A pending spend waits for the slice's
+        ;; turns, as the renewal itself did, and the give waits for the spend.
+        replay (when (and r (not (and spend? (:turn-running? g0))))
+                 (let [k (request-key project drain-id (:seq r))]
+                   (when spend?
+                     (wrote! project slice-id ((:spend! core) project slice-id (str k "/spend"))))
+                   (wrote! project slice-id ((:grant! core) project slice-id "nido" (str k "/give")))))
+        g1     (if r (g) g0)
         owed?  (and (< (count (:requests g1)) drain/landing-request-cap)
                     (or (not (:granted? g1))
                         (and (:failed? g1) (not (:turn-running? g1)))))]
     (cond-> []
       replay (conj {:slice slice-id :replayed replay})
-      owed?  (conj (let [n (drain/grant-landing! project drain-id {:slice slice-id})]
+      owed?  (conj (let [n (drain/grant-landing! project drain-id
+                                                 (cond-> {:slice slice-id}
+                                                   (:granted? g1) (assoc :renews (:occurrence g1))))]
                      {:slice slice-id :request n
                       :granted (request-landing! core project slice-id "nido"
                                                  (request-key project drain-id n) g1)})))))
