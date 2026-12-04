@@ -147,6 +147,12 @@
     "Whether a cost-table entry is one the gate reads as measured — what the cost bench checks
      every entry against before it writes the table."
     {:signature [:=> [:catn [:entry :any]] :boolean]})
+  (Operation admissions
+    "The append-only log of admissions over a window, oldest first: one entry per admitted start —
+     when it was admitted and arrived, its kind, the process holding it and the unit it ran in.
+     It outlives the host's boot; an end is never logged, and a line that does not parse is left
+     out. Nothing that admits, orders or ends work reads it."
+    {:signature [:=> [:catn [:from :int] [:to :int]] [:vector :map]]})
   (Operation status
     "The gate now: measured, or naming the readings it could not take."
     {:signature [:=> [:catn] GateStatus]}))

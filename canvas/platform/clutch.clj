@@ -29,6 +29,10 @@
 (Module platform-clutch
   "The machine's clutches, and the one this process acts for."
   {:child [Band]}
+  (Operation machine-dir
+    "The current machine directory, which every clutch on the host shares: NIDO_MACHINE, else
+     ~/.nido."
+    {:signature [:=> [:catn] :string]})
   (Operation clutches-file
     "A machine directory's clutches.edn, its list of clutches — {:mothership <name>
      :clutches [{:name :band}] :sources {<source> <clutch name>}}, the mothership named once

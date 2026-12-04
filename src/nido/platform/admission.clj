@@ -34,11 +34,16 @@
    (`with-first-measurement`, or `wrap-command`'s `:first-measurement?`) is admitted as the kind's
    first measurement, only on an idle gate — no live lease, nobody ahead, pressure at or below the
    threshold, MemAvailable covering the headroom — and its lease carries no cost, so it reserves
-   nothing; while it holds, only starts nested in it are admitted."
+   nothing; while it holds, only starts nested in it are admitted.
+
+   Every admission appends one line to the admission log (`admissions`), which outlives the host's
+   boot: what a reading of the host's throughput reconstructs a day's work from. Nothing here reads
+   it, and a line that cannot be written costs the log that line, never the admission."
   (:require
    [clojure.edn :as edn]
    [clojure.java.io :as io]
    [clojure.string :as str]
+   [nido.platform.clutch :as clutch]
    [nido.platform.host :as host])
   (:import
    [java.io File]
@@ -243,6 +248,17 @@
 ;; ---------------------------------------------------------------------------
 ;; Records
 ;; ---------------------------------------------------------------------------
+
+(defn- ^:dynamic *log-root*
+  "Where the admission log lives: under the machine directory, which every clutch on the host
+   shares and which, unlike `*root*`, a reboot keeps — the log is read days later. Tests rebind
+   this."
+  []
+  (file (clutch/machine-dir) "admission" "log"))
+
+(def ^:private log-day-ms
+  "The span one log file holds: a UTC day, named by the epoch ms it begins at."
+  86400000)
 
 (defn- record-file [id] (file (*root*) (str id ".edn")))
 (defn- lock-file [id] (file (*root*) (str id ".lock")))
@@ -511,6 +527,74 @@
       id)))
 
 ;; ---------------------------------------------------------------------------
+;; The admission log
+;; ---------------------------------------------------------------------------
+
+(defn- ^:dynamic *own-unit*
+  "The scope or service unit this process runs in, read from /proc/self/cgroup — the deepest
+   component of its cgroup path that names one — or nil where the host has no cgroups (macOS) or
+   the path names none."
+  []
+  (try
+    (let [s (String. (Files/readAllBytes (.toPath (io/file "/proc/self/cgroup"))) "UTF-8")]
+      (some->> (re-find #"(?m)^0::(.*)$" s) second
+               (#(str/split % #"/"))
+               (filter #(re-find #"\.(?:scope|service)$" %))
+               last))
+    (catch Exception _ nil)))
+
+(defn- log-admission!
+  "Append one line for the start `rec` admitted at `at`: what it is, when it arrived, who holds it
+   and in which unit, as one EDN map. Called under the gate lock, so lines never interleave. A line
+   that cannot be written is said on stderr and lost; the admission stands."
+  [rec at unmeasured]
+  (try
+    (let [line (str (pr-str (cond-> {:at         at
+                                     :id         (:id rec)
+                                     :kind       (:kind rec)
+                                     :arrival    (:arrival rec)
+                                     :holder     (:holder rec)
+                                     :unit       (*own-unit*)
+                                     :priority   (:priority rec)
+                                     :nested?    (some? (:nested-in rec))}
+                              (:cost-bytes rec)         (assoc :cost-bytes (:cost-bytes rec))
+                              (:first-measurement? rec) (assoc :first-measurement? true)
+                              (seq unmeasured)          (assoc :unmeasured (set unmeasured))))
+                    "\n")
+          dir  (*log-root*)
+          f    (file dir (str (* log-day-ms (quot at log-day-ms)) ".edn"))]
+      (.mkdirs (io/file (str dir)))
+      (Files/write (.toPath f) (.getBytes line "UTF-8")
+                   ^"[Ljava.nio.file.OpenOption;" (into-array OpenOption [StandardOpenOption/CREATE
+                                                                          StandardOpenOption/APPEND])))
+    (catch Exception e
+      (binding [*out* *err*]
+        (println (str "nido admission: could not log the admission of " (name (:kind rec)) ": "
+                      (ex-message e)))))))
+
+(defn ^{:malli/schema [:=> [:cat :int :int] [:vector :map]]}
+  admissions
+  "Every admission the log holds whose :at is in [from, to), oldest first: {:at :id :kind :arrival
+   :holder :unit :priority :nested?}, with :cost-bytes, :first-measurement? and :unmeasured where
+   the admission had them. :unit is the scope or service the admitted process ran in, nil where
+   the host has no cgroups. A line that does not parse is left out — the log is a reading's input,
+   and what it lacks the reading reports as unknown."
+  [from to]
+  (let [dir (io/file (str (*log-root*)))]
+    (->> (or (.listFiles dir) [])
+         (keep (fn [^File f]
+                 (when-let [start (some->> (.getName f) (re-matches #"(\d+)\.edn") second parse-long)]
+                   (when (and (< start to) (> (+ start log-day-ms) from)) f))))
+         (mapcat (fn [^File f]
+                   (with-open [r (io/reader f)]
+                     (into [] (keep #(try (let [m (edn/read-string %)] (when (and (map? m) (int? (:at m))) m))
+                                          (catch Exception _ nil)))
+                           (line-seq r)))))
+         (filter #(and (<= from (:at %)) (< (:at %) to)))
+         (sort-by (juxt :at :id))
+         vec)))
+
+;; ---------------------------------------------------------------------------
 ;; Operations
 ;; ---------------------------------------------------------------------------
 
@@ -739,6 +823,7 @@
                              (if admit?
                                (let [leased (assoc rec :state :leased)]
                                  (write-record! leased)
+                                 (log-admission! leased (System/currentTimeMillis) unmeasured)
                                  {:lease (->lease leased) :unmeasured unmeasured})
                                {:why why}))))]
                  (if-let [lease (:lease r)]

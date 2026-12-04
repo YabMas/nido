@@ -56,9 +56,10 @@
   (let [d (canonical dir) p (canonical path)]
     (or (= d p) (str/starts-with? p (str d "/")))))
 
-(defn- ^{:malli/schema [:=> [:cat] :string]}
+(defn ^{:malli/schema [:=> [:cat] :string]}
   machine-dir
-  "The current machine directory: NIDO_MACHINE, else ~/.nido."
+  "The current machine directory: NIDO_MACHINE, else ~/.nido — the one directory a host's clutches
+   share, so what is the host's rather than one clutch's (the admission log) is kept here."
   []
   (or (:machine (env)) (str (System/getProperty "user.home") "/.nido")))
 

@@ -49,6 +49,8 @@
       (reset! root (fs/path d "admission"))
       (try
         (with-redefs-fn {#'admission/*root*            (fn [] @root)
+                         #'admission/*log-root*        (fn [] (fs/path d "log"))
+                         #'admission/*own-unit*        (constantly "nido-run-x-0123456789abcdef.scope")
                          #'admission/*read-host*       (fn [] @reading)
                          #'admission/*read-cost-table* (constantly costs)
                          #'admission/*inherited-lease* (constantly nil)
@@ -590,3 +592,44 @@
       (is measured?)
       (is (pos? available-bytes))
       (is (number? pressure)))))
+
+(deftest every-admission-appends-one-line-to-the-log
+  (let [t0    (System/currentTimeMillis)
+        lease (admission/admit! :light {})
+        lines (admission/admissions (- t0 1000) (+ (System/currentTimeMillis) 1000))]
+    (is (= 1 (count lines)) "one line per admission")
+    (let [l (first lines)]
+      (is (= {:id (:id lease) :kind :light :holder (:holder lease) :priority 0 :nested? false
+              :unit "nido-run-x-0123456789abcdef.scope" :cost-bytes GiB}
+             (dissoc l :at :arrival)))
+      (is (<= (:arrival l) (:at l)) "admitted no earlier than it arrived"))
+    (admission/release! lease)
+    (is (= 1 (count (admission/admissions (- t0 1000) (+ (System/currentTimeMillis) 1000))))
+        "an end writes no line")
+    (testing "a start that waits is logged once, when it is admitted"
+      (swap! reading assoc :pressure 50.0)
+      (let [f (admit-async :light)]
+        (Thread/sleep 100)
+        (is (= 1 (count (admission/admissions t0 (+ (System/currentTimeMillis) 1000)))) "nothing while it waits")
+        (swap! reading assoc :pressure 0.0)
+        (admission/release! (deref f 5000 nil))
+        (let [[_ l] (admission/admissions t0 (+ (System/currentTimeMillis) 1000))]
+          (is (>= (- (:at l) (:arrival l)) 100) "its wait is in the line: admitted at, less arrival"))))))
+
+(deftest a-line-the-log-cannot-parse-is-left-out
+  (let [t0  (System/currentTimeMillis)
+        day (* 86400000 (quot t0 86400000))
+        f   (fs/file (@#'admission/*log-root*) (str day ".edn"))]
+    (fs/create-dirs (fs/parent f))
+    (spit f (str "{:at " t0 " :id \"a\" :kind :light}\n" "not edn {\n" "{:no-at 1}\n"))
+    (is (= ["a"] (map :id (admission/admissions (- t0 1) (inc t0)))))
+    (is (= [] (admission/admissions (+ t0 10) (+ t0 20))) "a window holding no line: empty, never a throw")))
+
+(deftest a-log-that-cannot-be-written-never-stops-an-admission
+  (with-redefs-fn {#'admission/*log-root* (constantly (java.io.File. "/dev/null/no-such-dir"))}
+    (fn []
+      (let [err (java.io.StringWriter.)
+            lease (binding [*err* err] (admission/admit! :light {}))]
+        (is (:id lease) "admitted")
+        (is (str/includes? (str err) "could not log the admission of light"))
+        (admission/release! lease)))))
