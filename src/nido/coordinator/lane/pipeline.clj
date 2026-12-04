@@ -29,6 +29,7 @@
    [clojure.string :as str]
    [nido.coordinator.lane.landing :as landing]
    [nido.coordinator.lane.reentry :as reentry]
+   [nido.coordinator.report :as report]
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.establish :as establish]
    [nido.coordinator.record.entry :as entry]
@@ -75,6 +76,10 @@
    ;; plan citing the governing design is no :product plan, because none is recorded — written.
    :qa-owed
    :qa-unplanned
+   ;; The workstream's current landing was refused, and nothing since — another attempt, a grant
+   ;; the ledger records — has unseated the refusal. Where it would otherwise be granted, a
+   ;; candidate or published: the way back is another attempt, which a unit clears the refusal for.
+   :landing-refused
    ;; The person granted the landing of a published PR and it has not landed yet: the seat
    ;; lands it, on nido's instruction.
    :land-granted
@@ -662,7 +667,8 @@
    a position is always answerable by pointing at an entry."
   [{:keys [closed? closed-outcome findings-open? blocker-seq retraction ks decided? approved?
            cleared? re-entry trail-records layers triage-unaccepted? class-position
-           merge-granted? review-passed? lands-pr? qa-state qa-product? establish-position]}]
+           merge-granted? review-passed? lands-pr? qa-state qa-product? establish-position
+           refusal]}]
   ;; THE CLAMP. The four trail clauses below place a stage by whether a kind is
   ;; present in the index, and an index is append-only — so each of them, once
   ;; true, is true for ever. `re-entry` is the reading that says how far up the
@@ -751,6 +757,10 @@
     (and (= :owed qa-state) review-stands?) (if qa-product? :qa-owed :qa-unplanned)
     (and qa-holds? (contains? trail-ks :review)) :implemented
 
+    ;; The current landing was refused (`landing-refusal`), and no attempt or ledger grant since
+    ;; unseated it: placed wherever a landing position would otherwise be, so nothing reads it as
+    ;; ready to land while a refusal stands in the way.
+    (and refusal landable? (not qa-holds?)) :landing-refused
     ;; The person granted the landing (`ws/unspent-grants`) and it has not landed since: the next
     ;; move is the seat's, which nido instructs, so no gate offers Land again.
     (and merge-granted? landable? (not qa-holds?)) :land-granted
@@ -825,9 +835,11 @@
    Read from the same facts `place` read, so the record a gate asks from is the one that put
    the workstream there — never a second, per-kind reading of the ledger."
   [pos {:keys [blocker-seq re-entry trail-records verdict-seq drain-records lands-pr?
-              establish-records]}]
+              establish-records refusal]}]
   (case pos
     :blocked            blocker-seq
+    ;; The refusal that placed it: what Try again and Send back answer.
+    :landing-refused    (:seq refusal)
     :design-invalidated (get-in re-entry [:because :seq])
     :triage-awaiting    verdict-seq
     ;; What lands: the newest PR opened, else — where the landing names no PR — the newest review.
@@ -894,6 +906,9 @@
    ;; The arc's last move is a person's: landing a published draft is their gesture, and a
    ;; board that called it nobody's showed a ready PR as finished.
    :published         {:stage :land                  :mode :human}
+   ;; Refused: a unit clears the refusal — rebases, resolves, re-checks — and lands again. From the
+   ;; third refusal in a row the move is the person's instead (`refusal-next`).
+   :landing-refused   {:stage :clear-refusal         :mode :working-copy}
    ;; Granted: the seat lands it by its project's procedure, so nobody owes a person's move.
    :land-granted      {:stage :land                  :mode :working-copy}
    ;; A candidate: Land is the person's move — on Needs you as a landing, offering Land, never a question.
@@ -1291,6 +1306,60 @@
     (drain/drain? w) (drain/drain-position w)
     (drain/slice? w) (drain/slice-position project w)))
 
+(def ^:private landing-boundary-kinds
+  "The kinds that end a landing: what is refused before the newest of them belongs to a landing
+   that is over — history, which places nothing."
+  #{:merged :phase-gate :reopened :sent-back})
+
+(def ^:private refusals-before-the-person
+  "How many refusals in a row nido clears on its own before the move is the person's."
+  3)
+
+(defn- ^{:malli/schema [:=> [:cat [:sequential :map] [:sequential :map] [:sequential :int]] [:maybe :map]]}
+  landing-refusal
+  "The refusal that places workstream `entries` (its index rows) at :landing-refused, given its
+   `landings` (its :landing records, parsed, each with :seq) and the seqs of the :merge grants its
+   ledger records unspent — or nil.
+
+   Only the current landing counts: its :refused written after the newest :merged, :phase-gate,
+   :reopened and :sent-back, and its :ejected that name a PR a :submitted written after that
+   boundary names, written after that :submitted. Of those, the newest places the workstream
+   when it is newer than the landing's newest :submitted and than every unspent ledger grant.
+   The refusals in a row are the current landing's written after its newest :renewed; a
+   :submitted does not start them again.
+
+   {:seq :words :in-a-row n :row [{:seq :words} …]} — :words read by `report/landing-refusal-words`,
+   the one reading every surface quotes."
+  [entries landings grant-seqs]
+  (let [boundary  (or (->> entries (filter #(landing-boundary-kinds (:kind %))) (map :seq) (apply max 0)) 0)
+        current   (filter #(> (:seq %) boundary) landings)
+        submitted (filter #(= :submitted (:step %)) current)
+        refusal?  (fn [{:keys [step pr] n :seq}]
+                    (case step
+                      :refused true
+                      :ejected (boolean (some #(and (= pr (:pr %)) (< (:seq %) n)) submitted))
+                      false))
+        refusals  (sort-by :seq (filter refusal? current))
+        newest    (last refusals)
+        renewed   (apply max 0 (keep #(when (= :renewed (:step %)) (:seq %)) current))
+        row       (filter #(> (:seq %) renewed) refusals)
+        words     #(report/landing-refusal-words %)]
+    (when (and newest
+               (> (:seq newest) (apply max 0 (map :seq submitted)))
+               (every? #(> (:seq newest) %) grant-seqs))
+      {:seq      (:seq newest)
+       :words    (words newest)
+       :in-a-row (count row)
+       :row      (mapv #(hash-map :seq (:seq %) :words (words %)) row)})))
+
+(defn- refusal-next
+  "The next action at :landing-refused, by how many refusals stand in a row: a unit clears the
+   refusal while fewer than three do; from the third, the move is the person's."
+  [{:keys [in-a-row]}]
+  (if (< in-a-row refusals-before-the-person)
+    {:stage :clear-refusal :mode :working-copy}
+    {:stage :answer-refusal :mode :human}))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
   of
   "Where workstream `ws-id` is, and what should happen to it next.
@@ -1410,14 +1479,21 @@
                          ;; a candidate before a PR is open, and its Land refuses it by name.
                          :lands-pr?      (not (false? (landing/names-pr? project)))
                          :qa-state       (:state qa)
-                         :qa-product?    (= :product (:surface qa))}
+                         :qa-product?    (= :product (:surface qa))
+                         ;; Read only where something is landable: a refusal places nothing else.
+                         :refusal        (when (or (contains? ks :pr-opened) (contains? ks :review))
+                                           (landing-refusal (:entries whole)
+                                                            (ws/entries-of project ws-id :landing)
+                                                            (keep #(when (= :merge (:kind %)) (:seq %))
+                                                                  (ws/unspent-grants project ws-id))))}
           pos    (place facts)
           kind   (intake-kind whole (kinds whole))
           next-of (fn [p]
-                    ;; Not the clearance stage on a design that no longer stands.
-                    (if (and (= :design-decided p) (not (:decidable? st)))
-                      redecide
-                      (next-action p kind)))
+                    (cond
+                      ;; Not the clearance stage on a design that no longer stands.
+                      (and (= :design-decided p) (not (:decidable? st))) redecide
+                      (= :landing-refused p) (refusal-next (:refusal facts))
+                      :else (next-action p kind)))
           ;; What an amendment of the newest survey's goal still owes, carried beside the
           ;; stage fired only when the position is one of the arc's and that stage is the
           ;; first owed — the rungs the arc would otherwise name one at a time. Where a
@@ -1468,6 +1544,9 @@
         re (assoc :re-entry re)
 
         layers (assoc :layers layers)
+
+        ;; The refusal that placed it, read once, so the brief and the row quote the same words.
+        (= :landing-refused pos) (assoc :refusal (:refusal facts))
 
         ;; Which settlement placed it, so a surface can tell a ticket Notion settled from one
         ;; nido closed without reading the entry a second time.

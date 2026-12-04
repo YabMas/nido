@@ -2258,8 +2258,8 @@
 
 (def sent-back-positions
   "The positions a workstream is sent back from: those at which a landing is requested of the
-   person or granted by them."
-  #{:release-candidate :published :land-granted})
+   person or granted by them, or was refused."
+  #{:release-candidate :published :land-granted :landing-refused})
 
 (def SentBack
   "The person's word sent the workstream back for rework from a landing position. :words are

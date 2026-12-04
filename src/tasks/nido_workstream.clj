@@ -826,7 +826,8 @@
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   send-back*
   "Record that the person's :words sent the workstream back for rework from a landing — placed
-   :release-candidate, :published or :land-granted, the last when the core holds their Land — as
+   :release-candidate, :published, :land-granted — when the core holds their Land — or
+   :landing-refused — as
    its :sent-back, and in the same core commit withdraw the operator asks :asks names (ids, which
    the rework makes moot) and spend the :merge grant the core held when the position was read. Run
    by the conductor's send_back tool, which decides that the word sends the work back.
