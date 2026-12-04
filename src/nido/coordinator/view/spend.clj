@@ -299,18 +299,20 @@
       (for [t turns :when (#{:failed :cancelled} (:status t))]
         {:why (if (= :failed (:status t)) :failed-turn :cancelled-turn)
          :ref (:turn t) :key (str (:project t) "/" (:ws t)) :conversation (:conversation t)
-         :wall-ms (reduce + 0 (keep (fn [r] (when (:last-write-at r) (- (:last-write-at r) (:launched-at r))))
-                                    (:runs t)))})))))
+         :wall-ms (let [rs    (:runs t)
+                        ended (filter :last-write-at rs)
+                        n     (reduce + 0 (map #(- (:last-write-at %) (:launched-at %)) ended))]
+                    (cond
+                      (empty? rs)                {:unavailable "the turn records no run"}
+                      (empty? ended)             {:unavailable "none of its runs records a last write"}
+                      (< (count ended) (count rs)) {:value n :partial (str (- (count rs) (count ended)) " of its "
+                                                                           (count rs) " runs record no last write")}
+                      :else                      n))})))))
 
 (defn- side
   "One side of a comparison: `subject` with its tokens, wall clock and waste tokens."
   [subject tokens wall waste-tokens]
   {:subject subject :tokens tokens :wall-clock wall :waste-tokens waste-tokens})
-
-(defn- slot-count
-  "How many grain-`g` slots hold an event of `evs` whose busy time rose."
-  [evs g]
-  (count (distinct (keep #(when (pos? (:busy-ms %)) (quot (:at %) g)) evs))))
 
 (defn ^{:malli/schema [:=> [:cat :SpendInput] :SpendModel]}
   model
@@ -389,16 +391,22 @@
         days      (vec (for [[[p d] es] (sort-by key (group-by (fn [e] [(:project (owner-at e)) (day-of (:at e))])
                                                               (of-role :ws)))
                              :let [d0 (.toEpochMilli (.toInstant (.atStartOfDay (java.time.LocalDate/parse d) java.time.ZoneOffset/UTC)))
-                                   dst (series-state since (max from d0) (min to (+ d0 86400000)))]]
-                         {:project p :day d :tokens (tfw (sum-tokens es))
+                                   a  (max from d0)
+                                   b  (min to (+ d0 86400000))
+                                   dst (series-state since a b)]]
+                         {:project p :day d
+                          :tokens (tokens-figures dst (sum-tokens es) (or sblock rblock))
                           :working-ms (if (or sblock rblock)
                                         {:unavailable (or sblock rblock)}
-                                        (figure dst (* g (slot-count es g))))}))
+                                        (figure dst (:working (split-wall-clock a b g (keep #(when (pos? (:busy-ms %)) (:at %)) es) []))))}))
         waste-tokens (fn [ws]
                        (tfw (sum-tokens (mapcat #(get by-unit (unit-of (:conversation %))) ws))))
+        ;; A side names a workstream as project/ws, or by its id alone — the first project's that
+        ;; holds it, so one id two projects share is told apart by project/ws or gather's :project.
         ws-side   (fn [id]
-                    (let [r (some #(when (= id (:ws %)) %) ws-rows)
-                          k (some #(when (= id (second (ws-of-key %))) %) ws-keys)]
+                    (let [k? #(if (str/includes? id "/") (= id %) (= id (second (ws-of-key %))))
+                          r (some #(when (k? (str (:project %) "/" (:ws %))) %) ws-rows)
+                          k (some #(when (k? %) %) ws-keys)]
                       (side {:ws id}
                             (or (:tokens r) (tfw {}))
                             (or (:wall-clock r)
@@ -487,25 +495,34 @@
                  :agent-type (:agent-type id) :agent-id (:agent-id id)}
                 {:kind :conversation :conversation (:conversation id)}))))))
 
+(defn- pass-at
+  "The time of the pass an `agent-pass` point marks — the value the pass wrote, its own time, never
+   the point's :t, which a bucket floors: a raw point's value, or of a bucket's passes the first
+   (`:min`) or the last (`:max`) as `end` says."
+  [p end]
+  (long (if (contains? p :v) (:v p) (get p end))))
+
 (defn- first-pass
-  "When the store at `root` first ran an :agents pass — its oldest `agent-pass` point in any tier
-   — or nil when it never has. Each tier is read over its own retention, coarsest first: the
-   oldest pass the store still holds is in the coarsest tier that has aggregated it."
+  "When the store at `root` first ran an :agents pass — its oldest `agent-pass` point's own time
+   in any tier — or nil when it never has. Each tier is read over its own retention, coarsest
+   first: the oldest pass the store still holds is in the coarsest tier that has aggregated it."
   [root now]
   (some->> [[:1h 400] [:1m 14] [:raw 2]]
        (keep (fn [[tier days]]
                (some->> (get-in (store/read-span root (- now (* days 86400000)) (inc now)
                                                  {:tier tier :unit-prefix "agent-pass"})
                                 [:series ["agent-pass" :agent/pass nil]])
-                        seq (map :t) (apply min))))
+                        seq (map #(pass-at % :min)) (apply min))))
        seq
        (apply min)))
 
 (defn- pass-times
-  "The :agents passes `span` holds in the window, and the last before it."
+  "The :agents passes `span` holds in the window, and the last before it, each at its own time —
+   of a bucket, its last pass's."
   [{:keys [series before]}]
   (let [k ["agent-pass" :agent/pass nil]]
-    (vec (sort (concat (map :t (get series k)) (some-> (get before k) :t vector))))))
+    (vec (sort (concat (map #(pass-at % :max) (get series k))
+                       (some-> (get before k) (pass-at :max) vector))))))
 
 (defn- attempt
   "Run `f`, answering [value nil], or [nil {:source source :why …}] when it throws."
@@ -530,25 +547,49 @@
         (when (under? operator-dir) {:kind :operator :clutch clutch-name})
         {:kind :none})))
 
+(defn- clutch-name
+  "The name of the clutch this process acts for, from `clutch/current`'s tagged answer: a
+   registered clutch's own name, \"legacy\" on a machine with no clutch registry. Throws when no
+   clutch resolves, so the operator's conversations are never given a clutch that is not theirs."
+  []
+  (let [[tag v] (clutch/current)]
+    (case tag
+      :clutch (:name v)
+      :legacy "legacy"
+      (throw (ex-info (str "no clutch resolved: " (:why v)) {:refused v})))))
+
 (defn- session-facts
   "Every conversation a person's session or a dashboard chat recorded, with whose its directory
-   is and, for a session, when it was prompted and when it stopped."
-  [root since-ms places]
-  (let [clutch-name (or (try (:name (clutch/current)) (catch Throwable _ nil)) "legacy")
+   is and, for a session, when it was prompted and when it stopped, as {:sessions :unreadable}:
+   every session's log is read, however long ago it was last written, since a session stopped
+   long ago and not prompted again still waits on its person now; a chat whose record does not
+   read, or a session a prompt or stop of which carries no time that reads, is listed unreadable."
+  [root places]
+  (let [clutch-name (clutch-name)
         op-dir      (str (fs/path root "operator"))
-        hooked      (for [{:keys [id cwd]} (session-events/conversations since-ms)
+        hooked      (for [{:keys [id cwd]} (session-events/conversations)
                           :let [evs (:events (session-events/events-since id nil))
                                 at  (fn [k] (vec (sort (keep #(when (= k (:event %)) (ms-of (:at %))) evs))))]]
                       {:conversation id :cwd (str cwd)
                        :owner (place-owner (str cwd) places op-dir clutch-name)
-                       :prompts (at :prompt) :stops (at :stop)})
+                       :prompts (at :prompt) :stops (at :stop)
+                       :untimed (count (filter #(and (#{:prompt :stop} (:event %)) (nil? (ms-of (:at %)))) evs))})
+        untimed     (filter #(pos? (:untimed %)) hooked)
+        hooked      (map #(dissoc % :untimed) hooked)
         seen        (set (map :conversation hooked))
-        chats       (for [{:keys [id cwd]} (session-events/chat-conversations)
+        {bad true good false} (group-by #(contains? % :unreadable) (session-events/chat-conversations))
+        chats       (for [{:keys [id cwd]} good
                           :when (not (seen id))]
                       {:conversation id :cwd (str cwd)
                        :owner (place-owner (str cwd) places op-dir clutch-name)
                        :prompts [] :stops []})]
-    (vec (concat hooked chats))))
+    {:sessions (vec (concat hooked chats))
+     :unreadable (vec (concat
+                       (map (fn [{:keys [unreadable why]}] {:source (str "sessions: chat " unreadable) :why why}) bad)
+                       (map (fn [{:keys [conversation untimed]}]
+                              {:source (str "sessions: " conversation)
+                               :why (str untimed " of its prompts and stops carry no time that reads")})
+                            untimed)))}))
 
 (defn- ledger-marks
   "Workstream `ws-id` of `project`'s ledger as LedgerMarks, each blocker with when it was
@@ -562,8 +603,10 @@
                                      [b (ms-of at)]))))
                       rows)]
     (when-not w (throw (ex-info (str "no workstream " project "/" ws-id) {})))
+    (when-let [bad (seq (remove #(ms-of (:at %)) rows))]
+      (throw (ex-info (str "entries " (str/join ", " (map :seq bad)) " carry no time that reads") {})))
     (vec (for [{:keys [seq kind at]} rows
-               :let [t (ms-of at)] :when t]
+               :let [t (ms-of at)]]
            (cond-> {:seq seq :kind kind :at t}
              (= :blocker kind) (assoc :answered-at (get answers seq)))))))
 
@@ -582,34 +625,46 @@
     :else                                   :other))
 
 (defn- loop-facts
-  "The review loops of `projects` that ran within [from, to) — of workstream `ws` alone when
-   given — as LoopFacts, and their :agent-launch records as LaunchFacts; a loop whose records
-   could not be read is listed unreadable, its launches missing."
-  [projects ws from to]
-  (let [loops (for [p projects
+  "The review loops of `projects` — of workstream `ws` of `project` alone when given — that ran
+   within [from, to), or whose :agent-launch records name a conversation of `conv-ids` whenever
+   the loop ran, since a launch's spend is placed at the :agents pass after it, which can fall
+   after its loop ended. Answers them as LoopFacts and their records as LaunchFacts; a loop whose
+   records could not be read, or whose start or end does not parse, is listed unreadable, its
+   launches missing."
+  [projects project ws from to conv-ids]
+  (let [rows  (for [p projects
+                    :when (or (nil? project) (= project p))
                     [run-id sm] (records/loops (keyword p))
                     :let [{:keys [kind started-at] ws-key :ws} (:loop sm)
-                          [_ w] (str/split (str ws-key) #"/" 2)
-                          started (ms-of started-at)
-                          ended (ms-of (:ended-at sm))]
-                    :when (and (loop-kind kind) w started (< started to) (or (nil? ended) (>= ended from))
-                               (or (nil? ws) (= ws w)))]
-                {:project p :ws w :loop run-id :kind (loop-kind kind) :started-at started
-                 :ended-at ended :status (loop-status (:status sm))})
+                          [_ w] (str/split (str ws-key) #"/" 2)]
+                    :when (and (loop-kind kind) (or (nil? ws) (= ws w)))]
+                (let [started (ms-of started-at)]
+                  (if (and w started (or (nil? (:ended-at sm)) (ms-of (:ended-at sm))))
+                    {:project p :ws w :loop run-id :kind (loop-kind kind) :started-at started
+                     :ended-at (ms-of (:ended-at sm)) :status (loop-status (:status sm))}
+                    {:unreadable {:source (str "loops: " p "/" run-id)
+                                  :why (str "its workstream " (pr-str ws-key) ", start " (pr-str started-at)
+                                            " or end " (pr-str (:ended-at sm)) " does not read")}})))
+        loops (filter #(and (:loop %) (< (:started-at %) to)) rows)
         read  (for [l loops]
-                (attempt (str "launches: " (:loop l))
-                         #(->> (records/loop-records (records/loop-key (keyword (:project l)) (:loop l))
-                                                    {:kinds [:agent-launch]})
-                               (filter (fn [r] (= :agent-launch (:kind r))))
-                               (mapv (fn [r] {:loop (:loop l) :launch (str (:launch r))
-                                              :conversation (:conversation r)
-                                              :stage (or (:stage r) :unknown) :round (or (:round r) 1)
-                                              :attempt (:attempt r) :role (:role r)
-                                              :started-at (:started-at r) :ended-at (:ended-at r)
-                                              :outcome (or (:outcome r) :unknown)})))))]
-    {:loops (vec loops)
-     :launches (vec (mapcat first read))
-     :unreadable (vec (keep second read))}))
+                [l (attempt (str "launches: " (:loop l))
+                            #(->> (records/loop-records (records/loop-key (keyword (:project l)) (:loop l))
+                                                       {:kinds [:agent-launch]})
+                                  (filter (fn [r] (= :agent-launch (:kind r))))
+                                  (mapv (fn [r] {:loop (:loop l) :launch (str (:launch r))
+                                                 :conversation (:conversation r)
+                                                 :stage (or (:stage r) :unknown) :round (or (:round r) 1)
+                                                 :attempt (:attempt r) :role (:role r)
+                                                 :started-at (:started-at r) :ended-at (:ended-at r)
+                                                 :outcome (or (:outcome r) :unknown)}))))])
+        kept  (filter (fn [[l [ls e]]]
+                        (or e
+                            (let [ended (:ended-at l)] (or (nil? ended) (>= ended from)))
+                            (some #(conv-ids (:conversation %)) ls)))
+                      read)]
+    {:loops (mapv first kept)
+     :launches (vec (mapcat (comp first second) kept))
+     :unreadable (vec (concat (keep :unreadable rows) (keep (comp second second) kept)))}))
 
 (defn ^{:malli/schema [:=> [:cat :string :int [:map [:from {:optional true} :int] [:to {:optional true} :int]
                                              [:project {:optional true} :string] [:ws {:optional true} :string]
@@ -621,41 +676,47 @@
    store of the clutch that runs the machine's :agents pass (`store/agent-store-root`, whichever
    clutch this is), and this clutch's records through Record — core turns, review loops and their
    :agent-launch records, session-event and chat conversations, ledgers. `opts`: :from/:to
-   (default the last day), :project/:ws to keep one workstream's records and the conversations
-   they name, :compare. A source that could not be read or parsed is listed in :unreadable with
+   (default the last day), :project and :ws to keep one project's, or one (project,
+   workstream)'s, records and the conversations they name, :compare. A source that could not be read or parsed is listed in :unreadable with
    its source and why, never read as empty."
-  [root now {:keys [from to ws compare] :as opts}]
+  [root now {:keys [from to project ws compare] :as opts}]
   (let [to    (or to now)
         from  (or from (- to 86400000))
         sroot (str (store/agent-store-root))
         [span e-store] (attempt (str "store " sroot) #(store/read-span sroot from to {:unit-prefix "agent"}))
         convs (if span (agent-series span) [])
         conv-ids (set (map :conversation convs))
-        [projects e-proj] (attempt "projects" #(sort (map name (keys (project/list-projects)))))
+        [projects e-proj] (attempt "projects" #(cond->> (sort (map name (keys (project/list-projects))))
+                                                 project (filter #{project})))
+        ;; A workstream is (project, workstream): a filter keeps a record only when both match.
+        ws-ok?  (fn [p w] (and (or (nil? project) (= project p)) (or (nil? ws) (= ws w))))
         [turns e-turns] (attempt "turns" #(mapv turn-fact (rturns/turns ws)))
         [places e-places] (attempt "sessions: units"
                                    #(vec (for [p projects
                                                pl (ws/session-places (keyword p))]
                                            {:project p :ws (:ws pl) :session (:session pl)
                                             :cwd* (:cwd pl) :home (:home pl)})))
-        [sessions e-sess] (attempt "sessions" #(session-facts root (- from 86400000) (or places [])))
-        [loop-data e-loops] (attempt "loops" #(loop-facts projects ws from to))
+        [sess-data e-sess] (attempt "sessions" #(session-facts root (or places [])))
+        sessions (:sessions sess-data)
+        [loop-data e-loops] (attempt "loops" #(loop-facts projects project ws from to conv-ids))
         {:keys [loops launches unreadable]} loop-data
-        ;; Keep the records of the conversations in the window, and of one workstream when asked.
-        ws-ok?  (fn [w] (or (nil? ws) (= ws w)))
+        ;; Keep the records of the conversations in the window, and of one project or workstream
+        ;; when asked.
         ran-in? (fn [t] (some #(< from (or (:last-write-at %) (:launched-at %)) ) (:runs t)))
-        turns   (filterv #(and (ws-ok? (:ws %))
+        turns   (filterv #(and (ws-ok? (:project %) (:ws %))
                                (or (conv-ids (:conversation %))
                                    (and (#{:failed :cancelled} (:status %)) (ran-in? %))))
                          (or turns []))
         sessions (filterv #(and (conv-ids (:conversation %))
-                                (or (nil? ws) (= ws (get-in % [:owner :ws]))))
+                                (or (and (nil? ws) (nil? project))
+                                    (and (= :session (get-in % [:owner :kind]))
+                                         (ws-ok? (get-in % [:owner :project]) (get-in % [:owner :ws])))))
                           (or sessions []))
-        loops   (filterv #(ws-ok? (:ws %)) (or loops []))
+        loops   (filterv #(ws-ok? (:project %) (:ws %)) (or loops []))
         loop-ids (set (map :loop loops))
         launches (filterv #(loop-ids (:loop %)) (or launches []))
         named   (set (concat (keep :conversation turns) (keep :conversation launches) (map :conversation sessions)))
-        convs   (if ws
+        convs   (if (or ws project)
                   (filterv #(or (named (:conversation %)) (named (:parent %))) convs)
                   convs)
         ws-keys (distinct (concat (map #(str (:project %) "/" (:ws %)) turns)
@@ -674,5 +735,6 @@
              :ledgers (into {} (keep (fn [[k [v _]]] (when v [k v]))) ledgers)
              :unreadable (vec (concat (remove nil? [e-store e-proj e-turns e-places e-sess e-loops])
                                       unreadable
+                                      (:unreadable sess-data)
                                       (keep (fn [[_ [_ e]]] e) ledgers)))}
       compare (assoc :compare compare))))

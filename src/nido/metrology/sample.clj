@@ -83,7 +83,7 @@
    :agent/cache-write-tokens   {:layer :agent :kind :counter :uom "tokens" :label "the model that spent them" :source "Claude transcripts: message.usage cache_creation_input_tokens; Codex rollouts: cache_write_input_tokens, where the rollout carries it"}
    :agent/busy-ms              {:layer :agent :kind :counter :uom "ms" :source "the conversation's message timestamps, in time order: the sum of every gap between consecutive ones shorter than 5 minutes"}
    :agent/first-message-ms     {:layer :agent :kind :gauge :uom "epoch ms" :source "the conversation's earliest message timestamp"}
-   :agent/pass                 {:layer :agent :kind :gauge :uom "1 per pass" :source "one point per :agents pass, under unit agent-pass"}})
+   :agent/pass                 {:layer :agent :kind :gauge :uom "epoch ms" :source "one point per :agents pass, under unit agent-pass, whose value is the pass's own time"}})
 
 (defn ^{:malli/schema [:=> [:cat] :map]}
   metric-catalog
@@ -499,10 +499,12 @@
      :cache-write cw}))
 
 (defn- fold-codex
-  "A Codex rollout's line folded into {:id :model :records {response-id usage} :fallback [usage …]
-   :last-total :ts [epoch-ms …]}: each response's usage record, and — kept for a rollout that has
-   no usage records — each token_count's last usage where its running total moved."
-  [acc o ord path]
+  "A Codex rollout's line folded into {:id :model :records {response-id usage} :fallback {total
+   usage} :last-total :ts [epoch-ms …]}: each response's usage record — by its response id, or
+   one with none by its time and usage, so a record two rollouts both hold counts once — and — kept for a rollout
+   that has no usage records — each token_count's last usage where its running total moved, by
+   that running total, so a token_count two rollouts of one conversation both hold counts once."
+  [acc o _ord _path]
   (let [ty (get o "type")
         p (let [p (get o "payload")] (if (map? p) p {}))
         ts (epoch-ms (get o "timestamp"))
@@ -517,7 +519,7 @@
       (= "token_usage_record" ty)
       (let [u (get p "usage")]
         (if (map? u)
-          (update-in acc [:records (or (get p "response_id") (str path "#" ord))] merge-usage
+          (update-in acc [:records (or (get p "response_id") (str (get o "timestamp") " " (pr-str u)))] merge-usage
                      (codex-usage u (:model acc)))
           acc))
 
@@ -526,14 +528,14 @@
             tt (get-in info ["total_token_usage" "total_tokens"])
             last-u (get info "last_token_usage")]
         (if (and (some? tt) (not= tt (:last-total acc)) (map? last-u))
-          (-> acc (update :fallback conj (codex-usage last-u (:model acc))) (assoc :last-total tt))
+          (-> acc (assoc-in [:fallback tt] (codex-usage last-u (:model acc))) (assoc :last-total tt))
           acc))
 
       :else acc)))
 
 (def ^:private folds
   {:claude {:fold fold-claude :empty {:msgs {} :ts []}}
-   :codex  {:fold fold-codex :empty {:id nil :model nil :records {} :fallback [] :last-total nil :ts []}}})
+   :codex  {:fold fold-codex :empty {:id nil :model nil :records {} :fallback {} :last-total nil :ts []}}})
 
 (defn- fold-lines
   "`acc` with every complete line of `bytes` folded in by `fold`, line ordinals from `line`; a
@@ -691,14 +693,15 @@
 
 (defn- codex-points
   "One Codex conversation's points at `t`: each response once by its id, across its rollouts; a
-   rollout with no usage records counted from its token_count events instead."
+   rollout with no usage records counted from its token_count events instead, each once by its
+   running total across those rollouts."
   [key paths t]
   (let [ds (keep #(try (file-data :codex %) (catch Exception _ nil)) (sort paths))
         id (or (some :id ds) key)
         final-model (some :model (reverse ds))
         fill #(update % :model (fn [m] (or m final-model)))
         records (apply merge-with merge-usage {} (map :records ds))
-        fallback (mapcat :fallback (remove (comp seq :records) ds))]
+        fallback (vals (apply merge {} (map :fallback (remove (comp seq :records) ds))))]
     (when (seq ds)
       (conversation-points (conversation-unit :codex id) (map fill (concat (vals records) fallback))
                    (mapcat :ts ds) t))))
@@ -714,7 +717,8 @@
    subagents as a unit of its own — cumulative input, output, cache-read and cache-write tokens
    labelled by model, cumulative busy ms and the first message's time. A conversation unchanged
    since `since-ms` answers nothing: its last figures are already kept. One point under
-   `agent-pass` marks that the pass ran. Every point is stamped `t`. Each Claude message counts once
+   `agent-pass` marks that the pass ran, its value `t`, so the pass's own time survives a bucket
+   flooring the point's :t. Every point is stamped `t`. Each Claude message counts once
    by its message id across the conversation's files; a line or file that does not read costs only
    its own figures."
   [{:keys [claude codex]} since-ms t]
@@ -729,7 +733,7 @@
                           :when (changed? paths)
                           p (codex-points k paths t)]
                       p))
-        pts (conj (into (vec claude-pts) codex-pts) (point pass-unit :agent/pass t 1))]
+        pts (conj (into (vec claude-pts) codex-pts) (point pass-unit :agent/pass t t))]
     (forget-idle! t)
     pts))
 
