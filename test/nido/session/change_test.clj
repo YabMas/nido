@@ -341,20 +341,20 @@
 (deftest holds-answers-whether-the-working-copy-contains-a-commit
   (with-wt [wt]
     (with-home [_]
-      (is (change/holds? :nido "s" (rev wt "main@origin")) "its base is held")
+      (is (:holds? (change/holds? :nido "s" (rev wt "main@origin"))) "its base is held")
       (let [m (move-main! wt "m.txt" "m\n")]
-        (is (not (change/holds? :nido "s" m)) "a newer main is not")
+        (is (not (:holds? (change/holds? :nido "s" m))) "a newer main is not")
         (change/rebase-onto! :nido "s" m)
-        (is (change/holds? :nido "s" m) "until it is rebased onto it")))))
+        (is (:holds? (change/holds? :nido "s" m)) "until it is rebased onto it")))))
 
 (deftest a-rebase-onto-a-named-commit-moves-the-arc-there
   (with-wt [wt]
     (with-home [_]
       (let [m1 (move-main! wt "m.txt" "m\n")
             m2 (move-main! wt "n.txt" "n\n")]
-        (is (= [] (change/rebase-onto! :nido "s" m1)))
+        (is (= {:conflicts []} (change/rebase-onto! :nido "s" m1)))
         (is (= m1 (rev wt "@-")) "onto the commit named, not origin's newer main")
-        (is (not (change/holds? :nido "s" m2)))
+        (is (not (:holds? (change/holds? :nido "s" m2))))
         (is (fs/exists? (fs/path wt "a.txt")) "the arc's own work stays")))))
 
 (deftest a-conflict-in-a-layer-above-the-working-copy-is-named
@@ -366,23 +366,23 @@
         (jj wt "describe" "-m" "Write b")
         (jj wt "edit" layer)
         (let [m (move-main! wt "b.txt" "b, by main\n")]
-          (is (= ["b.txt"] (change/rebase-onto! :nido "s" m)) "the upper layer's conflict is named")
-          (is (= ["b.txt"] (change/rebase-onto! :nido "s" m)) "and still named once the commit is held"))))))
+          (is (= {:conflicts ["b.txt"]} (change/rebase-onto! :nido "s" m)) "the upper layer's conflict is named")
+          (is (= {:conflicts ["b.txt"]} (change/rebase-onto! :nido "s" m)) "and still named once the commit is held"))))))
 
 (deftest an-abandoned-rebase-returns-the-arc-to-its-commits
   (with-wt [wt]
     (with-home [_]
       (let [before (rev wt "@")
             m      (move-main! wt "a.txt" "a, by main\n")]
-        (is (= ["a.txt"] (change/rebase-onto! :nido "s" m)) "a conflict is named")
-        (change/abandon-rebase! :nido "s")
+        (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m)) "a conflict is named")
+        (is (= {:restored m} (change/abandon-rebase! :nido "s")) "restored, naming the commit tried")
         (is (= before (rev wt "@")) "the working copy is its old commit again")
         (is (= "a\n" (slurp (str (fs/path wt "a.txt")))))
         (is (= "" (jj wt "log" "--no-graph" "-r" "conflicts()" "-T" "commit_id")) "no conflicted commit is left")
         (is (= "" (jj wt "log" "--no-graph" "-r" "divergent()" "-T" "commit_id")) "nor a divergent copy")
-        (let [again (try (change/abandon-rebase! :nido "s") nil (catch clojure.lang.ExceptionInfo e e))]
-          (is (some? again) "a rebase is abandoned once")
-          (is (= m (:abandoned (ex-data again))) "and the commit it tried is still named"))))))
+        (let [again (change/abandon-rebase! :nido "s")]
+          (is (:failed again) "a rebase is abandoned once")
+          (is (= m (:abandoned again)) "and the commit it tried is still named"))))))
 
 (deftest an-abandoned-rebase-brings-back-the-arc-s-bookmarks-and-layers-above-the-working-copy
   (with-wt [wt]
@@ -491,16 +491,16 @@
     (with-home [_]
       (let [before (git wt "rev-parse" "HEAD")
             m      (git-move-main! wt "m.txt" "m\n")]
-        (is (not (change/holds? :nido "s" m)) "fetched, and not yet held")
-        (is (= [] (change/rebase-onto! :nido "s" m)))
-        (is (change/holds? :nido "s" m))
+        (is (not (:holds? (change/holds? :nido "s" m))) "fetched, and not yet held")
+        (is (= {:conflicts []} (change/rebase-onto! :nido "s" m)))
+        (is (:holds? (change/holds? :nido "s" m)))
         (is (= m (git wt "rev-parse" "HEAD~1")))
         (change/abandon-rebase! :nido "s")
         (is (= before (git wt "rev-parse" "HEAD")) "back on its old commit")))
     (with-home [_]
       (let [before (git wt "rev-parse" "HEAD")
             m      (git-move-main! wt "a.txt" "a, by main\n")]
-        (is (= ["a.txt"] (change/rebase-onto! :nido "s" m)) "a conflict stops the rebase and is named")
+        (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m)) "a conflict stops the rebase and is named")
         (change/abandon-rebase! :nido "s")
         (is (= before (git wt "rev-parse" "HEAD")))
         (is (= "a\n" (slurp (str (fs/path wt "a.txt")))))))))
@@ -515,7 +515,7 @@
         (let [before (git wt "rev-parse" "HEAD")
               m      (git-move-main! wt path (str label "\n"))]
           (change/rebase-onto! :nido "s" m)
-          (is (= m (change/abandon-rebase! :nido "s")) (str label ": answers the commit tried"))
+          (is (= {:restored m} (change/abandon-rebase! :nido "s")) (str label ": answers the commit tried"))
           (is (= before (git wt "rev-parse" "HEAD")) label)
           (is (= "base, staged, then edited\n" (slurp (str (fs/path wt "base.txt"))))
               (str label ": the working tree's edit is back"))
@@ -528,13 +528,13 @@
       (spit (str (fs/path wt "base.txt")) "edited\n")
       (let [before (git wt "rev-parse" "HEAD")
             m2     (git-move-main! wt "a.txt" "a, by main\n")]
-        (is (= ["a.txt"] (change/rebase-onto! :nido "s" m2)))
+        (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m2)))
         (spit (str (fs/path wt "a.txt")) "resolved\n")
         (git wt "add" "a.txt")
         (let [m3 (git-move-main! wt "n.txt" "n\n")]
-          (is (thrown? clojure.lang.ExceptionInfo (change/rebase-onto! :nido "s" m3))
+          (is (:failed (change/rebase-onto! :nido "s" m3))
               "a new rebase is refused while one is under way")
-          (is (= m2 (change/abandon-rebase! :nido "s")) "the undo is still the first rebase's")
+          (is (= {:restored m2} (change/abandon-rebase! :nido "s")) "the undo is still the first rebase's")
           (is (= before (git wt "rev-parse" "HEAD")) "back on the arc before it")
           (is (= "edited\n" (slurp (str (fs/path wt "base.txt")))) "with its edits"))))))
 
@@ -543,10 +543,10 @@
     (with-home [_]
       (let [m (git-move-main! wt "n.txt" "n, by main\n")]
         (spit (str (fs/path wt "n.txt")) "untracked\n")
-        (is (thrown? clojure.lang.ExceptionInfo (change/rebase-onto! :nido "s" m))
+        (is (:failed (change/rebase-onto! :nido "s" m))
             "a rebase that never started is not answered as one without conflicts")
-        (is (not (change/holds? :nido "s" m)))
-        (is (thrown? clojure.lang.ExceptionInfo (change/abandon-rebase! :nido "s"))
+        (is (not (:holds? (change/holds? :nido "s" m))))
+        (is (:failed (change/abandon-rebase! :nido "s"))
             "and it leaves no record of a rebase to undo")))))
 
 (deftest a-rebase-answers-the-conflicts-of-every-commit-of-the-arc
@@ -557,9 +557,9 @@
       (jj wt "describe" "-m" "Write b")
       (let [_  (move-main! wt "a.txt" "a, by main\n")
             m2 (move-main! wt "b.txt" "b, by main\n")]
-        (is (= #{"a.txt" "b.txt"} (set (change/rebase-onto! :nido "s" m2))))
+        (is (= #{"a.txt" "b.txt"} (set (:conflicts (change/rebase-onto! :nido "s" m2)))))
         (spit (str (fs/path wt "a.txt")) "a, resolved above\n")
-        (is (= #{"a.txt" "b.txt"} (set (change/rebase-onto! :nido "s" m2)))
+        (is (= #{"a.txt" "b.txt"} (set (:conflicts (change/rebase-onto! :nido "s" m2))))
             "a.txt resolved in the working copy is still conflicted in the commit below it")))))
 
 (deftest a-rebase-onto-a-held-commit-only-reads-what-is-left
@@ -567,9 +567,72 @@
     (with-home [_]
       (let [before (rev wt "@")
             m      (move-main! wt "a.txt" "a, by main\n")]
-        (is (= ["a.txt"] (change/rebase-onto! :nido "s" m)))
+        (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m)))
         (let [after (rev wt "@")]
-          (is (= ["a.txt"] (change/rebase-onto! :nido "s" m)) "the conflict still left is answered")
+          (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m)) "the conflict still left is answered")
           (is (= after (rev wt "@")) "and nothing is rebased again"))
         (change/abandon-rebase! :nido "s")
         (is (= before (rev wt "@")) "the abandon point is still the arc before the first rebase")))))
+
+(deftest a-failure-is-answered-never-thrown
+  ;; [rebase-is-undoable]: each of the three names a failure in what it answers
+  (with-home [_]
+    (with-redefs [change/worktree (fn [_ _] "/nonexistent/nido-worktree")]
+      (is (string? (:failed (change/holds? :nido "s" "abc"))) "holds?, when the worktree cannot be read")
+      (is (string? (:failed (change/rebase-onto! :nido "s" "abc"))) "rebase-onto!, likewise")
+      (is (string? (:failed (change/abandon-rebase! :nido "s"))) "abandon-rebase!, with no rebase recorded")))
+  (with-wt [wt]
+    (with-home [_]
+      (let [before (rev wt "@")]
+        (is (re-find #"not known" (:failed (change/rebase-onto! :nido "s" "0123456789abcdef0123456789abcdef01234567")))
+            "a commit not found, even after a fetch")
+        (is (= before (rev wt "@")) "and nothing changed")))))
+
+(deftest a-new-rebase-is-refused-while-an-earlier-one-s-conflicts-remain
+  (with-wt [wt]
+    (with-home [_]
+      (let [before (rev wt "@")
+            m1     (move-main! wt "a.txt" "a, by main\n")]
+        (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m1)))
+        (let [rebased (rev wt "@")
+              m2      (move-main! wt "n.txt" "n\n")
+              r       (change/rebase-onto! :nido "s" m2)]
+          (is (re-find #"still holds conflicts in a\.txt" (str (:failed r))) "refused, naming what is left")
+          (is (re-find #"abandon" (:failed r)) "and the way out")
+          (is (= rebased (rev wt "@")) "changing nothing")
+          (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m1))
+              "a rebase onto the commit it holds still reads what is left")
+          (is (= {:restored m1} (change/abandon-rebase! :nido "s")) "the record kept is the earlier rebase's")
+          (is (= before (rev wt "@")) "so the undo reaches the arc before it, unresolved")
+          (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m2))
+              "once abandoned, the next rebase runs — onto m2, which holds m1's a.txt too")
+          (is (:holds? (change/holds? :nido "s" m2))))))))
+
+(deftest a-new-rebase-runs-once-the-earlier-one-s-conflicts-are-resolved
+  (with-wt [wt]
+    (with-home [_]
+      (let [m1 (move-main! wt "a.txt" "a, by main\n")]
+        (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m1)))
+        (spit (str (fs/path wt "a.txt")) "a, resolved\n")
+        (let [m2 (move-main! wt "n.txt" "n\n")]
+          (is (= {:conflicts []} (change/rebase-onto! :nido "s" m2)))
+          (is (:holds? (change/holds? :nido "s" m2))))))))
+
+(deftest only-the-arc-s-own-commits-count-as-its-conflicts
+  ;; [rebase-is-undoable]: a commit another workspace's working copy stands on is that workspace's,
+  ;; and so are its conflicts
+  (with-wt [wt]
+    (with-home [_]
+      (let [other (str (fs/path (fs/parent wt) "stacker"))]
+        (jj wt "workspace" "add" "--name" "stacker" "-r" "@" other)
+        (spit (str (fs/path other "b.txt")) "b\n")
+        (jj other "describe" "-m" "stacked on the arc, writing b")
+        (let [m1 (move-main! wt "b.txt" "b, by main\n")]
+          (is (= {:conflicts []} (change/rebase-onto! :nido "s" m1))
+              "the stacked commit's conflict is not the arc's")
+          (is (not= "" (jj wt "log" "--no-graph" "-r" "conflicts()" "-T" "commit_id"))
+              "though the rebase carried it along, conflicted")
+          (is (= {:conflicts []} (change/rebase-onto! :nido "s" m1)) "nor once the commit is held")
+          (let [m2 (move-main! wt "n.txt" "n\n")]
+            (is (= {:conflicts []} (change/rebase-onto! :nido "s" m2))
+                "and it does not hold the arc's next rebase")))))))

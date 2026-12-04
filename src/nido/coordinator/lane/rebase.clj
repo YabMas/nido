@@ -15,8 +15,7 @@
   "Whether `unit`'s working copy already holds `commit`; a working copy that cannot be read holds
    nothing, so its unit is told it owes the rebase and finds out for itself."
   [project {:keys [session]} commit]
-  (try (boolean (change/holds? project session commit))
-       (catch Exception _ false)))
+  (true? (:holds? (change/holds? project session commit))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :map :map] :any]}
   on-main-moved!

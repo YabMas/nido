@@ -12,7 +12,7 @@
               :note!       (fn [ws id cmd] (swap! sent conj [ws id cmd]))}]
     (with-redefs [change/holds? (fn [p s c]
                                   (is (= [:brian "c1"] [p c]))
-                                  (case s "s1" true "s2" false "s3" (throw (ex-info "worktree gone" {}))))]
+                                  (case s "s1" {:holds? true} "s2" {:holds? false} "s3" {:failed "worktree gone"}))]
       (lane/on-main-moved! :brian {:id "brian/c1/10" :commit "c1" :observed-at 10} core))
     (is (= [["brian/ws-a" "brian/c1/10" {:command :note-main-moved :project "brian" :commit "c1"
                                           :observed-at 10 :holding ["u1"]}]

@@ -1133,11 +1133,11 @@
        (cond
          (nil? noted)
          (do (println "nothing to record: no main is noted for" project) 1)
-         (not (change/holds? project session noted))
+         (not (:holds? (change/holds? project session noted)))
          (do (println "not recorded: the working copy does not hold" noted "— run the rebase first") 1)
          ;; held already, so this rebases nothing: it answers the conflicts still left
-         (seq (change/rebase-onto! project session noted))
-         (do (println "not recorded: conflicts remain —" (str/join ", " (change/rebase-onto! project session noted))) 1)
+         (seq (:conflicts (change/rebase-onto! project session noted)))
+         (do (println "not recorded: conflicts remain —" (str/join ", " (:conflicts (change/rebase-onto! project session noted)))) 1)
          :else
          (say-outcome! (rebase-command! t {:command :record-rebase :unit (:unit t) :onto noted
                                            :at (clock/now-iso)} "record")
@@ -1146,20 +1146,20 @@
        abandon
        ;; the failure is recorded onto the commit the abandoned rebase tried, and only while that is
        ;; still the commit owed: main may have moved since, and no attempt was made onto the newer
-       (let [tried (try (let [onto (change/abandon-rebase! project session)]
-                          (println "abandoned: the arc is back on the commits it had before the rebase")
-                          onto)
-                        (catch clojure.lang.ExceptionInfo e
-                          (println (ex-message e))
-                          ;; abandoned already, by an earlier call: the commit it tried
-                          (:abandoned (ex-data e))))]
+       (let [{:keys [restored] :as a} (change/abandon-rebase! project session)
+             tried (if restored
+                     (do (println "abandoned: the arc is back on the commits it had before the rebase")
+                         restored)
+                     (do (println (:failed a))
+                         ;; abandoned already, by an earlier call: the commit it tried
+                         (:abandoned a)))]
            (cond
              (str/blank? (str reason)) 0
              (nil? tried)
              (do (println "no failure recorded: no rebase was abandoned, so no attempt names a commit") 1)
              (not= tried owed)
              (do (println "no failure recorded: the rebase tried" tried "but the unit owes" (or owed "no rebase") "now") 1)
-             (change/holds? project session tried)
+             (:holds? (change/holds? project session tried))
              (do (println "no failure recorded: the working copy still holds" tried "— the rebase is still applied") 1)
              :else
              (say-outcome! (rebase-command! t {:command :record-rebase-failed :unit (:unit t) :onto tried
@@ -1169,10 +1169,9 @@
        :else
        (if-not owed
          (do (println "no rebase owed:" (:unit t) "is on" (or noted "its project's main") "already, or its attempt on it failed") 0)
-         (if-let [paths (try (change/rebase-onto! project session owed)
-                             (catch clojure.lang.ExceptionInfo e
-                               (println "not rebased:" (ex-message e))
-                               nil))]
+         (if-let [paths (let [r (change/rebase-onto! project session owed)]
+                          (when (:failed r) (println "not rebased:" (:failed r)))
+                          (:conflicts r))]
            (do (if (seq paths)
                  (println (str "rebased onto " owed " — conflicted, resolve each:\n  " (str/join "\n  " paths)))
                  (println "rebased onto" owed "— no conflicts. Run the project's checks, then record it with :record true."))

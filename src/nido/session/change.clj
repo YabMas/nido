@@ -194,14 +194,23 @@
     (not (str/blank? (jj! dir "log" "--no-graph" "-r" (str "present(" commit ") & ::@") "-T" "commit_id")))
     (git-ok? dir "merge-base" "--is-ancestor" commit "HEAD")))
 
-(defn ^{:malli/schema [:=> [:cat :any :string :string] :boolean]}
+(defn- failed
+  "A failure named in what a verb answers: `e`'s message."
+  [^Throwable e]
+  (cond-> {:failed (or (ex-message e) (str (class e)))}
+    (:abandoned (ex-data e)) (assoc :abandoned (:abandoned (ex-data e)))))
+
+(defn ^{:malli/schema [:=> [:cat :any :string :string]
+                        [:or [:map [:holds? :boolean]] [:map [:failed :string]]]]}
   holds?
   "Whether `session`'s working copy already contains `commit`, fetching it first when the
-   repository does not know it. Throws when the worktree cannot be read."
+   repository does not know it — {:holds? b} — or {:failed reason} when the fetch or the read
+   failed; never a throw."
   [project session commit]
-  (let [dir (worktree project session)]
-    (fetch-unknown! dir commit)
-    (and (known? dir commit) (contains-commit? dir commit))))
+  (try (let [dir (worktree project session)]
+         (fetch-unknown! dir commit)
+         {:holds? (boolean (and (known? dir commit) (contains-commit? dir commit)))})
+       (catch Exception e (failed e))))
 
 (defn- other-workspaces
   "Every other workspace of `dir`'s repository, each name to its working-copy commit."
@@ -216,11 +225,23 @@
   [commit]
   (str "roots(" commit "..@)::"))
 
+(defn- own
+  "The revset of `arc`'s own commits [rebase-is-undoable]: those the working copy sits on, and its
+   layers above it save any commit another workspace's working copy stands on — that commit is the
+   other workspace's, and so are its conflicts."
+  [arc]
+  (str "((" arc ") & ::@) | ((" arc ") ~ ::(working_copies() ~ @))"))
+
 (defn- rebase-record-path
   "Where the commits `session`'s arc had before its last `rebase-onto!` are kept: under the home,
    outside every worktree."
   [project session]
   (fs/path (core/nido-root) "rebases" (name project) (str session ".edn")))
+
+(defn- rebase-record
+  "What the record at `rec` keeps, or nil when there is none."
+  [rec]
+  (when (fs/exists? rec) (edn/read-string (slurp (str rec)))))
 
 (defn- git-conflicts [dir]
   (vec (remove str/blank? (str/split-lines (git! dir "diff" "--name-only" "--diff-filter=U")))))
@@ -229,20 +250,8 @@
   (some #(fs/exists? (git! dir "rev-parse" "--path-format=absolute" "--git-path" %))
         ["rebase-merge" "rebase-apply"]))
 
-(defn ^{:malli/schema [:=> [:cat :any :string :string] [:vector :string]]}
-  rebase-onto!
-  "Bring `session`'s unlanded arc onto `commit` — the commit named, fetched first when the
-   repository does not know it — and answer the paths left conflicted, empty when none. In a jj
-   workspace the arc is rebased whole, dropping commits `commit`'s content empties, and a conflict
-   stays in its commits for the agent to resolve; in a git worktree the branch is rebased, a
-   conflict stopping the rebase where it stands. The arc's commits before the rebase are kept, so
-   `abandon-rebase!` can bring them back. A working copy that already holds `commit` is rebased
-   no further: it answers the conflicts still left in the arc — the layers above the working copy
-   included — a git rebase stopped part-way,
-   resolved and not continued, as one entry saying so, since what it has yet to replay is not on the
-   branch. Throws, having changed nothing and leaving the record of an earlier rebase as it was, when
-   the commit cannot be found, when a git rebase is still under way, and when the rebase is
-   refused rather than stopped on a conflict."
+(defn- rebase-onto*
+  "`rebase-onto!`'s work: the conflicted paths, or a throw naming why it could not."
   [project session commit]
   (let [dir (worktree project session)]
     (fetch-unknown! dir commit)
@@ -251,7 +260,7 @@
                       {:commit commit})))
     (if (contains-commit? dir commit)
       (cond
-        (jj-dir? dir)             (conflicts dir (arc-over commit))
+        (jj-dir? dir)             (conflicts dir (own (arc-over commit)))
         (seq (git-conflicts dir)) (git-conflicts dir)
         (git-rebasing? dir)       ["(git rebase not finished: run `git rebase --continue`)"]
         :else                     [])
@@ -262,6 +271,16 @@
                    (throw (ex-info (str "a git rebase is still under way in " session
                                         ": finish it, or abandon it, before rebasing onto " commit)
                                    {:session session :commit commit})))
+          ;; an earlier rebase not abandoned whose conflicts are still in the arc's own commits: its
+          ;; record is the only way back to the arc before it unresolved, so it is never replaced —
+          ;; the way out is abandoning it, or resolving them
+          _      (when jj?
+                   (let [{:keys [before onto]} (rebase-record (rebase-record-path project session))]
+                     (when-let [left (and before onto (seq (conflicts dir (own (arc-over onto)))))]
+                       (throw (ex-info (str "the rebase of " session " onto " onto " still holds conflicts in "
+                                            (str/join ", " left)
+                                            ": resolve them, or abandon that rebase, before rebasing onto " commit)
+                                       {:session session :commit commit :onto onto})))))
           before (if jj?
                    (jj! dir "log" "--no-graph" "-r" "@" "-T" "commit_id")
                    (git! dir "rev-parse" "HEAD"))
@@ -306,7 +325,7 @@
                                [w was is]))]
               (when (seq moved)
                 (spit (str rec) (pr-str (assoc (edn/read-string (slurp (str rec))) :workspaces moved)))))
-            (conflicts dir (arc-over commit)))
+            (conflicts dir (own (arc-over commit))))
         (let [{:keys [exit err]} (p/shell {:dir dir :continue true :out :string :err :string}
                                           "git" "rebase" "--autostash" commit)
               left (git-conflicts dir)]
@@ -317,18 +336,40 @@
             :else (refused! (ex-info (str "git rebase onto " commit " was refused: " (str/trim (str err)))
                                      {:commit commit :exit exit :err err})))))))))
 
-(defn ^{:malli/schema [:=> [:cat :any :string] :any]}
-  abandon-rebase!
-  "Return `session`'s arc to the commits it had before its last `rebase-onto!`: in a jj workspace
+(defn ^{:malli/schema [:=> [:cat :any :string :string]
+                        [:or [:map [:conflicts [:vector :string]]] [:map [:failed :string]]]]}
+  rebase-onto!
+  "Bring `session`'s unlanded arc onto `commit` — the commit named, fetched first when the
+   repository does not know it — answering {:conflicts paths}, the paths left conflicted in the
+   arc's own commits (`own`), empty when none, or {:failed reason} when it could not; never a
+   throw. In a jj workspace the arc is rebased whole, dropping commits `commit`'s content empties,
+   and a conflict stays in its commits for the agent to resolve; in a git worktree the branch is
+   rebased, a conflict stopping the rebase where it stands. The arc's commits before the rebase are
+   kept, so `abandon-rebase!` can bring them back. A working copy that already holds `commit` is
+   rebased no further: it answers the conflicts still left in the arc's own commits — the layers
+   above the working copy included — a git rebase stopped part-way, resolved and not continued, as
+   one entry saying so, since what it has yet to replay is not on the branch. It fails, having
+   changed nothing and leaving the record of an earlier rebase as it was, when the commit cannot be
+   found, when a git rebase is still under way, when an earlier rebase not abandoned still holds
+   conflicts in the arc's own commits, and when the rebase is refused rather than stopped on a
+   conflict."
+  [project session commit]
+  (try {:conflicts (vec (rebase-onto* project session commit))}
+       (catch Exception e (failed e))))
+
+(defn- abandon-rebase*
+  "`abandon-rebase!`'s work: the commit the abandoned rebase tried, or a throw naming why not.
+   Return `session`'s arc to the commits it had before its last `rebase-onto!`: in a jj workspace
    the working copy is put back on its old commit — which brings its arc back with it — another
    workspace the rebase carried along, still standing where the rebase put it, is put back on the
    commit it had, the arc's old heads and the bookmarks on what is abandoned are brought back, and
    every commit the rebase made of the arc is abandoned, save one another workspace's working copy
    or a commit outside them still stands on; in a git worktree a rebase still under way is
    aborted and the branch reset to its old commit, its index and tracked edits as they were before
-   the rebase. No other workspace or worktree of the repository changes. Answers the commit the
-   abandoned rebase was onto. Throws when no rebase of the session is recorded — once it is
-   abandoned, with that commit as the ex-data's `:abandoned`."
+   the rebase. No other workspace or worktree of the repository changes. Throws when no rebase of
+   the session is recorded — once it is abandoned, with that commit as the ex-data's `:abandoned` —
+   and when the arc does not stand on the commit it had before the rebase once it is done, keeping
+   the record so that a call again can finish it."
   [project session]
   (let [dir  (worktree project session)
         rec  (rebase-record-path project session)
@@ -400,9 +441,30 @@
             (git! dir "rebase" "--abort"))
           (git! dir "reset" "--hard" before)
           (when stash (git! dir "stash" "apply" "--index" stash))))
+    ;; restored only once the arc stands on what it had again: anything short of that is a failure,
+    ;; and the record stays for the undo to be run again
+    (let [now (if (= :jj vcs)
+                (jj! dir "log" "--no-graph" "-r" "@" "-T" "commit_id")
+                (git! dir "rev-parse" "HEAD"))]
+      (when-not (= before now)
+        (throw (ex-info (str "the arc of " session " stands on " now " after the undo, not on " before
+                             ", the commit it had before the rebase")
+                        {:session session :before before :now now}))))
     ;; what is kept is only the commit the abandoned rebase tried, for a failure recorded after it
     (spit (str rec) (pr-str {:onto onto}))
     onto))
+
+(defn ^{:malli/schema [:=> [:cat :any :string]
+                        [:or [:map [:restored :string]] [:map [:failed :string]]]]}
+  abandon-rebase!
+  "Return `session`'s arc to the commits it had before its last `rebase-onto!`, and put each other
+   workspace that rebase carried along, still standing where it put it, back on the commit it had
+   (`abandon-rebase*`) — answering {:restored commit}, the commit the abandoned rebase tried, only
+   once the arc holds those commits again, else {:failed reason}; never a throw. A call after the
+   rebase is abandoned already fails, naming the commit it tried as `:abandoned`."
+  [project session]
+  (try {:restored (abandon-rebase* project session)}
+       (catch Exception e (failed e))))
 
 (defn ^{:malli/schema [:=> [:cat :any :string] :any]}
   revert!
