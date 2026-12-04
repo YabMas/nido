@@ -314,37 +314,61 @@
 (defn- elapsed-ms [f] (let [t0 (System/currentTimeMillis) r (f)] [r (- (System/currentTimeMillis) t0)]))
 
 (defn- gone?
-  "Whether the process whose pid `pid-file` records has exited, waiting up to a second."
-  [pid-file]
-  (let [pid (some-> (fs/exists? pid-file) (and (slurp pid-file)) str/trim)]
-    (loop [n 20]
-      (cond (and pid (not (fs/exists? (str "/proc/" pid)))) true
-            (zero? n) false
-            :else (do (Thread/sleep 50) (recur (dec n)))))))
+  "Whether the process whose pid `pid-file` records has exited, waiting up to `ms` for it — asked
+   of the OS, so it reads the same where there is no /proc (macOS)."
+  [pid-file ms]
+  (let [pid      (some-> (when (fs/exists? pid-file) (slurp pid-file)) str/trim parse-long)
+        deadline (+ (System/currentTimeMillis) ms)]
+    (loop []
+      (cond (and pid (not (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive))) true
+            (> (System/currentTimeMillis) deadline) false
+            :else (do (Thread/sleep 50) (recur))))))
+
+;; Bounds, not timings: the property is that a pass ends at its hung calls' limit rather than when
+;; they would, that the calls run at once, and that each costs its own directory's point alone.
+;; So the hung du would run for ten minutes; several directories hang; and the pass must end
+;; before twice the limit — what it takes when the limit holds and the calls run at once, plus
+;; room for a loaded host's slow spawns (a fixture shell script has taken over 300 ms), and short
+;; of what one call run after another, or a fallback to `run`'s 10 s default, would take. The limit
+;; leaves the calls that answer at once that same room; where every call hangs none answers, so
+;; there it can be short.
+(def ^:private never-on-its-own
+  "How long a hung du would take: far past any bound the test sets."
+  "600")
+
+(def ^:private hung-dirs ["hung-a" "hung-b" "hung-c" "hung-d"])
+
+(defn- hung-pid [bin d] (str bin "/pid-" d))
 
 (deftest a-hung-du-costs-only-its-directorys-point
-  (let [tmp (str (fs/create-temp-dir)) home (str tmp "/home") bin (str tmp "/bin")]
+  (let [tmp (str (fs/create-temp-dir)) home (str tmp "/home") bin (str tmp "/bin")
+        limit-ms 4500 within-ms (* 2 limit-ms) gone-ms 60000
+        all-gone? (fn [] (every? #(gone? (hung-pid bin %) gone-ms) hung-dirs))]
     (try
-      (doseq [d ["core" "hung" "state"]] (fs/create-dirs (fs/path home d)))
+      (doseq [d (into ["core" "state"] hung-dirs)] (fs/create-dirs (fs/path home d)))
       (fs/create-dirs bin)
       (let [du (fixture-tool! bin "du"
-                              (str "case \"$2\" in */hung) echo $$ > " bin "/pid; exec sleep 30;; esac\n"
+                              (str "case \"$2\" in */hung-*) echo $$ > " bin "/pid-$(basename \"$2\"); exec sleep " never-on-its-own ";; esac\n"
                                    "printf '4\\t%s\\n' \"$2\""))]
         (with-redefs [sut/tool (fn [n] (when (= "du" n) du))]
-          (let [[r ms] (elapsed-ms #(sut/sample! :dirs {:home home :tool-limits-ms {"du" 1000}}))]
-            (is (< ms 3000) "the pass ends at the hung call's limit, not when the call would")
+          (let [[r ms] (elapsed-ms #(sut/sample! :dirs {:home home :tool-limits-ms {"du" limit-ms}}))]
+            (is (< ms within-ms) "the pass ends at the hung calls' limit, run at once, not when they would")
             (is (= :dirs (:kind r)) "the pass is not failed")
             (is (= #{(str home "/core") (str home "/state")} (:covered r)))
-            (is (nil? (v (:points r) (str home "/hung") :dir/size-bytes)) "a missing point, never a zero")
+            (doseq [d hung-dirs]
+              (is (nil? (v (:points r) (str home "/" d) :dir/size-bytes)) "a missing point, never a zero"))
             (is (= 4096 (v (:points r) (str home "/state") :dir/size-bytes)))
-            (is (gone? (str bin "/pid")) "the hung call is killed")))
+            (is (= 4096 (v (:points r) (str home "/core") :dir/size-bytes)))
+            (is (all-gone?) "every hung call is killed")))
         (testing "every du hanging: the pass still completes and appends, every point missing"
           (with-redefs [sut/tool (fn [n] (when (= "du" n) du))]
             (fs/delete-tree (fs/path home "core"))
             (fs/delete-tree (fs/path home "state"))
-            (let [[r ms] (elapsed-ms #(sut/sample! :dirs {:home home :tool-limits-ms {"du" 1000}}))]
-              (is (< ms 3000))
-              (is (= {:kind :dirs :covered #{} :points []} (dissoc r :at)))))))
+            (doseq [d hung-dirs] (fs/delete-if-exists (hung-pid bin d)))
+            (let [[r ms] (elapsed-ms #(sut/sample! :dirs {:home home :tool-limits-ms {"du" 500}}))]
+              (is (< ms within-ms))
+              (is (= {:kind :dirs :covered #{} :points []} (dissoc r :at)))
+              (is (all-gone?) "its hung calls are killed too")))))
       (finally (fs/delete-tree tmp)))))
 
 (deftest a-hung-df-costs-only-the-free-space-points

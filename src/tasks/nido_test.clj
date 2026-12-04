@@ -137,6 +137,22 @@
   [env]
   (merge (apply dissoc (into {} (System/getenv)) turn-env) env))
 
+(defn- test-gate-env
+  "The admission gate a suite run in `machine` gets instead of the host's: a directory of its own
+   inside the run's machine directory, gone with it, and a declared reading with room for any start.
+
+   Without it every wrapped launch a test makes — an agent, fukan's explorer — joins the
+   machine-wide gate: on a busy host it waits behind real starts, and its waiting line lands in the
+   very stderr the test compares. A real start would wait behind a test's, too. The variables are
+   inherited by every process the suite starts, so the one gate holds the bb suite, the JVM suite
+   and every wrapper either launches.
+
+   What the suite starts is therefore admitted at once and owes the host's gate nothing, however
+   short of memory the host is: the launches it wraps are stand-ins, not agents or clusters."
+  [machine]
+  {"NIDO_ADMISSION_ROOT"    (str (fs/path machine "admission"))
+   "NIDO_ADMISSION_READING" (pr-str {:available-bytes (* 1024 1024 1024 1024) :pressure 0.0})})
+
 (defn- run-jvm-tests!
   "Run the JVM suite (test-jvm/, through deps.edn's :core-test alias) in the same fresh home, and
    answer its exit code. These are the coordination core's tests, which need a classpath bb cannot
@@ -182,7 +198,8 @@
    session registry merges legacy files under it (nido.session.state), so a
    real one there would hand tests real session ports. The turn's own variables are dropped
    (`turn-env`), so a suite run inside a core turn reads no real workstream. The temp dir, so the
-   private homes tests make for themselves are inside this one and go with it.
+   private homes tests make for themselves are inside this one and go with it. The memory
+   admission gate, so no wrapped launch a test makes waits at the host's (`test-gate-env`).
 
    Both are made under /tmp, not the system temp dir: a Unix socket path is
    capped near 104 bytes, macOS's temp dir alone leaves no room for one, and
@@ -193,6 +210,7 @@
         tmp     (str (fs/path home "tmp"))
         root    (core/nido-source-dir)
         env     (merge (clutch/child-env {:home home :machine machine})
+                       (test-gate-env machine)
                        {test-home-env  home
                         "CODEX_HOME"   (str (fs/path home "codex"))
                         "TMPDIR"       tmp})

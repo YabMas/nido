@@ -2,6 +2,8 @@
   (:require
    [babashka.fs :as fs]
    [babashka.process]
+   [clojure.edn :as edn]
+   [clojure.java.io :as io]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.platform.admission :as admission]))
@@ -26,6 +28,10 @@
 (def ^:private real-root
   "Where the records live as nido reads it, kept before any test stubs it."
   @#'admission/*root*)
+
+(def ^:private real-read-host
+  "The reading as nido takes it, kept before any test stubs it."
+  @#'admission/*read-host*)
 
 (def ^:private root (atom nil))
 
@@ -349,12 +355,43 @@
                 (admission/with-first-measurement :other #(admission/wrap-command :nope ["x"])))))
 
 (deftest the-records-are-one-set-for-the-host-whatever-nido-home-a-process-runs-under
-  ;; Under bb nido:test NIDO_HOME names the run's own home: a root keyed by it would be a gate
-  ;; of that home's alone, admitting without the leases of every process under another.
-  (let [r (str (real-root))]
-    (is (= "/tmp/nido-admission" r))
-    (when-let [home (System/getenv "NIDO_HOME")]
-      (is (not (str/starts-with? r home))))))
+  ;; A root keyed by NIDO_HOME would be a gate of that home's alone, admitting without the leases
+  ;; of every process under another. Only NIDO_ADMISSION_ROOT moves it.
+  (is (= "/tmp/nido-admission" (#'admission/root-for nil)))
+  (is (= "/tmp/nido-admission" (#'admission/root-for "")))
+  (is (= "/tmp/gate-of-its-own" (#'admission/root-for "/tmp/gate-of-its-own"))))
+
+(deftest a-test-run-has-a-gate-of-its-own
+  ;; bb nido:test names one for the suite, so no test reaches the machine-wide gate.
+  ;; Under a raw `bb -e run-tests`, outside bb nido:test, there is none, and this fails.
+  (let [r (real-root)]
+    (is (not (#'admission/host-gate? r)) "the suite does not use the host's gate")
+    (is (= (str (fs/canonicalize (System/getenv "NIDO_ADMISSION_ROOT"))) (str (fs/canonicalize r))))))
+
+(deftest only-a-gate-of-its-own-takes-a-declared-reading
+  (let [declared (pr-str {:available-bytes (* 2 GiB) :pressure 0})]
+    (is (= {:available-bytes (* 2 GiB) :pressure 0.0 :processes nil}
+           (#'admission/declared-reading "/tmp/gate-of-its-own" declared)))
+    (is (nil? (#'admission/declared-reading "/tmp/nido-admission" declared))
+        "the machine-wide gate always reads the host: a variable never admits what it would hold")
+    (is (nil? (#'admission/declared-reading "/tmp/../tmp/nido-admission" declared))
+        "by whatever path names it")
+    (is (nil? (#'admission/declared-reading "/tmp/NIDO-Admission/" declared))
+        "in whatever case — macOS's filesystem ignores it, even before the host's directory exists")
+    (is (nil? (#'admission/declared-reading "/tmp/gate-of-its-own" nil)))
+    (is (nil? (#'admission/declared-reading "/tmp/gate-of-its-own" "{:available-bytes 1}"))
+        "a reading missing one is the host's")
+    (is (nil? (#'admission/declared-reading "/tmp/gate-of-its-own" "not edn {")))))
+
+(deftest the-reading-the-suite-declares-reaches-only-its-own-gate
+  ;; End to end through the reading every decision takes: bb nido:test declares one, and the
+  ;; machine-wide gate still reads the host.
+  (when-let [declared (System/getenv "NIDO_ADMISSION_READING")]
+    (let [taken (:available-bytes (edn/read-string declared))]
+      (with-redefs-fn {#'admission/*root* (fn [] @root)}
+        #(is (= taken (:available-bytes (real-read-host))) "the suite's gate takes it"))
+      (with-redefs-fn {#'admission/*root* (fn [] (io/file "/tmp/nido-admission"))}
+        #(is (not= taken (:available-bytes (real-read-host))) "the host's gate never does")))))
 
 (deftest the-declared-headroom-override-only-ever-raises-it
   (with-redefs-fn {#'admission/*headroom-override* (constantly 0)}

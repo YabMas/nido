@@ -11,7 +11,8 @@
    start goes ahead with a warning on stderr, and `status` says the gate is unmeasured. Nothing
    here stops, signals or throttles a process that is already running.
 
-   The leases are files, one per start, under `/tmp/nido-admission/`, one directory for the host: `<id>.edn` says what the
+   The leases are files, one per start, under `/tmp/nido-admission/`, one directory for the host — or under the gate of its own
+   `NIDO_ADMISSION_ROOT` names, which every `bb nido:test` run gets: `<id>.edn` says what the
    start is, and `<id>.lock` is held under an OS file lock by the start's process for as long as
    it waits or holds. A record whose lock can be taken belongs to a process that has gone, so a
    killed holder's lease ends with it and nothing has to time it out. Every decision is made under
@@ -172,27 +173,76 @@
         (when (zero? (.waitFor p)) (darwin-reading out)))
       (catch Exception _ nil))))
 
+(def ^:private host-root
+  "The machine-wide gate's directory: one for the whole host, shared by every process on it
+   whatever nido home it runs under — a gate keyed by `NIDO_HOME` would be one gate per home, each
+   admitting without the others' leases."
+  "/tmp/nido-admission")
+
+(def ^:private root-env
+  "The variable naming a gate of its own for the processes that see it, in place of the host's:
+   what `bb nido:test` gives a suite run, so no test waits behind — or holds up — a real start.
+   Its children inherit it, so every admission wrapper a test launches joins the same gate."
+  "NIDO_ADMISSION_ROOT")
+
+(def ^:private reading-env
+  "The variable declaring, as EDN `{:available-bytes n :pressure p}`, the reading a gate named by
+   `NIDO_ADMISSION_ROOT` takes in place of the host's. The machine-wide gate never takes it."
+  "NIDO_ADMISSION_READING")
+
+(defn- root-for
+  "The gate directory a process uses when `NIDO_ADMISSION_ROOT` reads `declared`: that directory,
+   or the machine-wide one when it names none."
+  [declared]
+  (if (str/blank? declared) host-root declared))
+
+(defn- ^:dynamic *root*
+  "Where the records live: the machine-wide `host-root`, unless `NIDO_ADMISSION_ROOT` names a gate
+   of its own (`root-for`). Tests rebind this."
+  []
+  (io/file (root-for (System/getenv root-env))))
+
+(defn- canonical [f] (.getCanonicalPath (io/file (str f))))
+
+(defn- host-gate?
+  "Whether `root` may be the machine-wide gate's directory, by whatever path names it. Compared
+   without case, since macOS's filesystem ignores it — and before the host's directory exists,
+   canonicalising cannot settle a name's case — and, where both exist, as the same file. A
+   distinct directory whose name differs only in case is read as the host's: that errs towards
+   the host's reading, never away from it."
+  [root]
+  (let [r (io/file (str root)) h (io/file host-root)]
+    (or (.equalsIgnoreCase (canonical r) (canonical h))
+        (and (.exists r) (.exists h)
+             (try (Files/isSameFile (.toPath r) (.toPath h)) (catch Exception _ true))))))
+
+(defn- declared-reading
+  "The reading `NIDO_ADMISSION_READING`'s value `declared` gives a gate at `root`, or nil: only a
+   gate other than the machine-wide one takes a declared reading — a variable can never admit a
+   start the host's gate would hold (`host-gate?`) — and only a map carrying both readings as
+   numbers."
+  [root declared]
+  (when-not (or (str/blank? declared) (host-gate? root))
+    (let [r (try (edn/read-string declared) (catch Exception _ nil))]
+      (when (and (map? r) (int? (:available-bytes r)) (number? (:pressure r)))
+        {:available-bytes (:available-bytes r) :pressure (double (:pressure r)) :processes nil}))))
+
 (defn- ^:dynamic *read-host*
   "One reading: `{:available-bytes :pressure :processes}` — each nil where the host will not
    give it. `:processes` is `[{:pid :ppid :rss-bytes}]`, read from /proc and so nil on macOS:
-   there no lease is netted off what it covers, and each owes its whole cost while it lives."
+   there no lease is netted off what it covers, and each owes its whole cost while it lives. A
+   gate of its own may declare its reading instead (`declared-reading`)."
   []
-  (let [h (host/read-host {:path (System/getProperty "user.home")})
-        d (when-not (get-in h [:memory :available-bytes]) (read-darwin))]
-    {:available-bytes (or (get-in h [:memory :available-bytes]) (:available-bytes d))
-     :pressure        (or (read-pressure) (:pressure d))
-     :processes       (:processes h)}))
+  (or (declared-reading (str (*root*)) (System/getenv reading-env))
+      (let [h (host/read-host {:path (System/getProperty "user.home")})
+            d (when-not (get-in h [:memory :available-bytes]) (read-darwin))]
+        {:available-bytes (or (get-in h [:memory :available-bytes]) (:available-bytes d))
+         :pressure        (or (read-pressure) (:pressure d))
+         :processes       (:processes h)})))
 
 ;; ---------------------------------------------------------------------------
 ;; Records
 ;; ---------------------------------------------------------------------------
-
-(defn- ^:dynamic *root*
-  "Where the records live: one directory for the whole host, `/tmp/nido-admission`, shared by
-   every process on it whatever nido home it runs under — a gate keyed by `NIDO_HOME` would be one
-   gate per home, each admitting without the others' leases. Tests rebind this."
-  []
-  (file "/tmp" "nido-admission"))
 
 (defn- record-file [id] (file (*root*) (str id ".edn")))
 (defn- lock-file [id] (file (*root*) (str id ".lock")))
