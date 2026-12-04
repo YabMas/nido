@@ -2517,27 +2517,39 @@
   [files {:keys [page-id]} facts core lstamp relatives]
   [files lstamp (get facts page-id) (hash core) relatives])
 
-(defn- relatives-stamp
-  "What a drain's or a slice's row reads off the other end of the drain, as a value: for a slice,
-   its drain's ledger stamp — the drain's mode, its recipe version, its clearance of the slice and
-   nido's landing requests, which place the slice (record-drain's `slice-position`); for a drain,
-   each slice's ledger stamp and whether the core holds it closed, which say whether the drain
-   waits on an open slice. Nil for every other workstream. The row's own core half carries the
-   slice's units, whose grant and its failure place it too."
-  [project w]
+(defn- relatives-of
+  "Which other workstreams a drain's or a slice's row reads off the other end of its drain: a
+   slice's drain, `[:drain id]`, or a drain's slices, `[:slices ids]`; nil for every other
+   workstream. Read from `w`'s own ledger — a slice's birth names its drain, a drain's starts name
+   its slices — so the row's own files stamp moves whenever they change, and the held row carries
+   them for `relatives-stamp` to read without reading the record again."
+  [w]
   (cond
-    (rdrain/slice? w) (some->> (rdrain/drain-of w) (cws/ledger-stamp project))
-    (rdrain/drain? w) (mapv (fn [{sid :ws-id}]
-                              [sid (cws/ledger-stamp project sid)
-                               (boolean (get-in (core-of project sid) [:state :closed?]))])
-                            (rdrain/slices w))))
+    (rdrain/slice? w) [:drain (rdrain/drain-of w)]
+    (rdrain/drain? w) [:slices (mapv :ws-id (rdrain/slices w))]))
+
+(defn- relatives-stamp
+  "What a drain's or a slice's row reads off the other end of the drain (`relatives-of`), as a
+   value: for a slice, its drain's ledger stamp — the drain's mode, its recipe version, its
+   clearance of the slice and nido's landing requests, which place the slice (record-drain's
+   `slice-position`); for a drain, each slice's ledger stamp and whether the core holds it closed,
+   which say whether the drain waits on an open slice. Nil for every other workstream. The row's
+   own core half carries the slice's units, whose grant and its failure place it too."
+  [project [kind ids]]
+  (case kind
+    :drain  (some->> ids (cws/ledger-stamp project))
+    :slices (mapv (fn [sid]
+                    [sid (cws/ledger-stamp project sid)
+                     (boolean (get-in (core-of project sid) [:state :closed?]))])
+                  ids)
+    nil))
 
 (defn- stamp-now
   "`entry-stamp` of the row held as `e`, its core half read now."
   [project ws-id files e facts]
   (let [core (:state (core-of project ws-id))]
     (entry-stamp files e facts core (loop-stamp project core)
-                 (some->> (cws/read-ws project ws-id) (relatives-stamp project)))))
+                 (relatives-stamp project (:relatives-of e)))))
 
 (defn- compute-entry
   "One held row for `ws-id`, read whole from its records, or nil when it no longer exists.
@@ -2549,7 +2561,8 @@
           ;; it recorded a state the row never saw, and the row kept its stale reading.
           core      (:state (core-of project ws-id))
           lstamp    (loop-stamp project core)
-          relatives (relatives-stamp project w)
+          rel-of    (relatives-of w)
+          relatives (relatives-stamp project rel-of)
           sessions  (cws/sessions project ws-id)
           row       (with-status project (wsv/workstream-row project w facts))
           ;; A stuck run is read apart from the engagement, which reads a closed workstream
@@ -2570,6 +2583,7 @@
                      :covers    (set (remove nil? [page-id (:id (wsv/ledger-ref w))]))
                      :sessions  (set (map :name sessions))
                      :settled?  settled?
+                     :relatives-of rel-of
                      ;; At rest: only the sweep reaches it — settled history, as the core's
                      ;; engagement or the ledger's own close says (the core keeps most closed
                      ;; ledgers open). Decides nothing else; the gate above reads `settled?`.

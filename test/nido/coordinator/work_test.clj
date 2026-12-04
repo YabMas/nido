@@ -3777,9 +3777,9 @@
                   nido.coordinator.record.drain/drain?          (fn [w] (= "d" (:id w)))
                   nido.coordinator.record.drain/slices          (constantly [{:ws-id "s"}])
                   work/core-of (fn [_ id] (when (= "s" id) {:state {:closed? @slice-closed-in-core?}}))]
-      (is (= :open-slice (#'work/waits-on :brian "d" :drained)) "an open slice is waited on")
+      (is (= :open-slice (#'work/waits-on :brian "d" :drained nil)) "an open slice is waited on")
       (reset! slice-closed-in-core? true)
-      (is (nil? (#'work/waits-on :brian "d" :drained))
+      (is (nil? (#'work/waits-on :brian "d" :drained nil))
           "a slice the core closed is no deliberate wait"))))
 
 (deftest a-queued-arrival-waits-on-the-person-and-is-no-stall
