@@ -546,11 +546,14 @@
 
 (defn- rebase-workstreams
   "Every open core workstream with an open unit in `project` — whichever project the workstream
-   itself is filed under — with those units and their sessions' names: what lane-rebase notes a
-   moved main on."
+   itself is filed under, registered or not: the projects are read from the core's own keys — with
+   those units and their sessions' names: what lane-rebase notes a moved main on."
   [project]
-  (let [p (name project)]
-    (vec (for [proj (sort (keys (project/list-projects)))
+  (let [p     (name project)
+        filed (->> (core-client/value! (core-client/workstreams) :workstreams)
+                   (keep #(first (core-client/split-key %)))
+                   distinct sort)]
+    (vec (for [proj filed
                [k st] (sort-by key (core-client/value! (core-client/project-states proj {:open? true}) :states))
                :when (and (core-client/workstream-key? k) (not (:closed? st)) (not (:discarded? st))
                           (nil? (:run st)) (nil? (:journal st)) (nil? (:loop st)))

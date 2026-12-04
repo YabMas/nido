@@ -29,9 +29,12 @@
   "Compare source-configs by value, ignoring :type and the injected :project.
    `discover-source-configs` tags the running source-config with :project so the
    source plugin can resolve per-project registries; the trigger's declared
-   :source does not carry it, so it must be excluded from the comparison."
+   :source does not carry it, so it must be excluded from the comparison.
+   A :main source is one watcher per project, whatever each trigger declares beside its type
+   [main-move-observed]: every :main trigger of the project hears it, so nothing else is compared."
   [a b]
-  (= (dissoc a :type :project) (dissoc b :type :project)))
+  (or (= :main (:type a))
+      (= (dissoc a :type :project) (dissoc b :type :project))))
 
 (defn- route-broadcast
   [{:keys [broadcast] :as envelope} triggers-by-project]

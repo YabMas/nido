@@ -79,7 +79,10 @@
                    :commit (:commit tip) :observed-at at
                    :id (str (name project) "/" (:commit tip) "/" at)}
             answer (sources/deliver-advancing! deliver
-                                               {:type :main :source-config source-config
+                                               {:type :main
+                                                ;; the project's identity alone: the one watcher's
+                                                ;; poll or seams are no part of what it observed
+                                                :source-config (select-keys source-config [:type :project])
                                                 :event-id (:id event) :payload event}
                                                [[[:cursor] (:commit tip)]])]
         (if (= :failed answer)

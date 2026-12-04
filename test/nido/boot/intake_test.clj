@@ -9,6 +9,7 @@
    [nido.boot.intake :as intake]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
+   [nido.coordinator.source.events :as events]
    [nido.coordinator.source.queue :as queue]
    [nido.coordinator.source.registry :as sources]
    [nido.coordinator.work :as work]
@@ -599,6 +600,17 @@
                           (#'intake/source-configs {:brian [{:name :t :source own :skill :s}]})))]
     (is (= [(assoc own :project :brian)] configs) "one instance, the trigger's, beside no default")))
 
+(deftest every-main-trigger-of-the-project-hears-its-one-watcher
+  (let [t1  {:name :fast :source {:type :main :poll "30s"} :skill :s}
+        t2  {:name :slow :source {:type :main :poll "2m"} :skill :s}
+        t3  {:name :elsewhere :source {:type :main :poll "30s"} :skill :s}
+        env {:id "brian/c1/10"
+             :broadcast {:type :main :source-config {:type :main :project :brian}
+                         :payload {:kind "main-moved" :project "brian" :commit "c1"}}}]
+    (is (= #{:fast :slow}
+           (set (map (comp :name :trigger) (events/route env {:brian [t1 t2] :lexicon [t3]}))))
+        "whatever each declares beside its type, and no other project's")))
+
 (deftest a-main-moved-event-reaches-lane-rebase-once
   (with-home
     (fn [_]
@@ -615,7 +627,11 @@
 (deftest the-workstreams-a-moved-main-concerns-are-the-open-ones-with-an-open-unit-in-it
   (let [st (fn [& {:as m}] (merge {:units {} :closed? false} m))
         unit (fn [id project status] {:id id :project project :status status :session {:status :ready :cwd (str "/wt/" id)}})]
-    (with-redefs [project/list-projects (fn [] {"brian" {} "nido" {}})
+    (with-redefs [;; "gone" is no longer registered; the core still holds its workstream
+                  project/list-projects (fn [] {"brian" {} "nido" {}})
+                  nido.core.client/workstreams
+                  (fn [] {:workstreams ["brian/ws-a" "brian/ws-b" "brian/ws-c" "nido/ws-d" "gone/ws-e"
+                                        "run:brian/r1"]})
                   nido.core.client/project-states
                   (fn [p _]
                     {:states (case p
@@ -623,7 +639,9 @@
                                                                  "u2" (unit "u2" "brian" :merged)})
                                         "brian/ws-b" (st :units {"u3" (unit "u3" "nido" :open)})
                                         "brian/ws-c" (st :closed? true :units {"u4" (unit "u4" "brian" :open)})}
-                               "nido"  {"nido/ws-d" (st :units {"u5" (unit "u5" "brian" :open)})})})]
+                               "nido"  {"nido/ws-d" (st :units {"u5" (unit "u5" "brian" :open)})}
+                               "gone"  {"gone/ws-e" (st :units {"u6" (unit "u6" "brian" :open)})})})]
       (is (= [{:ws "brian/ws-a" :units [{:unit "u1" :session "u1"}]}
+              {:ws "gone/ws-e" :units [{:unit "u6" :session "u6"}]}
               {:ws "nido/ws-d" :units [{:unit "u5" :session "u5"}]}]
              (#'intake/rebase-workstreams :brian))))))
