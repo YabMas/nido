@@ -557,6 +557,10 @@
     or, for a baseline re-survey run inside a design review, its own re-survey records on that
     review's stream, folded alone — or nothing when the core holds none."
     {:signature [:=> [:catn [:project :any] [:ref :map]] [:maybe :map]] :delegates [read-report]})
+  (Operation nested-report
+    "A run nested in another review, found by its id alone: the run it ran inside and its own
+    events there folded alone, or nothing when no loop holds it."
+    {:signature [:=> [:catn [:run-id :string]] [:maybe :map]]})
   (Operation follow!
     "Paint someone ELSE's run until they finish. The same animator over a different frame source:
      the holder appends every event to its loop stream and the renderer is pure over the report

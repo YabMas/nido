@@ -8921,7 +8921,10 @@
                                       :unswept (unswept (subject-delta prev record) (:swept answer) (:stale answer))
                                       :growth (retreat/growth (or (get-in ctx [:carry :as-authored]) prev) record)
                                       :record-size (count (pr-str (ws/unstamp record)))
-                                      :history (conj (vec (:history ctx)) (entry retreats true)))]
+                                      ;; The entry the amendment became, which a design run's
+                                      ;; re-survey reports among what its nested loop did.
+                                      :history (conj (vec (:history ctx))
+                                                     (assoc (entry retreats true) :appended-seq (:seq written))))]
                       ;; :as-authored is set once and never overwritten — it is
                       ;; the record the RUN started from, which is what growth
                       ;; is measured against. Set here rather than at run start
@@ -10998,6 +11001,33 @@
      :unruled          (set (get-in ctx [:record :unruled]))
      :relation-unruled (set (get-in ctx [:record :relation-unruled]))}))
 
+(defn- resurvey-summary
+  "What the re-survey `nested-id` did, ending on `out`, as the design round's amend phase reports
+   it: `{:run-id :status :rounds}`, and when present `:amended-seqs` (the baselines its amendments
+   appended), `:readings` and `:spent` of the subjects in `only` (`run-figures` over its reviews on
+   `ledger`), `:unfixable` and its last round's `:veto` (`record-round-veto`).
+
+   The nested loop opens no stream of its own and its events are not folded into this run's
+   report, so without this its rounds and amendments are read back only from the ledger or its
+   run directory."
+  [nested-id out only [project ws-id]]
+  (let [ids     (into #{} (map str) only)
+        figures (when (and project ws-id)
+                  (try (run-figures (filterv #(= (str nested-id) (some-> (:run-id %) str))
+                                             (ws/entries-of project ws-id :baseline-review)))
+                       (catch Exception _ nil)))
+        of-only (fn [m] (not-empty (into (sorted-map) (filter (comp ids str key)) m)))
+        amended (distinct (concat (keep :appended-seq (:history out))
+                                  (some-> (:amend-appended-seq out) vector)))
+        readings (of-only (:readings figures))
+        spent    (of-only (:spent figures))]
+    (cond-> {:run-id (str nested-id) :status (some-> (:status out) name) :rounds (:iter out)}
+      (seq amended)          (assoc :amended-seqs (vec amended))
+      readings               (assoc :readings readings)
+      spent                  (assoc :spent spent)
+      (seq (:unfixable out)) (assoc :unfixable (vec (:unfixable out)))
+      (:veto out)            (assoc :veto (:veto out)))))
+
 (defn- resurvey!
   "Repair the premise by running the baseline loop, then come back.
 
@@ -11017,7 +11047,9 @@
    The nested loop is part of this run, under its claim: it opens no stream of its own, and every
    event it emits is kept on this run's stream as a `:within-run` record naming it
    (`:emit-within`, `frontend/within-emit-fn`), which this run's report does not fold — its rounds
-   are not this run's rounds, and folding them in would renumber both. It also writes the ledger —
+   are not this run's rounds, and folding them in would renumber both. What it did reaches this
+   run's report as `:resurvey-run` on the amend phase (`resurvey-summary`), whatever it ended on,
+   and `bb nido:runs:show` reads its events by its id. It also writes the ledger —
    every baseline review and every superseding baseline — so the trajectory survives where a
    reader looks for it.
 
@@ -11077,7 +11109,8 @@
         out (if survey-cwd
               (survey survey-cwd)
               (tree/with-reading! cwd reading nested-id
-                                  (str (tree/resurvey-tree (cstate/run-dir run-id) nested-id)) survey))]
+                                  (str (tree/resurvey-tree (cstate/run-dir run-id) nested-id)) survey))
+        ctx (assoc ctx :resurvey-run (resurvey-summary nested-id out (keys refuted) [project ws-id]))]
         (cond
           (and (= :sufficient (:status out)) (= :carried (resurvey-outcome out)))
           (assoc ctx :resurveyed :carried

@@ -1753,6 +1753,50 @@
 (def ^:private a-design-resting-on-c1
   (assoc a-design :summary "rounding moves to one point, which [c1] makes the only place to put it"))
 
+(deftest a-resurvey-reports-what-its-nested-loop-did-whatever-it-ended-on
+  ;; 6c2fed6e, ad8d07de, 5b3db7e5: the amend phase read only `:resurveyed`, though the nested loop
+  ;; had run 4-6 rounds and appended baselines, and its arc was rebuilt by hand from its run dir.
+  (doseq [[status nested] [[:no-progress {:status :no-progress :iter 4
+                                          :history [{:iter 1 :amended? true :appended-seq 8}
+                                                    {:iter 2 :amended? false}
+                                                    {:iter 3 :amended? true :appended-seq 11}]
+                                          :unfixable [["c1"]]
+                                          :veto {:changed? false :amended? true
+                                                 :repeats [{:key ["c1"] :moved? false}]
+                                                 :spent {"c1" 3}}}]
+                           [:sufficient {:status :sufficient :iter 2
+                                         :history [{:iter 1 :amended? true :appended-seq 8}]}]]]
+    (testing (name status)
+      (let [nested-id "design-loop-7-resurvey-1"
+            entries   [{:format :baseline-review :seq 7 :run-id nested-id
+                        :findings [{:claim-ids ["c1"] :claim "refuted"}] :confirmed ["c9"]}
+                       {:format :baseline-review :seq 9 :run-id nested-id
+                        :confirmed ["c1" "c9"]}
+                       {:format :baseline-review :seq 12 :run-id nested-id
+                        :findings [{:claim-ids ["c1"] :claim "refuted again"}] :spent {"c1" 3 "c9" 1}}
+                       {:format :baseline-review :seq 3 :run-id "another-run"
+                        :findings [{:claim-ids ["c1"] :claim "an earlier run's"}]}]]
+        (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-1"])
+                      ws/latest-entry            (constantly a-design-resting-on-c1)
+                      stages/cited-baseline      (constantly corrected-baseline)
+                      ws/entries-of              (fn [_ _ kind] (when (= :baseline-review kind) entries))
+                      tree/reading               (fn [_ _ cwd _] {:dir cwd})
+                      rloop/run-loop             (constantly nested)]
+          (let [out (#'record/resurvey!
+                         (ctx :config {:cwd "/w" :run-id "design-loop-7"}
+                              :appended-seq 14 :record a-decision-refuting-c1
+                              :findings [a-finding-against-c1]))
+                r   (:resurvey-run out)]
+            (is (= {:run-id nested-id :status (name status) :rounds (:iter nested)}
+                   (select-keys r [:run-id :status :rounds])))
+            (is (= (vec (keep :appended-seq (:history nested))) (:amended-seqs r))
+                "the baselines its amendments appended, by seq")
+            (is (= {"c1" "F,C,F"} (:readings r))
+                "each reading of the subjects it was narrowed to, from its own reviews alone")
+            (is (= {"c1" 3} (:spent r)) "and how spent they are, not the rest of the survey's")
+            (is (= (:unfixable nested) (:unfixable r)))
+            (is (= (:veto nested) (:veto r)) "the stall check's last reading, which decided a :no-progress")))))))
+
 (deftest a-resurvey-hands-the-nested-loop-the-baseline-claims-it-refuted
   (let [seen (atom nil)]
     (with-redefs [stages/project+ws-from-cwd (constantly [:nido "ws-1"])

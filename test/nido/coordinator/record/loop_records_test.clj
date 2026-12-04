@@ -130,3 +130,21 @@
             (is (< (- (System/currentTimeMillis) t0) 10000) "without waiting out the retry deadline"))
           (close!))))
     (is (= [1] (map :i (records/loop-records k))) "the record after it is committed")))
+
+(deftest a-run-nested-in-a-loop-is-found-by-its-own-id
+  ;; A re-survey opens no stream: its events are `:within-run` records on the design review's, and
+  ;; `bb nido:runs:show <its id>` said "No run" until it was found there.
+  (let [k (records/open-loop! :nido "design-7" {:ws "nido/ws-1" :kind :design-round :target nil
+                                                :started-at "t0"})
+        {:keys [append! flush! close!]} (records/loop-appender k)]
+    (append! {:kind :run-started :run-id "design-7"})
+    (append! {:kind :within-run :run-id "design-7-resurvey-1" :record {:kind :run-started :n 1}})
+    (append! {:kind :within-run :run-id "design-7-resurvey-2" :record {:kind :run-started :n 9}})
+    (append! {:kind :within-run :run-id "design-7-resurvey-1" :record {:kind :phase-started :n 2}})
+    (is (true? (flush! 10000)))
+    (close!)
+    (is (= [k [{:kind :run-started :n 1} {:kind :phase-started :n 2}]]
+           (records/within-run "design-7-resurvey-1"))
+        "the enclosing loop, and the nested run's own events in the order it emitted them")
+    (is (nil? (records/within-run "design-7")) "a loop's own run is not nested in it")
+    (is (nil? (records/within-run "design-8-resurvey-1")))))

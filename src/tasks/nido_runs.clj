@@ -72,23 +72,31 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   show
-  "bb nido:runs:show <run-id> [:json true] — a review loop is read from its stream in the core,
-   any other run from the core's summary of it, followed by its agent log's tail."
+  "bb nido:runs:show <run-id> [:json true] — a review loop is read from its stream in the core, a
+   loop nested in one from its records on the enclosing loop's stream, any other run from the
+   core's summary of it, followed by its agent log's tail."
   [& args]
   (let [[positionals opts] (task-args/split-args args)
         run-id          (some-> (first positionals) str)
         lp              (when run-id (try (records/loop-of-run run-id) (catch Exception _ nil)))]
     (if-let [[k sm] lp]
       (show-loop k sm (= "true" (str (:json opts))))
-     (if-let [r (and run-id (some #(when (= run-id (:id %)) %) (runs-view/read-all-runs)))]
-      (do
-        (pp/pprint r)
-        (let [log (cstate/run-agent-log run-id)]
-          (when (fs/exists? log)
-            (println "\n--- last 50 lines of agent.log ---")
-            (->> (slurp log) str/split-lines (take-last 50)
-                 (run! println)))))
-      (do (println "No run" run-id) (System/exit 4))))))
+      (if-let [r (and run-id (some #(when (= run-id (:id %)) %) (runs-view/read-all-runs)))]
+        (do
+          (pp/pprint r)
+          (let [log (cstate/run-agent-log run-id)]
+            (when (fs/exists? log)
+              (println "\n--- last 50 lines of agent.log ---")
+              (->> (slurp log) str/split-lines (take-last 50)
+                   (run! println)))))
+        (if-let [{:keys [within-run report]} (when run-id (try (frontend/nested-report run-id) (catch Exception _ nil)))]
+          (let [out (json/generate-string (frontend/sealed report) {:pretty true})]
+            (if (= "true" (str (:json opts)))
+              (println out)
+              (do (pp/pprint {:run-id run-id :within-run within-run})
+                  (println "\n--- report ---")
+                  (println out))))
+          (do (println "No run" run-id) (System/exit 4)))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   import-loops

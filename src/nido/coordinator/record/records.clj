@@ -349,6 +349,17 @@
   [run-id]
   (some (fn [[k sm]] (when (= run-id (get-in sm [:loop :run-id])) [k sm])) (all-loops)))
 
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe [:tuple :string [:vector :map]]]]} within-run
+  "Run `run-id` when it ran inside another review loop — a baseline re-survey inside a design
+   review, which opens no stream of its own — as [the enclosing loop's core key, the events it
+   emitted there, oldest first], or nil when no loop holds a `:within-run` record naming it. One
+   request over every loop's `:within-run` records. Throws when the core is unreachable."
+  [run-id]
+  (some (fn [[k rs]]
+          (when-let [mine (seq (filter #(= run-id (str (:run-id %))) rs))]
+            [k (mapv :record (sort-by :seq mine))]))
+        (client/value! (client/prefix-records client/loop-prefix {:kinds [:within-run]}) :streams)))
+
 (defn ^{:malli/schema [:=> [:cat :string] :string]} report-command
   "The command that prints loop `run-id`'s report as JSON — what a reader is pointed at, in place
    of a file."

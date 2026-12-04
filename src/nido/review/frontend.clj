@@ -167,6 +167,17 @@
                            (map :record)))
     (read-report (records/loop-key project (str run-id)))))
 
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :map]]}
+  nested-report
+  "Run `run-id` when it ran inside another review loop (`records/within-run`), as `{:within-run
+   <the enclosing run's id> :report <its own events folded alone>}` — what `run-report` reads by a
+   ledger entry's `{:run-id :within-run}`, found by the run's id alone — or nil when no loop holds
+   it. Throws when the core cannot be reached."
+  [run-id]
+  (when-let [[k events] (records/within-run run-id)]
+    {:within-run (or (get-in (records/loop-of k) [:loop :run-id]) k)
+     :report     (fold-records nil events)}))
+
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :map]]}
   round-progress
   "How far a running round has got, read off the report it keeps as it goes:

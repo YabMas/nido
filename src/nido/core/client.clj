@@ -46,7 +46,9 @@
   [project jname]
   (str journal-prefix (name project) "/" jname))
 
-(def ^:private loop-prefix "loop:")
+(def loop-prefix
+  "What every review loop's core key starts with (`loop-key`)."
+  "loop:")
 
 (defn ^{:malli/schema [:=> [:cat :any :string] :string]} loop-key
   "The core's name for review loop `run-id` of `project`: `loop:<project>/<run-id>`, which no read

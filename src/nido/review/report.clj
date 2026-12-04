@@ -922,6 +922,9 @@
       ;; :widened-spent is each spent claim — one its amender was offered weakening, splitting or
       ;; withdrawal for — that the amendment states more broadly instead (`nido.review.retreat/
       ;; widened`): none of the three it was offered, no retreat, and reported nowhere else.
+      ;; :resurvey-run is what a re-survey's nested baseline loop did — its rounds, the baselines
+      ;; it appended, the readings and :spent of the subjects it was narrowed to, :unfixable and its
+      ;; last :veto (`nido.review.record/resurvey-summary`): beside :resurveyed, its one status.
       ;; :launch is how the amender's agent ended — exit code, turns, transcript, and `:failed`
       ;; when it never completed (`nido.review.record/amender-launch`) — and marks the phase failed
       ;; when the round stopped on it: an amender that died and one that declined both leave no
@@ -931,6 +934,7 @@
                                 :amended? (boolean (:amended? ctx))
                                 :resurveyed (some-> (:resurveyed ctx) name))
                 (:amend-error ctx) (assoc :amend-error (:amend-error ctx))
+                (:resurvey-run ctx) (assoc :resurvey-run (:resurvey-run ctx))
                 (seq (:amend-refusals ctx)) (assoc :refusals (vec (:amend-refusals ctx)))
                 ;; Each answer handed back for naming a finding number no line carries.
                 (seq (:amend-renumbered ctx)) (assoc :renumbered (vec (:amend-renumbered ctx)))

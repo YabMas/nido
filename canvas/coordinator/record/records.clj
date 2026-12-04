@@ -84,6 +84,10 @@
     "The loop stream whose run is a run id, whatever its project, as [key summary], or nothing."
     {:signature [:=> [:catn [:run-id :string]] [:maybe [:tuple :string :map]]]
      :delegates [all-loops]})
+  (Operation within-run
+    "The loop a run ran inside — a re-survey, which opens no stream of its own — as [key, the events
+    it emitted there], or nothing when no loop holds one naming it."
+    {:signature [:=> [:catn [:run-id :string]] [:maybe [:tuple :string [:vector :map]]]]})
   (Operation report-command
     "The command that prints a loop's report — what a reader is pointed at, in place of a file."
     {:signature [:=> [:catn [:run-id :string]] :string]})

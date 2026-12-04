@@ -43,6 +43,20 @@
             "and the stream folds to this loop's report alone, its rounds not renumbered")
         (is (= (:rounds @a) (:rounds (frontend/read-report "k"))))))))
 
+(deftest a-nested-run-reads-as-its-own-report-by-its-id
+  (with-redefs [records/within-run (fn [id]
+                                     (when (= "r-resurvey-1" id)
+                                       ["loop:nido/r"
+                                        [{:kind :run-started :run-id "r-resurvey-1" :cwd "/w"
+                                          :at "2026-06-30T14:00:02Z"}
+                                         {:kind :phase-started :iter 1 :phase :judge
+                                          :at "2026-06-30T14:00:03Z"}]]))
+                records/loop-of    (fn [k] (when (= "loop:nido/r" k) {:loop {:run-id "r"}}))]
+    (let [{:keys [within-run report]} (frontend/nested-report "r-resurvey-1")]
+      (is (= "r" within-run) "named by the enclosing loop's run, read off its stream")
+      (is (= 1 (count (:rounds report))) "its own rounds, folded alone"))
+    (is (nil? (frontend/nested-report "r")))))
+
 (deftest an-interrupt-sent-from-the-shutdown-hook-is-waited-for
   (let [a       (atom nil)
         flushed (atom [])

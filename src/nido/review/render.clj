@@ -514,6 +514,16 @@
     (when-let [o (:outcome ph)]
       (str o " — no judgment" (settled-detail (:settled ph)) (stand-in-text (:judged-by ph))))))
 
+(defn- resurvey-run-text
+  "` (n rounds, amended 8, 11)` — how many rounds a re-survey's nested loop ran and the baselines it
+   appended, from the amend phase's `:resurvey-run` — or \"\" without one."
+  [{:keys [rounds amended-seqs]}]
+  (if rounds
+    (str " (" rounds " round" (when (not= 1 rounds) "s")
+         (when (seq amended-seqs) (str ", amended " (str/join ", " amended-seqs)))
+         ")")
+    ""))
+
 (defn- amend-detail
   "What the round did, in the order it did it.
 
@@ -526,7 +536,8 @@
         d (count (:disputes ph))
         w (count (distinct (map :id (:widened-spent ph))))
         parts (cond-> []
-                (:resurveyed ph) (conj (str "re-surveyed " (:resurveyed ph)))
+                (:resurveyed ph) (conj (str "re-surveyed " (:resurveyed ph)
+                                            (resurvey-run-text (:resurvey-run ph))))
                 (:amended? ph)   (conj "amended")
                 (pos? n)         (conj (retreat/tally (retreat/classes (:retreats ph))))
                 (pos? w)         (conj (str w " spent claim" (when (not= 1 w) "s") " widened"))
