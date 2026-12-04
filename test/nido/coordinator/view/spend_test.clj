@@ -102,6 +102,54 @@
                                                                     :before {:at (at -5) :tokens {[:input "m"] 100} :busy-ms 0})]))
                          some?)))))
 
+(deftest an-hour-bucket-keeps-the-spend-after-the-series-began
+  ;; Collection begins at 10:37 inside the 10:00 bucket; the bucket is stamped 10:00, its :min is
+  ;; the conversation's counters at its first pass and its :last at its last.
+  (let [h0    (* 3600000 (inc (quot t0 3600000)))
+        since (+ h0 (* 37 min))
+        span  (fn [first-msg mn]
+                {:tier :1h :before {}
+                 :series {["agent/claude/h" :agent/input-tokens "m"]
+                          [{:t h0 :min mn :max 200 :sum (+ mn 200) :count 2 :last 200}]
+                          ["agent/claude/h" :agent/busy-ms nil]
+                          [{:t h0 :min 0 :max 0 :sum 0 :count 2 :last 0}]
+                          ["agent/claude/h" :agent/first-message-ms nil]
+                          [{:t h0 :min first-msg :max first-msg :sum (* 2 first-msg) :count 2 :last first-msg}]}})
+        spent (fn [first-msg mn]
+                (tokens-of (spend/model (input :window {:from h0 :to (+ h0 3600000) :tier :1h}
+                                               :since since :passes [since (+ h0 (* 50 min))]
+                                               :conversations (#'spend/agent-series (span first-msg mn))))
+                           some?))]
+    (testing "one under way before the first pass keeps the spend after that pass"
+      (is (= 100 (:value (spent (- since (* 90 min)) 100)))))
+    (testing "one begun after the first pass is placed whole"
+      (is (= 200 (:value (spent (+ since (* 3 min)) 50)))))))
+
+(deftest a-message-read-in-the-parent-and-then-in-a-subagent-is-spent-once
+  ;; Pass 1 reads msg_M in the parent's file alone; pass 2 also finds it in its subagent's, which
+  ;; claims it: the parent's counter drops by what the subagent's rises, and 100 is spent once.
+  (let [root  (str (babashka.fs/create-temp-dir))
+        dir   (babashka.fs/path root "-proj")
+        line  (fn [id n] (str "{\"type\": \"assistant\", \"timestamp\": \"2026-12-01T10:00:00.000Z\", "
+                              "\"message\": {\"id\": \"" id "\", \"model\": \"m\", \"usage\": {\"input_tokens\": " n "}}}\n"))
+        ms    #(.toEpochMilli (java.time.Instant/parse %))
+        t1    (ms "2026-12-01T10:05:00Z")
+        t2    (ms "2026-12-01T10:06:00Z")
+        _     (babashka.fs/create-dirs (babashka.fs/path dir "c" "subagents"))
+        sub   (str (babashka.fs/path dir "c" "subagents" "agent-x.jsonl"))
+        _     (spit (str (babashka.fs/path dir "c.jsonl")) (str (line "msg_M" 100) (line "msg_P" 7)))
+        _     (spit sub (line "msg_S" 5))
+        p1    (nido.metrology.sample/agent-points {:claude root} nil t1)
+        _     (spit sub (str (line "msg_S" 5) (line "msg_M" 100)))
+        p2    (nido.metrology.sample/agent-points {:claude root} nil t2)
+        span  {:tier :raw :before {}
+               :series (update-vals (group-by (juxt :unit :metric :label) (concat p1 p2))
+                                    (fn [ps] (mapv #(select-keys % [:t :v]) ps)))}
+        m     (spend/model (input :window {:from (- t1 (* 30 min)) :to (+ t2 min) :tier :raw}
+                                  :since (- t1 (* 60 min))
+                                  :conversations (#'spend/agent-series span)))]
+    (is (= 112 (reduce + (keep #(get-in % [:tokens [:input "m"]]) (:conversations m)))))))
+
 (deftest a-message-repeated-in-the-store-is-not-counted-twice-by-the-model
   (is (= 70 (tokens-of (spend/model (input :conversations [(conv "a" [[1 70 0] [2 70 0] [3 70 0]])])) some?))
       "a counter that does not move between passes adds nothing"))
@@ -127,7 +175,8 @@
   (let [kinds [[0 :intent] [1 :baseline] [2 :design] [3 :design-cleared] [4 :review] [5 :qa-plan] [6 :merged]]
         ledger (mapv (fn [[n k]] {:seq (inc n) :kind k :at (+ (at n) 1)}) kinds)
         ;; one spend in each minute, after that minute's entry
-        c (conv "s" (vec (for [n (range 0 7)] [n (* 10 (inc n)) 0])) :first-message-at (at -1))
+        ;; under way before the series began, so its first point is the baseline
+        c (conv "s" (vec (for [n (range 0 7)] [n (* 10 (inc n)) 0])) :first-message-at (at -90))
         m (spend/model (input :window {:from t0 :to (at 10) :tier :raw}
                               :conversations [c]
                               :turns [{:project "nido" :ws "ws-1" :turn "t" :unit "u" :conversation "s"
