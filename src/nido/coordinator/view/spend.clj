@@ -117,14 +117,27 @@
                       [(- left c) (cond-> out (pos? c) (assoc k c))]))
                   [(max 0 g) {}] xs)))
 
+(defn- own-rises
+  "`g`, what a family spent of one kind, dealt out over `nets` — [key d], each of its counters'
+   change: what its counters rose by beyond `g` moved into them from counters that fell or no
+   longer read, and is taken from them before any is read as spent, the largest rise first, since
+   a relabel carries a counter's whole standing while what a pass newly spends is a pass's worth.
+   What remains of each rise is that counter's own new spend: {key n}, n positive, summing to the
+   lesser of `g` and the rises."
+  [g nets]
+  (let [rises (sort-by (fn [[k d]] [(- d) (str k)]) (filter (comp pos? second) nets))
+        taken (allocate (- (reduce + 0 (map second rises)) g) rises)]
+    (into {} (keep (fn [[k d]] (let [n (- d (get taken k 0))] (when (pos? n) [k n])))) rises)))
+
 (defn- family-events
   "One conversation family's changes at one pass — the conversation's and its subagents', and its
    totals' where it has them — as spend events. What the family spent is the rise of its totals,
    per kind over every unit and model, and of their busy time: a message whose unit, agent type
    or model changed between passes moves within the totals and adds nothing, wherever its old
-   counter was left. That rise is dealt out over the units and models whose counters rose, so no
-   event says more than its counter rose by. A family with no totals spends what its counters
-   rose by, less what they fell by."
+   counter was left. That rise is dealt out over the units and models by what each counter rose
+   by of its own, once what moved into it from a counter that fell is taken out (`own-rises`), so
+   no event says more than its counter rose by and new spend keeps the model it was spent on. A
+   family with no totals spends what its counters rose by, less what they fell by."
   [changes total-changes]
   (let [nets (reduce (fn [m ch]
                        (reduce (fn [m [k d]] (update m [(:unit ch) k] (fnil + 0) d))
@@ -132,7 +145,7 @@
                                (:tokens ch)))
                      (sorted-map-by (fn [a b] (compare (str a) (str b))))
                      changes)
-        rises (fn [pick] (filter (fn [[[_ k] d]] (and (pick k) (pos? d))) nets))
+        of (fn [pick] (filter (fn [[[_ k] _]] (pick k)) nets))
         total (fn [kind] (reduce + 0 (keep #(get-in % [:tokens [kind "*"]]) total-changes)))
         g-tok (fn [kind] (if (seq total-changes)
                            (total kind)
@@ -140,9 +153,9 @@
         g-busy (if (seq total-changes)
                  (reduce + 0 (map :busy-ms total-changes))
                  (reduce + 0 (keep (fn [[[_ k] d]] (when (= :busy k) d)) nets)))
-        shares (merge (into {} (mapcat (fn [kind] (allocate (g-tok kind) (rises #(and (vector? %) (= kind (first %)))))))
+        shares (merge (into {} (mapcat (fn [kind] (own-rises (g-tok kind) (of #(and (vector? %) (= kind (first %)))))))
                             token-kinds)
-                      (allocate g-busy (rises #{:busy})))
+                      (own-rises g-busy (of #{:busy})))
         at (:at (first changes))
         from (some->> changes (keep :from) seq (apply min))]
     (for [unit (distinct (map :unit changes))
@@ -299,24 +312,17 @@
          :let [nxt (first (filter #(> % stop) prompts))]]
      [stop nxt])))
 
-(defn- split-wall-clock
-  "Span [from, to) split, slot by slot at grain `g`, into working where any of `busy-at` falls,
-   else waiting where a span of `waits` meets it, else neither."
+(defn- labelled-slots
+  "Span [from, to) cut at grain `g`'s boundaries, each slot [s e label] labelled :working where any
+   of `busy-at` falls, else :waiting where a span of `waits` meets it, else :neither: a
+   workstream's one split, which its row, its days and the ranges read (`split-of-labelled`)."
   [from to g busy-at waits]
-  (reduce (fn [acc [s e :as slot]]
-            (let [w (- e s)]
-              (cond
-                (some #(in? slot %) busy-at) (update acc :working + w)
-                (some #(meets? slot %) waits) (update acc :waiting + w)
-                :else (update acc :neither + w))))
-          {:span (max 0 (- to from)) :working 0 :waiting 0 :neither 0}
-          (slots from to g)))
-
-(defn- working-slots
-  "The slots of [from, to) at grain `g` — cut as `split-wall-clock` cuts them — in which any of
-   `busy-at` falls: what a workstream's split counts as working, as intervals."
-  [from to g busy-at]
-  (filterv (fn [slot] (some #(in? slot %) busy-at)) (slots from to g)))
+  (mapv (fn [[s e :as slot]]
+          [s e (cond
+                 (some #(in? slot %) busy-at) :working
+                 (some #(meets? slot %) waits) :waiting
+                 :else :neither)])
+        (slots from to g)))
 
 (defn- union
   "Intervals [[s e] …] merged where they overlap or touch, in order."
@@ -333,22 +339,16 @@
 
 (defn- measure [ivs] (reduce + 0 (map (fn [[s e]] (- e s)) (union ivs))))
 
-(defn- split-with-working
-  "Span [from, to) split into working where `working` (intervals) covers it, else waiting where a
-   span of `waits` meets its slot at grain `g`, else neither — the three summing to the span."
-  [from to g working waits]
-  (let [w   (union (clip working from to))
-        cut (fn [[s e]] (let [pts (sort (distinct (concat [s e] (mapcat (fn [[a b]] (filter #(< s % e) [a b])) w))))]
-                          (map vector pts (rest pts))))
-        inw? (fn [[s e]] (some (fn [[a b]] (and (<= a s) (<= e b))) w))]
-    (reduce (fn [acc [slot piece]]
-              (let [n (- (second piece) (first piece))]
-                (cond
-                  (inw? piece)                  (update acc :working + n)
-                  (some #(meets? slot %) waits) (update acc :waiting + n)
-                  :else                         (update acc :neither + n))))
-            {:span (max 0 (- to from)) :working 0 :waiting 0 :neither 0}
-            (for [slot (slots from to g), piece (cut slot)] [slot piece]))))
+(defn- split-of-labelled
+  "Span [from, to) split by `labelled` — slots [s e label] of any number of workstreams' splits —
+   into working where any of them is working, else waiting where any is waiting, else neither:
+   outside every workstream's slots too. The three sum to the span."
+  [from to labelled]
+  (let [of  (fn [ls] (clip (keep (fn [[s e l]] (when (ls l) [s e])) labelled) from to))
+        w   (measure (of #{:working}))
+        ww  (measure (of #{:working :waiting}))
+        span (max 0 (- to from))]
+    {:span span :working w :waiting (- ww w) :neither (- span ww)}))
 
 (defn- wall-clock-figures [st split blocked]
   (let [f (fn [n] (if blocked {:unavailable blocked} (figure st n)))]
@@ -585,18 +585,20 @@
         life      (fn [k] (let [marks (get ledgers k)
                                 start (some->> marks seq (map :at) (apply min))]
                             (when start [(max from start) (min to (or (end-of-ws marks) to))])))
-        ;; What a workstream's own split counts as working, as intervals inside its lifetime: what
-        ;; a day's or a range's working time is the union of.
-        ws-working (memoize (fn [k] (when-let [[s0 s1] (life k)]
-                                      (when (< s0 s1) (working-slots s0 s1 g (busy-at (ws-evs k)))))))
+        ;; A workstream's one split, slot by slot inside its lifetime: what its row sums, and what
+        ;; a day's or a range's working, waiting and neither are read from.
+        ws-labels (memoize (fn [k] (when-let [[s0 s1] (life k)]
+                                     (when (< s0 s1)
+                                       (labelled-slots s0 s1 g (busy-at (ws-evs k))
+                                                       (waiting-spans k (get ledgers k) (:turns input) sessions))))))
+        ws-working (fn [k] (keep (fn [[s e l]] (when (= :working l) [s e])) (ws-labels k)))
         ws-row    (fn [k]
                     (let [[p w] (ws-of-key k)
                           es    (ws-evs k)
                           marks (get ledgers k)
                           [s0 s1] (or (life k) [nil to])
                           split (if (and s0 (< s0 s1))
-                                  (split-wall-clock s0 s1 g (busy-at es)
-                                                    (waiting-spans k marks (:turns input) sessions))
+                                  (split-of-labelled s0 s1 (ws-labels k))
                                   {:span 0 :working 0 :waiting 0 :neither 0})
                           grp   (fn [f stages?] (into {} (keep (fn [[x xs]] (when x [x (ptoks st owned xs stages?)])))
                                                       (group-by f es)))]
@@ -651,11 +653,9 @@
         range-side (fn [{a :from b :to :as sp}]
                      (let [rst   (series-state since a b)
                            in?   #(and (<= a (:at %)) (< (:at %) b))
-                           waits (mapcat (fn [k] (waiting-spans k (get ledgers k) (:turns input) sessions))
-                                         (keys ledgers))
-                           ;; Working: the union of the workstreams' working, each clipped to its
-                           ;; lifetime, as a day's is.
-                           split (split-with-working a b g (mapcat ws-working (keys ledgers)) waits)
+                           ;; Every moment from the workstreams' own splits, each inside its
+                           ;; lifetime, as a day's working is.
+                           split (split-of-labelled a b (mapcat ws-labels (keys ledgers)))
                            wasted (set (mapcat waste-evs wastes))]
                        (side sp
                              (toks rst #{:store} (sum-tokens (filter in? evs)))

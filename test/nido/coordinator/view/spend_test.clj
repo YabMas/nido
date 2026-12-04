@@ -207,9 +207,9 @@
                                   :conversations (#'spend/agent-series span (- t1 (* 30 min)) (+ t2 min))))]
     (is (= 100 (reduce + (for [c (:conversations m) [[k _] n] (:tokens c) :when (= :input k)] n))))))
 
-(defn- spent-over-passes
-  "Every token of `kind` the model spends over passes a minute apart from 10:05, each run after
-   `steps`' next one changed the provider logs under `roots`, the series begun an hour before."
+(defn- spent-by-model
+  "The tokens of `kind` the model spends, by model, over passes a minute apart from 10:05, each run
+   after `steps`' next one changed the provider logs under `roots`, the series begun an hour before."
   [roots kind steps]
   (let [ms    #(.toEpochMilli (java.time.Instant/parse %))
         t1    (ms "2026-12-01T10:05:00Z")
@@ -221,7 +221,12 @@
         m     (spend/model (input :window {:from (- t1 (* 30 min)) :to (+ (last ts) min) :tier :raw}
                                   :since (- t1 (* 60 min))
                                   :conversations (#'spend/agent-series span (- t1 (* 30 min)) (+ (last ts) min))))]
-    (reduce + (for [c (:conversations m) [[k _] n] (:tokens c) :when (= kind k)] n))))
+    (apply merge-with + {} (for [c (:conversations m) [[k model] n] (:tokens c) :when (= kind k)] {model n}))))
+
+(defn- spent-over-passes
+  "Every token of `kind` the model spends over `steps`' passes (`spent-by-model`)."
+  [roots kind steps]
+  (reduce + 0 (vals (spent-by-model roots kind steps))))
 
 (defn- claude-line
   ([id n] (claude-line id n "m"))
@@ -236,6 +241,18 @@
     (is (= 100 (spent-over-passes {:claude root} :input
                                   [#(spit f (claude-line "msg_M" 100 nil))
                                    #(spit f (str (claude-line "msg_M" 100 nil) (claude-line "msg_M" 100 "m")))])))))
+
+(deftest new-spend-keeps-its-model-while-a-counted-message-is-relabelled
+  ;; 100 tokens counted under "unknown" become "a"'s at the pass "b" spends 10 new ones: the
+  ;; family rose 10, and they are "b"'s — "a"'s counter rose only by what moved into it.
+  (let [root (str (babashka.fs/create-temp-dir))
+        f    (str (babashka.fs/path root "-proj" "c.jsonl"))]
+    (babashka.fs/create-dirs (babashka.fs/path root "-proj"))
+    (is (= {"unknown" 100 "b" 10}
+           (spent-by-model {:claude root} :input
+                           [#(spit f (claude-line "msg_U" 100 nil))
+                            #(spit f (str (claude-line "msg_U" 100 nil) (claude-line "msg_U" 100 "a")
+                                          (claude-line "msg_B" 10 "b")))])))))
 
 (deftest a-subagent-whose-type-arrives-late-is-spent-once
   (let [root (str (babashka.fs/create-temp-dir))
@@ -339,6 +356,17 @@
         "a baseline loop's spend is :survey whatever the ledger says")))
 
 ;; ── wall clock ───────────────────────────────────────────────────────────────
+
+(deftest a-range-s-wait-is-clipped-to-its-workstreams-lifetimes
+  ;; A blocker never answered on a workstream closed at minute 3: a range after it waits on nothing.
+  (let [m (spend/model (input :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}
+                                                     {:seq 2 :kind :blocker :at (at 1)}
+                                                     {:seq 3 :kind :closed :at (at 3)}]}
+                              :compare {:ranges [{:from t0 :to (at 5)} {:from (at 5) :to (at 10)}]}))
+        [a b] (map :wall-clock (get-in m [:compare :sides]))]
+    (is (= (* 2 min) (:waiting a)) "the blocker's minutes 1 and 2, before the close")
+    (is (= 0 (:waiting b)))
+    (is (= (* 5 min) (:neither b)))))
 
 (deftest the-wall-clock-split-sums-to-the-span
   (let [ledger [{:seq 1 :kind :intent :at (at 0)}

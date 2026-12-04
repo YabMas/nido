@@ -104,3 +104,14 @@
             "a log `conversations` names no conversation for is still answered, saying why")
         (is (= {:events (:events (by "s")) :cursor 2} (events/events-since "s" nil))
             "events-since answers as it did")))))
+
+(deftest conversation-logs-throw-on-a-directory-that-does-not-list
+  (with-tmp
+    (fn [_]
+      (events/append! "s" {:event :prompt :cwd "/w"})
+      (let [d (fs/parent (cstate/session-events-path "s"))]
+        (fs/set-posix-file-permissions d "-wx------")
+        (try
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"does not list" (events/conversation-logs))
+              "every log hidden is not read as no log")
+          (finally (fs/set-posix-file-permissions d "rwx------")))))))

@@ -136,12 +136,14 @@
    {:id :cwd :events :unparsed :untimed-cwd?} — its events as `events-since` answers them from the
    start, how many of its lines did not parse, the cwd of its last event that carried one (nil
    when none did), and whether that event's time does not parse, which `conversations` answers by
-   naming no conversation."
+   naming no conversation. Throws when the logs' directory exists and does not list, which hides
+   every log rather than holding none."
   []
   (let [dir (fs/parent (cstate/session-events-path "_"))]
     (if-not (fs/directory? dir)
       []
-      (vec (for [^java.io.File f (.listFiles (fs/file dir))
+      (vec (for [^java.io.File f (or (.listFiles (fs/file dir))
+                                     (throw (ex-info "the session logs' directory does not list" {:dir (str dir)})))
                  :when (str/ends-with? (.getName f) ".edn")
                  :let [id (str/replace (.getName f) #"\.edn$" "")
                        {:keys [events unparsed]} (read-log id nil)

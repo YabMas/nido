@@ -84,3 +84,19 @@
       (is (= {:conversation "conv-k" :runs [{:run 1 :launched-ms 7 :last-write-ms nil :asked? false}]
               :unreadable []}
              (turn/run-facts root "nido/ws-1" "t-1"))))))
+
+(deftest a-turn-directory-that-does-not-list-is-named-not-read-as-runless
+  (with-root
+    (fn [root]
+      (put! root "ws-1" "t-9" "claude-session-id" "conv-x\n")
+      (put! root "ws-1" "t-9" "run-1" "launched" "1000")
+      (let [d (io/file root "ws-1" "t-9")]
+        ;; its files can still be opened by name, but the directory cannot be listed
+        (fs/set-posix-file-permissions d "-wx------")
+        (try
+          (let [r (turn/run-facts root "ws-1" "t-9")]
+            (is (= "conv-x" (:conversation r)))
+            (is (= [] (:runs r)))
+            (is (= [{:file "." :why "the turn's directory does not list"}] (:unreadable r))
+                "its runs could not be told, and it says so"))
+          (finally (fs/set-posix-file-permissions d "rwx------")))))))

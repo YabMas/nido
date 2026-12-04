@@ -541,6 +541,21 @@
             "nothing changed since: only the pass marker"))
       (finally (fs/delete-tree tmp)))))
 
+(deftest a-subagent-s-meta-arriving-after-its-transcript-is-read-on-the-next-pass
+  (let [tmp (str (fs/create-temp-dir))]
+    (try
+      (fs/copy-tree (str fx "/agents") tmp)
+      (let [old 1000000 recent 2000000
+            touch (fn [p t] (fs/set-last-modified-time p (java.nio.file.attribute.FileTime/fromMillis t)))
+            roots {:claude (str tmp "/claude") :codex (str tmp "/codex")}
+            meta (fs/path tmp "claude/-proj-a/conv-1/subagents/agent-a2.meta.json")]
+        (doseq [f (fs/glob tmp "**") :when (fs/regular-file? f)] (touch f old))
+        (spit (str meta) "{\"agentType\": \"Plan\"}")
+        (touch meta recent)
+        (is (contains? (set (map :unit (sut/agent-points roots 1500000 9))) "agent/claude/conv-1/Plan/a2")
+            "only its meta file changed since the last pass, and its unit takes the type it names"))
+      (finally (fs/delete-tree tmp)))))
+
 (deftest a-cold-read-and-a-resumed-one-agree
   (let [tmp (str (fs/create-temp-dir))]
     (try

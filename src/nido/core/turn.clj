@@ -196,14 +196,23 @@
    asking when the outcome kept for it is `asked`, or when a later run of the turn exists, since
    only an asked turn is resumed. Whatever the directory lacks reads nil; a file it holds that does
    not read reads nil too and is named under :unreadable — its path in the turn's directory and
-   why — so a reader can say what it could not tell. It never throws."
+   why, \".\" for the directory itself when it exists and does not list — so a reader can say what
+   it could not tell. It never throws."
   [root ws turn]
   (let [tdir (turn-dir root ws turn)
-        nums (->> (or (try (.listFiles (io/file tdir)) (catch Exception _ nil)) [])
-                  (keep run-number) sort vec)
+        bad (atom [])
+        ;; A directory that exists and does not list hides every run: named, never read as none.
+        listed (let [d (io/file tdir)]
+                 (try (if-not (.exists d)
+                        []
+                        (or (.listFiles d)
+                            (do (swap! bad conj {:file "." :why "the turn's directory does not list"}) [])))
+                      (catch Throwable t
+                        (swap! bad conj {:file "." :why (or (ex-message t) (.getSimpleName (class t)))})
+                        [])))
+        nums (->> listed (keep run-number) sort vec)
         last-n (peek nums)
         mtime (fn [^File f] (try (when (.exists f) (.lastModified f)) (catch Exception _ nil)))
-        bad (atom [])
         kept (fn [^File f parse]
                (try (when (.exists f) (some-> (slurp f) str/trim not-empty parse))
                     (catch Throwable t

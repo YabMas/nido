@@ -825,7 +825,10 @@
   (let [changed? (fn [paths] (or (nil? since-ms) (some #(> (mtime %) since-ms) paths)))
         claude-pts (when claude
                      (for [[id {:keys [main subagents] :as c}] (sort-by key (claude-conversations claude))
-                           :when (changed? (concat main (vals subagents)))
+                           :when (changed? (concat main (vals subagents)
+                                                     ;; a subagent's agent type, in its unit's name, is read
+                                                     ;; from its meta file: one arriving late changes it
+                                                     (map #(str/replace % #"\.jsonl$" ".meta.json") (vals subagents))))
                            p (claude-points id c t)]
                        p))
         codex-pts (when codex
