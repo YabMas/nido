@@ -754,6 +754,65 @@
     (is (= {:in 120 :out 20 :cr 0} (tokens (sut/agent-points {:codex tmp} nil 7) (str "agent/codex/" id) "gpt-5"))
         "r1 counted by its record though its token_count is earlier; the token_count no record covers still counts")))
 
+(deftest a-codex-token-count-tells-only-the-record-right-after-it
+  ;; A's token_count (100 in, 10 out, total 110); a new response begins; B's record (10 in, 100
+  ;; out); B's token_count (total 220). B's gap equals A's, but a line lies between A's token_count
+  ;; and B's record, so B is not placed at 110 and A is not dropped.
+  (let [tmp (str (fs/create-temp-dir))
+        id  "0199aaaa-bbbb-cccc-dddd-eeeeffff0005"
+        tc  (fn [ts total in out]
+              (str "{\"timestamp\": \"" ts "\", \"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": "
+                   "{\"total_token_usage\": {\"total_tokens\": " total "}, \"last_token_usage\": "
+                   "{\"input_tokens\": " in ", \"cached_input_tokens\": 0, \"output_tokens\": " out "}}}}\n"))]
+    (try
+      (fs/create-dirs (fs/path tmp "2026/12/01"))
+      (spit (str (fs/path tmp "2026/12/01" (str "rollout-2026-12-01T10-00-00-" id ".jsonl")))
+            (str "{\"timestamp\": \"2026-12-01T10:00:00.000Z\", \"type\": \"session_meta\", \"payload\": {\"id\": \"" id "\"}}\n"
+                 "{\"timestamp\": \"2026-12-01T10:00:01.000Z\", \"type\": \"turn_context\", \"payload\": {\"model\": \"gpt-5\"}}\n"
+                 (tc "2026-12-01T10:00:10.000Z" 110 100 10)
+                 "{\"timestamp\": \"2026-12-01T10:00:11.000Z\", \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\"}}\n"
+                 "{\"timestamp\": \"2026-12-01T10:00:20.000Z\", \"type\": \"token_usage_record\", \"payload\": {\"usage\": {\"input_tokens\": 10, \"cached_input_tokens\": 0, \"output_tokens\": 100}}}\n"
+                 (tc "2026-12-01T10:00:20.000Z" 220 10 100)))
+      (is (= {:in 110 :out 110 :cr 0} (tokens (sut/agent-points {:codex tmp} nil 7) (str "agent/codex/" id) "gpt-5"))
+          "A by its token_count, B by its record — each once")
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-codex-record-with-no-id-is-written-again-only-right-after-itself
+  ;; Two responses with no id spent the same counts, stamped the same millisecond, a token_count
+  ;; between them: they are two, not one line written again.
+  (let [tmp (str (fs/create-temp-dir))
+        id  "0199aaaa-bbbb-cccc-dddd-eeeeffff0004"
+        rec "{\"timestamp\": \"2026-12-01T10:00:10.000Z\", \"type\": \"token_usage_record\", \"payload\": {\"usage\": {\"input_tokens\": 100, \"cached_input_tokens\": 0, \"output_tokens\": 10}}}\n"]
+    (try
+      (fs/create-dirs (fs/path tmp "2026/12/01"))
+      (spit (str (fs/path tmp "2026/12/01" (str "rollout-2026-12-01T10-00-00-" id ".jsonl")))
+            (str "{\"timestamp\": \"2026-12-01T10:00:00.000Z\", \"type\": \"session_meta\", \"payload\": {\"id\": \"" id "\"}}\n"
+                 "{\"timestamp\": \"2026-12-01T10:00:01.000Z\", \"type\": \"turn_context\", \"payload\": {\"model\": \"gpt-5\"}}\n"
+                 rec
+                 "{\"timestamp\": \"2026-12-01T10:00:10.000Z\", \"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": {\"total_token_usage\": {\"total_tokens\": 110}, \"last_token_usage\": {\"input_tokens\": 100, \"cached_input_tokens\": 0, \"output_tokens\": 10}}}}\n"
+                 rec rec))
+      (is (= {:in 200 :out 20 :cr 0} (tokens (sut/agent-points {:codex tmp} nil 7) (str "agent/codex/" id) "gpt-5"))
+          "the record at 110, the one after the token_count at 220, and its adjacent copy not again")
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-resumed-codex-rollout-that-records-before-any-running-total-is-kept-unread
+  (let [tmp (str (fs/create-temp-dir))
+        id  "0199aaaa-bbbb-cccc-dddd-eeeeffff0003"
+        meta (str "{\"timestamp\": \"2026-12-01T10:00:00.000Z\", \"type\": \"session_meta\", \"payload\": {\"id\": \"" id "\"}}\n"
+                  "{\"timestamp\": \"2026-12-01T10:00:01.000Z\", \"type\": \"turn_context\", \"payload\": {\"model\": \"gpt-5\"}}\n")
+        rec  "{\"timestamp\": \"2026-12-01T11:00:10.000Z\", \"type\": \"token_usage_record\", \"payload\": {\"usage\": {\"input_tokens\": 100, \"cached_input_tokens\": 0, \"output_tokens\": 10}}}\n"
+        first (str (fs/path tmp "2026/12/01" (str "rollout-2026-12-01T10-00-00-" id ".jsonl")))
+        second (str (fs/path tmp "2026/12/01" (str "rollout-2026-12-01T11-00-00-" id ".jsonl")))]
+    (try
+      (fs/create-dirs (fs/path tmp "2026/12/01"))
+      (spit first (str meta rec))
+      (spit second (str meta rec))
+      (reset! @#'sut/unread #{})
+      (sut/agent-points {:codex tmp} nil 7)
+      (is (= #{second} @@#'sut/unread)
+          "the first rollout begins the conversation; the resumed one cannot say where it begins in it")
+      (finally (reset! @#'sut/unread #{}) (fs/delete-tree tmp)))))
+
 (deftest two-codex-responses-that-spent-the-same-counts-count-twice
   ;; A response is its place in the running total, never its counts: every response below spent
   ;; the same 100 in and 10 out. Each case writes its rollouts afresh, in a directory of its own.

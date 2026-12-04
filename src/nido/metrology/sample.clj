@@ -549,7 +549,8 @@
    names it — its payload's id, else its type and time — so a line two rollouts both hold has one
    time (a usage's time is its :at, settled with its tokens by `codex-points`); the directory its
    session_meta names; each response's usage record — by its response id, or one with none by its
-   place in the running total, a line written again twice over being one record — at :pos, where
+   place in the running total (by its line where it has none), a line written again right after
+   itself being one record, and :unplaced where one precedes every running total its rollout tells — at :pos, where
    the running total stands once its response is spent: the total of the token_count right before
    it when that token_count is its response's (nothing between them, the record's total its gap,
    and stamped no earlier than the rollout began), else the rollout's cursor moved on by the
@@ -557,7 +558,7 @@
    total, which places the cursor, so a token_count two rollouts of one conversation both hold
    counts once; each with the :at of its line. Which of the two counts a response is decided over
    the whole conversation, by place and never by equal counts (`codex-points`)."
-  [acc o ord _path]
+  [acc o ord path]
   (let [ty (get o "type")
         p (let [p (get o "payload")] (if (map? p) p {}))
         ts (epoch-ms (get o "timestamp"))
@@ -568,6 +569,14 @@
         ks ["input_tokens" "cached_input_tokens" "cache_write_input_tokens" "output_tokens"]
         acc (cond-> acc
               (and ts (nil? (:started acc))) (assoc :started ts)
+              ;; a token_count tells the response the record right after it tells, and no other:
+              ;; any other line — a new response's items, a turn, another event — ends the match,
+              ;; save the same running total told again
+              (and (not= "token_usage_record" ty) (not (and (some? tt) (= tt (:last-total acc)))))
+              (assoc :pending nil)
+              ;; likewise a record with no response id is its predecessor written again only
+              ;; right after it
+              (not= "token_usage_record" ty) (assoc :last-record nil)
               (and ts (not usage?) (#{"response_item" "event_msg"} ty)) (update :times earliest mid ts)
               ;; a time, a usage or a count the line carries that does not read leaves the
               ;; conversation's figures short: the line is marked, not taken as read
@@ -607,8 +616,12 @@
                   {:keys [tt gap]} (:pending acc)
                   pos (if (and tt total (= gap total)) tt (when (and total (:cursor acc)) (+ (:cursor acc) total)))]
               (-> acc
-                  (update-in [:records (or rid (str "@" pos))] merge-usage
+                  ;; one with no place is a response of its own, by its line
+                  (update-in [:records (or rid (if pos (str "@" pos) [path ord]))] merge-usage
                              (assoc (codex-usage u (:model acc)) :at ts :pos pos))
+                  ;; placed before its rollout told any running total: where the rollout began
+                  ;; in the conversation it cannot tell
+                  (cond-> (nil? (:last-total acc)) (assoc :unplaced true))
                   (assoc :cursor (if (and tt total (= gap total)) (:cursor acc) pos) :pending nil
                          :last-record [(get o "timestamp") u]))))
           acc))
@@ -914,9 +927,13 @@
    a record's position (`fold-codex`) is that record's response — and by its token_count otherwise,
    so a response one rollout holds as a token_count and another as a record counts once, and two
    responses that spent the same counts count twice. Nothing, where one of its rollouts does not
-   read and has no last reading (`last-read`)."
+   read and has no last reading (`last-read`). A rollout after the first that placed a record
+   before telling any running total cannot say which of its responses an earlier rollout holds,
+   so it is kept unread: its conversation's figures say they may be short or over."
   [key paths t]
-  (let [ds (vec (keep (fn [p] (read-logged p #(file-data :codex p) #(last-read p))) (sort paths)))
+  (let [rd (map (fn [p] [p (read-logged p #(file-data :codex p) #(last-read p))]) (sort paths))
+        _ (doseq [[p d] (rest (filter second rd)) :when (and (map? d) (:unplaced d))] (swap! unread conj p))
+        ds (vec (keep second rd))
         id (or (some :id ds) key)
         ;; A usage no turn_context preceded is labelled the conversation's first model — fixed
         ;; once known, so a later model never relabels it and leaves its earlier label's counter
