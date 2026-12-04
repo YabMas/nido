@@ -9,7 +9,8 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.platform.admission :as admission]
             [canvas.platform.project :as project]
-            [canvas.platform.test-slot :as test-slot]))
+            [canvas.platform.test-slot :as test-slot]
+            [canvas.tasks.nido-test :as nido-test]))
 
 
 (Claim one-test-slot
@@ -43,3 +44,19 @@
 (Claim test-command-declared
   "A project's :test-command is read only through platform-project's test-command, which answers an argv vector, {:project-command <ref>}, nil when the entry declares none, and any other value as {:error :undeclared-test-command :value v}."
   {:about [project/test-command project/TestCommand] :evidence "round"})
+
+(Claim full-run-sized-for-machine
+  "Unless :shards says otherwise, a full nido suite run, which holds the slot, splits its bb suite across processors − 1 shards (one processor left to the JVM suite), and a narrowed run, which does not, across min(10, processors − 2); neither ever more shards than namespaces nor fewer than one."
+  {:about [nido-test/run] :evidence "round"})
+
+(Claim suite-children-isolated-from-slot
+  "Every child a nido suite run starts runs in the whole environment isolated-env answers for it — the environment it would otherwise start with, less NIDO_TEST_SLOT_LEASE and with NIDO_TEST_SLOT_ROOT naming a slot directory inside its own machine directory — so nothing a test runs — a suite, a hold, a wait — reaches the machine's slot or the run's own hold."
+  {:about [nido-test/nido-test test-slot/isolated-env] :evidence "round"})
+
+(Claim test-gate-env-unchanged
+  "This change leaves test-gate-env — the admission gate directory and declared reading the runner gives each suite child — as it is; the slot reaches each child through isolated-env beside it, never through test-gate-env."
+  {:about [nido-test/run] :evidence "round"})
+
+(Claim test-verb-dispatch
+  "`bb nido:test` does exactly one of six things, in order: in a suite child, run its shard; given `--`, run the argv after it holding the slot, with hold-env's environment added to its own, and exit with its exit code; given :only or :namespaces, run that narrowed selection of nido's own suite of the loaded tree without the slot; given :suite :own, run nido's own full suite of the loaded tree holding the slot; run from a session worktree or session home of any project, nido's own included, run that session's project's :test-command for that session holding the slot, with hold-env's environment added to its own — an argv as a process in the session's worktree, a project-command by run-command-in-session! for that session, with its declared :checkout and with hold-env's environment handed to it to add — refusing by name, with exit 2 and running nothing, when the project declares none or test-command answers an error; otherwise, outside every session, run nido's own full suite of the loaded tree holding the slot. Whether a hold is live decides only whether the run waits, never which of these it does."
+  {:about [nido-test/nido-test nido-test/run] :evidence "round"})

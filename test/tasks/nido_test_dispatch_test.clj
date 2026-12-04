@@ -1,0 +1,137 @@
+(ns tasks.nido-test-dispatch-test
+  (:require
+   [babashka.fs :as fs]
+   [babashka.process :as p]
+   [clojure.string :as str]
+   [clojure.test :refer [deftest is testing]]
+   [nido.platform.core :as core]
+   [nido.platform.project :as project]
+   [nido.platform.test-slot :as test-slot]
+   [nido.session.run :as session-run]
+   [tasks.nido-test :as nido-test]))
+
+(def ^:private dispatch #'tasks.nido-test/dispatch)
+
+(defn- observed
+  "Run `(dispatch args)` with nothing real started: which suite ran, with what options and shard
+   count, whether it held the slot, and what a declared command was handed."
+  [args {:keys [session test-command]}]
+  (let [seen (atom {:held 0})]
+    (with-redefs [tasks.nido-test/session-here     (constantly session)
+                  tasks.nido-test/run-children!    (fn [opts n] (swap! seen assoc :suite opts :shards n) 0)
+                  project/test-command             (fn [_] test-command)
+                  test-slot/with-slot              (fn [_ _ f] (swap! seen update :held inc)
+                                                     (f {:id "h-1" :pid 1 :arrival 1 :workstream nil
+                                                         :worktree "/w" :command "c" :state :holding :since 1}))
+                  session-run/run-command-in-session!
+                  (fn [p s ref env] (swap! seen assoc :declared [p s ref env]) {:exit 3})]
+      (let [code (binding [*err* (java.io.StringWriter.)] (dispatch args))]
+        (assoc @seen :exit code)))))
+
+(def ^:private procs (.availableProcessors (Runtime/getRuntime)))
+
+(deftest a-narrowed-run-takes-no-slot-wherever-it-runs
+  (doseq [session [nil {:project "brian" :session "x" :worktree "/w"}]]
+    (let [r (observed [":only" "nido.platform"] {:session session :test-command {:project-command :ci}})]
+      (is (= 0 (:held r)) "no slot is taken, in a session or outside one")
+      (is (= "nido.platform" (str (:only (:suite r)))) "nido's own suite, narrowed")
+      (is (= (max 1 (min 10 (- procs 2))) (:shards r)))))
+  (is (= 0 (:held (observed [":namespaces" "[a.b-test]"] {:session nil})))))
+
+(deftest a-full-run-of-nidos-own-suite-holds-the-slot-and-sizes-for-the-machine
+  (testing "outside every session"
+    (let [r (observed [] {:session nil})]
+      (is (= 1 (:held r)))
+      (is (= (max 1 (dec procs)) (:shards r)))))
+  (testing ":suite :own, even from a session whose project declares something else"
+    (let [r (observed [":suite" ":own"] {:session {:project "brian" :session "x" :worktree "/w"}
+                                         :test-command {:project-command :ci}})]
+      (is (= 1 (:held r)))
+      (is (nil? (:declared r)))
+      (is (= {} (:suite r)) "it is nido's own full suite")))
+  (testing ":shards still says"
+    (is (= 3 (:shards (observed [":shards" "3"] {:session nil}))))
+    (is (= 2 (:exit (observed [":shards" "0"] {:session nil}))) "a bad :shards is refused"))
+  (is (= 2 (:exit (observed [":suite" ":theirs"] {:session nil}))) "an unknown :suite is refused"))
+
+(deftest a-session-runs-its-projects-declaration-holding-the-slot
+  (let [s {:project "brian" :session "feat" :worktree "/w"}]
+    (testing "a project-command, through the session, handed the hold"
+      (let [r (observed [] {:session s :test-command {:project-command :ci}})]
+        (is (= 1 (:held r)))
+        (is (= ["brian" "feat" :ci {"NIDO_TEST_SLOT_LEASE" "h-1"}]
+               (update (:declared r) 3 select-keys ["NIDO_TEST_SLOT_LEASE"])))
+        (is (= 3 (:exit r)) "the run exits with the command's code")
+        (is (nil? (:suite r)) "nido's own suite does not run")))
+    (testing "none declared, or a shape platform-project refuses: refused by name, nothing run"
+      (doseq [tc [nil {:error :undeclared-test-command :value "bb ci"}]]
+        (let [r (observed [] {:session s :test-command tc})]
+          (is (= 2 (:exit r)))
+          (is (= 0 (:held r)))
+          (is (nil? (:declared r)))
+          (is (nil? (:suite r))))))))
+
+(deftest a-declared-argv-runs-in-the-sessions-worktree-under-the-hold
+  (let [wt  (str (fs/create-temp-dir {:prefix "nido-test-wt"}))
+        out (str (fs/path wt "seen"))]
+    (try
+      (with-redefs [tasks.nido-test/session-here (constantly {:project "p" :session "s" :worktree wt})
+                    project/test-command          (constantly ["sh" "-c" "printf '%s %s' \"$PWD\" \"$NIDO_TEST_SLOT_LEASE\" > seen; exit 5"])]
+        (is (= 5 (binding [*err* (java.io.StringWriter.)] (dispatch []))))
+        (let [[dir lease] (str/split (slurp out) #" ")]
+          (is (= (str (fs/canonicalize wt)) (str (fs/canonicalize dir))))
+          (is (not (str/blank? lease)) "the command ran under the hold it was handed")))
+      (finally (fs/delete-tree wt)))))
+
+(deftest every-suite-child-gets-a-slot-of-its-own
+  (let [env (#'tasks.nido-test/suite-env "/tmp/nt-abc" {"X" "1"})]
+    (is (= "/tmp/nt-abc/test-slot" (get env "NIDO_TEST_SLOT_ROOT")))
+    (is (not (contains? env "NIDO_TEST_SLOT_LEASE")))
+    (is (= "1" (get env "X"))))
+  (is (= {"NIDO_ADMISSION_ROOT" "/m/admission"}
+         (select-keys (#'tasks.nido-test/test-gate-env "/m") ["NIDO_ADMISSION_ROOT"]))
+      "the admission gate a child gets is as it was"))
+
+;; ── The verb, in processes of its own, at a slot made here ──────────────────
+
+(defn- proc-env
+  "Not a suite child — so `bb nido:test` is a parent — acting at a slot directory made here."
+  [base]
+  (-> (into {} (System/getenv))
+      (dissoc "NIDO_TEST_HOME" "NIDO_TEST_TIMINGS_OUT" "NIDO_TEST_SLOT_LEASE")
+      (assoc "NIDO_TEST_SLOT_ROOT" (str (fs/path base "slot")))))
+
+(deftest two-full-runs-started-together-run-one-after-the-other
+  (let [base (fs/create-temp-dir {:prefix "nido-test-verb"})
+        root (core/nido-source-dir)
+        run  (fn [label]
+               (p/process {:dir root :env (proc-env base) :out :string :err :string}
+                          "bb" "--config" (str (fs/path root "bb.edn")) "nido:test" "--"
+                          "bb" "-e" (str "(println \"" label " start\" (System/currentTimeMillis))"
+                                         "(Thread/sleep 1500)"
+                                         "(println \"" label " end\" (System/currentTimeMillis))")))
+        x    (run "x")
+        y    (run "y")
+        times (fn [r label]
+                (into {} (for [[_ k ms] (re-seq (re-pattern (str label " (start|end) (\\d+)")) (:out r))]
+                           [(keyword k) (parse-long ms)])))]
+    (try
+      (let [rx (deref x 180000 nil) ry (deref y 180000 nil)]
+        (is (= 0 (:exit rx)) (:err rx))
+        (is (= 0 (:exit ry)) (:err ry))
+        (let [tx (times rx "x") ty (times ry "y")
+              [a b] (sort-by :start [tx ty])]
+          (is (= #{:start :end} (set (keys tx)) (set (keys ty))))
+          (is (<= (:end a) (:start b)) "the second starts only after the first has released the slot")
+          (is (re-find #"nido test slot: waiting behind the holder" (str (:err rx) (:err ry)))
+              "the later one said whom it waited behind")))
+      (finally (p/destroy-tree x) (p/destroy-tree y) (fs/delete-tree base)))))
+
+(deftest the-verb-exits-with-the-commands-code
+  (let [base (fs/create-temp-dir {:prefix "nido-test-verb"})
+        root (core/nido-source-dir)]
+    (try
+      (let [r @(p/process {:dir root :env (proc-env base) :out :string :err :string}
+                          "bb" "--config" (str (fs/path root "bb.edn")) "nido:test" "--" "sh" "-c" "exit 7")]
+        (is (= 7 (:exit r)) (:err r)))
+      (finally (fs/delete-tree base)))))

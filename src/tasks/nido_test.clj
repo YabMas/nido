@@ -1,8 +1,24 @@
 (ns tasks.nido-test
-  "Run unit tests under test/ and test-jvm/. Optional :only <ns-prefix> filter, or :namespaces
-   [ns …] — a named set of test namespaces, which the landing gate passes for a Surface-only arc.
-   Either narrows the bb and the JVM suite alike. :shards <n> sets how many bb processes the bb
-   suite is split across.
+  "`bb nido:test`, which the shell's `nido test` runs: the verb every full test suite on the machine
+   starts through, holding the machine's test slot (nido.platform.test-slot). It does one of six
+   things, in order:
+
+   1. in a suite child (NIDO_TEST_HOME set), run its shard;
+   2. given `--`, run the argv after it holding the slot, with the hold handed to it, and exit with
+      its exit code;
+   3. given :only <ns-prefix> or :namespaces [ns …], run that narrowed selection of nido's own
+      suite of the loaded tree, taking no slot, wherever it is run from;
+   4. given :suite :own, run nido's own full suite of the loaded tree holding the slot;
+   5. run from a session worktree or session home of any project, nido's own included, run that
+      session's project's declared :test-command holding the slot — an argv as a process in the
+      session's worktree, a project-command through the session — refusing by name, exit 2, when
+      the project declares none or one platform-project refuses;
+   6. otherwise, outside every session, run nido's own full suite of the loaded tree holding the
+      slot.
+
+   A live hold named in the environment decides only whether a run waits, never which of these it
+   does. :shards <n> sets how many bb processes nido's bb suite is split across; unset, a full run
+   — which has the machine to itself — takes processors − 1 and a narrowed run min(10, processors − 2).
 
    Every child runs against a nido home of its own. A test that reaches the home it
    was given — a coordinator tick, a session lookup, a registry prune — acts on
@@ -25,8 +41,13 @@
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.platform.io :as io]
+   [nido.platform.config :as config]
    [nido.platform.process :as process]
-   [nido.platform.task-args :as task-args]))
+   [nido.platform.project :as project]
+   [nido.platform.task-args :as task-args]
+   [nido.platform.test-slot :as test-slot]
+   [nido.session.lifecycle :as lifecycle]
+   [nido.session.run :as session-run]))
 
 (def ^:private test-home-env
   "Names the home the parent made for this child. Its presence is what tells the
@@ -197,25 +218,33 @@
   ["NIDO_CORE_WS" "NIDO_CORE_TURN" "NIDO_CORE_UNIT" "NIDO_CORE_DEADLINE" "NIDO_ADMISSION_LEASE" "NIDO_ADMISSION_WAIT_FILE"])
 
 (defn- suite-env
-  "The whole environment a suite runs in: this process's, without the turn's, with `env` over it."
-  [env]
-  (merge (apply dissoc (into {} (System/getenv)) turn-env) env))
+  "The whole environment a child of the suite in `machine` runs in: this process's, without the
+   turn's, with `env` over it — answered whole through test-slot's isolated-env, so it names no
+   hold and a slot of its own inside the child's machine directory, and nothing a test runs
+   reaches the machine's slot or this run's hold."
+  [machine env]
+  (test-slot/isolated-env (merge (apply dissoc (into {} (System/getenv)) turn-env) env)
+                          (str (fs/path machine "test-slot"))))
 
 (def ^:private default-shards
-  "How many bb processes a run splits its bb suite across when :shards does not say, at most:
-   never more than the host's processors less two, never fewer than one. Each shard is a bb
-   process whose tests also start jj, git, bb and sh children of their own, so a shard per core
-   oversubscribes the host, and the JVM suite runs beside them on what is left."
+  "How many bb processes a narrowed run splits its bb suite across when :shards does not say, at
+   most: never more than the host's processors less two, never fewer than one. A narrowed run
+   holds no test slot, so it shares the host with whatever else runs; each shard is a bb process
+   whose tests also start jj, git, bb and sh children of their own, and the JVM suite runs beside
+   them on what is left."
   10)
 
 (defn- shard-count
   "The shard count `opts` gives a run, or nil when it gives a :shards that is not a positive
-   integer."
-  [opts]
+   integer. Unset, a `full?` run — which holds the test slot, so no other suite shares the machine
+   — takes processors − 1, one left to the JVM suite; a narrowed one min(10, processors − 2). Never
+   fewer than one; `shard-plan` makes no more shards than namespaces."
+  [opts full?]
   (if (contains? opts :shards)
     (let [n (:shards opts)]
       (when (and (int? n) (pos? n)) n))
-    (max 1 (min default-shards (- (.availableProcessors (Runtime/getRuntime)) 2)))))
+    (let [procs (.availableProcessors (Runtime/getRuntime))]
+      (max 1 (if full? (dec procs) (min default-shards (- procs 2)))))))
 
 (def ^:private child-band-size
   "How many ports each child's clutch is given — a band reserve-band! holds for it in the clutch
@@ -373,7 +402,7 @@
         tf  (str (fs/path (:machine child) "timings.edn"))]
     (assoc child
            :out out :timings-file tf :nses nses
-           :proc (p/process {:dir root :env (suite-env (assoc (:env child) timings-out-env tf))
+           :proc (p/process {:dir root :env (suite-env (:machine child) (assoc (:env child) timings-out-env tf))
                              :out :write :out-file (fs/file out) :err :out}
                             "bb" (str "-Djava.io.tmpdir=" (:tmp child))
                             "--config" (str (fs/path root "bb.edn")) "nido:test"
@@ -397,7 +426,7 @@
   (let [out (str (fs/path (:machine child) "out.log"))]
     (assoc child
            :out out
-           :proc (apply p/process {:dir root :env (suite-env (:env child))
+           :proc (apply p/process {:dir root :env (suite-env (:machine child) (:env child))
                                    :out :write :out-file (fs/file out) :err :out}
                         "clojure" (str "-J-Djava.io.tmpdir=" (:tmp child)) "-M:core-test"
                         (cond
@@ -519,31 +548,130 @@
             (reduce max 0 (map :exit outputs))))))))
 
 (defn- run-children!
-  "The parent: run the suite in children (`run-in-children!`), let go of everything the run held
-   (`release!`), and exit with its code. An interrupt — Ctrl-C, SIGINT, SIGTERM — ends the process
-   without unwinding this thread, so the release is also the shutdown hook's: whichever of the two
-   comes first ends the children, removes their machine directories, homes and temp dirs, and
-   releases their bands, and the other does nothing again. A launch that failed part-way is
-   released the same way, over what it had made."
-  [args]
-  (let [opts (second (task-args/split-args args))
-        n    (shard-count opts)]
-    (when-not n
+  "The parent of nido's own suite, `n` shards: run it in children (`run-in-children!`), let go of
+   everything the run held (`release!`), and answer its exit code. An interrupt — Ctrl-C, SIGINT,
+   SIGTERM — ends the process without unwinding this thread, so the release is also the shutdown
+   hook's: whichever of the two comes first ends the children, removes their machine directories,
+   homes and temp dirs, and releases their bands, and the other does nothing again. A launch that
+   failed part-way is released the same way, over what it had made."
+  [opts n]
+  (let [h (holdings)]
+    (.addShutdownHook (Runtime/getRuntime)
+                      (Thread. ^Runnable
+                               (fn []
+                                 (when (release! h)
+                                   (binding [*out* *err*]
+                                     (println "\nbb nido:test interrupted: its children were ended and their homes removed"))))))
+    (try (run-in-children! h opts n)
+         (finally (release! h)))))
+
+;; ── Which suite, and the slot ───────────────────────────────────────────────
+
+(defn- refuse
+  "Say why the run is refused, on stderr; the exit code a refusal answers."
+  [why]
+  (binding [*out* *err*]
+    (println (str "bb nido:test refused: " why)))
+  2)
+
+(defn- cwd [] (System/getProperty "user.dir"))
+
+(defn- session-here
+  "The session the cwd belongs to — standing in its worktree or its session home — as {:project
+   :session :worktree}, or nil outside every session."
+  []
+  (let [here (cwd)]
+    (or (some-> (lifecycle/session-from-cwd here) (select-keys [:project :session :worktree]))
+        (when-let [[proj session] (lifecycle/session-home-coords-from-cwd here)]
+          (when-let [{:keys [directory]} (get (config/read-projects) proj)]
+            {:project proj :session session
+             :worktree (lifecycle/worktree-path proj directory session)})))))
+
+(defn- who
+  "What the slot is told about a start: the workstream when the turn running it names one, the
+   worktree it runs in, the command it runs."
+  [worktree command]
+  {:workstream (not-empty (System/getenv "NIDO_CORE_WS"))
+   :worktree   (str worktree)
+   :command    command})
+
+(defn- holding
+  "Call `(f hold)` holding the machine's test slot for `w` (`who`), saying when it is held."
+  [w f]
+  (test-slot/with-slot w {}
+    (fn [hold]
       (binding [*out* *err*]
-        (println (str "bb nido:test refused: :shards is a positive integer, not " (pr-str (:shards opts)))))
-      (System/exit 2))
-    (let [h (holdings)]
-      (.addShutdownHook (Runtime/getRuntime)
-                        (Thread. ^Runnable
-                                 (fn []
-                                   (when (release! h)
-                                     (binding [*out* *err*]
-                                       (println "\nbb nido:test interrupted: its children were ended and their homes removed"))))))
-      (System/exit (try (run-in-children! h opts n)
-                        (finally (release! h)))))))
+        (println (str "nido test slot: held for " (:command w) " in " (:worktree w)))
+        (flush))
+      (f hold))))
+
+(defn- own-suite
+  "nido's own suite of the loaded tree: narrowed by :only/:namespaces and run without the slot, or
+   full and run holding it. Answers the exit code."
+  [opts full?]
+  (if-let [n (shard-count opts full?)]
+    (if full?
+      (holding (who (core/nido-source-dir) "bb nido:test (nido's own suite)")
+               (fn [_] (run-children! opts n)))
+      (run-children! opts n))
+    (refuse (str ":shards is a positive integer, not " (pr-str (:shards opts))))))
+
+(defn- run-argv
+  "Run `argv` in `dir` holding the slot, with the hold — and the clutch this process acts for —
+   added to its environment. Answers its exit code."
+  [dir argv]
+  (holding (who dir (str/join " " argv))
+           (fn [hold]
+             (:exit @(apply p/process {:dir (str dir) :inherit true
+                                       :extra-env (merge (clutch/child-env) (test-slot/hold-env hold))}
+                            argv)))))
+
+(defn- run-declared
+  "Run the declared :test-command of the session `s` holding the slot, or refuse by name, running
+   nothing, when its project declares none or one platform-project refuses. Answers the exit code."
+  [{:keys [project session worktree]}]
+  (let [tc (project/test-command project)]
+    (cond
+      (nil? tc)
+      (refuse (str "project " project " declares no :test-command in its registry entry"
+                   " (projects.edn) — declare an argv, e.g. :test-command [\"bb\" \"test\"], or"
+                   " {:project-command <ref>}; or run a command through the slot with"
+                   " `nido test -- <command>`"))
+
+      (:error tc)
+      (refuse (str "project " project "'s :test-command " (pr-str (:value tc)) " is neither an"
+                   " argv of strings nor {:project-command <keyword>}"))
+
+      (vector? tc)
+      (run-argv worktree tc)
+
+      :else
+      (holding (who worktree (str "project-command " (:project-command tc) " of " project "/" session))
+               (fn [hold]
+                 (:exit (session-run/run-command-in-session! project session (:project-command tc)
+                                                             (test-slot/hold-env hold))))))))
+
+(defn- dispatch
+  "The run `args` ask for, in the module's order; its exit code."
+  [args]
+  (if-let [after (some->> args (drop-while #(not= "--" %)) seq rest)]
+    (if (empty? after)
+      (refuse "`--` names no command to run")
+      (run-argv (cwd) (vec after)))
+    (let [opts (second (task-args/split-args args))]
+      (cond
+        (or (contains? opts :only) (contains? opts :namespaces)) (own-suite opts false)
+        (contains? opts :suite)
+        (if (= :own (:suite opts))
+          (own-suite (dissoc opts :suite) true)
+          (refuse (str ":suite names nido's own suite as :own, not " (pr-str (:suite opts)))))
+        :else
+        (if-let [s (session-here)]
+          (run-declared s)
+          (own-suite opts true))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   run [& args]
   (if (System/getenv test-home-env)
     (run-tests! (second (task-args/split-args args)))
-    (run-children! args)))
+    (System/exit (dispatch args))))

@@ -421,7 +421,7 @@
 
   nido:test
   {:requires ([tasks.nido-test :as nido-test])
-   :doc "Run unit tests, bb and JVM, at once: the bb suite split across shards (planned from the times the last run recorded), beside the JVM suite, each child in a nido home made for it. Optional :only <ns-prefix>, or :namespaces [ns …] — a named set — narrows both suites; :shards <n> sets the shard count (default: the processors less two, at most 10)."
+   :doc "The verb every full test suite starts through, holding the machine's one test slot (first come first served). `-- <argv…>` runs that command holding the slot. From a session, runs its project's declared :test-command (projects.edn) holding the slot; elsewhere, or with :suite :own, nido's own unit tests, bb and JVM, at once — the bb suite split across shards beside the JVM suite, each child in a nido home made for it. :only <ns-prefix> or :namespaces [ns …] narrows nido's own suite and takes no slot; :shards <n> sets the shard count (default: processors − 1 for a full run, processors − 2 up to 10 for a narrowed one)."
    :task (apply nido-test/run *command-line-args*)}
 
 

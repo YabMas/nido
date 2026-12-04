@@ -9,13 +9,28 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.platform.clutch :as clutch]
             [canvas.platform.process :as process]
+            [canvas.platform.project :as project]
+            [canvas.platform.test-slot :as test-slot]
+            [canvas.session.misc :as misc]
             [fukan.common.typing.malli]))
 
 (Module nido-test
-  "Run unit tests under test/ and test-jvm/, each child process against a nido home made for it
-   — never the caller's.
-   Optional :only <ns-prefix> filter, or a named set of test namespaces; either narrows the bb
-   and the JVM suite alike."
+  "`bb nido:test`, which the shell's `nido test` runs: the verb every full test suite on the
+   machine starts through, holding platform-test-slot's slot. Six things, in order: in a suite
+   child, its shard; given `--`, the argv after it, holding the slot and run with hold-env's
+   environment added to its own, exiting with its code; given
+   an :only <ns-prefix> filter or a named set of test namespaces, that narrowed selection of
+   nido's own suite of the loaded tree — the bb and the JVM suite alike — taking no slot, wherever
+   it is run from; given :suite :own, nido's own full suite of the loaded tree, holding the slot;
+   run from a session worktree or session home of any project, nido's own included, that
+   session's project's declared :test-command holding the slot and run with hold-env's
+   environment added to its own — an argv as a process in the session's worktree, a
+   project-command by run-command-in-session! for that session, with its declared :checkout —
+   refused by name when the project declares none or one platform-project refuses; otherwise, outside every session, nido's own full suite
+   of the loaded tree, holding the slot. A live hold decides only whether a run waits, never which
+   of these it does. A suite of
+   nido's is the unit tests under test/ and test-jvm/, each child process against a nido home made
+   for it — never the caller's — and a slot of its own."
   (Operation shard-plan
     "The selected namespaces split into at most `n` shards, `n` a positive shard count, every
      namespace in exactly one and no shard empty: heaviest first, each to the lightest shard so
@@ -25,20 +40,25 @@
                          [:n [:int {:min 1}]]]
                  [:vector [:vector :symbol]]]})
   (Operation run
-    "The `run` entry point: refuse a :shards that is not a positive integer before planning or
-     starting any child; plan the selected bb test namespaces into shards with `shard-plan`,
+    "The `run` entry point, dispatching as the module says. For nido's own suite: refuse a :shards
+     that is not a positive integer before planning or starting any child; a full run takes the
+     slot first and defaults to processors − 1 shards, a narrowed run takes none and defaults to
+     min(10, processors − 2); plan the selected bb test namespaces into shards with `shard-plan`,
      from the per-namespace timings the previous run recorded, and run every shard and the JVM
      suite at once, each in a child process of its own. Every child is given its own machine
      directory and, in it, the home of the one clutch registered there with platform-clutch's
      register! and the band reserve-band! holds for it, filled before it starts, and that clutch's
-     child-env — NIDO_MACHINE that directory, NIDO_HOME that home; in a bb child, refuse a home it
+     child-env — NIDO_MACHINE that directory, NIDO_HOME that home — and its whole environment is
+     the one isolated-env answers for it with a slot inside that directory; in a bb child, refuse a home it
      was not given, then run its shard, recording each namespace's time. Once every child has
      exited, print each one's output whole, record the timings, remove-machine! each machine
      directory with what register! kept beside it, remove each home, release-ports! each band,
      and exit with the worst child's code."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [shard-plan clutch/register! clutch/home-of clutch/child-env clutch/remove-machine!
-                 process/reserve-band! process/release-ports!]})
+                 process/reserve-band! process/release-ports!
+                 test-slot/with-slot test-slot/hold-env test-slot/isolated-env
+                 project/test-command misc/run-command-in-session!]})
   (Operation home-refusal
     "Why the suite must not run against a home, or nil when it may: only the home made for this
      run, carrying the marker the run wrote, and never ~/.nido."
