@@ -71,6 +71,24 @@
           (is (nil? (:declared r)))
           (is (nil? (:suite r))))))))
 
+(deftest a-stopped-session-is-still-the-session-its-worktree-is
+  (let [root (fs/create-temp-dir {:prefix "nido-test-stopped"})
+        wt   (fs/path root "p-worktrees" "feat" "x")]
+    (try
+      (fs/create-dirs (fs/path root "p"))
+      (fs/create-dirs (fs/path wt ".jj"))
+      (fs/create-dirs (fs/path wt "src" "deep"))
+      (with-redefs [nido.platform.config/read-projects   (constantly {"p" {:directory (str (fs/path root "p"))}})
+                    nido.session.lifecycle/session-from-cwd (constantly nil)
+                    tasks.nido-test/cwd                    (constantly (str (fs/path wt "src" "deep")))]
+        (let [s (#'tasks.nido-test/session-here)]
+          (is (= ["p" "feat/x"] [(:project s) (:session s)])
+              "no registry entry, yet the retained worktree names its session")
+          (is (= (str (fs/canonicalize wt)) (str (fs/canonicalize (:worktree s))))))
+        (with-redefs [tasks.nido-test/cwd (constantly (str (fs/path root "p")))]
+          (is (nil? (#'tasks.nido-test/session-here)) "the project's own checkout is no session")))
+      (finally (fs/delete-tree root)))))
+
 (deftest a-declared-argv-runs-in-the-sessions-worktree-under-the-hold
   (let [wt  (str (fs/create-temp-dir {:prefix "nido-test-wt"}))
         out (str (fs/path wt "seen"))]

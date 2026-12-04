@@ -576,12 +576,35 @@
 
 (defn- cwd [] (System/getProperty "user.dir"))
 
+(defn- retained-session
+  "The session whose worktree holds `here`, read from the disk alone — running or stopped, since a
+   stopped session keeps its worktree but not its registry entry: the outermost directory strictly
+   under a registered project's worktrees dir, on the way down to `here`, that is a jj workspace or
+   git worktree root. Its path relative to the worktrees dir is the session's name. Nil when `here`
+   is in none."
+  [here]
+  (let [here* (fs/canonicalize here)]
+    (some (fn [[proj {:keys [directory]}]]
+            (let [base (fs/canonicalize (lifecycle/worktrees-dir proj directory))]
+              (when (and (fs/starts-with? here* base) (not= here* base))
+                (when-let [root (->> (iterate fs/parent here*)
+                                     (take-while #(and % (not= % base)))
+                                     (filter #(or (fs/exists? (fs/path % ".jj"))
+                                                  (fs/exists? (fs/path % ".git"))))
+                                     last)]
+                  (let [session (str (fs/relativize base root))]
+                    {:project proj :session session
+                     :worktree (lifecycle/worktree-path proj directory session)})))))
+          (config/read-projects))))
+
 (defn- session-here
   "The session the cwd belongs to — standing in its worktree or its session home — as {:project
-   :session :worktree}, or nil outside every session."
+   :session :worktree}, or nil outside every session. Whether the session is running does not
+   enter into it."
   []
   (let [here (cwd)]
     (or (some-> (lifecycle/session-from-cwd here) (select-keys [:project :session :worktree]))
+        (retained-session here)
         (when-let [[proj session] (lifecycle/session-home-coords-from-cwd here)]
           (when-let [{:keys [directory]} (get (config/read-projects) proj)]
             {:project proj :session session
