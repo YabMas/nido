@@ -189,20 +189,22 @@
           (is (re-find #"land REFUSED · the copy conflicts with origin's main over 8 files" b))
           (is (re-find #"Owed now: clear the refused landing" b)))))))
 
-(deftest a-refusal-is-told-whatever-the-design-state
+(deftest a-refusal-waits-on-a-reopened-design
   ;; A :pr-opened recorded with no design cleared can be refused at the landing's gate: the
-  ;; recipe runs and holds the code, and the refusal is told all the same.
+  ;; recipe runs and holds the code. The refusal is told, and worked only once the design clears.
   (let [state {:ledger [{:seq 1 :kind :activated} {:seq 2 :kind :pr-opened} {:seq 3 :kind :landing}]
                :grants {:merge {:by "person" :occurrence 1}}}
         owed  {:at :landing-refused :stage :clear-refusal :mode :working-copy
                :refusal {:seq 3 :words "land:check REFUSED · no-design" :in-a-row 1
                          :row [{:seq 3 :words "land:check REFUSED · no-design"}]}}
-        b     (buffer/brief "brian/ws-x" state [] owed)]
+        b     (buffer/brief "brian/ws-x" state [{:kind :landing-granted}] owed)]
     (is (some? (d/code-held state)) "the recipe holds the code")
     (is (#'buffer/owed-wanted? state))
     (is (re-find #"Recipe: running, and the design is NOT cleared" b))
     (is (re-find #"land:check REFUSED · no-design" b) "the refusal's words")
-    (is (re-find #"Owed now: clear the refused landing" b))))
+    (is (re-find #"worked only once the design clears" b))
+    (is (not (re-find #"Owed now: clear the refused landing" b)) "no unit is directed to clear it")
+    (is (not (re-find #"start_unit_turn on the open unit" b)) "nor to land it, whatever the Land")))
 
 ;; A Land pressed at the third refusal in a row, made with no grant held, gives the core its
 ;; grant while the pipeline still owes :answer-refusal. The brief that tells the conductor of that
@@ -210,8 +212,9 @@
 (deftest a-land-at-a-refusal-the-person-owns-directs-no-unit
   (let [row   [{:seq 3 :words "land REFUSED · conflict"} {:seq 4 :words "land REFUSED · conflict"}
                {:seq 5 :words "land REFUSED · conflict"}]
-        state {:ledger [{:seq 1 :kind :activated} {:seq 2 :kind :pr-opened}
-                        {:seq 3 :kind :landing} {:seq 4 :kind :landing} {:seq 5 :kind :landing}]
+        state {:ledger [{:seq 1 :kind :activated} {:seq 2 :kind :design} {:seq 3 :kind :design-cleared}
+                        {:seq 4 :kind :pr-opened}
+                        {:seq 5 :kind :landing} {:seq 6 :kind :landing} {:seq 7 :kind :landing}]
                :grants {:merge {:by "person" :occurrence 1}}}
         owed  {:at :landing-refused :stage :answer-refusal :mode :person
                :refusal {:seq 5 :words "land REFUSED · conflict" :in-a-row 3 :row row}}
@@ -354,6 +357,23 @@
           (is (= :granted (:decision (work/resolve-gate! :brian id :land nil))))
           (is (not (:needs-you (row id))))
           (is (not (contains? (offers id) :land))))))))
+
+(deftest a-land-at-the-third-refusal-starts-the-row-again
+  ;; Three refusals of landings the person ran themselves: their Land renews the landing as Try
+  ;; again does, so the grant meets a row that starts again and a unit clears it.
+  (with-board
+    (fn [_]
+      (let [[id] (fixture/candidate!)]
+        (refuse! id "one") (refuse! id "two") (refuse! id "three")
+        (is (= :answer-refusal (get-in (p/of :brian id) [:next :stage])))
+        (is (= #{:land} (offers id)) "with no Land held the person is offered Land")
+        (is (= :granted (:decision (work/resolve-gate! :brian id :land nil))))
+        (is (= :renewed (:step (last (ws/entries-of :brian id :landing)))) "Land recorded the :renewed")
+        (let [pos (p/of :brian id)]
+          (is (= :landing-refused (:at pos)))
+          (is (= 0 (get-in pos [:refusal :in-a-row])) "the refusals in a row start again")
+          (is (= :clear-refusal (get-in pos [:next :stage])) "nido clears it, as nido:owed says"))
+        (is (not (:needs-you (row id))) "and the row no longer needs the person")))))
 
 (deftest an-ejection-under-the-land-wakes-the-conductor-once
   (with-board

@@ -4163,6 +4163,19 @@
   [payload]
   (cond (map? payload) (:text payload) (string? payload) payload))
 
+(defn- renew-refused-landing!
+  "Append a :landing :renewed to workstream `ws-id`, the person's Land at a refused landing, so the
+   refusals in a row start again before their grant reaches the core: the conductor that hears the
+   Land then reads a row the grant meets, never one already at the person's three. Decided again
+   under the append lock that writes it, so a Land read against a ledger that has since left
+   :landing-refused appends nothing. The seq appended, or nil."
+  [project ws-id]
+  (let [p (keyword (name project))]
+    (cws/appending! p ws-id
+                    (fn [{:keys [append!]}]
+                      (when (= :landing-refused (:at (pipeline/of p ws-id)))
+                        (append! {:kind :landing} (pr-str {:format :landing :step :renewed})))))))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any [:? :any]] [:maybe :map]]}
   core-resolve!
   "Do what gate action `action-id` asks of the core, as the person's keyed command; nil when the
@@ -4231,12 +4244,19 @@
 
       ;; Land is the person's grant, and only over a change that is landable as it stands: a
       ;; release candidate, or one whose review did not pass (:published). A grant given
-      ;; anywhere else would be spent on whatever the arc reaches next.
+      ;; anywhere else would be spent on whatever the arc reaches next. At a refused landing it
+      ;; first renews it, as Try again does (`renew-refused-landing!`).
       (= :land action-id)
-      (if (let [at (:at (pipeline/of project ws-id))]
-            (or (landing-positions at) (= :landing-refused at)))
-        (core-decision (act! {:command :give-grant :grant :merge :by "person"}) :granted)
-        {:decision :nothing-to-land})
+      (let [at (:at (pipeline/of project ws-id))]
+        (cond
+          (landing-positions at)
+          (core-decision (act! {:command :give-grant :grant :merge :by "person"}) :granted)
+
+          (= :landing-refused at)
+          (do (renew-refused-landing! project ws-id)
+              (core-decision (act! {:command :give-grant :grant :merge :by "person"}) :granted))
+
+          :else {:decision :nothing-to-land}))
 
       ;; A session that failed to start, which nothing in the core retries, is the person's to hand
       ;; back to the core: its bring-up starts again.

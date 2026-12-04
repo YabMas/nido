@@ -351,9 +351,10 @@
 (defn- recipe-lines
   "Where nido's recipe stands on the workstream, as the conductor is told it. `owed` is what
    `bb nido:owed` answered for it, or nil when it was not asked or could not be read. A refused
-   landing (`owed` at :landing-refused) is told whatever the recipe's or the design's state: it
-   is placed off the ledger alone, so its direction takes the place of every other line but the
-   first, which says where the recipe stands."
+   landing (`owed` at :landing-refused) is told whatever the recipe's or the design's state, since
+   it is placed off the ledger alone. Where the recipe runs with its design not cleared, the
+   refusal is told beside the recipe's lines and waits on the design clearing. Anywhere else its
+   direction takes the place of every line but the first, which says where the recipe stands."
   [state owed]
   (let [l        (:ledger state)
         kinds    (set (map :kind l))
@@ -379,9 +380,15 @@
                   "the :review; then, where the project declares QA, the QA plan and a walk of it that passes. `" nido-verb
                   " nido:owed` in a unit's working copy says which is owed now."))
            "  Every stage advances only by its record: direct each unit through the one owed, and on its outcome through the next."])]
-    (if (= :landing-refused (:at owed))
-      [(first lines) (refusal-direction owed (contains? (:grants state) :merge))]
-      lines)))
+    (cond
+      (not= :landing-refused (:at owed)) lines
+      ;; The design reopened under a refused landing: every unit turn is read-only on the code, so
+      ;; the refusal waits on the design clearing and no unit is directed to clear or land it.
+      (and (recipe-running? state) (d/code-held state))
+      (conj lines (str "  The landing was refused, in these words:\n" (quoted (get-in owed [:refusal :words])) "\n"
+                       "  The refusal is worked only once the design clears: direct no unit to rebase, resolve or land it "
+                       "until then, whatever the person's Land and however many refusals stand in a row."))
+      :else [(first lines) (refusal-direction owed (contains? (:grants state) :merge))])))
 
 (def ^:private chat-rule
   "- The person's chat messages reach you as they decided, often passed on by the workstream's chat agent, which answers their questions itself; each is the person's word. Answer every chat message the person sent with reply_chat. What you settle in chat takes effect only through the same tools.")
