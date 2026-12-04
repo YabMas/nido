@@ -9,8 +9,8 @@
   "Keep points and unit lifecycle events on local disk, at a raw resolution and at coarser tiers.
 
    HIDES the on-disk layout, the segment files and their rotation, how a tier's buckets are
-   aggregated (min, max, sum, count, last per series — unit, metric and label — marked partial
-   where what it folds is), and when an expired segment is removed. Nothing is rewritten: a point is appended once, and a tier bucket is appended once it
+   aggregated (min, max, sum, count, last, and the first reading with the time of the point it was
+   read from, per series — unit, metric and label — marked partial where what it folds is), and when an expired segment is removed. Nothing is rewritten: a point is appended once, and a tier bucket is appended once it
    closes — never while a pass that began in it is still being read.
 
    Outside, the collector reads each pass through holding-open and then calls downsample!; the

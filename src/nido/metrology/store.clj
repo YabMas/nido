@@ -5,7 +5,7 @@
    aggregated, and when an expired segment is removed. Nothing is rewritten: a pass's points are
    appended once, and a tier bucket is appended once it has closed — its minute two minutes past
    and no pass that began in it still being read — one aggregate per series and bucket
-   (min, max, sum, count, last) — a series being a unit, a metric and, where the point carries
+   (min, max, sum, count, last, first and first-t) — a series being a unit, a metric and, where the point carries
    one, its label (a JVM's pid, a database's name). Retention removes whole segments, each tier keeping its
    own span: raw 48 hours, 1 minute 14 days, 1 hour 400 days — and a segment the next tier has
    not yet aggregated past it, until it has.
@@ -179,15 +179,19 @@
 
 ;; ── buckets ──────────────────────────────────────────────────────────────────
 
-(defn- bucket-line [{:keys [t unit metric min max sum count last partial label]}]
-  (str/join "\t" [t (esc unit) (esc (metric-str metric)) min max sum count last (if partial 1 0) (label-col label)]))
+(defn- bucket-line [{:keys [t unit metric min max sum count last partial label first first-t]}]
+  (str/join "\t" [t (esc unit) (esc (metric-str metric)) min max sum count last (if partial 1 0) (label-col label)
+                  first first-t]))
 
-(defn- parse-bucket [line]
-  (let [[t unit metric mn mx sum n last partial label] (str/split line #"\t")]
+(defn- parse-bucket
+  "A bucket row. A row written before buckets kept their first reading has no :first or :first-t."
+  [line]
+  (let [[t unit metric mn mx sum n last partial label first first-t] (str/split line #"\t")]
     (cond-> (with-label {:t (->long t) :unit (unesc unit) :metric (some-> (unesc metric) keyword)
                          :min (->num mn) :max (->num mx) :sum (->num sum) :count (->long n) :last (->num last)}
               (col-label label))
-      (= "1" partial) (assoc :partial true))))
+      (= "1" partial) (assoc :partial true)
+      (and (seq first) (seq first-t)) (assoc :first (->num first) :first-t (parse-long first-t)))))
 
 (defn- tier-buckets
   "`tier`'s buckets starting in [from, to); with `untimed?`, those whose start is not an integer
@@ -202,8 +206,10 @@
 
 (defn- aggregate
   "One bucket per series — unit, metric and label — of `width` from `xs`, each either a point ({:t :v}) or a finer
-   bucket ({:t :min :max :sum :count :last}), in time order — :partial true where any of what it
-   folds is, so a partial reading stays marked at every tier."
+   bucket ({:t :min :max :sum :count :last :first :first-t}), in time order — :partial true where
+   any of what it folds is, so a partial reading stays marked at every tier — with its first
+   reading, :first, and the time of the point it was read from, :first-t, so a reader knows a
+   series' value at a given pass and whether it had one then, which :min does not say."
   [xs width]
   (->> xs
        (group-by (juxt #(floor-to (:t %) width) :unit :metric :label))
@@ -217,7 +223,9 @@
                          :count (reduce + (map (if b? :count (constantly 1)) ys))
                          :last ((if b? :last :v) (last ys))}
                                     label)
-                  (some :partial ys) (assoc :partial true)))))
+                  (some :partial ys) (assoc :partial true)
+                  (or (not b?) (contains? (first ys) :first-t))
+                  (assoc :first ((if b? :first :v) (first ys)) :first-t ((if b? :first-t :t) (first ys)))))))
        (sort-by (juxt :t :unit #(metric-str (:metric %)) #(str (:label %))))))
 
 (defn- whole-row?
@@ -403,7 +411,7 @@
   read-window
   "One series — `unit`'s `metric` with `label`, none when it is nil — over [from, to), from the
    finest tier whose retention covers the window, saying which: {:tier :raw :points [{:t :v}…]} or
-   {:tier :1m|:1h :points [{:t :min :max :sum :count :last}…]} — bucket aggregates, never presented
+   {:tier :1m|:1h :points [{:t :min :max :sum :count :last :first :first-t}…]} — bucket aggregates, never presented
    as raw points. A labelled series is never folded into another: each JVM, each database, is read
    on its own."
   ([root unit metric from to] (read-window root unit metric from to nil))
@@ -507,9 +515,10 @@
    `(:tier opts)` asks for another — each of its segments read once for all series:
    {:tier t :series {[unit metric label] [point-or-bucket …]} :before {[unit metric label] x}}.
    A series' points are raw {:t :v [:partial]} or bucket aggregates {:t :min :max :sum :count :last
-   [:partial]}, oldest first, a bucket's :t its start. Rows are handed on as the segment holds
-   them: a field that is absent or not a number is nil, and a row whose time is not an integer is
-   kept, ahead of the others in its series, for the reader to parse. :before holds, for every series any tier holds a point of before
+   :first :first-t [:partial]}, oldest first, a bucket's :t its start. Rows are handed on as the
+   segment holds them: a field that is absent or not a number is nil, and a row whose time is not
+   an integer is kept, ahead of the others in its series, for the reader to parse. :before holds,
+   for every series any tier holds a point of before
    `from`, its newest one before it — a raw point or a bucket, as its tier holds it, saying which
    in :tier — so a reader of a cumulative series knows where the window starts from.
    `(:unit-prefix opts)` keeps only the series whose unit begins with it, and the rows of every

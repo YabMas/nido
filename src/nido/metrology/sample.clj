@@ -499,7 +499,7 @@
      :cache-write cw}))
 
 (defn- fold-codex
-  "A Codex rollout's line folded into {:id :model :records {response-id usage} :fallback {total
+  "A Codex rollout's line folded into {:id :model :first-model :records {response-id usage} :fallback {total
    usage} :last-total :ts [epoch-ms …]}: each response's usage record — by its response id, or
    one with none by its time and usage, so a record two rollouts both hold counts once — and each
    token_count's last usage where its running total moved, by that running total, so a
@@ -515,7 +515,8 @@
       (update acc :id #(or % (get p "id") (get p "session_id")))
 
       (= "turn_context" ty)
-      (cond-> acc (string? (get p "model")) (assoc :model (get p "model")))
+      (cond-> acc (string? (get p "model")) (-> (assoc :model (get p "model"))
+                                                (update :first-model #(or % (get p "model")))))
 
       (= "token_usage_record" ty)
       (let [u (get p "usage")]
@@ -619,17 +620,21 @@
 
 (defn- conversation-points
   "One unit's points at `t` from its messages' usages and their times: per model, each kind of
-   token summed — no point for a kind none of its messages carries — and, where it has any time,
-   its busy milliseconds and its first message's time."
-  [unit usages ts t]
-  (let [ts (sort ts)]
+   token summed — a point for every kind and model any of `held`, the usages the unit's own files
+   carry, carries, 0 where none of `usages`, those counted under it now, does, so a counter whose
+   messages another unit claimed reads 0 rather than keeping its last value; no point for a kind
+   and model none of `held` carries — and, where it has any time, its busy milliseconds and its
+   first message's time."
+  [unit held usages ts t]
+  (let [ts (sort ts)
+        label #(or (:model %) "unknown")
+        now (group-by label usages)]
     (concat
-     (for [[model us] (sort-by key (group-by #(or (:model %) "unknown") usages))
+     (for [[model hs] (sort-by key (group-by label held))
            [k metric] [[:input :agent/input-tokens] [:output :agent/output-tokens]
                        [:cache-read :agent/cache-read-tokens] [:cache-write :agent/cache-write-tokens]]
-           :let [vs (keep k us)]
-           :when (seq vs)]
-       (assoc (point unit metric t (reduce + vs)) :label model))
+           :when (some k hs)]
+       (assoc (point unit metric t (reduce + 0 (keep k (get now model)))) :label model))
      (when (seq ts)
        [(point unit :agent/busy-ms t
                (reduce + (keep (fn [[a b]] (let [g (- b a)] (when (< g busy-gap) g))) (partition 2 1 ts))))
@@ -666,21 +671,26 @@
   "One Claude conversation's points at `t`: a message whose id a subagent file holds is that
    subagent's — the first, by agent id, that holds it — and never its parent's."
   [id {:keys [main subagents]} t]
-  (let [subs (for [[agent-id p] (sort-by key subagents)]
-               [agent-id p (try (file-data :claude p) (catch Exception _ nil))])
+  (let [read (fn [p] (try (file-data :claude p)
+                          ;; a file that does not read this pass is read as it last did, so the
+                          ;; messages it holds are not handed to another unit for a pass
+                          (catch Exception _ (:data (get @file-cache p)))))
+        subs (for [[agent-id p] (sort-by key subagents)]
+               [agent-id p (read p)])
         [sub-units claimed]
         (reduce (fn [[acc claimed] [agent-id p d]]
                   (if d
                     (let [mine (apply dissoc (:msgs d) claimed)]
-                      [(conj acc [(subagent-unit :claude id (agent-type p) agent-id) (vals mine) (:ts d)])
+                      [(conj acc [(subagent-unit :claude id (agent-type p) agent-id) (vals (:msgs d)) (vals mine) (:ts d)])
                        (into claimed (keys mine))])
                     [acc claimed]))
                 [[] #{}] subs)
-        mains (keep #(try (file-data :claude %) (catch Exception _ nil)) main)
-        msgs (apply dissoc (apply merge-with merge-usage {} (map :msgs mains)) claimed)
+        mains (keep read main)
+        all  (apply merge-with merge-usage {} (map :msgs mains))
+        msgs (apply dissoc all claimed)
         units (cond-> sub-units
-                (seq mains) (conj [(conversation-unit :claude id) (vals msgs) (mapcat :ts mains)]))]
-    (mapcat (fn [[unit usages ts]] (conversation-points unit usages ts t)) units)))
+                (seq mains) (conj [(conversation-unit :claude id) (vals all) (vals msgs) (mapcat :ts mains)]))]
+    (mapcat (fn [[unit held usages ts]] (conversation-points unit held usages ts t)) units)))
 
 (def ^:private rollout-id-re
   #"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$")
@@ -705,10 +715,13 @@
    carries is that record's, each record covering at most one — and by its token_count otherwise,
    so a response one rollout holds as a token_count and another as a record counts once."
   [key paths t]
-  (let [ds (keep #(try (file-data :codex %) (catch Exception _ nil)) (sort paths))
+  (let [ds (keep #(try (file-data :codex %) (catch Exception _ (:data (get @file-cache %)))) (sort paths))
         id (or (some :id ds) key)
-        final-model (some :model (reverse ds))
-        fill #(update % :model (fn [m] (or m final-model)))
+        ;; A usage no turn_context preceded is labelled the conversation's first model — fixed
+        ;; once known, so a later model never relabels it and leaves its earlier label's counter
+        ;; standing.
+        first-model (some :first-model ds)
+        fill #(update % :model (fn [m] (or m first-model)))
         records (apply merge-with merge-usage {} (map :records ds))
         fallback (second
                   (reduce (fn [[covers out] u]
@@ -720,8 +733,14 @@
                           (sort-by (juxt #(or (:at %) 0) usage-identity)
                                    (vals (apply merge {} (map :fallback ds))))))]
     (when (seq ds)
-      (conversation-points (conversation-unit :codex id) (map fill (concat (vals records) fallback))
-                   (mapcat :ts ds) t))))
+      (let [held (concat (vals records) (mapcat (comp vals :fallback) ds))]
+        ;; held: every usage the rollouts carry, covered token_counts included, and each one no
+        ;; model named under "unknown" too, so a label a pass counted under reads 0 when its
+        ;; usage is counted under another.
+        (conversation-points (conversation-unit :codex id)
+                             (concat (map fill held) (filter (comp nil? :model) held))
+                             (map fill (concat (vals records) fallback))
+                             (mapcat :ts ds) t)))))
 
 (defn ^{:malli/schema [:=> [:cat [:map [:claude {:optional true} :string] [:codex {:optional true} :string]]
                             [:maybe :int] :int]
@@ -736,8 +755,9 @@
    since `since-ms` answers nothing: its last figures are already kept. One point under
    `agent-pass` marks that the pass ran, its value `t`, so the pass's own time survives a bucket
    flooring the point's :t. Every point is stamped `t`. Each Claude message counts once
-   by its message id across the conversation's files; a line or file that does not read costs only
-   its own figures."
+   by its message id across the conversation's files, and a counter a unit's own files carry is
+   answered every time the unit is, 0 where its messages are another unit's; a line that does not
+   read costs only its own figures, and a file that does not read this pass is read as it last did."
   [{:keys [claude codex]} since-ms t]
   (let [changed? (fn [paths] (or (nil? since-ms) (some #(> (mtime %) since-ms) paths)))
         claude-pts (when claude

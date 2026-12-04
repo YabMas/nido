@@ -558,14 +558,17 @@
                  counter? (fn [kps] (some (fn [[_ [[_ m]]]] (or (token-metric m) (= :agent/busy-ms m))) kps))
                  pt     (fn [t acc] {:at t :tokens (update-vals (:tokens acc) long) :busy-ms (long (:busy-ms acc 0))})
                  start  (or (some-> before* (dissoc :at)) {:tokens {} :busy-ms 0})
-                 ;; A bucket's :last is its counters at its last pass; the first pass in the
-                 ;; series' first bucket read them at its :min — a cumulative counter's first value —
-                 ;; and that reading is kept as a point of its own, so the spend between it and the
-                 ;; bucket's last pass is never taken for spend before the series.
+                 ;; A bucket's :last is its counters at its last pass. The unit's first pass in its
+                 ;; first bucket is the earliest :first-t of its counters there; the counters read
+                 ;; at that pass, each at its :first, are kept as a point of their own, and a
+                 ;; counter first read at a later pass is not in it — so the spend between that
+                 ;; pass and the bucket's last is never taken for spend before the series.
                  [t0 kps0] (first at-t)
-                 initial (when (and kps0 (counter? kps0) (some (fn [[_ [_ p]]] (contains? p :min)) kps0))
-                           (pt t0 (reduce state start (map (fn [[k p]] [k (if (contains? p :min) {:v (:min p)} p)])
-                                                           (map second kps0)))))
+                 firsts  (filter (fn [[_ [[_ m] p]]] (and (:first-t p) (or (token-metric m) (= :agent/busy-ms m)))) kps0)
+                 pass0   (some->> firsts (map (fn [[_ [_ p]]] (:first-t p))) seq (apply min))
+                 initial (when pass0
+                           (pt t0 (reduce state start (keep (fn [[_ [k p]]] (when (= pass0 (:first-t p)) [k {:v (:first p)}]))
+                                                            firsts))))
                  points (second
                          (reduce (fn [[cur out] [t kps]]
                                    (let [nxt (reduce state cur (map second kps))]

@@ -102,32 +102,51 @@
                                                                     :before {:at (at -5) :tokens {[:input "m"] 100} :busy-ms 0})]))
                          some?)))))
 
+(defn- hourly-spend
+  "Every input token the model spends over the hour bucket `h0`, read from the 1h tier the store
+   aggregates `passes` into — [[pass-time {unit {label input-tokens}}] …] — with the series begun
+   at `since` and each unit's first message at `first-msg`."
+  [h0 since passes first-msg]
+  (let [pts (for [[t units] passes
+                  [unit by-label] units
+                  pt (concat (for [[label n] by-label]
+                               {:t t :unit unit :metric :agent/input-tokens :label label :v n})
+                             [{:t t :unit unit :metric :agent/busy-ms :v 0}
+                              {:t t :unit unit :metric :agent/first-message-ms :v first-msg}])]
+              pt)
+        bs  (#'nido.metrology.store/aggregate pts 3600000)
+        span {:tier :1h :before {}
+              :series (update-vals (group-by (juxt :unit :metric :label) bs)
+                                   (fn [xs] (mapv #(dissoc % :unit :metric :label) xs)))}
+        m (spend/model (input :window {:from h0 :to (+ h0 3600000) :tier :1h}
+                              :since since :passes (mapv first passes)
+                              :conversations (#'spend/agent-series span)))]
+    (reduce + (for [c (:conversations m) [[k _] f] (:tokens c) :when (= :input k)]
+                (if (map? f) (:value f) f)))))
+
 (deftest an-hour-bucket-keeps-the-spend-after-the-series-began
-  ;; Collection begins at 10:37 inside the 10:00 bucket; the bucket is stamped 10:00, its :min is
-  ;; the conversation's counters at its first pass and its :last at its last.
+  ;; Collection begins at 10:37 inside the 10:00 bucket, which is stamped 10:00; a later pass at
+  ;; 10:50 is in it too.
   (let [h0    (* 3600000 (inc (quot t0 3600000)))
         since (+ h0 (* 37 min))
-        span  (fn [first-msg mn]
-                {:tier :1h :before {}
-                 :series {["agent/claude/h" :agent/input-tokens "m"]
-                          [{:t h0 :min mn :max 200 :sum (+ mn 200) :count 2 :last 200}]
-                          ["agent/claude/h" :agent/busy-ms nil]
-                          [{:t h0 :min 0 :max 0 :sum 0 :count 2 :last 0}]
-                          ["agent/claude/h" :agent/first-message-ms nil]
-                          [{:t h0 :min first-msg :max first-msg :sum (* 2 first-msg) :count 2 :last first-msg}]}})
-        spent (fn [first-msg mn]
-                (tokens-of (spend/model (input :window {:from h0 :to (+ h0 3600000) :tier :1h}
-                                               :since since :passes [since (+ h0 (* 50 min))]
-                                               :conversations (#'spend/agent-series (span first-msg mn))))
-                           some?))]
+        later (+ h0 (* 50 min))
+        early (- since (* 90 min))
+        p     "agent/claude/h"
+        s     "agent/claude/h/general/x"]
     (testing "one under way before the first pass keeps the spend after that pass"
-      (is (= 100 (:value (spent (- since (* 90 min)) 100)))))
+      (is (= 100 (hourly-spend h0 since [[since {p {"m" 100}}] [later {p {"m" 200}}]] early))))
     (testing "one begun after the first pass is placed whole"
-      (is (= 200 (:value (spent (+ since (* 3 min)) 50)))))))
+      (is (= 200 (hourly-spend h0 since [[(+ since (* 5 min)) {p {"m" 50}}] [later {p {"m" 200}}]]
+                               (+ since (* 3 min))))))
+    (testing "a message moving between units that predate the series spends nothing"
+      (is (= 0 (hourly-spend h0 since [[since {p {"m" 100} s {"m" 20}}] [later {p {"m" 20} s {"m" 100}}]] early))))
+    (testing "a model first used after the first pass is spent whole"
+      (is (= 50 (hourly-spend h0 since [[since {p {"a" 100}}] [later {p {"a" 100 "b" 50}}]] early))))))
 
-(deftest a-message-read-in-the-parent-and-then-in-a-subagent-is-spent-once
-  ;; Pass 1 reads msg_M in the parent's file alone; pass 2 also finds it in its subagent's, which
-  ;; claims it: the parent's counter drops by what the subagent's rises, and 100 is spent once.
+(defn- moved-message-spend
+  "What the model spends when pass 1 reads msg_M in the parent's file alone and pass 2 also finds
+   it in its subagent's, which claims it; `parent` is what else the parent's file holds."
+  [parent]
   (let [root  (str (babashka.fs/create-temp-dir))
         dir   (babashka.fs/path root "-proj")
         line  (fn [id n] (str "{\"type\": \"assistant\", \"timestamp\": \"2026-12-01T10:00:00.000Z\", "
@@ -137,7 +156,7 @@
         t2    (ms "2026-12-01T10:06:00Z")
         _     (babashka.fs/create-dirs (babashka.fs/path dir "c" "subagents"))
         sub   (str (babashka.fs/path dir "c" "subagents" "agent-x.jsonl"))
-        _     (spit (str (babashka.fs/path dir "c.jsonl")) (str (line "msg_M" 100) (line "msg_P" 7)))
+        _     (spit (str (babashka.fs/path dir "c.jsonl")) (apply str (line "msg_M" 100) (map #(apply line %) parent)))
         _     (spit sub (line "msg_S" 5))
         p1    (nido.metrology.sample/agent-points {:claude root} nil t1)
         _     (spit sub (str (line "msg_S" 5) (line "msg_M" 100)))
@@ -148,7 +167,38 @@
         m     (spend/model (input :window {:from (- t1 (* 30 min)) :to (+ t2 min) :tier :raw}
                                   :since (- t1 (* 60 min))
                                   :conversations (#'spend/agent-series span)))]
-    (is (= 112 (reduce + (keep #(get-in % [:tokens [:input "m"]]) (:conversations m)))))))
+    (reduce + (keep #(get-in % [:tokens [:input "m"]]) (:conversations m)))))
+
+(deftest a-message-read-in-the-parent-and-then-in-a-subagent-is-spent-once
+  (testing "the parent's counter drops by what the subagent's rises"
+    (is (= 112 (moved-message-spend [["msg_P" 7]]))))
+  (testing "the parent's last message under its model moves: its counter reads 0, not its last value"
+    (is (= 105 (moved-message-spend [])))))
+
+(deftest a-codex-usage-no-model-named-keeps-its-label-when-a-later-model-is-named
+  ;; A token_count before any turn_context is labelled by the conversation's model; a turn_context
+  ;; naming another model later must not move it to a second label and count it twice.
+  (let [root  (str (babashka.fs/create-temp-dir))
+        _     (babashka.fs/create-dirs (babashka.fs/path root "2026"))
+        f     (str (babashka.fs/path root "2026" "rollout-2026-12-01T10-00-00-0199aaaa-bbbb-cccc-dddd-eeeeffff0009.jsonl"))
+        ms    #(.toEpochMilli (java.time.Instant/parse %))
+        t1    (ms "2026-12-01T10:05:00Z")
+        t2    (ms "2026-12-01T10:06:00Z")
+        lines (fn [& ls] (apply str (map #(str % "\n") ls)))
+        meta  "{\"timestamp\": \"2026-12-01T10:00:00.000Z\", \"type\": \"session_meta\", \"payload\": {\"id\": \"0199aaaa-bbbb-cccc-dddd-eeeeffff0009\"}}"
+        count "{\"timestamp\": \"2026-12-01T10:00:01.000Z\", \"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": {\"total_token_usage\": {\"total_tokens\": 100}, \"last_token_usage\": {\"input_tokens\": 100, \"output_tokens\": 0}}}}"
+        ctx   #(str "{\"timestamp\": \"2026-12-01T10:00:02.000Z\", \"type\": \"turn_context\", \"payload\": {\"model\": \"" % "\"}}")
+        _     (spit f (lines meta count (ctx "gpt-a")))
+        p1    (nido.metrology.sample/agent-points {:codex root} nil t1)
+        _     (spit f (lines meta count (ctx "gpt-a") (ctx "gpt-b")))
+        p2    (nido.metrology.sample/agent-points {:codex root} nil t2)
+        span  {:tier :raw :before {}
+               :series (update-vals (group-by (juxt :unit :metric :label) (concat p1 p2))
+                                    (fn [ps] (mapv #(select-keys % [:t :v]) ps)))}
+        m     (spend/model (input :window {:from (- t1 (* 30 min)) :to (+ t2 min) :tier :raw}
+                                  :since (- t1 (* 60 min))
+                                  :conversations (#'spend/agent-series span)))]
+    (is (= 100 (reduce + (for [c (:conversations m) [[k _] n] (:tokens c) :when (= :input k)] n))))))
 
 (deftest a-message-repeated-in-the-store-is-not-counted-twice-by-the-model
   (is (= 70 (tokens-of (spend/model (input :conversations [(conv "a" [[1 70 0] [2 70 0] [3 70 0]])])) some?))

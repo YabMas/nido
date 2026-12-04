@@ -100,23 +100,23 @@
                          :points [(pt "u" m base 10) (pt "u" m (+ base 30000) 20) (pt "u" m (+ base minute) 30)
                                   (pt "u" m (+ base hour 5000) 99)]})
       (sut/downsample! root (+ base (* 3 minute)))
-      (is (= [{:t base :min 10 :max 20 :sum 30 :count 2 :last 20}]
+      (is (= [{:t base :min 10 :max 20 :sum 30 :count 2 :last 20 :first 10 :first-t base}]
              (:points (sut/read-window root "u" m base (+ base hour))))
-          "only the minute that closed two minutes before now: min, max, sum, count, last")
+          "only the minute that closed two minutes before now: min, max, sum, count, last, and its first reading and when")
       (sut/downsample! root (+ base (* 2 hour)))
       (let [w (sut/read-window root "u" m base (+ base (* 2 hour)))]
         (is (= :1m (:tier w)) "a window three days back is read from the 1-minute tier, and says so")
-        (is (= [{:t base :min 10 :max 20 :sum 30 :count 2 :last 20}
-                {:t (+ base minute) :min 30 :max 30 :sum 30 :count 1 :last 30}
-                {:t (+ base hour) :min 99 :max 99 :sum 99 :count 1 :last 99}]
+        (is (= [{:t base :min 10 :max 20 :sum 30 :count 2 :last 20 :first 10 :first-t base}
+                {:t (+ base minute) :min 30 :max 30 :sum 30 :count 1 :last 30 :first 30 :first-t (+ base minute)}
+                {:t (+ base hour) :min 99 :max 99 :sum 99 :count 1 :last 99 :first 99 :first-t (+ base hour 5000)}]
                (:points w)))
         (is (= {:n 3 :over :buckets :p50 30.0 :p95 92.1 :max 99.0 :mean 39.75 :last 99.0}
                (series/window-stats (:points w)))
             "window stats over bucket means (15, 30, 99), the max of maxima, the mean of every point
              ((30 + 30 + 99) / 4), labelled buckets"))
-      (is (= [(str base "\tu\tunit/mem-bytes\t10\t30\t60\t3\t30\t0\t")]
+      (is (= [(str base "\tu\tunit/mem-bytes\t10\t30\t60\t3\t30\t0\t\t10\t" base)]
              (str/split-lines (slurp (str (fs/path root "1h" (str (* day (quot base day)) ".tsv"))))))
-          "the hour bucket, folded from its minutes once its hour was written there"))))
+          "the hour bucket, folded from its minutes once its hour was written there, its first reading the first minute's"))))
 
 (deftest a-slow-pass-holds-its-minute-open-until-it-lands
   (with-root [root]
@@ -133,7 +133,7 @@
                           {:kind :jvm :at (+ base 5000) :covered #{"u"}
                            :points [(pt "u" m (+ base 5000) 40)]}))
       (sut/downsample! root (+ base (* 10 minute)))
-      (is (= [{:t base :min 40 :max 40 :sum 40 :count 1 :last 40}] (read-1m))
+      (is (= [{:t base :min 40 :max 40 :sum 40 :count 1 :last 40 :first 40 :first-t (+ base 5000)}] (read-1m))
           "the slow pass's points are in its minute's one aggregate, once it landed"))))
 
 (deftest a-pass-past-its-deadline-loses-its-hold-and-appends-nothing
@@ -242,8 +242,8 @@
       (let [w (sut/read-window root "u" m base (+ base hour) "101")]
         (is (= :1m (:tier w)))
         (is (= "101" (:label w)))
-        (is (= [{:t base :min 50 :max 60 :sum 110 :count 2 :last 60}] (:points w)) "101's minute, alone"))
-      (is (= [{:t base :min 2 :max 3 :sum 5 :count 2 :last 3}]
+        (is (= [{:t base :min 50 :max 60 :sum 110 :count 2 :last 60 :first 50 :first-t base}] (:points w)) "101's minute, alone"))
+      (is (= [{:t base :min 2 :max 3 :sum 5 :count 2 :last 3 :first 2 :first-t base}]
              (:points (sut/read-window root "u" m base (+ base hour) "102"))))
       (is (empty? (:points (sut/read-window root "u" m base (+ base hour))))
           "no unlabelled series is made of labelled points")
@@ -259,6 +259,19 @@
       (fs/create-dirs (fs/path root "raw"))
       (spit (str (fs/path root "raw" (str seg ".tsv"))) (str t "\tu\tunit/pids\t4\t0\n"))
       (is (= [{:t t :v 4}] (:points (sut/read-window root "u" :unit/pids (- t 1000) (+ t 1000))))))))
+
+(deftest a-bucket-written-before-first-readings-reads-without-them
+  (with-root [root]
+    (forget!)
+    (let [base (* hour (quot (- (System/currentTimeMillis) (* 3 day)) hour))]
+      (fs/create-dirs (fs/path root "1m"))
+      (spit (str (fs/path root "1m" (str base ".tsv")))
+            (str base "\tu\tunit/pids\t1\t2\t3\t2\t2\t0\t\n"))
+      (is (= [{:t base :min 1 :max 2 :sum 3 :count 2 :last 2}]
+             (:points (sut/read-window root "u" :unit/pids base (+ base hour)))))
+      (is (= [{:t base :unit "u" :metric :unit/pids :min 1 :max 2 :sum 3 :count 2 :last 2}]
+             (#'sut/aggregate (#'sut/tier-buckets root :1m base (+ base hour)) hour))
+          "an hour folded from such minutes claims no first reading it does not have"))))
 
 (deftest every-text-field-reads-back-exactly-what-was-written
   (with-root [root]
@@ -286,9 +299,9 @@
       (doseq [[i l] (map-indexed vector labels)]
         (let [w (sut/read-window root u m base (+ base hour) l)]
           (is (= :1m (:tier w)))
-          (is (= [{:t base :min (+ 10 i) :max (+ 10 i) :sum (+ 10 i) :count 1 :last (+ 10 i)}] (:points w))
+          (is (= [{:t base :min (+ 10 i) :max (+ 10 i) :sum (+ 10 i) :count 1 :last (+ 10 i) :first (+ 10 i) :first-t base}] (:points w))
               (str "1m series " (pr-str l)))))
-      (is (= [{:t base :min 1 :max 1 :sum 1 :count 1 :last 1}]
+      (is (= [{:t base :min 1 :max 1 :sum 1 :count 1 :last 1 :first 1 :first-t base}]
              (:points (sut/read-window root u m base (+ base hour)))))
       (is (= (set (cons nil labels)) (set (keys (get-in (sut/latest root (System/currentTimeMillis)) [u m]))))))))
 
@@ -351,7 +364,7 @@
       (sut/downsample! root (+ base (* 3 hour)))
       (let [r (sut/read-span root base (+ base hour) {:tier :1h})]
         (is (= :1h (:tier r)))
-        (is (= {["u" :unit/pids nil] [{:t base :min 2 :max 4 :sum 6 :count 2 :last 4}]} (:series r))))
+        (is (= {["u" :unit/pids nil] [{:t base :min 2 :max 4 :sum 6 :count 2 :last 4 :first 2 :first-t base}]} (:series r))))
       (is (= :1m (:tier (sut/read-span root base (+ base hour))))
           "unasked, the finest tier whose retention covers the window"))))
 
@@ -387,12 +400,12 @@
             "every series in the window, raw, keyed by unit, metric and label")
         (is (= {s1 {:t recent :v 2 :tier :raw}
                 s3 {:t recent :v 100 :tier :raw}
-                s2 {:t old :min 5 :max 5 :sum 5 :count 1 :last 5 :tier :1m}}
+                s2 {:t old :min 5 :max 5 :sum 5 :count 1 :last 5 :first 5 :first-t old :tier :1m}}
                (:before span))
             "each series' newest point before the window, from the finest tier that holds it"))
       (let [span (sut/read-span root (- now (* 4 day)) now)]
         (is (= :1m (:tier span)) "a span older than raw keeps is read from the 1-minute tier")
-        (is (= [{:t old :min 1 :max 1 :sum 1 :count 1 :last 1}] (subvec (get (:series span) s1) 0 1)))
+        (is (= [{:t old :min 1 :max 1 :sum 1 :count 1 :last 1 :first 1 :first-t old}] (subvec (get (:series span) s1) 0 1)))
         (is (= {} (:before span)) "nothing before it"))
       (is (= :1h (:tier (sut/read-span root (- now hour) now {:tier :1h}))) "a coarser tier, asked for"))))
 
