@@ -133,6 +133,11 @@
                         ; :imported?} and, once ended, :loop-end {:status :at :rounds}.
                         ; A workstream's :review-claim {:run-id :kind :target :lease-until} is the
                         ; loop that last took its review claim; it holds only while unexpired.
+                        ; A workstream's :watches {id watch} are its open watches, each
+                        ; {:id :on :why :by :set-at :lapses-at} (`parse-condition`), numbered by
+                        ; :watch-seq, how many it has ever been set; absent until the first is set.
+                        ; The `sources-stream`'s state is {:running-sources #{id}} beside
+                        ; empty-state's keys, and admits nothing but `:record-running-sources`.
 
 (def person-input-kinds
   "The inbox items that carry a person's input. A wake for an inbox holding one is never capped."
@@ -779,7 +784,8 @@
   (hear-later state {:kind :woken :by by}))
 
 (defmethod evolve :workstream-closed [state _]
-  (assoc state :closed? true))
+  ;; Its watches end with it, delivered to nobody: a closed workstream's conductor is woken by nothing.
+  (-> state (assoc :closed? true) (dissoc :watches)))
 
 (defmethod evolve :workstream-reopened [state _]
   (assoc state :closed? false))
@@ -1011,6 +1017,265 @@
     (not= run-id (get-in state [:review-claim :run-id])) (refuse :claim-not-held)
     :else (accept {:event :review-claim-released})))
 
+;; ── watches ──────────────────────────────────────────────────────────────────
+;;
+;; A watch is a standing wait a workstream holds: wake its conductor when a condition holds. It is
+;; set by `:set-watch` (or by `:retry-provision`, for the core's own readiness wait), and it ends in
+;; one of two ways: with delivery, through `:fire-watch` alone, which puts one :watch-fired item in
+;; the conductor's inbox; or without, by `:withdraw-watch`, a takeover of the readiness wait on the
+;; same unit's session, or the workstream closing. Its condition is parsed once, when it is set,
+;; against `watch-kinds`; nothing after that checks its shape again.
+
+(def ^{:malli/schema :int} max-watches
+  "How many watches one workstream may hold open at once."
+  8)
+
+(def ^{:malli/schema :int} default-lapse-ms
+  "How long after it is set a watch lapses when its setter names no lapse."
+  (* 24 60 60 1000))
+
+(def ^{:malli/schema :int} max-lapse-ms
+  "The longest a watch may wait before it lapses."
+  (* 7 24 60 60 1000))
+
+(def ^{:malli/schema :string} sources-stream
+  "The core's name for its own record of the source instances the intake host runs: a stream
+   outside every workstream, holding only `:running-sources`, which the writer stamps onto every
+   `:set-watch`. It names no project, so no project's read returns it."
+  "core:sources")
+
+(def ^:private session-statuses #{:none :ready :failed :stopped :destroyed :refused})
+
+(defn- kw
+  "`v` as a keyword when it is a keyword or a non-blank string naming one, else nil — a condition
+   sent over a tool's JSON names its kinds as strings."
+  [v]
+  (cond (keyword? v) v
+        (and (string? v) (not (str/blank? v))) (keyword (str/replace v #"^:" ""))))
+
+(defn- ws-name? [v] (and (string? v) (re-matches #"[^/\s]+/[^/\s]+" v)))
+
+(defn- parse-fields
+  "`on` as `kind`'s condition when its keys are exactly `required` plus any of `optional` and each
+   value parses by its parser in `parsers`, else nil."
+  [on kind required optional parsers]
+  (let [ks (set (keys (dissoc on :kind)))]
+    (when (and (every? ks required) (every? (into (set required) optional) ks))
+      (reduce (fn [acc k]
+                (let [v ((parsers k) (get on k))]
+                  (if (nil? v) (reduced nil) (assoc acc k v))))
+              {:kind kind} ks))))
+
+(def ^:private field-parsers
+  {:ws         #(when (ws-name? %) %)
+   :unit       #(when (and (string? %) (not (str/blank? %))) %)
+   :status     #(session-statuses (kw %))
+   :entry-kind kw
+   :after      #(when (and (int? %) (>= % 0)) %)
+   :at         #(when (int? %) %)
+   :source     #(when (and (string? %) (not (str/blank? %))) %)
+   :filter     #(when (map? %) %)})
+
+(def ^{:malli/schema [:map-of :keyword :map]} watch-kinds
+  "The one registry of watch kinds: for each, who decides whether it holds — `:core`, over a
+   workstream's state and the time, or an observer above the core that attests it — and how its
+   fields parse. A core-decided condition naming another workstream (:ws) is decided over that
+   workstream's state by the buffer, which reads it, so the buffer attests it as `:core`."
+  {:review-claim-free {:decided-by :core   :required []                  :optional [:ws]}
+   :session           {:decided-by :core   :required [:unit :status]     :optional [:ws]}
+   :entry             {:decided-by :core   :required [:entry-kind :after] :optional [:ws]}
+   :time              {:decided-by :core   :required [:at]               :optional [:ws]}
+   :event             {:decided-by :intake :required [:source]           :optional [:filter]}})
+
+(defn ^{:malli/schema [:=> [:cat :any] [:maybe :map]]} parse-condition
+  "Condition `on` as the registry reads it — its kind and fields as keywords and values a watch
+   holds — or nil when its kind is not registered or a field does not parse. The one place an
+   untrusted condition becomes trusted."
+  [on]
+  (when (map? on)
+    (let [kind (kw (:kind on))]
+      (when-let [{:keys [required optional]} (get watch-kinds kind)]
+        (cond-> (parse-fields on kind required optional field-parsers)
+          (= :event kind) (some-> (update :filter #(or % {}))))))))
+
+(defn- own-state?
+  "Whether the core decides `on` over the watching workstream's own state and the time."
+  [on]
+  (and (= :core (get-in watch-kinds [(:kind on) :decided-by])) (nil? (:ws on))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :keyword]} observer-of
+  "Who attests condition `on` when it is not the watching workstream's own: `:core` (the buffer,
+   reading another workstream) for a core-decided kind, else the kind's observer."
+  [on]
+  (get-in watch-kinds [(:kind on) :decided-by]))
+
+(defn- readiness?
+  "Whether `on` waits for a unit's session of the watching workstream to be ready."
+  [on]
+  (and (= :session (:kind on)) (= :ready (:status on)) (nil? (:ws on))))
+
+(defn- open-readiness
+  "The open watch on `state` waiting for unit `unit`'s session to be ready, or nil."
+  [state unit]
+  (first (filter #(and (readiness? (:on %)) (= unit (get-in % [:on :unit]))) (vals (:watches state)))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map :int] [:maybe :map]]} condition-observed
+  "What workstream `state` shows of core-decided condition `on` at epoch ms `now` when it holds —
+   a map saying what was seen — else nil. `on`'s :ws is not read: `state` is the workstream it is
+   decided over."
+  [state on now]
+  (case (:kind on)
+    :review-claim-free (when-not (review-claim state now)
+                         (if-let [c (:review-claim state)]
+                           {:review-claim :lapsed :run-id (:run-id c) :lease-until (:lease-until c)}
+                           {:review-claim :free}))
+    :session (let [s (get-in state [:units (:unit on) :session :status] :none)]
+               (when (= (:status on) s) {:unit (:unit on) :session s}))
+    :entry (when-let [row (first (filter #(and (= (:entry-kind on) (:kind %)) (> (:seq %) (:after on)))
+                                         (:ledger state)))]
+             {:entry (:seq row) :entry-kind (:kind row)})
+    :time (when (>= now (:at on)) {:time (:at on)})
+    nil))
+
+(defn ^{:malli/schema [:=> [:cat :map :map :int] [:maybe :map]]} watch-fires
+  "Whether open watch `watch` fires on workstream `state` at epoch ms `now`, and how:
+   {:how :fired :observed …} when its condition is one the core decides over that state and the
+   time and it holds; else {:how :lapsed} once its lapse has come; else nil — and nil, short of the
+   lapse, for a condition only an observer attests or one naming another workstream."
+  [state watch now]
+  (let [on (:on watch)]
+    (if-let [seen (when (own-state? on) (condition-observed state on now))]
+      {:how :fired :observed seen}
+      (when (>= now (:lapses-at watch)) {:how :lapsed}))))
+
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int] [:maybe :int]]} watch-next-due
+  "The earliest moment after `now` at which an open watch of any workstream in `states`
+   ({ws state}) can come to fire with no commit to say so — its lapse, a :time condition's moment,
+   the end of the review claim's lease a :review-claim-free waits on, read in the state of the
+   workstream it names (its own when it names none) — or nil."
+  [states now]
+  (some->> (for [[_ st] states
+                 w (vals (:watches st))
+                 :let [on (:on w)]
+                 t (concat [(:lapses-at w)]
+                           (when (= :time (:kind on)) [(:at on)])
+                           (when (= :review-claim-free (:kind on))
+                             [(get-in (if (:ws on) (get states (:ws on)) st) [:review-claim :lease-until])]))
+                 :when (and (int? t) (> t now))]
+             t)
+           seq
+           (apply min)))
+
+(defmethod evolve :watch-set [state {:keys [watch replaces]}]
+  (let [n (inc (:watch-seq state 0))
+        id (str "w" n)]
+    (-> state
+        (assoc :watch-seq n)
+        (update :watches #(dissoc (or % {}) replaces))
+        (assoc-in [:watches id] (assoc watch :id id)))))
+
+(defmethod evolve :watch-withdrawn [state {:keys [watch]}]
+  (update state :watches dissoc watch))
+
+(defmethod evolve :watch-fired [state {:keys [watch how observed]}]
+  (let [w (get-in state [:watches watch])]
+    (-> state
+        (update :watches dissoc watch)
+        (hear-later (cond-> {:kind :watch-fired :watch watch :why (:why w) :on (:on w) :how how}
+                      observed (assoc :observed observed))))))
+
+(defmethod evolve :running-sources-recorded [state {:keys [sources]}]
+  (assoc state :running-sources (set sources)))
+
+(defn- watches-on?
+  "Why workstream `state` takes no watch, or nil: it must be a workstream — one recorded or holding
+   units — and not closed."
+  [state]
+  (cond
+    (contains? state :running-sources)                  :no-such-workstream
+    (not (or (recorded? state) (seq (:units state))))   :no-such-workstream
+    (:closed? state)                                    :workstream-closed))
+
+(def ^:private setters
+  "Who may send :set-watch. The core sets its own watches only by the commands that open its waits."
+  #{:conductor :person :unit})
+
+(defn- core-readiness-watch
+  "The watch the core sets on unit `unit`'s session being ready, set at `now`."
+  [unit now]
+  {:on {:kind :session :unit unit :status :ready}
+   :why (str "unit " unit "'s session, retried, comes up")
+   :by :core :set-at now :lapses-at (+ now default-lapse-ms)})
+
+(defmethod decide :set-watch [state {:keys [on why by lapse-ms now running-sources]}]
+  (let [parsed (parse-condition on)
+        lapse  (if (nil? lapse-ms) default-lapse-ms lapse-ms)
+        taken  (when (and parsed (readiness? parsed)) (open-readiness state (:unit parsed)))]
+    (cond
+      (watches-on? state)                          (refuse (watches-on? state))
+      (not (int? now))                             (refuse :watch-needs-the-time)
+      (not (setters by))                           (refuse :watch-needs-a-setter :by by)
+      (str/blank? (str why))                       (refuse :watch-needs-a-why)
+      (nil? parsed)                                (refuse :watch-condition-malformed :on on
+                                                           :kinds (vec (sort (keys watch-kinds))))
+      (not (pos-int? lapse))                       (refuse :lapse-malformed :lapse-ms lapse-ms)
+      (> lapse max-lapse-ms)                       (refuse :lapse-beyond-seven-days :lapse-ms lapse)
+      (and (= :session (:kind parsed)) (nil? (:ws parsed))
+           (nil? (get-in state [:units (:unit parsed)])))
+      (refuse :no-such-unit :unit (:unit parsed))
+      (and (= :event (:kind parsed)) (not (contains? (set running-sources) (:source parsed))))
+      (refuse :source-not-running :source (:source parsed) :running (vec (sort running-sources)))
+      (and (nil? taken) (>= (count (:watches state)) max-watches))
+      (refuse :too-many-watches :max max-watches)
+      :else (accept (cond-> {:event :watch-set
+                             :watch {:on parsed :why (str/trim (str why)) :by by
+                                     :set-at now :lapses-at (+ now lapse)}}
+                      taken (assoc :replaces (:id taken)))))))
+
+(defmethod decide :withdraw-watch [state {:keys [watch]}]
+  (if (contains? (:watches state) watch)
+    (accept {:event :watch-withdrawn :watch watch})
+    (refuse :no-such-watch :watch watch)))
+
+(defmethod decide :fire-watch [state {:keys [watch how observer observed now]}]
+  (let [w (get-in state [:watches watch])
+        on (:on w)]
+    (cond
+      (nil? w)                     (refuse :no-such-watch :watch watch)
+      (not (int? now))             (refuse :watch-needs-the-time)
+      (not (#{:fired :lapsed} how)) (refuse :fire-needs-a-how :how how)
+      (= :lapsed how)
+      (if (>= now (:lapses-at w))
+        (accept {:event :watch-fired :watch watch :how :lapsed})
+        (refuse :watch-not-lapsed :watch watch :lapses-at (:lapses-at w)))
+      ;; Decided over this workstream's own state and the time: the domain decides it again here,
+      ;; so a fire attempted over one observation is admitted only when it still holds.
+      (own-state? on)
+      (if-let [r (when-let [seen (condition-observed state on now)] {:how :fired :observed seen})]
+        (accept {:event :watch-fired :watch watch :how :fired :observed (:observed r)})
+        (refuse :watch-does-not-hold :watch watch))
+      (not= observer (observer-of on)) (refuse :not-its-observer :watch watch :observer observer
+                                               :expects (observer-of on))
+      (not (map? observed))            (refuse :fire-needs-an-observation :watch watch)
+      :else (accept {:event :watch-fired :watch watch :how :fired :observed observed}))))
+
+(defmethod decide :record-running-sources [state {:keys [sources]}]
+  (cond
+    (not (or (contains? state :running-sources) (= state empty-state)))
+    (refuse :not-the-sources-stream)
+    (not (and (sequential? sources) (every? #(and (string? %) (not (str/blank? %))) sources)))
+    (refuse :sources-need-ids)
+    :else (accept {:event :running-sources-recorded :sources (vec (sort (distinct sources)))})))
+
+(defn ^{:malli/schema [:=> [:cat :map :int [:maybe :map]] :map]} stamped
+  "`command` as the core decides it: with `:now`, the decider's own clock at the moment it decides,
+   whatever its sender put there; and a `:set-watch` with `:running-sources`, the ids the core
+   holds as running in `sources-state` (the `sources-stream`'s state) — its sender's never read."
+  [command now sources-state]
+  (cond-> (assoc command :now now)
+    (= :set-watch (:command command))
+    (assoc :running-sources (vec (sort (:running-sources sources-state))))))
+
 (defmethod decide :record-provision-attempt [state {:keys [unit attempt want]}]
   (cond
     (nil? (get-in state [:units unit]))  (refuse :no-such-unit :unit unit)
@@ -1059,10 +1324,17 @@
     (some #(= :running (:status %)) (active-turns state unit))  (refuse :turn-running :unit unit)
     :else (accept {:event :session-lost :unit unit})))
 
-(defmethod decide :retry-provision [state {:keys [unit]}]
-  (if (= :failed (get-in state [:units unit :session :status]))
-    (accept {:event :provision-retried :unit unit})
-    (refuse :session-not-failed :unit unit)))
+(defmethod decide :retry-provision [state {:keys [unit now]}]
+  (let [open (open-readiness state unit)]
+    (cond
+      (not= :failed (get-in state [:units unit :session :status])) (refuse :session-not-failed :unit unit)
+      (not (int? now))                                             (refuse :watch-needs-the-time)
+      ;; One readiness wait per unit's session, whoever set it: an open one is the wake, and the
+      ;; retry sets none of its own beside it.
+      open (accept {:event :provision-retried :unit unit})
+      (>= (count (:watches state)) max-watches) (refuse :too-many-watches :max max-watches)
+      :else (accept {:event :provision-retried :unit unit}
+                    {:event :watch-set :watch (core-readiness-watch unit now)}))))
 
 (defmethod decide :retract-unit-goal [state {:keys [unit]}]
   (cond
@@ -1595,6 +1867,9 @@
   [state command]
   (let [why (cond
               (:run state)     (not-on-a-run state command)
+              (contains? state :running-sources)
+              (when (not= :record-running-sources (:command command))
+                {:reason :not-a-workstream :command (:command command)})
               (:journal state) (when (not= :append-record (:command command))
                                  {:reason :not-a-journal-command :command (:command command)})
               (:loop state)    (when-not (loop-commands (:command command))
@@ -1651,4 +1926,15 @@
            :when (and (conductor-turn? t) (active-statuses (:status t)))
            id (keys (:hears t))
            :when (contains? (:inbox state) id)]
-       {:violation :heard-twice :item id :turn (:id t)}))))
+       {:violation :heard-twice :item id :turn (:id t)})
+     (when (and (:closed? state) (seq (:watches state)))
+       [{:violation :closed-with-open-watch}])
+     (when (> (count (:watches state)) max-watches)
+       [{:violation :too-many-watches :count (count (:watches state))}])
+     (for [[u ws] (group-by #(get-in % [:on :unit]) (filter #(readiness? (:on %)) (vals (:watches state))))
+           :when (> (count ws) 1)]
+       {:violation :two-readiness-watches :unit u})
+     (for [w (vals (:watches state))
+           :when (not (and (int? (:lapses-at w)) (int? (:set-at w))
+                           (<= (- (:lapses-at w) (:set-at w)) max-lapse-ms)))]
+       {:violation :watch-lapse-out-of-bounds :watch (:id w)}))))
