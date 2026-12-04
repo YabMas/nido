@@ -193,7 +193,14 @@
     {:signature [:=> [:catn [:opts :map]] :any] :delegates [pg-cmd flyway-checksum]})
   (Operation resolve-pg-mode
     "The effective provisioning mode for a service — private clone or shared cluster."
-    {:signature [:=> [:catn [:service-def :map]] :keyword]}))
+    {:signature [:=> [:catn [:service-def :map]] :keyword]})
+  (Operation ready-shared-for-app!
+    "Ready a running runtime's database for an app start: when its :postgresql service is in
+     :shared mode, bring the shared cluster up and to main@origin through ensure-ready!, with the
+     opts the service's own start derives; for any other runtime, nothing. Every app start on a
+     running runtime calls it first, because the app's own Flyway migrates whatever schema it
+     finds, and the service's start ran only once, when the runtime came up."
+    {:signature [:=> [:catn [:session :map]] :any]}))
 
 ;; The Postgres service is one implementation of the session-service protocol, by dispatch on
 ;; :postgresql. Declared beside the supplier because the protocol must not name its implementations.

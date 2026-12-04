@@ -508,6 +508,43 @@
       mode
       :clone)))
 
+(defn- shared-ready-settings
+  "What readying the shared cluster for the runtime of project `project-name`, run out of
+   `project-dir`, takes from its :shared `service-def`: `:budget`, the connection budget it
+   declares (`shared-pg/validated-budget`), and `:opts`, what `shared-pg/ensure-ready!` is passed —
+   database, owner, schema, app role, the source repository whose main@origin it advances to,
+   and the cluster's connection limit. The one derivation of them, so the service's start and an
+   app start (`ready-shared-for-app!`) cannot ready the cluster differently. Throws when the
+   budget is invalid; touches no cluster."
+  [project-name project-dir service-def]
+  (let [{:keys [db-name db-user schema app-db-user] :or {db-user "user"}} service-def
+        budget ((requiring-resolve 'nido.session.shared-pg/validated-budget) project-name service-def)]
+    {:budget budget
+     :opts   {:db-name db-name :owner-user db-user :schema schema
+              :app-user app-db-user
+              :source-repo ((requiring-resolve 'nido.session.engine/source-project-root) project-dir)
+              :max-connections (:max-connections budget)}}))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  ready-shared-for-app!
+  "Ready running runtime `session`'s database (its record, as `state/read-session` returns it) for
+   an app start: when its :postgresql service is in :shared mode, bring the shared cluster up and
+   to main@origin through `shared-pg/ensure-ready!`, with the opts the service's own start derives
+   (`shared-ready-settings`); for any other runtime — :clone, :isolated, or no :postgresql service
+   — nothing. Every app start on a running runtime calls it first, under the runtime's lock: the
+   app's own Flyway migrates whatever schema it finds, and the service's start ran only once,
+   when the runtime came up, so a migration main re-versioned since would otherwise be re-run
+   rather than re-keyed. Throws what the advance throws; the caller's start fails with it."
+  [session]
+  (when-let [service-def (some #(when (and (= :postgresql (:type %))
+                                           (= :shared (resolve-pg-mode %)))
+                                  %)
+                               (:service-defs session))]
+    (let [project-name (:project-name session)]
+      ((requiring-resolve 'nido.session.shared-pg/ensure-ready!)
+       project-name
+       (:opts (shared-ready-settings project-name (:project-dir session) service-def))))))
+
 (defmethod service/start-service! :postgresql
   [service-def ctx _opts]
   (if (= :shared (resolve-pg-mode service-def))
@@ -515,26 +552,20 @@
     ;; Validated, then admitted on the cluster's connection budget, and only then readied:
     ;; a refusal throws here, before any later service — the session's JVM included — has
     ;; started, and session-engine keeps it as a failed start.
-    (let [{:keys [db-name db-user db-password schema app-db-user app-db-password
-                  flyway-migrate?]
+    (let [{:keys [db-name db-user db-password app-db-user app-db-password flyway-migrate?]
            :or {db-user "user" db-password "password" flyway-migrate? true}} service-def
           project-name (get-in ctx [:session :project-name])
           project-dir  (get-in ctx [:session :project-dir])
           instance-id  (or (get-in ctx [:session :instance-id]) project-name)
-          budget       ((requiring-resolve 'nido.session.shared-pg/validated-budget) project-name service-def)
-          ;; Resolved before admission: a claim, once taken, is held only by the try below,
+          ;; Derived before admission: a claim, once taken, is held only by the try below,
           ;; so nothing fallible may run between admit! and it.
-          source-repo  ((requiring-resolve 'nido.session.engine/source-project-root)
-                        project-dir)
+          {:keys [budget opts]} (shared-ready-settings project-name project-dir service-def)
           admission    ((requiring-resolve 'nido.session.shared-pg/admit!) project-name instance-id budget)
           _            (when-let [figures (:refused admission)]
                          (throw ((requiring-resolve 'nido.session.shared-pg/refusal) figures)))
           {:keys [port]} (try
                            ((requiring-resolve 'nido.session.shared-pg/ensure-ready!)
-                            project-name
-                            {:db-name db-name :owner-user db-user :schema schema
-                             :app-user app-db-user :source-repo source-repo
-                             :max-connections (:max-connections budget)})
+                            project-name opts)
                            (catch Throwable t
                              ;; Rollback never stops the service whose start threw, so
                              ;; the claim this start took is released here.
