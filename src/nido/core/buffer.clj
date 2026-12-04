@@ -646,7 +646,8 @@
                                                "{kind: entry, entry_kind, after} — a ledger entry of that kind is appended after seq `after`; "
                                                "{kind: time, at} — a moment, epoch ms; "
                                                "any of these with `ws` (\"<project>/<ws-id>\") to watch another workstream; "
-                                               "{kind: event, source, filter} — an event from a source nido already runs, named by its id, whose payload matches `filter`. "
+                                               "{kind: event, source, filter} — an event from a source nido already runs, named by its id, whose payload matches `filter` "
+                                               "(`" nido-verb " nido:workstream:watch :sources true` lists the ids; a refusal names them too). "
                                                "At most eight watches are open at once; a new readiness watch on a unit's session replaces the open one.")
                             :properties {:condition {:type "object"} :why {:type "string"} :lapse_minutes {:type "number"}}
                             :required ["condition" "why"]

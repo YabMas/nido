@@ -22,6 +22,7 @@
    [nido.review.tree :as tree]
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
+   [nido.core.domain :as d]
    [nido.coordinator.lane.landing :as landing]
    [babashka.fs :as fs]
    [tasks.nido-attach :as attach])
@@ -680,6 +681,68 @@
     (or (stages/project+ws-from-cwd (System/getProperty "user.dir"))
         (throw (ex-info "No workstream here — run from a session's worktree or session home, or pass :project and :ws-id"
                         {:cwd (System/getProperty "user.dir")})))))
+
+(defn- describe-watch [{:keys [id on why by lapses-at]}]
+  (str id " (set by " (name by) ", lapses " (java.time.Instant/ofEpochMilli lapses-at) "): until " why
+       " — " (pr-str on)))
+
+(defn ^{:malli/schema [:=> [:cat :map] :string]}
+  watch*
+  "Set, list or withdraw a watch on the workstream resolved from cwd (or named by :project with
+   :ws-id or :ref), through the same core commands the conductor's watch tools send — so a unit's
+   process (`NIDO_CORE_RUN` set) or a person sets a watch as the conductor does.
+     :on <condition EDN> :why <words> [:lapse-minutes n]   set one
+     :withdraw <watch id>                                 withdraw one; it wakes nobody
+     :sources true                                        the source ids an :event watch may name
+     (none of these)                                      list the open watches
+   Answers what it did, in words; a refusal is thrown with the core's reason."
+  [{:keys [on why withdraw sources lapse-minutes] :as opts}]
+  (let [[p id] (here opts)
+        k      (wcore/ws-key p id)
+        send!  (fn [command]
+                 (let [o (wcore/request! {:op :command :ws k :key (str "watch/" k "/" (random-uuid))
+                                          :command command :input? true})]
+                   (if (contains? o :events)
+                     o
+                     (throw (ex-info (str "Refused — " (pr-str (or (:refused o) (:error o))))
+                                     {:outcome o})))))]
+    (cond
+      sources
+      (let [ids (sort (:running-sources (:state (wcore/request! {:op :state :ws d/sources-stream}))))]
+        (if (seq ids)
+          (str "Running sources (name one as :source in an :event watch):\n" (str/join "\n" (map #(str "- " %) ids)))
+          "No source instance is recorded running."))
+
+      withdraw
+      (do (send! {:command :withdraw-watch :watch (str withdraw)})
+          (str "Withdrew " withdraw " on " id "; nobody is woken."))
+
+      on
+      (let [cond-map (if (string? on) (edn/read-string on) on)
+            o (send! (cond-> {:command :set-watch :on cond-map :why (str why)
+                              :by (if (System/getenv "NIDO_CORE_RUN") :unit :person)}
+                       lapse-minutes (assoc :lapse-ms (long (* 60000 (if (string? lapse-minutes)
+                                                                       (parse-double lapse-minutes)
+                                                                       lapse-minutes))))))
+            added (some #(when (= :watch-set (:event %)) %) (:events o))
+            st  (wcore/state p id)
+            w   (get (:watches st) (str "w" (:watch-seq st)))]
+        (str "Set " (if w (describe-watch w) (pr-str (:watch added))) " on " id
+             (when (:replaces added) (str " — replacing " (:replaces added)))))
+
+      :else
+      (let [ws (sort-by :id (vals (:watches (wcore/state p id))))]
+        (if (seq ws)
+          (str/join "\n" (cons (str "Open watches on " id ":") (map #(str "- " (describe-watch %)) ws)))
+          (str "No open watch on " id "."))))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  watch-cmd [& args]
+  (let [[_ opts] (task-args/split-args args #{:on :why :withdraw})]
+    (try (println (watch* opts))
+         (catch clojure.lang.ExceptionInfo e
+           (println (ex-message e))
+           (System/exit 1)))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   layer-complete*

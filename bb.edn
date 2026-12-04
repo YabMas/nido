@@ -689,6 +689,11 @@
    :doc "Append an entry to a workstream ledger. :project <p> (:ws-id <id> | :ref <BR-####>) :kind <kw> (:file <path> | :content <str>). A typed kind's body is EDN — pass it as :file."
    :task (apply nido-workstream/entry-add *command-line-args*)}
 
+  nido:workstream:watch
+  {:requires ([tasks.nido-workstream :as nido-workstream])
+   :doc "Wait on something by a watch nido wakes the conductor for, on the workstream resolved from cwd (or :project with :ws-id/:ref): :on <condition EDN> :why <words> [:lapse-minutes n] sets one; :withdraw <id> withdraws one (it wakes nobody); :sources true lists the source ids an :event watch may name; with none of these, lists the open watches. Conditions: {:kind :review-claim-free}, {:kind :session :unit u :status :ready}, {:kind :entry :entry-kind k :after seq}, {:kind :time :at epoch-ms} — each optionally with :ws \"<project>/<ws-id>\" — and {:kind :event :source id :filter {...}}."
+   :task (apply nido-workstream/watch-cmd *command-line-args*)}
+
   nido:workstream:stage:advance
   {:requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Advance a workstream's stage. :project <p> (:ws-id <id> | :ref <BR-####>) :stage <kw>"
