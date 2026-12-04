@@ -264,6 +264,31 @@
    (str "{\"type\": \"assistant\", \"timestamp\": \"2026-12-01T10:00:00.000Z\", \"message\": {\"id\": \"" id "\", "
         (when model (str "\"model\": \"" model "\", ")) "\"usage\": {\"input_tokens\": " n "}}}\n")))
 
+(deftest a-subagent-renamed-late-keeps-what-it-spent-after-the-series-began
+  ;; The family began before the first :agents pass (10:04; its messages are stamped 10:00), so
+  ;; its first reading is the baseline. At the next pass a late .meta.json renames the subagent's
+  ;; unit while it spends 50 more: the renamed unit is read from its family's history, not from
+  ;; its own first reading, so those 50 are spent.
+  (let [root (str (babashka.fs/create-temp-dir))
+        dir  (babashka.fs/path root "-proj")
+        sub  (str (babashka.fs/path dir "c" "subagents" "agent-x.jsonl"))
+        _    (babashka.fs/create-dirs (babashka.fs/path dir "c" "subagents"))
+        _    (spit (str (babashka.fs/path dir "c.jsonl")) (claude-line "msg_P" 7))
+        ms   #(.toEpochMilli (java.time.Instant/parse %))
+        t1   (ms "2026-12-01T10:05:00Z")
+        pts  (doall (mapcat (fn [step t] (step) (nido.metrology.sample/agent-points {:claude root} nil t))
+                            [#(spit sub (claude-line "msg_S" 100))
+                             #(do (spit (clojure.string/replace sub #"\.jsonl$" ".meta.json") "{\"agentType\": \"Explore\"}")
+                                  (spit sub (str (claude-line "msg_S" 100) (claude-line "msg_T" 50))))]
+                            [t1 (+ t1 min)]))
+        span {:tier :raw :before {}
+              :series (update-vals (group-by (juxt :unit :metric :label) pts)
+                                   (fn [ps] (mapv #(select-keys % [:t :v]) ps)))}
+        m    (spend/model (input :window {:from (- t1 (* 30 min)) :to (+ t1 (* 2 min)) :tier :raw}
+                                 :since (- t1 min)
+                                 :conversations (#'spend/agent-series span (- t1 (* 30 min)) (+ t1 (* 2 min)))))]
+    (is (= 50 (reduce + (for [c (:conversations m) [[k _] f] (:tokens c) :when (= :input k)] (figure-value f)))))))
+
 (deftest a-claude-message-whose-model-becomes-known-is-spent-once
   (let [root (str (babashka.fs/create-temp-dir))
         f    (str (babashka.fs/path root "-proj" "c.jsonl"))]

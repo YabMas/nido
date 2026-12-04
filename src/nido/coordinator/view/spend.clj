@@ -123,14 +123,20 @@
    before the window where the store holds one; else nothing — zero — when its first message is
    later than the store's first :agents pass `since`, so a conversation that began after the series
    did is placed whole at the pass that first read it, however that pass's point is stamped; else
-   its first point itself — its counters at the first pass that read it — for a conversation
-   already under way before the first :agents pass, whose earlier spend is in no window."
-  [{:keys [before first-message-at points]} since]
+   nothing as well when its family was read at an earlier pass (`family-read-at`, the earliest time
+   any of the family's series was read), since a label first read then — a model newly named, a
+   unit a late .meta.json renamed, a subagent claiming a message its parent counted — holds spend
+   the family already counted or spent since, which `family-events` deals out against the family's
+   totals; else its first point itself — its counters at the first pass that read it — for a
+   conversation already under way before the first :agents pass, whose earlier spend is in no
+   window."
+  [{:keys [before first-message-at points family-read-at]} since]
   (let [p0 (first points)]
     (cond
       before                     before
       (nil? p0)                  nil
       (and since first-message-at (> first-message-at since)) {:tokens {} :busy-ms 0}
+      (and family-read-at (< family-read-at (:at p0)))        {:tokens {} :busy-ms 0}
       :else                      p0)))
 
 (defn- increase [a b] (max 0 (- (or b 0) (or a 0))))
@@ -226,6 +232,14 @@
   (let [family (fn [c] [(:provider c) (or (:parent c) (:conversation c))])
         first-at (update-vals (group-by family conversations)
                               (fn [cs] (some->> cs (keep :first-message-at) seq (apply min))))
+        ;; When each family was first read: the earliest point any of its series holds, before the
+        ;; window or in it, its totals' included.
+        read-at (update-vals (group-by family conversations)
+                             (fn [cs] (some->> cs
+                                               (mapcat (fn [c] (concat [(:before c) (first (:points c))
+                                                                        (get-in c [:totals :before])
+                                                                        (first (get-in c [:totals :points]))])))
+                                               (keep :at) seq (apply min))))
         totals (for [c conversations :when (:totals c)
                      ch (changes-of {:before (get-in c [:totals :before]) :points (get-in c [:totals :points])
                                      :first-message-at (first-at (family c)) :unit (:unit c)
@@ -233,7 +247,7 @@
                                     since)]
                  ch)
         totals-at (group-by (juxt :family :at) totals)]
-    (->> (mapcat #(changes-of % since) conversations)
+    (->> (mapcat #(changes-of (assoc % :family-read-at (read-at (family %))) since) conversations)
          (group-by (juxt :family :at))
          (mapcat (fn [[k chs]] (family-events chs (get totals-at k))))
          (sort-by (juxt :unit :at))
