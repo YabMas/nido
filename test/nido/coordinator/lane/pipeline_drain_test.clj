@@ -112,6 +112,17 @@
 (defn- mode [ws-id] (get-in (pipeline/of p ws-id) [:next :mode]))
 (defn- owes [ws-id] (:owes (pipeline/of p ws-id)))
 
+(defn- review-passed!
+  "A converged review of slice `s` judged against recipe version `v`: what slice-unlandable asks of
+   a slice before it admits its landing."
+  [s v]
+  (ws/append-entry! p s {:kind :review}
+                    (pr-str {:format :review-report :status :converged :base "main"
+                             :base-rev "a1b2c3d" :rounds 1 :fix-attempts 0
+                             :defects-settled 0 :findings-remaining 0
+                             :targets-reviewed 1 :targets-skipped 0
+                             :report-path nil :recipe {:seq v}})))
+
 (deftest positions-owed-follow-the-drains-mode
   ;; [positions-owed-by-mode]
   (with-tmp
@@ -120,6 +131,7 @@
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
             c (drain/record-census! p d {:recipe v :remaining 4 :groups []})
             s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c}) :nido)]
+        (review-passed! s v)
         (drain/clear-slice! p d s [])
         (testing "supervised: the cleared slice is the person's"
           (is (= :slice-cleared (at s)))
@@ -174,3 +186,22 @@
         (is (= :drain-exhausted (at d)) "its exit does not hold: not nido's to close")
         (is (= :human (mode d)))
         (is (some? (owes d)) "the person is owed its close, as on a supervised drain")))))
+
+(deftest a-cleared-slice-nido-may-not-land-is-the-persons
+  ;; [positions-owed-by-mode] [granted-slice-is-the-seats] — on an autonomous drain, a cleared slice
+  ;; slice-unlandable refuses is never nido's to land, so it is owed as on a supervised drain.
+  (with-tmp
+    (fn [_]
+      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+            v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
+            c (drain/record-census! p d {:recipe v :remaining 4 :groups []})
+            s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c}) :nido)]
+        (drain/clear-slice! p d s [])
+        (drain/grant-autonomy! p d)
+        (testing "its review has not passed: refused, so the person's"
+          (is (= :slice-cleared (at s)))
+          (is (= :human (mode s))))
+        (testing "once admitted, nido's"
+          (review-passed! s v)
+          (is (= :slice-autonomous (at s)))
+          (is (= :mechanical (mode s))))))))

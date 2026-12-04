@@ -338,7 +338,7 @@
         (for [s slices :when (and (= :slice-cleared (:position s)) (= :awaiting-land (:column s))
                                   (nil? (:unlandable s)))]
           (land-need s))
-        (when (= :drain-exhausted (drain/drain-position w))
+        (when (= :drain-exhausted (drain/drain-position project w))
           [{:kind :close :census (select-keys (drain/newest-census w) [:seq :remaining :at])
             :residue (mapv #(select-keys % [:seq :site :disposition]) uncovered)}])
         (when-let [lapsed (:lapsed-from (drain/autonomy w))]
@@ -457,7 +457,7 @@
                        :charter     (select-keys (drain/charter w) [:exit :established-by :at])
                        :closed?     (some? (ws/closure w))
                        :mode        (drain/autonomy w)
-                       :position    (drain/drain-position w)
+                       :position    (drain/drain-position project w)
                        :steps       {:current (step w)}
                        :version     version
                        :recipe      recipe

@@ -277,7 +277,7 @@
   (with-tmp
     (fn [_]
       (let [d (chartered)
-            at #(drain/drain-position (ws/read-ws p d))
+            at #(drain/drain-position p (ws/read-ws p d))
             standing #(drain/drain-standing (ws/read-ws p d))]
         (is (= :drain-chartered (at) (standing)))
         (let [prop (drain/propose-recipe! p d {:reason "first cut" :recipe a-recipe})]

@@ -12,8 +12,8 @@
    arc composing its units, with its conductor, its halts and decisions (each naming the
    unit it concerns, or none for the whole workstream), its landing order and its
    landings. A command is decided against its whole workstream: a pure decision from current
-   state and command to events or a refusal, and a pure fold of an
-   event into state.
+   state and command to events or a refusal, a pure fold of an
+   event into state, and pure readings of that state for its callers.
 
    HIDES the transition rules — which commands a state admits and what each yields —
    so that an illegal state (an open ask whose turn is not asked, two

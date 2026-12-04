@@ -67,7 +67,8 @@
    premises it rests on are confirmed — a baseline verified, a goal live — and what stops it, with
    the seqs that decide it. The one reading of what a retraction unseats. And what a drain's
    records say now — every reading record-drain's interface offers of a drain — and a slice's
-   drain and recipe version, and whether its landing is under way, joined from its units. And
+   drain and recipe version, and whether its landing is under way, joined from its units, and a
+   drain's position, joined from whether its slices stand landed. And
    what an Establish workstream's records say — every reading record-establish's interface offers
    of an Establish workstream."
   {:provided-by [record-standing record-drain record-establish]

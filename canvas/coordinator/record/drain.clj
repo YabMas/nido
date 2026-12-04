@@ -10,9 +10,13 @@
   "A drain's records: its charter, recipe versions, census readings, slice plans, slice roster, misfits and
    their answers, clearances, residue items and their dispositions, open escalations, its mode and
    nido's landing grants under it, and exit observation, all on the drain's ledger, and each
-   slice's birth and rebase entries naming its drain and recipe version. One reading joins more
-   than the drain's ledger: whether a slice's landing is under way, read off the slice's units as
-   record-workstream gives them, which is the core's grant and whether its landing failed.
+   slice's birth and rebase entries naming its drain and recipe version. Two positions join more
+   than these records: drain-position joins the drain's mode with whether its slices stand landed,
+   as record-workstream's stands-landed? reads it; slice-position joins the mode with whether the
+   slice's landing is under way, read off the slice's units as record-workstream gives them, which
+   is the core's grant and whether its landing failed. They are joined here, not composed by a
+   caller, because each position is the one reading lane-pipeline places by, view-drains shows and
+   coordinator-work's waits key on; a caller composing it would be a second derivation of it.
 
    READ, NEVER STORED. A workstream is a drain because its ledger holds a :drain birth entry, a
    slice because its ledger holds a :slice one; the recipe version is the seq of the :recipe entry. The
@@ -117,7 +121,7 @@
     "Why a slice may not start from `plan-seq` on drain `w` now — a string — or nil when it may: the drain must hold a recipe and a census citing it, and the plan must be open."
     {:signature [:=> [:catn [:w :any] [:plan-seq :any]] :any]})
   (Operation uncovered-residue
-    "The residue items no landed slice covers. `landed?` answers whether a slice workstream has landed — the lane's reading, not this namespace's. A landed slice covers an item only when its plan covers the item's site (names it, and is not the plan of the slice that left it) — the follow-up plan its disposition cites, or, disposed :closing, any plan made after the item was left, so none planned without knowing of it covers it."
+    "The residue items no landed slice covers. `landed?` answers whether a slice workstream has landed — record-workstream's stands-landed?, which lane-drain and view-drains pass as source-drain's landed? and drain-position reads directly. A landed slice covers an item only when its plan covers the item's site (names it, and is not the plan of the slice that left it) — the follow-up plan its disposition cites, or, disposed :closing, any plan made after the item was left, so none planned without knowing of it covers it."
     {:signature [:=> [:catn [:w :any] [:landed? :any]] :any]})
   (Operation version
     "The drain's recipe version: the seq of its newest :recipe entry, or nil while it has none."
@@ -129,13 +133,13 @@
     "The coordinator withdrawing an open plan. Answers the entry's seq."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:plan-seq :any] [:why :any]] :any]})
   (Operation drain-position
-    "Where drain `w` stands on the drain recipe — :recipe-proposed while a proposal is pending, otherwise its drain-standing — read off its records alone. The one reading of it: lane-pipeline places a drain by it and view-drains shows it."
-    {:signature [:=> [:catn [:w :any]] :keyword]})
+    "Where drain `w` stands on the drain recipe — :recipe-proposed while a proposal is pending; else :drain-closing when its drain-standing is :drain-exhausted, it is autonomous and its uncovered-residue, landed read as record-workstream's stands-landed?, is empty; otherwise its drain-standing. It joins the drain's records and mode with whether its slices stand landed. The one reading of it: lane-pipeline places a drain by it, view-drains shows it and coordinator-work's :drain-pass wait keys on it."
+    {:signature [:=> [:catn [:project ProjectName] [:w :any]] :keyword]})
   (Operation drain-standing
     "Where drain `w` stands beneath its pending proposals — :drain-chartered with no recipe version, else :awaiting-census with no census under it, :drain-exhausted at zero, :draining above — read off its records alone. The one reading of it: drain-position answers it whenever no proposal is pending, and view-drains marks the drain's phase step by it."
     {:signature [:=> [:catn [:w :any]] :keyword]})
   (Operation slice-position
-    "Where slice `w` stands on the slice recipe — :slice-cleared, :slice-reviewed, :slice-implemented, :implementing or :slice-started — read off its records and its drain's alone. The one reading of it: lane-pipeline places a slice by it and view-drains shows it."
+    "Where slice `w` stands on the slice recipe, the first case that holds deciding: :slice-landing while its landing is under way, as landing-grants reads it from the slice's units; else :slice-autonomous when its drain cleared it, is autonomous, holds fewer than three :landing-granted for it and record-workstream's slice-unlandable admits it; else :slice-cleared, :slice-reviewed, :slice-implemented, :implementing or :slice-started, off its records and its drain's. It joins those records and the drain's mode with the slice's units. The one reading of it: lane-pipeline places a slice by it, view-drains shows it and coordinator-work's :landing-under-way and :drain-pass waits key on it."
     {:signature [:=> [:catn [:project ProjectName] [:w :any]] :keyword]})
   (Operation recipes
     "Every :recipe entry, oldest first — each version of the drain's recipe, with the proposal it approved."

@@ -246,12 +246,12 @@
 (defn- exit-holds?
   "Whether drain `w`'s exit holds: its newest census reads zero and every residue item is covered
    by a slice that stands landed (`ws/stands-landed?`)."
-  [w]
+  [project w]
   (let [c (newest-census w)]
     (boolean (and c (zero? (:remaining c))
-                  (empty? (uncovered-residue w #(ws/stands-landed? (:project w) %)))))))
+                  (empty? (uncovered-residue w #(ws/stands-landed? project %)))))))
 
-(defn ^{:malli/schema [:=> [:cat :any] :keyword]}
+(defn ^{:malli/schema [:=> [:cat :ProjectName :any] :keyword]}
   drain-position
   "Where drain `w` stands on the drain recipe — :recipe-proposed while a proposal is pending,
    otherwise its drain-standing, except that an exhausted drain the person made autonomous is
@@ -260,11 +260,11 @@
    :drain-exhausted, the person's to close as a supervised drain's is: nido cannot close it. Read
    off its records and its slices'. The one reading of it: lane-pipeline places a drain by it and
    view-drains shows it."
-  [w]
+  [project w]
   (let [standing (drain-standing w)]
     (cond
       (seq (pending-proposals w))                                              :recipe-proposed
-      (and (= :drain-exhausted standing) (autonomous? w) (exit-holds? w))      :drain-closing
+      (and (= :drain-exhausted standing) (autonomous? w) (exit-holds? project w)) :drain-closing
       :else                                                                    standing)))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :any] :keyword]}
@@ -272,8 +272,9 @@
   "Where slice `w` stands on the slice recipe — :slice-landing while its landing is under way
    (`landing-grants`: a :merge grant held whose landing has not failed), whoever gave it and
    whatever the drain's mode, which is no person's move; else, once its drain cleared it,
-   :slice-autonomous while the drain is autonomous and nido has requested its landing fewer than
-   `landing-request-cap` times — nido's move — and :slice-cleared otherwise — the person's; else
+   :slice-autonomous while the drain is autonomous, nido has requested its landing fewer than
+   `landing-request-cap` times and `ws/slice-unlandable` admits it — nido's move — and
+   :slice-cleared otherwise — the person's, as on a supervised drain; else
    :slice-reviewed once its newest review under the recipe version it runs under passed
    (`ws/slice-review-passed?`), else :slice-implemented once its current generation records its
    implementation completed, else :implementing once it records a layer, else :slice-started —
@@ -287,7 +288,8 @@
       (and drain-w (:under-way? (landing-grants project drain-w (:id w)))) :slice-landing
       (and drain-w (cleared? drain-w (:id w)))
       (if (and (autonomous? drain-w)
-               (< (count (landing-requests drain-w (:id w))) landing-request-cap))
+               (< (count (landing-requests drain-w (:id w))) landing-request-cap)
+               (nil? (ws/slice-unlandable project w)))
         :slice-autonomous
         :slice-cleared)
       (ws/slice-review-passed? w)                                 :slice-reviewed

@@ -1316,7 +1316,7 @@
    the one reading of each, never derived here."
   [project w]
   (cond
-    (drain/drain? w) (drain/drain-position w)
+    (drain/drain? w) (drain/drain-position project w)
     (drain/slice? w) (drain/slice-position project w)))
 
 (def ^:private landing-boundary-kinds
