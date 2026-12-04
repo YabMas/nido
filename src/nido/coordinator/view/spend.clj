@@ -631,18 +631,22 @@
   [root places]
   (let [clutch-name (clutch-name)
         op-dir      (str (fs/path root "operator"))
-        hooked      (for [{:keys [id cwd events unparsed untimed-cwd?]} (session-events/conversation-logs)
-                          :when cwd
-                          :let [at  (fn [k] (vec (sort (keep #(when (= k (:event %)) (ms-of (:at %))) events))))
-                                untimed (count (filter #(and (#{:prompt :stop} (:event %)) (nil? (ms-of (:at %)))) events))]]
-                      {:conversation id :cwd (str cwd)
-                       :owner (place-owner (str cwd) places op-dir clutch-name)
-                       :prompts (at :prompt) :stops (at :stop)
-                       :why (seq (concat (when (pos? unparsed) [(str unparsed " of its lines do not parse")])
+        ;; What a log fails to read is told of every log, before the directory filter drops one:
+        ;; a log whose lines naming its directory do not parse has no directory, and is unreadable
+        ;; all the same.
+        logs        (for [{:keys [id cwd events unparsed untimed-cwd?]} (session-events/conversation-logs)
+                          :let [untimed (count (filter #(and (#{:prompt :stop} (:event %)) (nil? (ms-of (:at %)))) events))]]
+                      {:conversation id :cwd cwd :events events
+                       :why (seq (concat (when (pos? (or unparsed 0)) [(str unparsed " of its lines do not parse")])
                                          (when untimed-cwd? ["the time of its last event naming its directory does not read"])
                                          (when (pos? untimed) [(str untimed " of its prompts and stops carry no time that reads")])))})
-        untimed     (filter :why hooked)
-        hooked      (map #(dissoc % :why) hooked)
+        untimed     (filter :why logs)
+        hooked      (for [{:keys [conversation cwd events]} logs
+                          :when cwd
+                          :let [at (fn [k] (vec (sort (keep #(when (= k (:event %)) (ms-of (:at %))) events))))]]
+                      {:conversation conversation :cwd (str cwd)
+                       :owner (place-owner (str cwd) places op-dir clutch-name)
+                       :prompts (at :prompt) :stops (at :stop)})
         seen        (set (map :conversation hooked))
         {bad true good false} (group-by #(contains? % :unreadable) (session-events/chat-conversations))
         chats       (for [{:keys [id cwd]} good
@@ -793,6 +797,14 @@
         ;; A run meets the window when it launched before its end and last wrote after its start.
         ran-in? (fn [t] (some #(and (< (:launched-at %) to) (< from (or (:last-write-at %) (:launched-at %))))
                               (:runs t)))
+        ;; A turn's runs that record no launch time are told of for every turn of a workstream in
+        ;; scope, before admission: a turn whose runs all lack one meets no window by them, and
+        ;; would leave with its warning.
+        untimed (keep #(when (and (pos? (::untimed %)) (ws-ok? (:project %) (:ws %))
+                                  (or (conv-ids (:conversation %)) (live (ws-key (:project %) (:ws %)))))
+                         {:source (str "runs: " (:project %) "/" (:ws %) "/" (:turn %))
+                          :why (str (::untimed %) " of its runs record no launch time")})
+                      (or turns []))
         ;; A turn or session of a live workstream is kept for the waits it holds even when its
         ;; conversation spent nothing the store holds.
         turns   (filterv #(and (ws-ok? (:project %) (:ws %))
@@ -800,10 +812,6 @@
                                    (and (#{:failed :cancelled} (:status %)) (ran-in? %))
                                    (and (live (ws-key (:project %) (:ws %))) (asked-in? %))))
                          (or turns []))
-        untimed (keep #(when (pos? (::untimed %))
-                         {:source (str "runs: " (:project %) "/" (:ws %) "/" (:turn %))
-                          :why (str (::untimed %) " of its runs record no launch time")})
-                      turns)
         turns   (mapv #(dissoc % ::untimed) turns)
         session-ws (fn [s] (when (= :session (get-in s [:owner :kind]))
                              (ws-key (get-in s [:owner :project]) (get-in s [:owner :ws]))))

@@ -442,7 +442,20 @@
                     (fn [] [{:id "z" :cwd "/w" :events [] :unparsed 2 :untimed-cwd? false}])]
         (is (some #(= {:source "sessions: z" :why "2 of its lines do not parse"} %)
                   (:unreadable (spend/gather root now {:from (- now (* 10 min)) :to now})))
-            "a session log line that does not parse is named")))))
+            "a session log line that does not parse is named"))
+      (with-redefs [nido.coordinator.record.session-events/conversation-logs
+                    (fn [] [{:id "y" :cwd nil :events [] :unparsed 3 :untimed-cwd? false}])]
+        (is (some #(= {:source "sessions: y" :why "3 of its lines do not parse"} %)
+                  (:unreadable (spend/gather root now {:from (- now (* 10 min)) :to now})))
+            "a log whose unparsed lines left it no directory is still named unreadable"))
+      (with-redefs [nido.coordinator.record.turns/turns
+                    (fn [& _] [{:project "nido" :ws "ws-old" :turn "t9" :unit nil :status :failed
+                                :conversation "c9" :runs [{:launched-ms nil :last-write-ms nil :asked? false}]}])]
+        (let [in (spend/gather root now {:from (- now (* 10 min)) :to now})]
+          (is (= [] (:turns in)) "a turn none of whose runs has a launch time meets no window")
+          (is (some #(= {:source "runs: nido/ws-old/t9" :why "1 of its runs record no launch time"} %)
+                    (:unreadable in))
+              "and its warning survives the turn's admission"))))))
 
 ;; ── round 3: a conversation's spend split by the record it ran under ────────
 
