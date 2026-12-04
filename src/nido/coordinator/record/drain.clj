@@ -241,17 +241,28 @@
       (zero? (:remaining census)) :drain-exhausted
       :else                       :draining)))
 
+(declare autonomous? landing-grants landing-requests landing-request-cap)
+
 (defn ^{:malli/schema [:=> [:cat :any] :keyword]}
   drain-position
   "Where drain `w` stands on the drain recipe — :recipe-proposed while a proposal is pending,
-   otherwise its drain-standing — read off its records alone. The one reading of it: lane-pipeline
-   places a drain by it and view-drains shows it."
+   otherwise its drain-standing, except that an exhausted drain the person made autonomous is
+   :drain-closing, nido's to close rather than the person's — read off its records alone. The one
+   reading of it: lane-pipeline places a drain by it and view-drains shows it."
   [w]
-  (if (seq (pending-proposals w)) :recipe-proposed (drain-standing w)))
+  (let [standing (drain-standing w)]
+    (cond
+      (seq (pending-proposals w))                                :recipe-proposed
+      (and (= :drain-exhausted standing) (autonomous? w))        :drain-closing
+      :else                                                      standing)))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :any] :keyword]}
   slice-position
-  "Where slice `w` stands on the slice recipe — :slice-cleared once its drain cleared it, else
+  "Where slice `w` stands on the slice recipe — :slice-landing while its landing is under way
+   (`landing-grants`: a :merge grant held whose landing has not failed), whoever gave it and
+   whatever the drain's mode, which is no person's move; else, once its drain cleared it,
+   :slice-autonomous while the drain is autonomous and nido has requested its landing fewer than
+   `landing-request-cap` times — nido's move — and :slice-cleared otherwise — the person's; else
    :slice-reviewed once its newest review under the recipe version it runs under passed
    (`ws/slice-review-passed?`), else :slice-implemented once its current generation records its
    implementation completed, else :implementing once it records a layer, else :slice-started —
@@ -262,7 +273,12 @@
   (let [drain-w (some->> (drain-of w) (ws/read-ws project))
         span    (generation/current-span (:entries w))]
     (cond
-      (and drain-w (cleared? drain-w (:id w)))                   :slice-cleared
+      (and drain-w (:under-way? (landing-grants project drain-w (:id w)))) :slice-landing
+      (and drain-w (cleared? drain-w (:id w)))
+      (if (and (autonomous? drain-w)
+               (< (count (landing-requests drain-w (:id w))) landing-request-cap))
+        :slice-autonomous
+        :slice-cleared)
       (ws/slice-review-passed? w)                                 :slice-reviewed
       (some #(= :implementation-completed (:kind %)) span)        :slice-implemented
       (some #(= :layer-completed (:kind %)) (:entries w))         :implementing

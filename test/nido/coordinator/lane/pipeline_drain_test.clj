@@ -8,7 +8,9 @@
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.workstream :as ws]
-   [nido.coordinator.view.workstreams :as wsv]))
+   [nido.coordinator.view.workstreams :as wsv]
+   [nido.core.client :as client]
+   [nido.test.units :as units]))
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -104,3 +106,55 @@
       (let [w (ws/create! p {})]
         (is (= :intake (at (:id w))))
         (is (= :establish-intent (next-stage (:id w))))))))
+
+;; ── who owes a cleared slice and an exhausted drain follows the mode ───────────
+
+(defn- mode [ws-id] (get-in (pipeline/of p ws-id) [:next :mode]))
+(defn- owes [ws-id] (:owes (pipeline/of p ws-id)))
+
+(deftest positions-owed-follow-the-drains-mode
+  ;; [positions-owed-by-mode]
+  (with-tmp
+    (fn [_]
+      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+            v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
+            c (drain/record-census! p d {:recipe v :remaining 4 :groups []})
+            s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c}) :nido)]
+        (drain/clear-slice! p d s [])
+        (testing "supervised: the cleared slice is the person's"
+          (is (= :slice-cleared (at s)))
+          (is (= :human (mode s))))
+        (testing "autonomous: nido's, owing the person nothing"
+          (drain/grant-autonomy! p d)
+          (is (= :slice-autonomous (at s)))
+          (is (= :mechanical (mode s)))
+          (is (not= :human (mode s))))
+        (testing "under way, under either mode: no person's move"
+          (units/open-unit! p s "u1" {:session "s1"})
+          (client/command! (client/ws-key p s) "grant" {:command :give-grant :grant :merge :by "nido"})
+          (#'ws/forget! p s)
+          (is (= :slice-landing (at s)))
+          (is (not= :human (mode s)))
+          (drain/revoke-autonomy! p d)
+          (is (= :slice-landing (at s)) "a supervised drain's landing under way is still no person's move"))
+        (testing "failed, on an autonomous drain whose three requests are spent: the person's"
+          (drain/grant-autonomy! p d)
+          (dotimes [_ 3] (drain/grant-landing! p d {:slice s}))
+          (ws/append-entry! p s {:kind :landing} (pr-str {:format :landing :step :refused :words "no"}))
+          (is (= :slice-cleared (at s)))
+          (is (= :human (mode s))))))))
+
+(deftest an-exhausted-autonomous-drain-is-nidos-to-close
+  ;; [positions-owed-by-mode] [drain-closes-on-observed-exit]
+  (with-tmp
+    (fn [_]
+      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+            v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))]
+        (drain/record-census! p d {:recipe v :remaining 0 :groups []})
+        (drain/grant-autonomy! p d)
+        (is (= :drain-closing (at d)))
+        (is (= :close-drain (next-stage d)))
+        (is (nil? (owes d)) "no gate for an exhausted autonomous drain")
+        (drain/revoke-autonomy! p d)
+        (is (= :drain-exhausted (at d)))
+        (is (some? (owes d)))))))

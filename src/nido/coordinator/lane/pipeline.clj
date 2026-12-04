@@ -114,6 +114,8 @@
    :awaiting-census
    :draining
    :drain-exhausted
+   ;; An exhausted drain the person made autonomous: nido closes it on its observed exit.
+   :drain-closing
    :slice-started
    ;; The slice's implementation is complete and no review judged it against the recipe version
    ;; it runs under. Not :implemented: the standard diff review's yardstick is a design, which a
@@ -121,6 +123,10 @@
    :slice-implemented
    :slice-reviewed
    :slice-cleared
+   ;; A cleared slice nido lands on an autonomous drain (record-drain's `slice-position`), and any
+   ;; slice whose landing is under way — the person's grant or nido's: no person's move either.
+   :slice-autonomous
+   :slice-landing
    ;; An Establish workstream's session proposed an outcome the person can decide now
    ;; (record-establish's `establish-position`): ranked above every halt but a blocker or open
    ;; findings, and above its close, so a landed workstream awaiting confirmation is the person's
@@ -920,6 +926,8 @@
    :awaiting-census   {:stage :take-census           :mode :mechanical}
    :draining          {:stage :coordinate            :mode :authoring}
    :drain-exhausted   {:stage :close-drain           :mode :human}
+   ;; Autonomous: nido's drain pass closes it once its exit holds (`lane-drain/advance!`).
+   :drain-closing     {:stage :close-drain           :mode :mechanical}
    ;; A slice's recipe: implemented and reviewed against its recipe version, cleared by its drain's
    ;; coordinator, landed by the person (or under the person's grant).
    :slice-started     {:stage :implement             :mode :working-copy}
@@ -933,6 +941,11 @@
    ;; owing it read stalled, its Wake reaching the one conductor that cannot clear it.
    :slice-reviewed    {:stage :land                  :mode :human}
    :slice-cleared     {:stage :land                  :mode :human}
+   ;; Who owes a cleared slice follows its drain's mode (record-drain's `slice-position`): on an
+   ;; autonomous drain nido's drain pass grants its landing; a landing under way is the slice's
+   ;; seat's, on its conductor's direction, whoever granted it — neither raises a gate.
+   :slice-autonomous  {:stage :land                  :mode :mechanical}
+   :slice-landing     {:stage :land                  :mode :working-copy}
    ;; An Establish proposal: the person confirms or rejects it on the Establish tab.
    :establish-proposed {:stage :decide-establish     :mode :human}
    :shipped           nil

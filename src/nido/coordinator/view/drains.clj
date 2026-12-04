@@ -22,7 +22,7 @@
    status is :exempt), :tally (sites per status, and :total), :misfits (every one, open or
    answered), :residue (each with its slice and whether it is open), :escalations, :needs (the
    decisions owed the person, each a Need), :next (:owner :why :slices), :entries (the drain's
-   ledger, oldest first)."
+   ledger, oldest first), :mode (record-drain's `autonomy`: :mode, and :version or :lapsed-from)."
   (:require
    [clojure.string :as str]
    [nido.coordinator.record.drain :as drain]
@@ -42,13 +42,15 @@
    recommendation and full options; a proposal its seq, reason, lines
    added and removed per recipe field, and its diff; a landing its slice, checks, sites, PR (nil
    where the slice's ledger records none) and the residue its clearance leaves; a close the
-   census at zero and the uncovered residue."
+   census at zero and the uncovered residue; a lapsed autonomy the version it lapsed from and the
+   current one."
   [:multi {:dispatch :kind}
    [:escalation [:map [:kind [:= :escalation]] [:ws-id :string] [:questions [:vector :map]]]]
    [:proposal   [:map [:kind [:= :proposal]] [:seq :int] [:reason :any] [:counts :any] [:diff :any]]]
    [:land       [:map [:kind [:= :land]] [:ws-id :string] [:checks :map] [:sites :any]
                  [:pr [:maybe :string]] [:residue :any]]]
-   [:close      [:map [:kind [:= :close]] [:census :any] [:residue :any]]]])
+   [:close      [:map [:kind [:= :close]] [:census :any] [:residue :any]]]
+   [:autonomy   [:map [:kind [:= :autonomy]] [:lapsed-from :int] [:version :int]]]])
 
 ;; ── a recipe, line by line, against another ────────────────────────────────
 
@@ -133,10 +135,10 @@
      :passed?            (boolean (#{:clean :converged} (:status r)))}))
 
 (defn- column
-  "A slice's board column from its slice-position, whether the core holds a landing on it, and
-   whether it stands landed or closed: the first that holds of :landed, :closed (closed without
-   landing), :landing, :awaiting-land (cleared), :ready-to-clear (reviewed), :in-review
-   (implemented), :building."
+  "A slice's board column from its slice-position, whether its landing is under way
+   (record-drain's `landing-grants`), and whether it stands landed or closed: the first that holds
+   of :landed, :closed (closed without landing), :landing, :awaiting-land (cleared — the person's
+   or nido's to land), :ready-to-clear (reviewed), :in-review (implemented), :building."
   [{:keys [landed? closed? landing? position]}]
   (cond
     landed?  :landed
@@ -144,6 +146,8 @@
     landing? :landing
     :else    (case position
                :slice-cleared     :awaiting-land
+               :slice-autonomous  :awaiting-land
+               :slice-landing     :landing
                :slice-reviewed    :ready-to-clear
                :slice-implemented :in-review
                :building)))
@@ -159,7 +163,7 @@
   (let [sw       (ws/read-ws project ws-id)
         landed?  (source-drain/landed? project ws-id)
         closed?  (boolean (and sw (not landed?) (ws/closure sw)))
-        landing? (boolean (some :landing? (ws/units project ws-id)))
+        landing? (:under-way? (drain/landing-grants project w ws-id))
         position (when sw (drain/slice-position project sw))
         version  (when sw (drain/slice-version sw))
         p        (plans-by-seq plan)
@@ -315,10 +319,13 @@
   (when v (vec (get-in (ws/entry-at-seq project (:id w) v) [:recipe :ready-gates]))))
 
 (defn- needs
-  "The decisions drain `w` owes the person: its open escalations, its pending proposals, its
-   slices awaiting their Land that slice-unlandable admits, and its close once its position is
-   :drain-exhausted — never while a proposal is pending, which places it at :recipe-proposed.
-   None once the drain is closed: a closed drain owes no decision."
+  "The decisions drain `w` owes the person: its open escalations, its pending proposals, each
+   cleared slice slice-unlandable admits that record-drain places as the person's move
+   (:slice-cleared — never one whose landing is under way, nor one nido lands on an autonomous
+   drain), its close while its position is :drain-exhausted — never while a proposal is pending,
+   which places it at :recipe-proposed, nor on an autonomous drain, which nido closes — and, on a
+   drain whose autonomy lapsed with a newer recipe, the offer to run autonomously under the
+   current version. None once the drain is closed: a closed drain owes no decision."
   [project w escs pending slices uncovered]
   (if (ws/closure w)
    []
@@ -327,17 +334,21 @@
         (for [p pending]
           {:kind :proposal :seq (:seq p) :reason (:reason p) :at (:at p)
            :counts (diff-counts (:diff p)) :diff (:diff p)})
-        (for [s slices :when (and (= :awaiting-land (:column s)) (nil? (:unlandable s)))]
+        (for [s slices :when (and (= :slice-cleared (:position s)) (= :awaiting-land (:column s))
+                                  (nil? (:unlandable s)))]
           (land-need s))
         (when (= :drain-exhausted (drain/drain-position w))
           [{:kind :close :census (select-keys (drain/newest-census w) [:seq :remaining :at])
-            :residue (mapv #(select-keys % [:seq :site :disposition]) uncovered)}])))))
+            :residue (mapv #(select-keys % [:seq :site :disposition]) uncovered)}])
+        (when-let [lapsed (:lapsed-from (drain/autonomy w))]
+          [{:kind :autonomy :lapsed-from lapsed :version (drain/version w)}])))))
 
 (defn- next-move
   "Who owes the drain's next move, read from the value alone: the owner of the first row that
    holds — (1) the person while :needs holds an item; (2) the coordinator while its conductor
    works, it is chartered, a misfit is open, a slice is ready to clear or the last poll of its
-   census failed; (3) the slices in flight; (4) nido awaiting the first census under the recipe;
+   census failed; nido while it is an autonomous drain at :drain-closing, or a slice of it is at
+   :slice-autonomous; (3) the slices in flight; (4) nido awaiting the first census under the recipe;
    (5) nido awaiting the start of the plan the source would start; (6) else the coordinator."
   [{:keys [ws-id needs position slices misfits poll next-start readings version observed]}]
   (let [conductor (get observed ws-id)
@@ -358,6 +369,13 @@
       (:failed (:outcome poll))
       {:owner :coordinator :why (str "the last census could not be read ("
                                      (name (:failed (:outcome poll))) ")")}
+
+      (= :drain-closing position)
+      {:owner :nido :why "nido closes the drain once every residue item is covered by a landed slice"}
+
+      (seq (filter #(= :slice-autonomous (:position %)) slices))
+      {:owner :nido :why (str "nido lands "
+                              (str/join ", " (map :ws-id (filter #(= :slice-autonomous (:position %)) slices))))}
 
       (seq flying)
       {:owner :slice :why (str (count flying) " slice" (when (< 1 (count flying)) "s") " in flight")
@@ -437,6 +455,7 @@
                        :ws-id       drain-id
                        :charter     (select-keys (drain/charter w) [:exit :established-by :at])
                        :closed?     (some? (ws/closure w))
+                       :mode        (drain/autonomy w)
                        :position    (drain/drain-position w)
                        :steps       {:current (step w)}
                        :version     version

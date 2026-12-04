@@ -72,11 +72,16 @@
         (is (= :ready-to-clear (col (view/drain p d) s1)))
         (drain/clear-slice! p d s1 [])
         (is (= :awaiting-land (col (view/drain p d) s1)))
-        (testing "a landing granted on its unit is :landing until it merges"
+        (testing "a landing granted on its unit is :landing while under way"
           (units/open-unit! p s1 "land-me")
-          (client/command! (client/ws-key p s1) (str "land-" s1) {:command :begin-landing :unit "land-me"})
+          (client/command! (client/ws-key p s1) (str "land-" s1) {:command :give-grant :grant :merge :by "person"})
           (#'ws/forget! p s1)
-          (is (= :landing (col (view/drain p d) s1))))
+          (is (= :landing (col (view/drain p d) s1)))
+          (is (empty? (filter #(= :land (:kind %)) (:needs (view/drain p d))))
+              "a landing under way is no decision of the person's")
+          (testing "and back to awaiting its Land once that landing failed"
+            (ws/append-entry! p s1 {:kind :landing} (pr-str {:format :landing :step :refused :words "conflict"}))
+            (is (= :awaiting-land (col (view/drain p d) s1)))))
         (landed! s2)
         (is (= :landed (col (view/drain p d) s2)))
         (given-up! s3)
@@ -264,3 +269,31 @@
         (let [r (view/drain p d)]
           (is (= :landed (col r s)) "it stands landed, its workstream not closed")
           (is (= [s] (map :ws-id (filter #(= :escalation (:kind %)) (:needs r))))))))))
+
+(deftest needs-you-follows-the-drains-mode
+  ;; [needs-you-carries-each-decision] [positions-owed-by-mode]
+  (with-tmp
+    (fn []
+      (let [{:keys [d c]} (drain-with [{:group "a.x" :n 2}])
+            s     (slice! d c ["a.x"])
+            kinds #(set (map :kind (:needs (view/drain p d))))]
+        (passed! s)
+        (drain/clear-slice! p d s [])
+        (is (contains? (kinds) :land) "supervised: the cleared slice's Land is the person's")
+        (is (= {:mode :supervised} (:mode (view/drain p d))))
+        (drain/grant-autonomy! p d)
+        (is (not (contains? (kinds) :land)) "autonomous: nido lands it")
+        (is (= :nido (get-in (view/drain p d) [:next :owner])))
+        (testing "the drain's close follows the mode too"
+          (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :groups []})
+          (is (not (contains? (kinds) :close)))
+          (drain/revoke-autonomy! p d)
+          (is (contains? (kinds) :close)))
+        (testing "a lapsed autonomy offers running autonomously under the current version"
+          (drain/grant-autonomy! p d)
+          (let [v2 (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "again" :recipe a-recipe}))
+                n  (first (filter #(= :autonomy (:kind %)) (:needs (view/drain p d))))]
+            (is (= {:kind :autonomy :version v2} (select-keys n [:kind :version])))
+            (is (int? (:lapsed-from n)))
+            (drain/revoke-autonomy! p d)
+            (is (not (contains? (kinds) :autonomy)) "staying supervised settles it")))))))
