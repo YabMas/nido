@@ -14,6 +14,11 @@
 
 (Module nido-workstream
   "bb-task entry points for the workstream ledger: append an entry, advance the"
+  (Operation rebase*
+    "The unit's seat verb for a rebase onto the main its workstream owes it, run in the unit's
+     working copy: rebase and print the conflicted paths; abandon on request; record on request,
+     only once the working copy holds the owed commit with no conflicts [rebase-recorded-by-the-unit]."
+    {:signature [:=> [:catn [:opts :map]] :any]})
   (Operation entry-add*
     "Append one entry. The body comes from :file when given, else :content — the"
     {:signature [:=> [:catn [:opts [:* :any]]] :any]})

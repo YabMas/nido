@@ -139,8 +139,12 @@
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
   (Operation code-held
     "Why a unit's turn may not change code, or nil when it may: the recipe runs on the workstream
-     and no design of it stands cleared. A turn started while it holds runs read-only."
+     and no design of it stands cleared. A turn started while it holds runs read-only, save the turn
+     started as the rebase on a unit that owes one [code-held-admits-the-rebase]."
     {:signature [:=> [:catn [:state :map]] [:maybe :keyword]]})
+  (Operation rebases-owed
+    "The open units that owe a rebase, as [rebase-owed-is-state] says."
+    {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
   (Operation first-turns-owed
     "The first turns owed: each open unit opened with a first turn that no turn of it has started
      yet and whose session is ready."

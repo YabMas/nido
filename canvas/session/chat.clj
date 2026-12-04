@@ -103,7 +103,8 @@
 
    HIDES the revsets that say what a session has not landed and what it is landing, how a change
    is sealed (the working copy moves to a new change above it), how the worktree is brought onto
-   main (a rebase that drops what main's content empties), how a revert is made, and that
+   main (a rebase that drops what main's content empties) or onto a named commit, and how such a
+   rebase is undone [rebase-is-undoable], how a revert is made, and that
    publishing is the landing verb run as a process, told the sealed revision."
   (Operation pending
     "The change the session holds that origin's main does not — {:description :files :rev
@@ -132,6 +133,19 @@
      it, dropping commits main's content empties; the paths left conflicted, empty when none. Never
      called while the session's agent runs a turn."
     {:signature [:=> [:catn [:project :any] [:session :string]] [:vector :string]]})
+  (Operation holds?
+    "Whether the session's working copy already contains `commit`, fetching it first when the
+     repository does not know it."
+    {:signature [:=> [:catn [:project :any] [:session :string] [:commit :string]] :boolean]})
+  (Operation rebase-onto!
+    "Bring the session's unlanded arc onto the named commit — in a jj workspace or a plain git
+     worktree — and answer the paths left conflicted, empty when none. Never onto origin's main by
+     another name: the commit it is handed is the one it rebases onto."
+    {:signature [:=> [:catn [:project :any] [:session :string] [:commit :string]] [:vector :string]]})
+  (Operation abandon-rebase!
+    "Return the session's arc to the commits it had before its last rebase-onto!, changing no
+     other workspace or worktree of the repository."
+    {:signature [:=> [:catn [:project :any] [:session :string]] :any]})
   (Operation revert!
     "Throw the session's unlanded change away, leaving its working copy empty on origin's main."
     {:signature [:=> [:catn [:project :any] [:session :string]] :any]})
