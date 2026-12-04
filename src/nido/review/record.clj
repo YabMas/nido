@@ -4952,6 +4952,13 @@
        "  kept    — still theirs to decide. Questions about the SAME decision are one kept\n"
        "            entry listing every id it merges, asked once in one sentence of at most\n"
        "            240 characters ending in '?' — the person reads it on its own.\n"
+       "            A kept question that is a choice between answers offers them as its\n"
+       "            options, not in its sentence alone: two to " report/authoring-branch-cap ", each\n"
+       "            a label stating the answer it gives — readable on its own as the person's\n"
+       "            reply to the question, never a bare letter — and a summary of what taking\n"
+       "            it means, the one you recommend marked recommended (at most one). The\n"
+       "            person clicks one or writes their own words. A question that is not a\n"
+       "            choice between answers has no options (an empty array).\n"
        "Judge by substance, not wording: an answer settles a question it shares no words with.\n"
        "Only the person's entries below settle or order a question; a design the review loop\n"
        "wrote is not their word. Account for every id exactly once.\n\n"
@@ -4975,11 +4982,36 @@
                        (str "  entry " n " (" (name kind) "): " (str/replace (str text) #"\n" "\n    ") "\n")))
            "  (none)\n"))))
 
+(defn- kept-options
+  "The branches a reconciling read wrote for one kept question, `opts` as its answer gave them, as
+   blocker branches {:label :summary :recommended?} — or nil when they are not a choice a person
+   can click: fewer than two or more than the authoring cap, a label or summary blank, a label
+   that does not state an answer (a bare letter, 'Option B'), two labels alike, or more than one
+   recommended. Never all or nothing for the question: a set that does not hold that shape leaves
+   the question asked in words."
+  [opts]
+  (let [os (when (sequential? opts)
+             (mapv (fn [o] (when (map? o)
+                             {:label (str/trim (str (:label o))) :summary (str/trim (str (:summary o)))
+                              :recommended? (true? (:recommended o))}))
+                   opts))]
+    (when (and (seq os)
+               (<= 2 (count os) report/authoring-branch-cap)
+               (every? some? os)
+               (not-any? #(or (str/blank? (:label %)) (str/blank? (:summary %))
+                              (re-matches #"(?i)(option\s+)?[a-z0-9][.)]?" (:label %)))
+                         os)
+               (apply distinct? (map (comp str/lower-case :label) os))
+               (<= (count (filter :recommended? os)) 1))
+      (mapv #(cond-> (dissoc % :recommended?) (:recommended? %) (assoc :recommended? true)) os))))
+
 (defn- parse-reconciled
   "The reconciling read's answer `json` held to `questions` and the person's entries `theirs`: the
    reconciled set, or {:outcome :unreconciled :why} when it does not account for every question
    exactly once, or settles or orders one by an entry that is not the person's. A settlement's
-   :applied-in that names no design entry `answers` holds on the chain is dropped (`applied-in-of`)."
+   :applied-in that names no design entry `answers` holds on the chain is dropped (`applied-in-of`).
+   A kept question carries the branches the read wrote for it where they hold a choice's shape
+   (`kept-options`); ones that do not are dropped, never the question, and never the read."
   ([json questions theirs design-seq] (parse-reconciled json questions theirs design-seq nil))
   ([json questions theirs design-seq answers]
   (try
@@ -4991,8 +5023,10 @@
                                   (not (str/blank? (str (:by s)))) (assoc :by (str/trim (str (:by s))))))
                         (:settled m))
           ordered (mapv (fn [o] {:id (slug (:id o)) :answer (:answer o)}) (:ordered m))
-          kept    (mapv (fn [k] (cond-> {:questions (mapv slug (:questions k)) :claim (not-empty (str/trim (str (:claim k))))
-                                         :text (str/trim (str (:text k)))}))
+          kept    (mapv (fn [k] (let [os (kept-options (:options k))]
+                                  (cond-> {:questions (mapv slug (:questions k)) :claim (not-empty (str/trim (str (:claim k))))
+                                           :text (str/trim (str (:text k)))}
+                                    os (assoc :options os))))
                         (:kept m))
           named   (concat (map :id settled) (map :id ordered) (mapcat :questions kept))
           why     (cond
@@ -5023,7 +5057,10 @@
                        [:or
                         [:map {:closed true}
                          [:outcome [:= :reconciled]]
-                         [:kept [:vector [:map [:questions [:vector :string]] [:claim [:maybe :string]] [:text :string]]]]
+                         [:kept [:vector [:map [:questions [:vector :string]] [:claim [:maybe :string]] [:text :string]
+                                          [:options {:optional true}
+                                           [:vector [:map [:label :string] [:summary :string]
+                                                     [:recommended? {:optional true} :boolean]]]]]]]
                          [:settled [:vector [:map [:id :string] [:settled-by :int] [:applied-in {:optional true} :int]]]]
                          [:ordered [:vector [:map [:id :string] [:answer :int]]]]]
                         [:map {:closed true}
@@ -5033,9 +5070,10 @@
   "The one set of questions a design run puts to the person when it stops for them: every question
    its chain still holds (`questions`, each {:id :claim :text}), read against what the person has
    said (`answers`, `answered`), each settled, ordered to the amender as applying a person's answer,
-   or kept — kept questions about one decision merged.
+   or kept — kept questions about one decision merged, and a kept question that is a choice between
+   answers carrying them as :options, the recommended one marked (`kept-options`).
 
-     {:outcome :reconciled :kept [{:questions [<id>…] :claim :text}]
+     {:outcome :reconciled :kept [{:questions [<id>…] :claim :text :options?}]
                           :settled [{:id :settled-by :applied-in? :by?}] :ordered [{:id :answer}]}
 
    A settlement names the person's entry that answers the question (:settled-by) and, where the
@@ -5201,9 +5239,15 @@
 (defn- stop-blocker
   "The one blocker a design run `run-id` appends when it stops at round `iter`, at `decision`, the
    entry `n`: one question per kept entry of its reconciled set — or, :unreconciled, one per
-   question its chain holds, its card saying they were not cleaned up. `ordered` rides along."
+   question its chain holds, its card saying they were not cleaned up. `ordered` rides along.
+   A kept entry's :options are its question's branches — beside :needs when it asks one, on its
+   question under :questions when it asks several; one with none is asked in words, and an
+   :unreconciled stop puts every question in words."
   [decision n run-id iter kept ordered unreconciled?]
-  (let [qs      (mapv (fn [{:keys [questions text]}] {:ids (vec questions) :text text}) kept)
+  (let [qs      (mapv (fn [{:keys [questions text options]}]
+                        (cond-> {:ids (vec questions) :text text}
+                          (and (seq options) (not unreconciled?)) (assoc :options (vec options))))
+                      kept)
         ;; A question that is not one sentence a person reads at a glance is refused on write
         ;; (`report/one-question?`), and a stop whose blocker is refused asks no one. Such a one is
         ;; asked by its ids, its own words carried whole as the context it is answered from.
@@ -5228,7 +5272,11 @@
              :design-ask (cond-> {:run-id (str run-id) :decision-seq n :questions (mapv :ids qs)}
                            (seq ordered) (assoc :ordered-questions (vec ordered)))}
       (= 1 (count qs))  (assoc :needs (asked (first qs)))
-      (< 1 (count qs))  (assoc :questions (vec (map-indexed (fn [i q] {:id (str "q" (inc i)) :question (asked q)}) qs)))
+      (and (= 1 (count qs)) (:options (first qs))) (assoc :options (:options (first qs)))
+      (< 1 (count qs))  (assoc :questions (vec (map-indexed (fn [i q]
+                                                              (cond-> {:id (str "q" (inc i)) :question (asked q)}
+                                                                (:options q) (assoc :options (:options q))))
+                                                            qs)))
       unreconciled?     (assoc :unreconciled true))))
 
 (defn- append-stop-blocker!

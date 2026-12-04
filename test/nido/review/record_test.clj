@@ -5560,6 +5560,52 @@
                                          (record/reconcile-asks qs answers 32)))))
           "a read that never answered"))))
 
+(deftest a-kept-question-that-is-a-choice-carries-its-branches
+  ;; reconcile-writes-options, option-label-is-the-answer: the read writes each kept question's
+  ;; answers as data, the recommended one marked; a set that is not a choice's shape is dropped,
+  ;; never the question and never the read.
+  (let [qs      [{:id "q1" :claim "a" :text "Narrow the gate?"} {:id "q2" :claim "b" :text "Phase it?"}]
+        answers {:answered-since [] :words []}
+        asked   (atom [])
+        read    (fn [kept]
+                  (with-redefs [record/run-round! (fn [r] (swap! asked conj r)
+                                                    {:ok (json/generate-string {:settled [] :ordered [] :kept kept})})]
+                    (binding [record/*reconcile-round* {:cwd "/w" :run-id "r" :label "reconcile-1"}]
+                      (record/reconcile-asks qs answers 32))))
+        narrow  [{:label "Narrow it to new slices" :summary "Only slices this workstream adds pass." :recommended true}
+                 {:label "Keep it as wide as it is" :summary "Every slice passes." :recommended false}]
+        q1      (fn [options] {:questions ["q1"] :claim "a" :text "Narrow the gate?" :options options})
+        q2      {:questions ["q2"] :claim "b" :text "Phase it?" :options []}]
+    (let [r (read [(q1 narrow) q2])]
+      (is (= :reconciled (:outcome r)))
+      (is (= [{:questions ["q1"] :claim "a" :text "Narrow the gate?"
+               :options [{:label "Narrow it to new slices" :summary "Only slices this workstream adds pass."
+                          :recommended? true}
+                         {:label "Keep it as wide as it is" :summary "Every slice passes."}]}
+              {:questions ["q2"] :claim "b" :text "Phase it?"}]
+             (:kept r))
+          "the choice carries its branches, the recommended one marked; the other is words alone"))
+    (let [prompt (:prompt (last @asked))]
+      (is (str/includes? prompt "offers them as its") "the read is told a kept choice is offered as options")
+      (is (str/includes? prompt "never a bare letter") "and that a label states the answer it gives"))
+    (testing "branches that are not a choice's shape are dropped, the question kept"
+      (doseq [[why bad] [["a bare letter" [{:label "A" :summary "s" :recommended true} {:label "B" :summary "t" :recommended false}]]
+                         ["'Option B'"   [{:label "Option A" :summary "s" :recommended false} {:label "Option B" :summary "t" :recommended false}]]
+                         ["one branch"   [(first narrow)]]
+                         ["two recommended" (mapv #(assoc % :recommended true) narrow)]
+                         ["a blank summary" (assoc-in narrow [1 :summary] " ")]
+                         ["two alike"    [(first narrow) (assoc (first narrow) :recommended false)]]
+                         ["past the cap" (vec (for [i (range 7)] {:label (str "Answer number " i) :summary "s" :recommended false}))]
+                         ["not a list"   "A or B"]]]
+        (testing why
+          (let [r (read [(q1 bad) q2])]
+            (is (= :reconciled (:outcome r)) "never made unreconciled by its options")
+            (is (= {:questions ["q1"] :claim "a" :text "Narrow the gate?"} (first (:kept r)))
+                "the question is kept, asked in words")))))
+    (testing "a read written before options, with none, keeps its questions in words"
+      (is (= [{:questions ["q2"] :claim "b" :text "Phase it?"}]
+             (rest (:kept (read [(dissoc (q1 nil) :options) (dissoc q2 :options)]))))))))
+
 ;; ── held-changes-declared-and-judged ─────────────────────────────────────────
 
 (def ^:private declaring-design

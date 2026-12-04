@@ -3932,6 +3932,56 @@
         (is (str/includes? (:summary b) "NOT cleaned up"))
         (is (= (dissoc b :seq) (report/validate-event :blocker (dissoc b :seq))))))))
 
+(def ^:private pool-branches
+  [{:label "Keep the pool in scope" :summary "The design carries the pool." :recommended true}
+   {:label "Leave the pool out" :summary "The pool is a later change." :recommended false}])
+
+(deftest a-stop-blocker-carries-each-kept-questions-branches
+  ;; stop-blocker-carries-options, question-options-acceptance: a reconciled set keeping a choice
+  ;; and a question in words yields a blocker whose first question offers its branches, the
+  ;; recommended one marked, and whose second is asked in words.
+  (let [entries (atom {}) reads (atom 0)
+        go      (fn [answers]
+                  (reset! entries {}) (reset! reads 0)
+                  (on-ledger entries
+                             #(reconciling reads answers
+                                (fn []
+                                  (with-redefs [record/design-decision! (fn [_] (weighed-ask :invalidating two-questions))]
+                                    (run record/design-judge-stage (ctx)))))))]
+    (testing "several kept: the branches on their question"
+      (go [{:settled [] :ordered []
+            :kept [{:questions ["q1"] :claim "pool-in-scope" :text "Is the pool in scope?" :options pool-branches}
+                   {:questions ["q2"] :claim "" :text "Phase it?" :options []}]}])
+      (let [[b] (blockers entries)]
+        (is (= [{:id "q1" :question "Is the pool in scope?"
+                 :options [{:label "Keep the pool in scope" :summary "The design carries the pool." :recommended? true}
+                           {:label "Leave the pool out" :summary "The pool is a later change."}]}
+                {:id "q2" :question "Phase it?"}]
+               (:questions b)))
+        (is (not (contains? b :options)) "no branches beside the questions")
+        (is (= (dissoc b :seq) (report/validate-event :blocker (dissoc b :seq))) "the ledger takes the blocker")))
+    (testing "one kept: its branches beside :needs"
+      (go [{:settled [] :ordered [{:id "q2" :answer 26}]
+            :kept [{:questions ["q1"] :claim "pool-in-scope" :text "Is the pool in scope?" :options pool-branches}]}])
+      (let [[b] (blockers entries)]
+        (is (= "Is the pool in scope?" (:needs b)))
+        (is (= ["Keep the pool in scope" "Leave the pool out"] (mapv :label (:options b))))
+        (is (= [true nil] (mapv :recommended? (:options b))))
+        (is (= (dissoc b :seq) (report/validate-event :blocker (dissoc b :seq))))))
+    (testing "malformed branches: the question asked in words"
+      (go [{:settled [] :ordered [{:id "q2" :answer 26}]
+            :kept [{:questions ["q1"] :claim "pool-in-scope" :text "Is the pool in scope?"
+                    :options [{:label "A" :summary "a" :recommended true} {:label "B" :summary "b" :recommended false}]}]}])
+      (let [[b] (blockers entries)]
+        (is (= "Is the pool in scope?" (:needs b)))
+        (is (not (contains? b :options)))))
+    (testing "an unreconciled stop puts every question in words"
+      (go [nil nil])
+      (let [[b] (blockers entries)]
+        (is (true? (:unreconciled b)))
+        (is (not-any? :options (:questions b)))
+        (is (not (contains? b :options)))))))
+
 (deftest an-invalidating-finding-stops-the-run-over-a-refuted-premise
   ;; 59ba98e7, invalidating-stops-the-run: premise dispatch went to the amender first.
   (let [entries (atom {}) reads (atom 0)]
