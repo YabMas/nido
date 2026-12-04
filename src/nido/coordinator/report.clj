@@ -2845,17 +2845,17 @@
 
 (def OffRecordId
   "An id the design judge named that the record it was named against does not
-   state — `:listed-as` is the list it was in. Dropped from that list and kept
-   here, so a judge filing design invariants as baseline properties, or owing a
-   verification of an id no record carries, is visible as drift rather than
-   banked as a confirmation or counted as debt.
+   state — `:listed-as` is the list it was in, `:claims` for the per-id answer
+   that names an id no record states. Dropped from that list and kept here, so a
+   judge owing a verification of an id no record carries is visible as drift
+   rather than banked as a confirmation or counted as debt.
 
    `:reason :declared-broken` marks a baseline property the judge listed as held
    that the design names under :baseline :breaks: the record states it, and the
    design says the change makes it false."
   [:map {:closed true}
    [:id        string?]
-   [:listed-as [:enum :invariants-held :invariants-unverified :load-bearing-held]]
+   [:listed-as [:enum :invariants-held :invariants-unverified :load-bearing-held :claims]]
    [:reason    {:optional true} [:enum :declared-broken]]])
 
 (def StandingAnswer

@@ -66,18 +66,21 @@
          "you:\n"
          "1. Did it honour that declaration? A load-bearing property broken\n"
          "   WITHOUT being named in the declaration is the design failing to be\n"
-         "   what it said it was — report it in load_bearing_broken. A property\n"
+         "   what it said it was — "
+         (if (contains? baseline :model)
+           "answer it broken in claims"
+           "report it in load_bearing_broken")
+         ". A property\n"
          "   the change named and broke on purpose is NOT a finding.\n"
          "2. Was the baseline right? If a finding shows a stated property is\n"
          "   simply not true of the code, the design may be sound and the BASELINE\n"
          "   wrong. Classify that finding as \"baseline\" — it means re-survey,\n"
          "   not redesign, and the two must not be confused.\n"
          (if (contains? baseline :model)
-           (str "Populate load_bearing_held with the ids of the claims this round\n"
-                "confirmed still stand, for the same reason invariants_held exists, and\n"
-                "name a broken claim by its id in load_bearing_broken.\n")
+           (str "Answer each of these properties by its id in claims, as you answer the\n"
+                "design's invariants — except one the change named as one it breaks.\n")
            (str "Populate load_bearing_held with the properties this round confirmed\n"
-                "still stand, for the same reason invariants_held exists.\n")))))
+                "still stand, for the same reason the invariants held are named.\n")))))
 
 (defn- phase-section
   "What a phase plan changes about the question being asked, or nil when the
@@ -563,8 +566,8 @@
     (str "  — but no unit test: no REPL serves this worktree ("
          (or (:none repl) "none was resolved for this run") ").\n"
          "  Do not look for one, nor use another checkout's. That is one fact about\n"
-         "  the run, already recorded on it: an invariant only a test settles gets a\n"
-         "  row whose `missing` names that test and nothing more.\n")))
+         "  the run, already recorded on it: an invariant only a test settles is\n"
+         "  unverified, naming that test and nothing more.\n")))
 
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   build-prompt
@@ -599,12 +602,10 @@
    (drift-section drift)
    "THE DESIGN THIS CHANGE COMMITTED TO:\n"
    "Shape: " (:shape design) "\n"
-   ;; A design in the shared model names its claims, and the judge names them back by id in
-   ;; invariants_held, invariants_unverified and invariants_broken; the shape before it
-   ;; lists bare clauses.
+   ;; A design in the shared model names its claims, and the judge answers each by its id in
+   ;; claims; the shape before it lists bare clauses.
    (if (contains? design :model)
-     (str "Claims — name a claim by its id in invariants_held, invariants_unverified and\n"
-          "invariants_broken:\n"
+     (str "Claims — answer each by its id in claims:\n"
           (bullets (map (fn [{:keys [id statement]}]
                           (str "[" id "] " statement
                                " [holds " (name (get (:holds design) id :always)) "]"))
@@ -667,11 +668,15 @@
    "Return EXACTLY one fenced ```json block, nothing after it:\n"
    "{\"verdict\": \"sound|strained|invalidated|standing_challenged\",\n"
    " \"reason\": \"...\",\n"
-   " \"invariants_held\": [\"...\"],\n"
-   " \"invariants_unverified\": [{\"invariant\": \"...\", \"missing\": \"...\"}],\n"
-   " \"invariants_broken\": [{\"invariant\": \"...\", \"finding\": \"...\"}],\n"
-   " \"load_bearing_held\": [\"...\"],\n"
-   " \"load_bearing_broken\": [{\"invariant\": \"...\", \"finding\": \"...\"}],\n"
+   (when (or (contains? design :model) (contains? baseline :model))
+     " \"claims\": [{\"id\": \"...\", \"status\": \"held|broken|unverified\", \"because\": \"...\"}],\n")
+   (when-not (contains? design :model)
+     (str " \"invariants_held\": [\"...\"],\n"
+          " \"invariants_unverified\": [{\"invariant\": \"...\", \"missing\": \"...\"}],\n"
+          " \"invariants_broken\": [{\"invariant\": \"...\", \"finding\": \"...\"}],\n"))
+   (when (and baseline (not (contains? baseline :model)))
+     (str " \"load_bearing_held\": [\"...\"],\n"
+          " \"load_bearing_broken\": [{\"invariant\": \"...\", \"finding\": \"...\"}],\n"))
    " \"findings_classified\": [{\"finding\": \"...\", \"as\": \"implementation|design|stance|baseline\"}],\n"
    " \"unraised\": [{\"where\": \"file:line\", \"what\": \"...\", \"finding\": null}],\n"
    " \"standing_answered\": [{\"index\": 0, \"answer\": \"...\"}],\n"
@@ -682,6 +687,10 @@
    " \"pressure\": \"...\",\n"
    " \"needs\": \"...\",\n"
    " \"advice_kept\": [0]}\n\n"
+   (when (or (contains? design :model) (contains? baseline :model))
+     (str "- claims: one row per bracketed id listed above, by that id. broken\n"
+          "  needs because to name the finding or the code that breaks it;\n"
+          "  unverified needs because to name what is missing, as below.\n"))
    "- findings_classified: name each finding by the handle shown before its\n"
    "  title, then say what it is. Only findings: a set-aside is ruled in\n"
    "  set_aside_ruled.\n"
@@ -696,7 +705,7 @@
    "  needs. So does a defect in a file this change does not touch. A row\n"
    "  about a finding the rounds did raise names its handle in `finding`;\n"
    "  it is already counted, so prefer leaving it out.\n"
-   "- invariants_unverified: only an invariant whose evidence is OUT OF YOUR\n"
+   "- unverified: only an invariant whose evidence is OUT OF YOUR\n"
    "  REACH. From this worktree you can read any file, diff it against trunk\n"
    "  (`jj diff -r 'trunk()..@'`), grep it, and run the project's cheap checks\n"
    (repl-clause repl)
@@ -704,10 +713,10 @@
    "  invariant one of them settles is not unverified, it is unchecked, so\n"
    "  check it. What you cannot do here — an integration-tagged or other slow\n"
    "  suite, another platform, a live system, a decision only a person can\n"
-   "  make — is what may be owed. Each row's `missing` names what to run or\n"
+   "  make — is what may be owed. Each such row names what to run or\n"
    "  decide AND why you could not. An invariant whose only evidence is a test\n"
    "  you could not run, or one your needs says is still to be verified,\n"
-   "  belongs HERE and never in invariants_held: held means you confirmed it.\n"
+   "  is unverified and never held: held means you confirmed it.\n"
    "- inherited_answered: only ids from the left-owed list or the open-beside-\n"
    "  a-repair list above, each with the evidence in the code. Leave it empty\n"
    "  when there is neither list.\n"
@@ -727,14 +736,14 @@
    "  whether findings clustered on it or you found it reading the code with\n"
    "  no finding at all. Empty when there is none.\n"
    "- sound: the findings were implementation details. THIS IS THE EXPECTED\n"
-   "  OUTCOME. Populate invariants_held with the ones this round actually\n"
-   "  confirmed — that is the point of the verdict, not a formality.\n"
+   "  OUTCOME. Name held the invariants this round actually confirmed —\n"
+   "  that is the point of the verdict, not a formality.\n"
    "- strained: the design holds, but a boundary is visibly under pressure —\n"
    "  findings clustering on one cut, the same argument recurring, or a\n"
    "  pressure you found reading the code when the rounds raised nothing.\n"
    "  Ship it, but say where the pressure is, in pressure.\n"
    "- invalidated: the findings contradict a named invariant; the design itself\n"
-   "  is wrong. REQUIRES invariants_broken and needs.\n"
+   "  is wrong. REQUIRES a broken invariant and needs.\n"
    "- standing_challenged: the finding is right, the change is right, and the\n"
    "  PROJECT STANCE is what needs to move. Rare. REQUIRES needs.\n\n"
    "Do not reach for invalidated because the review was noisy. A design is only\n"
@@ -752,6 +761,12 @@
                   (when-not (or (str/blank? id) (str/blank? v))
                     {:id id k v}))))
         rows))
+
+(defn- bare-claim
+  "A claim id as the design states it. The prompt renders ids in brackets and a
+   judge quotes them back so."
+  [x]
+  (str/replace (str/trim (str x)) #"^\[|\]$" ""))
 
 (defn ^{:malli/schema [:=> [:cat :string :any :any] :map]}
   parse
@@ -787,6 +802,18 @@
                    (mapv #(-> {:invariant (str (:invariant %))
                                :finding   (str (:finding %))})
                          (:invariants_broken m)))
+
+            (seq (:claims m))
+            (assoc ::claims
+                   (into []
+                         (keep (fn [{:keys [id status because]}]
+                                 (let [id     (bare-claim id)
+                                       status (keyword (str/lower-case (str/trim (str status))))]
+                                   (when (and (not (str/blank? id))
+                                              (#{:held :broken :unverified} status))
+                                     {:id id :status status
+                                      :because (str/trim (str because))}))))
+                         (:claims m)))
 
             (seq (:load_bearing_held m))
             (assoc :load-bearing-held (mapv str (:load_bearing_held m)))
@@ -1442,26 +1469,45 @@
           (catch Exception _ nil)))
       prior))
 
-(defn- bare-claim
-  "A claim id as the design states it. The prompt renders ids in brackets and a
-   judge quotes them back so."
-  [x]
-  (str/replace (str/trim (str x)) #"^\[|\]$" ""))
+(defn- claims-to-lists
+  "`verdict` with the judge's per-id `::claims` answer placed in the lists the record keeps, by
+   the record that states each id: a design claim's into the invariants lists, a baseline
+   property's into the load-bearing ones, an id both state into both. The judge is never asked
+   which list an id belongs in — asked to, it filed the design's invariants as baseline
+   properties in most verdicts, and the baseline's confirmations were lost.
+
+   A baseline property the judge could not verify is not recorded: the record keeps no such
+   list, and it is not held. An id neither record states stays a claim row — `held-to-record`
+   drops it to `:off-record`, or refuses the verdict when it is broken."
+  [verdict claim-ids baseline-ids]
+  (let [in?  (fn [ids id] (contains? (or ids #{}) id))
+        row  (fn [id because k] {:invariant id k because})
+        adds (for [{:keys [id status because]} (::claims verdict)
+                   [ids k] [[claim-ids :invariants] [baseline-ids :load-bearing]]
+                   :when (in? ids id)
+                   :when (or (= :invariants k) (not= :unverified status))]
+               (case status
+                 :held       [(keyword (str (name k) "-held")) id]
+                 :broken     [(keyword (str (name k) "-broken")) (row id because :finding)]
+                 :unverified [:invariants-unverified (row id because :missing)]))
+        stray (remove #(or (in? claim-ids (:id %)) (in? baseline-ids (:id %))) (::claims verdict))]
+    (cond-> (reduce (fn [v [k x]] (update v k (fnil conj []) x)) (dissoc verdict ::claims) adds)
+      (seq stray) (assoc ::claims (vec stray)))))
 
 (defn- held-to-record
   "`verdict` as the ledger may record it, its ids held to the records they name, or nil when it
    cannot be. `claim-ids` is the design's claim ids and `baseline-ids` the cited baseline's —
    each nil for a record from before the shared model, whose clauses carry no ids, and then
    nothing is checked against it. `pending` is the invariants not owed yet: those holding
-   `:on-completion` while a later phase of the plan remains (`pending-claims`).
+   `:on-completion` while a later phase of the plan remains (`pending-claims`). The judge's
+   per-id answer is first placed in the lists by `claims-to-lists`.
 
    Each list fails differently, so each is held differently:
-   - A held or unverified id the design does not state, and a load-bearing held id the baseline
-     does not state, names nothing a reader can find. It is dropped and recorded under
-     `:off-record` with the list it was in, so judge drift is visible rather than banked as a
-     confirmation or counted as debt — a judge filed the design's own invariants as baseline
-     properties, and another owed a verification of an id no record carries, moving the owed
-     count with no change to the code.
+   - A held or unverified id no record states names nothing a reader can find. It is dropped
+     and recorded under `:off-record` with the list it was in (`:claims` for the per-id
+     answer), so judge drift is visible rather than banked as a confirmation or counted as
+     debt — a judge owed a verification of an id no record carries, moving the owed count with
+     no change to the code.
    - A load-bearing held id the design lists under :baseline :breaks (`declared-broken`) is a
      property the change makes false on purpose; confirming it banks the opposite of what the
      design says. It is dropped to `:off-record` too, marked `:declared-broken`.
@@ -1473,7 +1519,9 @@
 
    Ids are compared bare — see `bare-claim`."
   [verdict claim-ids baseline-ids declared-broken pending]
-  (let [states?  (fn [ids x] (or (nil? ids) (contains? ids (bare-claim x))))
+  (let [verdict  (claims-to-lists verdict claim-ids baseline-ids)
+        stray    (::claims verdict)
+        states?  (fn [ids x] (or (nil? ids) (contains? ids (bare-claim x))))
         bare     (fn [x] (if claim-ids (bare-claim x) (str x)))
         broken   (mapv #(update % :invariant bare) (:invariants-broken verdict))
         [held held-off]   ((juxt filter remove) #(states? claim-ids %) (:invariants-held verdict))
@@ -1489,10 +1537,12 @@
                                (map (fn [x] {:id (bare-claim x) :listed-as :load-bearing-held}) lb-off)
                                (map (fn [x] {:id (bare-claim x) :listed-as :load-bearing-held
                                              :reason :declared-broken})
-                                    lb-broken)])]
-    (when (every? #(states? claim-ids (:invariant %)) broken)
+                                    lb-broken)
+                               (map (fn [{:keys [id]}] {:id id :listed-as :claims}) stray)])]
+    (when (and (every? #(states? claim-ids (:invariant %)) broken)
+               (not-any? #(= :broken (:status %)) stray))
       (cond-> (dissoc verdict :invariants-held :invariants-broken :invariants-unverified
-                      :load-bearing-held)
+                      :load-bearing-held ::claims)
         (seq held)   (assoc :invariants-held (mapv bare held))
         (seq unver)  (assoc :invariants-unverified (vec unver))
         (seq wait)   (assoc :invariants-pending (vec wait))

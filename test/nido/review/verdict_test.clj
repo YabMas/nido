@@ -270,9 +270,47 @@
                                            :read-at ["src/order/aggregate.clj:12"]}]}}
             :findings [] :history [] :rounds 1})]
     (is (str/includes? p "[rounded-once] a total is rounded exactly once [holds always]"))
-    (is (str/includes? p "name a claim by its id in invariants_held"))
+    (is (str/includes? p "answer each by its id in claims"))
     (is (str/includes? p "- [one-summing-path] the aggregate is the only summing path [src/order/aggregate.clj:12]"))
-    (is (str/includes? p "ids of the claims this round"))))
+    (is (str/includes? p "\"claims\": [{\"id\""))
+    (doseq [slot ["invariants_held" "invariants_broken" "load_bearing_held" "load_bearing_broken"]]
+      (is (not (str/includes? p slot))
+          "a judge shown ids the records already type is never asked which list each belongs in"))))
+
+(deftest a-per-id-answer-is-placed-by-the-record-that-states-each-id
+  (let [answer (fn [rows]
+                 (-> (verdict/parse (fenced (json/generate-string {"verdict" "sound" "reason" "r"
+                                                                   "claims" rows}))
+                                    1 3)
+                     ((var verdict/held-to-record)
+                      #{"rounded-once" "shared"} #{"one-summing-path" "shared" "now-broken"}
+                      #{"now-broken"} #{})))
+        v      (answer [{"id" "[rounded-once]" "status" "held"}
+                        {"id" "one-summing-path" "status" "held"}
+                        {"id" "shared" "status" "held"}
+                        {"id" "now-broken" "status" "held"}])]
+    (is (= ["rounded-once" "shared"] (:invariants-held v)))
+    (is (= ["one-summing-path" "shared"] (:load-bearing-held v))
+        "a baseline confirmation is banked whichever slot a judge would have chosen")
+    (is (= [{:id "now-broken" :listed-as :load-bearing-held :reason :declared-broken}] (:off-record v))
+        "a property the change declared it breaks is still never confirmed")
+    (let [e (assoc v :format :design-verdict :round 1 :reason "r")]
+      (is (= e (report/validate-event :design-verdict e))))
+    (testing "broken and unverified carry the judge's because into the row the record keeps"
+      (let [v (answer [{"id" "rounded-once" "status" "unverified" "because" "run the slow suite"}
+                       {"id" "one-summing-path" "status" "broken" "because" "invoice.clj sums"}
+                       {"id" "shared" "status" "unverified" "because" "a live system"}])]
+        (is (= [{:invariant "rounded-once" :missing "run the slow suite"}
+                {:invariant "shared" :missing "a live system"}]
+               (:invariants-unverified v))
+            "a baseline property left unverified is recorded nowhere: it is not held, and no list keeps it")
+        (is (= [{:invariant "one-summing-path" :finding "invoice.clj sums"}] (:load-bearing-broken v)))))
+    (testing "an id no record states"
+      (is (= [{:id "made-up" :listed-as :claims}]
+             (:off-record (answer [{"id" "made-up" "status" "held"}])))
+          "is drift, kept visible and never banked")
+      (is (nil? (answer [{"id" "made-up" "status" "broken" "because" "f"}]))
+          "and broken, makes the answer a non-answer"))))
 
 ;; ── What the fixers did not get into the code ──────────────────────────────
 
@@ -478,7 +516,8 @@
   ;; Three verdicts were lost to one class, not three keys: a judge answered the
   ;; template exactly, and the branch it reached refused a field the template had
   ;; asked for, which a closed map turns into a refusal of the whole entry.
-  (let [prompt (verdict/build-prompt {:design design :findings [] :history [] :rounds 1})]
+  (let [prompt (verdict/build-prompt {:design baselined-design :baseline baseline
+                                      :findings [] :history [] :rounds 1})]
     (is (= (conj (set (keys template-answer)) "verdict")
            (template-fields prompt))
         "the answer above IS the template — a field added to the prompt and not
@@ -503,6 +542,38 @@
           (is (= parsed (report/validate-event :design-verdict parsed))
               "and the ledger takes it: which verdict was reached decides what a
                verdict REQUIRES, never what it may carry"))))))
+
+(deftest a-model-template-asks-each-id-once-and-the-record-keeps-every-list
+  ;; The template's per-id answer must reach every list it stands in for, or a
+  ;; judge answering it exactly loses what the lists used to carry.
+  (let [aggregate {:id "order/aggregate" :sort :module}
+        claim     (fn [id] {:id id :about ["order/aggregate"] :statement id :evidence {:by :round}})
+        prompt    (verdict/build-prompt
+                   {:design   {:seq 3 :shape "s" :model {:elements [aggregate] :claims (mapv claim ["rounded-once" "half-even" "one-writer"])}
+                               :baseline {:seq 2 :relation :within}}
+                    :baseline {:seq 2 :format :baseline
+                               :model {:elements [aggregate] :claims [(claim "one-summing-path")]}}
+                    :findings [] :history [] :rounds 1})
+        answer    (-> template-answer
+                      (select-keys (remove #{"invariants_held" "invariants_unverified" "invariants_broken"
+                                             "load_bearing_held" "load_bearing_broken"}
+                                           (keys template-answer)))
+                      (assoc "claims" [{"id" "rounded-once" "status" "held"}
+                                       {"id" "half-even" "status" "unverified" "because" "slow suite"}
+                                       {"id" "one-writer" "status" "broken" "because" "f"}
+                                       {"id" "one-summing-path" "status" "held"}
+                                       {"id" "one-summing-path" "status" "broken" "because" "f"}]
+                             "verdict" "strained"))]
+    (is (= (set (keys answer)) (template-fields prompt)))
+    (let [v (-> (verdict/parse (fenced (json/generate-string answer)) 2 3)
+                ((var verdict/held-to-record) #{"rounded-once" "half-even" "one-writer"}
+                 #{"one-summing-path"} #{} #{})
+                (verdict/against-the-run a-run-holding-what-the-template-names
+                                         ["confirm the suite passes"] nil)
+                (#'verdict/with-advice [{:text "reconcile the badge" :since-seq 12}]))]
+      (is (every? v [:invariants-held :invariants-unverified :invariants-broken
+                     :load-bearing-held :load-bearing-broken]))
+      (is (= v (report/validate-event :design-verdict v))))))
 
 (deftest an-unknown-classification-is-still-dropped
   (let [v (verdict/parse
