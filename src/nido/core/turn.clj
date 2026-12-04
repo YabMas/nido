@@ -93,9 +93,10 @@
 (defn- path-part [s] (URLEncoder/encode (str s) StandardCharsets/UTF_8))
 
 (defn ^{:malli/schema [:=> [:cat :string :string :string] :string]} turn-dir
-  "The directory of turn `turn` of workstream `ws` under `root`."
-  [root ws turn]
-  (str (io/file root (path-part ws) (path-part turn))))
+  "The directory of turn `turn` of the stream keyed `stream` — a workstream's or a trigger run's —
+   under `root`."
+  [root stream turn]
+  (str (io/file root (path-part stream) (path-part turn))))
 
 (defn ^{:malli/schema [:=> [:cat :string :int] :string]} run-dir
   "The directory of run `n` of the turn whose directory is `tdir`: the run's handle."
@@ -190,7 +191,8 @@
                                          [:last-write-ms [:maybe :int]] [:asked? :boolean]]]]
                         [:unreadable [:vector [:map [:file :string] [:why :string]]]]]]}
   run-facts
-  "Turn `turn` of workstream `ws` under turns root `root`, as its directory holds it: the
+  "Turn `turn` of the stream keyed `stream` — a workstream's or a trigger run's — under turns root
+   `root`, as its directory holds it: the
    conversation the executor ran it in (nil where it kept none), and each run in run order — when
    it was launched, when its output was last written, and whether it ended asking. A run ended
    asking when the outcome kept for it is `asked`, or when a later run of the turn exists, since
@@ -198,8 +200,8 @@
    not read reads nil too and is named under :unreadable — its path in the turn's directory and
    why, \".\" for the directory itself when it exists and does not list — so a reader can say what
    it could not tell. It never throws."
-  [root ws turn]
-  (let [tdir (turn-dir root ws turn)
+  [root stream turn]
+  (let [tdir (turn-dir root stream turn)
         bad (atom [])
         ;; A directory that exists and does not list hides every run: named, never read as none.
         listed (let [d (io/file tdir)]

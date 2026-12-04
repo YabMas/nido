@@ -20,7 +20,8 @@
    "brian/ws-b" {:turns {"t-f" {:id "t-f" :unit "u-2" :status :failed :run 1 :started 0}
                          "t-x" {:id "t-x" :unit "u-2" :status :cancelled :run 1 :started 1}
                          "t-g" {:id "t-g" :unit nil :status :running :run 1 :started 2}}}
-   "run:nido/run-1" {:turns {"t-run" {:id "t-run" :unit "u-9" :status :completed :run 1 :started 0}}}
+   "run:nido/run-1" {:run {:id "run-1" :project "nido" :trigger "review-analysis"}
+                     :turns {"t-run" {:id "t-run" :unit "u-9" :status :completed :run 1 :started 0}}}
    "loop:nido/loop-1" {}})
 
 (defn- with-core [f]
@@ -42,15 +43,20 @@
         (f reqs))
       (finally (fs/delete-tree tmp)))))
 
-(deftest every-workstream-turn-with-its-facts
+(deftest every-workstream-and-run-turn-with-its-facts
   (with-core
     (fn [reqs]
       (let [ts (turns/turns)]
         (is (= [["brian" "ws-b" "t-f"] ["brian" "ws-b" "t-x"] ["brian" "ws-b" "t-g"]
-                ["nido" "ws-a" "t-c"] ["nido" "ws-a" "t-u"] ["nido" "ws-a" "t-r"]]
-               (mapv (juxt :project :ws :turn) ts))
-            "workstreams only — no run's or loop's — each in the order its turns started")
-        (is (= {"t-f" :failed "t-x" :cancelled "t-g" :running "t-c" :done "t-u" :asked "t-r" :running}
+                ["nido" "ws-a" "t-c"] ["nido" "ws-a" "t-u"] ["nido" "ws-a" "t-r"]
+                ["nido" nil "t-run"]]
+               (mapv (juxt :project (comp :ws :stream) :turn) ts))
+            "every workstream's and run's — no loop's — each in the order its turns started")
+        (testing "each turn names exactly one stream: a run's its run and trigger, a workstream's its id"
+          (is (= {:kind :run :run "run-1" :trigger "review-analysis"} (:stream (last ts))))
+          (is (= {:kind :ws :ws "ws-b"} (:stream (first ts)))))
+        (is (= {"t-f" :failed "t-x" :cancelled "t-g" :running "t-c" :done "t-u" :asked "t-r" :running
+                "t-run" :done}
                (into {} (map (juxt :turn :status)) ts))
             "the core's statuses mapped: completed done, an answered ask still running")
         (is (= {"t-c" nil "t-u" "u-1"} (select-keys (into {} (map (juxt :turn :unit)) ts) ["t-c" "t-u"])))
@@ -60,7 +66,7 @@
   (with-core
     (fn [_]
       (let [by (into {} (map (juxt :turn identity)) (turns/turns "ws-a"))]
-        (is (= #{"t-c" "t-u" "t-r"} (set (keys by))) "one workstream, by its id")
+        (is (= #{"t-c" "t-u" "t-r"} (set (keys by))) "one workstream, by its id — no run's")
         (is (= "conv-c" (get-in by ["t-c" :conversation])))
         (is (= [{:run 1 :launched-ms 100 :last-write-ms nil :asked? false}] (get-in by ["t-c" :runs])))
         (testing "a turn the core holds asked, or answered, ended its latest run asking"

@@ -43,8 +43,8 @@
 ;; ── owner-of, for each kind of conversation ─────────────────────────────────
 
 (def ^:private facts
-  {:turns    {"c-cond" {:project "nido" :ws "ws-1" :turn "t1" :unit nil}
-              "c-seat" {:project "nido" :ws "ws-1" :turn "t2" :unit "u1"}}
+  {:turns    {"c-cond" {:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t1" :unit nil}
+              "c-seat" {:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t2" :unit "u1"}}
    :launches {"c-judge" {:loop "L1" :launch "x1" :role :review-judge}}
    :loops    {"L1" {:loop "L1" :project "nido" :ws "ws-2" :kind :design}}
    :sessions {"c-person" {:conversation "c-person" :cwd "/w"
@@ -229,21 +229,29 @@
                                   :conversations (#'spend/agent-series span (- t1 (* 30 min)) (+ t2 min))))]
     (is (= 100 (reduce + (for [c (:conversations m) [[k _] n] (:tokens c) :when (= :input k)] n))))))
 
-(defn- spent-by-model
-  "The tokens of `kind` the model spends, by model, over passes a minute apart from 10:05, each run
-   after `steps`' next one changed the provider logs under `roots`, the series begun an hour before."
-  [roots kind steps]
+(defn- model-over-passes
+  "The model over passes a minute apart from 10:05, each run after `steps`' next one changed the
+   provider logs under `roots`, the series begun an hour before."
+  [roots steps]
   (let [ms    #(.toEpochMilli (java.time.Instant/parse %))
         t1    (ms "2026-12-01T10:05:00Z")
         ts    (map #(+ t1 (* % min)) (range (count steps)))
         pts   (doall (mapcat (fn [step t] (step) (nido.metrology.sample/agent-points roots nil t)) steps ts))
         span  {:tier :raw :before {}
                :series (update-vals (group-by (juxt :unit :metric :label) pts)
-                                    (fn [ps] (mapv #(select-keys % [:t :v]) ps)))}
-        m     (spend/model (input :window {:from (- t1 (* 30 min)) :to (+ (last ts) min) :tier :raw}
-                                  :since (- t1 (* 60 min))
-                                  :conversations (#'spend/agent-series span (- t1 (* 30 min)) (+ (last ts) min))))]
-    (apply merge-with + {} (for [c (:conversations m) [[k model] n] (:tokens c) :when (= kind k)] {model n}))))
+                                    (fn [ps] (mapv #(select-keys % [:t :v]) ps)))}]
+    (spend/model (input :window {:from (- t1 (* 30 min)) :to (+ (last ts) min) :tier :raw}
+                        :since (- t1 (* 60 min))
+                        :conversations (#'spend/agent-series span (- t1 (* 30 min)) (+ (last ts) min))))))
+
+(defn- figure-value [f] (if (map? f) (:value f) f))
+
+(defn- spent-by-model
+  "The tokens of `kind` the model spends, by model, over `steps`' passes (`model-over-passes`)."
+  [roots kind steps]
+  (let [m (model-over-passes roots steps)]
+    (apply merge-with + {} (for [c (:conversations m) [[k model] n] (:tokens c) :when (= kind k)]
+                             {model (figure-value n)}))))
 
 (defn- spent-over-passes
   "Every token of `kind` the model spends over `steps`' passes (`spent-by-model`)."
@@ -275,6 +283,53 @@
                            [#(spit f (claude-line "msg_U" 100 nil))
                             #(spit f (str (claude-line "msg_U" 100 nil) (claude-line "msg_U" 100 "a")
                                           (claude-line "msg_B" 10 "b")))])))))
+
+(def ^:private relabel-why #"counted spend moved between models or units, so its split by model and unit is approximate")
+
+(deftest a-pass-that-relabels-counted-spend-marks-its-split-approximate
+  ;; The decision on 6e6f4a64: where a relabel and fresh spend coincide, the split between models
+  ;; and units is told approximate; the family's total stays as it is.
+  (let [root (str (babashka.fs/create-temp-dir))
+        f    (str (babashka.fs/path root "-proj" "c.jsonl"))
+        _    (babashka.fs/create-dirs (babashka.fs/path root "-proj"))
+        m    (model-over-passes {:claude root}
+                                [#(spit f (claude-line "msg_U" 100 nil))
+                                 #(spit f (str (claude-line "msg_U" 100 nil) (claude-line "msg_U" 100 "a")
+                                               (claude-line "msg_B" 10 "b")))])
+        figs (mapcat (comp vals :tokens) (:conversations m))]
+    (testing "a counter fell (unknown to a) at the pass b spent at: every figure holding it says so"
+      (is (seq figs))
+      (is (every? #(re-find relabel-why (str (:partial %))) figs))
+      (is (every? #(re-find relabel-why (str (:partial %))) (vals (:tokens (first (:days m)))))
+          "a day's totals too"))
+    (testing "the family's total is unchanged"
+      (is (= 110 (reduce + (map figure-value figs))))))
+  (testing "a pass that relabels nothing marks nothing"
+    (let [root (str (babashka.fs/create-temp-dir))
+          f    (str (babashka.fs/path root "-proj" "c.jsonl"))
+          _    (babashka.fs/create-dirs (babashka.fs/path root "-proj"))
+          m    (model-over-passes {:claude root}
+                                  [#(spit f (claude-line "msg_A" 100 "a"))
+                                   #(spit f (str (claude-line "msg_A" 100 "a") (claude-line "msg_B" 10 "b")))])]
+      (is (= {[:input "a"] 100 [:input "b"] 10} (:tokens (first (:conversations m))))))))
+
+(deftest a-late-subagent-type-coinciding-with-new-spend-marks-the-split-approximate
+  ;; A late .meta.json moves the subagent's count to a unit of its type: the old unit's counter is
+  ;; carried, not fallen, so the move shows only as the family's counters rising by more than it
+  ;; spent — here while the parent spends msg_N at the same pass.
+  (let [root (str (babashka.fs/create-temp-dir))
+        dir  (babashka.fs/path root "-proj")
+        main (str (babashka.fs/path dir "c.jsonl"))
+        sub  (str (babashka.fs/path dir "c" "subagents" "agent-x.jsonl"))
+        _    (babashka.fs/create-dirs (babashka.fs/path dir "c" "subagents"))
+        m    (model-over-passes {:claude root}
+                                [#(do (spit main (claude-line "msg_P" 7)) (spit sub (claude-line "msg_S" 30)))
+                                 #(do (spit (clojure.string/replace sub #"\.jsonl$" ".meta.json") "{\"agentType\": \"Explore\"}")
+                                      (spit main (str (claude-line "msg_P" 7) (claude-line "msg_N" 3))))])
+        rows (:conversations m)]
+    (is (= 40 (reduce + (for [c rows [_ f] (:tokens c)] (figure-value f)))) "spent once")
+    (is (some #(re-find relabel-why (str (:partial %))) (mapcat (comp vals :tokens) rows))
+        "the pass's split between the parent and the subagent is approximate")))
 
 (deftest a-subagent-whose-type-arrives-late-is-spent-once
   (let [root (str (babashka.fs/create-temp-dir))
@@ -357,7 +412,7 @@
         c (conv "s" (vec (for [n (range 0 7)] [n (* 10 (inc n)) 0])) :first-message-at (at -90))
         m (spend/model (input :window {:from t0 :to (at 10) :tier :raw}
                               :conversations [c]
-                              :turns [{:project "nido" :ws "ws-1" :turn "t" :unit "u" :conversation "s"
+                              :turns [{:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t" :unit "u" :conversation "s"
                                        :status :done :runs []}]
                               :ledgers {"nido/ws-1" ledger}))
         by (:by-stage (first (:workstreams m)))]
@@ -395,7 +450,7 @@
                 {:seq 2 :kind :blocker :at (at 4) :answered-at (at 6)}]
         c (conv "w" [[1 10 1000] [2 20 2000] [3 20 2000] [5 30 3000] [7 30 3000]])
         m (spend/model (input :conversations [c]
-                              :turns [{:project "nido" :ws "ws-1" :turn "t" :unit nil :conversation "w"
+                              :turns [{:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t" :unit nil :conversation "w"
                                        :status :done :runs []}]
                               :ledgers {"nido/ws-1" ledger}))
         {:keys [span working waiting neither admission]} (:wall-clock (first (:workstreams m)))]
@@ -417,7 +472,7 @@
                                        :ended-at nil :status nil}]
                               :launches [(launch "x1" "a" 1 :first) (launch "x2" "b" 2 :first)
                                          (launch "x3" "c" 1 :stand-in)]
-                              :turns [{:project "nido" :ws "ws-1" :turn "t" :unit "u" :conversation "d"
+                              :turns [{:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t" :unit "u" :conversation "d"
                                        :status :failed :runs [{:launched-at t0 :last-write-at (at 2) :asked? false}]}]
                               :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}))
         w (:waste (first (:workstreams m)))]
@@ -428,7 +483,7 @@
 (deftest a-failed-turn-s-wall-clock-says-which-runs-record-no-last-write
   (let [wall (fn [runs]
                (let [m (spend/model (input :conversations [(conv "d" [[1 40 0]])]
-                                           :turns [{:project "nido" :ws "ws-1" :turn "t" :unit "u" :conversation "d"
+                                           :turns [{:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t" :unit "u" :conversation "d"
                                                     :status :failed :runs runs}]
                                            :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}))]
                  (:wall-ms (first (:waste (first (:workstreams m)))))))]
@@ -442,7 +497,7 @@
   (testing "the edge slots count only their part inside the window, as the workstream's split does"
     (let [m (spend/model (input :window {:from (+ t0 30000) :to (+ (at 1) 30000) :tier :raw}
                                 :conversations [(conv "a" [[1 10 1000]])]
-                                :turns [{:project "nido" :ws "ws-1" :turn "t" :unit nil :conversation "a"
+                                :turns [{:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t" :unit nil :conversation "a"
                                          :status :done :runs []}]
                                 :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}))]
       (is (= 30000 (get-in (first (:workstreams m)) [:wall-clock :working])))
@@ -455,7 +510,7 @@
                                 :passes [(+ d1 min)]
                                 :conversations [(conv "a" [] :points [{:at (+ d1 (* 2 min)) :tokens {[:input "m"] 10} :busy-ms 1000}]
                                                       :first-message-at (+ d1 90000))]
-                                :turns [{:project "nido" :ws "ws-1" :turn "t" :unit nil :conversation "a"
+                                :turns [{:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t" :unit nil :conversation "a"
                                          :status :done :runs []}]
                                 :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at (- d1 (* 60 min))}]}))
           day1 (first (:days m))]
@@ -463,7 +518,7 @@
       (is (= min (:working-ms day1))))))
 
 (deftest daily-totals-and-comparisons-carry-the-same-figures-on-both-sides
-  (let [turn (fn [ws c] {:project "nido" :ws ws :turn (str "t-" ws) :unit nil :conversation c :status :done :runs []})
+  (let [turn (fn [ws c] {:project "nido" :stream {:kind :ws :ws ws} :turn (str "t-" ws) :unit nil :conversation c :status :done :runs []})
         m (spend/model (input :conversations [(conv "a" [[1 10 0]]) (conv "b" [[2 25 0]] :first-message-at (at 1.5))]
                               :turns [(turn "ws-1" "a") (turn "ws-2" "b")]
                               :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]
@@ -496,7 +551,7 @@
   (let [in (input :conversations [(conv "a" [[1 10 1000] [2 20 2000]]) (conv "op" [[1 5 0]] :dir "/h/operator")
                                   (assoc (dissoc (conv "a/x" [[2 7 0]]) :dir) :kind :subagent :unit "agent/claude/a/Explore/x"
                                          :parent "a" :agent-type "Explore" :agent-id "x")]
-                  :turns [{:project "nido" :ws "ws-1" :turn "t" :unit "u" :conversation "a" :status :failed
+                  :turns [{:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t" :unit "u" :conversation "a" :status :failed
                            :runs [{:launched-at t0 :last-write-at (at 2) :asked? true}]}]
                   :sessions [{:conversation "op" :cwd "/h/operator" :owner {:kind :none}
                               :prompts [t0] :stops [(at 1)]}]
@@ -581,8 +636,8 @@
                   nido.platform.clutch/current (constantly [:clutch {:name "brian" :home root}])
                   nido.platform.project/list-projects (constantly {:nido {} :other {}})
                   nido.coordinator.record.turns/turns
-                  (fn [& _] [{:project "nido" :ws "ws-1" :turn "t1" :unit nil :status :done :conversation "conv-1" :runs []}
-                             {:project "other" :ws "ws-1" :turn "t2" :unit nil :status :done :conversation cx0 :runs []}])
+                  (fn [& _] [{:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t1" :unit nil :status :done :conversation "conv-1" :runs []}
+                             {:project "other" :stream {:kind :ws :ws "ws-1"} :turn "t2" :unit nil :status :done :conversation cx0 :runs []}])
                   nido.coordinator.record.records/loops
                   (fn [p] (if (= :other p)
                             {"L" {:loop {:kind :diff-review :started-at (iso (- now (* 60 min))) :ws "other/ws-2"}
@@ -616,7 +671,7 @@
         (is (= {:role :review-judge :project "other" :ws "ws-2" :loop "L" :launch "x"} (owner-of (str "codex/" cx1)))
             "a launch whose loop ended before the window still owns the spend placed in it"))
       (let [in (spend/gather root now {:from (- now (* 10 min)) :to now :project "nido" :ws "ws-1"})]
-        (is (= [["nido" "ws-1"]] (map (juxt :project :ws) (:turns in)))
+        (is (= [["nido" "ws-1"]] (map (juxt :project (comp :ws :stream)) (:turns in)))
             "a workstream is its project's: another project's ws-1 is not kept")
         (is (and (seq (:conversations in))
                  (every? #(= "conv-1" (or (:parent %) (:conversation %))) (:conversations in)))
@@ -639,7 +694,7 @@
 
 (deftest a-run-with-no-launch-time-makes-its-turn-s-waste-partial
   (let [m (spend/model (input :conversations [(conv "d" [[1 40 0]])]
-                              :turns [{:project "nido" :ws "ws-1" :turn "t" :unit "u" :conversation "d"
+                              :turns [{:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t" :unit "u" :conversation "d"
                                        :status :failed :runs [{:launched-at t0 :last-write-at (at 2) :asked? false}]}]
                               :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}
                               :unreadable [{:source "runs: nido/ws-1/t" :why "1 of its runs record no launch time"}]))]
@@ -649,9 +704,9 @@
 (deftest a-run-file-that-does-not-read-makes-its-turn-s-waste-duration-unavailable
   (let [run {:launched-at t0 :last-write-at (at 2) :asked? false}
         m (spend/model (input :conversations [(conv "d" [[1 40 0]])]
-                              :turns [{:project "nido" :ws "ws-1" :turn "t" :unit "u" :conversation "d"
+                              :turns [{:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t" :unit "u" :conversation "d"
                                        :status :failed :runs [run]}
-                                      {:project "nido" :ws "ws-1" :turn "t2" :unit "u" :conversation "d"
+                                      {:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t2" :unit "u" :conversation "d"
                                        :status :failed :runs [run]}]
                               :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}
                               :unreadable [{:source "runs: nido/ws-1/t" :why "run-2/launched does not read: denied"}]))
@@ -667,7 +722,7 @@
 (deftest waste-wall-clock-takes-the-window-s-coverage
   (let [m (spend/model (input :since (at 20)
                               :conversations [(conv "d" [[1 40 0]])]
-                              :turns [{:project "nido" :ws "ws-1" :turn "t" :unit "u" :conversation "d"
+                              :turns [{:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t" :unit "u" :conversation "d"
                                        :status :failed :runs [{:launched-at t0 :last-write-at (at 2) :asked? false}]}]
                               :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}))]
     (is (contains? (:wall-ms (first (:waste (first (:workstreams m))))) :unavailable)
@@ -739,7 +794,7 @@
                   (:unreadable (spend/gather root now {:from (- now (* 10 min)) :to now})))
             "a log whose unparsed lines left it no directory is still named unreadable"))
       (with-redefs [nido.coordinator.record.turns/turns
-                    (fn [& _] [{:project "nido" :ws "ws-old" :turn "t9" :unit nil :status :failed
+                    (fn [& _] [{:project "nido" :stream {:kind :ws :ws "ws-old"} :turn "t9" :unit nil :status :failed
                                 :conversation "c9" :runs [{:launched-ms nil :last-write-ms nil :asked? false}]}])]
         (let [in (spend/gather root now {:from (- now (* 10 min)) :to now})]
           (is (= [] (:turns in)) "a turn none of whose runs has a launch time meets no window")
@@ -765,7 +820,7 @@
     (is (= 75 (get-in m [:compare :sides 0 :waste-tokens [:input "m"]])) "and the side sums each once")))
 
 (deftest a-conductor-conversation-s-spend-is-split-among-its-turns
-  (let [turn (fn [id start] {:project "nido" :ws "ws-1" :turn id :unit nil :conversation "c" :status :done
+  (let [turn (fn [id start] {:project "nido" :stream {:kind :ws :ws "ws-1"} :turn id :unit nil :conversation "c" :status :done
                              :runs [{:launched-at (at start) :last-write-at (at (inc start)) :asked? false}]})
         m (spend/model (input :conversations [(conv "c" [[1 10 0] [5 30 0]])]
                               :turns [(turn "t1" 0) (turn "t2" 3)]
@@ -776,7 +831,7 @@
   (let [root  (str (babashka.fs/create-temp-dir))
         sroot (str (babashka.fs/path root "metrology"))
         now   (System/currentTimeMillis)
-        turn  (fn [id launched] {:project "nido" :ws "ws-1" :turn id :unit "u" :status :failed :conversation nil
+        turn  (fn [id launched] {:project "nido" :stream {:kind :ws :ws "ws-1"} :turn id :unit "u" :status :failed :conversation nil
                                  :runs [{:launched-ms launched :last-write-ms (+ launched min) :asked? false}]})]
     (nido.metrology.store/append! sroot {:kind :agents :at (- now (* 30 min)) :covered #{}
                                          :points (nido.metrology.sample/agent-points {} nil (- now (* 30 min)))})
@@ -823,7 +878,7 @@
 (deftest an-hour-s-spend-is-placed-at-its-last-pass-not-at-the-hour
   (let [h0 (* 3600000 (inc (quot t0 3600000)))
         m  (hourly-model h0 "h" [[(+ h0 (* 10 min)) 100] [(+ h0 (* 55 min)) 200]] (+ h0 min)
-                         :turns [{:project "nido" :ws "ws-1" :turn "t" :unit "u" :conversation "h" :status :done
+                         :turns [{:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t" :unit "u" :conversation "h" :status :done
                                   :runs [{:launched-at h0 :last-write-at (+ h0 (* 56 min)) :asked? false}]}]
                          :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at (- h0 (* 60 min))}
                                                 {:seq 2 :kind :baseline :at (+ h0 (* 30 min))}]})
@@ -859,7 +914,7 @@
     (is (= (* 3 min) (get-in (first (:workstreams m)) [:wall-clock :span])))))
 
 (deftest a-day-s-working-time-is-clipped-to-its-workstreams-lifetimes
-  (let [turn {:project "nido" :ws "ws-1" :turn "t" :unit nil :conversation "a" :status :done :runs []}
+  (let [turn {:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t" :unit nil :conversation "a" :status :done :runs []}
         day  (fn [ledger pts]
                (let [m (spend/model (input :conversations [(conv "a" [] :points pts :first-message-at t0)]
                                            :turns [turn] :ledgers {"nido/ws-1" ledger}))]
@@ -874,7 +929,7 @@
 
 (deftest a-waste-duration-reads-no-session-log
   (let [m (spend/model (input :conversations [(conv "d" [[1 40 0]])]
-                              :turns [{:project "nido" :ws "ws-1" :turn "t" :unit "u" :conversation "d"
+                              :turns [{:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t" :unit "u" :conversation "d"
                                        :status :failed :runs [{:launched-at t0 :last-write-at (at 2) :asked? false}]}]
                               :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}
                               :unreadable [{:source "sessions: z" :why "2 of its lines do not parse"}]))
@@ -957,3 +1012,156 @@
       (let [in (spend/gather root now {:from (- now (* 10 min)) :to now})]
         (is (some #(= "store /s" (:source %)) (:unreadable in)) "a pass bucket with no pass time is listed, not thrown")
         (is (valid? "SpendInput" in))))))
+
+;; ── the person's decisions at entry 128 ──────────────────────────────────────
+
+(deftest a-waste-duration-is-cut-to-the-window-as-its-tokens-are
+  (let [launch (fn [id round s e] {:loop "L" :launch id :conversation "b" :stage :judge :round round
+                                   :attempt :first :role :review-judge :started-at s :ended-at e
+                                   :outcome :answered})
+        m (spend/model (input :conversations [(conv "b" [[1 20 0]]) (conv "d" [[1 40 0]])]
+                              :loops [{:project "nido" :ws "ws-1" :loop "L" :kind :diff :started-at (at -30)
+                                       :ended-at nil :status nil}]
+                              :launches [(launch "x1" 1 (at -30) (at -20)) (launch "x2" 2 (at -5) (at 3))]
+                              :turns [{:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t" :unit "u" :conversation "d"
+                                       :status :failed
+                                       :runs [{:launched-at (at -10) :last-write-at (at 2) :asked? false}
+                                              {:launched-at (at 8) :last-write-at (at 15) :asked? false}]}]
+                              :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at (at -60)}]}))
+        by (into {} (map (juxt :ref :wall-ms)) (:waste (first (:workstreams m))))]
+    (is (= (* 3 min) (by "x2")) "a launch begun before the window counts from its start")
+    (is (= (* 4 min) (by "t")) "a turn's runs count their parts inside [0, 10): 2 and 2 minutes")))
+
+(defn- gather-with-a-lagging-hour
+  "What gather reads of conversation c over [from, to), as minutes from an hour h twenty days ago —
+   read from the 1h tier — with passes at h+10 and h+55 and, when `late?`, one at h+70 that the
+   1-minute tier holds and the hour tier has not aggregated yet."
+  [from-m to-m late?]
+  (let [root  (str (babashka.fs/create-temp-dir))
+        sroot (str (babashka.fs/path root "metrology"))
+        now   (System/currentTimeMillis)
+        hour  3600000
+        h     (* hour (quot (- now (* 20 86400000)) hour))
+        pass  (fn [t pts] {:kind :agents :at t :covered #{}
+                           :points (conj pts {:unit "agent-pass" :metric :agent/pass :t t :v t})})
+        conv  (fn [t n] [{:unit "agent/claude/c" :metric :agent/input-tokens :label "m" :t t :v n}
+                         {:unit "agent/claude/c" :metric :agent/busy-ms :t t :v 0}
+                         {:unit "agent/claude/c" :metric :agent/first-message-ms :t t :v (+ h (* 5 min))}])]
+    (nido.metrology.store/append! sroot (pass (- h (* 2 hour)) []))
+    (nido.metrology.store/append! sroot (pass (+ h (* 10 min)) (conv (+ h (* 10 min)) 100)))
+    (nido.metrology.store/append! sroot (pass (+ h (* 55 min)) (conv (+ h (* 55 min)) 300)))
+    (when late? (nido.metrology.store/append! sroot (pass (+ h (* 70 min)) (conv (+ h (* 70 min)) 350))))
+    ;; closes every minute to h+73 and the hours ending by then: the hour from h+60 stays open
+    (dotimes [_ 4] (nido.metrology.store/downsample! sroot (+ h (* 75 min))))
+    (with-redefs [nido.metrology.store/agent-store-root (constantly sroot)
+                  nido.platform.project/list-projects (constantly {:nido {}})
+                  nido.coordinator.record.turns/turns (constantly [])
+                  nido.coordinator.record.records/loops (constantly {})
+                  nido.coordinator.record.workstream/session-places (constantly [])
+                  nido.coordinator.record.workstream/list-ids (constantly [])
+                  nido.coordinator.record.session-events/conversation-logs (fn [& _] [])
+                  nido.platform.clutch/clutches (constantly [])]
+      (let [in (spend/gather root now {:from (+ h (* from-m min)) :to (+ h (* to-m min))})]
+        {:held-to (some-> (get-in in [:window :held-to]) (- h) (quot min))
+         :spent (get-in (spend/model in) [:conversations 0 :tokens [:input "m"]])}))))
+
+(deftest a-bucketed-window-says-it-lacks-the-passes-its-tier-has-not-aggregated
+  (testing "a pass the hour tier lacks makes a window reaching past its last bucket partial"
+    (let [{:keys [held-to spent]} (gather-with-a-lagging-hour 30 90 true)]
+      (is (= 60 held-to))
+      (is (= 200 (:value spent)))
+      (is (re-find #"the 1h tier holds no pass after .* spend placed after it is in no figure" (str (:partial spent))))))
+  (testing "a stretch no pass ran in is held whole"
+    (is (= {:held-to nil :spent 200} (gather-with-a-lagging-hour 30 90 false))))
+  (testing "a window ending inside what the tier holds is whole"
+    (is (= {:held-to nil :spent 200} (gather-with-a-lagging-hour 30 60 true)))))
+
+(deftest a-figure-wholly-past-what-its-tier-holds-is-unavailable
+  (let [m (spend/model (input :window {:from t0 :to (at 10) :tier :1m :held-to t0}
+                              :conversations [(conv "a" [[1 10 0]])]))]
+    (is (re-find #"the 1m tier holds no pass after"
+                 (str (get-in m [:conversations 0 :tokens [:input "*"] :unavailable]))))))
+
+(deftest gather-warns-of-untimed-runs-of-a-workstream-a-failed-turn-admitted
+  ;; ws-x's ledger is listed by no project, so only its failed turn that ran in the window brings
+  ;; it into the model; its other turn's untimed runs still make its wall clock say so.
+  (let [root  (str (babashka.fs/create-temp-dir))
+        sroot (str (babashka.fs/path root "metrology"))
+        now   (System/currentTimeMillis)]
+    (nido.metrology.store/append! sroot {:kind :agents :at (- now (* 20 min)) :covered #{}
+                                         :points (nido.metrology.sample/agent-points {} nil (- now (* 20 min)))})
+    (with-redefs [nido.metrology.store/agent-store-root (constantly sroot)
+                  nido.platform.project/list-projects (constantly {:nido {}})
+                  nido.coordinator.record.turns/turns
+                  (fn [& _] [{:project "nido" :stream {:kind :ws :ws "ws-x"} :turn "t1" :unit nil :status :failed :conversation "c1"
+                              :runs [{:launched-ms (- now (* 8 min)) :last-write-ms (- now (* 2 min)) :asked? false}]}
+                             {:project "nido" :stream {:kind :ws :ws "ws-x"} :turn "t2" :unit nil :status :done :conversation "c2"
+                              :runs [{:launched-ms nil :last-write-ms nil :asked? false}]}])
+                  nido.coordinator.record.records/loops (constantly {})
+                  nido.coordinator.record.workstream/session-places (constantly [])
+                  nido.coordinator.record.workstream/list-ids (constantly [])
+                  nido.coordinator.record.workstream/read-ws (constantly nil)
+                  nido.coordinator.record.session-events/conversation-logs (fn [] [])
+                  nido.platform.clutch/clutches (constantly [])]
+      (let [in (spend/gather root now {:from (- now (* 10 min)) :to now})]
+        (is (= ["t1"] (map :turn (:turns in))))
+        (is (some #(= {:source "runs: nido/ws-x/t2" :why "1 of its runs record no launch time"} %)
+                  (:unreadable in)))))))
+
+;; ── a trigger's run: its project's spend, no workstream's (the person's answer, entry 131) ──
+
+(def ^:private run-turn
+  {:project "nido" :stream {:kind :run :run "review-analysis-1" :trigger "review-analysis"} :turn "first"
+   :unit "review-analysis-1" :conversation "r" :status :failed
+   :runs [{:launched-at t0 :last-write-at (at 4) :asked? false}]})
+
+(deftest a-run-s-conversation-is-the-run-s-and-its-subagents-too
+  (let [facts {:turns {"r" run-turn} :launches {} :loops {} :sessions {} :clutches []}
+        o     (spend/owner-of (conv "r" []) facts)]
+    (is (= {:role :run :project "nido" :run "review-analysis-1" :trigger "review-analysis" :turn "first"} o))
+    (is (= o (spend/owner-of (conv "s" [] :kind :subagent :parent "r" :agent-type "Explore" :agent-id "x")
+                             (assoc facts :parents {"r" o})))
+        "a subagent of a run's conversation is the run's as it stands")))
+
+(deftest a-run-s-spend-is-its-project-s-in-a-row-of-its-own
+  (let [m (spend/model (input :conversations [(conv "r" [[1 30 0]]) (conv "w" [[1 5 0]])]
+                              :turns [run-turn
+                                      {:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t" :unit nil :conversation "w"
+                                       :status :done :runs [{:launched-at t0 :last-write-at (at 2) :asked? false}]}]
+                              :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}))]
+    (is (= [{:project "nido" :run "review-analysis-1" :trigger "review-analysis" :tokens {[:input "m"] 30}}]
+           (:runs m)))
+    (is (= {[:input "m"] 35} (:tokens (first (:days m)))) "the project's day holds its run's spend and its workstream's")
+    (is (= ["ws-1"] (map :ws (:workstreams m))) "a run is no workstream")
+    (is (= {[:input "m"] 5} (:tokens (first (:workstreams m)))))
+    (is (empty? (:waste (first (:workstreams m)))) "a failed run's turn is no workstream's waste")
+    (is (= {} (:tokens (:unattributed m))) "nor unattributed")))
+
+(deftest gather-keeps-a-run-s-turn-naming-its-run
+  (let [root  (str (babashka.fs/create-temp-dir))
+        sroot (str (babashka.fs/path root "metrology"))
+        now   (System/currentTimeMillis)]
+    (nido.metrology.store/append! sroot {:kind :agents :at (- now (* 20 min)) :covered #{}
+                                         :points (nido.metrology.sample/agent-points {} nil (- now (* 20 min)))})
+    (with-redefs [nido.metrology.store/agent-store-root (constantly sroot)
+                  nido.platform.project/list-projects (constantly {:nido {}})
+                  nido.coordinator.record.turns/turns
+                  (fn [& _] [{:project "nido" :stream {:kind :run :run "run-1" :trigger "sweep"} :turn "first"
+                              :unit "run-1" :status :failed :conversation "c1"
+                              :runs [{:launched-ms (- now (* 8 min)) :last-write-ms (- now (* 2 min)) :asked? false}
+                                     {:launched-ms nil :last-write-ms nil :asked? false}]
+                              :unreadable [{:file "run-2/outcome" :why "denied"}]}])
+                  nido.coordinator.record.records/loops (constantly {})
+                  nido.coordinator.record.workstream/session-places (constantly [])
+                  nido.coordinator.record.workstream/list-ids (constantly [])
+                  nido.coordinator.record.session-events/conversation-logs (fn [] [])
+                  nido.platform.clutch/clutches (constantly [])]
+      (let [in (spend/gather root now {:from (- now (* 10 min)) :to now})]
+        (is (= [{:kind :run :run "run-1" :trigger "sweep"}] (map :stream (:turns in))))
+        (is (= {} (:ledgers in)) "a run has no ledger to read")
+        (is (not-any? #(re-find #"^runs: " (:source %)) (:unreadable in))
+            "a run's turn holds no wait, so its run files are told of no workstream")
+        (is (valid? "SpendInput" in) "a run's turn is a TurnFact")
+        (let [m (spend/model in)]
+          (is (valid? "SpendModel" m) "and its row a SpendModel's")
+          (is (every? #(valid? "SpendOwner" (:owner %)) (:conversations m))))))))

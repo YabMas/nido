@@ -37,6 +37,16 @@
 
 (defn- iso [ms] (str (java.time.Instant/ofEpochMilli ms)))
 
+(defn- turn-ws
+  "The workstream id a TurnFact's stream names, or nil for a trigger run's turn."
+  [t]
+  (let [s (:stream t)] (when (= :ws (:kind s)) (:ws s))))
+
+(defn- turn-run
+  "A trigger run's turn's stream — {:kind :run :run :trigger} — or nil for a workstream's."
+  [t]
+  (let [s (:stream t)] (when (= :run (:kind s)) s)))
+
 (defn- series-state
   "How the store's agent series stand over [from, to): :none before they began (or when they never
    did), :partial when they began inside it, :whole when they cover it — with why, for the first two."
@@ -48,6 +58,28 @@
                                    "; spend before it is in no figure")]
     :else           [:whole nil]))
 
+(defn- tail-state
+  "How a bucketed tier's span, which holds no pass after `held-to` that a finer tier holds before
+   the window's end, covers [from, to): as `series-state` answers — :none wholly after it, :partial
+   reaching past it, :whole otherwise or with no `held-to`."
+  [held-to tier from to]
+  (let [why (fn [] (str "the " (name tier) " tier holds no pass after " (iso held-to)
+                        " that the store has read since; spend placed after it is in no figure"))]
+    (cond
+      (or (nil? held-to) (<= to held-to)) [:whole nil]
+      (<= held-to from)                   [:none (why)]
+      :else                               [:partial (why)])))
+
+(defn- coverage
+  "Series state `a` and `b` as one: :none when either is, saying why; else :partial saying every
+   reason either has; else :whole."
+  [[sa wa :as a] [sb wb :as b]]
+  (cond
+    (= :none sa)                         a
+    (= :none sb)                         b
+    (or (= :partial sa) (= :partial sb)) [:partial (str/join "; " (remove nil? [wa wb]))]
+    :else                                [:whole nil]))
+
 (defn- figure
   "`x` — a number, or a SpendFigure already saying what its records lack — as a SpendFigure under
    series state `st`: unavailable when either says so, partial saying every reason when either is."
@@ -58,6 +90,17 @@
     (map? x)                        (cond-> x (= :partial state) (update :partial str "; " why))
     (= :partial state)              {:value x :partial why}
     :else                           x))
+
+(defn- partial-for
+  "Figure `f` made partial for `why` as well: an unavailable one stays as it is."
+  [f why]
+  (cond (and (map? f) (:unavailable f)) f
+        (map? f)                        (update f :partial str "; " why)
+        :else                           {:value f :partial why}))
+
+(def ^:private relabelled
+  "Why a figure holding spend of a pass that moved counted spend between labels is partial."
+  "it holds spend of a pass at which counted spend moved between models or units, so its split by model and unit is approximate; the conversation family's total is exact")
 
 (defn- unavailable-tokens [why]
   (into {} (map (fn [k] [[k any-model] {:unavailable why}])) token-kinds))
@@ -137,7 +180,13 @@
    counter was left. That rise is dealt out over the units and models by what each counter rose
    by of its own, once what moved into it from a counter that fell is taken out (`own-rises`), so
    no event says more than its counter rose by and new spend keeps the model it was spent on. A
-   family with no totals spends what its counters rose by, less what they fell by."
+   family with no totals spends what its counters rose by, less what they fell by.
+
+   That dealing out is a reading, not a record: where counted spend moved between labels at this
+   pass — a counter fell, or the counters of a kind rose by more than the family spent of it, one
+   no longer read having handed what it held to another — no counters-only rule can tell which
+   label the new spend was on. Every event of such a pass is :moved, and the figures holding it
+   say their split by model and unit is approximate; the family's total stays exact."
   [changes total-changes]
   (let [nets (reduce (fn [m ch]
                        (reduce (fn [m [k d]] (update m [(:unit ch) k] (fnil + 0) d))
@@ -156,16 +205,21 @@
         shares (merge (into {} (mapcat (fn [kind] (own-rises (g-tok kind) (of #(and (vector? %) (= kind (first %)))))))
                             token-kinds)
                       (own-rises g-busy (of #{:busy})))
+        rose (fn [xs] (reduce + 0 (keep (fn [[_ d]] (when (pos? d) d)) xs)))
+        moved? (or (some (fn [[_ d]] (neg? d)) nets)
+                   (some (fn [kind] (> (rose (of #(and (vector? %) (= kind (first %))))) (g-tok kind))) token-kinds)
+                   (> (rose (of #{:busy})) g-busy))
         at (:at (first changes))
         from (some->> changes (keep :from) seq (apply min))]
     (for [unit (distinct (map :unit changes))
           :let [tk (into {} (keep (fn [[[u k] n]] (when (and (= u unit) (vector? k)) [k n]))) shares)
                 busy (get shares [unit :busy] 0)]
           :when (or (seq tk) (pos? busy))]
-      {:unit unit :at at :from from :tokens tk :busy-ms busy})))
+      (cond-> {:unit unit :at at :from from :tokens tk :busy-ms busy}
+        moved? (assoc :moved true)))))
 
 (defn- spend-events
-  "Every conversation's spend events — {:unit :at :from :tokens :busy-ms} — one per point in the
+  "Every conversation's spend events — {:unit :at :from :tokens :busy-ms [:moved]} — one per point in the
    window that spent anything, its family's spend at that pass dealt out (`family-events`), :from
    when the point it rose from was read, where it was."
   [conversations since]
@@ -199,11 +253,11 @@
   "Whose conversation `conversation` (an AgentSeries) is, from `facts` — {:turns :launches :loops
    :sessions :clutches :parents} keyed by conversation id (loops by loop id; :clutches as the
    SpendInput carries them; :parents the owners already decided, by conversation id). In this
-   order: the core turn that recorded it, as :conductor for a turn with no unit and :seat
-   otherwise; the loop launch that recorded it, as the role its record names; the session in whose
+   order: the core turn that recorded it, as :conductor for a workstream's turn with no unit,
+   :seat for one with a unit, and :run for a trigger run's turn; the loop launch that recorded it, as the role its record names; the session in whose
    home or worktree it ran, as :person; the clutch whose operator directory holds the directory
    its agent series names, as :operator; for a subagent, its parent's owner — as :specialist
-   when the parent's is a workstream's. Every other conversation is :unattributed, saying why."
+   when the parent's is a workstream's, as it stands when it is a run's, the operator's or none. Every other conversation is :unattributed, saying why."
   [{:keys [kind conversation parent agent-type dir] :as _conversation}
    {:keys [turns launches loops sessions clutches parents unreadable]}]
   (let [ws-owner? (fn [o] (contains? o :ws))]
@@ -215,7 +269,9 @@
                           :parent parent :agent-type agent-type}
           :else         po))
       (if-let [t (get turns conversation)]
-        {:role (if (:unit t) :seat :conductor) :project (:project t) :ws (:ws t) :turn (:turn t)}
+        (if-let [r (turn-run t)]
+          {:role :run :project (:project t) :run (:run r) :trigger (:trigger r) :turn (:turn t)}
+          {:role (if (:unit t) :seat :conductor) :project (:project t) :ws (turn-ws t) :turn (:turn t)})
         (if-let [l (get launches conversation)]
           (let [lp (get loops (:loop l))]
             (if lp
@@ -298,7 +354,7 @@
   [k marks turns sessions]
   (concat
    (for [m marks :when (= :blocker (:kind m))] [(:at m) (:answered-at m)])
-   (for [t turns :when (= k (str (:project t) "/" (:ws t)))
+   (for [t turns :when (and (turn-ws t) (= k (str (:project t) "/" (turn-ws t))))
          [r nxt] (map vector (:runs t) (concat (rest (:runs t)) [nil]))
          :when (and (:asked? r) (:last-write-at r))]
      [(:last-write-at r) (:launched-at nxt)])
@@ -411,11 +467,14 @@
 (defn- waste-items
   "The repeated or wasted spend nido's records name, whatever workstream it is of: every launch of
    a round after its loop's first, of a loop that timed out, every relaunch and stand-in, every
-   failed or cancelled turn — each listed once, under the first reason that holds, with the
+   failed or cancelled turn of a workstream — each listed once, under the first reason that holds, with the
    workstream key it is of, its loop for a launch, the conversation whose tokens it spent, and
-   :reads, the sources its wall clock is read from (`blocked-by`)."
-  [{:keys [launches loops turns unreadable]}]
-  (let [untimed  (into {} (keep (fn [{:keys [source why]}]
+   :reads, the sources its wall clock is read from (`blocked-by`). Its wall clock is cut to the
+   window, as its tokens are: a launch's or a run's part inside [from, to) alone."
+  [{:keys [launches loops turns unreadable window]}]
+  (let [{:keys [from to]} window
+        inside   (fn [s e] (max 0 (- (min e to) (max s from))))
+        untimed  (into {} (keep (fn [{:keys [source why]}]
                                   (when-let [[_ k] (re-matches #"runs: (.+)" source)]
                                     (when-let [[_ n] (re-find #"^(\d+) " why)] [k (parse-long n)]))))
                        unreadable)
@@ -434,17 +493,17 @@
         {:why why :ref (:launch l) :loop (:loop l) :key (str (:project lp) "/" (:ws lp)) :conversation (:conversation l)
          :reads #{:records}
          :wall-ms (if (:ended-at l)
-                    (- (:ended-at l) (:started-at l))
+                    (inside (:started-at l) (:ended-at l))
                     {:unavailable "the launch has not ended"})})
-      (for [t turns :when (#{:failed :cancelled} (:status t))]
+      (for [t turns :when (and (turn-ws t) (#{:failed :cancelled} (:status t)))]
         {:why (if (= :failed (:status t)) :failed-turn :cancelled-turn)
-         :ref (:turn t) :key (str (:project t) "/" (:ws t)) :conversation (:conversation t)
-         :reads #{:records [:run-file (str (:project t) "/" (:ws t) "/" (:turn t))]}
+         :ref (:turn t) :key (str (:project t) "/" (turn-ws t)) :conversation (:conversation t)
+         :reads #{:records [:run-file (str (:project t) "/" (turn-ws t) "/" (:turn t))]}
          :wall-ms (let [rs    (:runs t)
-                        lost  (get untimed (str (:project t) "/" (:ws t) "/" (:turn t)) 0)
+                        lost  (get untimed (str (:project t) "/" (turn-ws t) "/" (:turn t)) 0)
                         all   (+ (count rs) lost)
                         ended (filter :last-write-at rs)
-                        n     (reduce + 0 (map #(- (:last-write-at %) (:launched-at %)) ended))]
+                        n     (reduce + 0 (map #(inside (:launched-at %) (:last-write-at %)) ended))]
                     (cond
                       (zero? all)                {:unavailable "the turn records no run"}
                       (empty? ended)             {:unavailable "none of its runs records both a launch and a last write"}
@@ -471,8 +530,11 @@
    asked for; when the agent series began; and what could not be read. Reads no source."
   [{:keys [window since conversations turns loops launches sessions ledgers compare unreadable]
     :as input}]
-  (let [{:keys [from to tier]} window
-        st        (series-state since from to)
+  (let [{:keys [from to tier held-to]} window
+        ;; How the store's series cover a span: from the first :agents pass, and on a bucketed
+        ;; tier only up to the passes it has aggregated.
+        cover     (fn [a b] (coverage (series-state since a b) (tail-state held-to tier a b)))
+        st        (cover from to)
         g         (grain tier)
         ;; Every figure's availability is derived here from the sources it reads, and its
         ;; coverage from the series state of its span.
@@ -509,8 +571,10 @@
                               (assoc o :role (:role l) :project (:project lp) :ws (:ws lp)
                                      :loop (:loop l) :launch (:launch l))
                               o))
-        as-turn   (fn [o t] (assoc o :role (if (:unit t) :seat :conductor) :project (:project t)
-                                   :ws (:ws t) :turn (:turn t)))
+        as-turn   (fn [o t] (if-let [r (turn-run t)]
+                              {:role :run :project (:project t) :run (:run r) :trigger (:trigger r) :turn (:turn t)}
+                              (assoc o :role (if (:unit t) :seat :conductor) :project (:project t)
+                                     :ws (turn-ws t) :turn (:turn t))))
         ;; Each spend event placed with its owner: with the launch or turn of its conversation
         ;; that started latest before it — or, on the hourly tier, where the bucket's spend is
         ;; placed at its last pass and several of them ran since the pass before, dealt out to
@@ -548,24 +612,19 @@
                               (not= (stage-at m (or (:from e) (* g (quot (:at e) g)))) (stage-at m (:at e))))))
         approx    (fn [xs stages?]
                     (let [held (frequencies (keep :split xs))]
-                      (cond
-                        (some (fn [[[_ k] n]] (< n k)) held)
-                        "it holds a share of an hour's spend dealt evenly between the launches or turns that ran in it; approximate to the hour"
-                        (and stages? (some stage-moved? xs))
-                        "it holds an hour's spend in which the workstream's stage changed; approximate to the hour")))
+                      (some->> [(cond
+                                  (some (fn [[[_ k] n]] (< n k)) held)
+                                  "it holds a share of an hour's spend dealt evenly between the launches or turns that ran in it; approximate to the hour"
+                                  (and stages? (some stage-moved? xs))
+                                  "it holds an hour's spend in which the workstream's stage changed; approximate to the hour")
+                                (when (some :moved xs) relabelled)]
+                               (remove nil?) seq (str/join "; "))))
         ;; A figure over placed events: its tokens as the store holds them, read through the
         ;; sources it names, and partial where it splits one bucket's spend.
         ptoks     (fn [st sources xs & [stages?]]
                     (let [t   (toks st sources (sum-tokens xs))
                           why (approx xs stages?)]
-                      (if why
-                        (update-vals t #(cond (and (map? %) (:unavailable %)) %
-                                              (map? %) (update % :partial str "; " why)
-                                              :else {:value % :partial why}))
-                        t)))
-        ;; A conversation's own tokens are the store's alone; a figure that also needs the
-        ;; records to say whose they are reads those too.
-        tf        (fn [counts] (toks st #{:store} counts))
+                      (if why (update-vals t #(partial-for % why)) t)))
         wastes    (waste-items input)
         ;; A waste item's spend is the events placed with that launch or turn alone.
         waste-evs (fn [w] (filter (fn [e] (let [o (:owner e)]
@@ -579,12 +638,16 @@
         waste-row (fn [w] (-> (select-keys w [:why :ref])
                               (assoc :wall-ms (fig st (:reads w) (:wall-ms w)))
                               (assoc :tokens (ptoks st (waste-reads w) (waste-evs w)))))
+        ;; A conversation's own row reads the store alone, and says a relabel left its share of
+        ;; its family's spend approximate as every other figure holding that spend does.
         conv-rows (vec (for [c conversations
-                             :let [es (by-unit (:unit c))]]
+                             :let [es (by-unit (:unit c))
+                                   moved (when (some :moved es) relabelled)]]
                          {:unit (:unit c) :owner (owner (:unit c))
                           :started-at (:first-message-at c)
-                          :busy-ms (fig st #{:store} (reduce + 0 (map :busy-ms es)))
-                          :tokens (tf (sum-tokens es))}))
+                          :busy-ms (cond-> (fig st #{:store} (reduce + 0 (map :busy-ms es)))
+                                     moved (partial-for moved))
+                          :tokens (ptoks st #{:store} es)}))
         ws-keys   (->> (concat (keep #(ws-key (owner (:unit %))) conversations) (keys ledgers))
                        distinct sort)
         ws-evs    (memoize (fn [k] (filterv #(= k (ws-key (:owner %))) pevs)))
@@ -625,18 +688,19 @@
                        ;; and last-write times, so a turn's figure reads the workstream's runs.
                        :by-turn (grp #(:turn (:owner %)) false (conj owned [:runs k]))
                        :by-conversation (grp :unit false)
-                       :wall-clock (wall-clock-figures (if s0 (series-state since s0 (max s1 (inc s0))) st) split
+                       :wall-clock (wall-clock-figures (if s0 (cover s0 (max s1 (inc s0))) st) split
                                                        (or (blocked (conj owned [:ledger k] [:runs k]))
                                                            (when-not (seq marks) "its ledger was not read")))
                        :waste (mapv waste-row (filter #(= k (:key %)) wastes))}))
         ws-rows   (mapv ws-row ws-keys)
         of-role   (fn [pred] (filter #(pred (:owner %)) pevs))
+        ;; A project's day holds its workstreams' spend and its trigger runs'.
         days      (vec (for [[[p d] es] (sort-by key (group-by (fn [e] [(:project (:owner e)) (day-of (:at e))])
-                                                              (of-role :ws)))
+                                                              (of-role #(or (:ws %) (= :run (:role %))))))
                              :let [d0 (.toEpochMilli (.toInstant (.atStartOfDay (java.time.LocalDate/parse d) java.time.ZoneOffset/UTC)))
                                    a  (max from d0)
                                    b  (min to (+ d0 86400000))
-                                   dst (series-state since a b)
+                                   dst (cover a b)
                                    ;; Its working time: the union of its workstreams' working, each
                                    ;; clipped to its lifetime as its own row's is, within the day.
                                    kp (distinct (keep #(ws-key (:owner %)) es))
@@ -663,14 +727,14 @@
                                                     "its ledger was not read"))
                             (waste-tokens (filter #(= k (:key %)) wastes)))))
         range-side (fn [{a :from b :to :as sp}]
-                     (let [rst   (series-state since a b)
+                     (let [rst   (cover a b)
                            in?   #(and (<= a (:at %)) (< (:at %) b))
                            ;; Every moment from the workstreams' own splits, each inside its
                            ;; lifetime, as a day's working is.
                            split (split-of-labelled a b (mapcat ws-labels (keys ledgers)))
                            wasted (set (mapcat waste-evs wastes))]
                        (side sp
-                             (toks rst #{:store} (sum-tokens (filter in? evs)))
+                             (ptoks rst #{:store} (filter in? evs))
                              (wall-clock-figures rst split (blocked (conj owned [:ledger :any] [:runs :any])))
                              (ptoks rst (into owned (mapcat waste-reads wastes)) (filter #(and (in? %) (wasted %)) pevs)))))]
     (cond-> {:window window
@@ -679,6 +743,10 @@
              :workstreams ws-rows
              ;; The operator's conversations are told by the directory their agent series name and
              ;; the machine's clutches: no other record's loss touches this total.
+             ;; A trigger's run: its project's and no workstream's, a row of its own.
+             :runs (vec (for [[[p r tr] xs] (sort-by key (group-by (fn [e] (let [o (:owner e)] [(:project o) (:run o) (:trigger o)]))
+                                                                  (of-role #(= :run (:role %)))))]
+                          {:project p :run r :trigger tr :tokens (ptoks st owned xs)}))
              :operator {:tokens (ptoks st #{:store :clutches} (of-role #(= :operator (:role %))))}
              :unattributed {:tokens (ptoks st (conj owned :clutches) (of-role #(= :unattributed (:role %))))}
              :days days
@@ -836,6 +904,24 @@
       s
       (store/read-span root (* g (quot from g)) (* g (quot (+ to g -1) g)) {:tier (:tier s) :unit-prefix "agent"}))))
 
+(defn- held-to
+  "Where `span`, read from a bucketed tier, stops holding the passes the store has read: the end of
+   its newest pass bucket, when a finer tier holds a pass between that end and `to` — one the tier
+   has not aggregated yet — else nil. A stretch no pass ran in is held whole: nothing was read in
+   it to be missing."
+  [root span from to]
+  (when-not (= :raw (:tier span))
+    (let [k   ["agent-pass" :agent/pass nil]
+          end (or (some->> (get-in span [:series k]) seq (map :t) (apply max) (+ (grain (:tier span))))
+                  from)]
+      (when (and (< end to)
+                 (some (fn [tier]
+                         (some #(let [t (pass-at % :max)] (and (<= end t) (< t to)))
+                               (get-in (store/read-span root end to {:tier tier :unit-prefix "agent-pass"})
+                                       [:series k])))
+                       (if (= :1h (:tier span)) [:1m :raw] [:raw])))
+        end))))
+
 (defn- attempt
   "Run `f`, answering [value nil], or [nil {:source source :why …}] when it throws."
   [source f]
@@ -843,11 +929,11 @@
        (catch Throwable t [nil {:source source :why (or (ex-message t) (.getSimpleName (class t)))}])))
 
 (defn- turn-fact
-  "A core turn as a TurnFact, with ::untimed — how many of its runs record no launch time and so
+  "A core turn — its :stream a workstream's or a trigger run's — as a TurnFact, with ::untimed — how many of its runs record no launch time and so
    are no run of it — and ::unread — the files of its directory that did not read — for gather to
    list before the fact leaves it."
-  [{:keys [project ws turn unit status conversation runs unreadable]}]
-  {:project (str project) :ws ws :turn turn :unit unit :conversation conversation :status status
+  [{:keys [project stream turn unit status conversation runs unreadable]}]
+  {:project (str project) :stream stream :turn turn :unit unit :conversation conversation :status status
    :runs (vec (for [{:keys [launched-ms last-write-ms asked?]} runs :when launched-ms]
                 {:launched-at launched-ms :last-write-at last-write-ms :asked? (boolean asked?)}))
    ::untimed (count (remove :launched-ms runs))
@@ -1003,6 +1089,8 @@
                                    [[[] []] nil])
         convs (or convs [])
         [since e-since] (if span (attempt (str "store " sroot) #(first-pass sroot now)) [nil nil])
+        ;; A bucketed tier lags the passes it aggregates: what it does not hold yet is told.
+        [held e-held]   (if span (attempt (str "store " sroot) #(held-to sroot span from to)) [nil nil])
         ;; The conversations with spend placed in the window: a point before it alone is no spend
         ;; of it, and admits no record into it.
         conv-ids (set (keep #(when (seq (:points %)) (:conversation %)) convs))
@@ -1047,29 +1135,24 @@
         all-turns turns
         ran-in? (fn [t] (some #(and (< (:launched-at %) to) (< from (or (:last-write-at %) (:launched-at %))))
                               (:runs t)))
-        ;; A turn's runs that record no launch time are told of for every turn of a workstream in
-        ;; scope, before admission: a turn whose runs all lack one meets no window by them, and
-        ;; would leave with its warning.
-        untimed (keep #(when (and (pos? (::untimed %)) (ws-ok? (:project %) (:ws %))
-                                  (or (conv-ids (:conversation %)) (live (ws-key (:project %) (:ws %)))))
-                         {:source (str "runs: " (:project %) "/" (:ws %) "/" (:turn %))
-                          :why (str (::untimed %) " of its runs record no launch time")})
-                      (or turns []))
         ;; A turn or session of a live workstream is kept for the waits it holds even when its
         ;; conversation spent nothing the store holds.
-        turns   (filterv #(and (ws-ok? (:project %) (:ws %))
+        turns   (filterv #(and (ws-ok? (:project %) (turn-ws %))
                                (or (conv-ids (:conversation %))
                                    (and (#{:failed :cancelled} (:status %)) (ran-in? %))
-                                   (and (live (ws-key (:project %) (:ws %))) (asked-in? %))))
+                                   (and (live (ws-key (:project %) (turn-ws %))) (asked-in? %))))
                          (or turns []))
         ;; A turn whose directory holds a file that does not read is told of whatever it spent:
         ;; its conversation, unread, names whose tokens are whose — a record of every owner — and
         ;; a run's launch or outcome, unread, is that workstream's runs.
+        ;; A run's turn is the run's only one and holds no wait, so of its directory only the
+        ;; conversation it names is told: whose that conversation's tokens are.
         unread  (for [t (or all-turns [])
-                      :when (ws-ok? (:project t) (:ws t))
-                      {:keys [file why]} (::unread t)]
+                      :when (ws-ok? (:project t) (turn-ws t))
+                      {:keys [file why]} (::unread t)
+                      :when (or (turn-ws t) (= "claude-session-id" file))]
                   {:source (str (if (= "claude-session-id" file) "turns: " "runs: ")
-                                (:project t) "/" (:ws t) "/" (:turn t))
+                                (:project t) "/" (or (turn-ws t) (str "run:" (:run (turn-run t)))) "/" (:turn t))
                    :why (str file " does not read: " why)})
         turns   (mapv #(dissoc % ::untimed ::unread) turns)
         session-ws (fn [s] (when (= :session (get-in s [:owner :kind]))
@@ -1086,19 +1169,29 @@
         convs   (if (or ws project)
                   (filterv #(or (named (:conversation %)) (named (:parent %))) convs)
                   convs)
-        ws-keys (distinct (concat (map #(ws-key (:project %) (:ws %)) turns)
+        ws-keys (distinct (concat (keep #(when (turn-ws %) (ws-key (:project %) (turn-ws %))) turns)
                                   (map #(ws-key (:project %) (:ws %)) loops)
                                   (keep session-ws sessions)))
         ledgers (concat listed-ledgers (map read-ledger (remove live ws-keys)))
+        ;; A turn's runs that record no launch time are told of for every turn of a workstream the
+        ;; model gives a row — one whose span meets the window, or one a record admitted — read
+        ;; from every turn, before admission: a turn whose runs all lack one meets no window by
+        ;; them, and would leave with its warning.
+        in-scope (into live ws-keys)
+        untimed (keep #(when (and (pos? (::untimed %)) (turn-ws %) (ws-ok? (:project %) (turn-ws %))
+                                  (in-scope (ws-key (:project %) (turn-ws %))))
+                         {:source (str "runs: " (:project %) "/" (turn-ws %) "/" (:turn %))
+                          :why (str (::untimed %) " of its runs record no launch time")})
+                      (or all-turns []))
         tier    (or (:tier span) :raw)]
-    (cond-> {:window {:from from :to to :tier tier}
+    (cond-> {:window (cond-> {:from from :to to :tier tier} held (assoc :held-to held))
              :since since
              :passes (or passes [])
              :conversations convs
              :clutches (or clutches [])
              :turns turns :loops loops :launches launches :sessions sessions
              :ledgers (into {} (keep (fn [[k [v _]]] (when v [k v]))) ledgers)
-             :unreadable (vec (concat (remove nil? [e-root e-store e-parse e-since e-proj e-turns e-places e-sess e-clutches e-loops e-list])
+             :unreadable (vec (concat (remove nil? [e-root e-store e-parse e-since e-held e-proj e-turns e-places e-sess e-clutches e-loops e-list])
                                       unreadable
                                       untimed
                                       unread

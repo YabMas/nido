@@ -96,6 +96,7 @@
        (case role
          :operator     (str " of " (:clutch o))
          :unattributed (str " — " (:why o))
+         :run          (str " · " (:project o) " run " (:run o) " (" (:trigger o) ") turn " (:turn o))
          (str " · " (:project o) "/" (:ws o)
               (cond (:turn o) (str " turn " (:turn o))
                     (:loop o) (str " loop " (:loop o) " launch " (:launch o))
@@ -106,7 +107,7 @@
 
 (defn- render
   "SpendModel `m` as lines of text: every section the Spend page shows."
-  [{:keys [window since conversations workstreams operator unattributed days compare unreadable]}]
+  [{:keys [window since conversations workstreams runs operator unattributed days compare unreadable]}]
   (vec
    (concat
     [(str "Spend " (iso (:from window)) " → " (iso (:to window)) " · tier " (name (:tier window)))
@@ -120,6 +121,11 @@
     (tokens-lines "  " (:tokens operator))
     [(section "unattributed")]
     (tokens-lines "  " (:tokens unattributed))
+    (when (seq runs)
+      (cons (section "trigger runs")
+            (mapcat (fn [{:keys [project run trigger tokens]}]
+                      (cons (str "  " project " · " trigger " · run " run) (tokens-lines "    " tokens)))
+                    runs)))
     (mapcat (fn [{:keys [project ws tokens by-stage by-role by-turn wall-clock waste]}]
               (concat
                [(section (str project "/" ws))]

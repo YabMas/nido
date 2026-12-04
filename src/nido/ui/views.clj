@@ -3349,6 +3349,7 @@
        (case role
          :operator     (str " of " (:clutch o))
          :unattributed (str " — " (:why o))
+         :run          (str " · " (:project o) " · " (:trigger o) " · run " (:run o))
          (str " · " (:project o) "/" (:ws o)
               (cond (:turn o) (str " · turn " (:turn o))
                     (:loop o) (str " · loop " (:loop o))
@@ -3364,7 +3365,7 @@
 (defn ^{:malli/schema [:=> [:cat [:maybe :SpendModel]] :string]}
   spend-fragment
   "The Spend page's body, patched under #spend by its poll: the model's sections — the operator's
-   and the unattributed totals, each workstream's tokens by stage, role and turn, its wall clock
+   and the unattributed totals, each trigger run's under its project, each workstream's tokens by stage, role and turn, its wall clock
    split and its repeated or wasted spend, every conversation, the daily totals and a comparison —
    each partial or unavailable figure saying why. Nil while the model is still being read."
   [spend]
@@ -3373,7 +3374,7 @@
     [:div {:id "spend"}
      (if (nil? spend)
        [:p.ops-empty "Reading spend… the model is computed off the request, at most once a minute."]
-       (let [{:keys [window since conversations workstreams operator unattributed days compare unreadable]} spend]
+       (let [{:keys [window since conversations workstreams runs operator unattributed days compare unreadable]} spend]
          (list
           [:div.meta (str (spend-instant (:from window)) " → " (spend-instant (:to window))
                           " · tier " (name (:tier window)))]
@@ -3396,6 +3397,11 @@
           (spend-tokens-table (:tokens operator))
           [:h3 "Unattributed"]
           (spend-tokens-table (:tokens unattributed))
+          (when (seq runs)
+            (list [:h3 "Trigger runs"]
+                  (for [{:keys [project run trigger tokens]} runs]
+                    (list [:div.meta (str project " · " trigger " · run " run)]
+                          (spend-tokens-table tokens)))))
           (for [{:keys [project ws tokens by-stage by-role by-turn wall-clock waste]} workstreams]
             (list [:h3 (str project "/" ws)]
                   (spend-wall-clock wall-clock)
@@ -3411,7 +3417,7 @@
                                   (spend-tokens-table tokens)))))))
           [:h3 "Daily"]
           (if (empty? days)
-            [:p.meta "No workstream spend in this window."]
+            [:p.meta "No workstream or trigger-run spend in this window."]
             [:table
              [:tr [:th "day"] [:th "project"] [:th "working"] [:th "tokens"]]
              (for [{:keys [day project tokens working-ms]} days]
