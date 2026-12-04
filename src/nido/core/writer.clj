@@ -21,7 +21,7 @@
    decided, whatever its sender put there: a command that judges a lease (a review claim's take or
    renewal, a generation's opening) is judged at the time it is decided, not the time it was sent,
    so one that waited in the queue past a lease's end cannot revive it. A `:set-watch` is likewise
-   decided with the ids of the source instances the core holds as running (`d/stamped`), so a
+   decided with the ids of the source instances the core holds as running (`stamped`), so a
    watch on an event names only a source the intake host recorded running when it was set.
 
    Idle, the thread blocks on the queue and executes nothing."
@@ -48,6 +48,15 @@
 
 ;; ── deciding a batch ─────────────────────────────────────────────────────────
 
+(defn- stamped
+  "`command` as it is decided: with `:now` the writer's own clock, whatever its sender put there,
+   and a `:set-watch` with `:running-sources`, the ids `sources-state` (the core's
+   `d/sources-stream`) holds as running — a sender's own list is never read."
+  [command now sources-state]
+  (cond-> (assoc command :now now)
+    (= :set-watch (:command command))
+    (assoc :running-sources (vec (sort (:running-sources sources-state))))))
+
 (defn- decide-batch
   "Decide `pendings` in order against committed state, carrying each workstream's state forward
    through the batch. Answers {:entries [store batch entries] :answers [[pending outcome] ...]}."
@@ -61,7 +70,7 @@
           (let [st (or (get states ws) (store/state store ws))
                 srcs (when (= :set-watch (:command command))
                        (or (get states d/sources-stream) (store/state store d/sources-stream)))
-                [st' evs refused] (decide st (d/stamped command (clock) srcs))
+                [st' evs refused] (decide st (stamped command (clock) srcs))
                 o (if refused {:refused refused} {:events (vec evs)})]
             (-> acc
                 (assoc-in [:states ws] st')

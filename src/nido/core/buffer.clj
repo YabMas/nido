@@ -191,10 +191,16 @@
    decided — so a refusal committed under one attempt never answers a later one."
   [states ws state pos watch now]
   (let [on    (:on watch)
-        other (when (and (:ws on) (= :core (d/observer-of on)))
+        ;; Only a condition the core decides names another workstream (an :event names a source).
+        other (when (:ws on)
                 ;; a moment is the same moment whichever workstream names it
                 (or (get states (:ws on)) (when (= :time (:kind on)) {:state {} :pos 0})))
-        seen  (when other (d/condition-observed (:state other) on now))
+        ;; Decided over that workstream's state as over its own: the same condition without :ws,
+        ;; read there, short of any lapse — the lapse is this watch's, decided below.
+        seen  (when other
+                (:observed (d/watch-fires (:state other)
+                                          (-> watch (update :on dissoc :ws) (assoc :lapses-at Long/MAX_VALUE))
+                                          now)))
         fired (if seen
                 {:how :fired :observer :core :observed {:ws (:ws on) :pos (:pos other) :saw seen}}
                 (d/watch-fires state watch now))]
@@ -207,7 +213,7 @@
          :command (cond-> {:command :fire-watch :watch (:id watch) :how (:how fired)}
                     (:observer fired) (assoc :observer (:observer fired) :observed (:observed fired)))}))))
 
-(defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int] [:sequential :map]]} watch-fires
+(defn- fires-due
   "The keyed :fire-watch commands for every open watch among `states` ({ws {:state :pos}}, as last
    committed) that fires at epoch ms `now` — over its own workstream's state and the time, or over
    another workstream's state the buffer holds — each one the domain admits at `now`."
@@ -219,7 +225,7 @@
         :when (and f (nil? (nth (d/step state (assoc (:command f) :now now)) 2)))]
     f))
 
-(defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int] [:maybe :int]]} next-watch-in
+(defn- next-watch-in
   "Milliseconds from `now` until the earliest moment a watch among `states` ({ws {:state :pos}})
    can come to fire with no commit to announce it (`d/watch-next-due`), or nil when none can."
   [states now]
@@ -576,7 +582,7 @@
 
 ;; ── the conductor tools ──────────────────────────────────────────────────────
 
-(defn ^{:malli/schema [:=> [:cat :any] :any]} watch-condition
+(defn- watch-condition
   "A watch condition as a tool's JSON carries it, with its snake_case keys (`entry_kind`) named as
    the core's condition names them. Only the keys are renamed: the core parses the rest when the
    watch is set."
@@ -875,7 +881,7 @@
                                  ;; Every watch that fires now, over the states as committed —
                                  ;; on the commit that set it too, so one set while its condition
                                  ;; already holds fires at once.
-                                 (doseq [envelope (try (watch-fires @states (System/currentTimeMillis))
+                                 (doseq [envelope (try (fires-due @states (System/currentTimeMillis))
                                                        (catch Throwable e (log! "watches" e) nil))]
                                    (submit envelope))
                                  (let [owing (set (filter #(wake-owed? (:state (@states %)) max-failures) (keys @states)))]

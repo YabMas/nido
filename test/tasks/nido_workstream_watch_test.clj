@@ -26,7 +26,7 @@
         (testing "it is the same command the conductor's watch tool sends, by another setter"
           (let [tool ((get-in @#'buffer/tools ["watch" :command]) {:condition {:kind "review-claim-free"} :why "x"})]
             (is (= (dissoc tool :by :why) {:command :set-watch :on {:kind "review-claim-free"}}))
-            (is (= (:on w) (d/parse-condition (:on tool))) "and both are held as the same parsed condition"))))
+            (is (= (:on w) (#'d/parse-condition (:on tool))) "and both are held as the same parsed condition"))))
       (is (str/includes? (task/watch* opts) "w1") "with nothing else it lists the open watches")
       (let [inbox (:inbox (get @(:states c) "brian/ws-1"))]
         (is (str/includes? (task/watch* (assoc opts :withdraw "w1")) "nobody is woken"))

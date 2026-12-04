@@ -1041,7 +1041,7 @@
 (def ^{:malli/schema :string} sources-stream
   "The core's name for its own record of the source instances the intake host runs: a stream
    outside every workstream, holding only `:running-sources`, which the writer stamps onto every
-   `:set-watch`. It names no project, so no project's read returns it."
+   `:set-watch` as it stamps `:now`. It names no project, so no project's read returns it."
   "core:sources")
 
 (def ^:private session-statuses #{:none :ready :failed :stopped :destroyed :refused})
@@ -1087,7 +1087,7 @@
    :time              {:decided-by :core   :required [:at]               :optional [:ws]}
    :event             {:decided-by :intake :required [:source]           :optional [:filter]}})
 
-(defn ^{:malli/schema [:=> [:cat :any] [:maybe :map]]} parse-condition
+(defn- parse-condition
   "Condition `on` as the registry reads it — its kind and fields as keywords and values a watch
    holds — or nil when its kind is not registered or a field does not parse. The one place an
    untrusted condition becomes trusted."
@@ -1103,7 +1103,7 @@
   [on]
   (and (= :core (get-in watch-kinds [(:kind on) :decided-by])) (nil? (:ws on))))
 
-(defn ^{:malli/schema [:=> [:cat :map] :keyword]} observer-of
+(defn- observer-of
   "Who attests condition `on` when it is not the watching workstream's own: `:core` (the buffer,
    reading another workstream) for a core-decided kind, else the kind's observer."
   [on]
@@ -1119,7 +1119,7 @@
   [state unit]
   (first (filter #(and (readiness? (:on %)) (= unit (get-in % [:on :unit]))) (vals (:watches state)))))
 
-(defn ^{:malli/schema [:=> [:cat :map :map :int] [:maybe :map]]} condition-observed
+(defn- condition-observed
   "What workstream `state` shows of core-decided condition `on` at epoch ms `now` when it holds —
    a map saying what was seen — else nil. `on`'s :ws is not read: `state` is the workstream it is
    decided over."
@@ -1137,7 +1137,26 @@
     :time (when (>= now (:at on)) {:time (:at on)})
     nil))
 
-(defn ^{:malli/schema [:=> [:cat :map :map :int] [:maybe :map]]} watch-fires
+(def Watch
+  "A standing wait a workstream holds: wake its conductor when `:on` holds, or at `:lapses-at`.
+   Numbered by the fold (`:id`), set by `:by` with the words `:why`, its condition parsed by
+   `parse-condition` when it was set."
+  [:map
+   [:id :string]
+   [:on [:multi {:dispatch :kind}
+         [:review-claim-free [:map [:kind [:= :review-claim-free]] [:ws {:optional true} :string]]]
+         [:session [:map [:kind [:= :session]] [:unit :any] [:status :keyword]
+                    [:ws {:optional true} :string]]]
+         [:entry [:map [:kind [:= :entry]] [:entry-kind :keyword] [:after :int]
+                  [:ws {:optional true} :string]]]
+         [:time [:map [:kind [:= :time]] [:at :int] [:ws {:optional true} :string]]]
+         [:event [:map [:kind [:= :event]] [:source :string] [:filter :map]]]]]
+   [:why :string]
+   [:by :keyword]
+   [:set-at :int]
+   [:lapses-at :int]])
+
+(defn ^{:malli/schema [:=> [:cat :map Watch :int] [:maybe :map]]} watch-fires
   "Whether open watch `watch` fires on workstream `state` at epoch ms `now`, and how:
    {:how :fired :observed …} when its condition is one the core decides over that state and the
    time and it holds; else {:how :lapsed} once its lapse has come; else nil — and nil, short of the
@@ -1266,15 +1285,6 @@
     (not (and (sequential? sources) (every? #(and (string? %) (not (str/blank? %))) sources)))
     (refuse :sources-need-ids)
     :else (accept {:event :running-sources-recorded :sources (vec (sort (distinct sources)))})))
-
-(defn ^{:malli/schema [:=> [:cat :map :int [:maybe :map]] :map]} stamped
-  "`command` as the core decides it: with `:now`, the decider's own clock at the moment it decides,
-   whatever its sender put there; and a `:set-watch` with `:running-sources`, the ids the core
-   holds as running in `sources-state` (the `sources-stream`'s state) — its sender's never read."
-  [command now sources-state]
-  (cond-> (assoc command :now now)
-    (= :set-watch (:command command))
-    (assoc :running-sources (vec (sort (:running-sources sources-state))))))
 
 (defmethod decide :record-provision-attempt [state {:keys [unit attempt want]}]
   (cond

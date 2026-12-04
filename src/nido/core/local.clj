@@ -35,8 +35,11 @@
     (let [st (get-in c [:states ws] d/empty-state)
           ;; Decided at this core's own clock, as the writer decides (`nido.core.writer`): a
           ;; lease is judged at the time a command is decided, never the time its sender stamped.
-          [st' evs refused] (d/step st (d/stamped command (System/currentTimeMillis)
-                                                  (get-in c [:states d/sources-stream])))
+          [st' evs refused] (d/step st (cond-> (assoc command :now (System/currentTimeMillis))
+                                         ;; and a watch with the sources the core holds running
+                                         (= :set-watch (:command command))
+                                         (assoc :running-sources
+                                                (vec (sort (get-in c [:states d/sources-stream :running-sources]))))))
           o (if refused {:refused refused} {:events (vec evs)})]
       [(cond-> (assoc-in c [:outcomes key] o)
          (seq evs) (-> (assoc-in [:states ws] st')

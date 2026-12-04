@@ -13,8 +13,11 @@
     :command (do (swap! sent conj req)
                  (or (get @outcomes key)
                      (let [[s2 evs r] (d/step (get @states ws d/empty-state)
-                                              (d/stamped command (System/currentTimeMillis)
-                                                         (get @states d/sources-stream)))
+                                              ;; stamped as the writer stamps a command it decides
+                                              (cond-> (assoc command :now (System/currentTimeMillis))
+                                                (= :set-watch (:command command))
+                                                (assoc :running-sources
+                                                       (vec (get-in @states [d/sources-stream :running-sources])))))
                            o (if r {:refused r} {:events (vec evs)})]
                        (when-not r (swap! states assoc ws s2))
                        (swap! outcomes assoc key o)

@@ -485,9 +485,9 @@
         s     (step held {:command :set-watch :on {:kind :review-claim-free} :why "the review lets go"
                           :by :conductor :now t0})
         heard (count (:inbox s))]
-    (is (empty? (b/watch-fires {"p/ws" {:state s :pos 4}} (+ t0 10))) "nothing while the claim holds")
+    (is (empty? (#'b/fires-due {"p/ws" {:state s :pos 4}} (+ t0 10))) "nothing while the claim holds")
     (let [released (step s {:command :release-review-claim :run-id "r"})
-          [f & more] (b/watch-fires {"p/ws" {:state released :pos 5}} (+ t0 10))]
+          [f & more] (#'b/fires-due {"p/ws" {:state released :pos 5}} (+ t0 10))]
       (is (nil? more))
       (is (= "buffer/watch/p/ws/w1/fired/5" (:key f)))
       (let [fired (step released (assoc (:command f) :now (+ t0 11)))
@@ -502,9 +502,9 @@
             (is (str/includes? text "the review lets go"))
             (is (not (str/includes? text ":watch-fired")))))))
     (testing "a lease that ends fires it with no commit, keyed by the moment it ended"
-      (let [[f] (b/watch-fires {"p/ws" {:state s :pos 4}} (+ t0 60000))]
+      (let [[f] (#'b/fires-due {"p/ws" {:state s :pos 4}} (+ t0 60000))]
         (is (= "buffer/watch/p/ws/w1/fired/4/1060000" (:key f)))
-        (is (= 60001 (b/next-watch-in {"p/ws" {:state s :pos 4}} t0)))))))
+        (is (= 60001 (#'b/next-watch-in {"p/ws" {:state s :pos 4}} t0)))))))
 
 (deftest a-retried-session-coming-up-wakes-the-conductor
   (let [failed (-> unit-ws
@@ -512,11 +512,11 @@
                    (step {:command :record-provision-attempt :unit "u" :attempt "a1" :want :up})
                    (step {:command :record-provision-outcome :unit "u" :attempt "a1" :outcome :failed :detail "x"}))
         retried (step failed {:command :retry-provision :unit "u" :now t0})]
-    (is (empty? (b/watch-fires {"p/ws" {:state retried :pos 9}} (+ t0 1))))
+    (is (empty? (#'b/fires-due {"p/ws" {:state retried :pos 9}} (+ t0 1))))
     (let [up (-> retried
                  (step {:command :record-provision-attempt :unit "u" :attempt "a2" :want :up})
                  (step {:command :record-provision-outcome :unit "u" :attempt "a2" :outcome :done :cwd "/w"}))
-          [f] (b/watch-fires {"p/ws" {:state up :pos 11}} (+ t0 2))
+          [f] (#'b/fires-due {"p/ws" {:state up :pos 11}} (+ t0 2))
           fired (step up (assoc (:command f) :now (+ t0 2)))]
       (is (= :fire-watch (get-in f [:command :command])))
       (is (empty? (:watches fired)))
@@ -527,11 +527,11 @@
   (let [s (step unit-ws {:command :set-watch :on {:kind :entry :entry-kind :design-cleared :after 2 :ws "p/other"}
                          :why "the other design clears" :by :conductor :now t0})
         other (assoc d/empty-state :ledger [{:seq 3 :kind :design-cleared}])
-        [f] (b/watch-fires {"p/ws" {:state s :pos 4} "p/other" {:state other :pos 77}} (+ t0 1))]
+        [f] (#'b/fires-due {"p/ws" {:state s :pos 4} "p/other" {:state other :pos 77}} (+ t0 1))]
     (is (= "buffer/watch/p/ws/w1/fired/4/p/other@77" (:key f)))
     (is (= {:command :fire-watch :watch "w1" :how :fired :observer :core
             :observed {:ws "p/other" :pos 77 :saw {:entry 3 :entry-kind :design-cleared}}}
            (:command f)))
     (testing "a watch on another workstream still lapses"
-      (let [[f] (b/watch-fires {"p/ws" {:state s :pos 4}} (+ t0 d/default-lapse-ms))]
+      (let [[f] (#'b/fires-due {"p/ws" {:state s :pos 4}} (+ t0 d/default-lapse-ms))]
         (is (= :lapsed (get-in f [:command :how])))))))

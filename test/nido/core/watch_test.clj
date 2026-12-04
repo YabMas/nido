@@ -104,11 +104,10 @@
 (deftest an-event-watch-names-only-a-running-source
   (let [cmd {:command :set-watch :on {:kind :event :source "github:abc" :filter {:kind "pr-merged"}}
              :why "the PR merges" :by :conductor}]
-    (is (= :source-not-running (refusal ws (d/stamped cmd t0 nil))))
-    (is (= :source-not-running (refusal ws (d/stamped cmd t0 {:running-sources #{"slack-channel:x"}}))))
-    (testing "a sender's own list of running sources is never read"
-      (is (= :source-not-running (refusal ws (d/stamped (assoc cmd :running-sources ["github:abc"]) t0 nil)))))
-    (let [s (step! ws (d/stamped cmd t0 {:running-sources #{"github:abc"}}))]
+    ;; :running-sources is what the writer stamps from the core's sources stream (commit-test)
+    (is (= :source-not-running (refusal ws (assoc cmd :now t0))))
+    (is (= :source-not-running (refusal ws (assoc cmd :now t0 :running-sources ["slack-channel:x"]))))
+    (let [s (step! ws (assoc cmd :now t0 :running-sources ["github:abc"]))]
       (is (= {:kind :event :source "github:abc" :filter {:kind "pr-merged"}} (:on (only-watch s))))
       (is (= :not-its-observer (refusal s {:command :fire-watch :watch "w1" :how :fired :observer :core
                                            :observed {} :now t0}))))))
