@@ -323,7 +323,8 @@
    cleared slice slice-unlandable admits that record-drain places as the person's move
    (:slice-cleared — never one whose landing is under way, nor one nido lands on an autonomous
    drain), its close while its position is :drain-exhausted — never while a proposal is pending,
-   which places it at :recipe-proposed, nor on an autonomous drain, which nido closes — and, on a
+   which places it at :recipe-proposed, nor on an autonomous drain whose exit holds, which nido
+   closes at :drain-closing — and, on a
    drain whose autonomy lapsed with a newer recipe, the offer to run autonomously under the
    current version. None once the drain is closed: a closed drain owes no decision."
   [project w escs pending slices uncovered]

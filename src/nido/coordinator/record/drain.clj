@@ -241,20 +241,31 @@
       (zero? (:remaining census)) :drain-exhausted
       :else                       :draining)))
 
-(declare autonomous? landing-grants landing-requests landing-request-cap)
+(declare autonomous? landing-grants landing-requests landing-request-cap uncovered-residue)
+
+(defn- exit-holds?
+  "Whether drain `w`'s exit holds: its newest census reads zero and every residue item is covered
+   by a slice that stands landed (`ws/stands-landed?`)."
+  [w]
+  (let [c (newest-census w)]
+    (boolean (and c (zero? (:remaining c))
+                  (empty? (uncovered-residue w #(ws/stands-landed? (:project w) %)))))))
 
 (defn ^{:malli/schema [:=> [:cat :any] :keyword]}
   drain-position
   "Where drain `w` stands on the drain recipe — :recipe-proposed while a proposal is pending,
    otherwise its drain-standing, except that an exhausted drain the person made autonomous is
-   :drain-closing, nido's to close rather than the person's — read off its records alone. The one
-   reading of it: lane-pipeline places a drain by it and view-drains shows it."
+   :drain-closing, nido's to close rather than the person's, while its exit holds — every residue
+   item covered by a landed slice. An exhausted autonomous drain whose exit does not hold stays
+   :drain-exhausted, the person's to close as a supervised drain's is: nido cannot close it. Read
+   off its records and its slices'. The one reading of it: lane-pipeline places a drain by it and
+   view-drains shows it."
   [w]
   (let [standing (drain-standing w)]
     (cond
-      (seq (pending-proposals w))                                :recipe-proposed
-      (and (= :drain-exhausted standing) (autonomous? w))        :drain-closing
-      :else                                                      standing)))
+      (seq (pending-proposals w))                                              :recipe-proposed
+      (and (= :drain-exhausted standing) (autonomous? w) (exit-holds? w))      :drain-closing
+      :else                                                                    standing)))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :any] :keyword]}
   slice-position

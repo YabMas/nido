@@ -158,3 +158,19 @@
         (drain/revoke-autonomy! p d)
         (is (= :drain-exhausted (at d)))
         (is (some? (owes d)))))))
+
+(deftest an-exhausted-autonomous-drain-with-uncovered-residue-is-the-persons
+  ;; [positions-owed-by-mode] [stall-needs-you-as-error] — nido cannot close a drain whose residue no
+  ;; landed slice covers, so it comes back to the person as a supervised drain's close does.
+  (with-tmp
+    (fn [_]
+      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+            v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
+            c (drain/record-census! p d {:recipe v :remaining 1 :groups []})
+            s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c}) :nido)]
+        (drain/clear-slice! p d s [{:site "left" :disposition {:to :closing}}])
+        (drain/record-census! p d {:recipe v :remaining 0 :groups []})
+        (drain/grant-autonomy! p d)
+        (is (= :drain-exhausted (at d)) "its exit does not hold: not nido's to close")
+        (is (= :human (mode d)))
+        (is (some? (owes d)) "the person is owed its close, as on a supervised drain")))))

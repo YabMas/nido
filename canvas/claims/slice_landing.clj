@@ -14,7 +14,7 @@
             [canvas.coordinator.work :refer [coordinator-work core-resolve! read-gates]]))
 
 (Claim reviewed-slice-owes-the-persons-land
-  "A slice placed at :slice-reviewed or :slice-cleared has :land as its next move, owed by :person; whether its drain's coordinator cleared it decides only whether the person's Land is an override, never who owes the move. slice-position places a slice there only while its landing is not under way and, once cleared, only while its drain is supervised or nido's three landing requests on it are spent — as [positions-owed-by-mode] (canvas.claims.drain-autonomy) says; a slice whose held :merge grant's landing failed is placed there again."
+  "A slice placed at :slice-reviewed or :slice-cleared has :land as its next move, owed by :person; whether its drain's coordinator cleared it decides only whether the person's Land is an override, never who owes the move. slice-position places a slice there only while its landing is not under way and, once cleared, only while its drain is supervised or nido's three landing requests on it are spent — as [positions-owed-by-mode] (canvas.claims.drain-autonomy) says; a slice whose held :merge grant's landing failed is placed there again on those same terms, by the order [granted-slice-is-the-seats] states."
   {:about [status slice-position] :evidence "test"})
 
 (Claim a-slice-runs-a-recipe
@@ -34,7 +34,7 @@
   {:about [read-gates core-resolve! land!] :evidence "test"})
 
 (Claim granted-slice-is-the-seats
-  "A slice's held :merge grant never re-places it: coordinator-work places it where slice-position does, never at :land-granted. While its landing is under way — the person's grant or nido's, its landing not failed — it is at :slice-landing, the seat's move on its conductor's direction, owed by the agent and no landing; a cleared slice on an autonomous drain with fewer than three of nido's landing requests is at :slice-autonomous, nido's drain pass's move. The observation of either carries a deliberate wait — :landing-under-way at :slice-landing, :drain-pass at :slice-autonomous — so `of` reads neither stalled: neither raises a gate nor reaches Needs you, and neither is carded Wake."
+  "A slice's held :merge grant never re-places it: coordinator-work places it where slice-position does, never at :land-granted. slice-position places a slice neither landed nor closed by one order, the first case that holds deciding: while its landing is under way — the person's grant or nido's, its landing not failed — at :slice-landing, the seat's move on its conductor's direction, owed by the agent and no landing; else, a cleared slice on an autonomous drain with fewer than three of nido's landing requests, at :slice-autonomous, nido's drain pass's move; else at the slice's other positions. The observation of either carries a deliberate wait — :landing-under-way at :slice-landing, :drain-pass at :slice-autonomous — so `of` reads neither stalled: neither raises a gate nor reaches Needs you, and neither is carded Wake."
   {:about [coordinator-work of slice-position] :evidence "test"})
 
 (Claim slice-own-work-still-stalls
