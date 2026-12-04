@@ -522,15 +522,16 @@
   (is (not (str/includes? (:headline (analysis/payload (assoc a-design-run :amended-seq 16))) "amended since"))
       "an amendment a later round judged is not the unjudged head"))
 
-(deftest an-asked-run-shows-the-amenders-out-of-reach-question
-  ;; rag-benchmark: the amender's goal-served line stopped the run to ask a person, and the
-  ;; headline listed only the judge's three questions.
+(deftest an-asked-run-says-its-question-once
+  ;; design-loop-58992ad6: the amender's out-of-reach lines, already the run's :asks, were printed
+  ;; again under 'Asked of a person, by the amender', so the person read one question twice.
   (let [h (:headline (analysis/payload
-                      (assoc a-design-run :status :asked :asks "Q1?"
-                             :out-of-reach [{:claim "goal-served"
-                                             :because "do empty readings serve 'for every case'?"}])))]
-    (is (str/includes? h "Asked of a person: Q1?"))
-    (is (str/includes? h "Asked of a person, by the amender — no record it may write repairs goal-served: do empty readings serve 'for every case'?"))))
+                      (assoc a-design-run :status :asked
+                             :asks "[goal-served-c] do empty readings serve 'for every case'?"
+                             :out-of-reach [{:claim "[goal-served-c] do empty readings serve 'for every case'?"
+                                             :because "only a person scopes the done-when"}])))]
+    (is (= 1 (count (re-seq #"do empty readings serve" h))))
+    (is (not (str/includes? h "by the amender")))))
 
 (deftest a-split-over-a-persons-question-is-shown-beside-the-closing-ask
   ;; rag-raptor-index: the degraded-tree question survived only as a claim id in the Cap line.
@@ -694,8 +695,10 @@
       "a run ended before its repair by anything but the cap says what ended it")
   (let [h (:headline (analysis/payload (assoc a-design-run :status :max-iters
                                               :repair :amend :repaired? true :asks "q?")))]
-    (is (not (str/includes? h "owed —")) "an amendment the run made is not owed, only unread")
-    (is (str/includes? h "Will ask once repaired: q?") "and the question still waits on its reading")))
+    (is (not (str/includes? h "owed —")) "an amendment the run made is not owed")
+    ;; design-loop-58992ad6: the resurvey had run, and the ask still read as one nobody could answer.
+    (is (str/includes? h "Asked of a person: q?") "and its question is open now")
+    (is (not (str/includes? h "Will ask once repaired")))))
 
 (deftest a-diff-runs-envelope-keeps-its-fields-and-gains-a-headline
   (let [p (analysis/payload a-run)]

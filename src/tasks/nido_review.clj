@@ -2420,9 +2420,6 @@
       :repaired?        (boolean (seq later))
       ;; The entry that amendment became — the newest design, which no judge has read.
       :amended-seq      (some->> (seq (keep :appended-seq later)) (apply max))
-      ;; The amender's lines only a person can repair, which are what an :asked stop on them asks.
-      :out-of-reach     (when (= :asked (:status final))
-                          (not-empty (mapv #(select-keys % [:claim :because]) (:out-of-reach final))))
       :split-ask        (record/owed-split-ask final)
       :spent            (:spent final)
       :spent-awaiting   (record/awaiting-at-end final)

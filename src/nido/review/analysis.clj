@@ -458,9 +458,7 @@
    `amended-seq` is the entry that amendment became, named beside the judged one: the record entry
    is the superseded design, and the head of the ledger is one no judge has read.
 
-   `out-of-reach` is each `{:claim :because}` the amender said no record it may write repairs, which
-   is what an :asked stop on them stopped to ask; said under `Asked of a person`, since the judge's
-   `asks` does not hold it. `split-ask` is `nido.review.record/owed-split-ask`: the question a
+   `split-ask` is `nido.review.record/owed-split-ask`: the question a
    reading refuted an owed claim with, which the reading after it — whose `asks` is the closing
    one — does not carry.
 
@@ -476,7 +474,7 @@
   [{:keys [loop run-id status rounds launched judged amended unappended judge-unappended weakened unasked retreat-classes disputed
            record-seq still-broken amended-unjudged still-asked asks stood-in reviewed-project reviewed-session reviewed-ws-id
            machinery unrecorded spent spent-awaiting cap amend-prompt unreadable stale-at-start repair repaired?
-           amender continued subject variance readable-from moved-rounds amended-seq out-of-reach split-ask]
+           amender continued subject variance readable-from moved-rounds amended-seq split-ask]
     :as run}]
   (let [kind   (name loop)
         broken (seq (map name still-broken))
@@ -631,13 +629,11 @@
                                (when amender (str "Amender: " amender "\n"))
                                ;; A cleared run stops nobody, so this line is the only place its
                                ;; question surfaces outside the ledger.
+                               ;; The amender's lines only a person can repair reach the person as
+                               ;; the next judge's or the run's end's `asks`, so they are said here.
                                (when-not (str/blank? (str asks))
-                                 (str (if repair "Will ask once repaired: " "Asked of a person: ") asks "\n"))
-                               (when (seq out-of-reach)
-                                 (str "Asked of a person, by the amender — no record it may write repairs "
-                                      (str/join "; " (for [{:keys [claim because]} out-of-reach]
-                                                       (str claim ": " because)))
-                                      "\n"))
+                                 (str (if (and repair (not repaired?)) "Will ask once repaired: " "Asked of a person: ")
+                                      asks "\n"))
                                (when-let [{n :seq :keys [asks about]} split-ask]
                                  (str "Split over a person's question: "
                                       (if n (str "entry " n) "a reading") " refuted "

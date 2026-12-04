@@ -3192,8 +3192,11 @@
 
 (deftest a-line-the-amender-cannot-reach-joins-the-run-s-chain
   ;; detail-never-interrupts: the amend stage stops the run for no person's decision. A line it
-  ;; cannot repair joins the chain as a question, and the run goes on to its next judge.
-  (let [line     (assoc (check :goal-served :broken) :claim-ids ["one-row-per-content"])
+  ;; cannot repair joins the chain as a question, and the run goes on to its next judge. The line
+  ;; states the finding by its note, under the claim it is keyed to: design-loop-3699c0aa asked
+  ;; 'the judge found: goal-served — may it change so?', the note that held the repair left out.
+  (let [line     (assoc (check :goal-served :broken) :claim-ids ["one-row-per-content"]
+                        :note "two rows per content reach the index")
         [out _ decided]
         (with-amend {:writes (fn [p] (spit p (pr-str {:record a-design
                                                         :out-of-reach [{:finding 1 :because "the done-when says zero duplicates"}]})))}
@@ -3201,11 +3204,13 @@
     (is (nil? (:status out)) "the run goes on")
     (is (not= :escalate (:control out)))
     (is (empty? decided) "no ask is appended")
-    (is (= [{:finding line :key (record/design-finding-base-key line) :claim "goal-served"
+    (is (= [{:finding line :key (record/design-finding-base-key line)
+             :claim "[one-row-per-content] two rows per content reach the index"
              :because "the done-when says zero duplicates"}]
            (:out-of-reach out))
         "the report still shows the line itself")
-    (is (= ["goal-served — the done-when says zero duplicates"] (get-in out [:carry :amend-questions]))
+    (is (= ["[one-row-per-content] two rows per content reach the index — the done-when says zero duplicates"]
+           (get-in out [:carry :amend-questions]))
         "the line is a question for the next judge")
     (is (true? (:amended? out)) "what the amender could repair beside it is still appended"))
   (testing "and with nothing amended beside it"
@@ -3213,14 +3218,15 @@
                                       (ctx :findings [(check :goal-served :broken)] :record (decision :ask)))]
       (is (nil? (:status out)))
       (is (empty? decided))
-      (is (= ["goal-served — a ref to file"] (get-in out [:carry :amend-questions])))))
+      (is (= ["goal-served note — a ref to file"] (get-in out [:carry :amend-questions]))
+          "a finding keyed to no claim is stated by its note alone, never by its check's name")))
   (testing "and when the round stops the run on a refused append, for the run's end to reconcile"
     (let [[out] (with-amend {:append-throws? true
                              :writes (fn [p] (spit p (pr-str {:record (assoc a-design :effort :M)
                                                               :out-of-reach [{:finding 1 :because "a ref to file"}]})))}
                             (ctx :findings [(check :goal-served :broken)] :record (decision :ask)))]
       (is (some? (:status out)) "the refusal stops the run")
-      (is (= ["goal-served — a ref to file"] (get-in out [:carry :amend-questions]))))))
+      (is (= ["goal-served note — a ref to file"] (get-in out [:carry :amend-questions]))))))
 
 (deftest the-next-judge-is-handed-the-amend-stage-s-lines-as-questions
   ;; detail-never-interrupts: the next round's judge keeps or settles each line.
@@ -3546,6 +3552,21 @@
               (get-in out [:carry :amend-questions]))
         "the held move is a question in the run's chain, for the next judge and the run's end, as the claim's text and what the repair made of it")
     (is (empty? (get-in out [:carry :held-restored])) "and is not kept aside where neither reads it"))
+  (testing "what the judge found is stated by its note under the claim, never by the check's name"
+    ;; design-loop-1b2a6e15: 'the judge found: relation-honest — may it change so?', the note that
+    ;; held the finding and its repair left out of the question.
+    (let [dropped (-> asked-design
+                      (update-in [:model :claims] (fn [cs] (filterv #(not= "keyed-on-medium" (:id %)) cs)))
+                      (assoc :effort :M))
+          [out]   (with-redefs [record/answered (fn [& _] {:authored #{"keyed-on-medium"}})]
+                    (with-amend {:prev asked-design
+                                 :writes (fn [p] (spit p (pr-str {:record dropped})))}
+                                (ctx :findings [(assoc (check :relation-honest :broken) :claim-ids ["keyed-on-medium"]
+                                                       :note "medium is read twice on resolve")]
+                                     :record (decision :amend :checks [(check :relation-honest :broken)]))))
+          q       (first (filter #(str/includes? % "That repair drops") (get-in out [:carry :amend-questions])))]
+      (is (str/includes? q "the judge found: [keyed-on-medium] medium is read twice on resolve. That repair drops"))
+      (is (not (str/includes? q "relation-honest")))))
   (testing "the amender's own line about the held claim and the hold are one question, in the amender's words"
     (let [dropped (-> asked-design
                       (update-in [:model :claims] (fn [cs] (filterv #(not= "keyed-on-medium" (:id %)) cs)))

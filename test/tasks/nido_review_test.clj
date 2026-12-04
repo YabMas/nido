@@ -2942,8 +2942,9 @@
           "the analysis names the workstream the run judged, not a fresh reading of a restarting session"))))
 
 (deftest a-record-analysis-carries-what-an-asked-stop-owes-the-person
-  ;; The headline named the superseded entry and only the judge's questions: the amendment's entry
-  ;; and the amender's out-of-reach line were in the terminal ctx and never handed on.
+  ;; The headline named the superseded entry: the amendment's entry was in the terminal ctx and
+  ;; never handed on. The amender's out-of-reach line is not handed on beside the run's :asks, which
+  ;; carries it as the next judge's or the run's end's question (design-loop-58992ad6 printed it twice).
   (let [sent (atom nil)]
     (with-redefs [lifecycle/session-from-cwd (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] nil)
@@ -2956,7 +2957,7 @@
                                                    :claim "goal-served" :because "a scope decision"}]}
                                   {} {:run-id "r1"})
       (is (= 59 (:amended-seq @sent)) "the last round's amendment, not an earlier one a judge has read")
-      (is (= [{:claim "goal-served" :because "a scope decision"}] (:out-of-reach @sent))))))
+      (is (not (contains? @sent :out-of-reach))))))
 
 (deftest the-review-entry-keeps-which-content-each-layer-ended-at
   ;; The next run reads its stack against this. Without it a recut or a layer put back between

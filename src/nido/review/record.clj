@@ -6599,6 +6599,17 @@
   [f]
   (into [] (keep (comp not-empty str)) (or (seq (:claim-ids f)) [(:claim-id f)])))
 
+(defn- finding-said
+  "Finding `f` as a person reads it: what it found — its :claim, else the :note a derived check's
+   finding carries it in — after the claims it is keyed to (`named-ids`), `[a, b] text`. Never the
+   check's name, which says what was judged and not what was found. Nil when `f` states nothing and
+   names no claim."
+  [f]
+  (let [ids  (named-ids f)
+        text (some #(not-empty (str/trim (str %))) [(:claim f) (:note f)])]
+    (when (or (seq ids) text)
+      (str/trim (str (when (seq ids) (str "[" (str/join ", " ids) "] ")) text)))))
+
 (defn- refuted-ids
   "The claims a record finding refutes (`named-ids`). A gap (:blocks) refutes nothing, neither does
    a subject no reading could rule on (:unsettled), and neither does a :for-person finding: the
@@ -6860,9 +6871,7 @@
                                       [f {:key      (base-key f)
                                           ;; What `disputed-n` tells this defect from another under the key by.
                                           :sites    (vec (sort (sites f)))
-                                          :claim    (or (:claim f)
-                                                        (some-> (:check f) name)
-                                                        (str f))
+                                          :claim    (or (finding-said f) (str "finding " finding))
                                           :because  (str because)
                                           :evidence (vec (map str evidence))}])))
                                 entries)))]
@@ -12796,7 +12805,7 @@
 (defn- refused-move
   "`move` (`person-moves`, of `prev` against the refused amendment `record`) with what the person is
    shown of it: the claim's statement either side (:was, :now — nil when dropped) and the finding
-   that asked for the move, as :found and its :repair. That finding is the first `findings` line
+   that asked for the move, as :found (`finding-said`). That finding is the first `findings` line
    (numbered from 1) whose sweep in `swept` names the claim (`held-footprint`), else the first keyed
    to it; none when no line is."
   [move prev record findings swept stale-because]
@@ -12804,24 +12813,20 @@
         stmt   (fn [d] (some #(when (= id (:id %)) (design-check/claim-text (:statement %))) (model/claims d)))
         swept  (keep #(when (<= 1 % (count findings)) (nth findings (dec %)))
                      (:findings (held-footprint [id] swept stale-because)))
-        f      (or (first swept) (first (filter #(some #{id} (map slug (named-ids %))) findings)))
-        text   #(not-empty (str/trim (str %)))]
+        f      (or (first swept) (first (filter #(some #{id} (map slug (named-ids %))) findings)))]
     (cond-> (assoc move :was (stmt prev) :now (stmt record))
-      f (assoc :found (or (text (:claim f)) (some-> (:check f) name))
-               :repair (text (:needs f))))))
+      f (assoc :found (finding-said f)))))
 
 (defn- held-line
   "The :out-of-reach line asking the person about `move`, a claim a guard held and the round put
-   back (`refused-move`): the claim as they had it, what the judge found, the repair it proposed,
-   and what that repair made of the claim. `own`, an :out-of-reach line of the amender's naming
+   back (`refused-move`): the claim as they had it, what the judge found, and what the repair made
+   of the claim. `own`, an :out-of-reach line of the amender's naming
    the claim, says what the person must decide in its words and stands for that sentence.
    `canvas`, the declaration's text where canvas/ already stated the claim otherwise, and `stated`,
    the record's, ask which of the two stands."
-  [{:keys [id held was now found repair]} own canvas stated]
+  [{:keys [id held was now found]} own canvas stated]
   (let [whose (case held :granted "your grant holds" :authored "you wrote" "the intent scopes")
-        asked (str (when found (str "the judge found: " found))
-                   (when repair (str (when found " — ") "the repair it proposes: " repair))
-                   (when (or found repair) ". "))
+        asked (when found (str "the judge found: " found ". "))
         made  (if now
                 (str "That repair changes a claim " whose ", from \"" was "\" to \"" now "\"")
                 (str "That repair drops a claim " whose))]
