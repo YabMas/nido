@@ -26,6 +26,7 @@
    [nido.platform.clutch :as clutch]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
+   [nido.platform.test-slot :as test-slot]
    [nido.review.layers :as layers]
    [nido.review.stages :as stages]
    [nido.session.change :as change]
@@ -628,12 +629,18 @@
       (when-let [c (first (lines out))]
         (or (not-empty (jj-out dir "resolve" "--list" "-r" c)) "the arc")))))
 
+(def ^:private ^:dynamic *hold-env*
+  "The test slot's hold-env for the hold the landing runs under (`holding-slot`), handed to its
+   inner bb nido:test so that run starts under the landing's hold rather than waiting behind it."
+  {})
+
 (defn- run-tests
   "bb nido:test as a process in `dir` — narrowed to the test namespaces `tests` when given, the
    whole suite otherwise — acting for this process's clutch (`dir` lies outside its home, so it
-   would resolve none from its cwd); its exit code."
+   would resolve none from its cwd), under the landing's hold of the test slot; its exit code."
   [dir tests]
-  (:exit (apply p/shell {:dir (str dir) :continue true :extra-env (clutch/child-env)} "bb" "nido:test"
+  (:exit (apply p/shell {:dir (str dir) :continue true :extra-env (merge (clutch/child-env) *hold-env*)}
+                "bb" "nido:test"
                 (when tests [":namespaces" (pr-str (vec tests))]))))
 
 (defn- summary-paths
@@ -766,7 +773,7 @@
                   (refuse {:refused (str "origin did not take the push (" (name outcome) ")" (when detail (str ": " detail)))
                            :way-out "main probably moved: run it again, which lands onto the new main"}))))))))))
 
-(declare gate*)
+(declare gate* gate-held)
 
 (defn- not-the-mothership
   "nil when this process acts for the mothership or the legacy home, else the refusal gate! and
@@ -780,6 +787,25 @@
       (when-not (:mothership? c)
         {:refused (str "nido lands only from the mothership, and this is clutch " (:name c))
          :way-out "land from a session of the mothership's nido project"}))))
+
+(defn- holding-slot
+  "Call `f` holding the machine's test slot for a landing from `cwd`, saying `land · queued for the
+   test slot …`, and behind whom, while it waits, with the hold handed to the landing's inner test
+   run (`*hold-env*`). The slot is released when `f` returns or throws."
+  [cwd f]
+  (test-slot/with-slot
+    {:workstream (not-empty (System/getenv "NIDO_CORE_WS")) :worktree (str cwd) :command "bb nido:land"}
+    {:on-wait (fn [{:keys [ahead place waited-ms]}]
+                (step "queued for the test slot"
+                      (when ahead
+                        (str " behind " (:command ahead) " in " (:worktree ahead)
+                             (when-let [w (:workstream ahead)] (str " (" w ")"))
+                             " since " (java.time.Instant/ofEpochMilli (:since ahead))))
+                      " · place " place " · waited " (quot waited-ms 1000) "s"))}
+    (fn [hold]
+      (step "holding the test slot")
+      (binding [*hold-env* (test-slot/hold-env hold)]
+        (f)))))
 
 (defn ^{:malli/schema [:=> [:cat :string [:? :string]] :map]}
   gate!
@@ -808,15 +834,25 @@
    recorded on is the caller's.
 
    Before anything else it refuses unless the clutch it runs for is the mothership — or the legacy
-   home on a machine not yet adopted — which alone holds the nido project and lands nido's main."
-  ([cwd] (or (not-the-mothership) (gate* cwd nil)))
-  ([cwd rev] (or (not-the-mothership) (gate* cwd rev))))
+   home on a machine not yet adopted — which alone holds the nido project and lands nido's main.
+   Then, before it fetches, it takes the machine's test slot (`holding-slot`), waiting its turn
+   behind any suite or landing that holds it, and holds it until origin has answered its push or it
+   refuses; its inner bb nido:test runs under that hold. No other landing on the machine pushes
+   main between this one's fetch and its push. What the caller does after — recording the landing,
+   putting the services onto it — runs with the slot released."
+  ([cwd] (or (not-the-mothership) (gate-held cwd nil)))
+  ([cwd rev] (or (not-the-mothership) (gate-held cwd rev))))
+
+(defn- gate-held
+  [cwd rev]
+  ;; The target is read before the first `land ·` line — a wait for the slot prints one — so
+  ;; nothing written after it reaches the arc.
+  (let [target (change/one-commit cwd (or rev (change/tip-of "@")))]
+    (holding-slot cwd #(gate* cwd rev target))))
 
 (defn- gate*
-  [cwd rev]
-   ;; The target is read before the first `land ·` line, so nothing written after it reaches the arc.
+  [cwd rev target]
    (let [named?  (some? rev)
-         target  (change/one-commit cwd (or rev (change/tip-of "@")))
          _       (step "fetching origin")
          fetched (jj/jj! cwd "git" "fetch")]
      (cond

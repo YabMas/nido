@@ -10,6 +10,7 @@
             [canvas.platform.admission :as admission]
             [canvas.platform.project :as project]
             [canvas.platform.test-slot :as test-slot]
+            [canvas.tasks.nido-land :as nido-land]
             [canvas.tasks.nido-test :as nido-test]))
 
 
@@ -60,3 +61,7 @@
 (Claim test-verb-dispatch
   "`bb nido:test` does exactly one of six things, in order: in a suite child, run its shard; given `--`, run the argv after it holding the slot, with hold-env's environment added to its own, and exit with its exit code; given :only or :namespaces, run that narrowed selection of nido's own suite of the loaded tree without the slot; given :suite :own, run nido's own full suite of the loaded tree holding the slot; run from a session worktree or session home of any project, nido's own included, run that session's project's :test-command for that session holding the slot, with hold-env's environment added to its own — an argv as a process in the session's worktree, a project-command by run-command-in-session! for that session, with its declared :checkout and with hold-env's environment handed to it to add — refusing by name, with exit 2 and running nothing, when the project declares none or test-command answers an error; otherwise, outside every session, run nido's own full suite of the loaded tree holding the slot. Whether a hold is live decides only whether the run waits, never which of these it does."
   {:about [nido-test/nido-test nido-test/run] :evidence "round"})
+
+(Claim land-holds-slot
+  "gate! takes the slot after its mothership check and before it fetches, prints `land · queued for the test slot …` while it waits, and holds it until origin has answered its push or it refuses, releasing it before the landing is recorded and the services are put onto it; its inner bb nido:test runs with hold-env's environment, so it runs under that hold and never waits on it. No other bb nido:land on the machine pushes main between a landing's fetch and its push."
+  {:about [nido-land/nido-land nido-land/gate!] :evidence "round"})

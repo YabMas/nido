@@ -11,6 +11,7 @@
             [babashka.http-client :as http]
             [nido.platform.process :as proc]
             [nido.test.repos :as repos]
+            [nido.platform.test-slot :as test-slot]
             [tasks.nido-land :as land]))
 
 ;; ── a real repository with a real origin ─────────────────────────────────────
@@ -117,6 +118,40 @@
     (is (= sealed (rev wt "@-")) "a named revision leaves the worktree's commits where they were")
     (is (fs/exists? (fs/path wt "late.txt")) "the late edit is still in the worktree")
     (is (= #{"default"} (workspaces wt)) "the landing's workspace is forgotten")))
+
+(deftest a-landing-holds-the-test-slot-from-before-its-fetch-to-its-push
+  ;; The slot here is the suite child's own (NIDO_TEST_SLOT_ROOT), never the machine's. Another
+  ;; holder has it first: the landing waits, saying so, fetches nothing meanwhile, and once
+  ;; admitted hands its hold to its inner test run.
+  (let [wt       (repo!)
+        before   (rev wt "main@origin")
+        release  (promise)
+        held     (promise)
+        other    (future (test-slot/with-slot {:worktree "/elsewhere" :command "a suite"} {}
+                                              (fn [_] (deliver held true) @release)))
+        _        @held
+        handed   (atom nil)
+        out      (java.io.StringWriter.)
+        landing  (future
+                   (binding [*out* out]
+                     (with-redefs [land/run-tests (fn [_ _] (reset! handed (deref #'land/*hold-env*)) 0)
+                                   land/run-check (fn [_ _] 0)]
+                       (land/gate! wt))))]
+    (try
+      (is (loop [n 0]
+            (cond (str/includes? (str out) "land · queued for the test slot behind a suite in /elsewhere") true
+                  (> n 250) false
+                  :else (do (Thread/sleep 20) (recur (inc n)))))
+          (str "the landing says whom it waits behind: " out))
+      (is (not (str/includes? (str out) "fetching origin")) "and fetches nothing while it waits")
+      (deliver release true) @other
+      (let [result (deref landing 120000 nil)]
+        (is (:landed result) (str out))
+        (is (not= before (rev wt "main@origin")))
+        (is (str/includes? (str out) "land · holding the test slot"))
+        (is (seq (get @handed "NIDO_TEST_SLOT_LEASE")) "its inner bb nido:test runs under its hold")
+        (is (= [] (#'test-slot/read-records)) "and the slot is released once the push is answered"))
+      (finally (deliver release true)))))
 
 (deftest a-landing-named-no-revision-brings-the-worktree-onto-main
   (let [wt (repo!)
