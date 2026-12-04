@@ -212,10 +212,12 @@
 
 (defn- owed-wanted?
   "Whether a conductor turn on `state` is told what the recipe owes, read off the pipeline: the
-   recipe runs and the design is cleared. Before clearance `code-held` already says it, from the
-   index alone."
+   recipe runs and the design is cleared — before clearance `code-held` already says it, from the
+   index alone — or its ledger records a landing, which can have been refused whether or not the
+   recipe runs: a refused landing is placed off the ledger alone (`recipe-lines`)."
   [state]
-  (boolean (and (recipe-running? state) (not (d/code-held state)))))
+  (boolean (or (and (recipe-running? state) (not (d/code-held state)))
+               (some #(= :landing (:kind %)) (:ledger state)))))
 
 (def ^:private nido-verb "bb --config ~/Code/nido/bb.edn")
 
@@ -345,14 +347,18 @@
 
 (defn- recipe-lines
   "Where nido's recipe stands on the workstream, as the conductor is told it. `owed` is what
-   `bb nido:owed` answered for it, or nil when it was not asked or could not be read."
+   `bb nido:owed` answered for it, or nil when it was not asked or could not be read. A refused
+   landing (`owed` at :landing-refused) is told whether or not the recipe runs: it is placed off
+   the ledger alone, under a Land the person may have pressed on a workstream the recipe left."
   [state owed]
   (let [l        (:ledger state)
         kinds    (set (map :kind l))
-        recorded (filter kinds [:intent :baseline :design :design-cleared])]
+        recorded (filter kinds [:intent :baseline :design :design-cleared])
+        refused  (when (= :landing-refused (:at owed))
+                   [(refusal-direction owed (contains? (:grants state) :merge))])]
     (cond
       (not (recipe-running? state))
-      ["Recipe: not running on this workstream; unit turns may change code."]
+      (into ["Recipe: not running on this workstream; unit turns may change code."] refused)
 
       (d/code-held state)
       [(str "Recipe: running, and the design is NOT cleared"

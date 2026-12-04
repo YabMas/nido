@@ -673,7 +673,9 @@
     {:closed?    (boolean closed?)
      :band       band
      :owed-by    (:owed-by facts)
-     :activated? (boolean (:activated? facts))
+     ;; A refused landing owes its moves whether or not the recipe runs: the ledger alone places
+     ;; it, under a Land the person may have pressed after taking the recipe off.
+     :activated? (boolean (or (:activated? facts) (= :landing-refused (get-in facts [:position :at]))))
      :at         (get-in facts [:position :at])
      ;; A Land the person makes — a candidate's, or a landable change's whose review did not
      ;; pass. A Land the core already holds as a grant (placed :land-granted) is the seat's move, owed by an agent: no landing.
@@ -2265,7 +2267,8 @@
   "Whether held core entry `cw` could be stalled, read off the core's state alone, so a reading
    of stalls builds rows only for these: open, the core doing nothing and owed nothing on it, and
    either the recipe running on it as status reads it (`pipeline/activated?`, over its ledger
-   index) or an open unit nobody holds. The row built from its records says whether it is."
+   index), a landing on that index, or an open unit nobody holds. The row built from its records
+   says whether it is."
   [cw]
   (let [st (:state cw)]
     (boolean
@@ -2274,6 +2277,8 @@
           (not (:discarded? st))
           (nil? (domain/activity st))
           (or (pipeline/activated? {:entries (:ledger st)})
+              ;; A landing that may have been refused owes moves whether or not the recipe runs.
+              (some #(= :landing (:kind %)) (:ledger st))
               (some #(and (= :open (:status %)) (not (:held? %))) (vals (:units st))))))))
 
 (defn- stall-gates
@@ -4357,11 +4362,17 @@
       (and (or at (not= :reply action-id)) (not= at n)) {:decision :option-stale}
       (nil? answer) {:decision :core-refused :because "an answer needs a choice or words"}
       :else
-      (do (cws/append-entry! p ws-id {:kind :blocker-answered}
-                             (pr-str {:format :blocker-answered :blocker-seq n :summary answer}))
-          (doseq [g (distinct (mapcat :grants chosen))]
-            (wcore/act! p ws-id {:command :give-grant :grant g :by "person"}))
-          {:decision :answered-unresumed}))))
+      ;; Owed again under the append lock that writes the answer, so two answers read against the
+      ;; same blocker never both land, and none lands on a blocker answered since.
+      (if (cws/appending! p ws-id
+                          (fn [{:keys [append!]}]
+                            (when (= n (pipeline/owed-blocker p ws-id))
+                              (append! {:kind :blocker-answered}
+                                       (pr-str {:format :blocker-answered :blocker-seq n :summary answer})))))
+        (do (doseq [g (distinct (mapcat :grants chosen))]
+              (wcore/act! p ws-id {:command :give-grant :grant g :by "person"}))
+            {:decision :answered-unresumed})
+        {:decision :option-stale}))))
 
 (defn- renewal-notice!
   "Post workstream `ws-id`'s conductor the notice of the :landing :renewed at seq `n` — the
@@ -4432,7 +4443,16 @@
       (not= (click-seq payload) (:placed-by pos)) {:decision :option-stale}
 
       :else
-      (notice! (cws/append-entry! p ws-id {:kind :landing} (pr-str {:format :landing :step :renewed}))))))
+      ;; Decided again under the append lock that writes it, so a click read against a ledger a
+      ;; newer refusal or renewal has moved since appends nothing.
+      (if-let [n (cws/appending! p ws-id
+                                 (fn [{:keys [append!]}]
+                                   (let [now (pipeline/of p ws-id)]
+                                     (when (and (= :answer-refusal (get-in now [:next :stage]))
+                                                (= (click-seq payload) (:placed-by now)))
+                                       (append! {:kind :landing} (pr-str {:format :landing :step :renewed}))))))]
+        (notice! n)
+        {:decision :option-stale}))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any [:? :any]] :map]}
   resolve-gate!

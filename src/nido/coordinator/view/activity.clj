@@ -27,7 +27,8 @@
                  core closed it.
      :band       the board band it sits in; :shipping is the merge lane's.
      :owed-by    who the position owes the next move to — :person :agent :machine :nobody.
-     :activated? nido's recipe runs on it (a person activated it), so its position owes moves.
+     :activated? its position owes moves: nido's recipe runs on it (a person activated it), or it
+                 stands at a refused landing, which its ledger places whether or not the recipe runs.
      :at         the position it sits at. :establish-proposed owes the person its confirmation
                  whether or not the recipe runs on it: an Establish workstream closed by its own
                  landing is not activated, and still waits on them.

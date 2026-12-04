@@ -64,10 +64,12 @@
   (cond
     held-by      (str "held by " held-by " — something is already advancing this"
                       " workstream; nothing is owed to you until it lets go")
-    (not activated?) (str "not activated — a plain session: nothing is owed and nothing drives it."
-                          " `nido activate` hands it nido's recipe"
-                          (when stage (str ", which would start at " (name stage)))
-                          " — at " (name at))
+    ;; A refused landing is owed whether or not the recipe runs: the ledger alone places it.
+    (and (not activated?) (not= :landing-refused at))
+                 (str "not activated — a plain session: nothing is owed and nothing drives it."
+                      " `nido activate` hands it nido's recipe"
+                      (when stage (str ", which would start at " (name stage)))
+                      " — at " (name at))
     (nil? stage) (str "nothing owed — at " (name at) ", and this arc is over")
     person       (str "a person owes " (name person) " — at " (name at)
                       ". Nothing runs until they answer, at the gate"

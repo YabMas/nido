@@ -176,6 +176,18 @@
           (is (re-find #"Direct no unit" b))
           (is (re-find #"land REFUSED · the copy conflicts" b)))))))
 
+(deftest a-refusal-on-a-workstream-the-recipe-is-not-running-on-is-told-all-the-same
+  (with-tmp
+    (fn [_]
+      (let [[id] (fixture/candidate!)]
+        (grant! id)
+        (refuse! id eight-files)
+        (is (#'buffer/owed-wanted? (wcore/state :brian id)) "what is owed is read for it")
+        (let [b (brief-of id)]
+          (is (re-find #"Recipe: not running" b))
+          (is (re-find #"land REFUSED · the copy conflicts with origin's main over 8 files" b))
+          (is (re-find #"Owed now: clear the refused landing" b)))))))
+
 ;; ── what the person sees ────────────────────────────────────────────────────
 
 (defn- row [id] (first (filter #(= id (:ws-id %)) (work/list-workstreams :brian))))
@@ -264,6 +276,34 @@
           (work/renewal-wakes! :brian)
           (is (= 1 (count (filter #{k} (notices id)))) "once")
           n)))))
+
+(deftest a-third-refusal-needs-the-person-whether-or-not-the-recipe-runs
+  (with-tmp
+    (fn [_]
+      (let [[id] (fixture/candidate!)]
+        (grant! id)
+        (refuse! id "one") (refuse! id "two") (refuse! id "three")
+        (is (:needs-you (row id)) "it needs the person")
+        (is (= #{:try-again :send-back} (offers id)))))))
+
+(deftest a-try-again-read-against-a-moved-ledger-appends-nothing
+  (with-board
+    (fn [_]
+      (let [[id] (fixture/candidate!)]
+        (grant! id)
+        (refuse! id "one") (refuse! id "two") (refuse! id "three")
+        (let [at    (get-in (row id) [:position :placed-by])
+              stale (p/of :brian id)
+              of    p/of
+              calls (atom 0)]
+          ;; Another Try again renewed it, and nido was refused three times more, between this
+          ;; click's read and its append.
+          (renew! id) (refuse! id "four") (refuse! id "five")
+          (let [r (with-redefs [p/of (fn [& args] (if (= 1 (swap! calls inc)) stale (apply of args)))]
+                    (work/resolve-gate! :brian id :try-again {:seq at}))]
+            (is (= :option-stale (:decision r)) (pr-str r))
+            (is (= 1 (count (filter #(= :renewed (:step %)) (ws/entries-of :brian id :landing))))
+                "no second :renewed resets the refusals in a row")))))))
 
 (deftest with-no-land-held-the-person-is-offered-land
   (with-board
