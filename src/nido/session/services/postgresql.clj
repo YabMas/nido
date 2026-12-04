@@ -6,6 +6,7 @@
    [nido.platform.admission :as admission]
    [nido.platform.core :as core]
    [nido.platform.process :as proc]
+   [nido.session.context :as ctx]
    [nido.session.service :as service]
    [nido.session.state :as state])
   (:import
@@ -534,11 +535,15 @@
    — nothing. Every app start on a running runtime calls it first, under the runtime's lock: the
    app's own Flyway migrates whatever schema it finds, and the service's start ran only once,
    when the runtime came up, so a migration main re-versioned since would otherwise be re-run
-   rather than re-keyed. Throws what the advance throws; the caller's start fails with it."
+   rather than re-keyed. Throws what the advance throws; the caller's start fails with it.
+
+   The record keeps each service's definition as declared, templates unresolved; it is
+   substituted against the runtime's context first, as the runtime's start substituted it
+   before the service's start read it, so both derive from the same resolved definition."
   [session]
-  (when-let [service-def (some #(when (and (= :postgresql (:type %))
-                                           (= :shared (resolve-pg-mode %)))
-                                  %)
+  (when-let [service-def (some #(when (= :postgresql (:type %))
+                                  (let [resolved (ctx/substitute (:context session) %)]
+                                    (when (= :shared (resolve-pg-mode resolved)) resolved)))
                                (:service-defs session))]
     (let [project-name (:project-name session)]
       ((requiring-resolve 'nido.session.shared-pg/ensure-ready!)

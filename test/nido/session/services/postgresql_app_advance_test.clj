@@ -64,3 +64,24 @@
         (testing label
           (is (nil? (pg/ready-shared-for-app! rt)))))
       (is (empty? @touched) "no cluster, no shared lock, no jj, no psql"))))
+
+(deftest a-templated-definition-is-advanced-as-its-start-resolved-it
+  ;; The runtime's start substitutes a definition before the service reads it and records it as
+  ;; declared; an app start must resolve the recorded one the same way, or it advances a
+  ;; database literally named by its template.
+  (let [readied (atom [])
+        templ   (assoc shared-def :db-name "{{session.project-name}}")
+        ctx     {:session {:project-name "brian" :instance-id "brian--a" :project-dir "/tmp/wt"}}]
+    (with-redefs [shared/admit!              (fn [& _] {:admitted {}})
+                  shared/ensure-ready!       (fn [p opts] (swap! readied conj [p opts]) {:port 7450})
+                  engine/source-project-root (fn [dir] (str "/src-of" dir))
+                  core/log-step              (constantly nil)]
+      (let [started (#'engine/start-each! ctx [templ] {})]
+        (pg/ready-shared-for-app! (assoc (runtime nil)
+                                         :service-defs   (:service-defs started)
+                                         :service-states (:service-states started)
+                                         :context        (:ctx started))))
+      (let [[at-service at-app] @readied]
+        (is (= 2 (count @readied)))
+        (is (= "brian" (:db-name (second at-service))))
+        (is (= at-service at-app) "the app start advances the database the start readied")))))
