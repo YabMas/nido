@@ -515,12 +515,14 @@
       (str o " — no judgment" (settled-detail (:settled ph)) (stand-in-text (:judged-by ph))))))
 
 (defn- resurvey-run-text
-  "` (n rounds, amended 8, 11)` — how many rounds a re-survey's nested loop ran and the baselines it
-   appended, from the amend phase's `:resurvey-run` — or \"\" without one."
-  [{:keys [rounds amended-seqs]}]
+  "` (n rounds, amended 8, 11, left open c#4)` — how many rounds a re-survey's nested loop ran, the
+   baselines it appended and the clauses it left open when the design round went on without them,
+   from the amend phase's `:resurvey-run` — or \"\" without one."
+  [{:keys [rounds amended-seqs remainder]}]
   (if rounds
     (str " (" rounds " round" (when (not= 1 rounds) "s")
          (when (seq amended-seqs) (str ", amended " (str/join ", " amended-seqs)))
+         (when (seq remainder) (str ", left open " (str/join ", " remainder)))
          ")")
     ""))
 

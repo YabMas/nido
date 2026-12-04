@@ -10095,7 +10095,8 @@
    a line refutes that it counts at `withdrawable-after` or more is handed over as spent, and may not
    be reworded at the same strength again. `:resurvey-outcome` (`resurvey-outcome`) is what a
    :resurvey's nested loop did to the premise: only a :corrected one may be called corrected, and
-   only it moves the citation. `:intent` is `discover-intent`'s, the goal the judge derived
+   only it moves the citation. `:resurvey-remainder` is the clauses a re-survey that gave up after
+   correcting the premise left open (`resurvey-remainder`). `:intent` is `discover-intent`'s, the goal the judge derived
    goal-served against: an amender not shown it narrowed a claim to an `accepted limit` a done-when
    rules out, and rounds went on re-deriving the ask. `:refuted-with` is `refutations` over the
    design's lineage (`refutations-block`). `:asks-about` is the claims the person's question is
@@ -10111,7 +10112,7 @@
    that the decomposition is wrong. `:held` is what the amend guard holds of the design, by id:
    :granted a grant holds at their text (`grant-held`), :authored a person wrote (`answered`)."
   [{:keys [design baseline recommend reason asks asks-about asks-repaired raised findings rulings out-path declared?
-           check-cmd settled refuted-running resurvey-outcome intent refuted-with by-hand restated secrets-moved
+           check-cmd settled refuted-running resurvey-outcome resurvey-remainder intent refuted-with by-hand restated secrets-moved
            inherited-stale held]}]
   (let [in-area (into #{} (mapcat #(cons (:area %) (:claims %))) restated)
         spent   (design-spent raised refuted-running)]
@@ -10163,7 +10164,14 @@
                       "If a claim no longer holds under the corrected baseline, change it.\n"
                       "Re-pointing the citation while leaving the claims untouched asserts\n"
                       "the design still stands on a premise nobody has re-checked it\n"
-                      "against, which is the failure this whole round exists to catch.\n\n"))
+                      "against, which is the failure this whole round exists to catch.\n\n"
+                      (when (seq resurvey-remainder)
+                        (str "The re-survey did not settle all of it. Its judge still rules these\n"
+                             "clauses of the corrected baseline false — clauses this round did not\n"
+                             "cite. Rest no claim of the design on them:\n"
+                             (str/join (for [{:keys [key text]} resurvey-remainder]
+                                         (str "  " key ": " text "\n")))
+                             "\n"))))
      (str "It says the RECORD has a derivable defect. Repair the record — the\n"
           "commitment may well be sound, and its decomposition with it.\n\n"))
    "Your job is to make the record TRUE and coherent. It is NOT to make the\n"
@@ -11001,32 +11009,96 @@
      :unruled          (set (get-in ctx [:record :unruled]))
      :relation-unruled (set (get-in ctx [:record :relation-unruled]))}))
 
+(defn- nested-reviews
+  "The baseline reviews the re-survey `nested-id` appended to `ws-id`'s ledger, oldest first; nil
+   without a ledger or when it cannot be read."
+  [nested-id [project ws-id]]
+  (when (and project ws-id)
+    (try (vec (sort-by :seq (filter #(= (str nested-id) (some-> (:run-id %) str))
+                                    (ws/entries-of project ws-id :baseline-review))))
+         (catch Exception _ nil))))
+
+(defn- nested-amended
+  "The :seq of every baseline the nested loop `out` appended, in order."
+  [out]
+  (vec (distinct (concat (keep :appended-seq (:history out))
+                         (some-> (:amend-appended-seq out) vector)))))
+
 (defn- resurvey-summary
   "What the re-survey `nested-id` did, ending on `out`, as the design round's amend phase reports
    it: `{:run-id :status :rounds}`, and when present `:amended-seqs` (the baselines its amendments
-   appended), `:readings` and `:spent` of the subjects in `only` (`run-figures` over its reviews on
-   `ledger`), `:unfixable` and its last round's `:veto` (`record-round-veto`).
+   appended), `:readings` and `:spent` of the subjects in `only` (`run-figures` over `reviews`, its
+   `nested-reviews`), `:unfixable` and its last round's `:veto` (`record-round-veto`).
 
    The nested loop opens no stream of its own and its events are not folded into this run's
    report, so without this its rounds and amendments are read back only from the ledger or its
    run directory."
-  [nested-id out only [project ws-id]]
+  [nested-id out only reviews]
   (let [ids     (into #{} (map str) only)
-        figures (when (and project ws-id)
-                  (try (run-figures (filterv #(= (str nested-id) (some-> (:run-id %) str))
-                                             (ws/entries-of project ws-id :baseline-review)))
-                       (catch Exception _ nil)))
+        figures (when (seq reviews) (try (run-figures reviews) (catch Exception _ nil)))
         of-only (fn [m] (not-empty (into (sorted-map) (filter (comp ids str key)) m)))
-        amended (distinct (concat (keep :appended-seq (:history out))
-                                  (some-> (:amend-appended-seq out) vector)))
+        amended (nested-amended out)
         readings (of-only (:readings figures))
         spent    (of-only (:spent figures))]
     (cond-> {:run-id (str nested-id) :status (some-> (:status out) name) :rounds (:iter out)}
-      (seq amended)          (assoc :amended-seqs (vec amended))
+      (seq amended)          (assoc :amended-seqs amended)
       readings               (assoc :readings readings)
       spent                  (assoc :spent spent)
       (seq (:unfixable out)) (assoc :unfixable (vec (:unfixable out)))
       (:veto out)            (assoc :veto (:veto out)))))
+
+(def ^:private gave-up
+  "The nested loop's endings that say only that it stopped getting anywhere — the engine's own
+   stops. Every other ending carries something a reader must act on (a question, a refused or
+   failed amendment, a retreat), and stays terminal whatever the premise came to."
+  #{:no-progress :stalled :unfixable :max-iters})
+
+(defn- quoted?
+  "Whether `finding` names clause `key` or quotes its `text` (`quotes?`) in its claim, cites or
+   evidence."
+  [finding key text]
+  (let [said (concat [(:claim finding)] (:cites finding) (:evidence finding))
+        k    (re-pattern (str "(?<![\\w-])" (java.util.regex.Pattern/quote key) "(?!\\d)"))]
+    (boolean (some #(or (re-find k (str %)) (quotes? % text)) said))))
+
+(defn- resurvey-remainder
+  "What a re-survey that gave up (`gave-up`) still repaired: the clauses it leaves open, each
+   `{:key :text}`, when the premise the design round refuted came out corrected — nil otherwise.
+
+   Corrected means every id of `refuted` (the nested loop's :only) was confirmed by a review of a
+   baseline the nested loop itself appended (`out`'s amendments, `reviews` its `nested-reviews`).
+   What stays open is the clauses of those ids the last review ruled false, and each must be one
+   the design round did not cite: neither quoted nor named by the finding `refuted` carries for
+   its id (`quoted?`), nor worded as a clause of `cited` — the baseline the design was judged
+   against — that the finding quotes. A finding whose quotation matches no clause of `cited`
+   says nothing of which clause it cited, and leaves the ending terminal; so does an id the last
+   review refuted without ruling a clause false."
+  [out refuted cited reviews]
+  (let [amended (set (nested-amended out))
+        last-r  (peek reviews)
+        ids     (keys refuted)
+        subjects (settled/subjects cited)]
+    (when (and (gave-up (:status out)) last-r (seq ids))
+      (let [per-id
+            (for [id ids
+                  :let [finding (get-in refuted [id :finding])
+                        original (keyed id (subject-clauses (get subjects id)))
+                        cited-cs (filter #(quoted? finding (:key %) (:text %)) original)
+                        cited-ts (into #{} (map (comp words :text)) cited-cs)
+                        open     (for [[k r] (sort-by key (:clause-readings last-r))
+                                       :when (and (= :false (:ruling r)) (= id (first (clause-ref k))))]
+                                   {:key k :text (:text r)})
+                        corrected? (some #(and (amended (:baseline-seq %)) (some #{id} (:confirmed %)))
+                                         reviews)
+                        confirmed-now? (some #{id} (:confirmed last-r))]]
+              (when (and corrected? (seq cited-cs)
+                         (or confirmed-now? (seq open))
+                         (not-any? #(or (quoted? finding (:key %) (:text %))
+                                        (cited-ts (words (:text %))))
+                                   open))
+                (vec open)))]
+        (when (every? some? per-id)
+          (not-empty (vec (apply concat per-id))))))))
 
 (defn- resurvey!
   "Repair the premise by running the baseline loop, then come back.
@@ -11053,9 +11125,14 @@
    every baseline review and every superseding baseline — so the trajectory survives where a
    reader looks for it.
 
-   Any non-:sufficient outcome is terminal HERE. A design round cannot proceed on
-   a baseline the baseline loop could not make true, and re-judging the design
-   against it would produce a decision built on the premise that just failed.
+   A non-:sufficient outcome is terminal HERE, but for one: a nested loop that gave up after
+   correcting the premise (`resurvey-remainder`). A design round cannot proceed on a baseline the
+   baseline loop could not make true, and re-judging the design against it would produce a
+   decision built on the premise that just failed. One whose every refuted premise a judge
+   confirmed as amended, and whose open clauses are ones the design round never cited, made true
+   what the round found false; it goes on to the design amend as :corrected, its open clauses as
+   :resurvey-remainder, which the amender is told and the amend phase reports. Ending it there
+   would leave the design findings the round also made unamended.
 
    Uncapped. A re-survey is only half a repair — the design is re-stated against
    the corrected baseline afterwards — so every cycle changes the record the next
@@ -11110,7 +11187,12 @@
               (survey survey-cwd)
               (tree/with-reading! cwd reading nested-id
                                   (str (tree/resurvey-tree (cstate/run-dir run-id) nested-id)) survey))
-        ctx (assoc ctx :resurvey-run (resurvey-summary nested-id out (keys refuted) [project ws-id]))]
+        reviews (nested-reviews nested-id [project ws-id])
+        remainder (when-not (= :sufficient (:status out))
+                    (resurvey-remainder out refuted cited reviews))
+        ctx (assoc ctx :resurvey-run
+                   (cond-> (resurvey-summary nested-id out (keys refuted) reviews)
+                     remainder (assoc :remainder (mapv :key remainder))))]
         (cond
           (and (= :sufficient (:status out)) (= :carried (resurvey-outcome out)))
           (assoc ctx :resurveyed :carried
@@ -11131,6 +11213,12 @@
           ;; of a different area in the first place.
           (assoc ctx :resurveyed (:status out)
                  :resurvey-outcome (resurvey-outcome out)
+                 :resurveyed-baseline (or (:under-repair (:carry out)) cited))
+
+          remainder
+          (assoc ctx :resurveyed (:status out)
+                 :resurvey-outcome :corrected
+                 :resurvey-remainder remainder
                  :resurveyed-baseline (or (:under-repair (:carry out)) cited))
 
           :else
@@ -11683,6 +11771,7 @@
       :inherited-stale (:inherited-stale ctx)
       :intent (discover-intent ledger prev)
       :resurvey-outcome (:resurvey-outcome ctx)
+      :resurvey-remainder (:resurvey-remainder ctx)
       :by-hand (written-by-hand project ws-id prev)
       :restated (when (and project ws-id) (restated-areas project ws-id prev (:record ctx)))
       :declared? declared?})))

@@ -1492,6 +1492,72 @@
         (is (= (keyword (str "resurvey-" (name s))) (:status out)))
         (is (= :stop (:control out)))))))
 
+;; What the design round refuted: the fallback clause (#2) of a premise a re-survey then corrects.
+(def ^:private surveyed
+  {:format :baseline :seq 8 :area "a" :bounded-by "b" :shape "s"
+   :load-bearing [{:id "c1" :property (str "Bar answers the last publish from memory. "
+                                           "A restart forgets it and bar reads only the latest landing from Control.")
+                   :evidence ["src/x.clj:1"]}]
+   :read ["src/x.clj"]})
+
+(defn- nested-review [n read & {:as over}]
+  (merge {:format :baseline-review :seq n :run-id "r1-resurvey-1" :baseline-seq read :verdict :falsified}
+         over))
+
+(def ^:private gave-up-after-correcting
+  "The nested loop's reviews in runs 6c2fed6e and ad8d07de, in small: refuted, confirmed once
+   amended, then a clause its own amendment added refuted until it stopped."
+  [(nested-review 9 8 :clause-readings {"c1#2" {:ruling :false :text "A restart forgets it and bar reads only the latest landing from Control."}})
+   (nested-review 12 11 :verdict :sufficient :confirmed ["c1"])
+   (nested-review 14 13 :clause-readings {"c1#2" {:ruling :held :text "A restart forgets it; Control answers none."}
+                                          "c1#3" {:ruling :false :text "state = essential — nothing else held keeps the outcome."}})])
+
+(defn- resurvey-ending [status reviews]
+  (let [prompt (atom nil)]
+    (with-redefs [tree/reading (fn [_ _ cwd _] {:dir cwd})
+                  rloop/run-loop (fn [_] {:status status :iter 4
+                                          :history [{:appended-seq 11} {:appended-seq 13}]
+                                          :carry {:under-repair corrected-baseline}})
+                  stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                  ws/latest-entry (fn [_ _ kind] (if (= :baseline kind) corrected-baseline a-design))
+                  ws/entries-of (fn [_ _ kind] (if (= :baseline-review kind) reviews []))
+                  stages/cited-baseline (fn [_ _] surveyed)
+                  stages/working-copy-state (fn [_] {:identity "t" :entries {}})
+                  ws/append-entry! (fn [_ _ _ _] "/e")
+                  agent/launch! (fn [{:keys [first-message]}]
+                                  (reset! prompt first-message)
+                                  (spit (second (re-find #"Write EDN to:\n\n  (\S+)" first-message))
+                                        (pr-str {:record (assoc a-design :baseline {:seq 11 :relation :extends :note "n"})}))
+                                  {:num-turns 1})]
+      [(run record/design-amend-stage
+            (assoc (ctx :findings [])
+                   :record (decision :resurvey
+                                     :findings [{:claim-id "c1" :claim "The fallback supplies no landing."
+                                                 :cites ["[c1] A restart forgets it and bar reads only the latest landing from Control."]}])))
+       @prompt])))
+
+(deftest a-resurvey-that-gave-up-after-correcting-the-premise-goes-on-to-the-design-amend
+  ;; design-loop-ad8d07de and -6c2fed6e: the clause the round refuted was repaired and confirmed,
+  ;; the nested loop then stalled on a clause the round never cited, and the run ended with the
+  ;; design findings it also made unamended.
+  (let [[out prompt] (resurvey-ending :no-progress gave-up-after-correcting)]
+    (is (nil? (:status out)) "the round goes on to amend the design")
+    (is (= :corrected (:resurvey-outcome out)))
+    (is (= ["c1#3"] (get-in out [:resurvey-run :remainder])))
+    (is (str/includes? prompt "Set :baseline :seq to 11"))
+    (is (str/includes? prompt "c1#3: state = essential") "the amender is told what stays open")))
+
+(deftest a-resurvey-that-gave-up-stays-terminal-unless-it-corrected-what-the-round-cited
+  (testing "the clause the round cited is what stays open"
+    (let [cited-open (assoc-in gave-up-after-correcting [2 :clause-readings "c1#2"]
+                               {:ruling :false :text "A restart forgets it and bar reads only the latest landing from Control."})]
+      (is (= :resurvey-no-progress (:status (first (resurvey-ending :no-progress cited-open)))))))
+  (testing "no judge confirmed the premise as amended"
+    (is (= :resurvey-no-progress
+           (:status (first (resurvey-ending :no-progress (vec (remove :confirmed gave-up-after-correcting))))))))
+  (testing "an ending that asks something of a reader"
+    (is (= :resurvey-asked (:status (first (resurvey-ending :asked gave-up-after-correcting)))))))
+
 (deftest re-surveying-is-not-capped
   ;; A re-survey is only half a repair: the design is re-stated against the
   ;; corrected baseline afterwards, so every cycle changes the record the next

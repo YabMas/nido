@@ -439,6 +439,15 @@
         s (render/record-frame r now-10s {:title "t"})]
     (is (re-find #"re-surveyed no-progress \(4 rounds, amended 8, 11\)" s))))
 
+(deftest a-re-survey-the-round-went-on-past-names-what-it-left-open
+  (let [r (assoc-in record-report [:rounds 0 :phases 1]
+                    {:phase "amend" :status "ok" :started-at "2026-01-01T00:00:04Z"
+                     :ended-at "2026-01-01T00:00:08Z" :resurveyed "no-progress" :amended? true
+                     :resurvey-run {:run-id "d-resurvey-1" :status "no-progress" :rounds 4
+                                    :amended-seqs [8 11] :remainder ["c1#4"]}})
+        s (render/record-frame r now-10s {:title "t"})]
+    (is (re-find #"re-surveyed no-progress \(4 rounds, amended 8, 11, left open c1#4\) · amended" s))))
+
 (deftest a-round-that-did-nothing-at-all-says-so
   (let [r (assoc-in record-report [:rounds 0 :phases 1]
                     {:phase "amend" :status "ok" :started-at "2026-01-01T00:00:04Z"
