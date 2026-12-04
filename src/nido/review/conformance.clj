@@ -3,7 +3,7 @@
   "The round's mechanical reviewer: the project's own declared design, checked, and reported as
    findings alongside the ones the agents wrote.
 
-   It joins the fan-out rather than sitting beside the loop as a separate gate, and that is the
+   It runs beside the reviewers rather than beside the loop as a separate gate, and that is the
    point. A finding here gets a handle, an owner layer, a disposition and a fixer for the same
    reason every other finding does — and the convergence machinery then notices a design
    violation the loop cannot shift, which a gate run once at the end never can.
@@ -54,8 +54,8 @@
 (defn ^{:malli/schema [:=> [:cat :ProjectName :Path] :map]}
   reading
   "What the declared design says of `worktree`, for one round: `:findings`, one per broken LAW
-   rather than one per offending row, and `:undecided`, the checker's error when it could not
-   decide in `checks` attempts.
+   rather than one per offending row, `:undecided`, the checker's error when it could not
+   decide in `checks` attempts, and `:status`, the checker's last answer.
 
    Per law because a law broken in forty places is almost always one root cause, and forty
    findings would be forty handles, forty rulings and forty fixer turns for it. Per law also
@@ -80,8 +80,9 @@
                   :file       nil
                   :line-start nil
                   :id         (digest/short-id (str "design|" title))})]
-    (case (:status result)
-      (:unmodelled :satisfied) {:findings []}
-      :undecidable {:findings [] :undecided (str (:error result))}
-      :violated {:findings (mapv (fn [v] (mk (str "design: " (:law v)) (body v files)))
-                                 (:violations result))})))
+    (assoc (case (:status result)
+             (:unmodelled :satisfied) {:findings []}
+             :undecidable {:findings [] :undecided (str (:error result))}
+             :violated {:findings (mapv (fn [v] (mk (str "design: " (:law v)) (body v files)))
+                                        (:violations result))})
+           :status (:status result))))

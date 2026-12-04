@@ -981,9 +981,15 @@
       ;; :inherited-answered is each row the last run left owed that this round's reviewers
       ;; answered repaired, with who answered and the evidence (`stages/reviewer-answers`): the row
       ;; leaves the open list on that answer, and without it here it leaves silently.
+      ;; :design-check is the round's design check, `{:status :ms}`, on every round that ran
+      ;; one — a satisfied one included, which raises no finding and so has no row, and
+      ;; would otherwise leave its two minutes on no line of the report. A phase field
+      ;; rather than a row because every reader of :layers takes a non-stack row for a
+      ;; layer of the stack.
       :review (cond-> (assoc ph :overall-correctness (:overall-correctness ctx)
                              :findings (vec (:findings ctx))
                              :layers (review-layers ctx))
+                (:design-check ctx) (assoc :design-check (:design-check ctx))
                 (get-in ctx [:design :seq]) (assoc :design-seq (get-in ctx [:design :seq]))
                 (seq (:conflicted ctx)) (assoc :conflicted (vec (:conflicted ctx)))
                 (seq (:stratum-undeclared ctx))

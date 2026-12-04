@@ -62,7 +62,7 @@
   (testing "nothing in the branch is shown wrong and no fixer can repair a checker outside the
             worktree, so the round carries the checker's words instead of a finding"
     (with-status {:status :undecidable :error "a law over its budget"}
-      #(is (= {:findings [] :undecided "a law over its budget"}
+      #(is (= {:findings [] :undecided "a law over its budget" :status :undecidable}
               (conformance/reading "p" "/wt"))))))
 
 (deftest a-check-is-asked-again-before-it-is-taken-as-undecided
@@ -70,5 +70,5 @@
             on a second asking"
     (let [answers (atom [{:status :undecidable :error "EAGAIN"} {:status :satisfied}])]
       (with-redefs [design/check (fn [& _] (let [a (first @answers)] (swap! answers rest) a))]
-        (is (= {:findings []} (conformance/reading "p" "/wt")))
+        (is (= {:findings [] :status :satisfied} (conformance/reading "p" "/wt")))
         (is (empty? @answers) "both answers were asked for")))))

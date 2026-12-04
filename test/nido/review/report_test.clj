@@ -2516,3 +2516,15 @@
                        #{})
                       :verdict-unverified))
       "ten of twelve `verifications owed` were invariants the plan does not hold until its last phase"))
+
+(deftest a-round-s-design-check-is-on-its-review-phase-even-when-satisfied
+  (testing "a satisfied check raises no finding and so has no row; without this its duration is
+            on no line of the report"
+    (let [r (drive
+             [{:event :run-started :run-id "r" :cwd "/w" :base "main" :at "t0"}
+              {:event :phase-started :iter 1 :phase :review :at "t1"}
+              {:event :phase-finished :iter 1 :phase :review :at "t2"
+               :ctx {:findings [] :design-check {:status "satisfied" :ms 143000}}}])
+          review (first (:phases (first (:rounds r))))]
+      (is (= {:status "satisfied" :ms 143000} (:design-check review)))
+      (is (empty? (:layers review)) "and it is no layer of the stack"))))

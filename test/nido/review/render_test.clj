@@ -579,3 +579,9 @@
       (is (str/includes? s "not read")
           "and it says which of the quiet statuses it is: `queued` would claim a
            run still going, `converged` a verdict from an earlier one"))))
+
+(deftest a-review-line-says-what-the-design-check-took
+  (let [r (assoc-in running-report [:rounds 0 :phases 0 :design-check]
+                    {:status "satisfied" :ms 143000})]
+    (is (str/includes? (render/frame r now) "design satisfied in 2:23")
+        "a satisfied check raises no finding, so this is the only line its time is on")))

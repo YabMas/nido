@@ -242,6 +242,53 @@
         (is (str/includes? (:what (:design-undecided ctx)) "one law over its budget")
             "the checker's own words are what the report shows")))))
 
+(deftest the-design-check-runs-while-the-reviewers-do
+  (testing "the check reads the worktree, which no reviewer writes, so it starts beside the
+            reviewers: a reviewer that waits on the check finishes only if both run at once"
+    (let [check-started (promise)]
+      (with-redefs [layers/patch-hash (fn [& _] "h")
+                    pass/merge-base (fn [& _] "BASEREV")
+                    pass/review! (fn [_]
+                                   (when (= ::timed-out (deref check-started 5000 ::timed-out))
+                                     (throw (ex-info "the check had not started" {})))
+                                   {:status :clean :findings []})
+                    stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                    stages/layer-briefs (fn [_ _] [])
+                    cache/read-cache (fn [& _] {})
+                    cache/write! (fn [& _] true)
+                    conformance/reading (fn [& _]
+                                          (deliver check-started true)
+                                          {:findings [] :status :satisfied})]
+        (let [ctx ((:run stages/review-stage)
+                   {:config {:cwd "/w" :base "main" :run-id "r1"} :iter 2
+                    :carry {:quiet-reads #{"h"}}})]
+          (is (= :clean (:status ctx)))
+          (testing "and a satisfied check, which raises no finding, still leaves its status and
+                    its duration on the round"
+            (is (= "satisfied" (get-in ctx [:design-check :status])))
+            (is (nat-int? (get-in ctx [:design-check :ms]))))))))
+
+  (testing "a check that throws throws from the round as itself"
+    (with-redefs [layers/patch-hash (fn [& _] nil)
+                  pass/merge-base (fn [& _] "BASEREV")
+                  pass/review! (fn [_] {:status nil :findings [{:title "x"}]})
+                  stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                  stages/layer-briefs (fn [_ _] [])
+                  cache/read-cache (fn [& _] {})
+                  conformance/reading (fn [& _] (throw (ex-info "checker gone" {:reason :gone})))]
+      (is (= :gone (try ((:run stages/review-stage)
+                         {:config {:cwd "/w" :base "main" :run-id "r1"} :iter 1})
+                        nil
+                        (catch clojure.lang.ExceptionInfo e (:reason (ex-data e))))))))
+
+  (testing "a round outside any project runs no check and records none"
+    (with-redefs [layers/patch-hash (fn [& _] nil)
+                  pass/merge-base (fn [& _] "BASEREV")
+                  pass/review! (fn [_] {:status nil :findings [{:title "x"}]})
+                  conformance/reading (fn [& _] (throw (ex-info "asked" {})))]
+      (is (nil? (:design-check ((:run stages/review-stage)
+                                {:config {:cwd "/w" :base "main" :run-id "r1"} :iter 1})))))))
+
 (deftest a-stack-that-arrives-conflicted-costs-no-reviewer
   ;; Four consecutive runs on one branch fanned out six agents, ruled on what
   ;; they found, and aborted at the first landing when jj refused it — reaching

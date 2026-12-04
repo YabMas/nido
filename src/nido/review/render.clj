@@ -42,6 +42,13 @@
     "reshape" "reshaping"
     (:phase ph)))
 
+(defn- design-check-text
+  "` · design <status> in m:ss` for a review phase's design check, or nil for none."
+  [{:keys [status ms]}]
+  (when ms
+    (let [secs (quot ms 1000)]
+      (format " · design %s in %d:%02d" (or status "checked") (quot secs 60) (mod secs 60)))))
+
 (defn- summary [ph]
   (case (:phase ph)
     "review" (when (= "ok" (:status ph))
@@ -52,12 +59,13 @@
                  ;; When every row is a blank diff, say so instead of "0
                  ;; findings" — the summary line is where a reader decides
                  ;; whether the run means anything.
-                 (if (and (seq rows) (empty? read))
-                   "nothing to review — every diff was empty"
-                   (str n " finding" (when (not= 1 n) "s")
-                        (when (pos? skipped)
-                          (str " · " skipped " layer" (when (not= 1 skipped) "s")
-                               " converged"))))))
+                 (str (if (and (seq rows) (empty? read))
+                        "nothing to review — every diff was empty"
+                        (str n " finding" (when (not= 1 n) "s")
+                             (when (pos? skipped)
+                               (str " · " skipped " layer" (when (not= 1 skipped) "s")
+                                    " converged"))))
+                      (design-check-text (:design-check ph)))))
     ("warden" "arbiter" "judge") (when (:decision ph)
                (str "→ " (:decision ph)
                     (when-let [n (seq (filter #(= "fix" (str (name (or (:disposition %) "")))) 

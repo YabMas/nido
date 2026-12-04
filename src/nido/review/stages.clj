@@ -2119,6 +2119,26 @@
              {:keys [where evidence]} siblings]
          {:layer label :where where :evidence evidence})))
 
+(defn- start-design-check
+  "The round's design check, started on a thread of its own and timed there: a future of
+   `conformance/reading` with `:ms` added, or nil when `project` is nil. Its duration is its
+   own, not the round's, because it runs while the reviewers do."
+  [project cwd]
+  (when project
+    (future
+      (let [t0 (System/nanoTime)
+            r  (conformance/reading project cwd)]
+        (assoc r :ms (quot (- (System/nanoTime) t0) 1000000))))))
+
+(defn- design-check-of
+  "What `checking` answered, nil for no check. A throw inside it propagates as itself, as it
+   would have from a check run in place, rather than wrapped in an ExecutionException."
+  [checking]
+  (when checking
+    (try @checking
+         (catch java.util.concurrent.ExecutionException e
+           (throw (or (.getCause e) e))))))
+
 (defn- fan-out-reviews
   [ctx]
   (let [{:keys [cwd base]} (:config ctx)
@@ -2145,7 +2165,7 @@
         ;; the design verdict read it from.
         {inherit :rows unplaced-rows :unplaced} (place-inherited cwd toc (prior-open cwd))
         inherit (with-answers inherit (get-in ctx [:carry :inherited-answers]))
-        ctx     (cond-> ctx
+        ctx     (cond-> (dissoc ctx :design-check)
                   (seq inherit) (assoc-in [:carry :inherited-open] inherit)
                   ;; Read at the first round only: the first warden to answer
                   ;; empties it, and a later round re-reading the ledger would
@@ -2181,6 +2201,9 @@
         skipped (into skipped held)
         targets review
         _       (announce-targets! ctx {:review review :skipped skipped :cache cached})
+        ;; Beside the reviewers rather than after them: the check reads the worktree, which no
+        ;; reviewer writes, and run after them it added its whole two minutes to every round.
+        checking (start-design-check project cwd)
         outcomes (in-parallel (map (fn [t] #(review-target! ctx t)) targets))
         failed   (filterv :failure outcomes)
         results  (filterv (complement :failure) outcomes)
@@ -2234,12 +2257,14 @@
         ;; `round-correctness`.
         whole    (or (first (filter #(:stack? (:target %)) results))
                      (first results))
-        ;; The mechanical reviewer joins the fan-out, but not the layer bookkeeping:
-        ;; it reports on the worktree rather than on a range, so it is no layer and
-        ;; belongs in neither :reviews nor the toc. Its findings are ordinary
+        ;; The mechanical reviewer runs beside the fan-out, but not in the layer
+        ;; bookkeeping: it reports on the worktree rather than on a range, so it is no
+        ;; layer and belongs in neither :reviews nor the toc. Its findings are ordinary
         ;; findings from here on — handled, ruled on, owned and fixed like any other.
         ;; A check it could not decide is no finding but the round's `:design-undecided`.
-        design   (when project (conformance/reading project cwd))
+        design   (design-check-of checking)
+        checked  (when design (cond-> {:ms (:ms design)}
+                                (:status design) (assoc :status (name (:status design)))))
         conform  (when design {:target {:label "design"} :findings (:findings design)})
         undecided (some->> (:undecided design) design-undecided)
         findings (-> (collect-findings (cond-> (vec results)
@@ -2292,7 +2317,8 @@
             reading  (cond-> (assoc ctx :findings [] :reviews results :skipped skipped
                                     :reviewed-at at :patch-hashes (content-hashes all)
                                     :cache cached :toc toc :unplaced unplaced)
-                       undecided (assoc :design-undecided undecided))
+                       undecided (assoc :design-undecided undecided)
+                       checked   (assoc :design-check checked))
             ;; Written before the round decides anything, because what the write
             ;; RESOLVES is the decision: a patch no earlier reading found
             ;; nothing owed of comes back `:read-once`, and a target left there
@@ -2365,7 +2391,8 @@
                      :overall-correctness (round-correctness results)
                      :base-rev (:base-rev whole)
                      :manifest (:manifest whole))
-        undecided (assoc :design-undecided undecided)))))
+        undecided (assoc :design-undecided undecided)
+        checked   (assoc :design-check checked)))))
 
 (declare workspace-moved recovery drift-record)
 
