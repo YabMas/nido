@@ -89,3 +89,14 @@
           (is (= refs (sh! co "git" "show-ref")) "no ref of the checkout moved")))
       (is (= :no-checkout (:error (#'src/read-tip nil))))
       (finally (fs/delete-tree root)))))
+
+(deftest the-cursor-is-the-project-s-whatever-the-configuration
+  (let [keys (atom #{})]
+    (with-redefs [sst/read-state   (fn [_] nil)
+                  sst/write-state! (fn [k _] (swap! keys conj k))
+                  project/get-project (fn [_] {:directory "/c/p"})]
+      (doseq [cfg [{:type :main :project :p} {:type :main :project :p :poll "30s"}]]
+        ((:poll-now! (src/start-instance! (with-meta cfg {:read-tip (fn [_] {:commit "c1"})
+                                                          :poller-opts {:manual? true}})
+                                          (fn [_] :delivered))))))
+    (is (= 1 (count @keys)) "one cursor per project")))

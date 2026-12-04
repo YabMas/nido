@@ -83,6 +83,11 @@
     (let [s3 (steps s2 [(note "p" "c2" 20)])]
       (is (= [{:unit "u1" :project "p" :onto "c2"}] (d/rebases-owed s3)) "owed again once main moves on"))))
 
+(deftest no-rebase-outcome-is-recorded-while-no-main-is-noted
+  (doseq [c [{:command :record-rebase :unit "u1" :at "t"}
+             {:command :record-rebase-failed :unit "u1" :at "t" :reason "r"}]]
+    (is (= :no-noted-main (refusal (ws) c)) (str (:command c) " onto no commit"))))
+
 (deftest a-unit-opened-under-a-noted-main-takes-it-as-its-base
   (let [s (steps (ws) [(note "p" "c1" 10 "u1")
                        {:command :open-unit :unit "u3" :project "p" :goal "g"}])]

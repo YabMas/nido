@@ -88,12 +88,15 @@
 
 (defn ^{:malli/schema [:=> [:cat :map :any] :map]}
   start-instance!
-  "Start one configured instance on its `deliver` function: a poller of its own runs `pass`.
-   `:poller-opts` in `source-config`'s metadata are the poller's, the seam a test sets."
+  "Start one configured instance on its `deliver` function: a poller of its own runs `pass`. Its
+   state — the cursor among it — is kept under its project alone, so the project's
+   one watcher keeps its cursor whatever else its configuration says. `:poller-opts` in
+   `source-config`'s metadata are the poller's, the seam a test sets."
   [source-config deliver]
   (sources/poller source-config
                   (fn [prior] (pass source-config prior deliver))
-                  (assoc (:poller-opts (meta source-config)) :deliver deliver)))
+                  (merge {:state-key (str "main-" (name (:project source-config)))}
+                         (assoc (:poller-opts (meta source-config)) :deliver deliver))))
 
 (def events
   "What this source delivers: one main-moved event per moved main."

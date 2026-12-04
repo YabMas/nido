@@ -779,8 +779,8 @@
 
 (defn- source-configs
   "The sources to run: every enabled trigger's registered source, each project's board views no
-   trigger polls (their page snapshot is what the board reads), one drain census per project — a
-   trigger's own before the default — and, for each project whose github.edn names a repo or
+   trigger polls (their page snapshot is what the board reads), one drain census and, for each
+   project with a checkout, one main watcher per project — a trigger's own before the default — and, for each project whose github.edn names a repo or
    whose notion-sync is on, its :github or :notion-pages adapter."
   [triggers-by-project]
   (let [trigger-sources (for [[p ts] triggers-by-project, t ts
@@ -821,9 +821,14 @@
                                        (catch Throwable t (warn "notion-sync config for " p " — " (ex-message t))))]
                           :when c]
                       {:type :notion-pages :project p :poll (or (:poll c) "10m")}))))
-        first-drain (into {} (comp (filter #(= :drain (:type %))) (map (juxt :project identity)))
+        ;; one drain census and one main watcher per project: a trigger's own before the default
+        one-per-project #{:drain :main}
+        first-of    (into {} (comp (filter #(one-per-project (:type %)))
+                                   (map (juxt (juxt :type :project) identity)))
                           (reverse configs))]
-    (remove #(and (= :drain (:type %)) (not (identical? % (first-drain (:project %))))) configs)))
+    (remove #(and (one-per-project (:type %))
+                  (not (identical? % (first-of [(:type %) (:project %)]))))
+            configs)))
 
 (defn- register-sources!
   "Register every source plugin intake runs."

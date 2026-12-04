@@ -1672,6 +1672,8 @@
       (not (recorded? state))                 (refuse :no-such-workstream)
       (nil? u)                                (refuse :no-such-unit :unit unit)
       (not (string? at))                      (refuse :record-needs-a-time)
+      ;; no noted main has no newest commit to be onto, and a record onto none names nothing
+      (nil? (get-in state [:mains (:project u) :commit])) (refuse :no-noted-main :onto onto)
       (not= onto (get-in state [:mains (:project u) :commit]))
       (refuse :not-the-noted-main :onto onto :noted (get-in state [:mains (:project u) :commit])))))
 

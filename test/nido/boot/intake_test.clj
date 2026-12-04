@@ -588,6 +588,17 @@
     (is (= #{:brian :lexicon} (set (map :project configs)))
         "no github.edn and no landing declaration needed; a project with no checkout has none")))
 
+(deftest a-trigger-s-own-main-source-is-the-project-s-one-watcher
+  (nido.coordinator.source.main/register!)
+  (let [own     {:type :main :poll "30s"}
+        configs (with-redefs [nido.github.config/load-config (fn [_] nil)
+                              nido.coordinator.lane.notion-sync/load-config (fn [_] nil)
+                              nido.notion.views/board-views (fn [_] [])
+                              project/get-project (fn [_] {:directory "/c/brian"})]
+                  (filter #(= :main (:type %))
+                          (#'intake/source-configs {:brian [{:name :t :source own :skill :s}]})))]
+    (is (= [(assoc own :project :brian)] configs) "one instance, the trigger's, beside no default")))
+
 (deftest a-main-moved-event-reaches-lane-rebase-once
   (with-home
     (fn [_]
