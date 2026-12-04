@@ -275,6 +275,13 @@
       (gen/fmap (fn [[r n]] {:command :renew-review-claim :run-id r :now n :lease-ms 50})
                 (gen/tuple (gen/elements ["r1" "r2"]) (gen/choose 0 200)))
       (gen/fmap (fn [r] {:command :release-review-claim :run-id r}) (gen/elements ["r1" "r2"]))
+      (gen/fmap (fn [[p c n h]] {:command :note-main-moved :project p :commit c :observed-at n :holding h})
+                (gen/tuple (gen/elements ["u1" "u2"]) (gen/elements ["c1" "c2" "c3"]) (gen/choose 0 50)
+                           (gen/vector unit 0 2)))
+      (gen/fmap (fn [[u c]] {:command :record-rebase :unit u :onto c :at "t"})
+                (gen/tuple unit (gen/elements ["c1" "c2" "c3"])))
+      (gen/fmap (fn [[u c]] {:command :record-rebase-failed :unit u :onto c :at "t" :reason "checks failed"})
+                (gen/tuple unit (gen/elements ["c1" "c2" "c3"])))
       (gen/fmap (fn [[t n]] {:command :resume-review-claim :stopped-at t :now n})
                 (gen/tuple (gen/choose 0 200) (gen/choose 0 200)))])))
 

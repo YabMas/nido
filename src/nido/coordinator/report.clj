@@ -4387,6 +4387,24 @@
    [:session {:optional true} string?]
    [:note    {:optional true} string?]])
 
+(def Rebased
+  "A unit brought onto its project's newest noted main: the core appends it, in the commit that
+   sets the unit's base, when the unit's rebase verb records the rebase. Never written by hand."
+  [:map {:closed true}
+   [:format [:= :rebased]]
+   [:unit   string?]
+   [:onto   string?]])
+
+(def RebaseFailed
+  "A unit's rebase onto its project's newest noted main that could not finish and was abandoned,
+   with why: the core appends it, in the commit that records the failed attempt, which discharges
+   the rebase owed for that commit until main moves again. Never written by hand."
+  [:map {:closed true}
+   [:format [:= :rebase-failed]]
+   [:unit   string?]
+   [:onto   string?]
+   [:reason string?]])
+
 (def NotionStatus
   "The status a Notion page showed when the poller saw it change — or, from the backfill, the
    status the cache held when the ledger began to record it. Written by nido, never by an agent:
@@ -5105,6 +5123,8 @@
    :paused                   Paused
    :resumed                  Resumed
    :notion-status            NotionStatus
+   :rebased                  Rebased
+   :rebase-failed            RebaseFailed
    :layer-completed          LayerCompleted
    :qa-plan                  QaPlan
    :qa-walk                  QaWalk
@@ -6926,6 +6946,9 @@
     :paused                   (str "# Paused by a person" (when-let [n (:note report)] (str "\n" n)))
     :resumed                  "# Resumed by a person"
     :notion-status            (notion-status->markdown report)
+    :rebased                  (str "# Rebased onto main\nunit `" (:unit report) "` onto `" (:onto report) "`")
+    :rebase-failed            (str "# Rebase onto main failed\nunit `" (:unit report) "` onto `" (:onto report)
+                                   "` — abandoned\n\n" (:reason report))
     :layer-completed          (layer-completed->markdown report)
     :qa-plan                  (qa-plan->markdown report)
     :qa-walk                  (qa-walk->markdown report)
@@ -6993,6 +7016,8 @@
     :paused                   "Paused"
     :resumed                  "Resumed"
     :notion-status            (str "Notion status: " (or (:status report) "none"))
+    :rebased                  (str "Rebased " (:unit report) " onto " (subs (str (:onto report)) 0 (min 12 (count (str (:onto report))))))
+    :rebase-failed            (str "Rebase of " (:unit report) " failed: " (first-line (:reason report)))
     :layer-completed          (str "Layer " (:layer report) "/" (:of report)
                                    (some->> (:seat report) (str " of "))  " done")
     :qa-plan                  (if (= :none (:surface report))

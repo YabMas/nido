@@ -113,6 +113,12 @@
    ;; :notices     #{}  ; every notice id posted to the workstream, kept for its life, so a notice
                         ; is posted once (`:post-notice`). Absent until the first notice, so a
                         ; state that never had one reads as it did before notices were a kind.
+;; :mains       {}   ; project -> {:commit :observed-at}: the newest main of the project noted on
+                        ; the workstream (`:note-main-moved`), newest by :observed-at (epoch ms).
+                        ; Absent until the first note, so a state that never had one reads as it did.
+                        ; A unit carries :base, the commit it was last brought onto — or the main
+                        ; its project had noted when it opened — and :rebase-failed, the commit its
+                        ; last failed rebase was tried against; both absent until known.
    :chat          []    ; [{:id :from #{:person :conductor} :text :turn :images}] in the order posted;
                         ; :images, on a person's message that carried any, are their digests: the
                         ; bytes and media type are kept by digest outside the events (`nido.core.images`)
@@ -222,6 +228,22 @@
             c (newest #{:design-cleared :design-approved})]
         (when-not (and (pos? d) (> c d) (> c (newest #{:retraction})))
           :design-not-cleared)))))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} rebases-owed
+  "The open units that owe a rebase onto their project's newest noted main, as [{:unit :project
+   :onto}] by unit id: those whose project has a noted main their base differs from — a unit with
+   no base included — and whose last failed rebase was not tried against it. One attempt per main
+   commit: a failure recorded against the noted main discharges it until main moves again."
+  [state]
+  (vec (for [u (sort-by :id (vals (:units state)))
+             :let [onto (get-in state [:mains (:project u) :commit])]
+             :when (and onto (= :open (:status u))
+                        (not= onto (:base u))
+                        (not= onto (:rebase-failed u)))]
+         {:unit (:id u) :project (:project u) :onto onto})))
+
+(defn- owes-rebase? [state unit-id]
+  (some #(= unit-id (:unit %)) (rebases-owed state)))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} first-turns-owed
   "The first turns owed: [{:unit :turn :spec}] for each open unit opened with a first turn — a
@@ -465,13 +487,17 @@
 
 (defmethod evolve :unit-opened [state {:keys [unit project goal session-cwd trigger first-turn]}]
   ;; :session-cwd is no longer admitted; a unit folded from an event that adopted one keeps it.
-  (assoc-in state [:units unit] (cond-> {:id unit :project project :goal goal :status :open
-                                         :held? false :unknowns #{} :landing? false
-                                         :session (if session-cwd
-                                                    {:status :ready :cwd session-cwd}
-                                                    {:status :none})}
-                                  trigger     (assoc :trigger trigger)
-                                  first-turn  (assoc :first-turn first-turn))))
+  (let [noted (get-in state [:mains project :commit])]
+    (assoc-in state [:units unit] (cond-> {:id unit :project project :goal goal :status :open
+                                           :held? false :unknowns #{} :landing? false
+                                           :session (if session-cwd
+                                                      {:status :ready :cwd session-cwd}
+                                                      {:status :none})}
+                                    trigger     (assoc :trigger trigger)
+                                    first-turn  (assoc :first-turn first-turn)
+                                    ;; opened while its project had a noted main: that main is its
+                                    ;; base until it is brought onto another
+                                    noted       (assoc :base noted)))))
 
 (defmethod evolve :journal-opened [state {:keys [journal]}]
   (assoc state :journal journal))
@@ -760,6 +786,29 @@
       (update :grants dissoc :merge)
       (hear-later {:kind :unit-merged :unit unit})))
 
+(defmethod evolve :main-moved-noted [state {:keys [project commit observed-at holding]}]
+  (let [changed? (not= commit (get-in state [:mains project :commit]))
+        s (reduce (fn [s u] (if (= project (get-in s [:units u :project]))
+                              (assoc-in s [:units u :base] commit)
+                              s))
+                  (assoc-in state [:mains project] {:commit commit :observed-at observed-at})
+                  holding)]
+    (if-not changed?
+      s
+      ;; One unheard :main-moved item per project, naming the newest main: an older one is moot.
+      (let [s (update s :inbox #(into {} (remove (fn [[_ i]] (and (= :main-moved (:kind i))
+                                                                   (= project (:project i)))))
+                                      %))]
+        (cond-> s
+          (some #(= project (:project %)) (rebases-owed s))
+          (hear-later {:kind :main-moved :project project :commit commit}))))))
+
+(defmethod evolve :rebase-recorded [state {:keys [unit onto]}]
+  (assoc-in state [:units unit :base] onto))
+
+(defmethod evolve :rebase-failure-recorded [state {:keys [unit onto]}]
+  (assoc-in state [:units unit :rebase-failed] onto))
+
 (defmethod evolve :workstream-created [state {:keys [identity]}]
   (assoc state :identity identity))
 
@@ -797,7 +846,7 @@
 
 ;; ── deciding ─────────────────────────────────────────────────────────────────
 
-(declare recorded?)
+(declare recorded? latest-seq)
 
 (defn- refuse [reason & {:as data}] {:refused (merge {:reason reason} data)})
 (defn- accept [& events] {:events (vec events)})
@@ -1365,11 +1414,24 @@
     (seq (active-turns state unit))                   (refuse :unit-has-active-turn :unit unit)
     :else (accept {:event :unit-goal-retracted :unit unit})))
 
+(def ^{:malli/schema :string} rebase-verb
+  "nido's seat verb a unit rebases onto its workstream's noted main with, as a turn runs it."
+  "bb --config ~/Code/nido/bb.edn nido:workstream:rebase")
+
 (def ^:private read-only-preamble
   (str "nido's recipe runs on this workstream and its design is not cleared, so this turn may not "
        "change code: its file-editing tools are refused in its working copy, and it must not change files there any other way. Explore, "
        "and write what the recipe owes — the baseline, the design (/design) — through nido's verbs; "
-       "a product question is a design question, to ask now rather than after building."))
+       "a product question is a design question, to ask now rather than after building. "
+       "nido's rebase verb (`" rebase-verb "`) is allowed: a unit owing a rebase onto a moved main "
+       "is rebased by a turn started as that rebase, which may resolve the conflicts it leaves."))
+
+(def ^:private held-rebase-preamble
+  (str "nido's recipe runs on this workstream and its design is not cleared, but this turn is the unit's "
+       "owed rebase onto its project's moved main: it may run nido's rebase verb (`" rebase-verb "`) and "
+       "resolve the conflicts the rebase leaves, in whichever paths the arc touches — resolving reconciles "
+       "what is already written with the new main and authors no new design. It changes nothing else: "
+       "no building, no new design."))
 
 (defn- writable-preamble
   "What a held turn is told of the dirs it may still edit: the declaration is the design's own half,
@@ -1379,7 +1441,7 @@
        (str/join ", " writable)
        " — the design's own half, which /design has you change — and must keep it loading."))
 
-(defmethod decide :start-turn [state {:keys [turn unit spec hears]}]
+(defmethod decide :start-turn [state {:keys [turn unit spec hears rebase?]}]
   (cond
     (:closed? state)                       (refuse :workstream-closed)
     (contains? (:turns state) turn)        (refuse :turn-exists :turn turn)
@@ -1397,17 +1459,25 @@
       (refuse why :unit unit)
       ;; A unit turn works in its unit's session, whatever the command said — and changes no code
       ;; while the recipe holds it (`code-held`), whatever the command said either.
-      (let [writable (seq (get-in state [:units unit :session :writable]))]
+      ;; ...save the turn the command marks as the rebase of a unit owing one: resolving the
+      ;; rebase's conflicts reconciles what is written with the new main and authors no design.
+      (let [writable (seq (get-in state [:units unit :session :writable]))
+            rebase   (when rebase? (first (filter #(= unit (:unit %)) (rebases-owed state))))
+            held     (code-held state)]
         (accept {:event :turn-started :turn turn :unit unit
                  :spec (cond-> (-> (assoc spec :cwd (get-in state [:units unit :session :cwd]))
                                    ;; never the command's to widen: the session's :up alone says it
-                                   (dissoc :writable))
-                         (code-held state)
+                                   (dissoc :writable :read-only? :rebase-onto))
+                         rebase
+                         (assoc :rebase-onto (:onto rebase))
+                         (and held rebase)
+                         (assoc :instructions (str held-rebase-preamble "\n\n" (:instructions spec)))
+                         (and held (not rebase))
                          (assoc :read-only? true
                                 :instructions (str read-only-preamble
                                                    (when writable (str " " (writable-preamble writable)))
                                                    "\n\n" (:instructions spec)))
-                         (and (code-held state) writable)
+                         (and held (not rebase) writable)
                          (assoc :writable (vec writable)))})))))
 
 (defmethod decide :record-outcome [state {:keys [turn run outcome call detail actions-unknown?]}]
@@ -1574,6 +1644,50 @@
     (contains? (:notices state) notice)       (refuse :notice-exists :notice notice)
     (not (string? text))                      (refuse :notice-needs-text)
     :else (accept {:event :notice-posted :notice notice :text text})))
+
+;; nido observed a project's main move on its remote. Admission is ordered by observation time
+;; alone — dispatch promises no order, so an older observation arriving late must not replace a
+;; newer one — and never by the commit, which only decides whether the conductor is told.
+(defmethod decide :note-main-moved [state {:keys [project commit observed-at holding]}]
+  (let [noted (get-in state [:mains project])]
+    (cond
+      (:closed? state)                          (refuse :workstream-closed)
+      (not (and (string? project) (string? commit) (not (str/blank? commit))))
+      (refuse :note-needs-project-and-commit)
+      (not (int? observed-at))                  (refuse :note-needs-observed-at)
+      (and noted (<= observed-at (:observed-at noted)))
+      (refuse :not-newer-than-noted :noted noted)
+      :else (accept {:event :main-moved-noted :project project :commit commit :observed-at observed-at
+                     :holding (vec (distinct holding))}))))
+
+(defn- rebase-record-refusal
+  "Why a rebase outcome for `unit` onto `onto`, appended at `at`, is refused, or nil."
+  [state unit onto at]
+  (let [u (get-in state [:units unit])]
+    (cond
+      (not (recorded? state))                 (refuse :no-such-workstream)
+      (nil? u)                                (refuse :no-such-unit :unit unit)
+      (not (string? at))                      (refuse :record-needs-a-time)
+      (not= onto (get-in state [:mains (:project u) :commit]))
+      (refuse :not-the-noted-main :onto onto :noted (get-in state [:mains (:project u) :commit])))))
+
+(defn- ledger-event
+  "The :entry-appended event putting `body` on the ledger as the next entry, at `at`."
+  [state at body]
+  {:event :entry-appended
+   :row {:kind (:format body) :at at :ext "edn" :seq (inc (latest-seq state))}
+   :content (pr-str body)})
+
+(defmethod decide :record-rebase [state {:keys [unit onto at]}]
+  (or (rebase-record-refusal state unit onto at)
+      (accept {:event :rebase-recorded :unit unit :onto onto}
+              (ledger-event state at {:format :rebased :unit unit :onto onto}))))
+
+(defmethod decide :record-rebase-failed [state {:keys [unit onto reason at]}]
+  (or (rebase-record-refusal state unit onto at)
+      (when (str/blank? (str reason)) (refuse :failure-needs-a-reason))
+      (accept {:event :rebase-failure-recorded :unit unit :onto onto}
+              (ledger-event state at {:format :rebase-failed :unit unit :onto onto :reason (str reason)}))))
 
 (defmethod decide :hand-over [state {:keys [summary]}]
   (cond
@@ -1960,4 +2074,7 @@
      (for [w (vals (:watches state))
            :when (not (and (int? (:lapses-at w)) (int? (:set-at w))
                            (<= (- (:lapses-at w) (:set-at w)) max-lapse-ms)))]
-       {:violation :watch-lapse-out-of-bounds :watch (:id w)}))))
+       {:violation :watch-lapse-out-of-bounds :watch (:id w)})
+     (for [[p items] (group-by :project (filter #(= :main-moved (:kind %)) (vals (:inbox state))))
+           :when (> (count items) 1)]
+       {:violation :main-moved-twice :project p}))))
