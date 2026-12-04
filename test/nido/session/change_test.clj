@@ -407,6 +407,22 @@
           (is (= theirs (rev other "@")) "the other workspace's commit is neither abandoned nor moved")
           (is (= parent (rev other "@-")) "and still stands where it stood"))))))
 
+(deftest an-abandoned-rebase-gives-back-a-workspace-already-stacked-on-the-arc
+  (with-wt [wt]
+    (with-home [_]
+      (let [other (str (fs/path (fs/parent wt) "carried"))]
+        (jj wt "workspace" "add" "--name" "carried" "-r" "@" other)
+        (spit (str (fs/path other "s.txt")) "s\n")
+        (jj other "describe" "-m" "stacked on the arc before the rebase")
+        (let [theirs (rev other "@")
+              parent (rev other "@-")]
+          (change/rebase-onto! :nido "s" (move-main! wt "m.txt" "m\n"))
+          (change/abandon-rebase! :nido "s")
+          (is (= theirs (rev other "@")) "the other workspace is back on the commit it had")
+          (is (= parent (rev other "@-")) "standing where it stood")
+          (is (= "s\n" (slurp (str (fs/path other "s.txt")))) "its work is kept")
+          (is (= "" (jj wt "log" "--no-graph" "-r" "divergent()" "-T" "commit_id")) "no copy is left"))))))
+
 (deftest an-abandoned-rebase-changes-no-other-workspace
   (with-wt [wt]
     (with-home [_]

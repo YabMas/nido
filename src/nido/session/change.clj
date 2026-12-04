@@ -203,6 +203,13 @@
     (fetch-unknown! dir commit)
     (and (known? dir commit) (contains-commit? dir commit))))
 
+(defn- other-workspaces
+  "Every other workspace of `dir`'s repository, each name to its working-copy commit."
+  [dir]
+  (into {} (map #(str/split % #" "))
+        (lines (jj! dir "workspace" "list" "-T"
+                    "if(current_workspace, \"\", name ++ \" \" ++ target.commit_id() ++ \"\\n\")"))))
+
 (defn- rebase-record-path
   "Where the commits `session`'s arc had before its last `rebase-onto!` are kept: under the home,
    outside every worktree."
@@ -266,6 +273,8 @@
           ;; the changes the rewrite makes new commits of: the undo abandons those, never whatever
           ;; else comes to sit above the arc
           changes (when jj? (lines (jj! dir "log" "--no-graph" "-r" arc "-T" "change_id ++ \"\\n\"")))
+          ;; the other workspaces' working copies, so the ones the rewrite carries along are known
+          wcs    (when jj? (other-workspaces dir))
           rec    (rebase-record-path project session)
           prior  (when (fs/exists? rec) (slurp (str rec)))
           refused! (fn [e]
@@ -281,6 +290,15 @@
       (if jj?
         (do (try (jj! dir "rebase" "-b" "@" "-d" commit "--skip-emptied")
                  (catch Exception e (refused! e)))
+            ;; each other workspace whose working copy this rewrite made a new commit of: its name,
+            ;; the commit it had and the one the rewrite gave it — the undo gives the old one back
+            (let [now   (other-workspaces dir)
+                  moved (vec (for [[w was] wcs
+                                   :let [is (get now w)]
+                                   :when (and is (not= is was))]
+                               [w was is]))]
+              (when (seq moved)
+                (spit (str rec) (pr-str (assoc (edn/read-string (slurp (str rec))) :workspaces moved)))))
             (conflicts dir (str commit "..@")))
         (let [{:keys [exit err]} (p/shell {:dir dir :continue true :out :string :err :string}
                                           "git" "rebase" "--autostash" commit)
@@ -295,9 +313,11 @@
 (defn ^{:malli/schema [:=> [:cat :any :string] :any]}
   abandon-rebase!
   "Return `session`'s arc to the commits it had before its last `rebase-onto!`: in a jj workspace
-   the working copy is put back on its old commit — which brings its arc back with it — the arc's
-   old heads and bookmarks are brought back, and every commit the rebase made of the arc is
-   abandoned, save one a commit outside them — another workspace's — still stands on; in a git worktree a rebase still under way is
+   the working copy is put back on its old commit — which brings its arc back with it — another
+   workspace the rebase carried along, still standing where the rebase put it, is put back on the
+   commit it had, the arc's old heads and the bookmarks on what is abandoned are brought back, and
+   every commit the rebase made of the arc is abandoned, save one another workspace's working copy
+   or a commit outside them still stands on; in a git worktree a rebase still under way is
    aborted and the branch reset to its old commit, its index and tracked edits as they were before
    the rebase. No other workspace or worktree of the repository changes. Answers the commit the
    abandoned rebase was onto. Throws when no rebase of the session is recorded — once it is
@@ -311,28 +331,59 @@
       (throw (ex-info (str "no rebase of " session " is recorded to abandon")
                       (cond-> {:session session} onto (assoc :abandoned onto)))))
     (if (= :jj vcs)
-      ;; what the rebase made is read once, while the working copy still stands on it, and kept:
-      ;; an undo that stopped part-way and is run again must not read it from the restored arc
-      ;; made: the new commits of the changes the rebase rewrote, and the working copy's own line
-      ;; above `onto`; a commit some other line still stands on is left where it is
-      (let [made (or (:made kept)
-                     (let [x (str "(" (str/join "|" (cons (str onto "..@")
-                                                          (map #(str "change_id(" % ")") (:changes kept))))
-                                  ")")
-                           m (lines (jj! dir "log" "--no-graph" "-r"
-                                         (str x " ~ ::(" x ":: ~ " x ") ~ ::" before)
-                                         "-T" "commit_id ++ \"\\n\""))]
-                       (spit (str rec) (pr-str (assoc kept :made m)))
-                       m))
-            tmp  (str "nido-rebase-undo-" (random-uuid))]
-        (jj! dir "edit" before)
-        ;; the rewrite hid the arc's old heads; a bookmark set on one makes it visible again, and
-        ;; it stays so once the bookmark is gone
-        (doseq [h heads]
-          (jj! dir "bookmark" "set" tmp "-r" h "--allow-backwards")
-          (jj! dir "bookmark" "delete" tmp))
-        (doseq [[b id] bookmarks] (jj! dir "bookmark" "set" b "-r" id "--allow-backwards"))
-        (when (seq made) (apply jj! dir "abandon" made)))
+      (do
+        ;; another workspace the rewrite carried along, and that still stands where it put it, is
+        ;; given back the commit it had — set from its own root, its files left alone, so it reads
+        ;; as it did before the rebase and nothing of it is abandoned; one that has moved since is
+        ;; left where it is
+        (let [now (other-workspaces dir)]
+          (doseq [[w was is] (:workspaces kept)
+                  :when (= is (get now w))]
+            (jj! (jj! dir "workspace" "root" "--name" w) "--ignore-working-copy" "edit" was)))
+        ;; what the rebase made is read once, while the working copy still stands on it, and kept:
+        ;; an undo that stopped part-way and is run again must not read it from the restored arc
+        ;; made: the new commits of the changes the rebase rewrote, and the working copy's own line
+        ;; above `onto`; a commit some other line — or another workspace's working copy — still
+        ;; stands on is left where it is
+        (let [made (or (:made kept)
+                       (let [x (str "(" (str/join "|" (cons (str onto "..@")
+                                                            (map #(str "change_id(" % ")") (:changes kept))))
+                                    ")")
+                             m (lines (jj! dir "log" "--no-graph" "-r"
+                                           (str x " ~ ::(" x ":: ~ " x ") ~ ::" before
+                                                " ~ ::(working_copies() ~ @)")
+                                           "-T" "commit_id ++ \"\\n\""))]
+                         (spit (str rec) (pr-str (assoc kept :made m)))
+                         m))
+              ;; read again now, kept or not: a workspace may have come to stand on one since
+              made     (if (seq made)
+                         (let [y (str "(" (str/join "|" made) ")")]
+                           (lines (jj! dir "log" "--no-graph" "-r"
+                                       (str y " ~ ::(" y ":: ~ " y ") ~ ::(working_copies() ~ @)")
+                                       "-T" "commit_id ++ \"\\n\"")))
+                         made)
+              made-set (set made)
+              ;; a bookmark is put back only where the undo would otherwise take it: on a commit it
+              ;; abandons; one moved since onto a commit it keeps stays
+              on-made  (if (seq made)
+                         (set (lines (jj! dir "log" "--no-graph" "-r" (str/join "|" made) "-T"
+                                          "local_bookmarks.map(|b| b.name() ++ \"\\n\").join(\"\")")))
+                         #{})
+              tmp  (str "nido-rebase-undo-" (random-uuid))]
+          (jj! dir "edit" before)
+          ;; the rewrite hid the arc's old heads; a bookmark set on one makes it visible again, and
+          ;; it stays so once the bookmark is gone — unless a commit of its change outlives the undo,
+          ;; which bringing it back would only make divergent
+          (doseq [h heads
+                  :let [ch (jj! dir "log" "--no-graph" "-r" h "-T" "change_id")]
+                  :when (every? #(or (= h %) (made-set %))
+                                (lines (jj! dir "log" "--no-graph" "-r" (str "change_id(" ch ")")
+                                            "-T" "commit_id ++ \"\\n\"")))]
+            (jj! dir "bookmark" "set" tmp "-r" h "--allow-backwards")
+            (jj! dir "bookmark" "delete" tmp))
+          (doseq [[b id] bookmarks :when (on-made b)]
+            (jj! dir "bookmark" "set" b "-r" id "--allow-backwards"))
+          (when (seq made) (apply jj! dir "abandon" made))))
       (do (when (git-rebasing? dir)
             ;; the abort would apply the autostash only for the reset below to discard it, and an
             ;; apply that conflicts files it in the stash list every worktree shares
