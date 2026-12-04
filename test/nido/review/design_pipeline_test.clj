@@ -3388,10 +3388,41 @@
       (let [[out] (go both :carry {:held-restored {"sent-upright" {:id "sent-upright" :held :granted
                                                                    :why "[sent-upright]"}}})]
         (is (= :asked (:status out)))
-        (is (some #(= "[sent-upright]" (:claim %)) (:out-of-reach out)))))
+        (is (some #(= ["sent-upright"] (:claim-ids %)) (:out-of-reach out)))))
     (testing "a hold on the run's last round is asked, since no judge is left to read the repair"
       (let [[out] (go both :iter 2 :config {:cwd "/w" :run-id "r1" :max-iters 2})]
-        (is (= :asked (:status out)))))))
+        (is (= :asked (:status out)))))
+    ;; Watched (ws-20261015-d70cef, -083993, review-analysis-7c229cea): a held move reached the
+    ;; person as "[id]: the amendment changed a claim the grant covers …", naming neither the
+    ;; finding that asked for it nor what it would have made of the claim.
+    (testing "a held move is asked as the claim, the finding behind it and its was/now"
+      (let [findings [(assoc (check :goal-served :broken) :claim-ids ["sent-upright"]
+                             :claim "a received image is shown sideways" :needs "state the received side too")
+                      (second findings)]
+            [out] (go both :findings findings :iter 2 :config {:cwd "/w" :run-id "r1" :max-iters 2})
+            line  (first (filter #(= ["sent-upright"] (:claim-ids %)) (:out-of-reach out)))]
+        (is (= "a sent image is upright" (:claim line)) "the claim is named by its text, not its id")
+        (is (str/includes? (:because line) "the judge found: a received image is shown sideways"))
+        (is (str/includes? (:because line) "the repair it proposes: state the received side too"))
+        (is (str/includes? (:because line)
+                           "from \"a sent image is upright\" to \"a sent image is upright, and so is a received one\""))
+        (is (not (str/includes? (:because line) "the amendment changed"))
+            "the guard's own reason is not what the person reads")))
+    (testing "the amender's own line about a held claim is what the person is asked, once"
+      (let [[out] (with-redefs [ws/amended-seqs (constantly #{})
+                                ws/entry-at-seq (fn [_ _ k] (when (= 4 k) granted))
+                                ws/entries-of   (approving 4 "keyed-on-medium is yours to repair")]
+                    (with-redefs-fn {#'record/route-granted (fn [c _ _] c)}
+                      #(with-amend {:prev granted
+                                    :writes (fn [p] (spit p (pr-str {:record answer :swept both
+                                                                     :out-of-reach [{:finding 1 :because "may received images count too?"}]})))}
+                                   (ctx :findings findings :iter 2 :config {:cwd "/w" :run-id "r1" :max-iters 2}
+                                        :record (decision :amend :checks [(check :goal-served :broken)])))))
+            lines (filter #(some #{"sent-upright"} (concat (:claim-ids %) (:claim-ids (:finding %)))) (:out-of-reach out))]
+        (is (= :asked (:status out)))
+        (is (= 1 (count lines)) "the amender's line and the hold are one question")
+        (is (= "may received images count too?" (:because (first lines))))
+        (is (= "a sent image is upright" (:claim (first lines))))))))
 
 (deftest a-held-claim-s-declaration-is-put-back-by-its-form
   (let [before (str "(ns canvas.claims.x)\n\n"

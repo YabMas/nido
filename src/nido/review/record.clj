@@ -11304,6 +11304,55 @@
      :findings (vec (sort (distinct (map :finding held))))
      :whole?   (boolean (and (seq held) (every? named (filter (comp seq :amended) swept))))}))
 
+(defn- refused-move
+  "`move` (`person-moves`, of `prev` against the refused amendment `record`) with what the person is
+   shown of it: the claim's statement either side (:was, :now — nil when dropped) and the finding
+   that asked for the move, as :found and its :repair. That finding is the first `findings` line
+   (numbered from 1) whose sweep in `swept` names the claim (`held-footprint`), else the first keyed
+   to it; none when no line is."
+  [move prev record findings swept stale-because]
+  (let [id     (:id move)
+        stmt   (fn [d] (some #(when (= id (:id %)) (design-check/claim-text (:statement %))) (model/claims d)))
+        swept  (keep #(when (<= 1 % (count findings)) (nth findings (dec %)))
+                     (:findings (held-footprint [id] swept stale-because)))
+        f      (or (first swept) (first (filter #(some #{id} (map slug (named-ids %))) findings)))
+        text   #(not-empty (str/trim (str %)))]
+    (cond-> (assoc move :was (stmt prev) :now (stmt record))
+      f (assoc :found (or (text (:claim f)) (some-> (:check f) name))
+               :repair (text (:needs f))))))
+
+(defn- held-line
+  "The :out-of-reach line asking the person about `move`, a claim a guard held and the round put
+   back (`refused-move`): the claim as they had it, what the judge found, the repair it proposed,
+   and what that repair made of the claim. `own`, an :out-of-reach line of the amender's naming
+   the claim, says what the person must decide in its words and stands for that sentence.
+   `canvas`, the declaration's text where canvas/ already stated the claim otherwise, and `stated`,
+   the record's, ask which of the two stands."
+  [{:keys [id held was now found repair]} own canvas stated]
+  (let [whose (case held :granted "your grant holds" :authored "you wrote" "the intent scopes")
+        asked (str (when found (str "the judge found: " found))
+                   (when repair (str (when found " — ") "the repair it proposes: " repair))
+                   (when (or found repair) ". "))
+        made  (if now
+                (str "That repair changes a claim " whose ", from \"" was "\" to \"" now "\"")
+                (str "That repair drops a claim " whose))]
+    (cond-> {:claim     (or was (str "[" id "]"))
+             :claim-ids [id]
+             :because   (cond
+                          canvas
+                          (str "canvas/ says \"" canvas "\"; the "
+                               (when (= :granted held) "granted ")
+                               "record says \"" stated "\" — which stands? " asked made
+                               "; refused and put back with every edit made for it,"
+                               " and a landing refuses the record and canvas/ disagreeing until you decide")
+
+                          own
+                          (:because own)
+
+                          :else
+                          (str asked made "; it was put back — may it change so, or to what?"))}
+      (:finding own) (assoc :finding (:finding own)))))
+
 (defn- entry-key
   "The id a record's list entry carries — a subject's :id, a route's :health-id, a rejected
    alternative's :area — or nil for one that carries none, such as a seam."
@@ -12112,7 +12161,9 @@
                                               (let [moves  (guard-moves prev record guard)
                                                     mine   (concat (remove :clause? (:asked moves))
                                                                    (:person moves))
-                                                    _      (hold! (:person moves))
+                                                    _      (hold! (map #(refused-move % prev record (:findings ctx) (:swept answer)
+                                                                                     (:stale-because answer))
+                                                                   (:person moves)))
                                                     record (if (seq mine) (put-back! record (map :id mine)) record)
                                                     moves  (if (seq mine) (guard-moves prev record guard) moves)
                                                     gate   (delay (canvas-gate))
@@ -12263,22 +12314,13 @@
             ;; beside the amender's own lines.
             (and (seq asking) (not deferred?) (not (:status out)))
             (assoc :control :escalate :status :asked
-                   :out-of-reach (into (vec out-of-reach)
-                                       (for [{:keys [id why held]} (vals asking)
-                                             :let [canvas (disagrees id)]]
-                                         {:claim (str "[" id "]")
-                                          :claim-ids [id]
-                                          :because (if canvas
-                                                     (str "canvas/ says \"" canvas "\"; the "
-                                                          (when (= :granted held) "granted ")
-                                                          "record says \"" (stated id) "\" — which stands?"
-                                                          " The amendment changed " why
-                                                          "; refused and put back with every edit made for it,"
-                                                          " and a landing refuses the record and canvas/"
-                                                          " disagreeing until you decide")
-                                                     (str "the amendment changed " why
-                                                          "; refused and put back with every edit made for it"
-                                                          " — may it change, and to what?"))}))))
+                   ;; An amender's own line naming a held claim is folded into the claim's, so
+                   ;; the person is asked about it once, in the amender's words.
+                   :out-of-reach (let [own (fn [id] (first (filter #(some #{id} (line-ids %)) (:out-of-reach answer))))
+                                       folded (into #{} (keep (comp own key)) asking)]
+                                   (into (vec (remove folded out-of-reach))
+                                         (for [[id move] asking]
+                                           (held-line move (own id) (disagrees id) (stated id)))))))
               (asked-on-ledger [project ws-id] prev answers run-id))))]
          (reset! settling? true)
          out)))
