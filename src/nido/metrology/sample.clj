@@ -509,6 +509,7 @@
               ;; message's figures short: the line is marked, not taken as read
               (or (and (nil? ts) (some? (get o "timestamp")) (#{"user" "assistant"} ty))
                   (and (some? u) (not (and (map? u) (string? (get msg "id")))))
+                  (and (map? u) (some? (get msg "model")) (not (string? (get msg "model"))))
                   (and (map? u) (unread-counts? u ["input_tokens" "output_tokens" "cache_read_input_tokens"
                                                    "cache_creation_input_tokens"])))
               (bad-line ord))]
@@ -537,11 +538,12 @@
 (defn- record-total
   "What a Codex usage record adds to its conversation's running total: its total_tokens, else its
    input and output — the cached input inside the first, the reasoning inside the second — or nil
-   where neither reads."
+   where the one it carries does not read."
   [u]
-  (or (count-of (get u "total_tokens"))
-      (let [i (count-of (get u "input_tokens")) o (count-of (get u "output_tokens"))]
-        (when (and i o) (+ i o)))))
+  (if (some? (get u "total_tokens"))
+    (count-of (get u "total_tokens"))
+    (let [i (count-of (get u "input_tokens")) o (count-of (get u "output_tokens"))]
+      (when (and i o) (+ i o)))))
 
 (defn- fold-codex
   "A Codex rollout's line folded into {:id :cwd :model :first-model :records {response-id usage} :fallback {total
@@ -567,23 +569,29 @@
         info (when (and (= "event_msg" ty) (= "token_count" (get p "type"))) (get p "info"))
         tt (when (map? info) (get-in info ["total_token_usage" "total_tokens"]))
         ks ["input_tokens" "cached_input_tokens" "cache_write_input_tokens" "output_tokens"]
-        acc (cond-> acc
+        ;; What the line before told of the line after lasts one line: every line, whatever
+        ;; path it takes below, starts with both expired — a token_count's match, which only
+        ;; the record right after it may take (`pend`), and a record with no response id,
+        ;; which only its copy right after it repeats (`last-rec`). Only the same running
+        ;; total told again keeps its match for the line after it.
+        pend (:pending acc)
+        last-rec (:last-record acc)
+        acc (cond-> (assoc acc
+                           :pending (when (and (some? (count-of tt)) (= (count-of tt) (:last-total acc))) pend)
+                           :last-record nil)
               (and ts (nil? (:started acc))) (assoc :started ts)
-              ;; a token_count tells the response the record right after it tells, and no other:
-              ;; any other line — a new response's items, a turn, another event — ends the match,
-              ;; save the same running total told again
-              (and (not= "token_usage_record" ty) (not (and (some? tt) (= tt (:last-total acc)))))
-              (assoc :pending nil)
-              ;; likewise a record with no response id is its predecessor written again only
-              ;; right after it
-              (not= "token_usage_record" ty) (assoc :last-record nil)
               (and ts (not usage?) (#{"response_item" "event_msg"} ty)) (update :times earliest mid ts)
               ;; a time, a usage or a count the line carries that does not read leaves the
               ;; conversation's figures short: the line is marked, not taken as read
-              (or (and (nil? ts) (some? (get o "timestamp")) (#{"response_item" "event_msg" "token_usage_record"} ty))
+              ;; (any line's time: the first one read is where the rollout began, which tells a
+              ;; replayed token_count from its own)
+              (or (and (nil? ts) (some? (get o "timestamp")))
+                  (and (= "turn_context" ty) (some? (get p "model")) (not (string? (get p "model"))))
                   (and (= "token_usage_record" ty)
                        (let [u (get p "usage")] (or (not (map? u)) (unread-counts? u ks) (nil? (record-total u)))))
                   (and (some? info) (not (map? info)))
+                  ;; a running total that does not read leaves its response unplaced and uncounted
+                  (and (map? info) (nil? (count-of tt)))
                   (and (some? tt) (not= tt (:last-total acc))
                        (let [u (get info "last_token_usage")] (or (not (map? u)) (unread-counts? u ks)))))
               (bad-line ord))]
@@ -606,14 +614,14 @@
             (and rid (contains? (:records acc) rid))
             (update-in acc [:records rid] merge-usage (assoc (codex-usage u (:model acc)) :at ts))
             ;; a record with no response id written again, line for line: the same record
-            (and (nil? rid) (= [(get o "timestamp") u] (:last-record acc)))
-            acc
+            (and (nil? rid) (= [(get o "timestamp") u] last-rec))
+            (assoc acc :last-record last-rec)
             :else
             ;; a response is where the running total stands once it is spent: the token_count
             ;; just before it, when it is that response's — nothing between them, and its gap the
             ;; record's own total — else the cursor moved on by the record's total
             (let [total (record-total u)
-                  {:keys [tt gap]} (:pending acc)
+                  {:keys [tt gap]} pend
                   pos (if (and tt total (= gap total)) tt (when (and total (:cursor acc)) (+ (:cursor acc) total)))]
               (-> acc
                   ;; one with no place is a response of its own, by its line
@@ -622,7 +630,7 @@
                   ;; placed before its rollout told any running total: where the rollout began
                   ;; in the conversation it cannot tell
                   (cond-> (nil? (:last-total acc)) (assoc :unplaced true))
-                  (assoc :cursor (if (and tt total (= gap total)) (:cursor acc) pos) :pending nil
+                  (assoc :cursor (if (and tt total (= gap total)) (:cursor acc) pos)
                          :last-record [(get o "timestamp") u]))))
           acc))
 

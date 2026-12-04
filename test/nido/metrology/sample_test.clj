@@ -813,6 +813,70 @@
           "the first rollout begins the conversation; the resumed one cannot say where it begins in it")
       (finally (reset! @#'sut/unread #{}) (fs/delete-tree tmp)))))
 
+(deftest a-repeated-codex-record-ends-a-token-count-s-match
+  ;; A's record and token_count at 110; B's token_count at 220; A's record again; C's record;
+  ;; C's token_count at 330. A and B spent 100 in / 10 out, C 10 in / 100 out. The repeated A
+  ;; lies between B's token_count and C's record, so C is not placed at 220 over B.
+  (let [tmp (str (fs/create-temp-dir))
+        id  "0199aaaa-bbbb-cccc-dddd-eeeeffff0002"
+        tc  (fn [ts total in out]
+              (str "{\"timestamp\": \"" ts "\", \"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": "
+                   "{\"total_token_usage\": {\"total_tokens\": " total "}, \"last_token_usage\": "
+                   "{\"input_tokens\": " in ", \"cached_input_tokens\": 0, \"output_tokens\": " out "}}}}\n"))
+        rec (fn [ts rid in out]
+              (str "{\"timestamp\": \"" ts "\", \"type\": \"token_usage_record\", \"payload\": {"
+                   (when rid (str "\"response_id\": \"" rid "\", "))
+                   "\"usage\": {\"input_tokens\": " in ", \"cached_input_tokens\": 0, \"output_tokens\": " out "}}}\n"))]
+    (try
+      (fs/create-dirs (fs/path tmp "2026/12/01"))
+      (spit (str (fs/path tmp "2026/12/01" (str "rollout-2026-12-01T10-00-00-" id ".jsonl")))
+            (str "{\"timestamp\": \"2026-12-01T10:00:00.000Z\", \"type\": \"session_meta\", \"payload\": {\"id\": \"" id "\"}}\n"
+                 "{\"timestamp\": \"2026-12-01T10:00:01.000Z\", \"type\": \"turn_context\", \"payload\": {\"model\": \"gpt-5\"}}\n"
+                 (rec "2026-12-01T10:00:10.000Z" "A" 100 10)
+                 (tc "2026-12-01T10:00:10.000Z" 110 100 10)
+                 (tc "2026-12-01T10:00:20.000Z" 220 100 10)
+                 (rec "2026-12-01T10:00:10.000Z" "A" 100 10)
+                 (rec "2026-12-01T10:00:30.000Z" "C" 10 100)
+                 (tc "2026-12-01T10:00:30.000Z" 330 10 100)))
+      (is (= {:in 210 :out 120 :cr 0} (tokens (sut/agent-points {:codex tmp} nil 7) (str "agent/codex/" id) "gpt-5"))
+          "A by its record, B by its token_count, C by its record — each once")
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-codex-running-total-or-record-total-that-does-not-read-keeps-its-file-unread
+  (doseq [[what line]
+          [["a token_count's running total"
+            "{\"timestamp\": \"2026-12-01T10:00:10.000Z\", \"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": {\"total_token_usage\": {\"total_tokens\": \"110\"}, \"last_token_usage\": {\"input_tokens\": 100, \"cached_input_tokens\": 0, \"output_tokens\": 10}}}}\n"]
+           ["a record's total"
+            "{\"timestamp\": \"2026-12-01T10:00:10.000Z\", \"type\": \"token_usage_record\", \"payload\": {\"usage\": {\"total_tokens\": -1, \"input_tokens\": 100, \"cached_input_tokens\": 0, \"output_tokens\": 10}}}\n"]
+           ["a turn's model"
+            "{\"timestamp\": \"2026-12-01T10:00:02.000Z\", \"type\": \"turn_context\", \"payload\": {\"model\": 5}}\n"]
+           ["a session_meta's time"
+            "{\"timestamp\": \"yesterday\", \"type\": \"session_meta\", \"payload\": {}}\n"]]]
+    (let [tmp (str (fs/create-temp-dir))
+          id  "0199aaaa-bbbb-cccc-dddd-eeeeffff0001"
+          f   (str (fs/path tmp "2026/12/01" (str "rollout-2026-12-01T10-00-00-" id ".jsonl")))]
+      (try
+        (fs/create-dirs (fs/path tmp "2026/12/01"))
+        (spit f (str "{\"timestamp\": \"2026-12-01T10:00:00.000Z\", \"type\": \"session_meta\", \"payload\": {\"id\": \"" id "\"}}\n"
+                     "{\"timestamp\": \"2026-12-01T10:00:01.000Z\", \"type\": \"turn_context\", \"payload\": {\"model\": \"gpt-5\"}}\n"
+                     line))
+        (reset! @#'sut/unread #{})
+        (sut/agent-points {:codex tmp} nil 7)
+        (is (= #{f} @@#'sut/unread) (str what " that does not read is a line not read"))
+        (finally (reset! @#'sut/unread #{}) (fs/delete-tree tmp))))))
+
+(deftest a-claude-model-that-does-not-read-keeps-its-file-unread
+  (let [tmp (str (fs/create-temp-dir))
+        f   (str (fs/path tmp "-proj" "conv-m.jsonl"))]
+    (try
+      (fs/create-dirs (fs/path tmp "-proj"))
+      (spit f (str "{\"type\": \"assistant\", \"timestamp\": \"2026-12-01T10:00:00.000Z\", \"message\": {\"id\": \"m1\", \"model\": 7, "
+                   "\"usage\": {\"input_tokens\": 1, \"output_tokens\": 1}}}\n"))
+      (reset! @#'sut/unread #{})
+      (sut/agent-points {:claude tmp} nil 7)
+      (is (= #{f} @@#'sut/unread))
+      (finally (reset! @#'sut/unread #{}) (fs/delete-tree tmp)))))
+
 (deftest two-codex-responses-that-spent-the-same-counts-count-twice
   ;; A response is its place in the running total, never its counts: every response below spent
   ;; the same 100 in and 10 out. Each case writes its rollouts afresh, in a directory of its own.

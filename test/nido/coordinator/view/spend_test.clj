@@ -315,8 +315,11 @@
                                  :conversations (#'spend/agent-series span h0 (+ h0 3600000))))
         figs (for [c (:conversations m) [[k _] f] (:tokens c) :when (= :input k)] f)]
     (is (= 50 (reduce + (map figure-value figs))))
-    (is (every? #(re-find #"counted spend moved between models or units" (str (:partial %))) figs)
-        "the pass's split between the old unit and the renamed one is approximate")))
+    (is (every? #(re-find #"counted spend moved between models or units" (str (:partial %)))
+                (filter (comp pos? figure-value) figs))
+        "the pass's split between the old unit and the renamed one is approximate")
+    (is (every? #(re-find #"the agent series began at" (str (:partial %))) figs)
+        "and a unit with none of it counted says the span began before the series")))
 
 (deftest a-claude-message-whose-model-becomes-known-is-spent-once
   (let [root (str (babashka.fs/create-temp-dir))
@@ -449,6 +452,12 @@
            (get-in m [:operator :tokens [:input "*"]]))))
   (let [m (spend/model (input :since (at 20) :conversations []))]
     (is (re-find #"after this span" (get-in m [:unattributed :tokens [:output "*"] :unavailable])))))
+
+(deftest an-empty-figure-over-a-span-the-series-partly-covers-is-partial-never-bare
+  (let [m (spend/model (input :since (at 5) :conversations []))
+        f (get-in m [:operator :tokens [:input "*"]])]
+    (is (= 0 (:value f)) "nothing counted")
+    (is (re-find #"the agent series began at" (:partial f)) "and it says the span began before the series")))
 
 (deftest unreadable-records-make-joined-figures-unavailable-saying-which
   (let [m (spend/model (input :conversations [(conv "a" [[1 70 0]])]

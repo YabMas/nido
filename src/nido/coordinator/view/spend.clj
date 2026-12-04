@@ -31,8 +31,8 @@
 (def token-kinds [:input :output :cache-read :cache-write])
 
 (def ^:private any-model
-  "The model a token count names when it stands for every model — an unavailable figure, which
-   has no model to be broken down by."
+  "The model a token count names when it stands for every model — an unavailable figure, or a
+   partial one with nothing counted, which has no model to be broken down by."
   "*")
 
 (defn- iso [ms] (str (java.time.Instant/ofEpochMilli ms)))
@@ -107,11 +107,15 @@
 
 (defn- tokens-figures
   "Raw token counts `{[kind model] n}` as SpendTokens under `st` — or, when `blocked` names a
-   source that could not be read, every kind unavailable saying so."
+   source that could not be read, every kind unavailable saying so; and under a partial `st` with
+   no count, every kind partial at none counted, so a span the series only partly covers never
+   reads as having spent nothing."
   [st counts & [blocked]]
   (cond
     blocked             (unavailable-tokens blocked)
     (= :none (first st)) (unavailable-tokens (second st))
+    (and (= :partial (first st)) (empty? counts))
+    (into {} (map (fn [k] [[k any-model] (figure st 0)])) token-kinds)
     :else               (into {} (map (fn [[k n]] [k (figure st n)])) counts)))
 
 (defn- add-counts [a b] (merge-with + a b))
