@@ -2047,6 +2047,30 @@
                (ws/sessions :brian id))
             "named for its worktree once it has one, for its unit before")))))
 
+(deftest a-units-granted-landing-reads-failed-only-under-the-grant-held-now
+  ;; [landing-refusal-marked]: units answers a failed landing off the core's marks alone.
+  (with-tmp
+    (fn [_]
+      (let [id   (:id (ws/create! :brian {:external-refs []}))
+            cmd! (fn [k c] (let [o (client/command! (client/ws-key :brian id) k c)]
+                             (#'ws/forget! :brian id)
+                             o))
+            u    #(first (ws/units :brian id))]
+        (units/open-unit! :brian id "u1" {:session "s1"})
+        (is (= {:granted? false :landing-failed? false :merged? false}
+               (select-keys (u) [:granted? :landing-failed? :merged?])) "no grant, nothing failed")
+        (cmd! "g1" {:command :give-grant :grant :merge :by "nido"})
+        (is (= {:granted? true :grant-by "nido" :landing-failed? false}
+               (select-keys (u) [:granted? :grant-by :landing-failed?])))
+        (ws/append-entry! :brian id {:kind :landing}
+                          (pr-str {:format :landing :step :refused :words "the PR conflicts"}))
+        (is (true? (:landing-failed? (u))) "a :landing step refused under the grant fails it")
+        (cmd! "s1" {:command :spend-grant :grant :merge})
+        (cmd! "g2" {:command :give-grant :grant :merge :by "person"})
+        (is (= {:granted? true :grant-by "person" :landing-failed? false}
+               (select-keys (u) [:granted? :grant-by :landing-failed?]))
+            "given again, the old refusal names a grant no longer held")))))
+
 (deftest a-session-belongs-to-the-open-workstream-whose-unit-has-it
   (with-tmp
     (fn [_]

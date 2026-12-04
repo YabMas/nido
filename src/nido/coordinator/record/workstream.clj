@@ -222,17 +222,37 @@
   units
   "The units the core holds for workstream `ws-id`, in unit order, whatever became of each: the
    trigger whose fire opened it (absent for one a person or the conductor opened), whether it is
-   open, and whether a landing is granted on it — granted stays true until it merges, a landing
-   that failed included. Empty for a workstream the core holds none of."
+   open, whether it merged, and whether a landing is granted on it — :landing? the landing begun,
+   which stays true until it merges, a landing that failed included; :granted? the core holding
+   the workstream's :merge grant while the unit is unmerged, with :grant-by its giver. While
+   granted, :landing-failed? says whether that landing failed since the grant was last given: a
+   turn of the unit, or a :landing step refused, the core marked with the occurrence of the grant
+   held now — never read off the ledger's steps here. :turn-running? whether a turn of the unit is
+   active. Empty for a workstream the core holds none of."
   [project ws-id]
   (let [st (core-state project ws-id)]
     (if (or (nil? st) (:discarded? st))
       []
-      (->> (vals (:units st))
-           (sort-by :id)
-           (mapv (fn [{:keys [id trigger status landing?]}]
-                   (cond-> {:id id :open? (= :open status) :landing? (boolean landing?)}
-                     trigger (assoc :trigger trigger))))))))
+      (let [held  (get-in st [:grants :merge])
+            n     (:occurrence held)
+            turns (vals (:turns st))]
+        (->> (vals (:units st))
+             (sort-by :id)
+             (mapv (fn [{:keys [id trigger status landing? landing-refused-under]}]
+                     (let [mine     (filter #(= id (:unit %)) turns)
+                           granted? (boolean (and held (not= :merged status)))]
+                       (cond-> {:id id :open? (= :open status) :landing? (boolean landing?)
+                                :merged? (= :merged status)
+                                :granted? granted?
+                                :landing-failed? (boolean
+                                                  (and granted? n
+                                                       (or (= n landing-refused-under)
+                                                           (some #(and (:ended-under-merge? %)
+                                                                       (= n (:merge-occurrence %)))
+                                                                 mine))))
+                                :turn-running? (boolean (some #(contains? #{:running :asked :resolved} (:status %)) mine))}
+                         granted? (assoc :grant-by (:by held))
+                         trigger (assoc :trigger trigger))))))))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :SessionName] [:maybe :WorkstreamId]]}
   of-session

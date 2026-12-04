@@ -63,7 +63,8 @@
    is decided against the same state, and refused while a claim holds.
 
    Pure: no clock, no ids minted, no I/O. Ids and times arrive in commands."
-  (:require [clojure.set :as set]
+  (:require [clojure.edn :as edn]
+            [clojure.set :as set]
             [clojure.string :as str]))
 
 ;; ── the state ────────────────────────────────────────────────────────────────
@@ -71,7 +72,11 @@
 (def empty-state
   "A stream before its first event: a workstream until `:start-run` makes it a run."
   {:units         {}    ; unit-id -> {:id :project :goal :status #{:open :merged :retracted :finished}
-                        ;             :held? bool :unknowns #{key} :landing? bool :session session}
+                        ;             :held? bool :unknowns #{key} :landing? bool :session session
+                        ;             :landing-refused-under n}
+                        ; :landing-refused-under: the occurrence of the :merge grant held when a
+                        ; :landing step refused was appended while the unit was open
+                        ; (`landing-refused-under`)
                         ; session: {:status #{:none :ready :failed :stopped :destroyed :refused}
                         ;           :cwd str|nil :attempt {:id :want}|nil :detail}
                         ; :refused: its destroy was refused because its working copy is not the
@@ -83,7 +88,8 @@
                         ; :exited run: the latest run whose exit is recorded (every recorded outcome sets it)
                         ; :ended-under-merge? marks a unit turn that ended other than completed
                         ; while the workstream held the :merge grant and its unit had not merged —
-                        ; a failed landing, which no later state can recompute (`under-merge`).
+                        ; a failed landing, which no later state can recompute (`under-merge`);
+                        ; :merge-occurrence beside it names the grant held then.
                         ; :spec {:executor kw? :instructions str ...} is what the executor runs;
                         ; :run counts the turn's runs, 1 at start and one more per resumption, so
                         ; an outcome names the run it is for and a stale one is refused.
@@ -398,7 +404,9 @@
   "`state` with unit turn `turn-id`, which is ending as `outcome`, marked :ended-under-merge? when it
    ends other than completed while the workstream holds the :merge grant and its unit has not
    merged: a failed landing. Marked by the fold that ends it, because the grant records no time and
-   leaves :grants once spent or the unit merges, so no later state can tell."
+   leaves :grants once spent or the unit merges, so no later state can tell. The mark carries the
+   occurrence of the grant held then (:merge-occurrence), so a reader can tell a failure of the
+   grant held now from one of a grant since spent and given again."
   [state turn-id outcome]
   (let [{:keys [unit]} (get-in state [:turns turn-id])]
     (cond-> state
@@ -406,7 +414,30 @@
            (not= :completed outcome)
            (contains? (:grants state) :merge)
            (not= :merged (get-in state [:units unit :status])))
-      (assoc-in [:turns turn-id :ended-under-merge?] true))))
+      (update-in [:turns turn-id] assoc
+                 :ended-under-merge? true
+                 :merge-occurrence (get-in state [:grants :merge :occurrence])))))
+
+(defn- refused-landing-step?
+  "Whether ledger entry `row` with `content` records a landing step that was refused: a :landing
+   entry whose content reads `:step :refused`. Content that does not read is no refusal."
+  [row content]
+  (and (= :landing (:kind row))
+       (string? content)
+       (= :refused (:step (try (edn/read-string content) (catch Exception _ nil))))))
+
+(defn- landing-refused-under
+  "`state` with every open unit marked :landing-refused-under the occurrence of the :merge grant
+   held, when ledger entry `row` records a landing step refused while the grant is held: the other
+   half of a failed landing, marked by the fold that appends it for the reason `under-merge` gives."
+  [state row content]
+  (let [held (get-in state [:grants :merge :occurrence])]
+    (if (and held (refused-landing-step? row content))
+      (reduce (fn [s [id u]]
+                (cond-> s
+                  (= :open (:status u)) (assoc-in [:units id :landing-refused-under] held)))
+              state (:units state))
+      state)))
 
 (defn- close-ask
   "Close operator ask `ask-id` as `status`, and resolve every call it binds with `resolution`."
@@ -728,8 +759,10 @@
 (defmethod evolve :workstream-discarded [state _]
   (assoc state :discarded? true))
 
-(defmethod evolve :entry-appended [state {:keys [row]}]
-  (update state :ledger (fnil conj []) row))
+(defmethod evolve :entry-appended [state {:keys [row content]}]
+  (-> state
+      (update :ledger (fnil conj []) row)
+      (landing-refused-under row content)))
 
 ;; A blocker answer's wake is its own event, so an :entry-appended recorded before it existed
 ;; folds as it always did: only new decisions yield one.

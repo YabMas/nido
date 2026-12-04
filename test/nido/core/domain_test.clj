@@ -1020,6 +1020,34 @@
                                        {:command :record-merge :unit "u"}]))]
       (is (nil? (get-in s [:turns "t1" :ended-under-merge?]))))))
 
+;; [landing-refusal-marked]: both halves of a failed landing carry the occurrence of the grant
+;; held when the fold marked them, so a reader tells a failure of the grant held now from one of a
+;; grant since spent and given again.
+(deftest a-failed-landing-is-marked-with-the-grant-it-failed-under
+  (testing "a turn's mark names the occurrence of the grant held"
+    (let [[s] (run (into landing-unit [{:command :give-grant :grant :merge :by "person"}
+                                       {:command :record-outcome :turn "t1" :outcome :failed}]))]
+      (is (= (get-in s [:grants :merge :occurrence]) (get-in s [:turns "t1" :merge-occurrence])))))
+  (let [base (into [{:command :create-workstream :identity id*}] landing-unit)
+        refused "{:format :landing :step :refused :words \"no\"}"]
+    (testing "a :landing step refused under the held grant marks the open unit with its occurrence"
+      (let [[s] (run (into base [{:command :give-grant :grant :merge :by "nido"}
+                                 {:command :append-entry :after 0 :row (row* :landing) :content refused}]))]
+        (is (= (get-in s [:grants :merge :occurrence]) (get-in s [:units "u" :landing-refused-under])))))
+    (testing "a step submitted, or refused with no grant held, marks nothing"
+      (let [[s] (run (into base [{:command :give-grant :grant :merge :by "nido"}
+                                 {:command :append-entry :after 0 :row (row* :landing)
+                                  :content "{:format :landing :step :submitted :via :auto}"}]))]
+        (is (nil? (get-in s [:units "u" :landing-refused-under]))))
+      (let [[s] (run (conj base {:command :append-entry :after 0 :row (row* :landing) :content refused}))]
+        (is (nil? (get-in s [:units "u" :landing-refused-under])))))
+    (testing "a grant spent and given again is a new occurrence the old marks do not name"
+      (let [[s] (run (into base [{:command :give-grant :grant :merge :by "person"}
+                                 {:command :append-entry :after 0 :row (row* :landing) :content refused}
+                                 {:command :spend-grant :grant :merge}
+                                 {:command :give-grant :grant :merge :by "nido"}]))]
+        (is (not= (get-in s [:grants :merge :occurrence]) (get-in s [:units "u" :landing-refused-under])))))))
+
 ;; ── a person's blocker answer and Wake reach the conductor ───────────────────
 
 (deftest a-blocker-answer-puts-one-person-item-in-the-inbox
