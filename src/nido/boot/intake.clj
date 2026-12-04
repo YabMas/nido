@@ -31,6 +31,7 @@
    [nido.coordinator.lane.github-issue-intake :as github-issue-intake]
    [nido.coordinator.lane.github-merge :as github-merge]
    [nido.coordinator.lane.notion-sync :as notion-sync]
+   [nido.coordinator.lane.rebase :as lane-rebase]
    [nido.coordinator.lane.reaction-retry :as retry]
    [nido.coordinator.lane.restore :as restore]
    [nido.coordinator.lane.titles :as titles]
@@ -43,6 +44,7 @@
    [nido.coordinator.source.events :as events]
    [nido.coordinator.source.filter :as source-filter]
    [nido.coordinator.source.github :as github-source]
+   [nido.coordinator.source.main :as main-source]
    [nido.coordinator.source.improvement :as improvement-source]
    [nido.coordinator.source.notion :as nsource]
    [nido.coordinator.source.notion-pages :as notion-pages-source]
@@ -57,7 +59,9 @@
    [nido.coordinator.source.sweep :as sweep-source]
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
+   [nido.core.client :as core-client]
    [nido.core.domain :as d]
+   [nido.core.provision :as provision]
    [nido.github.config :as gh-config]
    [nido.notion.views :as views]
    [nido.platform.clutch :as clutch]
@@ -540,6 +544,35 @@
                 (wcore/act! project ws-id {:command :post-notice :notice k :text text}
                             {:key (str "queue/" (name project) "/" ws-id "/" k)})))})
 
+(defn- rebase-workstreams
+  "Every open core workstream with an open unit in `project` — whichever project the workstream
+   itself is filed under — with those units and their sessions' names: what lane-rebase notes a
+   moved main on."
+  [project]
+  (let [p (name project)]
+    (vec (for [proj (sort (keys (project/list-projects)))
+               [k st] (sort-by key (core-client/value! (core-client/project-states proj {:open? true}) :states))
+               :when (and (core-client/workstream-key? k) (not (:closed? st)) (not (:discarded? st))
+                          (nil? (:run st)) (nil? (:journal st)) (nil? (:loop st)))
+               :let [units (for [u (sort-by :id (vals (:units st)))
+                                 :when (and (= :open (:status u)) (= p (str (:project u))))]
+                             {:unit (:id u)
+                              :session (provision/session-name {:unit (:id u) :cwd (get-in u [:session :cwd])})})]
+               :when (seq units)]
+           {:ws k :units (vec units)}))))
+
+;; How lane-rebase reaches the core: the workstreams a moved main concerns, and a :note-main-moved
+;; keyed by the event and the workstream — so a dispatch run again over the same event is answered
+;; with what the core recorded, a refusal included (an older observation arriving late, a
+;; workstream closed meanwhile), and only a command the core gave no answer is thrown.
+(def ^:private rebase-core
+  {:workstreams rebase-workstreams
+   :note!       (fn [ws event-id command]
+                  (let [o (core-client/command! ws (str "main-moved/" event-id "/" ws) command)]
+                    (when (core-client/unavailable? o)
+                      (throw (ex-info "the core is unreachable" {:core :unreachable})))
+                    (wcore/committed! o)))})
+
 ;; ── the applied store ────────────────────────────────────────────────────────
 ;;
 ;; One guard for every Lane consumer against applying one event twice: a mark per consumer and
@@ -600,7 +633,8 @@
 
 (defn- consume!
   "Hand a broadcast to the Lane consumers of its kind, for its project — every GitHub and Notion
-   page event, whether or not a trigger also matches it — each through the applied store's guard
+   page event and every moved main, whether or not a trigger also matches it — each through the
+   applied store's guard
    (`apply-once!`), keyed by the project, the consumer and the event id without its source-config. No consumer
    keeps a rule of its own against a repeat."
   [{{:keys [type source-config payload]} :broadcast :as env}]
@@ -617,6 +651,9 @@
 
       ([:github "issue-assigned"] [:github "issue-unassigned"])
       (once :github-issue-intake #(github-issue-intake/on-assignment! project (assoc payload :event-id eid)))
+
+      [:main "main-moved"]
+      (once :rebase #(lane-rebase/on-main-moved! project payload rebase-core))
 
       [:notion-pages "page-changed"]
       (once :notion-sync
@@ -672,7 +709,8 @@
   "Route one drained envelope: a drain source's fire to lane-drain, which no trigger names; an
    envelope of the retired run machinery — a ship, a run to submit, a restore's continuation — is
    dropped with a word, since the core runs every turn; everything else is a source event for
-   trigger matching, and — a GitHub or Notion page event — for its project's Lane consumers. One
+   trigger matching, and — a GitHub or Notion page event, or a moved main — for its project's Lane
+   consumers. One
    aimed at a project or trigger this clutch does not hold is quarantined with the routing error. A
    fire whose identity already holds a held record starts nothing and stores nothing; only
    `held-pass!` releases one."
@@ -772,6 +810,11 @@
                                        (catch Throwable t (warn "github config for " p " — " (ex-message t))))]
                           :when (:repo c)]
                       {:type :github :project p :repo (:repo c) :poll (or (:poll c) "5m")}))
+                  ;; Every project with a checkout has its main watched, whatever it lands by.
+                  (when (sources/lookup :main)
+                    (for [p (keys triggers-by-project)
+                          :when (:directory (project/get-project (name p)))]
+                      {:type :main :project p :poll "2m"}))
                   (when (sources/lookup :notion-pages)
                     (for [p (keys triggers-by-project)
                           :let [c (try (notion-sync/load-config p)
@@ -797,7 +840,8 @@
   (doseq [register! [slack-source/register! slack-events-source/register!
                      improvement-source/register! sweep-source/register!
                      review-queue-nightly-source/register! start-failures-source/register!
-                     drain-source/register! phonehome-source/register! daily-report-source/register!]]
+                     drain-source/register! phonehome-source/register! daily-report-source/register!
+                     main-source/register!]]
     (register!)))
 
 (defn ^{:malli/schema [:function

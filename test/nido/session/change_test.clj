@@ -440,3 +440,15 @@
         (change/abandon-rebase! :nido "s")
         (is (= before (git wt "rev-parse" "HEAD")))
         (is (= "a\n" (slurp (str (fs/path wt "a.txt")))))))))
+
+(deftest a-rebase-onto-a-held-commit-only-reads-what-is-left
+  (with-wt [wt]
+    (with-home [_]
+      (let [before (rev wt "@")
+            m      (move-main! wt "a.txt" "a, by main\n")]
+        (is (= ["a.txt"] (change/rebase-onto! :nido "s" m)))
+        (let [after (rev wt "@")]
+          (is (= ["a.txt"] (change/rebase-onto! :nido "s" m)) "the conflict still left is answered")
+          (is (= after (rev wt "@")) "and nothing is rebased again"))
+        (change/abandon-rebase! :nido "s")
+        (is (= before (rev wt "@")) "the abandon point is still the arc before the first rebase")))))

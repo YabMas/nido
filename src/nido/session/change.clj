@@ -212,14 +212,22 @@
    workspace the arc is rebased whole, dropping commits `commit`'s content empties, and a conflict
    stays in its commits for the agent to resolve; in a git worktree the branch is rebased, a
    conflict stopping the rebase where it stands. The arc's commits before the rebase are kept, so
-   `abandon-rebase!` can bring them back. Throws, having changed nothing, when the commit cannot
-   be found."
+   `abandon-rebase!` can bring them back. A working copy that already holds `commit` is rebased
+   no further: it answers the conflicts still left above the commit — a git rebase stopped part-way,
+   resolved and not continued, as one entry saying so, since what it has yet to replay is not on the
+   branch. Throws, having changed nothing, when the commit cannot be found."
   [project session commit]
   (let [dir (worktree project session)]
     (fetch-unknown! dir commit)
     (when-not (known? dir commit)
       (throw (ex-info (str "commit " commit " is not known to the repository, even after a fetch")
                       {:commit commit})))
+    (if (contains-commit? dir commit)
+      (cond
+        (jj-dir? dir)             (conflicts dir (str commit "..@"))
+        (seq (git-conflicts dir)) (git-conflicts dir)
+        (git-rebasing? dir)       ["(git rebase not finished: run `git rebase --continue`)"]
+        :else                     [])
     (let [jj?    (jj-dir? dir)
           before (if jj?
                    (jj! dir "log" "--no-graph" "-r" "@" "-T" "commit_id")
@@ -232,21 +240,7 @@
             (conflicts dir (str commit "..@")))
         (do (p/shell {:dir dir :continue true :out :string :err :string}
                      "git" "rebase" "--autostash" commit)
-            (git-conflicts dir))))))
-
-(defn ^{:malli/schema [:=> [:cat :any :string :string] [:vector :string]]}
-  rebase-conflicts
-  "The paths still conflicted in `session`'s arc above `commit` — what a rebase onto it left that
-   is not yet resolved — empty when none. A git rebase stopped part-way and resolved but not
-   continued reads as unfinished: one entry saying so, since what it has yet to replay is not on
-   the branch."
-  [project session commit]
-  (let [dir (worktree project session)]
-    (cond
-      (jj-dir? dir)        (conflicts dir (str commit "..@"))
-      (seq (git-conflicts dir)) (git-conflicts dir)
-      (git-rebasing? dir)  ["(git rebase not finished: run `git rebase --continue`)"]
-      :else                [])))
+            (git-conflicts dir)))))))
 
 (defn ^{:malli/schema [:=> [:cat :any :string] :any]}
   abandon-rebase!

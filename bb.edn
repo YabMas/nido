@@ -807,9 +807,9 @@
    :task (apply nido-workstream/pr-land-cmd *command-line-args*)}
 
   nido:workstream:rebase
-  {:requires ([tasks.nido-workstream :as nido-workstream])
-   :doc "The unit's seat verb for the rebase its workstream owes it onto a moved main, run in a unit's turn the core started: rebase onto the owed commit and print the conflicted paths; [:abandon true] return the arc to its commits before the rebase, and with [:reason <why>] record the failed attempt so it is not tried onto that commit again; [:record true] record the rebase once the working copy holds the noted main with no conflict left."
-   :task (apply nido-workstream/rebase-cmd *command-line-args*)}
+  {:doc "The unit's seat verb for the rebase its workstream owes it onto a moved main, run in a unit's turn the core started: rebase onto the owed commit and print the conflicted paths; [:abandon true] return the arc to its commits before the rebase, and with [:reason <why>] record the failed attempt so it is not tried onto that commit again; [:record true] record the rebase once the working copy holds the noted main with no conflict left."
+   :requires ([tasks.nido-workstream :as nido-workstream] [nido.platform.task-args :as task-args])
+   :task (System/exit (nido-workstream/rebase* (second (task-args/split-args *command-line-args* #{:reason}))))}
 
   nido:workstream:show
   {:requires ([tasks.nido-workstream :as nido-workstream])

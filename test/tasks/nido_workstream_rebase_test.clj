@@ -10,6 +10,9 @@
 
 (def ^:private env {"NIDO_CORE_WS" "nido/ws-1" "NIDO_CORE_UNIT" "u1"})
 
+(defn- rebase [opts e]
+  (binding [nw/*rebase-env* e] (nw/rebase* opts)))
+
 (defn- state
   "A workstream with unit u1 in project p, p's main noted at c2, and u1's base `base`, its failed
    attempt `failed`."
@@ -31,36 +34,36 @@
                                           (let [[_# _# r#] (d/step (assoc ~st :identity {:project :nido}) c#)]
                                             (if r# {:refused r#} {:events [{}]})))
                    change/holds?       (fn [p# s# c#] (is (= ["p" "u1"] [p# s#])) (contains? (:holds @~wc) c#))
-                   change/rebase-conflicts (fn [_# _# _#] (:conflicts @~wc))
+                   
                    change/rebase-onto! (fn [_# _# c#] (swap! ~wc assoc :rebased-onto c# :holds #{"c1" c#})
                                          (:conflicts @~wc))
                    change/abandon-rebase! (fn [_# _#] (swap! ~wc assoc :abandoned? true :holds #{"c1"}))]
        ~@body)))
 
 (deftest it-runs-only-in-a-unit-s-turn
-  (is (= 2 (nw/rebase* {} {})))
-  (is (= 2 (nw/rebase* {} {"NIDO_CORE_WS" "nido/ws-1"}))))
+  (is (= 2 (rebase {} {})))
+  (is (= 2 (rebase {} {"NIDO_CORE_WS" "nido/ws-1"}))))
 
 (deftest it-rebases-onto-the-commit-owed
   (with-turn [(state :base "c1") wc sent]
-    (is (= 0 (nw/rebase* {} env)))
+    (is (= 0 (rebase {} env)))
     (is (= "c2" (:rebased-onto @wc)))
     (is (empty? @sent) "a rebase records nothing by itself")))
 
 (deftest a-record-needs-the-owed-commit-held-with-no-conflict
   (testing "not held"
     (with-turn [(state :base "c1") wc sent]
-      (is (= 1 (nw/rebase* {:record true} env)))
+      (is (= 1 (rebase {:record true} env)))
       (is (empty? @sent))))
   (testing "held, conflicts remain"
     (with-turn [(state :base "c1") wc sent]
       (swap! wc assoc :holds #{"c2"} :conflicts ["a.txt"])
-      (is (= 1 (nw/rebase* {:record true} env)))
+      (is (= 1 (rebase {:record true} env)))
       (is (empty? @sent))))
   (testing "held and clean: :record-rebase for the turn's unit onto the noted main"
     (with-turn [(state :base "c1") wc sent]
       (swap! wc assoc :holds #{"c2"})
-      (is (= 0 (nw/rebase* {:record true} env)))
+      (is (= 0 (rebase {:record true} env)))
       (is (= [{:command :record-rebase :unit "u1" :onto "c2"}]
              (map #(select-keys % [:command :unit :onto]) @sent))))))
 
@@ -68,21 +71,21 @@
   (testing "abandoned with a reason: the arc is restored, then the failure recorded onto the owed commit"
     (with-turn [(state :base "c1") wc sent]
       (swap! wc assoc :holds #{"c2"})
-      (is (= 0 (nw/rebase* {:abandon true :reason "main's checks fail"} env)))
+      (is (= 0 (rebase {:abandon true :reason "main's checks fail"} env)))
       (is (:abandoned? @wc))
       (is (= [{:command :record-rebase-failed :unit "u1" :onto "c2" :reason "main's checks fail"}]
              (map #(select-keys % [:command :unit :onto :reason]) @sent)))))
   (testing "abandoned without a reason records nothing (the unit asks the person instead)"
     (with-turn [(state :base "c1") wc sent]
-      (is (= 0 (nw/rebase* {:abandon true} env)))
+      (is (= 0 (rebase {:abandon true} env)))
       (is (empty? @sent))))
   (testing "a working copy still holding the owed commit records no failure"
     (with-turn [(state :base "c1") wc sent]
       (with-redefs [change/abandon-rebase! (fn [_ _] (throw (ex-info "no rebase of u1 is recorded" {})))]
         (swap! wc assoc :holds #{"c2"})
-        (is (= 1 (nw/rebase* {:abandon true :reason "x"} env)))
+        (is (= 1 (rebase {:abandon true :reason "x"} env)))
         (is (empty? @sent)))))
   (testing "a unit owing nothing records no failure"
     (with-turn [(state :base "c1" :failed "c2") wc sent]
-      (is (= 1 (nw/rebase* {:abandon true :reason "x"} env)))
+      (is (= 1 (rebase {:abandon true :reason "x"} env)))
       (is (empty? @sent)))))

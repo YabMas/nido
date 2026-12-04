@@ -488,7 +488,7 @@
                        "rebase onto a moved main said under Rebase, which is not this refusal's and is directed all the same."))
       :else [(first lines) (refusal-direction owed (contains? (:grants state) :merge))])))
 
-(defn ^{:malli/schema [:=> [:cat :string :string] :string]} rebase-instructions
+(defn- rebase-instructions
   "What the turn started as a unit's rebase onto `project`'s main `onto` is told
    [rebase-turn-contract]: rebase with nido's verb, resolve every conflict itself, run the checks,
    record the rebase — and, when it cannot finish, abandon it and record the failure with its

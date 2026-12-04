@@ -1108,6 +1108,10 @@
     (contains? o :refused) (do (println "refused by the core:" (pr-str (:refused o))) 1)
     :else                  (do (println "the core gave no answer:" (pr-str (or (:error o) o))) 1)))
 
+(def ^:dynamic ^:private *rebase-env*
+  "The environment `rebase*` reads the turn it runs in from: the process's, which a test rebinds."
+  (System/getenv))
+
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   rebase*
   "The unit's one seat verb for a rebase onto the main its workstream owes it, for the workstream
@@ -1119,8 +1123,8 @@
                                 tried onto that commit again
      :record true               record the rebase — :record-rebase onto the noted main — only once the
                                 working copy holds it with no conflict left"
-  ([opts] (rebase* opts (System/getenv)))
-  ([{:keys [abandon reason record]} env]
+  [{:keys [abandon reason record]}]
+  (let [env *rebase-env*]
    (if-let [{:keys [project session noted owed] :as t} (rebase-turn env)]
      (cond
        record
@@ -1129,8 +1133,9 @@
          (do (println "nothing to record: no main is noted for" project) 1)
          (not (change/holds? project session noted))
          (do (println "not recorded: the working copy does not hold" noted "— run the rebase first") 1)
-         (seq (change/rebase-conflicts project session noted))
-         (do (println "not recorded: conflicts remain —" (str/join ", " (change/rebase-conflicts project session noted))) 1)
+         ;; held already, so this rebases nothing: it answers the conflicts still left
+         (seq (change/rebase-onto! project session noted))
+         (do (println "not recorded: conflicts remain —" (str/join ", " (change/rebase-onto! project session noted))) 1)
          :else
          (say-outcome! (rebase-command! t {:command :record-rebase :unit (:unit t) :onto noted
                                            :at (clock/now-iso)} "record")
@@ -1162,11 +1167,6 @@
            0)))
      (do (println "nido:workstream:rebase runs only in a unit's turn the core started (NIDO_CORE_WS and NIDO_CORE_UNIT)")
          2))))
-
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  rebase-cmd [& args]
-  (let [[_ opts] (task-args/split-args args #{:reason})]
-    (System/exit (rebase* opts))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   show-cmd [& args]

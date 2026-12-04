@@ -575,3 +575,44 @@
                         (:running-sources (get @(:states c) nido.core.domain/sources-stream)))
               "a stopped instance is recorded as no longer running")
           (doseq [k (keys @@#'intake/!sources)] (#'intake/stop-source! k)))))))
+
+;; ── a moved main [main-move-observed] [every-open-workstream-noted] ──────────
+
+(deftest every-project-with-a-checkout-has-its-main-watched
+  (nido.coordinator.source.main/register!)
+  (let [configs (with-redefs [nido.github.config/load-config (fn [_] nil)
+                              nido.coordinator.lane.notion-sync/load-config (fn [_] nil)
+                              nido.notion.views/board-views (fn [_] [])
+                              project/get-project (fn [p] (when (#{"brian" "lexicon"} p) {:directory (str "/c/" p)}))]
+                  (filter #(= :main (:type %)) (#'intake/source-configs {:brian [] :lexicon [] :gone []})))]
+    (is (= #{:brian :lexicon} (set (map :project configs)))
+        "no github.edn and no landing declaration needed; a project with no checkout has none")))
+
+(deftest a-main-moved-event-reaches-lane-rebase-once
+  (with-home
+    (fn [_]
+      (let [seen (atom [])]
+        (with-redefs [nido.coordinator.lane.rebase/on-main-moved! (fn [p e core] (swap! seen conj [p (:commit e) (set (keys core))]))]
+          (let [env {:id "brian/c1/10"
+                     :broadcast {:type :main :source-config {:type :main :project :brian}
+                                 :payload {:kind "main-moved" :adapter :main :id "brian/c1/10" :project "brian"
+                                           :commit "c1" :observed-at 10}}}]
+            (intake/dispatch! env {})
+            (intake/dispatch! env {})
+            (is (= [[:brian "c1" #{:workstreams :note!}]] @seen) "once per event, with the core handed in")))))))
+
+(deftest the-workstreams-a-moved-main-concerns-are-the-open-ones-with-an-open-unit-in-it
+  (let [st (fn [& {:as m}] (merge {:units {} :closed? false} m))
+        unit (fn [id project status] {:id id :project project :status status :session {:status :ready :cwd (str "/wt/" id)}})]
+    (with-redefs [project/list-projects (fn [] {"brian" {} "nido" {}})
+                  nido.core.client/project-states
+                  (fn [p _]
+                    {:states (case p
+                               "brian" {"brian/ws-a" (st :units {"u1" (unit "u1" "brian" :open)
+                                                                 "u2" (unit "u2" "brian" :merged)})
+                                        "brian/ws-b" (st :units {"u3" (unit "u3" "nido" :open)})
+                                        "brian/ws-c" (st :closed? true :units {"u4" (unit "u4" "brian" :open)})}
+                               "nido"  {"nido/ws-d" (st :units {"u5" (unit "u5" "brian" :open)})})})]
+      (is (= [{:ws "brian/ws-a" :units [{:unit "u1" :session "u1"}]}
+              {:ws "nido/ws-d" :units [{:unit "u5" :session "u5"}]}]
+             (#'intake/rebase-workstreams :brian))))))
