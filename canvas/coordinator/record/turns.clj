@@ -14,10 +14,13 @@
    while its runs and conversation are read from its directory through core-turn; a reader gets
    one fact per turn and never opens either."
   (Operation turns
-    "Every turn of a workstream — or of every workstream, given none — with its workstream, id,
-     unit (nil for the conductor's), its status or outcome as the core holds it, and run-facts."
+    "Every turn of a workstream — or, given none, of every workstream and every trigger's run —
+     with the stream it belongs to (a workstream's id, or a run's id and trigger), its id, unit
+     (nil for the conductor's), its status or outcome as the core holds it, and run-facts."
     {:signature [:=> [:catn [:ws [:? [:maybe :string]]]]
-                 [:vector [:map [:ws :string] [:turn :string] [:unit [:maybe :string]]
+                 [:vector [:map [:ws [:maybe :string]]
+                           [:run {:optional true} [:map [:id :string] [:trigger :string]]]
+                           [:turn :string] [:unit [:maybe :string]]
                            [:status :keyword] [:conversation [:maybe :string]] [:runs [:vector :map]]
                            [:unreadable [:vector :map]]]]]
      :delegates [turn/run-facts]}))

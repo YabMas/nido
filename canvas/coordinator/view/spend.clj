@@ -22,20 +22,23 @@
 
 (Kind Role
   "Who spent it: the workstream's conductor, a unit's seat, a review loop's judge, amender, warden
-   or fixer, a specialist subagent, a person's own session, the operator, or no one nido knows."
+   or fixer, a specialist subagent, a person's own session, a trigger's run, the operator, or no
+   one nido knows."
   [:enum :conductor :seat :review-judge :review-amender :review-warden :review-fixer
-   :specialist :person :operator :unattributed])
+   :specialist :person :run :operator :unattributed])
 
 (Kind WorkRole
   "A role a workstream's own spend is broken down by: every Role but the operator, whose spend is
-   the clutch's and no workstream's, and the unattributed, which has no workstream."
+   the clutch's and no workstream's, a trigger's run, which is its project's and no workstream's,
+   and the unattributed, which has no workstream."
   [:enum :conductor :seat :review-judge :review-amender :review-warden :review-fixer
    :specialist :person])
 
 (Kind SpendOwner
   "Whose a conversation is, one alternative per role, each carrying exactly what that role is
    owned through: a conductor's or seat's turn, a review role's loop and launch, a specialist's
-   parent conversation and agent type, a person's session; the operator the clutch it is the
+   parent conversation and agent type, a person's session; a trigger's run its project, run id,
+   trigger and turn, and no workstream, since a run has none; the operator the clutch it is the
    operator of, and no project or workstream, since its chat runs for the whole clutch; and an
    unattributed conversation the reason it has no owner."
   [:multi {:dispatch :role}
@@ -55,6 +58,8 @@
                  [:parent :string] [:agent-type :string]]]
    [:person [:map {:closed true} [:role [:= :person]] [:project :string] [:ws :string]
              [:session :string]]]
+   [:run [:map {:closed true} [:role [:= :run]] [:project :string] [:run :string]
+          [:trigger :string] [:turn :string]]]
    [:operator [:map {:closed true} [:role [:= :operator]] [:clutch :string]]]
    [:unattributed [:map {:closed true} [:role [:= :unattributed]] [:why :string]]]])
 
@@ -116,10 +121,13 @@
                         [:busy-ms :int]]]]]]])
 
 (Kind TurnFact
-  "A core turn: whose, its conversation where its executor recorded one, how it ended, and each
+  "A core turn: whose — a workstream's, naming it, or a trigger run's, naming the run and its
+   trigger, never both — its conversation where its executor recorded one, how it ended, and each
    run's launch, last write and whether it ended asking."
   [:map {:closed true}
-   [:project :string] [:ws :string] [:turn :string] [:unit [:maybe :string]]
+   [:project :string] [:ws [:maybe :string]]
+   [:run {:optional true} [:map {:closed true} [:id :string] [:trigger :string]]]
+   [:turn :string] [:unit [:maybe :string]]
    [:conversation [:maybe :string]]
    [:status [:enum :running :done :asked :failed :cancelled]]
    [:runs [:vector [:map {:closed true} [:launched-at :int] [:last-write-at [:maybe :int]]
@@ -207,7 +215,8 @@
 (Kind SpendModel
   "What the model answers for a window: tokens by kind and model, per conversation — each with
    when it began and how long it was busy — turn, role, stage and workstream, with the clutch-wide
-   operator total and the unattributed total; each workstream's wall clock split into
+   operator total, each trigger run's total under its project, and the unattributed total; each
+   workstream's wall clock split into
    agent working, waiting on a person and neither, and its admission wait; its repeated or wasted
    spend; daily totals per project; a comparison when two subjects were asked for; the window, with
    :held-to where its tier holds no pass past; when the store's agent series begin; and every
@@ -231,6 +240,8 @@
                                                     :stand-in :failed-turn :cancelled-turn]]
                                              [:ref :string] [:tokens SpendTokens]
                                              [:wall-ms SpendFigure]]]]]]]
+   [:runs [:vector [:map {:closed true} [:project :string] [:run :string] [:trigger :string]
+                    [:tokens SpendTokens]]]]
    [:operator [:map {:closed true} [:tokens SpendTokens]]]
    [:unattributed [:map {:closed true} [:tokens SpendTokens]]]
    [:days [:vector [:map {:closed true} [:project :string] [:day :string] [:tokens SpendTokens]
