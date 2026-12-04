@@ -509,6 +509,28 @@
                (filterv #(str/starts-with? % "wake:landing-failed:") (map :id (wakes d))))
             "only the marked turn, and once")))))
 
+(deftest a-slice-landing-step-refused-or-ejected-under-its-grant-wakes-its-drain-once-each
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            a      (in-turn c #(lane/plan! p d {:sites ["a"] :rests-on [] :census census}))
+            _      (deliver-wakes! d)
+            sa     (:slice (start-slice! d a))]
+        (swap! (:states *core*) assoc sa
+               {:chat [] :inbox {}
+                :units {"u" {:id "u" :status :open :landing-refused-under 1
+                             :landing-refusals [{:seq 7 :step :refused} {:seq 9 :step :ejected}]}
+                        "v" {:id "v" :status :open :landing-refused-under 1
+                             :landing-refusals [{:seq 7 :step :refused} {:seq 9 :step :ejected}]}}})
+        (is (lane/wake-pending? p d *core*) "the refused step is a wake not yet heard")
+        (lane/wakes! p *core*)
+        (lane/wakes! p *core*)
+        (let [ws (filterv #(str/starts-with? (:id %) "wake:landing-refused:") (wakes d))]
+          (is (= [(str "wake:landing-refused:" sa ":7") (str "wake:landing-refused:" sa ":9")]
+                 (mapv :id ws))
+              "each marked step once, whichever units carry it"))))))
+
 (deftest closing-a-drain-closes-it-in-the-core-and-a-pass-retires-one-closed-elsewhere
   (with-tmp
     (fn []

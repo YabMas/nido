@@ -1034,6 +1034,14 @@
       (let [[s] (run (into base [{:command :give-grant :grant :merge :by "nido"}
                                  {:command :append-entry :after 0 :row (row* :landing) :content refused}]))]
         (is (= (get-in s [:grants :merge :occurrence]) (get-in s [:units "u" :landing-refused-under])))))
+    (testing "a :landing step ejected from the merge queue under the held grant marks it as a refusal does, and each step is kept by its seq"
+      (let [[s] (run (into base [{:command :give-grant :grant :merge :by "nido"}
+                                 {:command :append-entry :after 0 :row (row* :landing) :content refused}
+                                 {:command :append-entry :after 1 :row (row* :landing)
+                                  :content "{:format :landing :step :ejected :pr \"u\" :event-id \"e\"}"}]))]
+        (is (= (get-in s [:grants :merge :occurrence]) (get-in s [:units "u" :landing-refused-under])))
+        (is (= [{:seq 1 :step :refused} {:seq 2 :step :ejected}]
+               (get-in s [:units "u" :landing-refusals])))))
     (testing "a step submitted, or refused with no grant held, marks nothing"
       (let [[s] (run (into base [{:command :give-grant :grant :merge :by "nido"}
                                  {:command :append-entry :after 0 :row (row* :landing)

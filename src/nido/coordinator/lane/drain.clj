@@ -429,11 +429,22 @@
         :when (:ended-under-merge? t)]
     {:slice ws-id :turn (:id t) :status (:status t)}))
 
+(defn- refused-landing-steps
+  "Each :landing step of each of drain `w`'s slices that the core marks as refused or ejected under
+   the slice's :merge grant — the other half of a failed landing — as {:slice :seq :step}, once per
+   step whichever of the slice's units carries it."
+  [core project w]
+  (for [{:keys [ws-id]} (drain/slices w)
+        :let [st ((:state core) project ws-id)]
+        {:keys [seq step]} (->> (vals (:units st)) (mapcat :landing-refusals)
+                                (sort-by :seq) (partition-by :seq) (map first))]
+    {:slice ws-id :seq seq :step step}))
+
 (defn- wake-events
   "The events drain `w` wakes its coordinator for, each {:key :text} keyed by its event: its charter
    while it has no recipe version and no pending proposal, every rejected proposal with the
    person's reason, every census reading, each landed slice
-   and each failed slice landing — every one, never a newest per kind, so one appended before the
+   and each failed slice landing, a turn or a refused or ejected :landing step — every one, never a newest per kind, so one appended before the
    last pass is woken too; the keys post each once. Grouped by kind, not ordered by when each
    happened."
   [core project w]
@@ -454,6 +465,11 @@
    (for [{:keys [slice turn status]} (failed-landings core project w)]
      {:key (str "wake:landing-failed:" slice ":" turn)
       :text (str "Slice " slice "'s landing failed: its turn " turn " ended " (name status)
+                 " while its landing was granted.")})
+   (for [{:keys [slice seq step]} (refused-landing-steps core project w)]
+     {:key (str "wake:landing-refused:" slice ":" seq)
+      :text (str "Slice " slice "'s landing failed: its :landing step (entry " seq ") was "
+                 (if (= :ejected step) "ejected from the merge queue" "refused")
                  " while its landing was granted.")})))
 
 (defn- posted

@@ -73,10 +73,11 @@
   "A stream before its first event: a workstream until `:start-run` makes it a run."
   {:units         {}    ; unit-id -> {:id :project :goal :status #{:open :merged :retracted :finished}
                         ;             :held? bool :unknowns #{key} :landing? bool :session session
-                        ;             :landing-refused-under n}
+                        ;             :landing-refused-under n :landing-refusals [{:seq :step}]}
                         ; :landing-refused-under: the occurrence of the :merge grant held when a
-                        ; :landing step refused was appended while the unit was open
-                        ; (`landing-refused-under`)
+                        ; :landing step refused or ejected was appended while the unit was open
+                        ; (`landing-refused-under`); :landing-refusals: every such step, by its
+                        ; ledger seq, so a reader can hear each once
                         ; session: {:status #{:none :ready :failed :stopped :destroyed :refused}
                         ;           :cwd str|nil :attempt {:id :want}|nil :detail}
                         ; :refused: its destroy was refused because its working copy is not the
@@ -418,24 +419,29 @@
                  :ended-under-merge? true
                  :merge-occurrence (get-in state [:grants :merge :occurrence])))))
 
-(defn- refused-landing-step?
-  "Whether ledger entry `row` with `content` records a landing step that was refused: a :landing
-   entry whose content reads `:step :refused`. Content that does not read is no refusal."
+(defn- failed-landing-step
+  "The step ledger entry `row` with `content` records when it is a landing step that failed — a
+   :landing entry whose content reads `:step :refused`, or `:step :ejected` (its PR pulled from the
+   merge queue without merging) — else nil. Content that does not read is no failure."
   [row content]
-  (and (= :landing (:kind row))
-       (string? content)
-       (= :refused (:step (try (edn/read-string content) (catch Exception _ nil))))))
+  (when (and (= :landing (:kind row)) (string? content))
+    (#{:refused :ejected} (:step (try (edn/read-string content) (catch Exception _ nil))))))
 
 (defn- landing-refused-under
   "`state` with every open unit marked :landing-refused-under the occurrence of the :merge grant
-   held, when ledger entry `row` records a landing step refused while the grant is held: the other
-   half of a failed landing, marked by the fold that appends it for the reason `under-merge` gives."
+   held, and the step added to its :landing-refusals, when ledger entry `row` records a landing step
+   refused or ejected while the grant is held: the other half of a failed landing, marked by the
+   fold that appends it for the reason `under-merge` gives."
   [state row content]
-  (let [held (get-in state [:grants :merge :occurrence])]
-    (if (and held (refused-landing-step? row content))
+  (let [held (get-in state [:grants :merge :occurrence])
+        step (failed-landing-step row content)]
+    (if (and held step)
       (reduce (fn [s [id u]]
                 (cond-> s
-                  (= :open (:status u)) (assoc-in [:units id :landing-refused-under] held)))
+                  (= :open (:status u))
+                  (-> (assoc-in [:units id :landing-refused-under] held)
+                      (update-in [:units id :landing-refusals] (fnil conj [])
+                                 {:seq (:seq row) :step step}))))
               state (:units state))
       state)))
 
