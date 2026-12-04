@@ -873,6 +873,30 @@
         "each later round carries the counter's rise while it ran, not the conversation's whole spend")
     (is (= 75 (get-in m [:compare :sides 0 :waste-tokens [:input "m"]])) "and the side sums each once")))
 
+(deftest a-launch-s-or-turn-s-waste-holds-what-its-subagents-spent-within-it
+  (let [sub    (fn [id parent pts] (assoc (dissoc (conv (str parent "/" id) pts) :dir)
+                                          :kind :subagent :unit (str "agent/claude/" parent "/Explore/" id)
+                                          :parent parent :agent-type "Explore" :agent-id id))
+        launch (fn [id round start end] {:loop "L" :launch id :conversation "f" :stage :fix :round round
+                                         :attempt :first :role :review-fixer :started-at (at start)
+                                         :ended-at (at end) :outcome :answered})
+        m (spend/model (input :conversations [(conv "f" [[1 100 0] [4 150 0]])
+                                              (sub "s1" "f" [[1 7 0]])   ; spent within x1, a first round
+                                              (sub "s2" "f" [[4 9 0]])   ; spent within x2, a later round
+                                              (conv "d" [[6 40 0]])
+                                              (sub "s3" "d" [[6 5 0]])]  ; spent within the failed turn
+                              :loops [{:project "nido" :ws "ws-1" :loop "L" :kind :diff :started-at t0
+                                       :ended-at nil :status nil}]
+                              :launches [(launch "x1" 1 0 1) (launch "x2" 2 3 4)]
+                              :turns [{:project "nido" :stream {:kind :ws :ws "ws-1"} :turn "t" :unit "u" :conversation "d"
+                                       :status :failed :runs [{:launched-at (at 5) :last-write-at (at 7) :asked? false}]}]
+                              :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}))
+        row (first (:workstreams m))]
+    (is (= {"x2" 59 "t" 45}
+           (into {} (map (fn [x] [(:ref x) (get-in x [:tokens [:input "m"]])])) (:waste row)))
+        "a later round's waste holds its subagent's spend, and a first round's subagent is no waste")
+    (is (= 21 (get-in row [:by-role :specialist [:input "m"]])) "the subagents stay specialists")))
+
 (deftest a-conductor-conversation-s-spend-is-split-among-its-turns
   (let [turn (fn [id start] {:project "nido" :stream {:kind :ws :ws "ws-1"} :turn id :unit nil :conversation "c" :status :done
                              :runs [{:launched-at (at start) :last-write-at (at (inc start)) :asked? false}]})

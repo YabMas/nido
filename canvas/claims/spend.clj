@@ -66,7 +66,7 @@
   {:about [vs/model] :evidence "round"})
 
 (Claim waste-is-named
-  "A workstream's repeated or wasted spend lists, each with its tokens and wall clock, both cut to the window — a launch's or turn's wall clock counts only its part inside the window, as its tokens count only the spend placed inside it — the launches of every round after a loop's first, the launches of loops that ended timed-out, relaunches and stand-in launches, and the core turns that failed or were cancelled. Spend is placed at the grain of the window's tier: on the hourly tier a bucket's spend is placed at its last pass's own time, and a launch or turn sharing that bucket with another is given an approximate share, marked so ([spend-figures-say-what-they-lack])."
+  "A workstream's repeated or wasted spend lists, each with its tokens and wall clock, both cut to the window — a launch's or turn's wall clock counts only its part inside the window, as its tokens count only the spend placed inside it — the launches of every round after a loop's first, the launches of loops that ended timed-out, relaunches and stand-in launches, and the core turns that failed or were cancelled. A launch's or turn's spend holds what the subagents its conversation started spent within it, placed by the same rule as the conversation's own spend, though those subagents stay specialists in every breakdown by role. Spend is placed at the grain of the window's tier: on the hourly tier a bucket's spend is placed at its last pass's own time, and a launch or turn sharing that bucket with another is given an approximate share, marked so ([spend-figures-say-what-they-lack])."
   {:about [vs/model] :evidence "round"})
 
 (Claim trends-and-comparisons

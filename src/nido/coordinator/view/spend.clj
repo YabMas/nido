@@ -566,6 +566,16 @@
         ;; started latest before the event: its own share, never the conversation's whole spend.
         conv-of   (into {} (keep (fn [c] (when (= :conversation (:kind c)) [(:unit c) (:conversation c)])))
                         conversations)
+        ;; A specialist subagent's parent conversation, by the subagent's unit: its spend is placed
+        ;; within the parent's launch or turn that ran when it was spent, so that launch's or turn's
+        ;; repeated or wasted spend holds what the subagents it started spent too.
+        parent-of (into {} (keep (fn [c] (when (and (= :subagent (:kind c))
+                                                    (= :specialist (:role (owner (:unit c)))))
+                                           [(:unit c) (:parent c)])))
+                        conversations)
+        unit-of   (into {} (keep (fn [c] (when (= :conversation (:kind c)) [(:conversation c) (:unit c)])))
+                        conversations)
+        subs-of   (reduce-kv (fn [m u p] (update m p (fnil conj []) u)) {} parent-of)
         starts    (fn [xs start-of] (->> xs
                                          (keep (fn [x] (when-let [s (and (:conversation x) (start-of x))] [s x])))
                                          (group-by (comp :conversation second))
@@ -595,9 +605,18 @@
         ;; each of them in an even share, each share marked :split so a figure holding some but
         ;; not all of them says it is approximate to the hour.
         place     (fn [e]
-                    (let [o (owner (:unit e)) c (conv-of (:unit e))
-                          [ss end-of as] (cond (:launch o) [(launch-starts c) :ended-at as-launch]
-                                               (:turn o)   [(turn-starts c) turn-end as-turn])
+                    (let [o  (owner (:unit e))
+                          pc (parent-of (:unit e))
+                          po (when pc (owner (unit-of pc)))
+                          r  (or po o)
+                          c  (or pc (conv-of (:unit e)))
+                          [ss end-of as] (cond (:launch r) [(launch-starts c) :ended-at as-launch]
+                                               (:turn r)   [(turn-starts c) turn-end as-turn])
+                          ;; A subagent stays the specialist it is, and only notes the parent's
+                          ;; launch or turn it was spent within.
+                          as (if po
+                               (fn [o x] (assoc o :within (select-keys (as po x) [:project :ws :loop :launch :turn])))
+                               as)
                           xs (when (and ss (= :1h tier))
                                (sharing ss end-of (or (:from e) (* g (quot (:at e) g))) (:at e)))]
                       (if (> (count xs) 1)
@@ -611,7 +630,6 @@
         pevs      (vec (mapcat place evs))
         by-unit   (group-by :unit evs)
         pby-unit  (group-by :unit pevs)
-        unit-of   (into {} (map (juxt :conversation :unit)) conversations)
         stage-of  (fn [e]
                     (let [o (:owner e) k (ws-key o)]
                       (cond
@@ -640,12 +658,14 @@
                           why (approx xs stages?)]
                       (if why (update-vals t #(partial-for % why)) t)))
         wastes    (waste-items input)
-        ;; A waste item's spend is the events placed with that launch or turn alone.
-        waste-evs (fn [w] (filter (fn [e] (let [o (:owner e)]
-                                            (if (:loop w)
-                                              (and (= (:loop w) (:loop o)) (= (:ref w) (:launch o)))
-                                              (and (= (:ref w) (:turn o)) (= (:key w) (ws-key o))))))
-                                  (get pby-unit (unit-of (:conversation w)))))
+        ;; A waste item's spend is the events placed with that launch or turn alone, and those of
+        ;; the subagents its conversation started that were spent within it.
+        waste-evs (fn [w] (let [of-w? (fn [o] (and o (if (:loop w)
+                                                       (and (= (:loop w) (:loop o)) (= (:ref w) (:launch o)))
+                                                       (and (= (:ref w) (:turn o)) (= (:key w) (ws-key o))))))]
+                            (concat (filter #(of-w? (:owner %)) (get pby-unit (unit-of (:conversation w))))
+                                    (filter #(of-w? (:within (:owner %)))
+                                            (mapcat pby-unit (subs-of (:conversation w)))))))
         ;; A waste item's tokens are told by whose its conversation is, and a turn's by its
         ;; workstream's runs' times too, which place a conversation's spend among its turns.
         waste-reads (fn [w] (cond-> owned (not (:loop w)) (conj [:runs (:key w)])))
