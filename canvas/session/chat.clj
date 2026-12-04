@@ -144,7 +144,7 @@
     {:signature [:=> [:catn [:project :any] [:session :string] [:commit :string]] [:vector :string]]})
   (Operation abandon-rebase!
     "Return the session's arc to the commits it had before its last rebase-onto!, changing no
-     other workspace or worktree of the repository."
+     other workspace or worktree of the repository; answers the commit that rebase tried."
     {:signature [:=> [:catn [:project :any] [:session :string]] :any]})
   (Operation revert!
     "Throw the session's unlanded change away, leaving its working copy empty on origin's main."

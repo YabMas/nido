@@ -368,8 +368,29 @@
         (is (= "a\n" (slurp (str (fs/path wt "a.txt")))))
         (is (= "" (jj wt "log" "--no-graph" "-r" "conflicts()" "-T" "commit_id")) "no conflicted commit is left")
         (is (= "" (jj wt "log" "--no-graph" "-r" "divergent()" "-T" "commit_id")) "nor a divergent copy")
-        (is (thrown? clojure.lang.ExceptionInfo (change/abandon-rebase! :nido "s"))
-            "a rebase is abandoned once")))))
+        (let [again (try (change/abandon-rebase! :nido "s") nil (catch clojure.lang.ExceptionInfo e e))]
+          (is (some? again) "a rebase is abandoned once")
+          (is (= m (:abandoned (ex-data again))) "and the commit it tried is still named"))))))
+
+(deftest an-abandoned-rebase-brings-back-the-arc-s-bookmarks-and-layers-above-the-working-copy
+  (with-wt [wt]
+    (with-home [_]
+      (jj wt "bookmark" "create" "layer-a" "-r" "@")
+      (let [layer (rev wt "@")]
+        (jj wt "new")
+        (spit (str (fs/path wt "b.txt")) "b\n")
+        (jj wt "describe" "-m" "Write b")
+        (jj wt "bookmark" "create" "layer-b" "-r" "@")
+        (let [above (rev wt "@")]
+          (jj wt "edit" layer)
+          (change/rebase-onto! :nido "s" (move-main! wt "m.txt" "m\n"))
+          (change/abandon-rebase! :nido "s")
+          (is (= layer (rev wt "@")))
+          (is (= layer (rev wt "layer-a")) "the working copy's bookmark is back on it")
+          (is (= above (rev wt "layer-b")) "the layer above the working copy is its old commit again")
+          (is (= "" (jj wt "log" "--no-graph" "-r" "divergent()" "-T" "commit_id")) "no copy is left")
+          (is (= "" (jj wt "log" "--no-graph" "-r" "bookmarks(glob:\"nido-*\")" "-T" "commit_id"))
+              "no bookmark of the undo's own is left"))))))
 
 (deftest an-abandoned-rebase-changes-no-other-workspace
   (with-wt [wt]
@@ -440,6 +461,23 @@
         (change/abandon-rebase! :nido "s")
         (is (= before (git wt "rev-parse" "HEAD")))
         (is (= "a\n" (slurp (str (fs/path wt "a.txt")))))))))
+
+(deftest an-abandoned-git-rebase-keeps-the-uncommitted-edits
+  (with-git-wt [wt]
+    (doseq [[label path] [["a clean rebase" "m.txt"] ["a conflicted rebase" "a.txt"]]]
+      (with-home [_]
+        (spit (str (fs/path wt "base.txt")) "base, staged\n")
+        (git wt "add" "base.txt")
+        (spit (str (fs/path wt "base.txt")) "base, staged, then edited\n")
+        (let [before (git wt "rev-parse" "HEAD")
+              m      (git-move-main! wt path (str label "\n"))]
+          (change/rebase-onto! :nido "s" m)
+          (is (= m (change/abandon-rebase! :nido "s")) (str label ": answers the commit tried"))
+          (is (= before (git wt "rev-parse" "HEAD")) label)
+          (is (= "base, staged, then edited\n" (slurp (str (fs/path wt "base.txt"))))
+              (str label ": the working tree's edit is back"))
+          (is (= "base, staged" (git wt "show" ":base.txt")) (str label ": and the index's"))
+          (is (= "" (git wt "stash" "list")) (str label ": the shared stash list is untouched")))))))
 
 (deftest a-rebase-onto-a-held-commit-only-reads-what-is-left
   (with-wt [wt]

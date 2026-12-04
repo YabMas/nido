@@ -37,7 +37,8 @@
                    
                    change/rebase-onto! (fn [_# _# c#] (swap! ~wc assoc :rebased-onto c# :holds #{"c1" c#})
                                          (:conflicts @~wc))
-                   change/abandon-rebase! (fn [_# _#] (swap! ~wc assoc :abandoned? true :holds #{"c1"}))]
+                   change/abandon-rebase! (fn [_# _#] (swap! ~wc assoc :abandoned? true :holds #{"c1"})
+                                            (:rebased-onto @~wc))]
        ~@body)))
 
 (deftest it-runs-only-in-a-unit-s-turn
@@ -68,9 +69,9 @@
              (map #(select-keys % [:command :unit :onto]) @sent))))))
 
 (deftest a-failure-is-recorded-only-once-the-rebase-is-abandoned
-  (testing "abandoned with a reason: the arc is restored, then the failure recorded onto the owed commit"
+  (testing "abandoned with a reason: the arc is restored, then the failure recorded onto the commit tried"
     (with-turn [(state :base "c1") wc sent]
-      (swap! wc assoc :holds #{"c2"})
+      (swap! wc assoc :holds #{"c2"} :rebased-onto "c2")
       (is (= 0 (rebase {:abandon true :reason "main's checks fail"} env)))
       (is (:abandoned? @wc))
       (is (= [{:command :record-rebase-failed :unit "u1" :onto "c2" :reason "main's checks fail"}]
@@ -79,13 +80,29 @@
     (with-turn [(state :base "c1") wc sent]
       (is (= 0 (rebase {:abandon true} env)))
       (is (empty? @sent))))
-  (testing "a working copy still holding the owed commit records no failure"
+  (testing "no rebase abandoned: no attempt names a commit, so no failure is recorded"
     (with-turn [(state :base "c1") wc sent]
       (with-redefs [change/abandon-rebase! (fn [_ _] (throw (ex-info "no rebase of u1 is recorded" {})))]
+        (is (= 1 (rebase {:abandon true :reason "x"} env)))
+        (is (empty? @sent)))))
+  (testing "abandoned by an earlier call: the failure is recorded onto the commit that call tried"
+    (with-turn [(state :base "c1") wc sent]
+      (with-redefs [change/abandon-rebase! (fn [_ _] (throw (ex-info "no rebase of u1 is recorded" {:abandoned "c2"})))]
+        (is (= 0 (rebase {:abandon true :reason "x"} env)))
+        (is (= [{:command :record-rebase-failed :onto "c2"}] (map #(select-keys % [:command :onto]) @sent))))))
+  (testing "a working copy still holding the commit tried records no failure"
+    (with-turn [(state :base "c1") wc sent]
+      (with-redefs [change/abandon-rebase! (fn [_ _] "c2")]
         (swap! wc assoc :holds #{"c2"})
         (is (= 1 (rebase {:abandon true :reason "x"} env)))
         (is (empty? @sent)))))
+  (testing "main moved past the attempt: no failure is recorded, never onto c3, which no rebase tried"
+    (with-turn [(assoc (state :base "c1") :mains {"p" {:commit "c3" :observed-at 2}}) wc sent]
+      (swap! wc assoc :rebased-onto "c2" :holds #{"c1" "c2"})
+      (is (= 1 (rebase {:abandon true :reason "x"} env)))
+      (is (empty? @sent))))
   (testing "a unit owing nothing records no failure"
     (with-turn [(state :base "c1" :failed "c2") wc sent]
+      (swap! wc assoc :rebased-onto "c2")
       (is (= 1 (rebase {:abandon true :reason "x"} env)))
       (is (empty? @sent)))))

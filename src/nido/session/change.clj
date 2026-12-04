@@ -152,6 +152,8 @@
 ;; rebase is undone by bringing back exactly those — never by restoring or undoing an operation of
 ;; the whole repository, which would move every other workspace and worktree with it.
 
+(defn- lines [out] (vec (remove str/blank? (str/split-lines out))))
+
 (defn- git! [dir & args]
   (let [{:keys [exit out err]} (apply p/shell {:dir dir :continue true :out :string :err :string}
                                       "git" args)]
@@ -232,9 +234,24 @@
           before (if jj?
                    (jj! dir "log" "--no-graph" "-r" "@" "-T" "commit_id")
                    (git! dir "rev-parse" "HEAD"))
+          ;; a git worktree's uncommitted index and tracked edits, as a commit no ref names: the
+          ;; autostash puts them back when the rebase ends, and the undo from here
+          stash  (when-not (or jj? (git-ok? dir "diff" "--quiet" "HEAD"))
+                   (not-empty (git! dir "stash" "create")))
+          ;; what `-b @` rewrites, as it stood: the heads of the arc — layers above the working
+          ;; copy included — and the bookmarks on it, which the rewrite moves
+          arc    (str "roots(" commit "..@)::")
+          heads  (when jj? (lines (jj! dir "log" "--no-graph" "-r" (str "heads(" arc ")")
+                                       "-T" "commit_id ++ \"\\n\"")))
+          marks  (when jj? (mapv #(str/split % #" ")
+                                 (lines (jj! dir "log" "--no-graph" "-r" arc "-T"
+                                             "local_bookmarks.map(|b| b.name() ++ \" \" ++ commit_id ++ \"\\n\").join(\"\")"))))
           rec    (rebase-record-path project session)]
       (fs/create-dirs (fs/parent rec))
-      (spit (str rec) (pr-str {:before before :onto commit :vcs (if jj? :jj :git)}))
+      (spit (str rec) (pr-str (cond-> {:before before :onto commit :vcs (if jj? :jj :git)}
+                                stash       (assoc :stash stash)
+                                (seq heads) (assoc :heads heads)
+                                (seq marks) (assoc :bookmarks marks))))
       (if jj?
         (do (jj! dir "rebase" "-b" "@" "-d" commit "--skip-emptied")
             (conflicts dir (str commit "..@")))
@@ -245,26 +262,50 @@
 (defn ^{:malli/schema [:=> [:cat :any :string] :any]}
   abandon-rebase!
   "Return `session`'s arc to the commits it had before its last `rebase-onto!`: in a jj workspace
-   the working copy is put back on its old commit — which brings its arc back with it — and every
-   commit the rebase made of the arc is abandoned; in a git worktree a rebase still under way is
-   aborted and the branch reset to its old commit. No other workspace or worktree of the
-   repository changes. Throws when no rebase of the session is recorded."
+   the working copy is put back on its old commit — which brings its arc back with it — the arc's
+   old heads and bookmarks are brought back, and every commit the rebase made of the arc is
+   abandoned; in a git worktree a rebase still under way is
+   aborted and the branch reset to its old commit, its index and tracked edits as they were before
+   the rebase. No other workspace or worktree of the repository changes. Answers the commit the
+   abandoned rebase was onto. Throws when no rebase of the session is recorded — once it is
+   abandoned, with that commit as the ex-data's `:abandoned`."
   [project session]
   (let [dir  (worktree project session)
         rec  (rebase-record-path project session)
-        {:keys [before onto vcs]} (when (fs/exists? rec) (edn/read-string (slurp (str rec))))]
+        {:keys [before onto vcs stash heads bookmarks] :as kept}
+        (when (fs/exists? rec) (edn/read-string (slurp (str rec))))]
     (when-not before
-      (throw (ex-info (str "no rebase of " session " is recorded to abandon") {:session session})))
+      (throw (ex-info (str "no rebase of " session " is recorded to abandon")
+                      (cond-> {:session session} onto (assoc :abandoned onto)))))
     (if (= :jj vcs)
-      (let [made (remove str/blank?
-                         (str/split-lines (jj! dir "log" "--no-graph" "-r" (str onto "..@ ~ ::" before)
-                                               "-T" "commit_id ++ \"\\n\"")))]
+      ;; what the rebase made is read once, while the working copy still stands on it, and kept:
+      ;; an undo that stopped part-way and is run again must not read it from the restored arc
+      (let [made (or (:made kept)
+                     (let [m (lines (jj! dir "log" "--no-graph" "-r" (str "roots(" onto "..@):: ~ ::" before)
+                                         "-T" "commit_id ++ \"\\n\""))]
+                       (spit (str rec) (pr-str (assoc kept :made m)))
+                       m))
+            tmp  (str "nido-rebase-undo-" (random-uuid))]
         (jj! dir "edit" before)
+        ;; the rewrite hid the arc's old heads; a bookmark set on one makes it visible again, and
+        ;; it stays so once the bookmark is gone
+        (doseq [h heads]
+          (jj! dir "bookmark" "set" tmp "-r" h "--allow-backwards")
+          (jj! dir "bookmark" "delete" tmp))
+        (doseq [[b id] bookmarks] (jj! dir "bookmark" "set" b "-r" id "--allow-backwards"))
         (when (seq made) (apply jj! dir "abandon" made)))
-      (do (when (git-rebasing? dir) (git! dir "rebase" "--abort"))
-          (git! dir "reset" "--hard" before)))
-    (fs/delete-if-exists rec)
-    nil))
+      (do (when (git-rebasing? dir)
+            ;; the abort would apply the autostash only for the reset below to discard it, and an
+            ;; apply that conflicts files it in the stash list every worktree shares
+            (doseq [d ["rebase-merge" "rebase-apply"]]
+              (fs/delete-if-exists (git! dir "rev-parse" "--path-format=absolute" "--git-path"
+                                         (str d "/autostash"))))
+            (git! dir "rebase" "--abort"))
+          (git! dir "reset" "--hard" before)
+          (when stash (git! dir "stash" "apply" "--index" stash))))
+    ;; what is kept is only the commit the abandoned rebase tried, for a failure recorded after it
+    (spit (str rec) (pr-str {:onto onto}))
+    onto))
 
 (defn ^{:malli/schema [:=> [:cat :any :string] :any]}
   revert!
