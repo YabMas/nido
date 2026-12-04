@@ -568,6 +568,21 @@
             "nothing changed since: only the pass marker — and conv-1, a line of which does not read, read again"))
       (finally (fs/delete-tree tmp)))))
 
+(deftest a-file-written-in-the-millisecond-of-the-last-pass-is-read-again
+  ;; The last pass read the file in the millisecond it was written to, before a later append in
+  ;; that same millisecond: its time equals the pass's, and the pass after reads it again.
+  (let [tmp (str (fs/create-temp-dir))]
+    (try
+      (fs/copy-tree (str fx "/agents") tmp)
+      (let [old 1000000 pass 2000000
+            touch (fn [p t] (fs/set-last-modified-time p (java.nio.file.attribute.FileTime/fromMillis t)))
+            roots {:claude (str tmp "/claude") :codex (str tmp "/codex")}]
+        (doseq [f (fs/glob tmp "**") :when (fs/regular-file? f)] (touch f old))
+        (touch (fs/path tmp "claude/-proj-b/conv-2.jsonl") pass)
+        (is (contains? (set (map :unit (sut/agent-points roots pass 9))) "agent/claude/conv-2")
+            "a file whose time is the pass's own is read, not left behind the pass"))
+      (finally (fs/delete-tree tmp)))))
+
 (deftest a-transcript-whose-read-failed-is-read-again-though-it-has-not-changed-since
   ;; conv-2 changed before pass 1 but could not be read then; access comes back with no write, so
   ;; its mtime is older than pass 1's time, the watermark pass 2 is handed.

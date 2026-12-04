@@ -764,13 +764,15 @@
         (cond-> (point unit :agent/first-message-ms t (apply min held-ts)) dir (assoc :label dir))]))))
 
 (defn- changed-after?
-  "Whether `p` was written after `since-ms`: true where its time cannot be read and it is not known
-   absent, so a file a pass cannot stat is read — and its read, failing, kept unread — rather than
-   left behind a watermark that pass moves on."
+  "Whether `p` was written at or after `since-ms`: true where its time cannot be read and it is not
+   known absent, so a file a pass cannot stat is read — and its read, failing, kept unread — rather
+   than left behind a watermark that pass moves on. At, too: a time is read to the millisecond, so
+   a line appended in the same millisecond as the pass that last read the file is read again, at
+   the cost of a re-read that counts nothing twice."
   [p since-ms]
   (let [m (.lastModified (java.io.File. (str p)))]
     ;; 0 is how File answers a time it could not read, as well as an absent file's
-    (if (pos? m) (> m since-ms) (not (presence/absent? p)))))
+    (if (pos? m) (>= m since-ms) (not (presence/absent? p)))))
 
 (defn- glob
   "The files under `root` whose path relative to it matches glob `pat`, hidden ones skipped and
@@ -977,11 +979,11 @@
   agent-points
   "The agent conversations' points at `t`, read from the provider logs under `roots` — {:claude
    <Claude Code's projects directory> :codex <Codex's sessions directory>}, either absent. Every
-   conversation one of whose files changed after `since-ms` (all, where it is nil) is read whole,
+   conversation one of whose files was written at or after `since-ms` (all, where it is nil) is read whole,
    and answers its full-life figures as of the pass: per unit — the conversation, and each of its
    subagents as a unit of its own — cumulative input, output, cache-read and cache-write tokens
    labelled by model, cumulative busy ms and the first message's time. A conversation none of
-   whose files changed after `since-ms` answers nothing: its last figures are already kept —
+   whose files was written at or after `since-ms` answers nothing: its last figures are already kept —
    unless one of them failed its last read, which is read again at every pass until it reads. One point under
    `agent-pass` marks that the pass ran, its value `t`, so the pass's own time survives a bucket
    flooring the point's :t. Every point is stamped `t`. Each Claude message counts once
