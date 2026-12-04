@@ -239,3 +239,19 @@
           (is (#'lane/on-main? p (subs a 0 8))
               "a workspace, whose .jj/repo is a pointer, is read through jj")))
       (finally (fs/delete-tree tmp)))))
+
+(deftest a-landing-through-a-pull-request-is-in-the-drain-text
+  (with-tmp
+    (fn [core]
+      (let [id (lane/start! core p "candidate")
+            n  (:seq (as-session id #(lane/propose! p id "{:outcome :established :pattern \"the door\"
+                                                          :edge-cases [\"inside\"]
+                                                          :leverages {:own-landing? true :commits []}
+                                                          :counter {:command \"bb countdown\"}}")))]
+        (ws/append-entry! p id {:kind :merged}
+                          (pr-str {:format :merged :pr "acme/nido#42"
+                                   :url "https://github.com/acme/nido/pull/42" :title "the door"}))
+        (is (pos-int? (:seq (lane/confirm! core p id n))))
+        (let [t (lane/conclusion-text p id)]
+          (is (str/includes? t "acme/nido#42") "the PR landing is named")
+          (is (not (str/includes? t "leverages nothing new"))))))))

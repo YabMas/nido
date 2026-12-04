@@ -134,14 +134,21 @@
 
 (defn- bullets [xs] (str/join "\n" (map #(str "- " %) xs)))
 
+(defn- landed-as
+  "What a :merged entry names as landed — the commit main was fast-forwarded to, or the pull
+   request it merged — whichever of the two it carries."
+  [m]
+  (or (:commit m) (some->> (:pr m) (str "pull request "))))
+
 (defn- leveraged-commits
-  "The commits an established conclusion leverages: its own landing's, when it says it leverages
-   that landing and its ledger records one, then the further commits it names."
+  "What an established conclusion leverages: its own landing — the commit or pull request its
+   ledger records landed — when it says it leverages that landing and one is recorded, then the
+   further commits it names."
   [w outcome]
   (cond-> []
     (get-in outcome [:leverages :own-landing?])
-    (into (keep :commit) (keep #(ws/entry-at-seq (:project w) (:id w) (:seq %))
-                               (filter #(= :merged (:kind %)) (:entries w))))
+    (into (keep landed-as) (keep #(ws/entry-at-seq (:project w) (:id w) (:seq %))
+                                 (filter #(= :merged (:kind %)) (:entries w))))
     true (into (get-in outcome [:leverages :commits]))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :string]]}
