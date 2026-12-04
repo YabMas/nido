@@ -31,6 +31,9 @@
      person asks for one and read where one stands — and nothing else of nido's work it may change.
      Closing it ends its conversation, stops its preview and destroys its session —
      refused while it holds a change main does not have, or while a publish or a turn runs.
+     It is offered and started only in the clutch that lands nido — the mothership, or the legacy
+     home on a machine not yet adopted — since its change lands nowhere else; a UI specialist
+     already started is kept, listed and worked with as before, whichever clutch serves it.
    - The Explorer reads one project's code and changes nothing. It is offered only on a page of the
      Structure slice, and its `started` entry names the project that page shows and pins it to that
      project's Explore tab, whichever tab of the slice it was begun from; it is never pinned
@@ -251,14 +254,33 @@ consequence of a chat message.")))
        "\n\nThe project you explore is " project ". Your working directory is its main, as it stood "
        "when this chat started."))
 
-(def ^:private roles
-  "The roles a chat may start in anywhere, as the panel offers them: each its value and its name."
-  [["operator" "Operator"] ["ui" "UI specialist"]])
+(defn- lands-nido?
+  "Whether the clutch this dashboard serves lands nido: the mothership, or the legacy home on a
+   machine not yet adopted — the rule nido-land's landing gate keeps. A clutch that does not
+   resolve lands nothing."
+  []
+  (let [[tag c] (clutch/current)]
+    (case tag
+      :legacy true
+      :clutch (boolean (:mothership? c))
+      false)))
+
+(defn- clutch-named
+  "The clutch this dashboard serves, by name, for a log line: `legacy` for the legacy home, and
+   why it does not resolve when it does not."
+  []
+  (let [[tag c] (clutch/current)]
+    (case tag
+      :clutch  (:name c)
+      :legacy  "legacy"
+      (str "unresolved (" (:why c) ")"))))
 
 (defn- roles-at
-  "The roles the panel offers at `anchor`: the Explorer besides, at a page showing one project."
+  "The roles the panel offers at `anchor`, each its value and its name: the operator everywhere,
+   the UI specialist where this clutch lands nido, and the Explorer at a page showing one project."
   [anchor]
-  (cond-> roles
+  (cond-> [["operator" "Operator"]]
+    (lands-nido?)                          (conj ["ui" "UI specialist"])
     (and (:path anchor) (:project anchor)) (conj ["explorer" "Explorer"])))
 
 (defn- role-named
@@ -415,15 +437,23 @@ consequence of a chat message.")))
 
 (defn- start!
   "Begin chat `id` at `anchor` (nil to follow the person) in `role`, the person having it open,
-   answering whether it began. An Explorer begins only at a page showing one project, which its
-   started entry names, pinned to that project's Explore tab whichever tab it was begun from;
-   anywhere else nothing begins."
+   answering whether it began. It begins only in a role the panel offers at `anchor` (`roles-at`);
+   a role not offered begins nothing and is written to the error log, naming the role and the
+   clutch. An Explorer's started entry names the project its page shows, and it is pinned to that
+   project's Explore tab whichever tab it was begun from."
   [id anchor role]
-  (if (= :explorer role)
-    (when (and (:path anchor) (:project anchor))
-      (append! id :started (explore-anchor (:project anchor)) {:role role :project (:project anchor)})
-      true)
-    (do (append! id :started anchor {:role role}) true)))
+  (cond
+    (not (some #{(name role)} (map first (roles-at anchor))))
+    (do (binding [*out* *err*]
+          (println "side chat" id "· not started: role" (name role) "is not offered here, in clutch"
+                   (clutch-named)))
+        false)
+
+    (= :explorer role)
+    (do (append! id :started (explore-anchor (:project anchor)) {:role role :project (:project anchor)})
+        true)
+
+    :else (do (append! id :started anchor {:role role}) true)))
 
 (defn- role-of
   "The role a chat's log says it has: what its started entry names, an operator when it names none."
@@ -916,11 +946,13 @@ consequence of a chat message.")))
 (defn- with-body [req ^bytes bs]
   (assoc req :body (when bs (java.io.ByteArrayInputStream. bs))))
 
+(declare role-asked)
+
 (defn- start-from-draft!
   "A first message written where no chat was visible: a chat pinned to the place it was sent from,
-   in the role chosen beside New chat, started with it. Nothing starts when the draft has neither
-   words nor staged images, when the panel's decoder refused the body, or when the role is the
-   Explorer and the place shows no one project."
+   in the role it asks for (`role-asked`), started with it. Nothing starts when the draft has
+   neither words nor staged images, when the panel's decoder refused the body, or when the place
+   does not offer the role."
   [req]
   (let [bs     (body-bytes req)
         fields (:ok (host/decode :send draft-id (with-body req bs)))
@@ -929,7 +961,7 @@ consequence of a chat message.")))
       (host/sse)
       (let [id     (new-id)
             p      (place/place req)]
-        (if-not (start! id (anchor-of p (:headers req)) (role-named (:role fields)))
+        (if-not (start! id (anchor-of p (:headers req)) (role-asked req (:role fields)))
           (host/sse (panel-patch req))
           (do
             (seen! id)
@@ -940,12 +972,18 @@ consequence of a chat message.")))
                                  :on-sent (fn [] [(panel-patch req)]))
                           (with-body (assoc req :uri (str "/_chat/c/" id "/send")) bs))))))))
 
-(defn- new-role
-  "The role a New chat posted: `?role=` when the start came from outside the panel (the Explore
-   tab's), else what the panel's decoder reads; the operator when it posted none."
-  [req]
+(defn- role-asked
+  "The role a start asks for, read one way on both start endpoints: `?role=` when the request
+   carries it (the Explore tab's start), else `posted`, the choice the panel's decoder read; the
+   operator when neither names one."
+  [req posted]
   (role-named (or (some->> (:query-string req) (re-find #"(?:^|&)role=([a-z]+)") second)
-                  (:role (:ok (host/decode :new-chat panel-id req))))))
+                  posted)))
+
+(defn- new-role
+  "The role a New chat asks for."
+  [req]
+  (role-asked req (:role (:ok (host/decode :new-chat panel-id req)))))
 
 (defn- preview-redirect
   "To the page chat `id`'s latest message was sent from, as its session's preview serves it: a

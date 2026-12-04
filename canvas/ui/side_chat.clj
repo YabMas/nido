@@ -49,7 +49,8 @@
    its own judgment; a UI specialist in a session of its own, named from its chat, whose change is
    previewed, published and thrown away through ui-chat-change, told at each agent start the
    command that runs nido's verbs for the dashboard's clutch, through which it may start a
-   workstream when the person asks for one; an Explorer in a read-only copy of
+   workstream when the person asks for one, offered and started only in the clutch that lands
+   nido; an Explorer in a read-only copy of
    its project's main that session-snapshot makes for the chat and releases when it closes, told
    the Explore guideline and denied Bash and every file-editing tool, so it reads and writes nothing — each chat's anchor log, where it
    is kept and the one parse through which a stored chat becomes a trusted log or is refused, when
@@ -79,7 +80,8 @@
     "The side panel for the page a request draws, open or closed: the chats visible at that page's
      place, one of them open — the one the person last had open."
     {:signature [:=> [:catn [:req :map] [:open? :boolean]] :any]
-     :delegates [render signal host/router chat/transcript place/page-place change/bar chat/previewing?]})
+     :delegates [render signal host/router chat/transcript place/page-place change/bar chat/previewing?
+                 clutch/current]})
   (Operation unseen
     "The workstream anchors with a chat pinned to them whose turn ended, or which waits on a
      permission, since the person last had it open."
@@ -88,10 +90,10 @@
   (Operation handle!
     "One request under /_chat: the chats visible at the place a request states, or one request of
      one chat — its stream, a send, a stop, a permission answer, an image, opening, unlinking or
-     pinning it, the panel expanding or collapsing onto it, starting a new one in a role, closing
+     pinning it, the panel expanding or collapsing onto it, starting a new one in a role the place offers, closing
      one, and for a UI specialist publishing or throwing away its change — or nil for any other
      path."
     {:signature [:=> [:catn [:req :map]] [:maybe :map]]
      :delegates [host/host host/handle! place/place place/references write-operator!
                  change/guard change/after-turn! change/publish! change/revert! change/rejoin! change/outcome-refs
-                 chat/url chat/stop! chat/previewing?]}))
+                 chat/url chat/stop! chat/previewing? clutch/current]}))

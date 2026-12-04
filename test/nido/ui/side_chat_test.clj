@@ -18,8 +18,9 @@
             [nido.ui.side-chat :as side-chat]
             [nido.ui.views :as views]))
 
-;; Every test gets a store of its own, workstreams the work plane knows, and conversations that
-;; start nothing.
+;; Every test gets a store of its own, workstreams the work plane knows, conversations that
+;; start nothing, and a dashboard serving the legacy home, which lands nido — so the UI specialist
+;; is offered unless a test says otherwise.
 (def ^:private sent (atom []))
 
 (use-fixtures :each
@@ -28,6 +29,7 @@
       (reset! sent [])
       (try
         (with-redefs [core/nido-root    (constantly home)
+                      clutch/current    (constantly [:legacy home])
                       chat/started?     (constantly false)
                       chat/transcript   (fn [c] {:items [] :busy? false :chat (:name c)})
                       chat/subscribe!   (fn [& _] (fn []))
@@ -479,6 +481,65 @@
         (is (str/includes? (page-panel "/workstreams/nido/ws-2") "chat-row-role\">UI specialist</span>"))
         (is (str/includes? out "chat-row-role\">Operator</span>"))
         (is (str/includes? out "chat-role"))))))
+
+(declare with-projects)
+
+(defn- in-clutch
+  "Run `f` with the dashboard serving clutch `name`, the mothership when `mothership?`."
+  [name mothership? f]
+  (with-redefs [clutch/current (constantly [:clutch {:name name :home (str "/h/" name) :machine "/h"
+                                                     :band [8800 8899] :mothership? mothership?}])]
+    (f)))
+
+(defn- offered
+  "The role values the panel at `path` offers beside New chat."
+  [path]
+  (set (map second (re-seq #"<option[^>]*value=\"([a-z]+)\"" (page-panel path)))))
+
+(deftest the-ui-specialist-is-offered-and-started-only-where-nido-lands
+  (testing "in the mothership, and in the legacy home, it is offered and starts"
+    (doseq [run [#(%) (partial in-clutch "mothership" true)]]
+      (run #(do (is (contains? (offered "/workstreams/nido/ws-1") "ui"))
+                (is (= :ui (role-of (new-chat-in! "/workstreams/nido/ws-1" "ui"))))))))
+  (in-clutch "brian" false
+    #(let [err (java.io.StringWriter.)]
+       (testing "in any other clutch it is not offered, and Operator still is"
+         (is (= #{"operator"} (offered "/workstreams/nido/ws-5")))
+         (with-projects
+           (fn [] (is (= #{"operator" "explorer"} (offered "/structure?scope=nido"))
+                      "Explorer stays offered where a page shows one project"))))
+       (binding [*err* err]
+         (testing "a posted role=ui starts nothing, by body or ?role=, on either endpoint"
+           (is (nil? (new-chat-in! "/workstreams/nido/ws-5" "ui")))
+           (side-chat/handle! {:request-method :post :uri "/_chat/new" :query-string "role=ui"
+                               :headers (at "/workstreams/nido/ws-5")})
+           (post! "/_chat/new/send" "/workstreams/nido/ws-5"
+                  (json/generate-string {"chat" {"chat_new" {"text" "drop the strip" "role" "ui"}}}))
+           (side-chat/handle! {:request-method :post :uri "/_chat/new/send" :query-string "role=ui"
+                               :headers (at "/workstreams/nido/ws-5")
+                               :body (java.io.ByteArrayInputStream.
+                                      (.getBytes (json/generate-string {"chat" {"chat_new" {"text" "x"}}})))})
+           (is (empty? (chats-shown "/workstreams/nido/ws-5")) "no chat is listed")
+           (is (empty? @sent) "no message is sent")))
+       (testing "each refusal answers a redraw, and writes a line naming role and clutch"
+         (let [r (post! "/_chat/new" "/workstreams/nido/ws-5"
+                        (json/generate-string {"chat" {"nido_chat" {"role" "ui"}}}))]
+           (is (some? r) "it answers, with the panel redrawn")
+           (is (not (<= 400 (or (:status r) 200)))))
+         (is (= 4 (count (re-seq #"role ui is not offered here, in clutch brian" (str err))))))
+       (testing "an operator starts as before, by name or by naming no role"
+         (is (= :operator (role-of (new-chat-in! "/workstreams/nido/ws-2" "operator"))))
+         (is (= :operator (role-of (new-chat! "/workstreams/nido/ws-3")))))))
+  (testing "a UI specialist started in the mothership is listed and sent to as before in any clutch"
+    (let [ui (new-chat-in! "/workstreams/nido/ws-9" "ui")]
+      (in-clutch "brian" false
+        #(do (is (= [ui] (chats-shown "/workstreams/nido/ws-9")))
+             (say! ui "/workstreams/nido/ws-9" "hi")
+             (is (= [{:chat ui :words "hi"}] (map (fn [m] (select-keys m [:chat :words])) @sent)))
+             (is (= :ui (role-of ui)))))))
+  (testing "a clutch that does not resolve offers no UI specialist"
+    (with-redefs [clutch/current (constantly [:refused {:why "no clutch" :clutches []}])]
+      (is (= #{"operator"} (offered "/workstreams/nido/ws-1"))))))
 
 (deftest a-stored-start-that-names-no-role-is-an-operator
   (let [parse #'side-chat/parse-log
