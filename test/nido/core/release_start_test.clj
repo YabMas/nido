@@ -82,3 +82,24 @@
 (deftest a-core-outside-its-unit-sweeps-nothing
   ;; This JVM is no nido-core.service: its cgroup is a test runner's, which the sweep must never take.
   (is (nil? (release/sweep! {:home "/nonexistent"} []))))
+
+(deftest a-start-resumes-the-claims-that-held-at-the-last-stop-once
+  (let [f      (java.io.File/createTempFile "stopped" ".edn")
+        sent   (atom [])
+        submit (fn [c] (swap! sent conj c) (doto (promise) (deliver {:events []})))
+        claims [{:ws "p/live"     :state {:review-claim {:run-id "r1" :lease-until 1100}}}
+                {:ws "p/expired"  :state {:review-claim {:run-id "r2" :lease-until 900}}}
+                {:ws "p/released" :state {}}]]
+    (try
+      (.delete f)
+      (#'release/resume-claims! f submit claims)
+      (is (empty? @sent) "a stop that left no record — a crash — resumes nothing")
+      (spit f (pr-str {:at 1000}))
+      (#'release/resume-claims! f submit claims)
+      (is (= ["resume-claim/1000/p/live"] (map :key @sent))
+          "only a claim whose lease was unexpired at the stop")
+      (is (= {:command :resume-review-claim :stopped-at 1000} (dissoc (:command (first @sent)) :now)))
+      (is (not (.exists f)) "the record is read once")
+      (#'release/resume-claims! f submit claims)
+      (is (= 1 (count @sent)))
+      (finally (.delete f)))))

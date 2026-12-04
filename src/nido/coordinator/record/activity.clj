@@ -4,14 +4,19 @@
    THE CLAIM IS A LEASE IN THE CORE. A workstream's review claim is a fact of its core state
    (`nido.core.domain/review-claim`): `with-claim` takes it with :take-review-claim, renews it on a
    heartbeat while the work runs, and releases it when the work returns or throws. A holder that
-   dies stops renewing, and its claim lapses once its lease ends — so the claim survives the
-   core's own restarts, which every landing makes, and a dead loop holds its workstream for at
-   most one lease. The holder reckons its own deadline as one lease from the moment it SENT the
-   last take or renewal the core granted, so its deadline never falls after the expiry the core
-   granted however late the answer came; once it passes unrenewed, the work is stopped — the
-   agents it launched are ended (`on-lapse!`) and `lapsed?` answers true, so no further round
-   runs. One case is accepted outside this: a holder frozen past its lease while agents it
-   launched keep running.
+   dies stops renewing, and its claim lapses once its lease ends, so a dead loop holds its
+   workstream for at most one lease.
+
+   A core that does not answer is a restart to wait out, not a lost claim: while it is stopped
+   nobody can be granted the claim, and its start resumes every claim that held at its stop
+   (`nido.core.domain`'s :resume-review-claim). So the holder keeps its claim for as long as its
+   renewals go unanswered, and lapses only when the core refuses one (`:claim-not-held`) or when
+   its own deadline passes with the core answering. The holder reckons that deadline as one lease
+   from the moment it SENT the last take or renewal the core granted, so it never falls after the
+   expiry the core granted however late the answer came. Once the claim lapses the work is
+   stopped — the agents it launched are ended (`on-lapse!`) and `lapsed?` answers true, so no
+   further round runs — and `lapse-cause` says why. One case is accepted outside this: a holder
+   frozen past its lease while agents it launched keep running.
 
    The claim's identity is what a reader cannot derive: which activity, which run, and what it
    is judging. What the run is doing and did is its loop stream's, never the claim's."
@@ -56,8 +61,13 @@
 
 (def ^:dynamic *renew-ms*
   "How often a holder renews its claim: a quarter of the lease, so three renewals can go
-   unanswered before the holder's own deadline passes."
+   unanswered before the holder's own deadline passes. Also how long one renewal is waited for."
   30000)
+
+(def ^:private unanswered-retry-ms
+  "How often a holder whose core does not answer asks again, so a core that serves again after a
+   restart hears it well inside the lease its start resumed."
+  5000)
 
 (defn- now-ms [] (System/currentTimeMillis))
 
@@ -102,19 +112,32 @@
 
 (def ^:dynamic ^:private *claim*
   "The claim this thread's work runs under: {:lapsed (atom bool) :deadline (atom epoch-ms)
-   :on-lapse (atom {id fn})}, or nil outside one."
+   :on-lapse (atom {id fn}) :unanswered-since (atom epoch-ms-or-nil) :cause (atom string-or-nil)},
+   or nil outside one. `:unanswered-since` is when the run of unanswered renewals now going on
+   began, nil while the core answers."
   nil)
 
 (defn ^{:malli/schema [:=> [:cat] :boolean]}
   lapsed?
-  "Whether the claim the calling work runs under has lapsed: its holder's own deadline passed
-   with no renewal granted. Read from the deadline itself, not only from the heartbeat's mark, so
-   work admitted between the deadline passing and the heartbeat's next look — or under a take
-   granted after its lease had already run out — is refused all the same. Work that asks it
-   before each round runs no round after. False outside a claim."
+  "Whether the claim the calling work runs under has lapsed: the core refused its renewal, or its
+   holder's own deadline passed with no renewal granted while the core answered. Read from the
+   deadline itself, not only from the heartbeat's mark, so work admitted between the deadline
+   passing and the heartbeat's next look — or under a take granted after its lease had already
+   run out — is refused all the same. Work that asks it before each round runs no round after.
+   False outside a claim."
   []
-  (boolean (when-let [{:keys [lapsed deadline]} *claim*]
-             (or @lapsed (>= (now-ms) @deadline)))))
+  (boolean (when-let [{:keys [lapsed deadline unanswered-since]} *claim*]
+             (or @lapsed (and (>= (now-ms) @deadline) (nil? @unanswered-since))))))
+
+(defn ^{:malli/schema [:=> [:cat] [:maybe :string]]}
+  lapse-cause
+  "Why the claim the calling work runs under lapsed, as a clause a report can carry — the core
+   refused its renewal, or its lease ran out with the core answering, either naming when the core
+   had last gone unanswered when it had — or nil when it has not lapsed or there is no claim."
+  []
+  (when (lapsed?)
+    (or (some-> *claim* :cause deref)
+        "its lease ran out before the heartbeat renewed it, with the core answering")))
 
 (defn ^{:malli/schema [:=> [:cat [:=> [:cat] :any]] [:=> [:cat] :any]]}
   on-lapse!
@@ -131,17 +154,23 @@
 
 (defn- claim-key [run-id what] (str "claim/" run-id "/" what "/" (random-uuid)))
 
+(defn- since-clause [since]
+  (when since (str " after the core went unanswered from " (java.time.Instant/ofEpochMilli since))))
+
 (defn- heartbeat!
-  "Renew `run-id`'s claim every `*renew-ms*` until `stop?`; once `deadline` (one lease from the
-   last granted take or renewal, as sent) passes unrenewed, lapse the claim: mark it and call
-   every `on-lapse` registered. A renewal refused because the claim no longer holds lapses it at
-   once, and one the core has not answered by the deadline lapses it then. Answers the thread."
-  [k run-id deadline {:keys [lapsed on-lapse]} stop?]
+  "Renew `run-id`'s claim every `*renew-ms*` — every `unanswered-retry-ms` while the core does not
+   answer — until `stop?`, and lapse the claim when the core refuses a renewal as no longer held,
+   or when `deadline` (one lease from the last granted take or renewal, as sent) passes with the
+   core answering: mark it, record why in `cause`, and call every `on-lapse` registered. A renewal
+   the core does not answer within `*renew-ms*` — connection refused, or taken and never answered
+   — is one more attempt, never a lapse. Answers the thread."
+  [k run-id deadline {:keys [lapsed on-lapse unanswered-since cause]} stop?]
   (let [lease *lease-ms* renew *renew-ms*
-        lapse! (fn []
+        lapse! (fn [why]
                  (when (compare-and-set! lapsed false true)
+                   (reset! cause why)
                    (binding [*out* *err*]
-                     (println "nido: the review claim of" run-id "lapsed unrenewed — stopping its work"))
+                     (println "nido: the review claim of" run-id "lapsed —" why "— stopping its work"))
                    (doseq [[id f] @on-lapse]
                      (swap! on-lapse dissoc id)
                      (try (f) (catch Throwable _ nil)))))]
@@ -153,23 +182,28 @@
                  (Thread/sleep (long (min 1000 renew)))
                  (let [t (now-ms)]
                    (cond
-                     (>= t @deadline) (lapse!)
-                     (>= (- t last-try) renew)
-                     ;; The renewal is waited for no longer than the lease has left: a core
-                     ;; that takes the call and never answers must not hold this thread past
-                     ;; the deadline it enforces. A late grant is not waited for — the claim
-                     ;; lapses at its deadline as if refused.
+                     (and (>= t @deadline) (nil? @unanswered-since))
+                     (lapse! "its lease ran out unrenewed with the core answering")
+
+                     (>= (- t last-try) (if @unanswered-since (min renew unanswered-retry-ms) renew))
                      (let [call (future (client/command! k (claim-key run-id "renew")
                                                          {:command :renew-review-claim :run-id run-id
                                                           :now t :lease-ms lease}))
-                           o    (try (deref call (max 0 (- @deadline (now-ms))) nil)
-                                     ;; A renewal that threw is one not granted; the thread
-                                     ;; that enforces the deadline carries on.
+                           o    (try (deref call renew nil)
                                      (catch java.util.concurrent.ExecutionException _ nil))]
                        (when-not (realized? call) (future-cancel call))
-                       (cond
-                         (:events o) (reset! deadline (+ t lease))
-                         (= :claim-not-held (get-in o [:refused :reason])) (when-not @stop? (lapse!)))
+                       (if (or (nil? o) (client/unavailable? o))
+                         (swap! unanswered-since #(or % t))
+                         (let [since @unanswered-since]
+                           (reset! unanswered-since nil)
+                           (cond
+                             (:events o) (reset! deadline (+ t lease))
+                             (= :claim-not-held (get-in o [:refused :reason]))
+                             (when-not @stop?
+                               (lapse! (str "the core refused its renewal as no longer held"
+                                            (when-let [h (get-in o [:refused :holder :run-id])]
+                                              (str " (" h " holds it)"))
+                                            (since-clause since)))))))
                        (recur t))
                      :else (recur last-try)))))
              ;; Interrupted by the release that ends it.
@@ -219,7 +253,8 @@
 
       :else
       (let [deadline (atom (+ sent lease))
-            ctx      {:lapsed (atom false) :deadline deadline :on-lapse (atom {})}
+            ctx      {:lapsed (atom false) :deadline deadline :on-lapse (atom {})
+                      :unanswered-since (atom nil) :cause (atom nil)}
             stop?    (atom false)
             beat     (binding [*lease-ms* lease] (heartbeat! k run-id deadline ctx stop?))
             release! (fn []

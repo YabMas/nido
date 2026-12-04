@@ -33,6 +33,11 @@
      what a start owes once the host booted since the last one, so a session the core records
      ready is one that is up."
     {:signature [:=> [:catn [:boot-id :string] [:wss [:sequential :map]]] [:sequential :map]]})
+  (Operation claims-resumed
+    "The keyed commands that resume, at a start, the review claim of every workstream whose lease
+     was unexpired when the daemon last stopped — so a claim survives the stop, however long, that
+     its holder could not renew through."
+    {:signature [:=> [:catn [:stopped-at :int] [:now :int] [:wss [:sequential :map]]] [:sequential :map]]})
   (Operation fold-changed?
     "Whether release `b` folds events differently from release `a`: their domains differ."
     {:signature [:=> [:catn [:a [:maybe :string]] [:b :string]] :boolean]})

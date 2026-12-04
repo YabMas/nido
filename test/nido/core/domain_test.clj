@@ -267,7 +267,9 @@
                 (gen/tuple (gen/elements ["r1" "r2"]) (gen/elements [:diff-review :design-round]) (gen/choose 0 200)))
       (gen/fmap (fn [[r n]] {:command :renew-review-claim :run-id r :now n :lease-ms 50})
                 (gen/tuple (gen/elements ["r1" "r2"]) (gen/choose 0 200)))
-      (gen/fmap (fn [r] {:command :release-review-claim :run-id r}) (gen/elements ["r1" "r2"]))])))
+      (gen/fmap (fn [r] {:command :release-review-claim :run-id r}) (gen/elements ["r1" "r2"]))
+      (gen/fmap (fn [[t n]] {:command :resume-review-claim :stopped-at t :now n})
+                (gen/tuple (gen/choose 0 200) (gen/choose 0 200)))])))
 
 (def no-admitted-command-breaks-an-invariant
   (prop/for-all [commands (gen/vector gen-command 0 60)]
@@ -1153,6 +1155,13 @@
     (testing "a claim not renewed before its lease ends no longer holds"
       (is (nil? (d/review-claim s 1100)))
       (is (nil? (refusal s (take "r2" :design-round {:seq 4} 1100)))))
+    (testing "a start resumes a claim that held at the core's stop with the lease it had left then"
+      (let [[s2] (d/step s {:command :resume-review-claim :stopped-at 1060 :now 5000})]
+        (is (= {:run-id "r1" :kind :diff-review :target {:base "main"} :lease-until 5040}
+               (d/review-claim s2 5000))))
+      (is (= :claim-not-held-at-stop (refusal s {:command :resume-review-claim :stopped-at 1100 :now 5000}))
+          "a lease that had ended before the stop is not resumed")
+      (is (= :claim-not-held-at-stop (refusal (claimable) {:command :resume-review-claim :stopped-at 1 :now 5}))))
     (testing "only its holder releases it"
       (is (= :claim-not-held (refusal s {:command :release-review-claim :run-id "r2"})))
       (is (nil? (:review-claim (first (d/step s {:command :release-review-claim :run-id "r1"}))))))

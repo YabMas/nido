@@ -58,7 +58,8 @@
    A workstream's review claim is part of its state: {:run-id :kind :target :lease-until}, the
    loop that holds the workstream's review. It holds while its lease is unexpired against the time
    the writer stamps on the command reading it, so a dead loop's claim lapses without anyone
-   releasing it and a claim survives the core's own restarts. Opening a generation of the design
+   releasing it, and a claim that held when the core stopped resumes, at its start, with the lease
+   it had left (`:resume-review-claim`), so it survives the core's own restarts. Opening a generation of the design
    is decided against the same state, and refused while a claim holds.
 
    Pure: no clock, no ids minted, no I/O. Ids and times arrive in commands."
@@ -953,6 +954,17 @@
       (claim-command-malformed cmd true)          (refuse (claim-command-malformed cmd true))
       (not= run-id (:run-id held))                (refuse :claim-not-held :holder held)
       :else (accept {:event :review-claim-renewed :lease-until (+ now lease-ms)}))))
+
+;; The core cannot hear a renewal while it is stopped, so a stop would otherwise end every claim
+;; whose lease ran out before the core served again, holder alive or not. Its start resumes each
+;; claim that held at the stop with the lease it had left then, before anything else can be decided.
+(defmethod decide :resume-review-claim [state {:keys [stopped-at now]}]
+  (let [c (:review-claim state)]
+    (cond
+      (not (and (int? stopped-at) (int? now)))   (refuse :claim-needs-the-time)
+      (not (and c (> (:lease-until c) stopped-at))) (refuse :claim-not-held-at-stop)
+      :else (accept {:event :review-claim-renewed
+                     :lease-until (+ now (- (:lease-until c) stopped-at))}))))
 
 (defmethod decide :release-review-claim [state {:keys [run-id]}]
   (cond

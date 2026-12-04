@@ -499,7 +499,8 @@
                   (let [now (System/currentTimeMillis)]
                     (cond
                       (activity/lapsed?)
-                      [:claim-lapsed (str "the run's review claim lapsed unrenewed before round " iter)]
+                      [:claim-lapsed (str "the run's review claim lapsed before round " iter " — "
+                                          (or (activity/lapse-cause) "its lease ran out unrenewed"))]
 
                       (and deadline (>= now deadline))
                       [:timed-out (str "the run reached its wall clock of " (:wall-clock-ms config)

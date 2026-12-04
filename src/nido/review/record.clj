@@ -51,6 +51,7 @@
    [nido.coordinator.report :as report]
    [nido.coordinator.report.ask :as ask]
    [nido.coordinator.report.model :as model]
+   [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.standing :as standing]
@@ -3800,8 +3801,9 @@
           ;; stopped it was the claim or the clock, which neither of those outcomes says.
           lapsed                      {:outcome :claim-lapsed
                                        :detail (str who " was stopped when the run's review claim"
-                                                    " lapsed unrenewed, not on its budget — see "
-                                                    ran-log)}
+                                                    " lapsed, not on its budget — "
+                                                    (or (activity/lapse-cause) "its lease ran out unrenewed")
+                                                    " — see " ran-log)}
           timed-out                   {:outcome :timed-out
                                        :detail (str (or stalled (str who " was killed on its wall-clock budget"))
                                                     " — see " ran-log)}
@@ -6664,7 +6666,8 @@
    nothing at all, and only this tells the two apart once the answer file is found absent."
   [{:keys [exit-code timed-out? lapsed? num-turns] :as launched} transcript]
   (let [limit  (stages/usage-limited "amender" launched)
-        failed (cond lapsed?                             "stopped when the run's review claim lapsed"
+        failed (cond lapsed?                             (str "stopped when the run's review claim lapsed"
+                                                              (some->> (activity/lapse-cause) (str " — ")))
                      timed-out?                          "killed on its budget"
                      limit                               "was refused by the account's usage limit"
                      (and exit-code (not (zero? exit-code))) (str "exited " exit-code)
@@ -7470,8 +7473,14 @@
    an amender nothing it could fix. The explain data is already on the exception;
    this is only a matter of reading it out — each error with its path, because a key
    legal one level down reads, unlocated, as a contradiction of the record the
-   amender was shown."
+   amender was shown.
+
+   A core that did not answer refused nothing, and no repair of the record lifts it, so `e` is
+   thrown again rather than read as a refusal: a loop's appends have already waited out a
+   restart (`nido.review.loop/run-loop`), and a core gone past that ends the run as any other
+   core read does."
   [e]
+  (when (= :unreachable (:core (ex-data e))) (throw e))
   (let [explain (:explain (ex-data e))]
     (str (or (ex-message e) "the ledger refused it")
          (when explain

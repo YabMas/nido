@@ -10,11 +10,13 @@
      releases/<rev>/       one release: deps.edn, src/, resources/
      current, previous     links to the release running and the one before it
      release.edn           {:rev :pid :started-at}, written once the socket is bound
+     stopped.edn           {:at epoch-ms}, written as a daemon that served stops; read and removed
+                           by the next start
 
    A START is the only recovery path (see `run!`): open the store, pass the health gate, take back
-   every turn recorded running, take what the last stop left in the core's cgroup (`sweep!`), hand
-   the rules and the provisioner every workstream not closed,
-   and only then bind the socket. Nothing is committed before the gate passes, and nothing needs a
+   every turn recorded running, take what the last stop left in the core's cgroup (`sweep!`),
+   resume every review claim that held at the last stop (`resume-claims!`), hand the rules and the
+   provisioner every workstream not closed, and only then bind the socket. Nothing is committed before the gate passes, and nothing needs a
    shutdown step.
 
    An UPGRADE (`upgrade!`) is one restart of all three of a clutch's services onto a new release
@@ -49,7 +51,7 @@
      {:home home :core core :db (str core "/core.db") :socket (str core "/core.sock")
       :turns (str core "/turns") :workstreams (str core "/workstreams") :images (str core "/images")
       :releases (str core "/releases") :current (str core "/current") :previous (str core "/previous")
-      :release-file (str core "/release.edn")})))
+      :release-file (str core "/release.edn") :stopped-file (str core "/stopped.edn")})))
 
 (defn- link-target [link]
   (let [p (.toPath (io/file link))]
@@ -235,6 +237,29 @@
           (doseq [p (mapv submit cs)] (deref p 60000 nil))))
       (spit boot-file (pr-str {:id boot})))))
 
+(defn ^{:malli/schema [:=> [:cat :int :int [:sequential :map]] [:sequential :map]]} claims-resumed
+  "The keyed commands resuming, at epoch ms `now`, the review claim of every workstream of `wss`
+   ([{:ws :state}]) whose lease was unexpired at `stopped-at`. Keyed by the stop, so a daemon
+   started again after the same stop resumes nothing twice."
+  [stopped-at now wss]
+  (for [{:keys [ws state]} wss
+        :let [c (:review-claim state)]
+        :when (and c (> (:lease-until c) stopped-at))]
+    {:key (str "resume-claim/" stopped-at "/" ws) :ws ws
+     :command {:command :resume-review-claim :stopped-at stopped-at :now now}}))
+
+(defn- resume-claims!
+  "Resume every review claim that held when the daemon last stopped, as `stopped-file` records it,
+   then remove the record. Removed only once those commands are answered, so a daemon killed
+   before then resumes them at its next start. A stop that left no record — a crash, or a kill —
+   resumes nothing: when it happened is not known, so neither is which claims held."
+  [stopped-file submit wss]
+  (when-let [at (try (:at (edn/read-string (slurp stopped-file))) (catch Exception _ nil))]
+    (let [cs (claims-resumed at (System/currentTimeMillis) wss)]
+      (when (seq cs) (log "resuming" (count cs) "review claims that held at the last stop"))
+      (doseq [p (mapv submit cs)] (deref p 60000 nil)))
+    (io/delete-file stopped-file true)))
+
 (defn ^{:malli/schema [:=> [:cat :map] :any]} run!
   "Run the core daemon until the process is killed. Options:
      :home       the nido home (default `nido-home`)
@@ -316,12 +341,18 @@
       ;; After the take-back, so a turn that died with the host is recorded ended before the
       ;; session it ran in is recorded lost.
       (account-for-boot! (io/file (:core ps) "host-boot.edn") submit all-wss)
+      (resume-claims! (io/file (:stopped-file ps)) submit all-wss)
       ((req 'nido.core.buffer/changed!) buffer open-wss)
       ((req 'nido.core.provision/changed!) prov open-wss)
       ((req 'nido.core.api/serve!) {:socket (:socket ps) :submit submit
                                    :open-session #((req 'nido.core.feed/session) f (:db ps))})
       (spit (:release-file ps) (pr-str {:rev rev :pid (.pid (java.lang.ProcessHandle/current))
                                         :started-at (str (java.time.Instant/now))}))
+      ;; Only a daemon that served records its stop: a start the gate or the store refused held no
+      ;; claim, and its exit would date the stop after the one the claims were live at.
+      (.addShutdownHook (Runtime/getRuntime)
+                        (Thread. ^Runnable #(spit (:stopped-file ps)
+                                                  (pr-str {:at (System/currentTimeMillis)}))))
       (log "serving" (:socket ps) "release" rev "with" (count open-wss) "open workstreams")
       @(promise))))
 

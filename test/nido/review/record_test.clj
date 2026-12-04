@@ -999,7 +999,7 @@
       (let [r (#'record/run-round! {:cwd "/w" :run-id "r" :kind :design-decision
                                     :label "design-decision-round-1" :prompt "p"})]
         (is (= :claim-lapsed (:outcome r)))
-        (is (str/includes? (:detail r) "review claim lapsed unrenewed"))
+        (is (str/includes? (:detail r) "review claim lapsed, not on its budget"))
         (is (not (str/includes? (:detail r) "killed on its wall-clock budget")))))))
 
 (deftest a-legacy-design-does-not-crash-the-prompt

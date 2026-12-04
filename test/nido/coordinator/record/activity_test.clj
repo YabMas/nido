@@ -114,35 +114,91 @@
     (is (activity/refused? other))
     (is (not (activity/same-work? other)))))
 
-(deftest a-claim-whose-renewals-go-unanswered-lapses-and-stops-its-work
+(defn- renewing
+  "A `client/command!` that answers renewals with `(answer)` and passes every other command to
+   the core."
+  [answer]
+  (let [real client/command!]
+    (fn [k key c]
+      (if (= :renew-review-claim (:command c)) (answer) (real k key c)))))
+
+(deftest a-claim-is-kept-while-the-core-does-not-answer-and-resumed-by-its-start
   (let [stopped (promise)
-        real    client/command!]
+        down?   (atom true)
+        real    client/command!
+        k       (client/ws-key :nido "ws-3")]
     (binding [activity/*lease-ms* 400 activity/*renew-ms* 100]
       (with-redefs [client/command! (fn [k key c]
-                                      (if (= :renew-review-claim (:command c))
+                                      (if (and @down? (= :renew-review-claim (:command c)))
                                         (client/unavailable "/nowhere")
                                         (real k key c)))]
         (activity/with-claim :nido "ws-3" base
           (fn []
-            (is (false? (activity/lapsed?)))
-            (activity/on-lapse! #(deliver stopped :ended))
-            (is (= :ended (deref stopped 5000 :still-running))
-                "what the work launched is ended once its deadline passes unrenewed")
-            (is (true? (activity/lapsed?)) "and no further round runs")))))))
+            (let [stop-at (System/currentTimeMillis)]
+              (activity/on-lapse! #(deliver stopped :ended))
+              (is (= :still-running (deref stopped 1200 :still-running))
+                  "three leases without an answer stop nothing")
+              (is (false? (activity/lapsed?)))
+              ;; What the core's start does for every claim that held at its stop.
+              (client/command! k "resume" {:command :resume-review-claim :stopped-at stop-at
+                                           :now (System/currentTimeMillis)})
+              (reset! down? false)
+              (Thread/sleep 1200)
+              (is (false? (activity/lapsed?)) "renewed once the core serves again")
+              (is (= :still-running (deref stopped 0 :still-running))))))))))
 
-(deftest a-renewal-the-core-takes-and-never-answers-still-lapses-at-the-deadline
-  (let [stopped (promise)
-        real    client/command!]
+(deftest a-renewal-the-core-takes-and-never-answers-keeps-the-claim
+  (let [stopped (promise)]
     (binding [activity/*lease-ms* 400 activity/*renew-ms* 100]
-      (with-redefs [client/command! (fn [k key c]
-                                      (if (= :renew-review-claim (:command c))
-                                        (do (Thread/sleep 60000) (client/unavailable "/stalled"))
-                                        (real k key c)))]
+      (with-redefs [client/command! (renewing #(do (Thread/sleep 60000) (client/unavailable "/stalled")))]
         (activity/with-claim :nido "ws-6" base
           (fn []
             (activity/on-lapse! #(deliver stopped :ended))
-            (is (= :ended (deref stopped 5000 :still-running))
-                "a renewal stuck in the core does not hold the deadline back")))))))
+            (is (= :still-running (deref stopped 1000 :still-running))
+                "a core that does not answer is waited out, never read as a refusal")
+            (is (false? (activity/lapsed?)))))))))
+
+(deftest a-renewal-refused-after-an-outage-lapses-and-says-since-when
+  (let [stopped (promise)
+        down?   (atom true)
+        real    client/command!]
+    (binding [activity/*lease-ms* 400 activity/*renew-ms* 100]
+      (with-redefs [client/command! (fn [k key c]
+                                      (if (and @down? (= :renew-review-claim (:command c)))
+                                        (client/unavailable "/nowhere")
+                                        (real k key c)))]
+        (activity/with-claim :nido "ws-4" base
+          (fn []
+            (activity/on-lapse! #(deliver stopped :ended))
+            (Thread/sleep 600)
+            ;; The core comes back without the claim: its lease ran out and no start resumed it.
+            (reset! down? false)
+            (is (= :ended (deref stopped 5000 :still-running)))
+            (is (true? (activity/lapsed?)))
+            (is (re-find #"refused its renewal as no longer held after the core went unanswered from \d{4}-"
+                         (activity/lapse-cause)))))))))
+
+(deftest a-lease-that-runs-out-with-the-core-answering-lapses
+  (let [stopped (promise)]
+    (binding [activity/*lease-ms* 400 activity/*renew-ms* 100]
+      (with-redefs [client/command! (renewing (constantly {:refused {:reason :claim-needs-the-time}}))]
+        (activity/with-claim :nido "ws-2" base
+          (fn []
+            (activity/on-lapse! #(deliver stopped :ended))
+            (is (= :ended (deref stopped 5000 :still-running)))
+            (is (= "its lease ran out unrenewed with the core answering" (activity/lapse-cause)))))))))
+
+(deftest a-renewal-refused-as-not-held-lapses-at-once
+  (let [stopped (promise)]
+    (binding [activity/*lease-ms* 60000 activity/*renew-ms* 100]
+      (with-redefs [client/command! (renewing (constantly {:refused {:reason :claim-not-held
+                                                                     :holder {:run-id "other"}}}))]
+        (activity/with-claim :nido "ws-1" base
+          (fn []
+            (activity/on-lapse! #(deliver stopped :ended))
+            (is (= :ended (deref stopped 5000 :still-running)) "long before its own lease ends")
+            (is (= "the core refused its renewal as no longer held (other holds it)"
+                   (activity/lapse-cause)))))))))
 
 (deftest a-claim-past-its-deadline-reads-lapsed-before-the-heartbeat-looks
   (binding [activity/*lease-ms* 200 activity/*renew-ms* 60000]

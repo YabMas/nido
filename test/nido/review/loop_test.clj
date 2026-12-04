@@ -1,6 +1,7 @@
 ;; test/nido/review/loop_test.clj
 (ns nido.review.loop-test
   (:require
+   [clojure.string :as str]
    [clojure.test :refer [deftest is]]
    [nido.coordinator.agent]
    [nido.coordinator.record.activity]
@@ -889,16 +890,18 @@
     (is (= :timed-out (:status out)))
     (is (zero? @rounds))))
 
-(deftest a-run-whose-claim-lapsed-starts-no-further-round
+(deftest a-run-whose-claim-lapsed-starts-no-further-round-and-says-why
   (let [rounds (atom 0)
         lapsed (atom false)
+        why    "the core refused its renewal as no longer held"
         pipe   [(stage :review (fn [c] (swap! rounds inc) (reset! lapsed true)
                                  (assoc c :findings [{:title (str "x" @rounds)}])))]
         out    (with-bindings {#'nido.coordinator.record.activity/*claim*
-                               {:lapsed lapsed :deadline (atom Long/MAX_VALUE) :on-lapse (atom {})}}
+                               {:lapsed lapsed :deadline (atom Long/MAX_VALUE) :on-lapse (atom {})
+                                :unanswered-since (atom nil) :cause (atom why)}}
                  (run-loop {:run-id "r1" :pipeline pipe}))]
     (is (= :claim-lapsed (:status out)) "ended by the lapse, not by a wall clock it never had")
-    (is (re-find #"lapsed unrenewed" (:error out)))
+    (is (str/includes? (:error out) why) "the stop names the lapse's cause, not a fixed guess")
     (is (= 1 @rounds) "the round in flight finishes; none starts once the claim lapsed")))
 
 (deftest every-launch-in-a-round-sees-the-run-s-deadline

@@ -4286,7 +4286,7 @@
   (cond
     lapsed?
     {:cause  :claim-lapsed
-     :reason "the agent was stopped mid-answer when the run's review claim lapsed unrenewed — whatever it had settled went with the process"}
+     :reason "the agent was stopped mid-answer when the run's review claim lapsed — whatever it had settled went with the process"}
 
     timed-out?
     {:cause  :budget-spent

@@ -1486,7 +1486,10 @@
   [{:keys [cwd kind target run-id render-fn report-atom sink] :as opts} f]
   (if-let [[project ws-id :as claimed] (if (contains? opts :ws) (:ws opts) (claimed-workstream cwd))]
     (let [;; The one identity the claim was taken on is the one every round resolves.
-          f   #(binding [stages/*claimed-ws* claimed] (f))
+          ;; Under the core-restart wait, like every core read and append the loop itself makes
+          ;; (`rloop/run-loop`), so what the run writes after its loop — the :review entry, the
+          ;; verdict, the blocker — pauses through a restart too rather than being refused by it.
+          f   #(binding [stages/*claimed-ws* claimed] (records/awaiting-core-restart f))
           res (activity/with-claim project ws-id
                 {:kind kind :target target
                  :run-id run-id}
@@ -1682,7 +1685,7 @@
    :nothing-to-review "every diff was empty — nothing was read, so this is not a clean bill; check the base you passed"
    :review-failed "the reviewer broke, or the round could not be prepared for one (the error above says which) — this is not a clean bill, and the branch is unjudged"
    :reviewer-unavailable "the reviewer could not be run — every target it did not read is unjudged, and a loop launched in the next five minutes is refused rather than sent to the same wall"
-   :claim-lapsed "a reviewer was stopped because the run's review claim lapsed unrenewed — the core did not hear the run's renewals, usually a host under load; no clock was reached, so more :wall-clock changes nothing — re-run once the host has room"
+   :claim-lapsed "a reviewer was stopped because the run's review claim lapsed — the error above says why: the core refused a renewal because another run holds the workstream, or the run's lease ran out with the core answering (a host too loaded to renew); no clock was reached, so more :wall-clock changes nothing — re-run once the holder is done or the host has room"
    :timed-out "a reviewer was killed on its wall-clock budget, or went silent and stayed so on its relaunch, or the run reached its own :wall-clock — every target not read by then is unjudged; a longer :wall-clock helps only the last, since it can shorten a launch but never lengthen one"
    :warden-indeterminate "the warden returned no decision, so nothing was attributed and no repair was attempted — re-run"
    :workspace-drifted "the working copy moved after the reviewers read it, so no further repair could land on the tree they judged — the repairs that landed first are kept; re-run"
@@ -2277,7 +2280,7 @@
    :ledger-lost "the workstream this run was judging stopped resolving from its worktree mid-run — the session was restarting under it; nothing is missing, so re-run once the session is back up"
    :codex-failed "the judge did not run — this is NOT a clean result"
    :reviewer-unavailable "the judge's vendor would not run it, retries included — the judge phase's detail quotes why; NOT a clean result"
-   :claim-lapsed "the judge was stopped because the run's review claim lapsed unrenewed — the core did not hear the run's renewals, usually a host under load; no :budget or :wall-clock was reached, so more of either changes nothing — re-run once the host has room; nothing was recorded as verified; NOT a clean result"
+   :claim-lapsed "the judge was stopped because the run's review claim lapsed — the judge phase's detail says why: the core refused a renewal because another run holds the workstream, or the run's lease ran out with the core answering (a host too loaded to renew); no :budget or :wall-clock was reached, so more of either changes nothing — re-run once the holder is done or the host has room; nothing was recorded as verified; NOT a clean result"
    :timed-out "the judge was killed on the run's :budget, or went silent and stayed so on its relaunch and its stand-in, or the run reached its :wall-clock — the judge phase's detail says which; nothing was recorded as verified; NOT a clean result"
    :no-output  "the judge ran and wrote nothing — NOT a clean result"
    :unusable-answer "the judge answered, but not in a form a record accepts"

@@ -381,7 +381,7 @@
       (binding [activity/*lease-ms* 400 activity/*renew-ms* 100]
         (with-redefs [client/command! (fn [k key c]
                                         (if (= :renew-review-claim (:command c))
-                                          (client/unavailable "/nowhere")
+                                          {:refused {:reason :claim-not-held}}
                                           (real k key c)))]
           (activity/with-claim :nido "ws-7" {:kind :diff-review :run-id "review-abc"}
             (fn []

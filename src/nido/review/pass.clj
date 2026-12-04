@@ -7,6 +7,7 @@
    [cheshire.core :as json]
    [clojure.java.io :as io]
    [clojure.string :as str]
+   [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.state :as cstate]
    [nido.review.launch :as launch]
    [nido.review.digest :as digest]
@@ -348,7 +349,8 @@
                                     :prompt prompt})]
           (when lapsed
             (throw (ex-info (str (name (:reviewer judged-by)) " was stopped when the run's review"
-                                 " claim lapsed unrenewed, not on its budget")
+                                 " claim lapsed, not on its budget — "
+                                 (or (activity/lapse-cause) "its lease ran out unrenewed"))
                             {:reason :claim-lapsed :exit exit :cwd cwd :label label
                              :judged-by judged-by})))
           (when timed-out
