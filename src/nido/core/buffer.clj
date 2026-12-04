@@ -878,20 +878,23 @@
                                    (doseq [envelope (try (decisions (assoc opts :wakes? false) ws state pos)
                                                          (catch Throwable e (log! ws e) nil))]
                                      (submit envelope)))
-                                 ;; Every watch that fires now, over the states as committed —
-                                 ;; on the commit that set it too, so one set while its condition
-                                 ;; already holds fires at once.
-                                 (doseq [envelope (try (fires-due @states (System/currentTimeMillis))
-                                                       (catch Throwable e (log! "watches" e) nil))]
-                                   (submit envelope))
-                                 (let [owing (set (filter #(wake-owed? (:state (@states %)) max-failures) (keys @states)))]
-                                   (swap! owed-order #(into (vec (filter owing %)) (remove (set %) (sort owing)))))
-                                 (let [now (System/currentTimeMillis)
-                                       ws  (try (wakes (assoc opts :now now) @states @owed-order)
-                                                (catch Throwable e (log! "wakes" e) nil))]
-                                   (doseq [envelope (remove :withheld? ws)]
+                                 ;; One observation time for this pass: the watches that fire, the
+                                 ;; wakes, and — carried as `decided` — the next moment waited for,
+                                 ;; so a deadline crossed during the pass is still due on the next.
+                                 (let [now (System/currentTimeMillis)]
+                                   ;; Every watch that fires now, over the states as committed —
+                                   ;; on the commit that set it too, so one set while its condition
+                                   ;; already holds fires at once.
+                                   (doseq [envelope (try (fires-due @states now)
+                                                         (catch Throwable e (log! "watches" e) nil))]
                                      (submit envelope))
-                                   (recur now (boolean (some :withheld? ws))))))))
+                                   (let [owing (set (filter #(wake-owed? (:state (@states %)) max-failures) (keys @states)))]
+                                     (swap! owed-order #(into (vec (filter owing %)) (remove (set %) (sort owing)))))
+                                   (let [ws (try (wakes (assoc opts :now now) @states @owed-order)
+                                                 (catch Throwable e (log! "wakes" e) nil))]
+                                     (doseq [envelope (remove :withheld? ws)]
+                                       (submit envelope))
+                                     (recur now (boolean (some :withheld? ws)))))))))
                          "nido-buffer")
             (.setDaemon true) (.start))]
     {:queue q :thread t}))
