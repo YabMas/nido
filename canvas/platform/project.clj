@@ -15,9 +15,18 @@
    it is, and nothing else may mint one."
   :keyword)
 
+(Kind TestCommand
+  "How a project's full test suite is run, as its registry entry declares it under :test-command:
+   an argv, run in the session's worktree, or the session's declared project-command by its
+   reference, run as session-commands runs it.
+
+   HIDES nothing — a value."
+  [:or [:vector {:min 1} :string]
+       [:map {:closed true} [:project-command :keyword]]])
+
 (Module platform-project
   "Add, remove and look up the projects nido drives."
-  {:child [ProjectName]}
+  {:child [ProjectName TestCommand]}
   (Operation add-refusal
     "Why add! would refuse registering a project — by its name alone, or at a directory too — or
      nil: the one statement of what add! refuses, so a split asks it of every project it moves before
@@ -74,4 +83,13 @@
     {:signature [:=> [:catn [:name :any]]
                  [:or :nil [:enum :browser]
                       [:map [:error [:= :undeclared-qa]] [:value :any]]]]
+     :delegates [get-project]})
+  (Operation test-command
+    "How a project's full test suite is run, as its registry entry declares it under :test-command
+     — an argv, or {:project-command <ref>} — and nil when it declares none. Any other value is
+     answered as {:error :undeclared-test-command :value v}, never as nil: a misspelt declaration
+     would otherwise read as no suite at all."
+    {:signature [:=> [:catn [:name :any]]
+                 [:or :nil TestCommand
+                      [:map [:error [:= :undeclared-test-command]] [:value :any]]]]
      :delegates [get-project]}))

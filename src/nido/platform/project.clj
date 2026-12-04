@@ -142,6 +142,28 @@
           (qa-declarations v) v
           :else               {:error :undeclared-qa :value v})))
 
+(defn- test-command?
+  "Whether `v` is a :test-command platform-project knows: a non-empty argv of strings, or
+   {:project-command <keyword>} and nothing else."
+  [v]
+  (or (and (vector? v) (seq v) (every? string? v))
+      (and (map? v) (= #{:project-command} (set (keys v))) (keyword? (:project-command v)))))
+
+(defn ^{:malli/schema [:=> [:cat :any]
+                        [:or :nil :TestCommand
+                         [:map [:error [:= :undeclared-test-command]] [:value :any]]]]}
+  test-command
+  "How project `name`'s full test suite is run, as its registry entry declares it under
+   :test-command: an argv, run in a session's worktree, or {:project-command <ref>}, the session's
+   declared project-command — and nil when the entry, or the project, declares none. Any other
+   value answers {:error :undeclared-test-command :value v}, never nil: a misspelt declaration
+   would otherwise read as no suite at all. `name` may be a keyword."
+  [name]
+  (let [v (:test-command (get-project (clojure.core/name name)))]
+    (cond (nil? v)           nil
+          (test-command? v)  v
+          :else              {:error :undeclared-test-command :value v})))
+
 (defn ^{:malli/schema [:=> [:cat :string] [:vector :string]]}
   stores
   "Every git store behind the checkout at `dir`, absolute, whatever its layout, asked of the tool

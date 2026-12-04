@@ -8,6 +8,7 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.platform.admission :as admission]
+            [canvas.platform.project :as project]
             [canvas.platform.test-slot :as test-slot]))
 
 
@@ -38,3 +39,7 @@
 (Claim waiter-says-whom
   "A waiting start prints, when it first waits, whenever whom it waits behind changes, and at least once a minute until admitted, the holder's workstream, worktree, command and since, its own place in line and how long it has waited; it never waits silently, and it sets no bound of its own on the wait."
   {:about [test-slot/with-slot test-slot/SlotHold] :evidence "round"})
+
+(Claim test-command-declared
+  "A project's :test-command is read only through platform-project's test-command, which answers an argv vector, {:project-command <ref>}, nil when the entry declares none, and any other value as {:error :undeclared-test-command :value v}."
+  {:about [project/test-command project/TestCommand] :evidence "round"})
