@@ -165,14 +165,16 @@
   [:map {:closed true} [:from :int] [:to :int]])
 
 (Kind SpendInput
-  "What gather read for a window, parsed: the window and its tier, when the store's agent series
+  "What gather read for a window, parsed: the window and its tier — with :held-to, where that
+   tier's newest pass bucket ends, when it ends before the window does — when the store's agent series
    began, the times of the :agents passes in the window and of the last one before it, each agent
    conversation's series, the machine's clutches — each by its name and its operator directory,
    <home>/operator, or the legacy home as \"legacy\" where the machine registers none — nido's
    records of turns, loops, loop launches, session-event conversations and ledgers, the comparison
    asked for, and every source that could not be read. The one shape model takes."
   [:map {:closed true}
-   [:window [:map {:closed true} [:from :int] [:to :int] [:tier [:enum :raw :1m :1h]]]]
+   [:window [:map {:closed true} [:from :int] [:to :int] [:tier [:enum :raw :1m :1h]]
+             [:held-to {:optional true} :int]]]
    [:since [:maybe :int]]
    [:passes [:vector :int]]
    [:conversations [:vector AgentSeries]]
@@ -207,10 +209,12 @@
    when it began and how long it was busy — turn, role, stage and workstream, with the clutch-wide
    operator total and the unattributed total; each workstream's wall clock split into
    agent working, waiting on a person and neither, and its admission wait; its repeated or wasted
-   spend; daily totals per project; a comparison when two subjects were asked for; when the
-   store's agent series begin; and every source that could not be read."
+   spend; daily totals per project; a comparison when two subjects were asked for; the window, with
+   :held-to where its tier holds no pass past; when the store's agent series begin; and every
+   source that could not be read."
   [:map {:closed true}
-   [:window [:map {:closed true} [:from :int] [:to :int] [:tier [:enum :raw :1m :1h]]]]
+   [:window [:map {:closed true} [:from :int] [:to :int] [:tier [:enum :raw :1m :1h]]
+             [:held-to {:optional true} :int]]]
    [:since [:maybe :int]]
    [:conversations [:vector [:map {:closed true} [:unit :string] [:owner SpendOwner]
                              [:started-at [:maybe :int]] [:busy-ms SpendFigure]
