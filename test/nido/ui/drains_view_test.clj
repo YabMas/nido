@@ -201,3 +201,26 @@
             html (views/drain-fragment dv :activity nil)]
         (is (str/includes? html "a person"))
         (is (str/includes? html "seat `e1` (s-1)"))))))
+
+(deftest the-mode-is-on-every-tab-with-its-switch
+  ;; [mode-shown-and-switched-on-the-page]
+  (with-tmp
+    (fn []
+      (let [{:keys [d]} (a-drain)]
+        (doseq [tab [:overview :coverage :recipe :activity]]
+          (testing tab
+            (let [html (frag d tab)]
+              (is (str/includes? html "Mode: supervised"))
+              (is (str/includes? html (str "/drains/brian/" d "/mode/autonomous?tab=" (name tab))))
+              (is (str/includes? html "Run autonomously")))))
+        (drain/grant-autonomy! p d)
+        (let [html (frag d :overview)]
+          (is (str/includes? html "Mode: autonomous under recipe v"))
+          (is (str/includes? html (str "/drains/brian/" d "/mode/supervised?tab=overview")))
+          (is (str/includes? html "Return to supervised")))
+        (testing "a lapsed autonomy is said, and offered back on Needs you"
+          (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "again" :recipe a-recipe}))
+          (let [html (frag d :overview)]
+            (is (str/includes? html "lapsed when a newer recipe was approved"))
+            (is (str/includes? html "Needs you"))
+            (is (str/includes? html "Stay supervised"))))))))

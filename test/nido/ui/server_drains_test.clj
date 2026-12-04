@@ -22,6 +22,8 @@
             (is (str/includes? (str (:body resp)) "drain-tab")))))
       (post "/drains/brian/d1/reject/3" "tab=recipe" "{\"drReason_3\":\"too broad\"}")
       (is (= [:reject "3 too broad"] (last @acts)) "the reason rides the signal body")
+      (post "/drains/brian/d1/mode/autonomous" "tab=overview" "{}")
+      (is (= [:mode "autonomous"] (last @acts)) "the mode switch reaches drain-act!")
       (post "/drains/brian/d1/census" "tab=overview" "{}")
       (is (= [:census] (last @acts))))))
 

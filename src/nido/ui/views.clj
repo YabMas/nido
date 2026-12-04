@@ -3816,6 +3816,26 @@
     (list (state/state-mark (select-keys o [:live :stuck]) (:doing o))
           (when-let [w (wsv/doing-label (:doing o))] (list " " [:span.meta w])))))
 
+(defn- mode-words
+  "Drain mode `m` (record-drain's `autonomy`) as the header says it."
+  [{:keys [mode version lapsed-from]}]
+  (cond
+    (= :autonomous mode) (str "autonomous under recipe v" version " — nido lands each cleared slice and closes the drain")
+    lapsed-from          (str "supervised — autonomy under recipe v" lapsed-from " lapsed when a newer recipe was approved")
+    :else                "supervised — landing a slice and closing the drain are yours"))
+
+(defn- mode-line
+  "The drain's mode, on every tab, with the switch the person may make: Run autonomously on a
+   supervised drain with a recipe version, Return to supervised on an autonomous one."
+  [{:keys [mode version closed?] :as d} tab]
+  [:p.drain-mode "Mode: " (mode-words mode) " "
+   (when-not closed?
+     (cond
+       (= :autonomous (:mode mode))
+       (c/quiet-button {"data-on:click" (post (drain-act-url d tab "mode" "supervised"))} "Return to supervised")
+       version
+       (c/quiet-button {"data-on:click" (post (drain-act-url d tab "mode" "autonomous"))} "Run autonomously")))])
+
 (defn- drain-header [{:keys [charter version steps next] :as d} tab]
   [:header.drain-head
    [:h1 (:exit charter)]
@@ -3826,6 +3846,7 @@
             [:a {:href (drain-href d :recipe)} (str "recipe v" version)]
             "no recipe yet")]
    (c/steps {:class "drain-steps"} (state/drain-phase-steps (:current steps)))
+   (mode-line d tab)
    [:p.drain-next "Next move: " (state/owner-tag (:owner next)) " " (:why next)
     (for [s (:slices next)]
       (list " · " [:a.mono {:href (ws-page-href (:project d) (:ws-id s))} (:ws-id s)] " "
@@ -3928,6 +3949,16 @@
    [:div.drain-acts
     (c/button {:emphasis :primary "data-on:click" (post (drain-act-url d tab "close"))} "Close the drain")]])
 
+(defn- autonomy-card [d tab {:keys [lapsed-from version]}]
+  [:div.drain-need
+   [:h3.drain-section-h "Run autonomously again?"]
+   [:p (str "You trusted recipe v" lapsed-from " to land its slices and close the drain. Recipe v" version
+            " was approved since, so the drain is supervised until you trust it too.")]
+   [:div.drain-acts
+    (c/button {:emphasis :primary "data-on:click" (post (drain-act-url d tab "mode" "autonomous"))}
+              "Run autonomously")
+    (c/button {"data-on:click" (post (drain-act-url d tab "mode" "supervised"))} "Stay supervised")]])
+
 (defn- drain-needs-section [d tab]
   (let [needs (:needs d)]
     (if (seq needs)
@@ -3938,7 +3969,8 @@
            :escalation (escalation-card d n)
            :proposal   (drain-proposal-card d tab n)
            :land       (land-card d tab n)
-           :close      (close-card d tab n)))]
+           :close      (close-card d tab n)
+           :autonomy   (autonomy-card d tab n)))]
       [:section.drain-section
        [:p.meta "Nothing waits on you. " (state/owner-tag (get-in d [:next :owner])) " " (get-in d [:next :why])]])))
 

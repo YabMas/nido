@@ -490,7 +490,7 @@
         .drain-index td:nth-child(2) { min-width:22ch; }
         .drain-head { margin:0 0 var(--space-14); display:flex; flex-direction:column; gap:var(--space-8); }
         .drain-head h1 { margin:0; }
-        .drain-next { margin:0; }
+        .drain-next, .drain-mode { margin:0; }
         .drain-need { border:1px solid var(--border); border-radius:var(--radius-6); padding:var(--space-10) var(--space-12);
                       margin:var(--space-8) 0; max-width:var(--measure); }
         .drain-stats { display:flex; flex-wrap:wrap; gap:var(--space-18); margin:var(--space-6) 0; }
