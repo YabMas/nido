@@ -51,6 +51,21 @@
       true)
     (catch Throwable _ false)))
 
+(defn- read-log
+  "`events-since`'s answer for `session-id` after `cursor`, with :unparsed — how many of the lines
+   it read did not parse and were skipped — so a reader that must name what it could not read can."
+  [session-id cursor]
+  (let [home  (str (cstate/nido-root))
+        path  (cstate/session-events-path session-id)
+        text  (if (fs/exists? path) (slurp path) "")
+        whole (subs text 0 (or (some-> (str/last-index-of text "\n") inc) 0))
+        lines (if (= "" whole) [] (str/split-lines whole))
+        from  (or cursor 0)
+        read  (mapv #(try (edn/read-string %) (catch Exception _ ::unparsed)) (drop from lines))]
+    {:events   (into [] (comp (remove #{::unparsed}) (map #(clutch/resolve-home-refs home %))) read)
+     :cursor   (max from (count lines))
+     :unparsed (count (filter #{::unparsed} read))}))
+
 (defn ^{:malli/schema [:=> [:cat :string [:maybe :int]] :map]}
   events-since
   "The events recorded for `session-id` after `cursor`, oldest first, as {:events [...] :cursor n}.
@@ -63,16 +78,7 @@
    session it ran in. A :cwd written before that encoding, wholly a path under a home this
    clutch's records can have been carried from, is rebased whole."
   [session-id cursor]
-  (let [home  (str (cstate/nido-root))
-        path  (cstate/session-events-path session-id)
-        text  (if (fs/exists? path) (slurp path) "")
-        whole (subs text 0 (or (some-> (str/last-index-of text "\n") inc) 0))
-        lines (if (= "" whole) [] (str/split-lines whole))
-        from  (or cursor 0)]
-    {:events (into [] (comp (keep #(try (edn/read-string %) (catch Exception _ nil)))
-                            (map #(clutch/resolve-home-refs home %)))
-                   (drop from lines))
-     :cursor (max from (count lines))}))
+  (select-keys (read-log session-id cursor) [:events :cursor]))
 
 (defn- written-since
   "The conversation ids whose logs were written at or after `since-ms`."
@@ -123,6 +129,26 @@
                                    (catch Exception _ nil))]
                   :when ms]
               {:id id :cwd (:cwd ev) :last-at-ms ms}))))))
+
+(defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
+  conversation-logs
+  "Every recorded conversation's whole log, for a reader that must name what it could not read:
+   {:id :cwd :events :unparsed :untimed-cwd?} — its events as `events-since` answers them from the
+   start, how many of its lines did not parse, the cwd of its last event that carried one (nil
+   when none did), and whether that event's time does not parse, which `conversations` answers by
+   naming no conversation."
+  []
+  (let [dir (fs/parent (cstate/session-events-path "_"))]
+    (if-not (fs/directory? dir)
+      []
+      (vec (for [^java.io.File f (.listFiles (fs/file dir))
+                 :when (str/ends-with? (.getName f) ".edn")
+                 :let [id (str/replace (.getName f) #"\.edn$" "")
+                       {:keys [events unparsed]} (read-log id nil)
+                       ev (->> events (filter :cwd) last)]]
+             {:id id :cwd (:cwd ev) :events events :unparsed unparsed
+              :untimed-cwd? (boolean (and ev (nil? (try (java.time.Instant/parse (str (:at ev)))
+                                                         (catch Exception _ nil)))))})))))
 
 (defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
   chat-conversations

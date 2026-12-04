@@ -600,3 +600,16 @@
           (str meta (tc "2026-12-01T10:00:10.000Z" 110 100 10) "\n" (tc "2026-12-01T11:00:10.000Z" 165 50 5) "\n"))
     (is (= {:in 150 :out 15 :cr 0} (tokens (sut/agent-points {:codex tmp} nil 7) (str "agent/codex/" id) "gpt-5"))
         "the running total 110 both rollouts hold counts once; 165 adds its own")))
+
+(deftest a-codex-response-held-as-a-token-count-and-as-a-record-counts-once
+  (let [tmp (str (fs/create-temp-dir))
+        id  "0199aaaa-bbbb-cccc-dddd-eeeeffff0008"
+        meta (str "{\"timestamp\": \"2026-12-01T10:00:00.000Z\", \"type\": \"session_meta\", \"payload\": {\"id\": \"" id "\"}}\n"
+                  "{\"timestamp\": \"2026-12-01T10:00:01.000Z\", \"type\": \"turn_context\", \"payload\": {\"model\": \"gpt-5\"}}\n")
+        tc   "{\"timestamp\": \"2026-12-01T10:00:10.000Z\", \"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": {\"total_token_usage\": {\"total_tokens\": 110}, \"last_token_usage\": {\"input_tokens\": 100, \"cached_input_tokens\": 0, \"output_tokens\": 10}}}}\n"
+        rec  "{\"timestamp\": \"2026-12-01T10:00:10.000Z\", \"type\": \"token_usage_record\", \"payload\": {\"response_id\": \"r1\", \"usage\": {\"input_tokens\": 100, \"cached_input_tokens\": 0, \"output_tokens\": 10}}}\n"]
+    (fs/create-dirs (fs/path tmp "2026/12/01"))
+    (spit (str (fs/path tmp "2026/12/01" (str "rollout-2026-12-01T10-00-00-" id ".jsonl"))) (str meta tc))
+    (spit (str (fs/path tmp "2026/12/01" (str "rollout-2026-12-01T11-00-00-" id ".jsonl"))) (str meta rec))
+    (is (= {:in 100 :out 10 :cr 0} (tokens (sut/agent-points {:codex tmp} nil 7) (str "agent/codex/" id) "gpt-5"))
+        "one rollout's token_count and another's record of the same response count it once")))

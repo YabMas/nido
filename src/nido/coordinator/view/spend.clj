@@ -48,12 +48,15 @@
     :else           [:whole nil]))
 
 (defn- figure
-  "Number `n` as a SpendFigure under series state `st`."
-  [[state why] n]
-  (case state
-    :whole   n
-    :partial {:value n :partial why}
-    :none    {:unavailable why}))
+  "`x` — a number, or a SpendFigure already saying what its records lack — as a SpendFigure under
+   series state `st`: unavailable when either says so, partial saying every reason when either is."
+  [[state why] x]
+  (cond
+    (and (map? x) (:unavailable x)) x
+    (= :none state)                 {:unavailable why}
+    (map? x)                        (cond-> x (= :partial state) (update :partial str "; " why))
+    (= :partial state)              {:value x :partial why}
+    :else                           x))
 
 (defn- unavailable-tokens [why]
   (into {} (map (fn [k] [[k any-model] {:unavailable why}])) token-kinds))
@@ -220,9 +223,14 @@
          [r nxt] (map vector (:runs t) (concat (rest (:runs t)) [nil]))
          :when (and (:asked? r) (:last-write-at r))]
      [(:last-write-at r) (:launched-at nxt)])
-   (for [s sessions :when (= k (some-> (:owner s) ((fn [o] (when (= :session (:kind o)) (str (:project o) "/" (:ws o)))))))
-         stop (:stops s)
-         :let [nxt (first (filter #(> % stop) (sort (:prompts s))))]]
+   ;; A stop waits until its SESSION is prompted again, in whichever of its conversations.
+   (for [[_ ss] (group-by #(select-keys (:owner %) [:project :ws :session])
+                          (filter #(let [o (:owner %)]
+                                     (and (= :session (:kind o)) (= k (str (:project o) "/" (:ws o)))))
+                                  sessions))
+         :let [prompts (sort (mapcat :prompts ss))]
+         stop (mapcat :stops ss)
+         :let [nxt (first (filter #(> % stop) prompts))]]
      [stop nxt])))
 
 (defn- split-wall-clock
@@ -254,20 +262,33 @@
 
 (def ^:private record-sources
   "The records whose loss leaves any conversation's owner unknown. A ledger is not among them: one
-   that could not be read costs its own workstream's stages and wall clock, said there."
+   that could not be read costs only the figures that read it."
   #{"projects" "turns" "loops" "launches" "sessions"})
 
+(defn- source-kind
+  "Which of the sources a figure reads an :unreadable entry's source is: :store, :records, a
+   workstream's ledger [:ledger <project/ws>], a workstream's turn runs whose times are missing
+   [:runs <project/ws>], or :other."
+  [source]
+  (let [[head tail] (str/split source #": |:| " 2)]
+    (cond
+      (= "store" head)        :store
+      (record-sources head)   :records
+      (= "ledgers" head)      [:ledger tail]
+      (= "runs" head)         [:runs (some->> (str/split (str tail) #"/") (take 2) (str/join "/"))]
+      :else                   :other)))
+
 (defn- blocked-by
-  "Why figures that join records cannot be told — the record sources that could not be read — or
-   nil when every one was."
-  [unreadable]
-  (let [bad (filter #(record-sources (first (str/split (:source %) #"[: ]" 2))) unreadable)]
+  "Why a figure that reads `sources` — any of :store, :records, a workstream's [:ledger k] or
+   [:runs k], and [:ledger :any] or [:runs :any] for every workstream's — cannot be told: each of
+   them listed in `unreadable`, or nil when every one was read. The one place a figure's
+   availability is derived from what it reads."
+  [unreadable sources]
+  (let [reads? (fn [k] (or (contains? sources k)
+                           (and (vector? k) (contains? sources [(first k) :any]))))
+        bad    (filter #(reads? (source-kind (:source %))) unreadable)]
     (when (seq bad)
       (str "could not read " (str/join "; " (map #(str (:source %) " (" (:why %) ")") bad))))))
-
-(defn- store-blocked [unreadable]
-  (some #(when (str/starts-with? (:source %) "store") (str "could not read " (:source %) " (" (:why %) ")"))
-        unreadable))
 
 (defn- end-of-ws
   "When workstream ledger `marks` landed or closed, or nil while it is open."
@@ -279,8 +300,12 @@
    a round after its loop's first, of a loop that timed out, every relaunch and stand-in, every
    failed or cancelled turn — each listed once, under the first reason that holds, with the
    workstream key it is of and the conversation whose tokens it spent."
-  [{:keys [launches loops turns]}]
-  (let [loops-by (into {} (map (juxt :loop identity)) loops)
+  [{:keys [launches loops turns unreadable]}]
+  (let [untimed  (into {} (keep (fn [{:keys [source why]}]
+                                  (when-let [[_ k] (re-matches #"runs: (.+)" source)]
+                                    (when-let [[_ n] (re-find #"^(\d+) " why)] [k (parse-long n)]))))
+                       unreadable)
+        loops-by (into {} (map (juxt :loop identity)) loops)
         first-round (into {} (map (fn [[l ls]] [l (apply min (map :round ls))]))
                           (group-by :loop launches))]
     (vec
@@ -300,13 +325,15 @@
         {:why (if (= :failed (:status t)) :failed-turn :cancelled-turn)
          :ref (:turn t) :key (str (:project t) "/" (:ws t)) :conversation (:conversation t)
          :wall-ms (let [rs    (:runs t)
+                        lost  (get untimed (str (:project t) "/" (:ws t) "/" (:turn t)) 0)
+                        all   (+ (count rs) lost)
                         ended (filter :last-write-at rs)
                         n     (reduce + 0 (map #(- (:last-write-at %) (:launched-at %)) ended))]
                     (cond
-                      (empty? rs)                {:unavailable "the turn records no run"}
-                      (empty? ended)             {:unavailable "none of its runs records a last write"}
-                      (< (count ended) (count rs)) {:value n :partial (str (- (count rs) (count ended)) " of its "
-                                                                           (count rs) " runs record no last write")}
+                      (zero? all)                {:unavailable "the turn records no run"}
+                      (empty? ended)             {:unavailable "none of its runs records both a launch and a last write"}
+                      (< (count ended) all)      {:value n :partial (str (- all (count ended)) " of its "
+                                                                         all " runs record no launch or last write")}
                       :else                      n))})))))
 
 (defn- side
@@ -326,8 +353,12 @@
   (let [{:keys [from to tier]} window
         st        (series-state since from to)
         g         (grain tier)
-        sblock    (store-blocked unreadable)
-        rblock    (blocked-by unreadable)
+        ;; Every figure's availability is derived here from the sources it reads, and its
+        ;; coverage from the series state of its span.
+        blocked   (fn [sources] (blocked-by unreadable sources))
+        fig       (fn [st sources x] (if-let [b (blocked sources)] {:unavailable b} (figure st x)))
+        toks      (fn [st sources counts] (tokens-figures st counts (blocked sources)))
+        owned     #{:store :records}
         owner     (owners input)
         owner-at  (fn [e] (owner (:unit e)))
         evs       (vec (mapcat #(events-of % passes) conversations))
@@ -342,19 +373,18 @@
                         (:loop o) (loop-stage (:kind (loops-by (:loop o))) :review)
                         :else     (stage-at (get ledgers k) (:at e)))))
         ;; A conversation's own tokens are the store's alone; a figure that also needs the
-        ;; records to say whose they are is unavailable when those could not be read.
-        tf        (fn [counts] (tokens-figures st counts sblock))
-        tfw       (fn [counts] (tokens-figures st counts (or sblock rblock)))
+        ;; records to say whose they are reads those too.
+        tf        (fn [counts] (toks st #{:store} counts))
+        tfw       (fn [counts] (toks st owned counts))
         wastes    (waste-items input)
-        waste-row (fn [w] (-> (select-keys w [:why :ref :wall-ms])
+        waste-row (fn [w] (-> (select-keys w [:why :ref])
+                              (assoc :wall-ms (fig st #{:records} (:wall-ms w)))
                               (assoc :tokens (tfw (sum-tokens (get by-unit (unit-of (:conversation w))))))))
         conv-rows (vec (for [c conversations
                              :let [es (by-unit (:unit c))]]
                          {:unit (:unit c) :owner (owner (:unit c))
                           :started-at (:first-message-at c)
-                          :busy-ms (if sblock
-                                     {:unavailable sblock}
-                                     (figure st (reduce + 0 (map :busy-ms es))))
+                          :busy-ms (fig st #{:store} (reduce + 0 (map :busy-ms es)))
                           :tokens (tf (sum-tokens es))}))
         ws-keys   (->> (concat (keep #(ws-key (owner (:unit %))) conversations) (keys ledgers))
                        distinct sort)
@@ -383,7 +413,7 @@
                                       (group-by #(:turn (owner-at %)) es))
                        :by-conversation (into {} (map (fn [[u xs]] [u (tfw (sum-tokens xs))])) (group-by :unit es))
                        :wall-clock (wall-clock-figures (if s0 (series-state since s0 (max s1 (inc s0))) st) split
-                                                       (or sblock rblock
+                                                       (or (blocked (conj owned [:ledger k] [:runs k]))
                                                            (when-not (seq marks) "its ledger was not read")))
                        :waste (mapv waste-row (filter #(= k (:key %)) wastes))}))
         ws-rows   (mapv ws-row ws-keys)
@@ -395,10 +425,8 @@
                                    b  (min to (+ d0 86400000))
                                    dst (series-state since a b)]]
                          {:project p :day d
-                          :tokens (tokens-figures dst (sum-tokens es) (or sblock rblock))
-                          :working-ms (if (or sblock rblock)
-                                        {:unavailable (or sblock rblock)}
-                                        (figure dst (:working (split-wall-clock a b g (keep #(when (pos? (:busy-ms %)) (:at %)) es) []))))}))
+                          :tokens (toks dst owned (sum-tokens es))
+                          :working-ms (fig dst owned (:working (split-wall-clock a b g (keep #(when (pos? (:busy-ms %)) (:at %)) es) [])))}))
         waste-tokens (fn [ws]
                        (tfw (sum-tokens (mapcat #(get by-unit (unit-of (:conversation %))) ws))))
         ;; A side names a workstream as project/ws, or by its id alone — the first project's that
@@ -422,14 +450,14 @@
                            split (split-wall-clock a b g (keep #(when (pos? (:busy-ms %)) (:at %)) es) waits)
                            wasted (set (keep #(unit-of (:conversation %)) wastes))]
                        (side sp
-                             (tokens-figures rst (sum-tokens es) sblock)
-                             (wall-clock-figures rst split (or sblock rblock))
-                             (tokens-figures rst (sum-tokens (filter #(wasted (:unit %)) es)) (or sblock rblock)))))]
+                             (toks rst #{:store} (sum-tokens es))
+                             (wall-clock-figures rst split (blocked (conj owned [:ledger :any] [:runs :any])))
+                             (toks rst owned (sum-tokens (filter #(wasted (:unit %)) es))))))]
     (cond-> {:window window
              :since since
              :conversations conv-rows
              :workstreams ws-rows
-             :operator {:tokens (tf (sum-tokens (of-role #(= :operator (:role %)))))}
+             :operator {:tokens (tfw (sum-tokens (of-role #(= :operator (:role %)))))}
              :unattributed {:tokens (tfw (sum-tokens (of-role #(= :unattributed (:role %)))))}
              :days days
              :unreadable (vec unreadable)}
@@ -530,10 +558,14 @@
   (try [(f) nil]
        (catch Throwable t [nil {:source source :why (or (ex-message t) (.getSimpleName (class t)))}])))
 
-(defn- turn-fact [{:keys [project ws turn unit status conversation runs]}]
+(defn- turn-fact
+  "A core turn as a TurnFact, with ::untimed — how many of its runs record no launch time and so
+   are no run of it — for gather to list before the fact leaves it."
+  [{:keys [project ws turn unit status conversation runs]}]
   {:project (str project) :ws ws :turn turn :unit unit :conversation conversation :status status
    :runs (vec (for [{:keys [launched-ms last-write-ms asked?]} runs :when launched-ms]
-                {:launched-at launched-ms :last-write-at last-write-ms :asked? (boolean asked?)}))})
+                {:launched-at launched-ms :last-write-at last-write-ms :asked? (boolean asked?)}))
+   ::untimed (count (remove :launched-ms runs))})
 
 (defn- place-owner
   "Whose directory `cwd` is: the session of a workstream's unit whose worktree or home holds it,
@@ -563,19 +595,23 @@
    is and, for a session, when it was prompted and when it stopped, as {:sessions :unreadable}:
    every session's log is read, however long ago it was last written, since a session stopped
    long ago and not prompted again still waits on its person now; a chat whose record does not
-   read, or a session a prompt or stop of which carries no time that reads, is listed unreadable."
+   read, or a session log with a line that does not parse or a time that does not read, is listed
+   unreadable."
   [root places]
   (let [clutch-name (clutch-name)
         op-dir      (str (fs/path root "operator"))
-        hooked      (for [{:keys [id cwd]} (session-events/conversations)
-                          :let [evs (:events (session-events/events-since id nil))
-                                at  (fn [k] (vec (sort (keep #(when (= k (:event %)) (ms-of (:at %))) evs))))]]
+        hooked      (for [{:keys [id cwd events unparsed untimed-cwd?]} (session-events/conversation-logs)
+                          :when cwd
+                          :let [at  (fn [k] (vec (sort (keep #(when (= k (:event %)) (ms-of (:at %))) events))))
+                                untimed (count (filter #(and (#{:prompt :stop} (:event %)) (nil? (ms-of (:at %)))) events))]]
                       {:conversation id :cwd (str cwd)
                        :owner (place-owner (str cwd) places op-dir clutch-name)
                        :prompts (at :prompt) :stops (at :stop)
-                       :untimed (count (filter #(and (#{:prompt :stop} (:event %)) (nil? (ms-of (:at %)))) evs))})
-        untimed     (filter #(pos? (:untimed %)) hooked)
-        hooked      (map #(dissoc % :untimed) hooked)
+                       :why (seq (concat (when (pos? unparsed) [(str unparsed " of its lines do not parse")])
+                                         (when untimed-cwd? ["the time of its last event naming its directory does not read"])
+                                         (when (pos? untimed) [(str untimed " of its prompts and stops carry no time that reads")])))})
+        untimed     (filter :why hooked)
+        hooked      (map #(dissoc % :why) hooked)
         seen        (set (map :conversation hooked))
         {bad true good false} (group-by #(contains? % :unreadable) (session-events/chat-conversations))
         chats       (for [{:keys [id cwd]} good
@@ -586,9 +622,8 @@
     {:sessions (vec (concat hooked chats))
      :unreadable (vec (concat
                        (map (fn [{:keys [unreadable why]}] {:source (str "sessions: chat " unreadable) :why why}) bad)
-                       (map (fn [{:keys [conversation untimed]}]
-                              {:source (str "sessions: " conversation)
-                               :why (str untimed " of its prompts and stops carry no time that reads")})
+                       (map (fn [{:keys [conversation why]}]
+                              {:source (str "sessions: " conversation) :why (str/join "; " why)})
                             untimed)))}))
 
 (defn- ledger-marks
@@ -702,12 +737,37 @@
         {:keys [loops launches unreadable]} loop-data
         ;; Keep the records of the conversations in the window, and of one project or workstream
         ;; when asked.
+        ;; Every workstream whose span meets the window has a row, whether or not anything was
+        ;; spent for it there: its ledger is read whatever activity the window holds.
+        [listed e-list] (attempt "ledgers: listing"
+                                 #(vec (for [p projects, w (ws/list-ids (keyword p)) :when (ws-ok? p w)]
+                                         (str p "/" w))))
+        read-ledger (fn [k] (let [[p w] (str/split k #"/" 2)]
+                              [k (attempt (str "ledgers: " k) #(ledger-marks p w))]))
+        listed-ledgers (for [k listed
+                             :let [[_ [marks e] :as r] (read-ledger k)
+                                   start (some->> marks seq (map :at) (apply min))
+                                   end   (end-of-ws marks)]
+                             :when (or e (and start (< start to) (or (nil? end) (>= end from))))]
+                         r)
+        live    (set (map first listed-ledgers))
+        ws-key  (fn [p w] (str p "/" w))
         ran-in? (fn [t] (some #(< from (or (:last-write-at %) (:launched-at %)) ) (:runs t)))
+        ;; A turn or session of a live workstream is kept for the waits it holds even when its
+        ;; conversation spent nothing the store holds.
         turns   (filterv #(and (ws-ok? (:project %) (:ws %))
                                (or (conv-ids (:conversation %))
-                                   (and (#{:failed :cancelled} (:status %)) (ran-in? %))))
+                                   (and (#{:failed :cancelled} (:status %)) (ran-in? %))
+                                   (and (live (ws-key (:project %) (:ws %))) (some :asked? (:runs %)))))
                          (or turns []))
-        sessions (filterv #(and (conv-ids (:conversation %))
+        untimed (keep #(when (pos? (::untimed %))
+                         {:source (str "runs: " (:project %) "/" (:ws %) "/" (:turn %))
+                          :why (str (::untimed %) " of its runs record no launch time")})
+                      turns)
+        turns   (mapv #(dissoc % ::untimed) turns)
+        session-ws (fn [s] (when (= :session (get-in s [:owner :kind]))
+                             (ws-key (get-in s [:owner :project]) (get-in s [:owner :ws]))))
+        sessions (filterv #(and (or (conv-ids (:conversation %)) (live (session-ws %)))
                                 (or (and (nil? ws) (nil? project))
                                     (and (= :session (get-in % [:owner :kind]))
                                          (ws-ok? (get-in % [:owner :project]) (get-in % [:owner :ws])))))
@@ -719,13 +779,10 @@
         convs   (if (or ws project)
                   (filterv #(or (named (:conversation %)) (named (:parent %))) convs)
                   convs)
-        ws-keys (distinct (concat (map #(str (:project %) "/" (:ws %)) turns)
-                                  (map #(str (:project %) "/" (:ws %)) loops)
-                                  (keep #(when (= :session (get-in % [:owner :kind]))
-                                           (str (get-in % [:owner :project]) "/" (get-in % [:owner :ws])))
-                                        sessions)))
-        ledgers (for [k ws-keys :let [[p w] (str/split k #"/" 2)]]
-                  [k (attempt (str "ledgers: " k) #(ledger-marks p w))])
+        ws-keys (distinct (concat (map #(ws-key (:project %) (:ws %)) turns)
+                                  (map #(ws-key (:project %) (:ws %)) loops)
+                                  (keep session-ws sessions)))
+        ledgers (concat listed-ledgers (map read-ledger (remove live ws-keys)))
         tier    (or (:tier span) :raw)]
     (cond-> {:window {:from from :to to :tier tier}
              :since (when span (first-pass sroot now))
@@ -733,8 +790,9 @@
              :conversations convs
              :turns turns :loops loops :launches launches :sessions sessions
              :ledgers (into {} (keep (fn [[k [v _]]] (when v [k v]))) ledgers)
-             :unreadable (vec (concat (remove nil? [e-store e-proj e-turns e-places e-sess e-loops])
+             :unreadable (vec (concat (remove nil? [e-store e-proj e-turns e-places e-sess e-loops e-list])
                                       unreadable
+                                      untimed
                                       (:unreadable sess-data)
                                       (keep (fn [[_ [_ e]]] e) ledgers)))}
       compare (assoc :compare compare))))

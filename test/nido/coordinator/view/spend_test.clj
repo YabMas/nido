@@ -194,9 +194,9 @@
                                                     :status :failed :runs runs}]
                                            :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}))]
                  (:wall-ms (first (:waste (first (:workstreams m)))))))]
-    (is (= {:unavailable "none of its runs records a last write"}
+    (is (= {:unavailable "none of its runs records both a launch and a last write"}
            (wall [{:launched-at t0 :last-write-at nil :asked? false}])))
-    (is (= {:value (* 2 min) :partial "1 of its 2 runs record no last write"}
+    (is (= {:value (* 2 min) :partial "1 of its 2 runs record no launch or last write"}
            (wall [{:launched-at t0 :last-write-at (at 2) :asked? false}
                   {:launched-at (at 3) :last-write-at nil :asked? false}])))))
 
@@ -287,7 +287,8 @@
                   nido.coordinator.record.turns/turns (fn [& _] (throw (ex-info "core unreachable" {})))
                   nido.coordinator.record.records/loops (constantly {})
                   nido.coordinator.record.workstream/session-places (constantly [])
-                  nido.coordinator.record.session-events/conversations (fn [& _] [])
+                  nido.coordinator.record.workstream/list-ids (constantly [])
+                  nido.coordinator.record.session-events/conversation-logs (fn [& _] [])
                   nido.coordinator.record.session-events/chat-conversations (constantly [])]
       (let [in (spend/gather root now {:from (- now (* 10 min)) :to now})]
         (is (valid? "SpendInput" in) (pr-str (:errors (m/explain (m/schema :spend/SpendInput registry) in))))
@@ -307,8 +308,7 @@
         now   (System/currentTimeMillis)
         iso   #(str (java.time.Instant/ofEpochMilli %))
         cx0   "0199aaaa-bbbb-cccc-dddd-eeeeffff0000"
-        cx1   "0199aaaa-bbbb-cccc-dddd-eeeeffff0001"
-        conv-args (atom :unset)]
+        cx1   "0199aaaa-bbbb-cccc-dddd-eeeeffff0001"]
     (doseq [t [(- now (* 5 min)) (- now (* 4 min))]]
       (nido.metrology.store/append! sroot {:kind :agents :at t :covered #{}
                                            :points (nido.metrology.sample/agent-points roots nil t)}))
@@ -328,19 +328,18 @@
                               :role :review-judge :started-at (- now (* 59 min)) :ended-at (- now (* 31 min))
                               :outcome :answered}])
                   nido.coordinator.record.workstream/session-places (constantly [])
+                  nido.coordinator.record.workstream/list-ids (constantly [])
                   nido.coordinator.record.workstream/read-ws
                   (fn [_ _] {:entries [{:seq 1 :kind :intent :at (iso (- now (* 90 min)))}]})
-                  nido.coordinator.record.session-events/conversations
-                  (fn [& args] (reset! conv-args args) [{:id "conv-2" :cwd (str root "/operator")}])
-                  nido.coordinator.record.session-events/events-since
-                  (fn [_ _] {:events [{:event :stop :at (iso (- now (* 3 86400000)))}] :cursor 1})
+                  nido.coordinator.record.session-events/conversation-logs
+                  (fn [] [{:id "conv-2" :cwd (str root "/operator") :unparsed 0 :untimed-cwd? false
+                           :events [{:event :stop :at (iso (- now (* 3 86400000)))}]}])
                   nido.coordinator.record.session-events/chat-conversations
                   (constantly [{:unreadable "/c/conversation.edn" :why "EOF while reading"}])]
       (let [in (spend/gather root now {:from (- now (* 10 min)) :to now})
             m  (spend/model in)
             owner-of (fn [c] (:owner (some #(when (= (str "agent/" c) (:unit %)) %) (:conversations m))))]
         (is (valid? "SpendInput" in) (pr-str (:errors (m/explain (m/schema :spend/SpendInput registry) in))))
-        (is (nil? @conv-args) "every session's log is read, not only those written lately")
         (is (= {:role :operator :clutch "brian"} (owner-of "claude/conv-2"))
             "the operator's clutch is the one this process acts for")
         (is (= {:role :review-judge :project "other" :ws "ws-2" :loop "L" :launch "x"} (owner-of (str "codex/" cx1)))
@@ -366,3 +365,81 @@
     (nido.metrology.store/downsample! sroot (+ t (* 3 hour)))
     (is (= t (#'spend/first-pass sroot now))
         "a pass at :37:12 aggregated into its hour's bucket still began the series at :37:12")))
+
+;; ── round 2: availability derived from what a figure reads ─────────────────
+
+(deftest a-run-with-no-launch-time-makes-its-turn-s-waste-partial
+  (let [m (spend/model (input :conversations [(conv "d" [[1 40 0]])]
+                              :turns [{:project "nido" :ws "ws-1" :turn "t" :unit "u" :conversation "d"
+                                       :status :failed :runs [{:launched-at t0 :last-write-at (at 2) :asked? false}]}]
+                              :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}
+                              :unreadable [{:source "runs: nido/ws-1/t" :why "1 of its runs record no launch time"}]))]
+    (is (= {:value (* 2 min) :partial "1 of its 2 runs record no launch or last write"}
+           (:wall-ms (first (:waste (first (:workstreams m)))))))))
+
+(deftest waste-wall-clock-takes-the-window-s-coverage
+  (let [m (spend/model (input :since (at 20)
+                              :conversations [(conv "d" [[1 40 0]])]
+                              :turns [{:project "nido" :ws "ws-1" :turn "t" :unit "u" :conversation "d"
+                                       :status :failed :runs [{:launched-at t0 :last-write-at (at 2) :asked? false}]}]
+                              :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}))]
+    (is (contains? (:wall-ms (first (:waste (first (:workstreams m))))) :unavailable)
+        "a window wholly before the series began says so of its waste durations too")))
+
+(deftest the-operator-total-needs-the-records-that-say-whose-it-is
+  (let [m (spend/model (input :conversations [(conv "op" [[1 5 0]])]
+                              :sessions [{:conversation "op" :cwd "/h/operator" :owner {:kind :operator :clutch "c"}
+                                          :prompts [] :stops []}]
+                              :unreadable [{:source "sessions: chat /c/conversation.edn" :why "EOF"}]))
+        toks (get-in m [:operator :tokens])]
+    (is (and (seq toks) (every? :unavailable (vals toks)))
+        "a chat whose record does not read may be the operator's, so the total is not complete")))
+
+(deftest a-range-s-wall-clock-is-unavailable-when-a-ledger-could-not-be-read
+  (let [m (spend/model (input :conversations [(conv "a" [[1 10 1000]])]
+                              :unreadable [{:source "ledgers: nido/ws-9" :why "core unreachable"}]
+                              :compare {:ranges [{:from t0 :to (at 5)} {:from (at 5) :to (at 10)}]}))]
+    (is (every? #(contains? (get-in % [:wall-clock :waiting]) :unavailable) (get-in m [:compare :sides])))))
+
+(deftest a-session-s-wait-ends-at-its-next-prompt-in-any-of-its-conversations
+  (let [owner {:kind :session :project "nido" :ws "ws-1" :session "s"}
+        m (spend/model (input :ledgers {"nido/ws-1" [{:seq 1 :kind :intent :at t0}]}
+                              :sessions [{:conversation "A" :cwd "/w" :owner owner :prompts [] :stops [(at 1)]}
+                                         {:conversation "B" :cwd "/w" :owner owner :prompts [(at 3)] :stops []}]))]
+    (is (= (* 2 min) (get-in (first (:workstreams m)) [:wall-clock :waiting]))
+        "A's stop at minute 1 waits until B is prompted at minute 3")))
+
+(deftest gather-reads-the-ledger-of-a-workstream-that-only-waits
+  (let [root  (str (babashka.fs/create-temp-dir))
+        sroot (str (babashka.fs/path root "metrology"))
+        now   (System/currentTimeMillis)
+        iso   #(str (java.time.Instant/ofEpochMilli %))]
+    (nido.metrology.store/append! sroot {:kind :agents :at (- now (* 20 min)) :covered #{}
+                                         :points (nido.metrology.sample/agent-points {} nil (- now (* 20 min)))})
+    (with-redefs [nido.metrology.store/agent-store-root (constantly sroot)
+                  nido.platform.clutch/current (constantly [:clutch {:name "brian" :home root}])
+                  nido.platform.project/list-projects (constantly {:nido {}})
+                  nido.coordinator.record.turns/turns (fn [& _] [])
+                  nido.coordinator.record.records/loops (constantly {})
+                  nido.coordinator.record.workstream/session-places (constantly [])
+                  nido.coordinator.record.workstream/list-ids (constantly ["ws-old" "ws-closed"])
+                  nido.coordinator.record.workstream/read-ws
+                  (fn [_ w] {:entries (if (= w "ws-old")
+                                        [{:seq 1 :kind :intent :at (iso (- now (* 3 86400000)))}
+                                         {:seq 2 :kind :blocker :at (iso (- now (* 2 86400000)))}]
+                                        [{:seq 1 :kind :intent :at (iso (- now (* 3 86400000)))}
+                                         {:seq 2 :kind :closed :at (iso (- now (* 2 86400000)))}])})
+                  nido.coordinator.record.workstream/entry-text (constantly nil)
+                  nido.coordinator.record.session-events/conversation-logs
+                  (fn [] [{:id "z" :cwd "/w" :events [] :unparsed 0 :untimed-cwd? false}])
+                  nido.coordinator.record.session-events/chat-conversations (constantly [])]
+      (let [in (spend/gather root now {:from (- now (* 10 min)) :to now})
+            m  (spend/model in)]
+        (is (= ["nido/ws-old"] (keys (:ledgers in))) "an open workstream with nothing in the window; not a closed one")
+        (is (= (* 10 min) (get-in (first (:workstreams m)) [:wall-clock :waiting]))
+            "its unanswered blocker waits the whole window"))
+      (with-redefs [nido.coordinator.record.session-events/conversation-logs
+                    (fn [] [{:id "z" :cwd "/w" :events [] :unparsed 2 :untimed-cwd? false}])]
+        (is (some #(= {:source "sessions: z" :why "2 of its lines do not parse"} %)
+                  (:unreadable (spend/gather root now {:from (- now (* 10 min)) :to now})))
+            "a session log line that does not parse is named")))))

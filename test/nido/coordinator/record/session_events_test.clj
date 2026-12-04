@@ -91,3 +91,16 @@
               (is (= (str b "/sessions/brian/feat") (:cwd ev)))
               (is (= (str "look at " a "/x") (:prompt ev)) "prose is kept as written")))
           (finally (fs/delete-tree b)))))))
+
+(deftest conversation-logs-name-what-they-could-not-read
+  (with-tmp
+    (fn [_]
+      (events/append! "s" {:event :prompt :cwd "/w"})
+      (spit (cstate/session-events-path "s") "{:not closed\n" :append true)
+      (events/append! "t" {:event :prompt :cwd "/v" :at "not a time"})
+      (let [by (into {} (map (juxt :id identity)) (events/conversation-logs))]
+        (is (= [1 "/w" false] ((juxt :unparsed :cwd :untimed-cwd?) (by "s"))))
+        (is (= [0 "/v" true] ((juxt :unparsed :cwd :untimed-cwd?) (by "t")))
+            "a log `conversations` names no conversation for is still answered, saying why")
+        (is (= {:events (:events (by "s")) :cursor 2} (events/events-since "s" nil))
+            "events-since answers as it did")))))

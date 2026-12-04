@@ -501,9 +501,10 @@
 (defn- fold-codex
   "A Codex rollout's line folded into {:id :model :records {response-id usage} :fallback {total
    usage} :last-total :ts [epoch-ms …]}: each response's usage record — by its response id, or
-   one with none by its time and usage, so a record two rollouts both hold counts once — and — kept for a rollout
-   that has no usage records — each token_count's last usage where its running total moved, by
-   that running total, so a token_count two rollouts of one conversation both hold counts once."
+   one with none by its time and usage, so a record two rollouts both hold counts once — and each
+   token_count's last usage where its running total moved, by that running total, so a
+   token_count two rollouts of one conversation both hold counts once; each with the :at of its
+   line. Which of the two counts a response is decided over the whole conversation (`codex-points`)."
   [acc o _ord _path]
   (let [ty (get o "type")
         p (let [p (get o "payload")] (if (map? p) p {}))
@@ -520,7 +521,7 @@
       (let [u (get p "usage")]
         (if (map? u)
           (update-in acc [:records (or (get p "response_id") (str (get o "timestamp") " " (pr-str u)))] merge-usage
-                     (codex-usage u (:model acc)))
+                     (assoc (codex-usage u (:model acc)) :at ts))
           acc))
 
       (and (= "event_msg" ty) (= "token_count" (get p "type")) (map? (get p "info")))
@@ -528,7 +529,7 @@
             tt (get-in info ["total_token_usage" "total_tokens"])
             last-u (get info "last_token_usage")]
         (if (and (some? tt) (not= tt (:last-total acc)) (map? last-u))
-          (-> acc (assoc-in [:fallback tt] (codex-usage last-u (:model acc))) (assoc :last-total tt))
+          (-> acc (assoc-in [:fallback tt] (assoc (codex-usage last-u (:model acc)) :at ts)) (assoc :last-total tt))
           acc))
 
       :else acc)))
@@ -692,16 +693,20 @@
             (glob root "**/rollout-*.jsonl")))
 
 (defn- codex-points
-  "One Codex conversation's points at `t`: each response once by its id, across its rollouts; a
-   rollout with no usage records counted from its token_count events instead, each once by its
-   running total across those rollouts."
+  "One Codex conversation's points at `t`, from the union of its rollouts' usage: each response
+   record once by its id, and each token_count once by its running total; a response is counted
+   by its record from the conversation's first record on, and by its token_count only before it
+   — a Codex that writes records writes one for every response — so a response one rollout holds
+   as a token_count and another as a record counts once."
   [key paths t]
   (let [ds (keep #(try (file-data :codex %) (catch Exception _ nil)) (sort paths))
         id (or (some :id ds) key)
         final-model (some :model (reverse ds))
         fill #(update % :model (fn [m] (or m final-model)))
         records (apply merge-with merge-usage {} (map :records ds))
-        fallback (vals (apply merge {} (map :fallback (remove (comp seq :records) ds))))]
+        first-record (some->> (vals records) (keep :at) seq (apply min))
+        fallback (cond->> (vals (apply merge {} (map :fallback ds)))
+                   (seq records) (filter #(and (:at %) first-record (< (:at %) first-record))))]
     (when (seq ds)
       (conversation-points (conversation-unit :codex id) (map fill (concat (vals records) fallback))
                    (mapcat :ts ds) t))))
