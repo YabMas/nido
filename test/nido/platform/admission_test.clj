@@ -609,12 +609,16 @@
     (testing "a start that waits is logged once, when it is admitted"
       (swap! reading assoc :pressure 50.0)
       (let [f (admit-async :light)]
-        (Thread/sleep 100)
+        ;; Waiting on the observed waiter, not on wall-clock time: the arrival is stamped inside
+        ;; the future, which under load may start after any fixed sleep began.
+        (is (wait-until #(= 1 (count (:waiters (admission/status))))))
         (is (= 1 (count (admission/admissions t0 (+ (System/currentTimeMillis) 1000)))) "nothing while it waits")
-        (swap! reading assoc :pressure 0.0)
-        (admission/release! (deref f 5000 nil))
-        (let [[_ l] (admission/admissions t0 (+ (System/currentTimeMillis) 1000))]
-          (is (>= (- (:at l) (:arrival l)) 100) "its wait is in the line: admitted at, less arrival"))))))
+        (let [lifted (System/currentTimeMillis)]
+          (swap! reading assoc :pressure 0.0)
+          (admission/release! (deref f 5000 nil))
+          (let [[_ l] (admission/admissions t0 (+ (System/currentTimeMillis) 1000))]
+            (is (<= (:arrival l) lifted (:at l))
+                "its wait is in the line: it arrived before the pressure lifted, and was admitted after")))))))
 
 (deftest a-line-the-log-cannot-parse-is-left-out
   (let [t0  (System/currentTimeMillis)

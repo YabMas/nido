@@ -269,8 +269,14 @@
       (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 5000)
           "the window runs from the answer, not from the output's last change")
       (is (= {:summary "done"} (:detail (turn-of s "ws" "t"))))
-      (let [child (parse-long (str/trim (slurp child-f)))]
-        (is (await-until #(not (alive? child)) 5000) "and the writer it left is ended with it")))))
+      (try
+        (let [child (parse-long (str/trim (slurp child-f)))]
+          (is (await-until #(not (alive? child)) 5000) "and the writer it left is ended with it"))
+        (finally
+          ;; A run the core did not end is left by stopping the runner, so a failure here would
+          ;; otherwise leave the tick loop — and the run waiting on it — alive past the suite.
+          (when-let [child (some-> (when (.exists child-f) (slurp child-f)) str/trim parse-long)]
+            (some-> (ProcessHandle/of child) (.orElse nil) .destroyForcibly)))))))
 
 (deftest a-run-still-working-is-not-ended
   (with-core [{:keys [s cmd!]} {:executors {:fake settling-fake} :settle-ms 200 :check-ms 50}]
@@ -287,9 +293,11 @@
       (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
       ;; The run's handle names a process that is not it, so ending it reaches nothing.
       (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+                  ;; The deadline must fire only once both files are written, or the kill reaches
+                  ;; the real process; a few seconds leaves a loaded host room to run two echoes.
                   :spec (spec (str "echo $$ > " real "; echo 2147483646 > " rdir "/pid; sleep 300")
-                              :deadline-ms 300)})
-      (is (await-until #(:stuck (turn-of s "ws" "t")) 10000))
+                              :deadline-ms 5000)})
+      (is (await-until #(:stuck (turn-of s "ws" "t")) 20000))
       (is (= {:run 1 :reason :deadline} (:stuck (turn-of s "ws" "t"))))
       (is (= :running (:status (turn-of s "ws" "t"))))
       (is (= :stuck (:kind (d/activity (store/state s "ws")))) "it reads stuck, not working")

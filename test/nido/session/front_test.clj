@@ -660,12 +660,14 @@
                              #'eval-svc/stop-app!  (fn [& _] (swap! log conj :app-stop) (when-let [f @app] (f) (reset! app nil)))
                              #'process/stop-jvm!   (fn [_] (throw (ex-info "cannot tell the pid's owner" {}))))
         (fn []
-          (is (= "x" (call pa "x" 3000)))
+          (is (= "x" (call pa "x" 10000)))
           (await-phase front :running)
           (is (await-idle front))
           (#'front/stop-idle! front)
           (is (= :running (:phase @front)) "the JVM survived its stop")
-          (is (= "y" (call pa "y" 3000)) "the stopped app is started again, then the call relayed to it")
+          ;; The restart runs on a future of its own and the call waits on its readiness, so the
+          ;; timeout bounds only how long a loaded host may take to schedule it.
+          (is (= "y" (call pa "y" 10000)) "the stopped app is started again, then the call relayed to it")
           (is (= 2 (count (filter #{:app-start} @log))))))
       (finally (.close ssa) (some-> @app (apply [])) (cleanup fx)))))
 
