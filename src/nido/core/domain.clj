@@ -1465,17 +1465,20 @@
       ;; while the recipe holds it (`code-held`), whatever the command said either.
       ;; ...save the turn the command marks as the rebase of a unit owing one: resolving the
       ;; rebase's conflicts reconciles what is written with the new main and authors no design.
+      ;; That held rebase turn is the only one a :read-only? the command gave is dropped from;
+      ;; every other turn keeps it [code-held-admits-the-rebase].
       (let [writable (seq (get-in state [:units unit :session :writable]))
             rebase   (when rebase? (first (filter #(= unit (:unit %)) (rebases-owed state))))
             held     (code-held state)]
         (accept {:event :turn-started :turn turn :unit unit
                  :spec (cond-> (-> (assoc spec :cwd (get-in state [:units unit :session :cwd]))
                                    ;; never the command's to widen: the session's :up alone says it
-                                   (dissoc :writable :read-only? :rebase-onto))
+                                   (dissoc :writable :rebase-onto))
                          rebase
                          (assoc :rebase-onto (:onto rebase))
                          (and held rebase)
-                         (assoc :instructions (str held-rebase-preamble "\n\n" (:instructions spec)))
+                         (-> (dissoc :read-only?)
+                             (assoc :instructions (str held-rebase-preamble "\n\n" (:instructions spec))))
                          (and held (not rebase))
                          (assoc :read-only? true
                                 :instructions (str read-only-preamble

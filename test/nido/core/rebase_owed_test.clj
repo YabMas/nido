@@ -132,3 +132,23 @@
       (is (:read-only? (started (held (ws)) {:rebase? true}))))
     (testing "the command cannot mark itself :read-only? false or name its own rebase"
       (is (not (contains? (started (ws) {:spec (assoc spec :rebase-onto "x")}) :rebase-onto))))))
+
+(deftest only-the-held-rebase-turn-drops-a-caller-s-read-only
+  ;; [code-held-admits-the-rebase]: the design declares no break of turn admission outside
+  ;; code-held, so a caller's :read-only? stands on every turn but the held rebase turn
+  (let [ro    (assoc spec :read-only? true)
+        owing (steps (ws) [(note "p" "c1" 10)])]
+    (testing "a turn outside code-held keeps the :read-only? its command gave"
+      (is (true? (:read-only? (started (ws) {:spec ro}))))
+      (is (true? (:read-only? (started owing {:spec ro}))) "an owing unit's unmarked turn too")
+      (is (true? (:read-only? (started owing {:spec ro :rebase? true})))
+          "and an unheld rebase turn: nothing held is lifted, so nothing is dropped"))
+    (testing "a command that gives none is started without one outside code-held"
+      (is (not (contains? (started owing {:rebase? true}) :read-only?))))
+    (testing "the held rebase turn of an owing unit has it dropped"
+      (let [sp (started (held owing) {:spec ro :rebase? true})]
+        (is (not (contains? sp :read-only?)))
+        (is (= "c1" (:rebase-onto sp)))))
+    (testing "every other held turn is read-only, whatever its command gave"
+      (is (true? (:read-only? (started (held owing) {:spec (assoc spec :read-only? false)}))))
+      (is (true? (:read-only? (started (held (ws)) {:spec ro :rebase? true})))))))
