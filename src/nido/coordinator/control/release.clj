@@ -161,27 +161,58 @@
             {:outcome :unknown :log log
              :why (str "the update exited " exit " after its upgrade started without the upgrade's verdict")}))))))
 
+(def ^:private ^:dynamic *starting* false)
+
+(defonce ^:private start-monitor (Object.))
+
+(defn- with-start-lock
+  "Run `f` holding the home's update-start lock — an OS file lock on updates/start.lock, released
+   with its holder — so deciding that no update runs and starting one is one step, and no reader
+   sees a kept update between its file's creation and the process start! records for it.
+   Re-entrant within the thread that holds it."
+  [f]
+  (if *starting*
+    (f)
+    (let [lock (fs/path (updates-dir) "start.lock")]
+      (fs/create-dirs (updates-dir))
+      (locking start-monitor
+        (with-open [ch (java.nio.channels.FileChannel/open
+                        lock
+                        ^"[Ljava.nio.file.OpenOption;"
+                        (into-array java.nio.file.OpenOption
+                                    [java.nio.file.StandardOpenOption/CREATE
+                                     java.nio.file.StandardOpenOption/WRITE]))]
+          (.lock ch)
+          (binding [*starting* true] (f)))))))
+
 (defn ^{:malli/schema [:=> [:cat] [:maybe :UpdateOutcome]]}
   last-update
   "How the newest kept update went, as an UpdateOutcome read through kept-run's outcome — its
    verdict from that file's lines alone, whether it still runs from the process kept-run recorded
    for it — or nil when none is kept."
   []
-  (when-let [log (some-> (peek (kept-updates)) str)]
-    (try (read-outcome log (kept-run/outcome log "update"))
-         (catch Exception e
-           {:outcome :unknown :log log :why (str "its output could not be read: " (or (ex-message e) (str (class e))))}))))
+  (let [read (fn []
+               (when-let [log (some-> (peek (kept-updates)) str)]
+                 (try (read-outcome log (kept-run/outcome log "update"))
+                      (catch Exception e
+                        {:outcome :unknown :log log :why (str "its output could not be read: " (or (ex-message e) (str (class e))))}))))]
+    ;; A start lock that cannot be taken refuses every start too, so reading without it is safe.
+    (try (with-start-lock read)
+         (catch java.io.IOException _ (read)))))
 
 (defn ^{:malli/schema [:=> [:cat] [:or [:map {:closed true} [:log :string]] [:map {:closed true} [:refused :string]]]]}
   update!
   "Start bb nido:core:update for the current clutch as a kept run in its source checkout, its
    output kept with the newest ten under the home's updates/, and answer {:log <file>}; or
    {:refused <why>}, starting nothing, while an update kept there still runs. The run outlives the
-   dashboard the upgrade restarts."
+   dashboard the upgrade restarts. Deciding that none runs and starting it are one step, under the
+   home's update-start lock, so two requests at once start one update and refuse the other."
   []
-  (if (= :running (:outcome (last-update)))
-    {:refused "an update of this clutch is already running"}
-    (try
+  (try
+   (with-start-lock
+    #(if (= :running (:outcome (last-update)))
+      {:refused "an update of this clutch is already running"}
+      (try
       (let [dir    (updates-dir)
             stamp  (.format (.withZone (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss-SSSSSS'Z'")
                                        java.time.ZoneOffset/UTC)
@@ -198,3 +229,5 @@
         {:log log})
       (catch Exception e
         {:refused (str "the update could not be started: " (or (ex-message e) (str (class e))))}))))
+   (catch Exception e
+     {:refused (str "the update could not be started: " (or (ex-message e) (str (class e))))})))

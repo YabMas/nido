@@ -159,3 +159,16 @@
         (is (= :running (:outcome (control-release/last-update))))
         (is (:refused (control-release/update!)) "a second is refused while the first runs")
         (is (= 1 (count @started)))))))
+
+(deftest two-requests-at-once-start-one-update
+  (let [home    (str (fs/create-temp-dir {:prefix "upd-race"}))
+        started (atom #{})]
+    (with-redefs [release/paths           (fn ([] (paths home)) ([h] (paths h)))
+                  release/current-release (constantly "/rel/r1")
+                  release/release-source  (fn [dir] (when (= "/rel/r1" dir) "/src/nido"))
+                  ;; A start that takes a while to record its process, as a real one does.
+                  kept-run/start!         (fn [spec] (Thread/sleep 300) (swap! started conj (:log spec)) nil)
+                  kept-run/outcome        (fn [log _] {:lines [] :exit nil :running (contains? @started log)})]
+      (let [rs (mapv deref (doall (repeatedly 2 #(future (control-release/update!)))))]
+        (is (= 1 (count @started)) (pr-str rs))
+        (is (= 1 (count (filter :refused rs))) (pr-str rs))))))
