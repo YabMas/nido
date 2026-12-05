@@ -38,7 +38,7 @@
                    core-client/command! (fn [k# key# c#] (is (= "nido/ws-1" k#)) (swap! ~sent conj c#)
                                           (let [[_# _# r#] (d/step (assoc ~st :identity {:project :nido}) c#)]
                                             (if r# {:refused r#} {:events [{}]})))
-                   change/holds?       (fn [p# s# c#] (is (= ["p" {:name "u1" :path "/wt/u1"}] [p# s#])) {:holds? (contains? (:holds @~wc) c#)})
+                   change/holds?       (fn [p# s# c# & _#] (is (= ["p" {:name "u1" :path "/wt/u1"}] [p# s#])) {:holds? (contains? (:holds @~wc) c#)})
                    
                    change/rebase-onto! (fn [_# _# c#] (swap! ~wc assoc :rebased-onto c# :holds #{"c1" c#})
                                          {:conflicts (:conflicts @~wc)})
@@ -187,3 +187,18 @@
         (is (= {:recorded :record-rebase-failed} (rebase {:abandon true :reason "c2 cannot be fetched"} env)))
         (is (not (:abandoned? @wc)) "the recorded rebase onto c1 stands")
         (is (= [{:command :record-rebase-failed :onto "c2"}] (map #(select-keys % [:command :onto]) @sent)))))))
+
+(deftest a-fetch-that-failed-is-recorded-without-fetching-again
+  ;; [rebase-turn-contract]: the owed commit could not be fetched — the rebase and every fetching
+  ;; read of it fail alike — and the failure is still recorded, from local evidence alone
+  (with-turn [(state :base "c1") wc sent]
+    (let [fetching (fn [_ _ c & [{:keys [fetch?] :or {fetch? true}}]]
+                     (if fetch?
+                       {:failed "jj git fetch failed: origin unreachable"}
+                       {:holds? (contains? (:holds @wc) c)}))]
+      (with-redefs [change/rebase-onto! (fn [_ _ _] {:failed "jj git fetch failed: origin unreachable"})
+                    change/holds?       fetching]
+        (is (= :failed (outcome (rebase {} env))))
+        (is (= {:recorded :record-rebase-failed} (rebase {:abandon true :reason "origin unreachable"} env)))
+        (is (= [{:command :record-rebase-failed :unit "u1" :onto "c2" :reason "origin unreachable"}]
+               (map #(select-keys % [:command :unit :onto :reason]) @sent)))))))

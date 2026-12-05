@@ -139,8 +139,10 @@
      fails, never a throw. The session is named, or given as {:name :path} when its working copy
      is recorded at :path — a unit's recorded cwd, an adopted checkout's included — which is then
      the working copy the three rebase operations act on, never rebuilt from the project's
-     worktrees directory."
-    {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]] [:commit :string]]
+     worktrees directory. With {:fetch? false} nothing is fetched: a commit the repository does
+     not know is one the working copy does not hold, so the answer rests on local evidence alone."
+    {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]] [:commit :string]
+                      [:opts [:? [:map [:fetch? {:optional true} :boolean]]]]]
                  [:or [:map [:holds? :boolean]] [:map [:failed :string]]]]})
   (Operation rebase-onto!
     "Bring the session's unlanded arc onto the named commit — in a jj workspace or a plain git

@@ -1153,11 +1153,12 @@
 
 (defn- record-failed!
   "Record the failed attempt onto `tried` — :record-rebase-failed with `reason` — only while it is
-   still the commit owed and the working copy no longer holds it."
+   still the commit owed and the working copy no longer holds it, read from local evidence alone:
+   the failure being recorded may be a fetch of `tried` that failed, which is not asked again."
   [{:keys [project session owed unit] :as t} tried reason]
   (if (not= tried owed)
     {:refused (str "no failure recorded: the rebase tried " tried " but the unit owes " (or owed "no rebase") " now")}
-    (let [h (change/holds? project session tried)]
+    (let [h (change/holds? project session tried {:fetch? false})]
       (cond
         (:failed h) {:failed (str "no failure recorded: " (:failed h))}
         (:holds? h)

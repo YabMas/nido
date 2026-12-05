@@ -213,18 +213,22 @@
   (cond-> {:failed (or (ex-message e) (str (class e)))}
     (:abandoned (ex-data e)) (assoc :abandoned (:abandoned (ex-data e)))))
 
-(defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]] :string]
+(defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]] :string
+                              [:? [:map [:fetch? {:optional true} :boolean]]]]
                         [:or [:map [:holds? :boolean]] [:map [:failed :string]]]]}
   holds?
   "Whether `session`'s working copy already contains `commit`, fetching it first when the
    repository does not know it — {:holds? b} — or {:failed reason} when the fetch or the read
-   failed; never a throw. `session` is a name, or {:name :path} for a working copy recorded at
-   `:path` (`worktree`), as for `rebase-onto!` and `abandon-rebase!`."
-  [project session commit]
-  (try (let [dir (worktree project session)]
-         (fetch-unknown! dir commit)
-         {:holds? (boolean (and (known? dir commit) (contains-commit? dir commit)))})
-       (catch Exception e (failed e))))
+   failed; never a throw. With `{:fetch? false}` nothing is fetched: a commit the repository does
+   not know is one the working copy does not hold, so the answer rests on local evidence alone.
+   `session` is a name, or {:name :path} for a working copy recorded at `:path` (`worktree`), as
+   for `rebase-onto!` and `abandon-rebase!`."
+  ([project session commit] (holds? project session commit {}))
+  ([project session commit {:keys [fetch?] :or {fetch? true}}]
+   (try (let [dir (worktree project session)]
+          (when fetch? (fetch-unknown! dir commit))
+          {:holds? (boolean (and (known? dir commit) (contains-commit? dir commit)))})
+        (catch Exception e (failed e)))))
 
 (defn- other-workspaces
   "Every other workspace of `dir`'s repository, each name to its working-copy commit."

@@ -691,3 +691,13 @@
           (is (= {:restored m2} (change/abandon-rebase! :nido s2)))
           (is (= b2 (rev wt2 "@")))))
       (finally (fs/delete-tree (fs/parent wt1)) (fs/delete-tree (fs/parent wt2))))))
+
+(deftest holds-without-a-fetch-answers-from-local-evidence
+  ;; a commit the repository does not know is one the working copy does not hold — answered even
+  ;; when the fetch that would learn it fails
+  (with-wt [wt]
+    (let [unknown "0123456789abcdef0123456789abcdef01234567"]
+      (jj wt "git" "remote" "set-url" "origin" (str (fs/path (fs/parent wt) "gone.git")))
+      (is (:failed (change/holds? :nido "s" unknown)) "the fetching read fails on the unreachable origin")
+      (is (= {:holds? false} (change/holds? :nido "s" unknown {:fetch? false})))
+      (is (= {:holds? true} (change/holds? :nido "s" (rev wt "@-") {:fetch? false}))))))
