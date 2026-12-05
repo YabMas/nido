@@ -38,3 +38,11 @@
     (is (nil? (:unrestored r)))
     (is (str/includes? (:why r) "no previous release for the core to serve as") (pr-str r))
     (is (not (fs/exists? (:current ps))) "current no longer names the failed release")))
+
+(deftest a-clutch-that-cannot-be-read-is-a-refusal-before-the-stop
+  (let [stopped (atom false)
+        r (with-redefs [release/nido-home (fn [] (throw (java.io.IOException. "home unreadable")))]
+            (release/upgrade! {:from-dir "/nowhere" :rev "r2" :stop! #(reset! stopped true) :start! (fn [])
+                               :rebuild! (fn [_]) :start-others! (constantly nil) :restore-others! (constantly nil)}))]
+    (is (str/includes? (str (:refused r)) "home unreadable") (pr-str r))
+    (is (false? @stopped) "nothing was stopped")))

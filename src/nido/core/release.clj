@@ -632,14 +632,15 @@
    started when converting the store back failed.
    Answers {:live rev}; {:restored previous-rev :why} only when the core then serves as the
    previous release and :restore-others! answers nil; otherwise {:unrestored previous-rev :why},
-   :why naming each step that did not come back. A failure before it stops the core — installing
-   the release, a store format it has no way back from — is {:refused why}, with current left on
-   the release that ran and nothing stopped."
+   :why naming each step that did not come back. A failure before it stops the core — reading the
+   clutch's release, installing the release, a store format it has no way back from — is
+   {:refused why}, with current left on the release that ran and nothing stopped: nothing before
+   the stop throws."
   [{:keys [home rev stop! start! rebuild! start-others! timeout-ms] :or {timeout-ms upgrade-timeout-ms} :as opts}]
   (let [opts (assoc opts :timeout-ms timeout-ms)
-        ps   (paths (or home (nido-home)))
-        old  (current-release ps)
-        plan (prepare ps old opts)]
+        [ps old refused] (try (let [ps (paths (or home (nido-home)))] [ps (current-release ps) nil])
+                              (catch Exception e [nil nil (str "the clutch's release could not be read: " (message e))]))
+        plan (if refused {:refused refused} (prepare ps old opts))]
     (if (:refused plan)
       plan
       (let [{:keys [new rebuild?]} plan

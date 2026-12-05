@@ -403,3 +403,17 @@
     (let [out (run nido-core/update)]
       (is (= 1 @exited))
       (is (re-find #"^update REFUSED · .*NIDO_HOME names no clutch$" out) out))))
+
+(deftest a-service-whose-restore-throws-does-not-stop-the-other
+  (let [root (str (babashka.fs/create-temp-dir {:prefix "others"}))
+        ran  (atom [])]
+    (babashka.fs/create-dirs (str root "/current"))
+    (with-redefs [release/paths (fn [& _] {:core root :current (str root "/current")})
+                  supervisor/with-service (fn [k _]
+                                            (swap! ran conj k)
+                                            (if (= k :intake)
+                                              (throw (java.io.IOException. "plist not writable"))
+                                              {:ok? true}))]
+      (let [why (let [r (atom nil)] (with-out-str (reset! r (#'nido-core/restore-others! {:intake nil :dashboard nil}))) @r)]
+        (is (= [:intake :dashboard] @ran) "the dashboard is put back after the intake host threw")
+        (is (str/includes? (str why) "plist not writable") (pr-str why))))))

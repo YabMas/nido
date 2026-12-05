@@ -109,10 +109,12 @@
 
 (defn- each-other!
   "Run supervisor verb `verb` on the intake host and the dashboard, saying each outcome under
-   `done`; answer nil when both succeeded, or why either did not."
+   `done`; answer nil when both succeeded, or why either did not. Each runs on its own: a verb that
+   throws, whatever it throws, is that service's failure, and the other is still run."
   [verb done]
   (let [failed (keep (fn [k]
-                       (let [r (supervisor/with-service k #(verb k))]
+                       (let [r (try (supervisor/with-service k #(verb k))
+                                    (catch Exception e {:ok? false :err (or (ex-message e) (str (class e)))}))]
                          (println (str "  " (name k) ": " (if (:ok? r) done (str "NOT " done " — " (str/trim (str (:err r)))))))
                          (when-not (:ok? r) (str (name k) " " (str/trim (str (:err r)))))))
                      others)]
@@ -163,7 +165,7 @@
   ([ks since-ms]
   (let [end (+ (System/currentTimeMillis) ready-timeout-ms)]
     (loop []
-      (let [down (remove #(serving? % since-ms) ks)]
+      (let [down (remove #(try (serving? % since-ms) (catch Exception _ false)) ks)]
         (cond
           (empty? down) nil
           (< (System/currentTimeMillis) end) (do (Thread/sleep 1000) (recur))
