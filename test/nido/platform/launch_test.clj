@@ -1,0 +1,152 @@
+(ns nido.platform.launch-test
+  "The job-launch floor (the factory design, ws-20261205-0d3cbd): the launcher and the Enclosure
+   port, run for real on the host's driver, and the systemd driver's argv read as a value."
+  (:require [babashka.fs :as fs]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing use-fixtures]]
+            [nido.platform.core :as core]
+            [nido.platform.enclosure :as enclosure]
+            [nido.platform.enclosure.systemd :as systemd]
+            [nido.platform.launch :as launch]))
+
+(def ^:private committed
+  {:attempt (fn [_] {:recorded :committed :position 1 :committed-at (System/currentTimeMillis)})
+   :owner   (fn [_] {:recorded :committed :position 1 :committed-at 0})})
+
+(def ^:dynamic ^:private *root* nil)
+
+(use-fixtures :each
+  (fn [t]
+    (let [root (str (fs/create-temp-dir {:prefix "launch"}))]
+      (binding [*root* root]
+        (with-redefs [core/nido-root (constantly root)]
+          (try (t) (finally (fs/delete-tree root))))))))
+
+(defn- job-enclosure [id] (enclosure/make {:kind :job :id id} :job {}))
+
+(defn- await-members [id pred]
+  (let [until (+ (System/currentTimeMillis) 10000)]
+    (loop []
+      (let [m (enclosure/members launch/call! id)]
+        (if (or (pred m) (> (System/currentTimeMillis) until)) m (do (Thread/sleep 100) (recur)))))))
+
+(deftest a-bounded-call-answers-its-exit-its-deadline-or-why-it-did-not-start
+  (is (= {:exit 0 :out "hi\n" :err ""} (launch/call! ["echo" "hi"] {:timeout-ms 5000})))
+  (is (= "x" (:out (launch/call! ["cat"] {:timeout-ms 5000 :in "x"}))))
+  (is (= {:timed-out true} (launch/call! ["sleep" "30"] {:timeout-ms 200})))
+  (is (:not-started (launch/call! ["nido-no-such-program"] {:timeout-ms 1000})))
+  (testing "a call without a deadline does not start"
+    (is (:not-started (launch/call! ["true"] {})))))
+
+(deftest a-bounded-call-ends-its-descendants-at-its-deadline
+  (let [marker (str *root* "/child-pid")]
+    (is (= {:timed-out true}
+           (launch/call! ["sh" "-c" (str "sleep 30 & echo $! > " marker "; wait")] {:timeout-ms 500})))
+    (let [pid (parse-long (str/trim (slurp marker)))]
+      (Thread/sleep 300)
+      (is (not (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive))
+          "the backgrounded child went with the call"))))
+
+(deftest nothing-starts-unless-the-recorder-commits
+  (testing "no recorder bound"
+    (binding [launch/*recorder* nil]
+      (is (= :unrecorded (:refused (launch/start-attempt! {:id "j" :attempt 1 :argv ["true"]} (job-enclosure "j")))))
+      (is (= :unreachable (:refused (launch/start-owned! (job-enclosure "j") ["true"]
+                                                         {:in :kept :out :kept :err :kept} :enclosure))))))
+  (testing "the core refused"
+    (binding [launch/*recorder* {:attempt (fn [_] {:recorded :refused :reason :owner-gone})
+                                 :owner   (fn [_] {:recorded :refused :reason :owner-gone})}]
+      (is (= :unrecorded (:refused (launch/start-attempt! {:id "j" :attempt 1 :argv ["true"]} (job-enclosure "j")))))
+      (is (= :unowned (:refused (launch/start-owned! (job-enclosure "j") ["true"]
+                                                     {:in :kept :out :kept :err :kept} :enclosure)))))))
+
+(deftest an-attempt-ends-in-one-outcome-and-keeps-its-record
+  (binding [launch/*recorder* committed]
+    (let [s (launch/start-attempt! {:id "j1" :attempt 1
+                                    :argv ["sh" "-c" "echo out; echo boom >&2; exit 3"]}
+                                   (job-enclosure "j1"))]
+      (is (:started s))
+      (is (= {:ended :exited :exit 3} (launch/await-outcome! s)))
+      (let [r (launch/kept-record "j1" 1)]
+        (is (= "boom\n" (:stderr r)))
+        (is (int? (:started-ms r)))
+        (is (int? (:last-write-ms r)))
+        (is (= [] (:unreadable r)))))))
+
+(deftest a-program-the-host-cannot-run-exits-127-with-why
+  (binding [launch/*recorder* committed]
+    (let [s (launch/start-attempt! {:id "j" :attempt 1 :argv ["nido-no-such-program"]} (job-enclosure "j"))]
+      (is (= {:ended :exited :exit 127} (launch/await-outcome! s)))
+      (is (str/includes? (:stderr (launch/kept-record "j" 1)) "nido-no-such-program")))))
+
+(deftest a-clock-that-runs-out-ends-the-attempt-and-its-enclosure-empties
+  (binding [launch/*recorder* committed]
+    (let [enc (job-enclosure "j2")
+          s   (launch/start-attempt! {:id "j2" :attempt 1 :argv ["sleep" "30"]
+                                      :timeouts {:budget 60000 :start-to-close 1000}}
+                                     enc)]
+      (is (seq (:members (await-members (:id enc) #(seq (:members %))))) "the Attempt is a member")
+      (is (= {:ended :clock :clock :start-to-close} (launch/await-outcome! s)))
+      (is (= {:members []} (await-members (:id enc) #(empty? (:members %))))))))
+
+(deftest a-heartbeat-ends-a-silent-attempt
+  (binding [launch/*recorder* committed]
+    (let [s (launch/start-attempt! {:id "j3" :attempt 1 :argv ["sleep" "30"]
+                                    :timeouts {:budget 60000 :heartbeat 800}}
+                                   (job-enclosure "j3"))]
+      (is (= {:ended :clock :clock :heartbeat} (launch/await-outcome! s))))))
+
+(deftest a-service-attempt-is-unawaited-and-its-exit-is-read-from-its-record
+  (binding [launch/*recorder* committed]
+    (let [enc (enclosure/make {:kind :session :id "s1"} :session {})
+          s   (launch/start-service! {:id "svc" :attempt 1 :session "s1" :argv ["sleep" "30"]} enc)
+          dir (str (io/file *root* "launch" "jobs" "svc" "attempt-1"))]
+      (is (:started s))
+      (is (seq (:members (await-members (:id enc) #(seq (:members %))))))
+      (is (= {:running true} (launch/exit-of dir)))
+      (is (contains? (:live (enclosure/live launch/call!)) (:id enc)))
+      (is (= {:ended true} (enclosure/end! launch/call! (:id enc))))
+      (Thread/sleep 300)
+      (is (= {:exit 143} (launch/exit-of dir)) "SIGTERM forwarded to the program, its exit kept"))))
+
+(deftest an-owned-process-speaks-over-its-pipes
+  (binding [launch/*recorder* committed]
+    (let [enc (enclosure/make {:kind :operator :id "c"} :operator {})
+          s   (launch/start-owned! enc ["sh" "-c" "read x; echo got $x"]
+                                   {:in :pipe :out :pipe :err :kept} :caller)]
+      (is (:started s))
+      (with-open [w (io/writer (:in s))] (.write w "hello\n"))
+      (is (= "got hello\n" (slurp (:out s))))
+      (let [kept (str (:enclosure s) "/" (:pid s))
+            until (+ (System/currentTimeMillis) 5000)]
+        (loop [] (when (and (:running (launch/exit-of kept)) (< (System/currentTimeMillis) until))
+                   (Thread/sleep 50) (recur)))
+        (is (= {:exit 0} (launch/exit-of kept)))))))
+
+(deftest a-tethered-process-starts-with-no-recorder
+  (binding [launch/*recorder* nil]
+    (let [s (launch/start-tethered! ["echo" "here"] {:in :kept :out :pipe :err :kept})]
+      (is (:started s))
+      (is (= "here\n" (slurp (:out s)))))))
+
+(deftest a-session-enclosure-is-never-a-container
+  (is (thrown? clojure.lang.ExceptionInfo
+               (enclosure/make {:kind :session :id "s"} :session {:driver :container}))))
+
+(deftest the-systemd-driver-places-by-class-alone
+  (let [job  {:id "nido-jobs-job:x_0123456789abcdef.slice" :class :job :caps {:memory 100 :tasks 7}
+              :owner {:kind :job :id "x"} :driver :systemd :capabilities {}}
+        sess (assoc job :id "nido-sessions-session:x_0123456789abcdef.slice" :class :session :caps {}
+                    :owner {:kind :operator :id "c"})
+        argv (fn [e] (:argv ((:wrap systemd/driver) e ["prog"])))]
+    (is (some #{"--slice=nido-jobs-job:x_0123456789abcdef.slice"} (argv job)))
+    (is (some #{"MemoryMax=100"} (argv job)))
+    (is (some #{"TasksMax=7"} (argv job)))
+    (is (str/includes? (str/join " " (argv job)) "echo 900 > /proc/self/oom_score_adj"))
+    (is (not-any? #(str/starts-with? % "MemoryMax") (argv sess)) "a session is uncapped")
+    (is (str/includes? (str/join " " (argv sess)) "echo 200 > /proc/self/oom_score_adj")
+        "a project-wide cluster owned by the operator is placed by its :session class")
+    (is (= "prog" (peek (argv job))))
+    (is ((:owns? systemd/driver) (:id job)))
+    (is (not ((:owns? systemd/driver) "nido-jobs.slice")))))

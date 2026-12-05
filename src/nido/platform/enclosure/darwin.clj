@@ -1,0 +1,161 @@
+(ns nido.platform.enclosure.darwin
+  "The macOS Enclosure driver: userland, weaker than a kernel cap, and its Capabilities say so —
+   enforcement :watchdog, membership :reconstructed.
+
+   Each member carries NIDO_ENCLOSURE=<id> in its environment, and the launcher starts it in a
+   process group of its own. Membership is the env-tagged processes (`ps -E` shows the tag for a
+   binary that is not Apple's) united with their process groups and every descendant by the parent
+   chain, because an Apple platform binary hides its environment. A cap is enforced by the
+   launcher's watchdog, which samples the Enclosure and ends it past its cap; a :job process runs
+   at background priority, `taskpolicy -b` in front of its argv. An :operator Enclosure is its env
+   tag like any other class, uncapped. This driver sets no OOM rank and adopts no running process,
+   whose environment it cannot tag.
+
+   HIDES ps/pgid/ppid reading, the env tag, the background policy and how an end escalates. Every
+   command it makes — ps, kill — runs through the bounded call its caller hands it; it starts
+   nothing itself. Its one public var is `driver`."
+  (:require [clojure.string :as str]))
+
+(def ^:private capabilities
+  {:enforcement :watchdog :measures #{:mem-peak :cpu} :membership :reconstructed})
+
+(def ^:private tag "NIDO_ENCLOSURE")
+
+(def ^:private id-pattern #"nido-enc-[a-z]+-[0-9a-f]{16}")
+
+(def ^:private call-ms 15000)
+
+(defn- nonce []
+  (subs (str/replace (str (java.util.UUID/randomUUID)) "-" "") 0 16))
+
+(defn- new-id [_owner class]
+  (str "nido-enc-" (name class) "-" (nonce)))
+
+(defn- default-caps [class]
+  (if (= :job class) {:memory (* 12 1024 1024 1024)} {}))
+
+(defn- wrap [{:keys [id class]} argv]
+  {:argv (into (if (= :job class) ["/usr/sbin/taskpolicy" "-b"] []) argv)
+   :env  {tag id}})
+
+(defn- why-not
+  "Why bounded call `res` gave no usable reading, or nil when it exited 0."
+  [what res]
+  (cond
+    (:timed-out res) (str what " did not answer within its deadline")
+    (:not-started res) (str what " could not be started: " (:message res))
+    (not (zero? (:exit res))) (str what " exited " (:exit res) ": " (str/trim (str (:err res))))))
+
+(defn- processes
+  "Every process `ps` lists, as {:pid :ppid :pgid :tag} — :tag the Enclosure id its environment
+   carries, nil when it shows none — or {:why …} when ps did not answer."
+  [call]
+  (let [res (call ["ps" "-axwwE" "-o" "pid=,ppid=,pgid=,command="] {:timeout-ms call-ms})]
+    (if-let [why (why-not "ps" res)]
+      {:why why}
+      {:procs (vec (keep (fn [line]
+                           (when-let [[_ pid ppid pgid rest] (re-matches #"\s*(\d+)\s+(\d+)\s+(\d+)\s(.*)" line)]
+                             {:pid (parse-long pid) :ppid (parse-long ppid) :pgid (parse-long pgid)
+                              :tag (second (re-find (re-pattern (str "(?:^|\\s)" tag "=(\\S+)")) rest))}))
+                         (str/split-lines (:out res))))})))
+
+(defn- members-of
+  "The pids of `procs` in Enclosure `id`: those tagged with it, every process sharing a tagged
+   one's process group, and every descendant of either."
+  [procs id]
+  (let [tagged  (filter #(= id (:tag %)) procs)
+        groups  (set (map :pgid tagged))
+        seed    (into (set (map :pid tagged))
+                      (comp (filter #(groups (:pgid %))) (map :pid))
+                      procs)
+        kids    (group-by :ppid procs)]
+    (loop [found seed, frontier (vec seed)]
+      (if-let [p (peek frontier)]
+        (let [new (remove found (map :pid (get kids p)))]
+          (recur (into found new) (into (pop frontier) new)))
+        (vec (sort found))))))
+
+(defn- members [call id]
+  (let [{:keys [procs why]} (processes call)]
+    (if why
+      {:unavailable true :why why}
+      {:members (members-of procs id)})))
+
+(defn- signal! [call sig pids]
+  (when (seq pids)
+    (call (into ["kill" (str "-" sig)] (map str pids)) {:timeout-ms call-ms})))
+
+(defn- settle
+  "Read the members again until none is left or `ms` has passed: the last reading."
+  [call id ms]
+  (let [until (+ (System/currentTimeMillis) ms)]
+    (loop []
+      (let [m (members call id)]
+        (if (or (:unavailable m) (empty? (:members m)) (> (System/currentTimeMillis) until))
+          m
+          (do (Thread/sleep 200) (recur)))))))
+
+(defn- end!
+  "SIGTERM every member, wait up to three seconds, SIGKILL what is left, and confirm none is."
+  [call id]
+  (let [m (members call id)]
+    (cond
+      (:unavailable m) {:ended false :why (:why m)}
+      (empty? (:members m)) {:ended true}
+      :else
+      (do (signal! call "TERM" (:members m))
+          (let [m (settle call id 3000)]
+            (cond
+              (:unavailable m) {:ended false :why (:why m)}
+              (empty? (:members m)) {:ended true}
+              :else
+              (do (signal! call "KILL" (:members m))
+                  (let [m (settle call id 2000)]
+                    (cond
+                      (:unavailable m) {:ended false :why (:why m)}
+                      (empty? (:members m)) {:ended true}
+                      :else {:ended false
+                             :why (str "members still live after SIGKILL: " (pr-str (:members m)))})))))))))
+
+(defn- sample
+  "Resident memory and CPU of the members now. Resident memory is not a peak and membership is
+   reconstructed, so every figure is partial."
+  [call id]
+  (let [m (members call id)]
+    (cond
+      (:unavailable m) m
+      (empty? (:members m)) {:usage {}}
+      :else
+      (let [res (call ["ps" "-o" "rss=,%cpu=" "-p" (str/join "," (:members m))] {:timeout-ms call-ms})]
+        ;; ps exits 1 when a listed pid went in between; whatever it printed is still a reading.
+        (if (or (:timed-out res) (:not-started res) (and (not (zero? (:exit res))) (str/blank? (:out res))))
+          {:unavailable true :why (or (why-not "ps" res) "ps printed nothing")}
+          (let [rows (keep #(when-let [[_ rss cpu] (re-matches #"\s*(\d+)\s+([\d.]+)\s*" %)]
+                              [(* 1024 (parse-long rss)) (parse-double cpu)])
+                           (str/split-lines (:out res)))]
+            {:usage {:mem-bytes {:value (reduce + 0 (map first rows)) :partial true}
+                     :cpu-pct   {:value (long (reduce + 0.0 (map second rows))) :partial true}}}))))))
+
+(defn- live [call]
+  (let [{:keys [procs why]} (processes call)]
+    (if why
+      {:unavailable true :why why}
+      {:live (into #{} (keep #(when (and (:tag %) (re-matches id-pattern (:tag %))) (:tag %))) procs)})))
+
+(defn- adopt! [_call _enclosure pids]
+  {:adopted []
+   :failed (mapv (fn [p] {:pid p :why "the macOS driver cannot tag a running process's environment"}) pids)})
+
+(def driver
+  "The operations of this driver, as the Enclosure port dispatches to them."
+  {:owns?        #(boolean (re-matches id-pattern (str %)))
+   :available?   (constantly true)
+   :capabilities capabilities
+   :new-id       new-id
+   :default-caps default-caps
+   :wrap         wrap
+   :adopt!       adopt!
+   :members      members
+   :end!         end!
+   :sample       sample
+   :live         live})

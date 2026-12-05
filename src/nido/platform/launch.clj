@@ -1,0 +1,525 @@
+(ns nido.platform.launch
+  "Starts processes, and nothing else in nido does (the factory design, ws-20261205-0d3cbd). Every
+   process it starts sits on two independent axes, and each entry point is one point on them.
+
+   WHOSE it is. A recorded Owner: the start asks first through the recorder port — `*recorder*`,
+   which each process's composition root binds (the core daemon to its writer; the verb that sets
+   up a clutch, and an upgrade and its restore, to a read of the store they open; every other
+   process to the core client) — starts nothing on any answer but :committed, and places the
+   process in that Owner's Enclosure (a bounded call in its caller's). Or, for the desk alone on a
+   machine that holds no clutch, the desk's own lifetime, unrecorded and in no Enclosure. An
+   unbound recorder answers :unreachable, so nothing starts unrecorded by omission.
+
+   WHAT ENDS it. Its Launcher, awaiting it to one Outcome: a one-shot Attempt (`start-attempt!`,
+   `await-outcome!`), given its run directory and watched against its start-to-close and
+   heartbeat clocks, each counted from the Attempt's committed start, and — where its Enclosure's
+   driver enforces caps by watchdog — sampled and ended past its memory cap. Its Session: a session
+   service's Attempt (`start-service!`), awaited by none and watched against no clock. Its
+   Enclosure, and its caller's process where the caller asks: an owned process that is no Job's
+   Attempt (`start-owned!`), each standard stream kept by the wrapper, piped back to its caller or
+   inherited. The desk's end: the tethered process `start-tethered!` starts. Its deadline: a
+   bounded call (`call!`), run synchronously and ended with its descendants at the deadline.
+
+   Every process but a bounded call runs under one wrapper, which takes a session and process
+   group of its own, writes its pid and when it launched, forks the program with its streams
+   connected, forwards SIGTERM, SIGHUP and SIGINT to it, and once it ends writes its exit — on
+   every way it ends but SIGKILL — and, on Linux, the forks its own cgroup refused it. A tethered
+   process's wrapper, and an owned one's whose caller asks, also ends its program's group when the
+   process that started it is gone. The wrapper carries its Enclosure's id in its argv, which is
+   how a driver that reconstructs membership finds a group whose binaries hide their environment.
+
+   HIDES the launch order on each pair of axes, the run directory protocol, the deadline,
+   heartbeat and watchdog watch, the wrapper and its record, and the process API."
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [nido.platform.core :as core]
+            [nido.platform.enclosure :as enclosure])
+  (:import (java.io File)
+           (java.lang ProcessBuilder$Redirect)
+           (java.net URLEncoder)
+           (java.nio.channels FileChannel)
+           (java.nio.charset StandardCharsets)
+           (java.nio.file OpenOption StandardOpenOption)
+           (java.util Base64)
+           (java.util.concurrent TimeUnit)))
+
+(def ^:dynamic *recorder*
+  "The recorder port, bound by each process's composition root: a map of
+   :attempt — (fn [{:job :attempt :enclosure :bound}]) committing an Attempt's record — and
+   :owner — (fn [owner]) answering whether an Owner is durable — each answering a Recorded. nil
+   until bound, which every start reads as the core unreachable."
+  nil)
+
+;; ── the wrapper ──────────────────────────────────────────────────────────────
+
+(def ^:private wrapper-source
+  "argv: <dir or empty> <flags k=v,…> <NIDO_ENCLOSURE=id> -- <program…>. Flags: lock, piddir,
+   tether, refusals (0/1) and in, out, err (kept or other)."
+  (str/join
+   "\n"
+   ["import fcntl,os,signal,sys,threading,time"
+    "d=sys.argv[1]"
+    "f=dict(kv.split('=',1) for kv in sys.argv[2].split(',') if kv)"
+    "cmd=sys.argv[5:]"
+    "parent=os.getppid()"
+    "os.setsid()"
+    "if d and f.get('piddir')=='1':"
+    " d=os.path.join(d,str(os.getpid()))"
+    " os.makedirs(d,exist_ok=True)"
+    "def put(n,v):"
+    " if not d: return"
+    " t=os.path.join(d,n+'.tmp')"
+    " with open(t,'w') as h: h.write(v)"
+    " os.rename(t,os.path.join(d,n))"
+    "if d and f.get('lock')=='1':"
+    " lk=os.open(os.path.join(d,'lock'),os.O_RDWR|os.O_CREAT,0o644)"
+    " fcntl.lockf(lk,fcntl.LOCK_EX|fcntl.LOCK_NB,1,0)"
+    "put('pid',str(os.getpid()))"
+    "put('launched',str(int(time.time()*1000)))"
+    "p=None"
+    "pending=[]"
+    "def fwd(n,_):"
+    " if p is None: pending.append(n); return"
+    " try: os.kill(p,n)"
+    " except OSError: pass"
+    "for s in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT): signal.signal(s,fwd)"
+    "def tether():"
+    " while True:"
+    "  time.sleep(1)"
+    "  if os.getppid()!=parent:"
+    "   try: os.killpg(os.getpgrp(),signal.SIGTERM)"
+    "   except OSError: pass"
+    "   time.sleep(5)"
+    "   if p:"
+    "    try: os.kill(p,signal.SIGKILL)"
+    "    except OSError: pass"
+    "   return"
+    "def stream(fd,name,mode):"
+    " if f.get(name)!='kept': return"
+    " path=os.path.join(d,name) if d and name!='in' else os.devnull"
+    " h=os.open(path,mode,0o644)"
+    " os.dup2(h,fd)"
+    "p=os.fork()"
+    "if p==0:"
+    " try:"
+    "  for s in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT): signal.signal(s,signal.SIG_DFL)"
+    "  stream(0,'in',os.O_RDONLY)"
+    "  stream(1,'out',os.O_WRONLY|os.O_CREAT|os.O_APPEND)"
+    "  stream(2,'err',os.O_WRONLY|os.O_CREAT|os.O_APPEND)"
+    "  os.execvp(cmd[0],cmd)"
+    " except BaseException as e:"
+    "  try: os.write(2,('could not start %r: %s\\n' % (cmd[0],e)).encode())"
+    "  except BaseException: pass"
+    "  os._exit(127)"
+    "for n in pending:"
+    " try: os.kill(p,n)"
+    " except OSError: pass"
+    "if f.get('tether')=='1': threading.Thread(target=tether,daemon=True).start()"
+    "while True:"
+    " try: s=os.waitpid(p,0)[1]; break"
+    " except InterruptedError: pass"
+    "e=os.waitstatus_to_exitcode(s)"
+    "e=e if e>=0 else 128-e"
+    "if f.get('refusals')=='1':"
+    " try:"
+    "  g=[l[3:].strip() for l in open('/proc/self/cgroup') if l.startswith('0::')][0]"
+    "  n=[int(l.split()[1]) for l in open('/sys/fs/cgroup'+g+'/pids.events') if l.startswith('max ')][0]"
+    "  put('pid-refusals',str(n))"
+    " except Exception: pass"
+    "put('exit',str(e))"
+    "sys.exit(e)"]))
+
+(def ^:private wrapper-argv-prefix
+  ;; One line, so a process listing reads the wrapper as one row: the source travels base64-encoded.
+  ["python3" "-c"
+   (str "import base64;exec(base64.b64decode('"
+        (.encodeToString (Base64/getEncoder) (.getBytes ^String wrapper-source StandardCharsets/UTF_8))
+        "'))")])
+
+(defn- wrapper-argv
+  [dir flags enclosure-id argv]
+  (-> wrapper-argv-prefix
+      (conj (str dir)
+            (str/join "," (map (fn [[k v]] (str (name k) "=" (if (keyword? v) (name v) v))) flags))
+            (str "NIDO_ENCLOSURE=" (or enclosure-id ""))
+            "--")
+      (into argv)))
+
+;; ── paths ────────────────────────────────────────────────────────────────────
+
+(defn- part [s] (URLEncoder/encode (str s) StandardCharsets/UTF_8))
+
+(defn- attempt-dir
+  "The run directory of Attempt `n` of Job `job`: the Attempt's record, which this namespace alone
+   reads and writes."
+  ^File [job n]
+  (io/file (core/nido-root) "launch" "jobs" (part job) (str "attempt-" n)))
+
+(defn- owned-dir ^File [enclosure-id]
+  (io/file (core/nido-root) "launch" "owned" (part enclosure-id)))
+
+(defn- file-in ^File [dir name] (io/file dir name))
+
+(defn- read-trimmed [^File f]
+  (when (.exists f) (some-> (slurp f) str/trim not-empty)))
+
+;; ── the host and this process ────────────────────────────────────────────────
+
+(def ^:private host-name
+  (delay (or (System/getenv "HOSTNAME")
+             (try (.getHostName (java.net.InetAddress/getLocalHost)) (catch Exception _ nil))
+             "localhost")))
+
+(defn- self-launcher []
+  (let [h (java.lang.ProcessHandle/current)]
+    {:host @host-name
+     :pid (.pid h)
+     :process-started (or (some-> (.. h info startInstant (orElse nil)) .toEpochMilli) 0)}))
+
+(defn- cgroup-pid-refusals
+  "Forks the pids controller refused at this process's cgroup and each ancestor, each counted at
+   the level whose limit refused it; nil where there is no cgroup v2 (not Linux)."
+  []
+  (try
+    (when-let [line (some #(when (str/starts-with? % "0::") %)
+                          (str/split-lines (slurp "/proc/self/cgroup")))]
+      (let [root (io/file "/sys/fs/cgroup")
+            count-at (fn [^File dir]
+                       (let [local (io/file dir "pids.events.local")
+                             f     (if (.exists local) local (io/file dir "pids.events"))]
+                         (when (.exists f)
+                           (some #(some-> (re-find #"^max (\d+)" %) second parse-long)
+                                 (str/split-lines (slurp f))))))]
+        (loop [^File dir (io/file root (str/replace (subs line 3) #"^/+" "")), total nil]
+          (let [total (if-let [n (count-at dir)] (+ (or total 0) n) total)]
+            (if (or (= dir root) (nil? (.getParentFile dir)))
+              total
+              (recur (.getParentFile dir) total))))))
+    (catch Exception _ nil)))
+
+;; ── starting ─────────────────────────────────────────────────────────────────
+
+(defn- recorder-answer
+  "What the recorder port answers for `op` called with `arg`: its Recorded, or :unreachable when no
+   recorder is bound or it threw."
+  [op arg]
+  (if-let [f (get *recorder* op)]
+    (try (or (f arg) {:recorded :unreachable :cause "the recorder answered nothing"})
+         (catch Throwable t {:recorded :unreachable :cause (or (ex-message t) (str t))}))
+    {:recorded :unreachable :cause "no recorder port is bound in this process"}))
+
+(defn- redirect [mode]
+  (case mode
+    :pipe    ProcessBuilder$Redirect/PIPE
+    :inherit ProcessBuilder$Redirect/INHERIT
+    :kept    ProcessBuilder$Redirect/DISCARD))
+
+(defn- spawn!
+  "Start `argv` with `env` added, in `dir`, its streams per `streams` ({:in :out :err}); the
+   Process, or {:host-refused why}."
+  [argv env dir {:keys [in out err]}]
+  (try
+    (let [pb (ProcessBuilder. ^java.util.List (vec argv))]
+      (when dir (.directory pb (io/file dir)))
+      (let [e (.environment pb)] (doseq [[k v] env] (.put e (str k) (str v))))
+      (.redirectInput pb (if (= :kept in) (ProcessBuilder$Redirect/from (io/file "/dev/null")) (redirect in)))
+      (.redirectOutput pb ^ProcessBuilder$Redirect (redirect out))
+      (.redirectError pb ^ProcessBuilder$Redirect (redirect err))
+      (.start pb))
+    (catch Exception e {:host-refused (or (ex-message e) (str e))})))
+
+(def ^:private live-attempts
+  "The Process of every Attempt this process started and has not yet seen end, by [job n]."
+  (atom {}))
+
+(defn- start-recorded!
+  "Start a Job's Attempt — one-shot (`awaited?`) or a session service's — in `enc`, once its record
+   is committed, bound as `bound`."
+  [{:keys [id attempt argv dir env timeouts] :as job} enc bound awaited?]
+  (let [rec (recorder-answer :attempt {:job id :attempt attempt :enclosure (:id enc) :bound bound})]
+    (if-not (= :committed (:recorded rec))
+      {:started false :refused :unrecorded
+       :because (str "the core did not commit the Attempt's record: "
+                     (or (some-> (:reason rec) name) (:cause rec) (pr-str rec)))}
+      (let [rdir (attempt-dir id attempt)]
+        (.mkdirs rdir)
+        (spit (file-in rdir "spec.edn")
+              (pr-str {:enclosure enc :timeouts (or timeouts {}) :started-at (:committed-at rec)}))
+        (when awaited?
+          (when-let [n (cgroup-pid-refusals)] (spit (file-in rdir "pid-refusals-before") (str n))))
+        (let [wrapped (try (enclosure/wrap enc (wrapper-argv (str rdir)
+                                                             {:lock (if awaited? 1 0) :piddir 0 :tether 0
+                                                              :refusals 1 :in :kept :out :kept :err :kept}
+                                                             (:id enc) argv))
+                           (catch Exception e {:failed (or (ex-message e) (str e))}))]
+          (if-let [why (:failed wrapped)]
+            {:started false :refused :enclosure-failed :because why}
+            (let [p (spawn! (:argv wrapped) (merge env (:env wrapped)) dir {:in :kept :out :kept :err :kept})]
+              (if-let [why (:host-refused p)]
+                {:started false :refused :host-refused :because why}
+                (do (when awaited? (swap! live-attempts assoc [id attempt] p))
+                    {:started true :job id :attempt attempt :enclosure (:id enc)
+                     :started-at (:committed-at rec)})))))))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] :Started]}
+  start-attempt!
+  "Start a one-shot Job's admitted Attempt in its Enclosure once its record is durable, bound to the
+   calling process as its Launcher; answers the Attempt's handle, or why nothing started. `job` is
+   {:id :attempt :argv, optional :dir :env :timeouts}: its argv runs in :dir with :env added, and
+   :timeouts' :start-to-close and :heartbeat are the clocks `await-outcome!` watches."
+  [job enclosure]
+  (start-recorded! job enclosure {:launcher (self-launcher)} true))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] :Started]}
+  start-service!
+  "Start a session service Job's admitted Attempt in its Enclosure once its record is durable,
+   bound to its Session (`job`'s :session), its program in the wrapper's foreground and never
+   detached from it; answers its handle at once, or why nothing started. Nothing awaits it and no
+   clock is armed on it; how it ended is `exit-of` its run directory, `kept-record`'s to read."
+  [job enclosure]
+  (start-recorded! job enclosure {:session (str (:session job))} false))
+
+(defn ^{:malli/schema [:=> [:cat :map [:sequential :string] :Streams [:enum :enclosure :caller]] :Spawned]}
+  start-owned!
+  "Start a process that is no Job's Attempt in `enclosure` once the recorder port answers that its
+   Owner is durable, under the wrapper, its standard streams connected as `streams` says; it ends
+   when it exits or its Enclosure is ended, and, when `ends` is :caller, also with its tree when
+   the calling process ends. Answers its pid and the streams piped back to the caller — :in an
+   OutputStream, :out and :err InputStreams — or why nothing started. Its record is kept under
+   the launch directory by Enclosure and pid, which `exit-of` reads as \"<enclosure>/<pid>\"."
+  [enclosure argv streams ends]
+  (let [rec (recorder-answer :owner (:owner enclosure))]
+    (case (:recorded rec)
+      :refused     {:started false :refused :unowned
+                    :because (str "the core does not hold the Enclosure's Owner: " (name (:reason rec)))}
+      :unreachable {:started false :refused :unreachable :because (str (:cause rec))}
+      :committed
+      (let [dir     (owned-dir (:id enclosure))
+            _       (.mkdirs dir)
+            wrapped (try (enclosure/wrap enclosure
+                                         (wrapper-argv (str dir)
+                                                       {:lock 0 :piddir 1 :tether (if (= :caller ends) 1 0)
+                                                        :refusals 0 :in (:in streams) :out (:out streams)
+                                                        :err (:err streams)}
+                                                       (:id enclosure) argv))
+                         (catch Exception e {:failed (or (ex-message e) (str e))}))]
+        (if-let [why (:failed wrapped)]
+          {:started false :refused :enclosure-failed :because why}
+          (let [p (spawn! (:argv wrapped) (:env wrapped) nil streams)]
+            (if-let [why (:host-refused p)]
+              {:started false :refused :host-refused :because why}
+              (let [^Process p p]
+                (cond-> {:started true :enclosure (:id enclosure) :pid (.pid p)}
+                  (= :pipe (:in streams))  (assoc :in (.getOutputStream p))
+                  (= :pipe (:out streams)) (assoc :out (.getInputStream p))
+                  (= :pipe (:err streams)) (assoc :err (.getErrorStream p))))))))
+      {:started false :refused :unreachable :because (str "the recorder answered " (pr-str rec))})))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :string] :Streams] :Tethered]}
+  start-tethered!
+  "Start a process tied to the calling process's lifetime, with no recorder port asked and in no
+   Enclosure, ended with its group when the caller ends; offered to the desk alone, on a machine
+   that holds no clutch. A stream :kept here is discarded. Answers its pid and the streams piped
+   back to the caller, or that the host refused to start it."
+  [argv streams]
+  (let [p (spawn! (wrapper-argv "" {:lock 0 :piddir 0 :tether 1 :refusals 0
+                                    :in (:in streams) :out (:out streams) :err (:err streams)}
+                                nil argv)
+                  {} nil streams)]
+    (if-let [why (:host-refused p)]
+      {:started false :refused :host-refused :because why}
+      (let [^Process p p]
+        (cond-> {:started true :pid (.pid p)}
+          (= :pipe (:in streams))  (assoc :in (.getOutputStream p))
+          (= :pipe (:out streams)) (assoc :out (.getInputStream p))
+          (= :pipe (:err streams)) (assoc :err (.getErrorStream p)))))))
+
+;; ── a bounded call ───────────────────────────────────────────────────────────
+
+(defn- kill-tree!
+  "End process `ph` and every descendant it has: the tree read first, its root ended first, so no
+   descendant is started past the kill."
+  [^java.lang.ProcessHandle ph]
+  (let [ds (vec (iterator-seq (.iterator (.descendants ph))))]
+    (.destroyForcibly ph)
+    (doseq [^java.lang.ProcessHandle c ds] (.destroyForcibly c))))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :string] :map] :CallResult]}
+  call!
+  "Run a short command to its end or its deadline, inside the caller's enclosure: `opts` carries
+   :timeout-ms, required — a call without one does not start — and optionally :dir, :env (added to
+   this process's) and :in (a string written to its stdin). Answers its exit and output, that its
+   deadline ended it and every descendant it had, or that it could not be started and why."
+  [argv {:keys [timeout-ms dir env in]}]
+  (if-not (and (int? timeout-ms) (pos? timeout-ms))
+    {:not-started true :message "a bounded call runs only under a positive :timeout-ms deadline"}
+    (let [p (try
+              (let [pb (ProcessBuilder. ^java.util.List (mapv str argv))]
+                (when dir (.directory pb (io/file dir)))
+                (let [e (.environment pb)] (doseq [[k v] env] (.put e (str k) (str v))))
+                (when-not in (.redirectInput pb (ProcessBuilder$Redirect/from (io/file "/dev/null"))))
+                (.start pb))
+              (catch Exception e {:not-started (or (ex-message e) (str e))}))]
+      (if-let [why (:not-started p)]
+        {:not-started true :message why}
+        (let [^Process p p
+              out (future (slurp (.getInputStream p) :encoding "UTF-8"))
+              err (future (slurp (.getErrorStream p) :encoding "UTF-8"))]
+          (when in
+            (future (try (with-open [w (io/writer (.getOutputStream p) :encoding "UTF-8")] (.write w ^String in))
+                         (catch Exception _ nil))))
+          (if (.waitFor p (long timeout-ms) TimeUnit/MILLISECONDS)
+            {:exit (.exitValue p) :out @out :err @err}
+            (do (kill-tree! (.toHandle p))
+                (.waitFor p 5 TimeUnit/SECONDS)
+                {:timed-out true})))))))
+
+;; ── reading what was kept ────────────────────────────────────────────────────
+
+(defn- lock-free?
+  "Whether no process holds `dir`'s lock — the wrapper's, which it holds while it runs."
+  [^File dir]
+  (with-open [ch (FileChannel/open (.toPath (file-in dir "lock"))
+                                   (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
+    (try (if-let [l (.tryLock ch 0 1 false)] (do (.release l) true) false)
+         (catch IllegalStateException _ false))))
+
+(defn- pid-alive?
+  "Whether the wrapper whose pid `dir` records still runs, and it is that process: its start no
+   earlier than the launch it recorded."
+  [^File dir]
+  (let [pid      (some-> (read-trimmed (file-in dir "pid")) parse-long)
+        launched (some-> (read-trimmed (file-in dir "launched")) parse-long)]
+    (boolean
+     (when pid
+       (when-let [h (.orElse (java.lang.ProcessHandle/of pid) nil)]
+         (and (.isAlive ^java.lang.ProcessHandle h)
+              (let [st (some-> (.. ^java.lang.ProcessHandle h info startInstant (orElse nil)) .toEpochMilli)]
+                (or (nil? st) (nil? launched) (<= st (+ launched 1000))))))))))
+
+(defn- kept-dir ^File [kept]
+  (let [f (io/file kept)]
+    (if (.isAbsolute f)
+      f
+      (let [[enc pid] (str/split (str kept) #"/" 2)]
+        (io/file (owned-dir enc) (str pid))))))
+
+(defn ^{:malli/schema [:=> [:cat :string] :Exit]}
+  exit-of
+  "How a service Attempt or an owned process ended, from the exit record its wrapper kept. `kept`
+   is an Attempt's run directory (its absolute path) or an owned process's \"<enclosure>/<pid>\".
+   Its exit code once it has ended; :running while its wrapper still runs; :unrecorded once it is
+   gone with no exit written — a SIGKILL or an out-of-memory kill."
+  [kept]
+  (let [dir (kept-dir kept)]
+    (if-let [code (some-> (read-trimmed (file-in dir "exit")) parse-long)]
+      {:exit code}
+      (if (pid-alive? dir) {:running true} {:unrecorded true}))))
+
+(defn- tail [^String s n]
+  (when s (subs s (max 0 (- (count s) n)))))
+
+(defn ^{:malli/schema [:=> [:cat :string :int] :KeptRecord]}
+  kept-record
+  "What the launcher kept of Attempt `attempt` of Job `job`, read from its run directory, which no
+   other module reads: when it started, when its output was last written, the last of its stderr
+   and all of it, and the forks the host refused it — its own cgroup's count as the wrapper kept
+   it, plus the rise at the launcher's cgroups from launch to the end the launcher saw — with every
+   path that could not be read named, and why."
+  [job attempt]
+  (let [dir (attempt-dir job attempt)
+        bad (atom [])
+        safe (fn [name f]
+               (try (f (file-in dir name))
+                    (catch Throwable t (swap! bad conj {:file name :why (or (ex-message t) (str t))}) nil)))
+        num  (fn [name] (safe name #(some-> (read-trimmed %) parse-long)))
+        err  (safe "err" #(when (.exists ^File %) (slurp %)))
+        mt   (fn [name] (safe name #(when (.exists ^File %) (.lastModified ^File %))))
+        own  (num "pid-refusals")
+        before (num "pid-refusals-before")
+        after  (num "pid-refusals-after")
+        shared (when (and before after (> after before)) (- after before))]
+    {:started-ms    (num "launched")
+     :last-write-ms (let [ts (remove nil? [(mt "out") (mt "err")])] (when (seq ts) (apply max ts)))
+     :stderr-tail   (tail err 1500)
+     :stderr        err
+     :forks-refused (when (or (and own (pos? own)) shared) (+ (or own 0) (or shared 0)))
+     :unreadable    @bad}))
+
+;; ── awaiting ─────────────────────────────────────────────────────────────────
+
+(def ^:private poll-ms 250)
+(def ^:private watchdog-ms 5000)
+
+(defn- ended?
+  "Whether the Attempt in `dir` has ended: its Process, when this process started it, else its
+   wrapper's lock, once the wrapper has written its pid."
+  [k ^File dir]
+  (if-let [^Process p (get @live-attempts k)]
+    (not (.isAlive p))
+    (and (.exists (file-in dir "pid")) (lock-free? dir))))
+
+(defn- end-attempt!
+  "End the Attempt in `dir` and its tree, and wait up to ten seconds for its wrapper to go."
+  [k ^File dir]
+  (if-let [^Process p (get @live-attempts k)]
+    (do (kill-tree! (.toHandle p)) (.waitFor p 10 TimeUnit/SECONDS))
+    (when-let [ph (some-> (read-trimmed (file-in dir "pid")) parse-long java.lang.ProcessHandle/of (.orElse nil))]
+      (kill-tree! ph)
+      (loop [n 0] (when (and (< n 40) (.isAlive ^java.lang.ProcessHandle ph)) (Thread/sleep 250) (recur (inc n)))))))
+
+(defn- over-cap?
+  "Whether a watchdog-enforced Enclosure's members use more memory than its cap, by one sample."
+  [{:keys [id caps capabilities]}]
+  (when (and (= :watchdog (:enforcement capabilities)) (:memory caps))
+    (let [s (enclosure/sample call! id)
+          v (or (get-in s [:usage :mem-peak :value]) (get-in s [:usage :mem-bytes :value]))]
+      (and v (> v (:memory caps))))))
+
+(defn ^{:malli/schema [:=> [:cat :Started] :Outcome]}
+  await-outcome!
+  "Block until a one-shot Attempt ends, watching its start-to-close and heartbeat clocks from its
+   committed start — the :started-at its Started carries — and, where its Enclosure's driver
+   enforces caps by watchdog, its memory against its cap; its one Outcome. An Attempt a clock ran
+   out on, or whose awaiting thread is interrupted (answered :on-request, the interrupt kept), is
+   ended with its tree first."
+  [{:keys [job attempt started-at]}]
+  (let [k     [job attempt]
+        dir   (attempt-dir job attempt)
+        spec  (try (edn/read-string (slurp (file-in dir "spec.edn"))) (catch Exception _ {}))
+        {:keys [start-to-close heartbeat]} (:timeouts spec)
+        enc   (:enclosure spec)
+        done! (fn [outcome]
+                (when-let [n (cgroup-pid-refusals)] (spit (file-in dir "pid-refusals-after") (str n)))
+                (swap! live-attempts dissoc k)
+                outcome)
+        exited (fn []
+                 (when-let [^Process p (get @live-attempts k)] (.waitFor p 10 TimeUnit/SECONDS))
+                 {:ended :exited :exit (or (some-> (read-trimmed (file-in dir "exit")) parse-long) -1)})]
+    (try
+      (loop [last-watch (System/currentTimeMillis)]
+        (let [now (System/currentTimeMillis)]
+          (cond
+            (ended? k dir)
+            (done! (exited))
+
+            (and start-to-close (> (- now started-at) start-to-close))
+            (do (end-attempt! k dir) (done! {:ended :clock :clock :start-to-close}))
+
+            (and heartbeat
+                 (let [{:keys [started-ms last-write-ms]} (kept-record job attempt)
+                       quiet-since (max started-at (or started-ms 0) (or last-write-ms 0))]
+                   (> (- now quiet-since) heartbeat)))
+            (do (end-attempt! k dir) (done! {:ended :clock :clock :heartbeat}))
+
+            (and enc (> (- now last-watch) watchdog-ms) (over-cap? enc))
+            (do (enclosure/end! call! (:id enc)) (recur now))
+
+            :else
+            (do (Thread/sleep poll-ms)
+                (recur (if (> (- now last-watch) watchdog-ms) now last-watch))))))
+      (catch InterruptedException _
+        (end-attempt! k dir)
+        (.interrupt (Thread/currentThread))
+        (done! {:ended :on-request})))))
