@@ -455,6 +455,8 @@
    `amended-unjudged` what it left broken that an amendment after it rewrote and no judge read —
    `amended, not re-judged`, since called broken at the end a repaired claim reads as still open.
    A claim the amendment put back or held for a person is the first: it is known broken.
+   `resurveyed` what it left broken that the run's re-survey then confirmed — `resurveyed,
+   confirmed`: repaired and read by a judge, so neither broken nor unjudged.
    `amended-seq` is the entry that amendment became, named beside the judged one: the record entry
    is the superseded design, and the head of the ledger is one no judge has read.
 
@@ -472,7 +474,7 @@
    only where the elements it rests on did not move — said, or a run that settled nothing while the
    session built reads as judges that never agreed."
   [{:keys [loop run-id status rounds launched judged amended unappended judge-unappended weakened unasked retreat-classes disputed
-           record-seq still-broken amended-unjudged still-asked asks stood-in reviewed-project reviewed-session reviewed-ws-id
+           record-seq still-broken amended-unjudged resurveyed still-asked asks stood-in reviewed-project reviewed-session reviewed-ws-id
            machinery unrecorded spent spent-awaiting cap amend-prompt unreadable stale-at-start repair repaired?
            amender continued subject variance readable-from moved-rounds amended-seq split-ask]
     :as run}]
@@ -525,6 +527,8 @@
                                  (str " · amended since: entry " amended-seq ", unjudged"))
                                (when broken (str " · broken at the end: " (str/join ", " broken)))
                                (when unjudged (str " · amended, not re-judged: " (str/join ", " unjudged)))
+                               (when (seq resurveyed)
+                                 (str " · resurveyed, confirmed: " (str/join ", " (map name resurveyed))))
                                (when (seq still-asked)
                                  (str " · asked at the end: " (str/join ", " still-asked)))
                                " · figures: bb nido:review:figures"

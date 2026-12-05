@@ -2215,6 +2215,39 @@
                        [:checks :relation-honest :at-end]))
         "an amendment the last decision already read changes nothing")))
 
+(deftest an-amendment-is-read-against-the-subjects-a-finding-is-about
+  ;; design-loop-f4e81f7b: the amendment rewrote `shape` and an element's interface, and the
+  ;; findings keyed `across-shape`, `across-<element>`, and one citing `across-shape#8`, still read
+  ;; broken at the end.
+  (let [d {:format :design-decision :seq 5 :recommend :amend
+           :findings [{:claim-id "across-shape" :cites ["across-shape#8: stands unchanged"]}
+                      {:claim-id "across-canvas.m/el" :cites ["across-canvas.m/el#1: interface"]}
+                      {:claim-id "told" :cites ["told#1: quotes the words" "across-shape#8: unchanged"]}
+                      {:claim-id "left" :cites ["left#1: never granted" "other#1: granted"]}]}
+        f (record/run-figures [d] nil nil {6 #{"shape" "canvas.m/el"}})]
+    (doseq [id ["across-shape" "across-canvas.m/el" "told"]]
+      (is (= {:at-end false :amended-unjudged true}
+             (select-keys (get-in f [:claims id]) [:at-end :amended-unjudged]))
+          (str id " is about a subject the amendment rewrote")))
+    (is (= {:at-end true} (select-keys (get-in f [:claims "left"]) [:at-end :amended-unjudged]))
+        "a finding about nothing the amendment rewrote is still broken")))
+
+(deftest a-premise-a-later-baseline-review-confirmed-is-resurveyed-not-broken
+  ;; design-loop-439379cb: the run re-surveyed the premise its last decision refuted, two baseline
+  ;; reviews confirmed it, and the figures still said :at-end.
+  (let [entries [{:format :design-decision :seq 31 :recommend :resurvey
+                  :checks [(check :goal-served :broken)]
+                  :findings [{:claim-id "premise" :claim "omits :merge"}
+                             {:check :goal-served :claim-id "kept" :claim "contradicts entry 28"}]}
+                 {:format :baseline-review :seq 30 :verdict :sufficient :confirmed ["kept"]}
+                 {:format :baseline-review :seq 34 :verdict :sufficient :confirmed ["premise"]}]
+        f (record/run-figures entries)]
+    (is (= {:at-end false :resurveyed true}
+           (select-keys (get-in f [:claims "premise"]) [:at-end :resurveyed])))
+    (is (= {:at-end true} (select-keys (get-in f [:claims "kept"]) [:at-end :resurveyed]))
+        "a confirmation the last decision already read clears nothing")
+    (is (true? (get-in f [:checks :goal-served :at-end])))))
+
 (deftest an-amendment-that-left-a-claim-in-the-judged-words-leaves-it-broken-at-the-end
   ;; design-loop-1c649648: the claim held for the person was put back verbatim, the amendment
   ;; rewrote another, and the figures called both amended, not re-judged.

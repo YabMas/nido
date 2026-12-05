@@ -10635,20 +10635,47 @@
                 ["the record" (or (:check f) (:filed-under f)) kind])))
           (:findings decision))))
 
+(defn- key-findings
+  "The findings of `decision` that its `outstanding` key `k` is read off: for a check, those filed
+   under it that name a claim; for a claim, those naming it, or one naming it alone when none does.
+   None for \"the record\", which has no id to read."
+  [decision [kind v]]
+  (cond
+    (= "the record" v) ()
+    (= :check kind)    (filter #(and (= v (or (:check %) (:filed-under %))) (seq (str (:claim-id %))))
+                               (:findings decision))
+    :else              (or (seq (filter #(= v (str (:claim-id %))) (:findings decision)))
+                           [{:claim-id v}])))
+
 (defn ^{:malli/schema [:=> [:cat :map [:set :any] [:maybe [:set :string]]] [:set :any]]}
   amended-keys
   "Of `ks`, `outstanding` keys of `decision`, those an amendment appended after it rewrote, given
-   `changed`, the ids that amendment rewrote (`amendment-changed`): a claim whose id it holds, and
-   a check one of whose findings names a claim it holds. A check whose findings name no claim, and
-   \"the record\", have no id to read: theirs is whether the amendment rewrote any subject at all.
-   The rest are still broken — the amendment left their words as the judge read them."
+   `changed`, the ids that amendment rewrote (`amendment-changed`): a claim or check one of whose
+   findings is about an id it holds — the finding's own subject or one it cites, read as
+   `settled/named-ids` reads them, so a cross-ruled `across-shape` is about `shape`. A check whose
+   findings name no claim, and \"the record\", have no id to read: theirs is whether the amendment
+   rewrote any subject at all. The rest are still broken — the amendment left their words, and
+   what their findings cite, as the judge read them."
   [decision ks changed]
-  (let [changed (set changed)
-        named   (claims-named decision)
-        under   (fn [c] (into #{} (keep (fn [[id ch]] (when (and (= c ch) (not= "the record" id)) id))) named))]
-    (into #{} (filter (fn [[kind v]]
-                        (let [ids (if (= :check kind) (under v) (disj #{v} "the record"))]
-                          (if (seq ids) (boolean (some changed ids)) (boolean (seq changed))))))
+  (let [changed (set changed)]
+    (into #{} (filter (fn [k]
+                        (let [about (key-findings decision k)]
+                          (if (seq about)
+                            (boolean (some #(seq (settled/named-ids changed %)) about))
+                            (boolean (seq changed))))))
+          ks)))
+
+(defn ^{:malli/schema [:=> [:cat :map [:set :any] [:maybe [:set :string]]] [:set :any]]}
+  resurveyed-keys
+  "Of `ks`, `outstanding` keys of `decision`, those a re-survey after it repaired, given
+   `confirmed`, the ids a baseline review the run appended after `decision` confirmed: a claim
+   whose own id it holds, and a check one of whose findings names such a claim. What a finding
+   only cites is not what the review confirmed it about."
+  [decision ks confirmed]
+  (let [confirmed (set confirmed)]
+    (into #{} (filter (fn [k]
+                        (boolean (some #(seq (settled/named-ids confirmed (dissoc % :cites)))
+                                       (key-findings decision k)))))
           ks)))
 
 (defn- cleared-by
@@ -10832,7 +10859,9 @@
    decision is an amendment no judge read, and the figures say :amended-after with that seq. A check
    or claim that decision left broken and that amendment rewrote (`amended-keys`) is then
    :amended-unjudged rather than :at-end — never re-read, so not known broken; one it left in the
-   words the judge read, put back or held for a person, is still :at-end.
+   words the judge read, put back or held for a person, is still :at-end. A claim that decision
+   left broken and a baseline review the run appended after it confirmed (`resurveyed-keys`) is
+   :resurveyed rather than :at-end — the run's re-survey repaired it and a judge read the repair.
 
    Read from the decisions rather than the run's report, because a decision holds every check's
    status and it outlives the run dir. Derived on every read; nothing stores it."
@@ -10859,10 +10888,15 @@
         rewritten (into #{} (comp (filter (fn [[n _]] (> (long n) (long last-seq)))) (mapcat val))
                         (when last-seq amended))
         last-decision (last (sort-by :seq decisions))
-        unjudged  (fn [k row] (if (and amended-after (:at-end row)
-                                       (seq (amended-keys last-decision #{k} rewritten)))
+        resurveyed (into #{} (comp (filter #(some-> (:seq %) (> (long last-seq)))) (mapcat :confirmed))
+                         (when last-seq reviews))
+        unjudged  (fn [k row] (cond
+                                (not (:at-end row)) row
+                                (and amended-after (seq (amended-keys last-decision #{k} rewritten)))
                                 (assoc row :at-end false :amended-unjudged true)
-                                row))
+                                (seq (resurveyed-keys last-decision #{k} resurveyed))
+                                (assoc row :at-end false :resurveyed true)
+                                :else row))
         owed      (frequencies (mapcat :owed decisions))
         overridden (frequencies (mapcat #(map :id (:overrides-settled %)) judgements))
         judges    (frequencies (keep (comp judge-name :judged-by) judgements))

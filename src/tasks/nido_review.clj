@@ -2453,7 +2453,18 @@
         rewritten (when (and design? project (not dry-run?))
                     (into #{} (mapcat #(some->> (:appended-seq %) (record/amendment-changed project ws-id)))
                           later))
-        amended   (when (seq later) (record/amended-keys rec (set broken) rewritten))]
+        amended   (when (seq later) (record/amended-keys rec (set broken) rewritten))
+        ;; What the run's own re-survey confirmed after the decision it ended on: a premise that
+        ;; decision refuted and a baseline review then confirmed was repaired and judged.
+        confirmed (when (and design? project ws-id (:seq rec) (not dry-run?))
+                    (try
+                      (into #{} (comp (filter #(and (= (str run-id) (str (:within-run %)))
+                                                    (some-> (:seq %) (> (long (:seq rec))))))
+                                      (mapcat :confirmed))
+                            (ws/entries-of project ws-id :baseline-review))
+                      (catch Exception _ nil)))
+        resurveyed (when (seq confirmed)
+                     (record/resurveyed-keys rec (set (remove (set amended) broken)) confirmed))]
     (analysis/enqueue!
      {:loop             (keyword kind)
       :run-id           run-id
@@ -2475,8 +2486,9 @@
       ;; is outstanding too, but is theirs to answer rather than broken (`record/outstanding`).
       ;; Split by whether an amendment no judge read rewrote it (`record/amended-keys`): one left
       ;; in the words the judge refuted — put back, held for a person — is still broken.
-      :still-broken     (when design? (subject-names (remove (set amended) broken)))
+      :still-broken     (when design? (subject-names (remove (into (set amended) resurveyed) broken)))
       :amended-unjudged (not-empty (vec (subject-names amended)))
+      :resurveyed       (not-empty (vec (subject-names resurveyed)))
       :still-asked      (when (= :design-decision (:format rec))
                           (subject-names (:asked (record/outstanding rec))))
       :stood-in         (report/stood-in report)
@@ -3160,7 +3172,8 @@
    broken at the end — and for a check, in how many rounds it was derived, held and underivable.
    A subject a person was asked about also carries :asked, in how many rounds, and :asked-at-end, in
    how many runs the last decision asked about it, and :amended-unjudged, in how many runs an
-   amendment no judge read followed the decision that broke it; :asks is the runs that asked, the
+   amendment no judge read followed the decision that broke it, and :resurveyed, in how many runs
+   a baseline review of the run's re-survey confirmed it after that decision; :asks is the runs that asked, the
    decisions carrying a question on any recommendation, those that recommended :ask, how many runs
    ended on a question, the proceeds among the carrying, those backed by a broken check, and how
    many runs ended proceeding
@@ -3191,7 +3204,7 @@
   [figures]
   (letfn [(add [acc tallies]
             (reduce-kv (fn [a k {:keys [broken alone at-end asked asked-at-end cleared
-                                        amended-unjudged] :as t}]
+                                        amended-unjudged resurveyed] :as t}]
                          (update a k (fn [m]
                                        (cond-> (-> (or m {:runs 0 :rounds 0 :alone 0 :at-end 0})
                                                    (update :runs + (if (pos? broken) 1 0))
@@ -3201,6 +3214,7 @@
                                          asked (update :asked (fnil + 0) asked)
                                          asked-at-end (update :asked-at-end (fnil + 0) 1)
                                          amended-unjudged (update :amended-unjudged (fnil + 0) 1)
+                                         resurveyed (update :resurveyed (fnil + 0) 1)
                                          (:derived t) (update :derived (fnil + 0) (:derived t))
                                          (:held t) (update :held (fnil + 0) (:held t))
                                          (:underivable t) (update :underivable (fnil + 0) (:underivable t))

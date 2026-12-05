@@ -359,7 +359,8 @@
      a confirmation can be trusted: refutations after N sound readings of the same text at the same
      tree, overturned confirmations, same-text splits and the run's flip rate. Given `amended`, the
      seqs of the records the run appended, a check or claim the last decision broke and an
-     amendment after it repaired is amended-unjudged rather than broken at the end. Pure over those
+     amendment after it repaired is amended-unjudged rather than broken at the end, and one a
+     baseline review of the run's re-survey confirmed after it is resurveyed. Pure over those
      entries, so the figures are derived on every read and stored nowhere."
     {:signature [:=> [:catn [:entries [:vector :map]] [:final [:? [:maybe [:set :string]]]]
                   [:texts [:? :any]] [:amended [:? :any]]] :map]})
@@ -370,9 +371,17 @@
     {:signature [:=> [:catn [:decision :map]] :map]})
   (Operation amended-keys
     "Of a design decision's outstanding keys, those an amendment appended after it rewrote, given
-     the ids it rewrote — a claim by its id, a check by the claims filed under it. The rest are
-     still broken in the words the judge read."
-    {:signature [:=> [:catn [:decision :map] [:ks [:set :any]] [:changed [:maybe [:set :string]]]] [:set :any]]})
+     the ids it rewrote — a claim or check one of whose findings is about a rewritten id, its own
+     subject or one it cites, resolved as the settled reading resolves a finding's ids. The rest
+     are still broken in the words the judge read."
+    {:signature [:=> [:catn [:decision :map] [:ks [:set :any]] [:changed [:maybe [:set :string]]]] [:set :any]]
+     :delegates [settled/named-ids]})
+  (Operation resurveyed-keys
+    "Of a design decision's outstanding keys, those the run's re-survey repaired, given the ids a
+     baseline review appended after the decision confirmed — a claim by its own id, a check by the
+     claims filed under it. Pure."
+    {:signature [:=> [:catn [:decision :map] [:ks [:set :any]] [:confirmed [:maybe [:set :string]]]] [:set :any]]
+     :delegates [settled/named-ids]})
   (Operation design-amend-prompt "The instruction to repair a design."
     {:signature [:=> [:catn [:opts :map]] :string]})
   (Operation cite-corrected

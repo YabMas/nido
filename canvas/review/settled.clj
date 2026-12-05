@@ -171,6 +171,10 @@
     "Whether a second reading was asked of another reviewer than the one that answered the first —
      a second sample, not one judge asked twice. False when either judge is unknown. Pure."
     {:signature [:=> [:catn [:earlier [:maybe :map]] [:later [:maybe :map]]] :boolean]})
+  (Operation named-ids
+    "The ids of a known set that a finding is about: the subject its claim id names, a cross-ruled
+     id read as the subject it is keyed under, and those its cites name. Pure."
+    {:signature [:=> [:catn [:known [:set :string]] [:finding :map]] [:set :string]]})
   (Operation checked-confirmations
     "The ids a judgement confirmed and said where it read — the only confirmations that count.
      Pure."

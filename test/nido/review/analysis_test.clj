@@ -513,6 +513,14 @@
     (is (str/includes? (:headline p) "broken at the end: claim held · amended, not re-judged: stratified"))
     (is (str/includes? (:title p) "claim held still broken · stratified amended, not re-judged"))))
 
+(deftest a-premise-the-run-re-surveyed-is-not-broken-at-the-end
+  ;; design-loop-439379cb: 'broken at the end: claim pr-refusal-reasons' about a premise the run's
+  ;; own re-survey repaired and two baseline reviews confirmed.
+  (let [h (:headline (analysis/payload (assoc a-design-run :still-broken nil
+                                              :resurveyed ["claim pr-refusal-reasons"])))]
+    (is (str/includes? h "Record: the design at entry 14 · resurveyed, confirmed: claim pr-refusal-reasons"))
+    (is (not (str/includes? h "broken at the end")))))
+
 (deftest an-asked-run-names-the-unjudged-amendment-at-the-ledger-head
   ;; embeding-oom-issue: 'Record: the design at entry 57' while entry 59, superseding it and
   ;; repairing the very break, was on the ledger with no judge's reading.

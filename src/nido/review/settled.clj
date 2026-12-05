@@ -809,6 +809,13 @@
    subject's own id (`nido.review.record/clauses-owed`)."
   "across-")
 
+(defn- known-id
+  "`id` as one of `known`: itself, or for a cross-ruled id the subject it is keyed under. nil when
+   neither is known."
+  [known id]
+  (some known (cond-> [id]
+                (str/starts-with? id cross-mark) (conj (subs id (count cross-mark))))))
+
 (defn- cited-ids
   "The ids of `known` that `finding`'s :cites name as ids: in brackets, by a clause key (`id#n`,
    cross-ruled or not), or opening the cite, alone or before a colon. An id that is only a word of
@@ -818,11 +825,17 @@
         (comp (mapcat #(re-seq #"\[([\w-]+)\]|([\w-]+)#\d+|^([\w-]+)(?=:|$)" (str %)))
               (mapcat rest)
               (remove nil?)
-              (keep (fn [id]
-                      (some known (cond-> [id]
-                                    (str/starts-with? id cross-mark)
-                                    (conj (subs id (count cross-mark))))))))
+              (keep #(known-id known %)))
         (:cites finding)))
+
+(defn ^{:malli/schema [:=> [:cat [:set :string] :map] [:set :string]]}
+  named-ids
+  "The ids of `known` that `finding` is about: the subject its :claim-id names, cross-ruled or
+   not, and those its :cites name (`cited-ids`)."
+  [known finding]
+  (cond-> (cited-ids known finding)
+    (seq (str (:claim-id finding)))
+    (into (keep #(known-id known %)) [(str (:claim-id finding))])))
 
 (defn- answers?
   "Whether `judgement`, over `record`, answers `finding` against `id`. A relation-honest finding is
